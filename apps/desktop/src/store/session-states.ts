@@ -2111,8 +2111,8 @@ export interface SessionTileDelegate {
   archiveSession(storedSessionId: string): Promise<void>
   /** Branch a stored session into a new chat (the sidebar's branch). */
   branchSession(storedSessionId: string): Promise<void>
-  /** Branch a tile's live transcript through the clicked message. */
-  branchSessionAtMessage(storedSessionId: string, runtimeId: string, messageId: string): Promise<boolean>
+  /** Branch a tile's transcript through the clicked message (`row`: a history-page bubble's durable row). */
+  branchSessionAtMessage(storedId: string, runtimeId: string, messageId: string, row?: null | number): Promise<boolean>
   /** Delete a stored session (the sidebar's delete, incl. tile cleanup). */
   deleteSession(storedSessionId: string): Promise<void>
   /** Run a slash command against a tile's session (app-level effects, e.g. branch/handoff, act on the main surface). */
@@ -2848,7 +2848,7 @@ export const $focusedSessionState = computed([$focusedRuntimeId, $sessionStates]
  *  unlisted-draft/hidden stubs) and the project tree (a tile's session is
  *  often older than the paginated recents page, so the tree is the only
  *  loaded copy). Never a by-id fetch — a computed must stay synchronous. */
-function focusedSessionRow(storedSessionId: string): SessionInfo | undefined {
+export function loadedSessionRow(storedSessionId: string): SessionInfo | undefined {
   return (
     ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, storedSessionId)) ??
     allProjectTreeSessions().find(s => sessionMatchesStoredId(s, storedSessionId))
@@ -2867,7 +2867,7 @@ export const $focusedWorkspaceCwd = computed(
     $workspaceCwdOwner,
     $unlistedSessionOwnerRows,
     $projectTree,
-    // focusedSessionRow reads the cron/messaging slices through the owner
+    // loadedSessionRow reads the cron/messaging slices through the owner
     // lookup; listing them keeps a cron/messaging row landing reactive without
     // reading them eagerly in the computed body.
     $cronSessions,
@@ -2887,7 +2887,7 @@ export const $focusedWorkspaceCwd = computed(
       const tileCwd = (
         focusedSessionState?.cwd ||
         sessions.find(s => sessionMatchesStoredId(s, focusedStoredId))?.cwd ||
-        focusedSessionRow(focusedStoredId)?.cwd ||
+        loadedSessionRow(focusedStoredId)?.cwd ||
         ''
       ).trim()
 
@@ -2904,7 +2904,7 @@ export const $focusedWorkspaceCwd = computed(
       const fallbackCwd = (
         focusedSessionState?.cwd ||
         sessions.find(s => sessionMatchesStoredId(s, selectedStoredId))?.cwd ||
-        focusedSessionRow(selectedStoredId)?.cwd ||
+        loadedSessionRow(selectedStoredId)?.cwd ||
         ''
       ).trim()
 

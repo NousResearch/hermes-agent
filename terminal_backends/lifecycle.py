@@ -106,7 +106,7 @@ def _teardown_env(env: Any, task_id: str, *, force_remove: Optional[bool] = None
 def _clear_file_ops_cache(task_id: str) -> None:
     """Invalidate the file_ops cache entry so ShellFileOperations can't reference a dead sandbox."""
     try:
-        from tools.file_tools import clear_file_ops_cache
+        from tools.builtin.files.tool import clear_file_ops_cache
         clear_file_ops_cache(task_id)
     except ImportError:
         pass
@@ -226,14 +226,17 @@ def _is_workspace_key(key: str) -> bool:
 
 
 def get_active_env(task_id: str):
-    """Return the active BaseEnvironment for *task_id*, or None."""
+    """Return the active BaseEnvironment for *task_id* on its planned backend, or None
+    (an env another terminal policy cached under the same key is not this task's)."""
     from terminal_backends.hosted_scope import admit_env, hosted_scope
-    from tools.terminal_tool import _active_environments, _env_lock, _resolve_container_task_id
+    from tools.terminal_tool import (  # health: allow PLC0415 -- tools.terminal_tool imports this module; the cache is read at call time
+        _cached_env_on_backend, _env_lock, _planned_backends, _resolve_container_task_id)
     lookup = _resolve_container_task_id(task_id)
+    backends = _planned_backends(task_id)
     with _env_lock:
         if hosted_scope() is not None:
-            return admit_env(_active_environments.get(lookup))
-        return _active_environments.get(lookup) or _active_environments.get(task_id)
+            return admit_env(_cached_env_on_backend(lookup, backends))
+        return _cached_env_on_backend(lookup, backends) or _cached_env_on_backend(task_id, backends)
 
 
 def ensure_task_env(task_id: Optional[str] = None):

@@ -51,6 +51,7 @@ DESKTOP_IA_ACTIONS = {
                    'color_blue', 'color_violet', 'color_green', 'color_orange',
                    'color_pink', 'color_red', 'color_yellow', 'color_cyan'),
     "interface_mode": ('simple', 'advanced'),
+    "messaging_filter": ('hidden', 'shown', 'tooltip_shown'),
     "check_in": ('going_well', 'could_be_better', 'dismissed', 'reopened', 'try_video', 'try_weekly',
                  'open_tour'),
     "developer_view": ('offered', 'previewed', 'accepted', 'declined'),

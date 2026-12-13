@@ -23,6 +23,7 @@ from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_err
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
+from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
@@ -429,20 +430,20 @@ from gateway.platform_registry import registered_trait as _registered_trait
 from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception,
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
-    typing_refresh_wanted)
+    typing_refresh_wanted, hash_for_log)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback
 from gateway.platforms.base_delivery_ledger import (
-    finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation)
+    finalize_final_obligation, ledger_attempted, record_final_obligation, send_ledgered_final)
 from gateway.platforms.base_exec_approval import (
     approval_timeout_seconds, ea_action_labels, ea_default_reason_text, ea_header_text,
     ea_reason_label_text, ea_smart_deny_line_text, exec_approval_cmd_budget, format_approval_deadline_line,
     card_shows_whole_command, render_exec_approval)
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, shared_sender_suffix, text_batch_slot
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
-from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, SECRET_CACHE_STORES
+from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
 from agent.file_safety import deny_path_under
 from gateway.session import SessionSource, build_session_key
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
@@ -780,7 +781,7 @@ def _sqlite_files(name: str) -> tuple[str, ...]:
 _ROOT_CREDENTIAL_PATHS = (
     *HOME_ENV_FILES, "auth.json", "auth.lock", "credentials", "config.yaml", ".anthropic_oauth.json",
     "google_token.json", "google_client_secret.json", "google_oauth_pending.json", os.path.join("auth", "google_oauth.json"),
-    "webhook_subscriptions.json", *SECRET_CACHE_STORES, *CREDENTIAL_STORE_DIRS, "webapp",
+    "webhook_subscriptions.json", *SECRET_CACHE_STORES, PROXY_TOKEN_FILE, *CREDENTIAL_STORE_DIRS, "webapp",
     # Whole conversation history (every secret ever pasted into a chat) and the copied browser
     # cookie/login store; sessions/ is the legacy transcript dir. SQLite sidecars are listed
     # too: WAL mode touches state.db-wal on every write, so recency trust alone would leak them.
@@ -967,39 +968,21 @@ def _warn_unresolved_docker_media(candidate: Path, session_key: str, reason: str
 
 
 def _translate_docker_container_media_path(
-    candidate: Path, session_key: str = "", workspace_key: str = "", *, quiet: bool = False, workspace_cwd: str = "",
+    candidate: Path, session_key: str = "", workspace_key: str = "", *, quiet: bool = False,
+    workspace_cwd: str = "", terminal_task_id: str | None = None,
 ) -> Optional[Path]:
     """Container-absolute path -> host path via longest-prefix match over ``docker_volumes``, the
     auto-mounted cache dirs (``/root/.hermes/...``), persistent ``/workspace`` and ``/root``.
 
     ``workspace_key`` is the 16-hex digest of one session's host cwd ``workspace_cwd`` (its cwd
     mount). It selects that session's ``<base>:ws:<digest>`` sandbox and is empty for MEDIA delivery.
+    In-turn MEDIA follows the bound terminal task; ``terminal_task_id`` identifies a connector's task.
     """
     if not candidate.as_posix().startswith("/"):  # POSIX even on Windows gateways (not is_absolute)
         return None
-    # In-process gateways (Desktop, `hermes serve`) may not have bridged terminal.* config into
-    # TERMINAL_* env yet; the bridge is idempotent.
-    with contextlib.suppress(Exception):
-        from tools.terminal_tool import _ensure_terminal_env_bridged
-        _ensure_terminal_env_bridged()
-    from gateway.platforms.docker_media_paths import (
-        _default_docker_workspace_host_roots, _docker_persistent_sandbox_roots,
-    )
-    mounts = [*_parse_docker_volume_mounts(), *_cache_dir_container_mounts()]
-    mounted = {c.as_posix() for _, c in mounts}
-    # Synthetic /workspace mounts: this session's workspace sandbox, then the
-    # shared profile layout, then the legacy per-session dir.
-    if "/workspace" not in mounted:
-        mounts.extend(
-            (root, Path("/workspace"))
-            for root in _default_docker_workspace_host_roots(session_key, workspace_key, workspace_cwd))
-    # Synthetic /root mounts catch stray home writes (/root/out.png; cache mounts are longer
-    # prefixes). /root/.hermes/* that missed a cache mount is the container's credential surface —
-    # translating it via the home mount would dodge the host denylist.
-    if "/root" not in mounted and not candidate.as_posix().startswith("/root/.hermes"):
-        mounts.extend(
-            (root, Path("/root"))
-            for root in _docker_persistent_sandbox_roots(session_key, "home", workspace_key))
+    from gateway.platforms.docker_media_paths import docker_media_mounts
+
+    mounts = docker_media_mounts(candidate, session_key, workspace_key, workspace_cwd, terminal_task_id)
     if not mounts:
         _warn_unresolved_docker_media(candidate, session_key, "no sandbox mounts resolved", quiet)
         return None
@@ -1020,7 +1003,9 @@ def _translate_docker_container_media_path(
     return None
 
 
-def validate_media_delivery_path(path: str, session_key: str = "") -> Optional[str]:
+def validate_media_delivery_path(
+    path: str, session_key: str = "", *, terminal_task_id: str | None = None,
+) -> Optional[str]:
     """Safe absolute file path for native media delivery, else None. Default: any existing
     regular file outside the credential / system denylist (symmetric with inbound). Strict
     (``HERMES_MEDIA_DELIVERY_STRICT=1``, public bots where prompt injection must not exfiltrate
@@ -1037,7 +1022,9 @@ def validate_media_delivery_path(path: str, session_key: str = "") -> Optional[s
     if not expanded.is_absolute():
         return None
     # Docker agents emit MEDIA:/workspace/... — map container paths to host paths first.
-    resolved = _translate_docker_container_media_path(expanded, session_key=session_key) or _resolve_path(expanded, strict=True)
+    resolved = _translate_docker_container_media_path(
+        expanded, session_key=session_key, terminal_task_id=terminal_task_id,
+    ) or _resolve_path(expanded, strict=True)
     if resolved is None or not resolved.is_file():
         return None
     # Project-local secret env files (.env, .envrc, ...) are read-blocked anywhere on disk by
@@ -1389,8 +1376,8 @@ def cache_document_from_bytes(data: bytes, filename: str) -> str:
     """Save raw document bytes to the cache as ``doc_{uuid12}_{original_name}`` and return
     the absolute path; raises ValueError if the sanitized path escapes the cache directory."""
     cache_dir = get_document_cache_dir()
-    # Sanitize: strip directory components, null bytes, and control characters
-    safe_name = (Path(filename).name if filename else "document").replace("\x00", "").strip()
+    # Sanitize: no directory parts, NULs or "@" (the path is echoed into text read for @ references)
+    safe_name = (Path(filename).name if filename else "document").replace("\x00", "").replace("@", "_").strip()
     if not safe_name or safe_name in {".", ".."}:
         safe_name = "document"
     filepath = cache_dir / f"doc_{uuid.uuid4().hex[:12]}_{safe_name}"
@@ -1687,11 +1674,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
                 existing.message_type = MessageType.PHOTO
             elif existing_type == MessageType.TEXT and event.message_type != MessageType.TEXT:
                 existing.message_type = event.message_type
-            # Drop the *derived* STT cache (event changed); the echo ledger must survive or
-            # notes echo twice.
-            for attr in ("_gateway_pending_stt_text", "_gateway_pending_stt_transcripts"):
-                if hasattr(existing, attr):
-                    delattr(existing, attr)
+            existing.forget_pending_stt()
             return
         both_text = existing_type == MessageType.TEXT and event.message_type == MessageType.TEXT
         if merge_text and both_text:
@@ -1848,8 +1831,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # Consecutive in-band drains per session of the just-dispatched event bouncing straight
         # back into the queue (session busy elsewhere); drives the drain back-off (#123229).
         self._requeue_counts: dict[str, int] = {}
-        self._pending_text_batches: dict[str, MessageEvent] = {}
-        self._pending_text_batch_tasks: dict[str, asyncio.Task] = {}
+        self._pending_text_batches: dict[TextBatchKey, MessageEvent] = {}
+        self._pending_text_batch_tasks: dict[TextBatchKey, asyncio.Task] = {}
         self._session_tasks: dict[str, asyncio.Task] = {}
         # Busy-text policy is a per-profile config decision the runner installs after construction
         # (``_wire_adapter_handlers``); a constructor-time process-env read would freeze the launch
@@ -1951,44 +1934,6 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         have no message_id (no edit/reply/delete) — the final answer goes out as a regular ``send``.
         Must be overridden by adapters returning True from :meth:`supports_draft_streaming`."""
         raise NotImplementedError(f"{type(self).__name__} does not implement send_draft")
-
-    # ── Structured stream-event rendering (gateway/stream_events.py): presentation-only,
-    # nothing rendered here is persisted, so what an adapter "eats" never changes history.
-
-    def render_message_event(self, event: Any, sink: Any) -> None:
-        """Render a MessageChunk / MessageStop / Commentary onto the sink (a
-        GatewayStreamConsumer), mapping 1:1 onto its existing primitives."""
-        from gateway.stream_events import MessageChunk, MessageStop, Commentary
-        if isinstance(event, MessageChunk) and event.text:
-            sink.on_delta(event.text)
-        elif isinstance(event, MessageStop) and not event.final:
-            # Intermediate stop (text → tool → text) = segment break; the terminal stop is finish().
-            sink.on_segment_break()
-        elif isinstance(event, Commentary) and event.text:
-            sink.on_commentary(event.text)
-
-    def format_tool_event(self, event: Any, *, mode: str = "all", preview_max_len: int = 40) -> Optional[str]:
-        """Rendered chrome for a ToolCallChunk, or None to eat it (adapters without editing/rich
-        text override to None). ``mode``: tool-progress mode ("all"/"new"/"verbose");
-        ``preview_max_len`` mirrors ``tool_preview_length`` (0 = no cap in verbose)."""
-        from gateway.stream_events import ToolCallChunk
-        if not isinstance(event, ToolCallChunk):
-            return None
-        from agent.display import get_tool_emoji, prepare_tool_preview, verbose_tool_args_text
-        emoji, tool = get_tool_emoji(event.tool_name, default='⚙️'), event.tool_name
-        if mode == "verbose" and event.args:
-            args_str = verbose_tool_args_text(event.args, preview_max_len, self.supports_code_blocks)
-            return t("gateway.progress.tool_verbose", emoji=emoji, tool=tool, keys=list(event.args.keys()), args=args_str)
-        if not event.preview:
-            return t("gateway.progress.tool_pending", emoji=emoji, tool=tool)
-        if mode == "verbose":
-            return t("gateway.progress.tool_preview", emoji=emoji, tool=tool, preview=event.preview)
-        # "all" / "new": short capped preview (default 40; progress bubbles persist as messages).
-        cap = preview_max_len if preview_max_len > 0 else 40
-        prepared = prepare_tool_preview(
-            event.tool_name, event.args, fallback=event.preview, max_len=cap)
-        return t("gateway.progress.tool_preview", emoji=emoji, tool=tool, preview=self.format_tool_preview(prepared))
-
 
     def format_tool_preview(self, preview: "ToolPreview") -> str:
         """Platform-native formatting of a compact tool preview; rich-text adapters may use
@@ -2155,43 +2100,27 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         release_scoped_lock(self._platform_lock_scope, identity)
         self._platform_lock_identity = None
 
-    # Plugin handler factories wired on the live native client: ``(plugin, qualname)`` keys, reset when
-    # the native client is rebuilt. ``None`` = ``connect()`` has not wired yet (class defaults so
-    # subclasses that skip ``super().__init__`` still re-wire safely).
+    # Plugin handler factories wired on the live native client: ``(plugin, qualname) -> (weakref(module), cleanup)``,
+    # reset on native rebuild; a re-imported directory plugin retires its prior native handlers and re-wires (#166360).
+    # ``None`` = ``connect()`` has not wired yet.
     _plugin_handler_native: Any = None
-    _plugin_handlers_wired: Optional[set] = None
+    _plugin_handlers_wired: Optional[dict] = None
 
     def _wire_plugin_handlers(self, native: Any = None) -> None:
         """Invoke plugin-registered native handler factories (``ctx.register_platform_handler``)
-        with ``(native, adapter)``; adapters call this from ``connect()`` once the native
-        client exists and :meth:`rewire_plugin_handlers` re-runs it for plugins loaded later.
-        Idempotent per native client: a factory is keyed by ``(plugin, qualname)`` and skipped once
-        wired on this ``native`` (a force re-discovery hands back NEW function objects for the same
-        plugin, so identity alone would double-register). Each factory is isolated so a bad plugin
-        can't block connecting."""
+        with ``(native, adapter)`` at ``connect()`` and on :meth:`rewire_plugin_handlers`.
+        Keyed by ``(plugin, qualname)`` plus owning module so repeated re-wires stay idempotent
+        while a re-imported directory plugin retires prior native handlers and re-wires (#166360)."""
         try:
             from hermes_cli.plugins import get_plugin_manager
-            factories = get_plugin_manager().get_platform_handler_factories(
-                getattr(self.platform, "value", str(self.platform)))
+            manager = get_plugin_manager()
+            factories = snapshot_platform_factories(manager, getattr(self.platform, "value", str(self.platform)))
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("[%s] Could not load plugin handler factories: %s", self.name, e)
             return
         if self._plugin_handler_native is not native or self._plugin_handlers_wired is None:
-            # A rebuilt native client (transient-init rebuild, reconnect) starts with nothing wired.
-            self._plugin_handler_native = native
-            self._plugin_handlers_wired = set()
-        for factory, plugin_name in factories:
-            key = (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
-            if key in self._plugin_handlers_wired:
-                continue
-            try:
-                factory(native, self)
-                logger.info("[%s] Wired native handlers from plugin '%s'", self.name, plugin_name)
-            except Exception as exc:
-                logger.error("[%s] Plugin '%s' handler factory raised: %s", self.name, plugin_name,
-                             exc, exc_info=True)
-            # A raising factory is recorded too: re-wire must not re-raise it on every plugin load.
-            self._plugin_handlers_wired.add(key)
+            self._plugin_handler_native, self._plugin_handlers_wired = native, {}
+        wire_platform_handlers(self, native, factories)
 
     def rewire_plugin_handlers(self) -> None:
         """Register handlers of plugins loaded AFTER ``connect()`` wired the first batch (#87770);
@@ -2422,14 +2351,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             thread_sessions_per_user=extra.get("thread_sessions_per_user", False), profile=self._session_key_profile(source))
 
     def _text_batch_key(self, event: MessageEvent) -> str:
-        """Session-scoped key for text batching (subclasses may override)."""
-        return self._event_session_key(event) + dm_thread_batch_suffix(event.source, self.config.extra)
+        """Session- and sender-scoped key for text batching (an override keeps the sender in it)."""
+        return self._event_session_key(event) + dm_thread_batch_suffix(event.source, self.config.extra) + shared_sender_suffix(event)
 
     def _enqueue_text_event(self, event: MessageEvent) -> None:
         """Buffer a text event (merging into a pending one) and restart the flush timer."""
         if self._drop_unresolved(event):
             return
-        key = self._text_batch_key(event)
+        key = text_batch_slot(self._pending_text_batches, self._text_batch_key(event), event)
         existing = self._pending_text_batches.get(key)
         if existing is None:
             existing = self._pending_text_batches[key] = event
@@ -2451,7 +2380,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         last_len = getattr(pending, "_last_chunk_len", 0) if pending is not None else 0
         return self._text_batch_split_delay_seconds if last_len >= self._SPLIT_THRESHOLD else self._text_batch_delay_seconds
 
-    def _pop_text_batch(self, key: str) -> Optional[MessageEvent]:
+    def _pop_text_batch(self, key: TextBatchKey) -> Optional[MessageEvent]:
         """Remove and return the pending batch for ``key`` (adapters with side tables override)."""
         return self._pending_text_batches.pop(key, None)
 
@@ -2459,12 +2388,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Hand a flushed batch to the pipeline (adapters with per-chat guards override)."""
         await self.handle_message(event)
 
-    def _flush_text_batch_now(self, key: str) -> Awaitable[None]:
+    def _flush_text_batch_now(self, key: TextBatchKey) -> Awaitable[None]:
         """Take the pending batch for ``key`` NOW (no quiet period); await or schedule its dispatch."""
         event = self._pop_text_batch(key)
         return self._dispatch_text_batch(event) if event is not None else asyncio.sleep(0)
 
-    async def _flush_text_batch(self, key: str) -> None:
+    async def _flush_text_batch(self, key: TextBatchKey) -> None:
         """Wait for the quiet period, then dispatch the batch for ``key``.
 
         Two races share this body. (1) ``_enqueue_text_event`` cancels the prior flush task
@@ -2483,7 +2412,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             event = self._pop_text_batch(key)
             if event is None:
                 return
-            logger.info("[%s] Flushing text batch %s (%d chars)", self.name, key, len(event.text or ""))
+            logger.info("[%s] Flushing text batch %s (%d chars)", self.name, hash_for_log(key), len(event.text or ""))
             await asyncio.shield(self._dispatch_text_batch(event))
         except asyncio.CancelledError:
             pass
@@ -4033,6 +3962,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return bool(
             self._should_auto_tts_for_chat(event.source.chat_id)
             and event.message_type == MessageType.VOICE and text_content and not media_files
+            and not event.voice_reply_consumed
             and not self._streaming_tts_turn_completed(session_key, generation, event=event))
 
     async def _play_tts_file(
@@ -4050,9 +3980,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _record_delivery_obligation(
         self, event: MessageEvent, session_key: str, text_content: str,
-        delivery_adapter: "BasePlatformAdapter", is_ephemeral_response: bool) -> Optional[str]:
-        """Ledger a final before its send (``base_delivery_ledger.record_final_obligation``); the per-adapter seam."""
-        return await record_final_obligation(self, event, session_key, text_content, delivery_adapter, is_ephemeral_response)
+        delivery_adapter: "BasePlatformAdapter", is_ephemeral_response: bool,
+        routing_metadata: Optional[dict[str, Any]] = None,
+    ) -> Optional[str]:
+        return await record_final_obligation(self, event, session_key, text_content, delivery_adapter,
+                                             is_ephemeral_response, routing_metadata)
 
     async def _finalize_delivery_obligation(
         self, obligation_id: str, result: Any, event: MessageEvent,
@@ -4128,6 +4060,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         record_delivery(result)  # a footer the captioned photo lost goes out on its own (#74547):
         await send_footer_unless_captioned(self, event.source.chat_id, images, result, metadata, record_delivery)
 
+    def _final_delivery_metadata(self, source: SessionSource, metadata: dict[str, Any]) -> dict[str, Any]:
+        """Resolve transport metadata before recording and sending the same final."""
+        return metadata
+
     async def send_final_ledgered(
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any], *,
         reply_to: Optional[str], is_ephemeral_response: bool = False,
@@ -4139,17 +4075,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         supplies the source and the ledger identity (``ledger_message_id`` or ``message_id``).
         Returns the result with the adapter that sent it: that adapter owns ``result.message_id``
         (an ephemeral delete must go to the same transport)."""
-        async def _send(delivery_adapter: "BasePlatformAdapter", obligation_id: Optional[str]) -> SendResult:
-            logger.info("[%s] Sending response (%d chars) to %s", delivery_adapter.name,
-                        len(text_content), event.source.chat_id)
-            if obligation_id is not None:
-                await self._release_turn_marker(event)  # the ledger now owns the crash recovery
-            result = await delivery_adapter._send_with_retry(
-                chat_id=event.source.chat_id, content=text_content, reply_to=reply_to, metadata=metadata)
-            stop_reply_clock(delivery_adapter, event.source.chat_id, result)
-            return result
-        return await ledger_bracket(self, event, session_key, text_content, _send,
-                                    is_ephemeral_response=is_ephemeral_response)
+        return await send_ledgered_final(self, event, session_key, text_content, metadata,
+                                         reply_to=reply_to, is_ephemeral_response=is_ephemeral_response)
 
     async def ledger_attempted_final(self, event: MessageEvent, session_key: str, response: str, *,
                                      error: str) -> bool:
@@ -4226,6 +4153,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         ``stop_event`` is passed only when the (possibly overridden) ``_keep_typing`` accepts it."""
         if not typing_refresh_wanted(self, event):  # heartbeats, and senders admission will drop (#149024)
             return None
+        if getattr(event, "voice_consult", False) and not getattr(event, "voice_text_mirror", False):
+            return None  # a voice-only consult's reply never posts here
         kwargs: dict[str, Any] = {"metadata": metadata}
         if self._accepts_kwarg(self._keep_typing, "stop_event", var_kw=False, unknown=True):
             kwargs["stop_event"] = interrupt_event
@@ -4353,6 +4282,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 logger.info("[%s] Suppressing stale response for interrupted session %s", self.name,
                             session_key)
                 response = None
+            voice_only = event.voice_reply_consumed and not event.voice_text_mirror  # attachments only
             if not response:
                 logger.debug("[%s] Handler returned empty/None response for %s", self.name, event.source.chat_id)
             else:
@@ -4390,16 +4320,16 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 if text_content or extracted.images or extracted.media_files or extracted.local_files \
                         or _tts_paths or _tts_caption_delivered:
                     self.pause_typing_for_chat(event.source.chat_id)
-                if text_content and not _tts_caption_delivered:
+                if text_content and not _tts_caption_delivered and not voice_only:
                     await self._send_final_text(
                         event, session_key, text_content, _final_thread_metadata,
                         is_ephemeral_response, _ephemeral_ttl, _record_delivery)
                 await self._deliver_attachments(
                     event, extracted, _final_thread_metadata,
-                    anything_sent=delivery_attempted or _tts_caption_delivered,
+                    anything_sent=delivery_attempted or _tts_caption_delivered or voice_only,
                     record_delivery=_record_delivery)
             await self._release_turn_marker(event)
-            processing_ok = delivery_succeeded if delivery_attempted else not bool(response)
+            processing_ok = delivery_succeeded if delivery_attempted else (not response or voice_only)
             # Clean up the per-turn streaming-TTS flag.
             self._streaming_tts_completed_turns.discard(self._streaming_tts_turn_key(
                 session_key, getattr(interrupt_event, "_hermes_run_generation", None),

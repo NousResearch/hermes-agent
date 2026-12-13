@@ -116,8 +116,9 @@ def _resolve_stt_client_config() -> dict[str, Any]:
     timeout_s = tc._config_number(_section(stt_config, "openai"), "timeout", 60.0)
 
     def direct(wire: str, base_url: Any, api_key: str, model: Any) -> dict[str, Any]:
+        # ``label``: the name the desktop's own STT errors give the provider (one source with the relay's).
         return _direct(wire, provider, base_url, api_key, model, language=language, timeout_s=timeout_s,
-                       hallucination_filter=stt_hallucination_filter())
+                       hallucination_filter=stt_hallucination_filter(), label=tc.stt_provider_label(provider))
 
     def env_base_url(env_var: str, default: str) -> str:
         from hermes_cli.config import get_env_value
@@ -198,9 +199,16 @@ def _resolve_tts_client_config() -> dict[str, Any]:
             speed = float(oai.get("speed", speed_default))
         except (TypeError, ValueError):
             speed = 1.0
+        instructions = tts_tool_openai.openai_tts_instructions(oai, model)
+        # A compatible server may stream PCM at another rate; the renderer plays it at this one
+        # unless the response reports its own, as the server's streaming path does.
+        rate = str(oai.get("pcm_sample_rate", "")).strip()
         return _direct(TTS_WIRE_OPENAI, "openai", base_url, api_key, model,
-                       voice=oai.get("voice") or tts_tool_openai.DEFAULT_OPENAI_VOICE, speed=speed,
-                       extra_body=tts_tool_openai._openai_extra_body(oai),
+                       pcm_sample_rate=int(rate) if rate.isdigit() and int(rate) > 0 else None,
+                       voice=oai.get("voice") or tts_tool_openai.default_openai_voice(
+                           model, base_url, is_managed=is_managed and not config_base), speed=speed,
+                       extra_body={**tts_tool_openai._openai_extra_body(oai),
+                                   **({"instructions": instructions} if instructions else {})},
                        min_len=min_len)
     if provider == "elevenlabs":
         api_key = tts._resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")
@@ -251,9 +259,11 @@ def resolve_client_voice_config(client_direct: bool = True) -> dict[str, Any]:
                 out[key] = _relay("resolution error")
     # Live dictation always goes through the host's /api/audio/transcribe-stream socket (keys stay
     # server-side), independent of client_direct; the verdict above remains the blob fallback.
+    # `streaming_conversation` is the same wire for Voice Chat, gated by voice.streaming_stt.
     from speech.transcription.streaming import streaming_available
     try:
         out["stt"]["streaming"] = streaming_available()
+        out["stt"]["streaming_conversation"] = streaming_available(purpose="conversation")
     except Exception:
         logger.debug("live STT capability probe failed", exc_info=True)
     return out

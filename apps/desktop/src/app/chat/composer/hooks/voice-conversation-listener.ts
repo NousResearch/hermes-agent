@@ -1,0 +1,181 @@
+// The listening half of a Voice Chat: one shared mic for the whole
+// conversation, a live-STT stream per spoken turn, the adaptive end-of-turn
+// hold, and per-turn timing marks. useVoiceConversation owns the turn loop;
+// this owns what the loop hears and how fast it knows a turn is over.
+
+import { atom, type WritableAtom } from 'nanostores'
+
+import type { ResolvedOwner } from '@/hermes'
+import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
+import { endpointHoldMs } from '@/lib/voice-endpointing'
+import type { SharedMic } from '@/lib/voice-shared-mic'
+import { isVoiceStopCommand } from '@/lib/voice-stop-word'
+import { beginVoiceTurnTiming, markVoiceTiming, type VoiceTurnTiming } from '@/lib/voice-timing'
+import { startUtteranceStream, type UtteranceStream } from '@/lib/voice-utterance-stream'
+import { $voiceEndpointMaxMs, $voiceEndpointMs, $voiceSilenceMs, $voiceSilenceOverrideMs } from '@/store/voice-prefs'
+
+import { type MicRecorderErrorCopy, openSharedMic } from './use-mic-recorder'
+
+/** One listening take (a normal turn or a barge capture). */
+export interface ListenTake {
+  timing: VoiceTurnTiming
+  /** Speech onset: opens the live-STT stream (with pre-roll) when available. */
+  speechStarted: () => void
+  /** Live PCM from the shared mic while the take runs. */
+  pushPcm: (chunk: ArrayBuffer) => void
+  /** Quiet (ms) that ends this take, re-read every meter frame. */
+  holdMs: () => number
+  /** End of turn: the live final transcript, or null to transcribe the clip. */
+  finish: () => Promise<null | string>
+  cancel: () => void
+}
+
+export interface ConversationListener {
+  /** Partial transcript of the turn being spoken ('' between turns). */
+  liveTranscript: WritableAtom<string>
+  /** Resolve whether this conversation's owner has a live-STT wire. */
+  probeStreaming: (owner: ResolvedOwner) => void
+  ensureMic: (copy: MicRecorderErrorCopy, isCurrent: () => boolean) => Promise<SharedMic>
+  currentMic: () => null | SharedMic
+  releaseMic: () => void
+  beginTake: (owner: ResolvedOwner) => ListenTake
+}
+
+function legacyHold(): number {
+  return $voiceSilenceMs.get()
+}
+
+export function createConversationListener(): ConversationListener {
+  const liveTranscript = atom('')
+  let mic: null | SharedMic = null
+  let opening: null | Promise<SharedMic> = null
+  let streaming = false
+  let probe = 0
+
+  const releaseMic = () => {
+    opening = null
+    mic?.release()
+    mic = null
+  }
+
+  const ensureMic: ConversationListener['ensureMic'] = async (copy, isCurrent) => {
+    if (mic && !mic.failed) {
+      return mic
+    }
+
+    // A dead meter is not recovered in place: a fresh graph is what the old
+    // per-turn reopen gave a device that hiccuped.
+    releaseMic()
+    const pending = openSharedMic(copy, isCurrent)
+    opening = pending
+    const opened = await pending
+
+    if (opening !== pending) {
+      opened.release()
+      throw new DOMException('Capture cancelled', 'AbortError')
+    }
+
+    opening = null
+    mic = opened
+
+    return opened
+  }
+
+  const probeStreaming = (owner: ResolvedOwner) => {
+    const id = ++probe
+    streaming = false
+    void fetchVoiceClientConfigFor(owner)
+      .then(config => {
+        if (probe === id) {
+          streaming = Boolean(config?.stt.streaming_conversation)
+        }
+      })
+      .catch(() => undefined)
+  }
+
+  const beginTake = (owner: ResolvedOwner): ListenTake => {
+    const timing = beginVoiceTurnTiming()
+    let stream: null | UtteranceStream = null
+    let lastHold = legacyHold()
+    let done = false
+
+    liveTranscript.set('')
+
+    const holdMs = () => {
+      lastHold = stream
+        ? endpointHoldMs(stream.partial(), {
+            endpointMaxMs: $voiceEndpointMaxMs.get(),
+            endpointMs: $voiceEndpointMs.get(),
+            fixedMs: $voiceSilenceOverrideMs.get(),
+            isStopPhrase: isVoiceStopCommand
+          })
+        : legacyHold()
+
+      return lastHold
+    }
+
+    const close = () => {
+      done = true
+      liveTranscript.set('')
+    }
+
+    return {
+      timing,
+      speechStarted: () => {
+        markVoiceTiming(timing, 'speech_start')
+
+        const shared = mic
+
+        if (stream || done || !streaming || !shared || shared.sampleRate <= 0) {
+          return
+        }
+
+        stream = startUtteranceStream({
+          onPartial: text => {
+            if (!done) {
+              liveTranscript.set(text)
+            }
+          },
+          owner,
+          preRoll: shared.preRoll(),
+          sampleRate: shared.sampleRate
+        })
+      },
+      pushPcm: chunk => stream?.push(chunk),
+      holdMs,
+      finish: async () => {
+        const endpointAt = performance.now()
+        timing.holdMs = lastHold
+        markVoiceTiming(timing, 'speech_end', endpointAt - lastHold)
+        markVoiceTiming(timing, 'endpoint', endpointAt)
+        const active = stream
+        close()
+
+        if (!active) {
+          timing.stt = 'batch'
+
+          return null
+        }
+
+        const transcript = await active.finish()
+        timing.stt = transcript === null ? 'batch' : 'stream'
+
+        return transcript
+      },
+      cancel: () => {
+        stream?.cancel()
+        stream = null
+        close()
+      }
+    }
+  }
+
+  return {
+    beginTake,
+    currentMic: () => mic,
+    ensureMic,
+    liveTranscript,
+    probeStreaming,
+    releaseMic
+  }
+}

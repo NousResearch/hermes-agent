@@ -1,0 +1,21 @@
+name: stall-guard
+repo: https://github.com/npetroff24/hermes-plugin-stall-guard
+sha: d0a7f2d6dbd889ec0f1136898403dbddf13ea6ea
+subdir: ""
+description: "Nudges a turn that ends on a narrated next step instead of a tool call ('Собираю REPORT.md сейчас.', 'I will now write REPORT.md.'). Local rule-based detection: no model calls, no network, no egress. 25 language tables ship, ru/en verified on real session data. Disclosure — when a reply ends on an announced next step with no tool call, the plugin automatically continues the turn or queues an extra \"continue\" message (default up to 5 in a row per user turn), and each of those is an additional model call billed to the user's provider. Detection runs locally; no turn text leaves the machine."
+maintainer: npetroff24
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+version: "0.3.3"
+readme: true
+known_issues:
+  - "The pre_verify seam only fires in turns that actually edited files; the post_llm_call seam needs plugins.entries.stall-guard.allow_gateway_injection: true on gateway/desktop sessions."
+  - "Only ru and en are verified against real session data; the other 23 language tables are smoke-tested and off by default (config: languages)."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_verify
+    - post_llm_call
+  provides_middleware: []
+  requires_env: []

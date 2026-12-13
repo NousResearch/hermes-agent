@@ -42,6 +42,7 @@ _DEFAULT_DESCRIPTION = "Hermes Agent — a general-purpose agent reachable over 
 
 _ok = protocol.jsonrpc_result
 _err = protocol.jsonrpc_error
+_UNSAFE_CONTEXT_ID = "contextId may only contain ASCII letters, digits, '-' and '_'. Omit contextId to start a new conversation."
 
 # (adapter handler, v1.0 PascalCase method per §5.3/§9.4, *legacy slash aliases still accepted)
 _METHOD_TABLE = (
@@ -169,6 +170,10 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
             self._error(403, None, protocol.ERR_UNAUTHORIZED,
                         "Host must be a loopback name or the A2A_PUBLIC_URL host (no A2A token configured)")
             return False
+        if adapter._security_context.localhost_only() and (
+                refusal := security.other_user_refusal(self.client_address, self.server.server_address)):
+            self._error(403, None, protocol.ERR_UNAUTHORIZED, refusal)
+            return False
         return True
 
     def log_message(self, format, *args):
@@ -264,14 +269,16 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
                     protocol.metrics.rate_limit_triggers += 1
                 return self._error(http, req_id, code, msg)
         agent = route["agent"]
+        # Messages read and write this profile's conversation logs; this thread carries no profile scope.
+        scope = adapter._scope_ctx.copy()
         if handler_name == "_rpc_message_send":
-            self._json(200, adapter._rpc_message_send(req_id, params, identity, agent=agent, v1_response=is_v1))
+            self._json(200, scope.run(adapter._rpc_message_send, req_id, params, identity, agent=agent, v1_response=is_v1))
         elif handler_name == "_rpc_message_stream":
-            adapter._rpc_message_stream(self, req_id, params, identity, agent=agent)
+            scope.run(adapter._rpc_message_stream, self, req_id, params, identity, agent=agent)
         elif handler_name == "_rpc_tasks_subscribe":
-            adapter._rpc_tasks_subscribe(self, req_id, params, agent=agent)
-        else:  # plain JSON task / push-config queries
-            self._json(200, getattr(adapter, handler_name)(req_id, params, agent=agent))
+            adapter._rpc_tasks_subscribe(self, req_id, params, agent=agent, peer=identity)
+        else:  # plain JSON task / push-config queries, scoped to the caller's own tasks
+            self._json(200, getattr(adapter, handler_name)(req_id, params, agent=agent, peer=identity))
 
 
 class A2AAdapter(BasePlatformAdapter):
@@ -316,6 +323,10 @@ class A2AAdapter(BasePlatformAdapter):
         self._active_tasks: set[str] = set()
         # Admission ids this process already forwarded; a resend of one is a retry, not a new turn.
         self._forwarded_inputs: OrderedDict[str, None] = OrderedDict()
+        # contextId -> owner key, so two clients naming one new contextId cannot both be admitted
+        # before either one's stamp reaches the conversation log.
+        self._context_owners: OrderedDict[str, str] = OrderedDict()
+        self._context_owners_lock = threading.Lock()
         self._pending_lock = threading.Lock()
 
     @property
@@ -532,6 +543,32 @@ class A2AAdapter(BasePlatformAdapter):
         with self._pending_lock:
             self._forwarded_inputs.pop(input_id, None)
 
+    _MAX_CONTEXT_OWNERS = 10000
+
+    def _claim_context(self, context_id: str, owner: str, *, record: bool) -> Optional[str]:
+        """None when ``owner`` may use ``context_id``: it already owns it, or nobody does and its
+        claim is now on disk (with ``record``; without, an unowned context is used as it is).
+        Otherwise the rejection text. Check and claim are one step under the lock, and the cache
+        only holds owners already in the log (or, without ``record``, the one owner every caller
+        shares), so evicting one loses nothing."""
+        with self._context_owners_lock:
+            held = self._context_owners.get(context_id)
+            if held is None:
+                try:
+                    held = protocol.context_owner(context_id)
+                    if held is None:
+                        if record:
+                            protocol.stamp_owner(context_id, owner)
+                        held = owner
+                except (OSError, ValueError):
+                    logger.warning("A2A: owner of context %s unreadable or unrecordable; refusing", context_id, exc_info=True)
+                    return "This conversation is unavailable right now. Omit contextId to start a new one."
+            self._context_owners[context_id] = held
+            self._context_owners.move_to_end(context_id)
+            while len(self._context_owners) > self._MAX_CONTEXT_OWNERS:
+                self._context_owners.popitem(last=False)
+        return None if held == owner else "This contextId belongs to another client. Omit contextId to start a new conversation."
+
     def _pop_pending(self, task_id: str) -> None:
         with self._pending_lock:
             self._active_tasks.discard(task_id)
@@ -561,6 +598,10 @@ class A2AAdapter(BasePlatformAdapter):
         row = agent or self._agents[""]
         return (str(row.get("slug") or ""), str(row.get("tenant") or ""))
 
+    def _task_scope(self, agent: Optional[dict], peer: str) -> tuple[str, str, str]:
+        """(slug, tenant, owner): what a request from ``peer`` may see of the task store."""
+        return (*self._scope_for_agent(agent), self._security_context.owner_key(peer))
+
     def _end_task(self, rec: dict, state: str, text: str, stored_reply: str = "") -> tuple[dict, None]:
         """Complete a task immediately (rejected / not ready) and build its terminal Task."""
         self.tasks.complete(rec["task_id"], state, stored_reply)
@@ -575,10 +616,22 @@ class A2AAdapter(BasePlatformAdapter):
         forwarded = not agent.get("local", True)
         message_id = protocol.extract_message_id(params) if forwarded else ""
         context_id = protocol.extract_context_id(params)
+        owner = self._security_context.owner_key(peer)
         if not context_id:
             # A retry of a first send repeats the messageId and omits the contextId it never received.
             scope = "\0".join((*self._scope_for_agent(agent), peer))
             context_id = protocol.message_context_id(scope, message_id) if message_id else protocol.new_context_id()
+        # Stateless checks come first, so a message refused by them reserves nothing. A named peer's
+        # context is its own conversation: another client naming that contextId would otherwise be
+        # dispatched into the same gateway session and read its history. Without named peers every
+        # caller is one owner: nothing new is claimed, but a context a named peer already owns
+        # (recorded while peer tokens were configured) stays theirs.
+        refusal = ("Empty task — nothing to do." if not text
+                   else _UNSAFE_CONTEXT_ID if not protocol.is_file_safe_context_id(context_id)
+                   else self._claim_context(context_id, owner, record=bool(self._security_context.peer_tokens)))
+        if refusal:
+            rec = self.tasks.create(protocol.new_task_id(), context_id, peer, *self._scope_for_agent(agent), owner=owner)
+            return self._end_task(rec, protocol.STATE_REJECTED, refusal)
         # A retry after a timeout must find its accepted work, not queue a second turn.
         input_id = ("a2a-msg:" + hashlib.sha256(f"{context_id}\0{message_id}".encode()).hexdigest()
                     if message_id else None)
@@ -591,22 +644,20 @@ class A2AAdapter(BasePlatformAdapter):
         turn = 0 if retry else self._turns.track(context_id)
         max_turns = protocol.max_pingpong_turns()
         rec = self.tasks.create(task_id, context_id, peer, *self._scope_for_agent(agent),
-                                input_id=(input_id or task_id) if forwarded else "")
-        if not retry and (turn > max_turns or not text):
+                                input_id=(input_id or task_id) if forwarded else "", owner=owner)
+        if not retry and turn > max_turns:
             self._forget_forwarded_input(input_id)
         if turn > max_turns:
             protocol.metrics.anti_loop_triggers += 1
             logger.warning("A2A: anti-loop triggered for context %s (turn %d > %d)", context_id, turn, max_turns)
             return self._end_task(rec, protocol.STATE_REJECTED, f"Anti-loop protection: context {context_id} exceeded "
                                   f"{max_turns} turns. Start a new context or increase A2A_MAX_PINGPONG_TURNS.")
-        if not text:
-            return self._end_task(rec, protocol.STATE_REJECTED, "Empty task — nothing to do.")
         framed = security.wrap_inbound(peer, text)
         security.audit("inbound", peer, task_id, text)
         if not retry:
             protocol.persist_message(context_id, "user", text, task_id, input_id=input_id or "")
             protocol.metrics.inbound_total += 1
-        self._register_inline_push(task_id, params, agent=agent)
+        self._register_inline_push(task_id, params, agent=agent, peer=peer)
         if forwarded:
             self._activate_task(task_id)
             try:
@@ -767,14 +818,14 @@ class A2AAdapter(BasePlatformAdapter):
                 self._finalize_task(pending, protocol.STATE_FAILED, "[client disconnected]")
             logger.debug("A2A: stream client disconnected")
 
-    def _rpc_tasks_subscribe(self, handler, req_id: Any, params: dict, agent: Optional[dict] = None) -> None:
+    def _rpc_tasks_subscribe(self, handler, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> None:
         """Reconnect to an existing task's stream (v1.0 SubscribeToTask)."""
-        task_id, rec, error = self._find_task(req_id, params, agent)
+        task_id, rec, error = self._find_task(req_id, params, agent, peer)
         if error or rec is None:
             return handler._json(200, error or _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"task not found: {task_id}"))
         self._sse_headers(handler)
         try:
-            if (fut := self.tasks.watch(task_id, *self._scope_for_agent(agent))) is None:
+            if (fut := self.tasks.watch(task_id, *self._task_scope(agent, peer))) is None:
                 return self._sse_write(handler, protocol.sse_done())
             state, reply = self._await_future(fut, time.time() + _reply_timeout(), self._keepalive(handler),
                                               (rec["state"], rec.get("reply", "")))
@@ -782,30 +833,30 @@ class A2AAdapter(BasePlatformAdapter):
         except (BrokenPipeError, ConnectionResetError):
             logger.debug("A2A: subscribe client disconnected")
 
-    def _find_task(self, req_id: Any, params: dict, agent: Optional[dict]) -> tuple[str, Optional[dict], Optional[dict]]:
-        """(task_id, record, None) for a visible task, else (task_id, None, jsonrpc_error)."""
+    def _find_task(self, req_id: Any, params: dict, agent: Optional[dict], peer: str) -> tuple[str, Optional[dict], Optional[dict]]:
+        """(task_id, record, None) for a task visible to ``peer``, else (task_id, None, jsonrpc_error)."""
         task_id = str(params.get("taskId") or params.get("id") or "")
-        rec = self.tasks.get(task_id, *self._scope_for_agent(agent))
+        rec = self.tasks.get(task_id, *self._task_scope(agent, peer))
         return task_id, rec, None if rec else _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"task not found: {task_id}")
 
-    def _rpc_tasks_get(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
-        _task_id, rec, error = self._find_task(req_id, params, agent)
+    def _rpc_tasks_get(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
+        _task_id, rec, error = self._find_task(req_id, params, agent, peer)
         return error or _ok(req_id, protocol.TaskStore.to_task(rec))
 
-    def _rpc_tasks_list(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
+    def _rpc_tasks_list(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
         offset = _to_int(params.get("pageToken") or 0, 0)
         page_size = _to_int(params.get("pageSize") or 50, 50)
-        agent_slug, tenant = self._scope_for_agent(agent)
+        agent_slug, tenant, owner = self._task_scope(agent, peer)
         recs, next_offset, total = self.tasks.list(
             context_id=str(params.get("contextId") or ""), state=str(params.get("status") or params.get("state") or ""),
-            page_size=page_size, offset=max(0, offset), agent_slug=agent_slug, tenant=tenant, with_total=True)
+            page_size=page_size, offset=max(0, offset), agent_slug=agent_slug, tenant=tenant, with_total=True, owner=owner)
         include_artifacts = bool(params.get("includeArtifacts", False))
         return _ok(req_id, {"tasks": [protocol.TaskStore.to_task(r, include_artifacts=include_artifacts) for r in recs],
                             "nextPageToken": str(next_offset) if next_offset else "",
                             "pageSize": max(1, min(page_size, 100)), "totalSize": total})
 
-    def _rpc_tasks_cancel(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
-        task_id, rec, error = self._find_task(req_id, params, agent)
+    def _rpc_tasks_cancel(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
+        task_id, rec, error = self._find_task(req_id, params, agent, peer)
         if error or rec is None:
             return error or _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"task not found: {task_id}")
         if rec["state"] in protocol.TERMINAL_STATES:
@@ -813,42 +864,42 @@ class A2AAdapter(BasePlatformAdapter):
         self.tasks.complete(task_id, protocol.STATE_CANCELED, "")
         self._turns.reset(rec["context_id"])
         self._resolve_task(task_id, protocol.STATE_CANCELED, "")
-        rec = self.tasks.get(task_id, *self._scope_for_agent(agent)) or rec
+        rec = self.tasks.get(task_id, *self._task_scope(agent, peer)) or rec
         return _ok(req_id, protocol.TaskStore.to_task(rec))
 
-    def _register_inline_push(self, task_id: str, params: dict, agent: Optional[dict] = None) -> None:
+    def _register_inline_push(self, task_id: str, params: dict, agent: Optional[dict] = None, peer: str = "") -> None:
         """v1.0: message/send can carry configuration.taskPushNotificationConfig."""
         cfg = (params.get("configuration") or {}).get("taskPushNotificationConfig") or {}
         url = (cfg.get("url") or (cfg.get("pushNotificationConfig") or {}).get("url") or "") if isinstance(cfg, dict) else ""
         if url:
-            self.tasks.set_push_config(task_id, str(url), *self._scope_for_agent(agent))
+            self.tasks.set_push_config(task_id, str(url), *self._task_scope(agent, peer))
 
-    def _rpc_push_config_create(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
+    def _rpc_push_config_create(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
         task_id = str(params.get("taskId") or "")
         url = str((params.get("pushNotificationConfig") or params.get("config") or {}).get("url") or "")
         if not task_id or not url:
             return _err(req_id, protocol.ERR_INVALID_PARAMS, "taskId and pushNotificationConfig.url required")
-        stored = self.tasks.set_push_config(task_id, url, *self._scope_for_agent(agent))
+        stored = self.tasks.set_push_config(task_id, url, *self._task_scope(agent, peer))
         return _ok(req_id, stored) if stored is not None else _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"task not found: {task_id}")
 
-    def _push_config_op(self, req_id: Any, params: dict, agent: Optional[dict], op, render) -> dict:
-        """Shared get/list/delete: ``op(task_id, config_id, slug, tenant)`` falsy => not found."""
+    def _push_config_op(self, req_id: Any, params: dict, agent: Optional[dict], peer: str, op, render) -> dict:
+        """Shared get/list/delete: ``op(task_id, config_id, slug, tenant, owner)`` falsy => not found."""
         task_id = str(params.get("taskId") or "")
         if not task_id:
             return _err(req_id, protocol.ERR_INVALID_PARAMS, "taskId required")
-        found = op(task_id, str(params.get("id") or params.get("configId") or ""), *self._scope_for_agent(agent))
+        found = op(task_id, str(params.get("id") or params.get("configId") or ""), *self._task_scope(agent, peer))
         return _ok(req_id, render(found)) if found else _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"push config not found for task: {task_id}")
 
-    def _rpc_push_config_get(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
-        return self._push_config_op(req_id, params, agent, self.tasks.get_push_config, lambda cfg: cfg)
+    def _rpc_push_config_get(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
+        return self._push_config_op(req_id, params, agent, peer, self.tasks.get_push_config, lambda cfg: cfg)
 
-    def _rpc_push_config_list(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
+    def _rpc_push_config_list(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
         # An empty list is a valid (non-error) result, hence the ``or [[]]`` sentinel through the shared op.
-        return self._push_config_op(req_id, params, agent, lambda tid, _cid, *scope: self.tasks.list_push_configs(tid, *scope) or [[]],
+        return self._push_config_op(req_id, params, agent, peer, lambda tid, _cid, *scope: self.tasks.list_push_configs(tid, *scope) or [[]],
                                     lambda found: {"configs": [c for c in found if c], "nextPageToken": ""})
 
-    def _rpc_push_config_delete(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
-        return self._push_config_op(req_id, params, agent, self.tasks.delete_push_config, lambda _: {"deleted": True})
+    def _rpc_push_config_delete(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
+        return self._push_config_op(req_id, params, agent, peer, self.tasks.delete_push_config, lambda _: {"deleted": True})
 
     def _send_push_notification(self, task_id: str, context_id: str, reply: str, state: str) -> None:
         """POST a v1.0 StreamResponse payload to the task's registered callback (SSRF-checked URL)."""

@@ -280,6 +280,29 @@ def test_single_profile_credential_chores_run_once_against_the_process_home(two_
     assert {k: [h for h, _ in v] for k, v in seen.items()} == {"curator": [a.name]}
 
 
+def test_multiplexed_checkpoint_prune_tick_prunes_every_served_profile_store(two_homes, monkeypatch):
+    """Each served store is pruned once over 60 ticks under its OWN ``checkpoints:`` config (#145267)."""
+    from agent.checkpoints import maintenance
+    from agent.secret_scope import set_multiplex_active
+
+    a, b = two_homes
+    for home, days in ((a, 7), (b, 3)):
+        (home / "checkpoints").mkdir()
+        (home / "config.yaml").write_text(
+            f"checkpoints:\n  auto_prune: true\n  retention_days: {days}\n", encoding="utf-8")
+    pruned: list = []
+    monkeypatch.setattr(maintenance, "prune_checkpoints", lambda *, retention_days, checkpoint_base, **_: (
+        pruned.append((checkpoint_base, retention_days)) or dict.fromkeys(("deleted_orphan", "deleted_stale"), 0)))
+
+    set_multiplex_active(True)
+    try:
+        _run_60_ticks(SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True)))
+    finally:
+        set_multiplex_active(False)
+
+    assert pruned == [(a / "checkpoints", 7), (b / "checkpoints", 3)]
+
+
 def test_multiplexed_plugin_update_check_visits_every_served_profiles_plugins(two_homes, monkeypatch):
     """The plugin update check runs once per served profile, against THAT profile's plugins dir
     and marker, under that profile's ``plugins:`` config. Unscoped it checked the launch home's

@@ -459,15 +459,19 @@
   }
 }
 
-/* Touch: the strip shows its line at rest and takes a full touch target around it. */
+/* Touch: the strip shows its line at rest and takes a full touch target of its own, reserved
+   under Pinned's rows. A centred 44px halo on the 8px gap would reach up into the last row (and
+   its ellipsis) and down into Agents' caption (and its plus); the padding gives the sash its own
+   strip instead, so the target touches neither. Pinned measures the strip as part of its saved
+   height, so the column still stops where it looks like it stops. */
 @media (hover: none), (pointer: coarse) {
-  .portal-sidebar .portal-pinned-resize::before {
-    position: absolute;
-    inset-inline: 0;
-    top: 50%;
+  .portal-sidebar [data-slot='pinned-section'][data-open='true'] {
+    padding-block-end: var(--portal-touch-target);
+  }
+
+  .portal-sidebar .portal-pinned-resize {
+    bottom: 0;
     height: var(--portal-touch-target);
-    content: '';
-    transform: translateY(-50%);
   }
 
   .portal-sidebar .portal-pinned-resize::after {

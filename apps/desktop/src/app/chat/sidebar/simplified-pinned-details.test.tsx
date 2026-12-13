@@ -5,19 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
-import * as preferences from '@/store/agent-sidebar-preferences'
+import { $portalPinnedSectionOpen, $portalPinnedShowDetails } from '@/store/agent-sidebar-preferences'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { SimplifiedPinnedSessions } from './simplified-pinned-sessions'
 import { sessionRowKey } from './simplified-session-identity'
 import { sessionAgentLabeler, type SimplifiedAgent } from './use-simplified-agents'
 
-type BooleanAtom = { get: () => boolean; set: (value: boolean) => void }
-
 const STORAGE_KEY = 'hermes.desktop.portalSidebar.pinnedDetails.global.v1'
-
-// Read through the module namespace so the file still loads where the preference does not exist.
-const showDetailsOf = (module: object) => Reflect.get(module, '$portalPinnedShowDetails') as BooleanAtom | undefined
 
 const noop = () => {}
 
@@ -66,8 +61,8 @@ const rowDetails = () =>
 
 describe('Pinned eye: agent and machine on each row', () => {
   beforeEach(() => {
-    preferences.$portalPinnedSectionOpen.set(true)
-    showDetailsOf(preferences)?.set(true)
+    $portalPinnedSectionOpen.set(true)
+    $portalPinnedShowDetails.set(true)
   })
 
   afterEach(() => {
@@ -92,15 +87,19 @@ describe('Pinned eye: agent and machine on each row', () => {
   })
 
   it('starts shown, restores a hidden choice, and only an explicit false hides', async () => {
+    // A fresh module reads the storage this app instance would see on its next launch; the import
+    // must be dynamic because resetModules only reaches modules imported after it.
+    const freshDetails = async () => (await import('@/store/agent-sidebar-preferences')).$portalPinnedShowDetails.get()
+
     vi.resetModules()
-    expect(showDetailsOf(await import('@/store/agent-sidebar-preferences'))?.get()).toBe(true)
+    expect(await freshDetails()).toBe(true)
 
     localStorage.setItem(STORAGE_KEY, 'false')
     vi.resetModules()
-    expect(showDetailsOf(await import('@/store/agent-sidebar-preferences'))?.get()).toBe(false)
+    expect(await freshDetails()).toBe(false)
 
     localStorage.setItem(STORAGE_KEY, 'garbage')
     vi.resetModules()
-    expect(showDetailsOf(await import('@/store/agent-sidebar-preferences'))?.get()).toBe(true)
+    expect(await freshDetails()).toBe(true)
   })
 })

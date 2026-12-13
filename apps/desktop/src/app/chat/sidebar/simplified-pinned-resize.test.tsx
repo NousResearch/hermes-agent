@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import type { ComponentProps } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
-import * as preferences from '@/store/agent-sidebar-preferences'
+import { $portalPinnedSectionHeight, $portalPinnedSectionOpen } from '@/store/agent-sidebar-preferences'
 
 import { SimplifiedPinnedSessions } from './simplified-pinned-sessions'
 
+vi.mock('@/components/ui/tooltip', () => ({
+  Tip: ({ children, disabled }: { children: ReactNode; disabled?: boolean }) => (
+    <div data-disabled={disabled ? 'true' : 'false'}>{children}</div>
+  )
+}))
+
 vi.mock('./simplified-session-list', () => ({
+  FOCUSED_ELSEWHERE: '\u0000focused-elsewhere',
   SimplifiedSessionList: () => (
     <ul data-testid="pinned-rows">
       <li className="portal-session-row">Chat</li>
@@ -17,11 +24,8 @@ vi.mock('./simplified-session-list', () => ({
 }))
 
 type Props = ComponentProps<typeof SimplifiedPinnedSessions>
-type HeightAtom = { get: () => null | number; set: (value: null | number) => void }
 
-// Read through the namespace so this file still loads where the preference does not exist.
-const pinnedHeight = () => Reflect.get(preferences, '$portalPinnedSectionHeight') as HeightAtom | undefined
-const saved = () => pinnedHeight()?.get()
+const saved = () => $portalPinnedSectionHeight.get()
 
 // The Webapp at 125%: a box measures 1.25× its CSS height and the pointer moves in screen pixels.
 const SCALE = 1.25
@@ -84,11 +88,12 @@ const release = () => fireEvent.pointerUp(window, { pointerId: 1 })
 
 describe('Pinned ↔ Agents divider', () => {
   beforeEach(() => {
-    preferences.$portalPinnedSectionOpen.set(true)
-    pinnedHeight()?.set(null)
+    $portalPinnedSectionOpen.set(true)
+    $portalPinnedSectionHeight.set(null)
     window.document.documentElement.style.setProperty('--browser-ui-scale', String(SCALE))
     frames.length = 0
     vi.stubGlobal('requestAnimationFrame', (paint: FrameRequestCallback) => frames.push(paint))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
   })
 
   afterEach(() => {
@@ -182,9 +187,68 @@ describe('Pinned ↔ Agents divider', () => {
     expect(section().style.maxHeight).toBe('')
   })
 
+  it('stops at Pinned’s own content when the rows run out before Agents does', () => {
+    renderColumn()
+    box(section().querySelector('.portal-section-scroll'), { scrollHeight: 150 })
+
+    press(100)
+    moveTo(2000)
+
+    // Caption plus the rows' scroll height, not the taller Agents floor.
+    expect(section().style.maxHeight).toBe(`${CAPTION_PX + 150}px`)
+    release()
+    expect(saved()).toBe(CAPTION_PX + 150)
+  })
+
+  it('Backspace returns to the stock cap the same way Delete does', () => {
+    renderColumn()
+    fireEvent.focus(handle())
+    fireEvent.keyDown(handle(), { key: 'End' })
+    expect(saved()).toBe(STOP_PX)
+
+    fireEvent.keyDown(handle(), { key: 'Backspace' })
+
+    expect(saved()).toBeNull()
+    expect(section().style.maxHeight).toBe('')
+  })
+
+  it('commits the preview when focus leaves the window or the pointer capture is lost', () => {
+    renderColumn()
+
+    press(100)
+    moveTo(140)
+    fireEvent(handle(), new Event('lostpointercapture'))
+
+    expect(saved()).toBe(PINNED_PX + (140 - 100) / SCALE)
+
+    press(100)
+    moveTo(120)
+    fireEvent.blur(window)
+
+    expect(saved()).toBe(PINNED_PX + (120 - 100) / SCALE)
+  })
+
+  it('keeps the sash tooltip shut for the whole drag, including Escape and cancel', () => {
+    renderColumn()
+    const tip = () => handle().parentElement as HTMLElement
+    expect(tip().getAttribute('data-disabled')).toBe('false')
+
+    press(100)
+    expect(tip().getAttribute('data-disabled')).toBe('true')
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(tip().getAttribute('data-disabled')).toBe('false')
+
+    press(100)
+    expect(tip().getAttribute('data-disabled')).toBe('true')
+
+    fireEvent.pointerCancel(window, { pointerId: 1 })
+    expect(tip().getAttribute('data-disabled')).toBe('false')
+  })
+
   it('stands down while Pinned is collapsed, even with a height dragged earlier', () => {
-    pinnedHeight()?.set(320)
-    preferences.$portalPinnedSectionOpen.set(false)
+    $portalPinnedSectionHeight.set(320)
+    $portalPinnedSectionOpen.set(false)
     render(<SimplifiedPinnedSessions {...({ sessions: [] } as unknown as Props)} />)
 
     expect(screen.queryByTestId('portal-pinned-resize')).toBeNull()

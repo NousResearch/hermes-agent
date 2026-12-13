@@ -38,14 +38,17 @@ function pinnedBounds(section: HTMLElement): PinnedBounds {
   const caption = section.querySelector<HTMLElement>('.portal-section-header')?.offsetHeight ?? 0
   const firstRow = section.querySelector<HTMLElement>('.portal-section-scroll .portal-session-row')?.offsetHeight ?? 0
   const scroller = section.querySelector<HTMLElement>('.portal-section-scroll')
-  const content = scroller?.scrollHeight ? caption + scroller.scrollHeight : Number.POSITIVE_INFINITY
+  // Touch gives the sash its own reserved strip under the rows (see the sidebar stylesheet), so a
+  // section height carries it. Desktop reserves nothing and every number below is unchanged.
+  const strip = Number.parseFloat(getComputedStyle(section).paddingBottom) || 0
+  const content = scroller?.scrollHeight ? caption + scroller.scrollHeight + strip : Number.POSITIVE_INFINITY
   const agents = section.parentElement?.querySelector<HTMLElement>("[data-slot='agent-section']")
 
   const room = agents
     ? Math.max(0, agents.offsetHeight - (Number.parseFloat(getComputedStyle(agents).minHeight) || 0))
     : Number.POSITIVE_INFINITY
 
-  const min = Math.min(now, caption + firstRow || FALLBACK_MIN_PX)
+  const min = Math.min(now, (caption + firstRow || FALLBACK_MIN_PX) + strip)
 
   return { max: Math.max(min, Math.min(content, now + room)), min, now }
 }
@@ -87,6 +90,7 @@ interface ResizeHandleProps {
  *  stock cap. */
 function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps) {
   const [bounds, setBounds] = useState<null | PinnedBounds>(null)
+  const [dragging, setDragging] = useState(false)
   const endDragRef = useRef<(() => void) | null>(null)
   const settleFrameRef = useRef(0)
 
@@ -103,9 +107,12 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
     return next
   }, [sectionRef])
 
-  // The separator's values follow the section as the window or the list changes size.
+  // The separator's values follow the section as the window or the list changes size. The column
+  // is observed too: a window resize moves Agents' floor and Pinned's own content, neither of
+  // which changes the section's size when a saved height caps it.
   useEffect(() => {
     const section = sectionRef.current
+    const column = section?.parentElement ?? null
 
     measure()
 
@@ -116,6 +123,10 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
 
     if (section) {
       observer?.observe(section)
+
+      if (column) {
+        observer?.observe(column)
+      }
     }
 
     return () => {
@@ -134,6 +145,7 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
       }
 
       event.preventDefault()
+      setDragging(true)
       // A gesture that ended in the last frame must not strip this one's floor.
       cancelAnimationFrame(settleFrameRef.current)
 
@@ -170,6 +182,7 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
 
       const end = (commit: boolean) => {
         endDragRef.current = null
+        setDragging(false)
         window.removeEventListener('pointermove', move, true)
         window.removeEventListener('pointerup', onUp, true)
         window.removeEventListener('pointercancel', onCancel, true)
@@ -251,7 +264,7 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
   )
 
   return (
-    <Tip label={label}>
+    <Tip disabled={dragging} label={label}>
       <div
         aria-controls={sectionId}
         aria-keyshortcuts="Delete"
@@ -262,7 +275,10 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
         aria-valuenow={bounds ? clampTo(bounds, bounds.now) : undefined}
         className="portal-pinned-resize"
         data-testid="portal-pinned-resize"
-        onDoubleClick={() => $portalPinnedSectionHeight.set(null)}
+        onDoubleClick={() => {
+          $portalPinnedSectionHeight.set(null)
+          requestAnimationFrame(measure)
+        }}
         onFocus={measure}
         onKeyDown={onKeyDown}
         onPointerDown={start}

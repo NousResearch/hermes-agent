@@ -205,7 +205,7 @@ def _fp_into(value: Any, put: Any) -> None:
         raise ValueError("unfingerprintable message value")
 
 
-def _msg_pins(value: Any, pins: list) -> list:
+def _msg_pins(value: Any, pins: MemoPins) -> MemoPins:
     """Every string ``_msg_fingerprint`` keyed by id, in key order (only walked on a memo miss: a hit's
     entry already pins the very objects the key names)."""
     stack = [value]

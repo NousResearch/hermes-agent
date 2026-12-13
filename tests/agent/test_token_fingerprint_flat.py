@@ -44,7 +44,7 @@ def test_flat_key_equality_matches_reference_and_pins_match():
         flat.append(mm._msg_fingerprint(v))
         pins = []
         ref.append(_reference_fp(v, pins))
-        assert mm._msg_pins(v, []) == pins  # same strings, same order
+        assert mm._msg_pins(v, mm.MemoPins()) == pins  # same strings, same order
     by_flat, by_ref = {}, {}
     for i, (f, r) in enumerate(zip(flat, ref)):
         by_flat.setdefault(f, set()).add(i)

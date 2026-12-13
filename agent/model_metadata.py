@@ -2394,9 +2394,7 @@ def _estimate_message_tokens_cached(msg: Any, image_cost: int) -> int:
     if cached is not None:
         return cached[1] + cached[2] * image_cost + replay
     text, images = _compute()
-    pins = MemoPins()
-    _msg_pins(keyed, pins)
-    remember_message_tokens(key, (pins, text, images))
+    remember_message_tokens(key, (_msg_pins(keyed, MemoPins()), text, images))
     return text + images * image_cost + replay
 
 

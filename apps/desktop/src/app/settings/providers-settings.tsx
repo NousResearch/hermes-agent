@@ -271,7 +271,7 @@ function PortalOAuthPicker({
           )}
           {others.map(provider => (
             <div className="portal-provider-row" key={provider.id}>
-              <ProviderRow onSelect={select} provider={provider} />
+              <OtherProviderRow onSelect={select} profile={profile} provider={provider} />
             </div>
           ))}
           <div className="portal-provider-row">
@@ -428,7 +428,7 @@ function OAuthPicker({
         <>
           {connected.length > 0 && <GroupLabel>{p.otherProviders}</GroupLabel>}
           {others.map(p => (
-            <ProviderRow key={p.id} onSelect={select} provider={p} />
+            <OtherProviderRow key={p.id} onSelect={select} profile={profile} provider={p} />
           ))}
           <FireworksProviderRow onClick={onWantApiKey} />
           <OpenRouterProviderRow onClick={onWantApiKey} />
@@ -447,6 +447,33 @@ function OAuthPicker({
         </Button>
       )}
     </section>
+  )
+}
+
+/** A provider not connected here. A CLI provider that pools accounts still lists the ones it holds (all signed
+ *  out, say), so each keeps its Sign in again and Remove. */
+function OtherProviderRow({
+  onSelect,
+  profile,
+  provider
+}: {
+  onSelect: (provider: OAuthProvider) => void
+  profile?: ProfileScope
+  provider: OAuthProvider
+}) {
+  const redesign = usePortalShell()
+
+  if (!provider.cli_login?.accounts) {
+    return <ProviderRow onSelect={onSelect} provider={provider} />
+  }
+
+  return (
+    <div>
+      <ProviderRow onSelect={onSelect} provider={provider} />
+      <div className={cn(!redesign && 'px-3')}>
+        <CliLoginAccounts hideWhenEmpty profile={profile} provider={provider} />
+      </div>
+    </div>
   )
 }
 

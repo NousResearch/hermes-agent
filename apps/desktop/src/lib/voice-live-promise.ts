@@ -15,8 +15,9 @@ const PROMISE_MAX_WORDS = 16
 /** "Sure, " / "Okay. " openers; no leading quote, so a quoted word ("'Checking' is…") is not one. */
 const LEAD = String.raw`^(?:(?:sure|okay|ok|alright|all right|yes|yeah|yep|got it|great|right|of course)\b[\s,.!-]*)*`
 
-/** The work verbs of the persona's delegation policy. */
-const WORK = String.raw`(?:check|look|find|search|pull|grab|get|fetch|run|dig|take a look|compare|switch|swap|change|update|add|make|send|book|draft|write|save|set|schedule|remember|fix|open|start)`
+/** Looking something up or doing the asked-for work: what only Hermes can do. Not "switch to
+ *  Spanish", "remember that" or "make it simpler", which the voice does itself. */
+const WORK = String.raw`(?:check|look|find|search|pull|grab|fetch|dig|take a look|compare|add|run(?! (?:you|through)\b)|get(?! (?:this|that|it) (?:straight|right)\b))`
 
 const PROMISE_RE = new RegExp(
   [
@@ -24,18 +25,22 @@ const PROMISE_RE = new RegExp(
     String.raw`\b(?:i'?ll|i will|let me|let's|i'?m going to|i'?m gonna)\s+(?:just\s+|quickly\s+|go\s+(?:and\s+)?)?` + WORK + String.raw`\b`,
     // "Checking that now", "Okay, checking Rome", "Sure, looking it up", "On it."
     LEAD +
-      String.raw`(?:(?:checking|comparing)(?=\s+(?!is\b|means\b|was\b)\w|\W*$)|on it(?!')|(?:looking|pulling) (?:it|that|this|them|those) up|looking (?:into|for)|searching|grabbing|fetching)\b`,
+      String.raw`(?:(?:checking|comparing)(?=\s+(?!is\b|means\b|was\b|in\b)\w|\W*$)|on it(?!')|(?:looking|pulling) (?:it|that|this|them|those) up|looking (?:into|for)|searching|grabbing|fetching)\b`,
     // "One moment.", "Give me a sec", "Hang on."
-    LEAD + String.raw`(?:one|just a|give me a)\s+(?:moment|sec|second|minute)\b(?!\s+(?:is|means|was)\b)`,
-    LEAD + String.raw`(?:hang on|hold on)\b`
+    LEAD + String.raw`(?:one|just a|give me a)\s+(?:moment|sec|second|minute)\b(?!\s+(?:is|means|was|ago)\b)`,
+    LEAD + String.raw`(?:hang on|hold on)\b(?! to\b)`
   ].join('|'),
   'i'
 )
 
+/** A question back ("One second, did you mean Portland?") asks the user, and a promise followed by
+ *  its own answer ("Let me check: seven times eight is fifty-six.") kept it: neither waits on Hermes. */
+const NOT_WAITING_RE = /\?|:\s*\S/
+
 export function promisesWork(reply: string): boolean {
   const text = reply.replace(/\s+/g, ' ').trim().replace(/[’‘]/g, "'")
 
-  if (!text || text.split(' ').length > PROMISE_MAX_WORDS) {
+  if (!text || text.split(' ').length > PROMISE_MAX_WORDS || NOT_WAITING_RE.test(text)) {
     return false
   }
 

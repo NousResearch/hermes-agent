@@ -948,6 +948,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
 
     this.commentary.dispose()
+    // Nothing is handed to Hermes from a call that is hanging up (a recovery due inside the close).
+    this.utterances.dispose()
 
     if (!this.send({ type: 'session.close' })) {
       this.finish('close_requested', null)

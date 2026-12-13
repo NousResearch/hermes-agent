@@ -9,7 +9,7 @@ import { promisesWork } from './voice-live-promise'
 
 async function connected() {
   const sent: Record<string, unknown>[] = []
-  const delegations: Array<{ id: string; prompt: string; utterance?: number }> = []
+  const delegations: Array<{ aside?: boolean; id: string; prompt: string; utterance?: number }> = []
   const listeners: Record<string, (event: { data: string }) => void> = {}
 
   const channel = {
@@ -52,7 +52,8 @@ async function connected() {
           .filter(fragment => fragment.speaker === 'user')
           .map(fragment => fragment.text)
           .join(''),
-        utterance: options?.utterance
+        utterance: options?.utterance,
+        ...(options?.action === 'aside' && { aside: true })
       }),
     onError: () => undefined
   }
@@ -157,6 +158,54 @@ describe('GPT-Live: a promised hand-off it never opens', () => {
     expect(call.delegations[0].prompt).toContain('right now?')
   })
 
+  it('user words before the late hand-off still make one Hermes turn', async () => {
+    vi.useFakeTimers()
+    const call = await connected()
+
+    await smallTalkThenRequest(call)
+    call.voiceSays("Sure, I'll check that.")
+    await vi.advanceTimersByTimeAsync(3_100)
+    call.userSays('Thanks.')
+    await vi.advanceTimersByTimeAsync(800)
+    call.delegates('item_late')
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(call.delegations.filter(delegation => !delegation.aside).map(delegation => delegation.id)).toEqual([
+      'recovered_1'
+    ])
+  })
+
+  it('two late hand-offs for the recovered request both join it', async () => {
+    vi.useFakeTimers()
+    const call = await connected()
+
+    await smallTalkThenRequest(call)
+    call.voiceSays("Sure, I'll check that.")
+    await vi.advanceTimersByTimeAsync(3_100)
+    call.delegates('item_late')
+    await vi.advanceTimersByTimeAsync(1_500)
+    call.delegates('item_later')
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(call.delegations.map(delegation => delegation.id)).toEqual(['recovered_1'])
+    call.session.speak('recovered_1', 'Minus 12 and clear.')
+    const said = call.sent.filter(event => event.type === 'session.commentary.append').at(-1)
+    expect(said).toMatchObject({ delegation_id: 'item_later' })
+  })
+
+  it('a call hung up before the recovery is due hands nothing to Hermes', async () => {
+    vi.useFakeTimers()
+    const call = await connected()
+
+    await smallTalkThenRequest(call)
+    call.voiceSays("Sure, I'll check that.")
+    await vi.advanceTimersByTimeAsync(1_000)
+    call.session.close()
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    expect(call.delegations).toEqual([])
+  })
+
   it('a question the voice answers itself is never handed to Hermes', async () => {
     vi.useFakeTimers()
     const call = await connected()
@@ -229,7 +278,8 @@ const PROMISES = [
   'Looking into that now.',
   "Okay, I'll run the tests.",
   "Sure, I'll compare Lisbon, Madrid and Rome.",
-  'Okay, checking Rome.'
+  'Okay, checking Rome.',
+  "Sure, I'll add Berlin and compare all four."
 ]
 
 const ANSWERS = [
@@ -260,7 +310,39 @@ const ANSWERS = [
   'Do you want me to look that up?'
 ]
 
+// The independent review's probe of #168957 (most read as promises before): questions back,
+// promises the voice kept itself, and work the voice does without Hermes.
+const REVIEW_ANSWERS = [
+  'Hold on, are you asking about today or tomorrow?',
+  'One second, did you mean Portland, Oregon?',
+  'Let me get this straight: you want Rome first?',
+  'Let me check: seven times eight is fifty-six.',
+  "Sure, I'll make it simpler: a black hole is very dense.",
+  'Checking in on you!',
+  'Just a moment ago you said Rome.',
+  'Searching for words? Take your time.',
+  "Sure, I'll switch to Spanish.",
+  "Got it, I'll remember that.",
+  "Let me think... it's 3,776 m.",
+  'I can check that for you if you like?',
+  'Let me make sure I have this right.',
+  'Let me get that right, you said Tuesday.',
+  'Let me run you through it.',
+  'One minute is sixty seconds.',
+  'Hold on to that thought, it is a good one.',
+  "Okay, I'll keep it short.",
+  'Sure, I can look into that if you want?',
+  'Let me check, is that the one in Oregon?'
+]
+
+// Promises in another language are not recognised (the rule is English-only): no recovery, as before.
+const UNRECOGNISED = ['Claro, lo reviso ahora.', 'Je vais vérifier ça.', 'Okay, ich schaue nach.']
+
 describe('promisesWork', () => {
+  it.each([...REVIEW_ANSWERS, ...UNRECOGNISED])('reads %j as not waiting on Hermes', reply => {
+    expect(promisesWork(reply)).toBe(false)
+  })
+
   it.each(PROMISES)('reads %j as a promise of work', reply => {
     expect(promisesWork(reply)).toBe(true)
   })

@@ -1,0 +1,29 @@
+name: recruiter-tools
+title: Recruiter Tools
+repo: https://github.com/Tuik-AI/hermes-recruiter-tools
+sha: "96545cc0bbc397155f346a44e7741751d0fb46cb"
+version: "1.0.0"
+description: "End-to-end recruiting toolkit for Hermes Agent with 11 tools and 5 bundled skills: multi-format Job Description and CV ingestion (PDF, DOCX, DOC, RTF, CSV, XLSX, ZIP batches, scanned images, Google Docs), local SQLite talent pool, bidirectional candidate-to-job matching, and pure-Python DOCX/PDF/CSV Hiring Manager Briefs. Optional Gmail/Outlook CV pulling and outreach, Google Docs/Sheets export (via Composio), and LinkedIn candidate sourcing & cache-first contact enrichment (via treg.to) with built-in one-shot confirm_token gates before sending emails or spending data credits. Disclosure — roles, parsed candidate resumes, match scorecards, exports, and cache are stored locally in the active profile's plugin-data/recruiter-tools folder; PDF parsing optionally invokes local pdftotext/pdftoppm (without a shell); when optional API keys are configured, candidate/JD text may be sent to OpenRouter (extraction, rubric scoring, vision OCR), Composio (Gmail/Outlook/Google Workspace), or treg.to (paid LinkedIn search and email/phone enrichment, capped per call and optionally per day)."
+maintainer: Tuik-AI
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/Tuik-AI/hermes-recruiter-tools/blob/96545cc0bbc397155f346a44e7741751d0fb46cb/README.md
+image: https://raw.githubusercontent.com/Tuik-AI/hermes-recruiter-tools/96545cc0bbc397155f346a44e7741751d0fb46cb/assets/banner.png
+readme: true
+capabilities:
+  provides_tools:
+    - rc_role_manage
+    - rc_ingest_document
+    - rc_email_pull_cvs
+    - rc_match_candidates
+    - rc_linkedin_search
+    - rc_enrich_candidates
+    - rc_shortlist_manage
+    - rc_export_shortlist
+    - rc_email_outreach
+    - rc_integrations_status
+    - rc_connect_integration
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

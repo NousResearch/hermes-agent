@@ -3037,10 +3037,10 @@ def _salvage_or_refuse_grown_transcript(
     Compares like-for-like rough estimates; on growth tries one mechanical salvage pass, else treats the
     attempt as a refused no-op. Returns ``(compressed, None)`` to proceed or ``(None, prompt)`` when refused
     (caller releases the lease)."""
-    # Anti-growth guard at the COMMIT SITE: never persist a local summary that makes the transcript larger.
-    # Native checkpoints keep plaintext locally and shrink the wire via prune_pre_checkpoint_items, so exempt them.
-    if getattr(getattr(agent, "context_compressor", None), "_last_compress_native_checkpoint", False) is True:
-        agent.context_compressor._last_compress_native_checkpoint = False
+    # Anti-growth guard at the COMMIT SITE (in-place commits run before the gateway guard).
+    # Exempt newly attached native checkpoints: plaintext stays locally, while eligible replay shrinks the wire.
+    from agent.native_manual_compaction import has_new_native_compaction_checkpoint
+    if has_new_native_compaction_checkpoint(original_messages, compressed):
         return compressed, None
     _rough_in = estimate_messages_tokens_rough(original_messages)
     _rough_out = estimate_messages_tokens_rough(compressed)

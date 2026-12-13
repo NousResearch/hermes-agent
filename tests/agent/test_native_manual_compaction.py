@@ -178,9 +178,8 @@ def test_manual_native_compaction_preserves_plaintext_and_replays_checkpoint():
 
 
 def test_local_compress_followed_by_native_compress_commits_through_compress_context():
-    """Invariant (a): a prior local /compress <focus> followed by a plain native /compress on the
-    same agent must advance the working attempt generation and commit cleanly (not be rejected as
-    superseded)."""
+    """A prior local /compress <focus> followed by a plain native /compress on the same agent must
+    advance the working attempt generation and commit cleanly."""
     def fake_create(**_kwargs):
         return SimpleNamespace(
             status="completed",
@@ -283,8 +282,8 @@ def test_manual_native_compaction_falls_back_on_error_empty_or_failed_status():
 
 
 def test_manual_native_compaction_interrupts_stalled_stream_and_closes_it():
-    """Invariant (3): cancelling a stream that blocks without emitting further events closes the
-    stream via the guard watchdog and raises AuxiliaryExplicitCancellation promptly."""
+    """Cancelling a blocked stream closes it via the cancel watcher thread and raises
+    AuxiliaryExplicitCancellation promptly."""
     started = threading.Event()
     closed = threading.Event()
     cancel = threading.Event()
@@ -378,3 +377,42 @@ def test_native_manual_compaction_commits_with_real_session_db_without_would_gro
             for i in items
         )
 
+
+def test_manual_native_compaction_rejects_incomplete_and_guards_setup_and_slotted_engine():
+    # Incomplete response with partial checkpoint must fall back (None).
+    agent_incomplete = _make_agent(
+        responses_create=lambda **_kw: SimpleNamespace(
+            status="incomplete",
+            output=[SimpleNamespace(type="compaction", encrypted_content="partial_incomplete_blob")],
+        ),
+    )
+    assert try_native_manual_compaction(
+        agent_incomplete, _sample_messages(), system_message="Sys", force=True, focus_topic=None,
+    ) is None
+
+    # Setup/transport failure before responses.create must fall back (None), never raise.
+    agent_bad_transport = _make_agent()
+    agent_bad_transport._get_transport = lambda: (_ for _ in ()).throw(RuntimeError("transport broken"))
+    assert try_native_manual_compaction(
+        agent_bad_transport, _sample_messages(), system_message="Sys", force=True, focus_topic=None,
+    ) is None
+
+    # Slotted custom ContextEngine (no __dict__) must not crash inside wrap_compress_with_native_manual.
+    class _SlottedEngine:
+        __slots__ = ("called",)
+
+        def __init__(self):
+            self.called = False
+
+        def compress(self, msgs, **_kw):
+            self.called = True
+            return msgs
+
+    slotted = _SlottedEngine()
+    agent_slotted = _make_agent(compressor=slotted)
+    wrapped = wrap_compress_with_native_manual(
+        agent_slotted, slotted.compress, system_message="Sys", force=True, focus_topic=None,
+    )
+    out = wrapped(_sample_messages())
+    assert slotted.called is True
+    assert len(out) == 4

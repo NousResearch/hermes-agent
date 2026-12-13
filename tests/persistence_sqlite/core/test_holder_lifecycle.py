@@ -136,6 +136,33 @@ class TestAccountingQueueAcrossClose:
 
 
 class TestReadBarrierOnALoopThread:
+    def test_offloaded_read_preserves_barriers_and_restores_worker(self, holder):
+        from persistence.core.interactive_read import interactive_read, interactive_read_active
+
+        applier = _RecordingApplier()
+        set_token_delta_applier(applier)
+        expected = [_queue(holder, 0)]
+        try:
+            assert applier.entered.wait(5.0)
+            started = time.monotonic()
+            assert interactive_read(holder.flush_for_read) is False
+            assert time.monotonic() - started < 2.0
+            assert not interactive_read_active()
+
+            def nested():
+                assert interactive_read(holder.flush_for_read) is False
+                assert interactive_read_active()
+                assert holder.flush_token_counts(timeout=0.01) is False
+                raise LookupError
+
+            with pytest.raises(LookupError):
+                interactive_read(nested)
+            assert not interactive_read_active()
+        finally:
+            applier.gate.set()
+        assert holder.flush_for_read() is True
+        assert applier.applied == expected
+
     def test_a_read_on_a_loop_thread_never_waits_for_a_stuck_writer(self, holder):
         applier = _RecordingApplier()
         set_token_delta_applier(applier)

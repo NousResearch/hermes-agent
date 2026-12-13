@@ -148,3 +148,25 @@ async def test_omitted_resume_racing_a_delete_answers_not_found(tmp_path, monkey
     reply = await conn.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'session.resume',
                                  'params': {'session_id': ref.session_id, 'omit_messages': True}})
     assert reply['error']['data']['reason'] == 'not_found', reply
+
+
+@pytest.mark.asyncio
+async def test_omitted_resume_does_not_wait_for_token_accounting(tmp_path, monkeypatch):
+    import threading
+    from persistence.sqlite._holder import StoreHolder
+
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    _seed_compacted(authority.persistence, physical)
+    owner = threading.get_ident()
+    waits = []
+    original = StoreHolder.flush_token_counts
+
+    def record(self, timeout=5.0):
+        if threading.get_ident() != owner:
+            waits.append(timeout)
+        return original(self, timeout=timeout)
+
+    monkeypatch.setattr(StoreHolder, 'flush_token_counts', record)
+    result = await _resume(authority, actor, ref, omit_messages=True)
+    assert result['messages_omitted'] and result['todo_state']
+    assert waits and not any(waits), waits

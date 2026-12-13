@@ -433,7 +433,8 @@ class SessionAuthority:
             self.authorize(actor, ref, 'session:read')
             live = self.sessions[ref.session_id]
             fence = live.event_stream.durable_watermark()
-            facts = await asyncio.to_thread(self._read_attach, ref, live, history, prepared)
+            from persistence.core.interactive_read import interactive_read
+            facts = await asyncio.to_thread(interactive_read, self._read_attach, ref, live, history, prepared)
             # The last await before the join: the take-back of a chat a fresh launch was about to delete
             # never yields, so the viewer joins in the same loop step. A wait for a delete in flight
             # leaves the read stale: read again.

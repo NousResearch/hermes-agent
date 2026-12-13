@@ -158,7 +158,8 @@ async def _resume_transcript(authority, ref, snapshot, history, omit):
         return {'messages': history, 'message_count': len(history), 'todo_state': _todo_state_from_history(history)}
     from gateway.session_local_recovery import omitted_history_state
     # A delete committed since the attach is ``not_found``, as one during the attach is.
-    todo_state, count = await asyncio.to_thread(authority.unless_deleted, ref, partial(
+    from persistence.core.interactive_read import interactive_read
+    todo_state, count = await asyncio.to_thread(interactive_read, authority.unless_deleted, ref, partial(
         omitted_history_state, authority_persistence(authority), snapshot.transcript_target))
     return {'messages': [], 'messages_omitted': True, 'message_count': count, 'todo_state': todo_state}
 

@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Generator, Literal, Optional, Protocol, TypeVar, overload
 
 from hermes_constants import mkdir_under_hermes_home
+from persistence.core.interactive_read import interactive_read_active
 from persistence.core.io_guard import check_storage_io
 from persistence.sqlite._state.common import escape_like as _escape_like, stat_db_file_identity as _stat_db_file_identity
 from persistence.sqlite._state.holders import read_only_db_uri
@@ -1660,6 +1661,8 @@ class StoreHolder:
         behind another connection's write lock, and a gateway handler reading a session there would freeze
         every socket for up to the 5 s flush budget. That read sees totals stale by the queued deltas,
         which the next read picks up; write barriers keep calling ``flush_token_counts`` and still wait."""
+        if interactive_read_active():
+            return self.flush_token_counts(timeout=0.0)
         try:
             asyncio.get_running_loop()
         except RuntimeError:

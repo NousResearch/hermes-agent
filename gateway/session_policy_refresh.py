@@ -220,7 +220,8 @@ async def commit_refresh(authority, ref, *, mcp_only=False, adopt_only=False):
 async def _commit_refresh(authority, ref, mcp_only, adopt_only=False):
     from gateway.session_persistence import authority_persistence
     from gateway.session_runtime_workers import tracked_write
-    prepared = await asyncio.to_thread(_prepare, authority, ref.session_id, mcp_only, adopt_only)
+    from persistence.core.interactive_read import interactive_read
+    prepared = await asyncio.to_thread(interactive_read, _prepare, authority, ref.session_id, mcp_only, adopt_only)
     # An MCP-only refresh never runs follow_bot_chat: it neither settles nor commits an adoption, so it
     # leaves a pending one for the next open.
     pending = _pending_adoptions(authority) if not mcp_only else set()

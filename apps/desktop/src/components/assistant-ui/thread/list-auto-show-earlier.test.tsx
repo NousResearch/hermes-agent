@@ -458,3 +458,45 @@ describe('top-edge auto Show earlier', () => {
     expect(returnToLatest).toHaveBeenCalledOnce()
   })
 })
+
+describe('opening a long chat', () => {
+  it('keeps a reader who scrolls up while an older-history step is landing where they scrolled', () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrame = 1
+
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      frames.set(nextFrame, callback)
+
+      return nextFrame++
+    })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => void frames.delete(id))
+
+    const flushFrame = () => {
+      const due = [...frames.values()]
+      frames.clear()
+      due.forEach(callback => callback(performance.now()))
+    }
+
+    const { container } = render(<Harness messages={heavyTranscript(60)} />)
+    const viewport = container.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement
+    const groupsBefore = mountedGroups(container)
+
+    // One act = one React flush: the frames land the open at the bottom and
+    // start an older-history step, and the reader scrolls up before that
+    // step's commit is applied, as on a real open.
+    act(() => {
+      for (let frame = 0; frame < 6; frame += 1) {
+        flushFrame()
+      }
+
+      viewport.scrollTop = scrollHeightNow() - CLIENT_H - 1500
+      viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -1500 }))
+      viewport.dispatchEvent(new Event('scroll'))
+    })
+
+    expect(mountedGroups(container)).toBeGreaterThan(groupsBefore)
+    expect(scrollHeightNow() - CLIENT_H - viewport.scrollTop).toBe(1500)
+
+    vi.restoreAllMocks()
+  })
+})

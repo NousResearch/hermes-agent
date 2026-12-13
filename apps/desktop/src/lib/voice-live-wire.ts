@@ -109,7 +109,9 @@ function delegationCreated(event: WireEvent): WireEvent {
 
   // Only a cross-check for missing transcript words, never a request on the user's behalf.
   const handoffText = Array.isArray(item.content)
-    ? item.content.map(part => (part?.type === 'input_text' && typeof part.text === 'string' ? part.text : '')).join(' ')
+    ? item.content
+        .map(part => (part?.type === 'input_text' && typeof part.text === 'string' ? part.text : ''))
+        .join(' ')
     : ''
 
   return {

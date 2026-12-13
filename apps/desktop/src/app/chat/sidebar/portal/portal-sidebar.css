@@ -2570,7 +2570,7 @@ button.portal-section-title:hover {
   padding-inline-start: 0.25rem;
   /* A project's chat preview nests under its folder row: the compact row height keeps several
      open projects inside the sidebar's viewport. */
-  --portal-sidebar-chat-row: 2rem;
+  --portal-sidebar-chat-row: var(--portal-sidebar-row);
 }
 
 @media (max-width: 639.98px) {

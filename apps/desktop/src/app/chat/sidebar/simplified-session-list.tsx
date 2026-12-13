@@ -551,6 +551,13 @@ const MAX_BRANCH_INDENT_DEPTH = 4
 
 const branchDepthAttr = (depth?: number) => (depth ? Math.min(depth, MAX_BRANCH_INDENT_DEPTH) : undefined)
 
+/** The branch pill shows for any tagged row except a compact project preview's redundant `main`
+ *  lane; the accessible name keeps naming the lane either way. A type guard so the JSX below stays
+ *  inside the row component's complexity budget. */
+function showBranchPill(tag: PortalWorktreeTag | undefined, hideMain?: boolean): tag is PortalWorktreeTag {
+  return Boolean(tag && !(hideMain && tag.branchLabel === 'main'))
+}
+
 /** Room a chat's … menu needs beside its button: English's ~224px menu, longer locales' labels,
  *  the 6px offset and the viewport's edge, as the machine row's dropdown budgets it. */
 const ROW_MENU_ROOM_PX = 320
@@ -835,7 +842,7 @@ function StoredSessionRow({
         <BranchArrow branchParent={branchParent} />
         {popoverEligible ? titleSpan : <OverflowTip label={title}>{titleSpan}</OverflowTip>}
       </RowButton>
-      {branchTag && !(props.hideMainBranchPill && branchTag.branchLabel === 'main') && (
+      {showBranchPill(branchTag, props.hideMainBranchPill) && (
         <Tip
           hoverable
           label={displayPath(branchTag.worktreePath)}

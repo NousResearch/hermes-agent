@@ -23,7 +23,10 @@ const search: SearchServer = {
     const language = i18n.languages.find((lang) => lang === locale);
     if (!language || !query.trim()) return [];
     const { hits } = await fumadocsSearch.page(query, language, 0);
-    return hits.map(({ id, href, title, content }) => ({ id, url: href, type: 'text', content, breadcrumbs: [title] }));
+    return hits.map(({ id, href, title, breadcrumb, content }) => ({
+      id, url: href, type: 'text', content,
+      breadcrumbs: breadcrumb ? [breadcrumb, title] : [title],
+    }));
   },
   export: async () => publicSearchConfig(),
 };

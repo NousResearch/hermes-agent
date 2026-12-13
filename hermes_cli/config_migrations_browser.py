@@ -98,12 +98,17 @@ def _backend_removed_note(backend: Any) -> str:
     return f"removed browser.backend: {value} — {reason}"
 
 
-def move_agent_browser_env(home, browser: dict) -> tuple[list[str], list[str]]:
+def move_agent_browser_env(home, browser: dict, *, env_values: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
     """Move *home*'s AGENT_BROWSER_* settings into *browser* (its raw ``browser:`` section), never over a
     value that already won over them (:func:`_config_decided`). Returns the ``NAME → browser.key`` moves and
     the notes for a relative profile pinned to an absolute directory, which the user must read."""
     moved, pinned = [], []
-    for name, value in _agent_browser_env(home).items():
+    source = _agent_browser_env(home) if env_values is None else {
+        name: str(env_values[name]).strip()
+        for name, _ in _AGENT_BROWSER_ENV_KEYS
+        if name in env_values and str(env_values[name]).strip()
+    }
+    for name, value in source.items():
         key = dict(_AGENT_BROWSER_ENV_KEYS)[name]
         if _config_decided(key, browser.get(key)):
             continue
@@ -163,10 +168,11 @@ def migrate_to_52(config: dict[str, Any], results: dict[str, Any], quiet: bool) 
     # browser-extension control lane dispatched to the removed tools, so its key goes too.
     from pathlib import Path
 
-    from hermes_cli.config_migrations import _keep, _print
+    from hermes_cli.config_migrations import _PLAN_INPUTS, _keep, _print
     from hermes_cli.left_core_migration import record_core_use
     from hermes_constants import get_hermes_home
 
+    plan_inputs = _PLAN_INPUTS.get()
     browser = config.get("browser")
     if not isinstance(browser, dict):
         browser = {}
@@ -187,7 +193,13 @@ def migrate_to_52(config: dict[str, Any], results: dict[str, Any], quiet: bool) 
     if "extension_control" in browser:
         browser.pop("extension_control")
         added.append("removed browser.extension_control")
-    moved, pinned = move_agent_browser_env(Path(get_hermes_home()), browser)
+    if plan_inputs is not None:
+        moved, pinned = move_agent_browser_env(None, browser, env_values=dict(plan_inputs.agent_browser_env))
+        used = False
+    else:
+        home = Path(get_hermes_home())
+        moved, pinned = move_agent_browser_env(home, browser)
+        used = record_core_use(home, config, 52)
     for note in pinned:
         added.append(note)
         messages.append(f"  ✓ {note[0].upper()}{note[1:]}.")
@@ -195,7 +207,6 @@ def migrate_to_52(config: dict[str, Any], results: dict[str, Any], quiet: bool) 
     if moved:
         added.append(f"browser: {', '.join(moved)}")
         messages.append(f"  ✓ Moved agent-browser settings from .env to config.yaml: {', '.join(moved)}")
-    used = record_core_use(Path(get_hermes_home()), config, 52)
     if not added and not used:
         return
     _keep()

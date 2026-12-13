@@ -16,15 +16,18 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from hermes_cli.config_migration_effects import (
+    BoundMigrationEffect,
     ClearEnv,
+    ConfigMigrationPlan,
     MakeDir,
     MigrationEffect,
-    MigrationPlan,
+    MigrationInputs,
     PrintNotice,
     QueuedEffect,
     RemoveEnvIfEquals,
     StripSoulProtocol,
     apply_migration_effect,
+    unwrap_migration_effect,
 )
 from hermes_cli.config_migrations_browser import migrate_to_52
 
@@ -69,6 +72,10 @@ def _cfg():
     return config
 
 
+_PLAN_INPUTS: contextvars.ContextVar[Optional[MigrationInputs]] = contextvars.ContextVar(
+    "migration_plan_inputs", default=None
+)
+
 _EFFECTS: contextvars.ContextVar[list[QueuedEffect]] = contextvars.ContextVar("migration_effects")
 
 
@@ -87,12 +94,9 @@ def _keep() -> None:
         kept.append(True)
 
 
-def _print(*args: Any, **kwargs: Any) -> None:
-    """A step's message, queued in step order with the step's other effects, before the write."""
-    if not kwargs and len(args) == 1 and isinstance(args[0], str):
-        _defer(PrintNotice(args[0]))
-    else:
-        _defer(functools.partial(builtins.print, *args, **kwargs))
+def _print(*args: Any, sep: str = " ") -> None:
+    """A step's message, queued as a :class:`PrintNotice` in step order before the write."""
+    _defer(PrintNotice(sep.join(str(a) for a in args)))
 
 
 def finish_migration_effects(effects: Iterable[QueuedEffect], results: dict[str, Any]) -> None:
@@ -261,13 +265,16 @@ def _migrate_to_12(config: dict[str, Any], results: dict[str, Any], quiet: bool)
                 _print(f"    → {key}: {providers_dict[key].get('api', '')}")
 
 
+RETIRED_MODEL_ENV_VARS: tuple[str, ...] = ("LLM_MODEL", "OPENAI_MODEL")
+
+
 def _migrate_to_13(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 12 → 13: clear dead LLM_MODEL / OPENAI_MODEL from .env (written by the old setup wizard;
     # nothing reads them — config.yaml is the sole source of truth).
     if _local_files_allowed():
         _defer(
             ClearEnv(
-                names=("LLM_MODEL", "OPENAI_MODEL"),
+                names=RETIRED_MODEL_ENV_VARS,
                 notice_template="  ✓ Cleared {name} from .env (no longer used — config.yaml is source of truth)",
                 quiet=quiet,
             )
@@ -805,13 +812,20 @@ def _migrate_to_54(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     section = config.get("prompt_caching")
     if not isinstance(section, dict) or section.get("cache_ttl") != "5m":
         return
-    from hermes_cli.config_backend import supports_file_tooling
+    plan_inputs = _PLAN_INPUTS.get()
+    if plan_inputs is not None:
+        raw_text = plan_inputs.raw_config_text or ""
+        seeded = bool(raw_text) and any(
+            _TEMPLATE_CACHE_TTL_LINE.fullmatch(line) for line in _prompt_caching_child_lines(raw_text)
+        )
+    else:
+        from hermes_cli.config_backend import supports_file_tooling
 
-    path = _cfg().get_config_path()
-    # The proof is the template's comment bytes, which only an installer-seeded LOCAL file carries; a
-    # non-file backend was never seeded from the template, so its "5m" is kept like any other pin.
-    seeded = supports_file_tooling() and any(_TEMPLATE_CACHE_TTL_LINE.fullmatch(line) for line in _prompt_caching_child_lines(
-        path.read_text(encoding="utf-8-sig")))  # config-reader: ok — comment bytes are the provenance; parsed docs drop them
+        path = _cfg().get_config_path()
+        # The proof is the template's comment bytes, which only an installer-seeded LOCAL file carries; a
+        # non-file backend was never seeded from the template, so its "5m" is kept like any other pin.
+        seeded = supports_file_tooling() and any(_TEMPLATE_CACHE_TTL_LINE.fullmatch(line) for line in _prompt_caching_child_lines(
+            path.read_text(encoding="utf-8-sig")))  # config-reader: ok — comment bytes are the provenance; parsed docs drop them
     if not seeded:
         if not quiet:
             _print('  ℹ prompt_caching.cache_ttl: "5m" pins every session to the 5m cache tier; the '
@@ -1136,15 +1150,12 @@ def migration_due_for_doc(raw: dict[str, Any], current_ver: int, latest_ver: int
     """
     if current_ver != latest_ver:
         return current_ver < latest_ver
-    probe_effects: list[QueuedEffect] = []
-    return run_migrations(
+    return plan_migrations(
+        raw,
         MIGRATIONS[-1][0],
-        {"env_added": [], "config_added": [], "warnings": []},
-        True,
-        config=raw,
-        effects=probe_effects,
         config_only=True,
-    ) != raw
+        check_mcp=False,
+    ).doc_changed
 
 
 def migration_due(current_ver: int, latest_ver: int) -> bool:
@@ -1167,68 +1178,153 @@ def compute_migration_stamp(
     return max(current_ver, failed_step - 1) if has_explicit_version else None
 
 
+def _execute_migration_pass(
+    original: dict[str, Any],
+    current_ver: int,
+    latest_ver: int,
+    *,
+    has_explicit_version: bool,
+    unreadable: bool,
+    read_error: Optional[str],
+    results: dict[str, Any],
+    effects: list[QueuedEffect],
+    quiet: bool,
+    config_only: bool = False,
+    check_mcp: bool = True,
+    stop_at_failure: bool = True,
+    inputs: Optional[MigrationInputs] = None,
+) -> tuple[dict[str, Any], Optional[int], Optional[str], bool]:
+    """Shared migration-pass engine used by both :func:`plan_migrations` and ``migrate_config``.
+
+    Returns ``(migrated_doc, stamp_to, refused_reason, floor_or_unreadable_refused)``.
+    """
+    from hermes_cli.config_version_stamp import newer_stamp_message
+
+    floor_refused = has_explicit_version and current_ver < SUPPORT_FLOOR_VERSION and current_ver < latest_ver
+    newer = has_explicit_version and current_ver > latest_ver
+    config = copy.deepcopy(original)
+    refused_reason: Optional[str] = None
+
+    inputs_token = _PLAN_INPUTS.set(inputs)
+    try:
+        if floor_refused or newer or unreadable:
+            refused_reason = (
+                f"config.yaml could not be read, so it was not migrated: {read_error}"
+                if unreadable
+                else newer_stamp_message(current_ver)
+                if newer
+                else support_floor_message()
+            )
+            results.setdefault("warnings", []).append(refused_reason)
+            if unreadable:
+                results["failed_step"] = next((ver for ver, _ in MIGRATIONS if ver > current_ver), latest_ver)
+                results["failed_warning"] = refused_reason
+        else:
+            config = _run_migrations_upto(
+                current_ver,
+                results,
+                quiet,
+                config=config,
+                effects=effects,
+                unversioned=not has_explicit_version,
+                config_only=config_only,
+                stop_at_failure=stop_at_failure,
+                max_version=latest_ver,
+            )
+
+        if floor_refused or newer or unreadable:
+            stamp_to: Optional[int] = None
+        else:
+            stamp_to = compute_migration_stamp(
+                current_ver,
+                latest_ver,
+                has_explicit_version=has_explicit_version,
+                failed_step=results.get("failed_step"),
+            )
+
+        if check_mcp and not (newer or unreadable):
+            disable_suspicious_mcp_servers(config, results, quiet, effects=effects)
+    finally:
+        _PLAN_INPUTS.reset(inputs_token)
+
+    return config, stamp_to, refused_reason, (floor_refused or unreadable)
+
+
 def plan_migrations(
     doc: dict[str, Any],
     current_ver: int,
     *,
-    latest_ver: Optional[int] = None,
+    target_ver: Optional[int] = None,
     unversioned: bool = False,
     config_only: bool = False,
+    check_mcp: bool = False,
     stop_at_failure: bool = True,
     quiet: bool = True,
-) -> MigrationPlan:
-    """Run the migration ladder purely in memory and return an inspectable :class:`MigrationPlan`.
+    inputs: Optional[MigrationInputs] = None,
+) -> ConfigMigrationPlan:
+    """Run the migration pass purely in memory and return an inspectable :class:`ConfigMigrationPlan`.
 
-    Never mutates *doc*, never writes to disk, and never prints to stdout: all notices and
-    external side effects are captured as typed :data:`MigrationEffect` values in ``plan.effects``.
+    Never mutates *doc*, never reads or writes the active home's files or ``.env`` (steps receive
+    explicit *inputs*, defaulting to empty :class:`MigrationInputs`), and never prints to stdout:
+    every notice and external side effect is returned as plain frozen :data:`MigrationEffect` data.
     """
-    target_latest = MIGRATIONS[-1][0] if latest_ver is None else latest_ver
+    target_latest = MIGRATIONS[-1][0] if target_ver is None else target_ver
     results: dict[str, Any] = {"env_added": [], "config_added": [], "warnings": []}
     effects: list[QueuedEffect] = []
-    migrated = run_migrations(
-        current_ver,
-        results,
-        quiet,
-        config=copy.deepcopy(doc),
-        effects=effects,
-        unversioned=unversioned,
-        config_only=config_only,
-        stop_at_failure=stop_at_failure,
-    )
-    failed_step = results.get("failed_step")
-    stamp_to = compute_migration_stamp(
+    migrated, stamp_to, refused_reason, _ = _execute_migration_pass(
+        doc,
         current_ver,
         target_latest,
         has_explicit_version=not unversioned,
-        failed_step=failed_step,
+        unreadable=False,
+        read_error=None,
+        results=results,
+        effects=effects,
+        quiet=quiet,
+        config_only=config_only,
+        check_mcp=check_mcp,
+        stop_at_failure=stop_at_failure,
+        inputs=MigrationInputs() if inputs is None else inputs,
     )
-    return MigrationPlan(
+    plain_effects = tuple(
+        eff for eff in (unwrap_migration_effect(item) for item in effects)
+        if isinstance(eff, MigrationEffect)
+    )
+    doc_changed = migrated != doc
+    needs_write = doc_changed or (stamp_to is not None and current_ver < stamp_to)
+    return ConfigMigrationPlan(
         document=migrated,
-        changed=migrated != doc,
-        effects=tuple(effects),
+        doc_changed=doc_changed,
+        needs_write=needs_write,
+        effects=plain_effects,
         config_added=tuple(results["config_added"]),
         env_added=tuple(results["env_added"]),
         warnings=tuple(results["warnings"]),
-        failed_step=failed_step,
+        failed_step=results.get("failed_step"),
         failed_warning=results.get("failed_warning"),
         stamp_to=stamp_to,
+        refused_reason=refused_reason,
     )
 
 
-def run_migrations(
-    current_ver: int, results: dict[str, Any], quiet: bool, *, config: dict[str, Any],
-    effects: list[QueuedEffect], unversioned: bool = False,
-    config_only: bool = False, stop_at_failure: bool = True) -> dict[str, Any]:
-    """Transform private per-step copies of *config* (the caller's own copy, never mutated);
-    return the last successful document.
-
-    Effects are queued for the caller, which runs them before it writes the document.
-    The first failed version is recorded in results["failed_step"].
-    """
+def _run_migrations_upto(
+    current_ver: int,
+    results: dict[str, Any],
+    quiet: bool,
+    *,
+    config: dict[str, Any],
+    effects: list[QueuedEffect],
+    unversioned: bool = False,
+    config_only: bool = False,
+    stop_at_failure: bool = True,
+    max_version: Optional[int] = None,
+) -> dict[str, Any]:
     working = config
     token = _CONFIG_ONLY.set(config_only)
     try:
         for target_ver, migration_fn in MIGRATIONS:
+            if max_version is not None and target_ver > max_version:
+                continue
             due = current_ver < target_ver or target_ver in STAMP_INDEPENDENT_STEPS
             if not due or (unversioned and target_ver not in LEGACY_KEY_STEPS):
                 continue
@@ -1253,11 +1349,14 @@ def run_migrations(
                 warning = (f"config migration to v{target_ver} failed: {exc}. It and the steps after "
                            "it run again on the next start (`hermes doctor` shows it)")
                 results.setdefault("warnings", []).append(warning)
-                logger.warning("%s", warning)
+                logger.warning("%s", warning, exc_info=True)
                 if not quiet:
                     step_effects.clear()
                     _print(f"  ⚠ {warning}")
-                    effects.extend(step_effects)
+                    effects.extend(
+                        BoundMigrationEffect(eff, results) if isinstance(eff, MigrationEffect) else eff
+                        for eff in step_effects
+                    )
                 if "failed_step" not in results:
                     results["failed_step"] = target_ver
                     results["failed_warning"] = warning
@@ -1265,10 +1364,36 @@ def run_migrations(
                     break
             else:
                 working = candidate
-                effects.extend(step_effects)
+                effects.extend(
+                    BoundMigrationEffect(eff, results) if isinstance(eff, MigrationEffect) else eff
+                    for eff in step_effects
+                )
             finally:
                 _KEPT.reset(kept_token)
                 _EFFECTS.reset(effect_token)
         return working
     finally:
         _CONFIG_ONLY.reset(token)
+
+
+def run_migrations(
+    current_ver: int, results: dict[str, Any], quiet: bool, *, config: dict[str, Any],
+    effects: list[QueuedEffect], unversioned: bool = False,
+    config_only: bool = False, stop_at_failure: bool = True) -> dict[str, Any]:
+    """Transform private per-step copies of *config* (the caller's own copy, never mutated);
+    return the last successful document.
+
+    Effects are queued (bound to *results* so both ``finish_migration_effects(effects, results)``
+    and legacy ``for effect in effects: effect()`` loops update *results*) before the write.
+    The first failed version is recorded in results["failed_step"].
+    """
+    return _run_migrations_upto(
+        current_ver,
+        results,
+        quiet,
+        config=config,
+        effects=effects,
+        unversioned=unversioned,
+        config_only=config_only,
+        stop_at_failure=stop_at_failure,
+    )

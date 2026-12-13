@@ -2,39 +2,31 @@
 
 Instead of queuing opaque closures inside migration steps, each step emits frozen, inspectable
 :data:`MigrationEffect` data values. Pure callers (:func:`hermes_cli.config_migrations.plan_migrations`)
-can dry-run, inspect, and test the entire ladder in memory without touching disk or stdout; live
-callers (:func:`apply_migration_effect`) execute each effect idempotently before committing the
-migrated document once.
+can dry-run, inspect, and test the entire ladder in memory without reading or writing the active
+home or stdout; live callers (:func:`apply_migration_effect`) execute each effect idempotently
+before committing the migrated document once.
 """
 
 from __future__ import annotations
 
 import builtins
 import logging
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
 
-class _ExecutableEffect:
-    """Mixin keeping typed declarative effects directly callable for ``run_migrations`` callers."""
-
-    __slots__ = ()
-
-    def __call__(self, results: Optional[dict[str, Any]] = None) -> None:
-        apply_migration_effect(self, {} if results is None else results)  # type: ignore[arg-type]
-
-
 @dataclass(frozen=True, slots=True)
-class PrintNotice(_ExecutableEffect):
+class PrintNotice:
     """Emit a single user-facing line in step order."""
 
     message: str
 
 
 @dataclass(frozen=True, slots=True)
-class ClearEnv(_ExecutableEffect):
+class ClearEnv:
     """Clear legacy environment variable(s) from ``.env`` when non-empty (v13)."""
 
     names: tuple[str, ...]
@@ -43,7 +35,7 @@ class ClearEnv(_ExecutableEffect):
 
 
 @dataclass(frozen=True, slots=True)
-class MakeDir(_ExecutableEffect):
+class MakeDir:
     """Create ``<HERMES_HOME>/<parts...>`` with parents; record a warning on ``OSError`` (v23)."""
 
     parts: tuple[str, ...]
@@ -51,14 +43,14 @@ class MakeDir(_ExecutableEffect):
 
 
 @dataclass(frozen=True, slots=True)
-class StripSoulProtocol(_ExecutableEffect):
+class StripSoulProtocol:
     """Strip the retired plugin-era Bot Mode section from every roster profile's ``SOUL.md`` (v41)."""
 
     quiet: bool = False
 
 
 @dataclass(frozen=True, slots=True)
-class RemoveEnvIfEquals(_ExecutableEffect):
+class RemoveEnvIfEquals:
     """Remove *name* from ``.env`` when its value equals *value* (v49)."""
 
     name: str
@@ -68,22 +60,54 @@ class RemoveEnvIfEquals(_ExecutableEffect):
 
 
 MigrationEffect = PrintNotice | ClearEnv | MakeDir | StripSoulProtocol | RemoveEnvIfEquals
-QueuedEffect = MigrationEffect | Callable[[], None]
 
 
 @dataclass(frozen=True, slots=True)
-class MigrationPlan:
-    """Result of running the migration ladder purely in memory on a private document copy."""
+class BoundMigrationEffect:
+    """A :data:`MigrationEffect` bound to the caller's *results* dict for legacy ``effect()`` loops."""
+
+    effect: MigrationEffect
+    results: dict[str, Any] = field(repr=False, compare=False)
+
+    def __call__(self) -> None:
+        apply_migration_effect(self.effect, self.results)
+
+
+QueuedEffect = MigrationEffect | BoundMigrationEffect | Callable[[], None]
+
+
+def unwrap_migration_effect(effect: QueuedEffect) -> MigrationEffect | Callable[[], None]:
+    """Return the underlying plain :data:`MigrationEffect` (or legacy callable)."""
+    return effect.effect if isinstance(effect, BoundMigrationEffect) else effect
+
+
+@dataclass(frozen=True, slots=True)
+class MigrationInputs:
+    """Explicit read-only facts supplied to :func:`hermes_cli.config_migrations.plan_migrations`.
+
+    Providing a :class:`MigrationInputs` instance guarantees the planner never opens the active
+    home's ``config.yaml``, ``.env``, or profile files.
+    """
+
+    raw_config_text: Optional[str] = None
+    agent_browser_env: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class ConfigMigrationPlan:
+    """Result of running the migration pass purely in memory on a private document copy."""
 
     document: dict[str, Any]
-    changed: bool
-    effects: tuple[QueuedEffect, ...]
+    doc_changed: bool
+    needs_write: bool
+    effects: tuple[MigrationEffect, ...]
     config_added: tuple[str, ...]
     env_added: tuple[str, ...]
     warnings: tuple[str, ...]
     failed_step: Optional[int]
     failed_warning: Optional[str]
     stamp_to: Optional[int]
+    refused_reason: Optional[str] = None
 
 
 def _cfg():
@@ -105,9 +129,11 @@ def _apply_clear_env(effect: ClearEnv) -> None:
 
 
 def _apply_make_dir(effect: MakeDir, results: dict[str, Any]) -> None:
+    from hermes_constants import mkdir_under_hermes_home
+
     target = _cfg().get_hermes_home().joinpath(*effect.parts)
     try:
-        target.mkdir(parents=True, exist_ok=True)
+        mkdir_under_hermes_home(target)
     except OSError as exc:
         results.setdefault("warnings", []).append(
             effect.warning_template.format(path=target, error=exc)
@@ -149,16 +175,17 @@ def _apply_remove_env_if_equals(effect: RemoveEnvIfEquals) -> None:
 
 
 def apply_migration_effect(effect: QueuedEffect, results: dict[str, Any]) -> None:
-    """Execute one declarative :data:`MigrationEffect` (or legacy zero-arg callable)."""
-    if isinstance(effect, PrintNotice):
-        builtins.print(effect.message)
-    elif isinstance(effect, ClearEnv):
-        _apply_clear_env(effect)
-    elif isinstance(effect, MakeDir):
-        _apply_make_dir(effect, results)
-    elif isinstance(effect, StripSoulProtocol):
-        _apply_strip_soul_protocol(effect, results)
-    elif isinstance(effect, RemoveEnvIfEquals):
-        _apply_remove_env_if_equals(effect)
+    """Execute one declarative :data:`MigrationEffect` (bound or plain) or legacy callable."""
+    target = effect.effect if isinstance(effect, BoundMigrationEffect) else effect
+    if isinstance(target, PrintNotice):
+        builtins.print(target.message)
+    elif isinstance(target, ClearEnv):
+        _apply_clear_env(target)
+    elif isinstance(target, MakeDir):
+        _apply_make_dir(target, results)
+    elif isinstance(target, StripSoulProtocol):
+        _apply_strip_soul_protocol(target, results)
+    elif isinstance(target, RemoveEnvIfEquals):
+        _apply_remove_env_if_equals(target)
     else:
-        effect()
+        target()

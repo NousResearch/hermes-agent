@@ -282,29 +282,65 @@ def _clears_loop_var(node: ast.AST, loop_var: str) -> bool:
     )
 
 
+def _extract_string_constants(node: ast.AST, constants: dict[str, tuple[str, ...]]) -> set[str]:
+    if isinstance(node, ast.Name) and node.id in constants:
+        return set(constants[node.id])
+    return {
+        element.value
+        for element in ast.walk(node)
+        if isinstance(element, ast.Constant) and isinstance(element.value, str)
+    }
+
+
+def _module_string_tuples(tree: ast.Module) -> dict[str, tuple[str, ...]]:
+    found: dict[str, tuple[str, ...]] = {}
+    for stmt in tree.body:
+        target_name: str | None = None
+        value: ast.AST | None = None
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            target_name, value = stmt.targets[0].id, stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            target_name, value = stmt.target.id, stmt.value
+        if target_name and isinstance(value, (ast.Tuple, ast.List, ast.Set)):
+            items = tuple(
+                elt.value for elt in value.elts
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+            )
+            if len(items) == len(value.elts):
+                found[target_name] = items
+    return found
+
+
 def retired_env_vars(source: Path | None = None) -> frozenset[str]:
     """Provider vars the tree's own migrations clear to empty.
 
-    Matches the loop form the 12 -> 13 migration uses
-    (``for dead in ("X", "Y"): save_env_value(dead, "")``) -- the only shape
-    that both names the keys and acts on them. A migration written another way
-    is simply not derived, which fails a leg loudly instead of silently
-    tolerating a real loss.
+    Matches both the declarative ``ClearEnv(names=...)`` effect (#151791 Step 8) and the legacy
+    loop form (``for dead in ("X", "Y"): save_env_value(dead, "")``). A migration written another
+    way is not derived, which fails a leg loudly instead of silently tolerating a real loss.
     """
     path = MIGRATION_SOURCE if source is None else source
     try:
         tree = ast.parse(path.read_text(encoding="utf-8-sig"))
     except (OSError, SyntaxError, UnicodeError):
         return frozenset()
+    constants = _module_string_tuples(tree)
     retired: set[str] = set()
     for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            callee = node.func.id if isinstance(node.func, ast.Name) else (
+                node.func.attr if isinstance(node.func, ast.Attribute) else None
+            )
+            if callee == "ClearEnv":
+                names_arg = next((kw.value for kw in node.keywords if kw.arg == "names"), None)
+                if names_arg is None and node.args:
+                    names_arg = node.args[0]
+                if names_arg is not None:
+                    retired.update(_extract_string_constants(names_arg, constants))
         if not isinstance(node, ast.For) or not isinstance(node.target, ast.Name):
             continue
         if not any(_clears_loop_var(call, node.target.id) for call in ast.walk(node)):
             continue
-        retired.update(
-            element.value for element in ast.walk(node.iter)
-            if isinstance(element, ast.Constant) and isinstance(element.value, str))
+        retired.update(_extract_string_constants(node.iter, constants))
     return frozenset(retired)
 
 

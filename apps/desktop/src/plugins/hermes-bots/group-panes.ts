@@ -9,7 +9,9 @@
 
 import { atom } from '@hermes/plugin-sdk'
 
+import type { CanonicalGroupAttachment } from './canonical-group-attachments'
 import type { CanonicalGroupOrigin } from './canonical-group-registry'
+import type { CanonicalRoomMember } from './canonical-groups'
 import { $groupChatWorkspace, groupChatRoomKey } from './group-chat'
 import type { GroupChatRoom } from './group-chat'
 import type { Attachment } from './types'
@@ -110,6 +112,60 @@ export function migrateGroupComposerDraft(oldKey: string, newKey: string) {
   }
 
   groupComposerDrafts.delete(oldKey)
+}
+
+export interface CanonicalGroupDraftReply {
+  member?: CanonicalRoomMember
+  name: string
+  quote: string
+  thread?: string
+}
+
+export interface CanonicalGroupDraft {
+  attachments: CanonicalGroupAttachment[]
+  reply: CanonicalGroupDraftReply | null
+  text: string
+}
+
+const canonicalGroupDrafts = new Map<string, CanonicalGroupDraft>()
+
+function emptyCanonicalGroupDraft(): CanonicalGroupDraft {
+  return {
+    attachments: [],
+    reply: null,
+    text: ''
+  }
+}
+
+export function canonicalGroupDraftSnapshot(key: string): CanonicalGroupDraft {
+  const stored = canonicalGroupDrafts.get(key)
+
+  return stored ? { ...stored, attachments: [...stored.attachments] } : emptyCanonicalGroupDraft()
+}
+
+export function updateCanonicalGroupDraft(
+  key: string,
+  mutate: (draft: CanonicalGroupDraft) => CanonicalGroupDraft
+): CanonicalGroupDraft {
+  const current = canonicalGroupDraftSnapshot(key)
+  const next = mutate(current)
+  const normalized: CanonicalGroupDraft = {
+    attachments: [...next.attachments],
+    reply: next.reply,
+    text: next.text
+  }
+
+  canonicalGroupDrafts.delete(key)
+
+  if (normalized.text || normalized.attachments.length > 0 || normalized.reply) {
+    canonicalGroupDrafts.set(key, normalized)
+  }
+
+  return normalized
+}
+
+export function clearCanonicalGroupDraft(key: string) {
+  canonicalGroupDrafts.delete(key)
 }
 
 /** React-style setter argument — the next value, or a function of the current. */

@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   clearDraft: vi.fn(),
   conversationSubmits: [] as Array<(text: string) => Promise<void>>,
   endConversation: vi.fn(async () => undefined),
-  finishDictation: vi.fn(async () => undefined),
+  finishDictation: vi.fn(async (): Promise<void> => undefined),
   liveAsides: [] as Array<undefined | ((text: string) => Promise<boolean> | boolean)>,
   liveSteers: [] as Array<undefined | ((text: string) => Promise<boolean> | boolean)>,
   onSubmit: vi.fn(async () => true),

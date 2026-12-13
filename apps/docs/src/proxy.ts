@@ -4,6 +4,8 @@ import { NextResponse, type NextFetchEvent, type NextRequest } from 'next/server
 import { i18n } from '@/lib/i18n';
 import { DOCS_BASE_PATH, LEGACY_SITE_URL, SITE_URL, splitLocalePath } from '@/lib/urls';
 
+const machineFiles = new Set(['/sitemap.xml', '/llms.txt', '/llms-full.txt']);
+
 const localize = createI18nMiddleware({
   ...i18n,
   format: {
@@ -31,14 +33,14 @@ export async function proxy(request: NextRequest, event: NextFetchEvent) {
   const url = new URL(request.url);
   const { pathname, search, searchParams } = url;
   if (request.method !== 'GET' && request.method !== 'HEAD') return NextResponse.next();
-  if (request.headers.get('host') === new URL(LEGACY_SITE_URL).host && !searchParams.has('embed') &&
-      !/^\/docs\/(api|oauth)(\/|$)/.test(pathname)) {
+  const { path, locale } = splitLocalePath(pathname);
+  if (machineFiles.has(path) || /^\/(api|oauth)(\/|$)/.test(path)) return NextResponse.next();
+  if (request.headers.get('host') === new URL(LEGACY_SITE_URL).host && !searchParams.has('embed')) {
     return NextResponse.redirect(new URL(pathname + search, SITE_URL), 301);
   }
 
   // NextURL canonicalizes loopback IPs to localhost, which turns internal rewrites into a second request.
   request.nextUrl.host = url.host;
-  const { path, locale } = splitLocalePath(pathname);
   if (path === '/search' || /^\/en(?:\/|$)/.test(path)) return localize(request, event);
   const slug = path.replace(/\.md$/, '');
   if (!/^\/(?:index|user-stories|(?:developer-guide|getting-started|guides|integrations|reference|user-guide)(?:\/[\w-]+)*)?$/.test(slug)) {

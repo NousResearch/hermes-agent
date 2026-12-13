@@ -19,7 +19,7 @@ from agent.turn_failure_copy import stamp_failure
 from agent.turn_empty_response import (
     housekeeping_reply_line, recover_empty_response, take_housekeeping_reply_line,
 )
-from agent.turn_stop_gates import apply_stop_gates
+from agent.turn_stop_gates import apply_stop_gates, preserve_intercepted_media_tags
 from agent.turn_truncation import partial_result, repetition_copy
 from session_rules.turns import _MERGED_PRIOR_CONTEXT_HEADER, classify_summary_content
 
@@ -174,6 +174,17 @@ def _absorb_continuation_fragments(final_response: Any, parts: Any, messages: An
             frag.pop("_length_continuation_fragment", None)
             frag.pop("_length_continuation_nudge", None)
     return _join_truncated_parts([*parts, (final_response, False)]), True
+
+
+def _apply_intercepted_media_tags(
+    final_msg: dict[str, Any], messages: list[dict[str, Any]], final_response: Any, *, promoted: bool
+) -> Any:
+    if not isinstance(final_response, str):
+        return final_response
+    merged = preserve_intercepted_media_tags(messages, final_response)
+    if merged != final_response:
+        final_msg["api_content" if promoted else "content"] = merged
+    return merged
 
 
 def finish_text_response(
@@ -423,6 +434,10 @@ def finish_text_response(
     if _sg.continue_turn:
         final_response = None
         return _verdict("continue")
+
+    final_response = _apply_intercepted_media_tags(
+        final_msg, messages, final_response, promoted=bool(_promoted)
+    )
 
     # Plugins rewrite the reply BEFORE it is appended and flushed: SQLite treats a non-blank
     # assistant row as settled, so a transform after this write would reach the user but never

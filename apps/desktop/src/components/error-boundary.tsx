@@ -33,11 +33,28 @@ const ASSISTANT_UI_LOOKUP_ERROR = /(useClientLookup|tapClient(Lookup|Resource)).
 // itself inside whatever boundary hosts the portal, so every boundary — not
 // just the root — gets the same capped recovery.
 const PORTAL_UNMOUNT_ERROR = /^Tried to unmount a fiber (?:that is already|that was not) unmounted/u
+// The SAME commit-phase desync surfaces through the DOM instead of the fiber
+// graph: React's commitPlacement() places a new node with
+// `parent.insertBefore(node, getHostSibling(...))`, and when the host subtree
+// was swapped underneath React the reference node is no longer a child of the
+// parent, so the browser throws. Chromium words it
+//   "Failed to execute 'insertBefore' on 'Node': The node before which the new
+//    node is to be inserted is not a child of this node."
+// and the sibling `removeChild` variant the same way ("The node to be removed
+// is not a child of this node."). Both are NotFoundError from a commit that
+// raced a subtree swap — the DOM settles once the swap completes, so a
+// scheduled re-render self-heals exactly like the portal class.
+// Match the distinctive tails rather than the engine-specific prefix so
+// Firefox/Safari wording is covered too, and so jsdom (which words
+// insertBefore "The child can not be found in the parent.") exercises the
+// same path the tests assert.
+const DOM_DESYNC_ERROR = /is not a child of this node|can not be found in the parent/u
 const MAX_AUTO_RECOVERIES = 3
 const AUTO_RECOVERY_WINDOW_MS = 5_000
 
 const isTransientAssistantUiLookupError = (error: Error): boolean => ASSISTANT_UI_LOOKUP_ERROR.test(error.message)
 const isTransientPortalUnmountError = (error: Error): boolean => PORTAL_UNMOUNT_ERROR.test(error.message)
+const isTransientDomDesyncError = (error: Error): boolean => DOM_DESYNC_ERROR.test(error.message)
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { error: null }
@@ -82,9 +99,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
     const assistantUiLookupRace = this.props.label === 'root' && isTransientAssistantUiLookupError(error)
     const portalTeardownRace = isTransientPortalUnmountError(error)
+    // A commit-phase DOM desync is thrown by React itself inside whatever
+    // boundary hosts the swapped subtree, so — like the portal class — every
+    // boundary gets the recovery, not just the root.
+    const domDesyncRace = isTransientDomDesyncError(error)
 
-    if ((assistantUiLookupRace || portalTeardownRace) && this.takeAutoRecoveryAttempt()) {
-      const race = portalTeardownRace ? 'portal teardown' : 'assistant-ui lookup'
+    if ((assistantUiLookupRace || portalTeardownRace || domDesyncRace) && this.takeAutoRecoveryAttempt()) {
+      const race = domDesyncRace ? 'DOM desync' : portalTeardownRace ? 'portal teardown' : 'assistant-ui lookup'
       console.warn(`${tag} auto-recovering from ${race} render race`, error.message)
       this.autoRecoveryPending = true
       this.scheduleAutoRecovery()

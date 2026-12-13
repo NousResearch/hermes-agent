@@ -38,10 +38,13 @@ to refresh the baseline (``--write-baseline``). Four findings always fail, basel
                    edge (the routine detail's breadcrumb did this)
   stale-docs       the generated token tables in ``apps/desktop/DESIGN.md`` differ from tokens/
 
-Two performance rules judge every desktop stylesheet, portal-gated or not, and always fail:
-``shell-ancestor-has`` (a descendant ``:has()`` on a root/shell/thread container) and
+Three performance rules judge every desktop stylesheet, portal-gated or not, and always fail:
+``shell-ancestor-has`` (a descendant ``:has()`` on a root/shell/thread container),
 ``editor-ancestor-has`` (a ``:has()`` relation anchored on an ancestor of the composer editor, or a
-Tailwind ``group-has-*``/``peer-has-*`` utility, which restyles the thread per keystroke).
+Tailwind ``group-has-*``/``peer-has-*`` utility, which restyles the thread per keystroke) and
+``universal-transition`` (a non-zero transition duration on ``*``: ``transition-property`` defaults to
+``all``, so every element transitions every property on every style change, which made each chat
+switch under reduced motion ~5x slower).
 
 Tokens defined in tokens/ that nothing reads are listed as an advisory.
 
@@ -986,6 +989,35 @@ def tailwind_has_variant_findings(rel: str, text: str) -> list[Finding]:
     ]
 
 
+def _targets_every_element(selector: str) -> bool:
+    """The selector's subject is the bare universal selector (``*``, ``*::before``, ``:root *``)."""
+    compounds = _split_compounds(selector)
+    return bool(compounds) and re.sub(r"::?(?:before|after)$", "", compounds[-1].strip()) == "*"
+
+
+def universal_transition_findings(rel: str, text: str) -> list[Finding]:
+    """A non-zero ``transition``/``transition-duration`` on a rule whose subject is ``*``."""
+    if "*" not in text or "transition" not in text:
+        return []
+    found: list[Finding] = []
+    for block in parse_css(text).walk():
+        if not block.is_rule or not any(_targets_every_element(sel) for sel in _effective_selectors(block)):
+            continue
+        for decl in block.decls:
+            if decl.prop.lower() in ("transition", "transition-duration") and any(
+                float(num) != 0 for num, _ in _TIME.findall(_bare(decl.value))
+            ):
+                found.append(Finding(rel, decl.line, "universal-transition", f"{block.prelude[:80]} {{ {decl.prop}: {decl.value} }}"))
+    return found
+
+
+def universal_transition_all_findings(src: Path) -> list[Finding]:
+    found: list[Finding] = []
+    for path in css_files(src):
+        found += universal_transition_findings(path.relative_to(src).as_posix(), path.read_text(encoding="utf-8-sig", errors="replace"))
+    return sorted(found, key=lambda f: (f.file, f.line))
+
+
 def editor_ancestor_has_findings(src: Path) -> list[Finding]:
     found: list[Finding] = []
     for path in css_files(src):
@@ -1253,6 +1285,7 @@ def _collect_check_output(
     composition: list[Finding],
     shell_has: list[Finding] | None = None,
     editor_has: list[Finding] | None = None,
+    universal_transition: list[Finding] | None = None,
     *,
     list_all: bool,
     write_baseline: bool,
@@ -1260,6 +1293,7 @@ def _collect_check_output(
     over, under = ratchet(counts, baseline)
     shell_has = shell_has or []
     editor_has = editor_has or []
+    universal_transition = universal_transition or []
     own_column = page_column_findings(refs)
     own_settings_column = settings_column_findings(refs)
     pulled = [f for f in found if f.kind == "page-top"]
@@ -1297,6 +1331,11 @@ def _collect_check_output(
         "a :has() relation on an ancestor of the composer editor restyles the thread on every keystroke; "
         + EDITOR_HAS_FIX,
     ))
+    lines.extend(_format_rule_findings(
+        universal_transition,
+        "transition-property defaults to `all`, so a non-zero duration on `*` transitions every property of every "
+        "element on each style change; use 0s on `*` and keep a duration only on elements that declare a transition",
+    ))
     if stale:
         lines.append("apps/desktop/DESIGN.md token tables are stale: run python scripts/check_desktop_design_tokens.py --write-docs")
     if under and not write_baseline:
@@ -1310,7 +1349,7 @@ def _collect_check_output(
     )
     failed = bool(
         over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col or composition or shell_has
-        or editor_has
+        or editor_has or universal_transition
     )
     return (1 if failed else 0), lines
 
@@ -1349,7 +1388,7 @@ def run_check(*, list_all: bool = False, write_baseline: bool = False, write_doc
     stale = docs_block(markdown) != docs
     rc, lines = _collect_check_output(
         found, counts, baseline, refs, undefined, stale, unused, card_composition_findings(SRC),
-        shell_ancestor_has_findings(SRC), editor_ancestor_has_findings(SRC),
+        shell_ancestor_has_findings(SRC), editor_ancestor_has_findings(SRC), universal_transition_all_findings(SRC),
         list_all=list_all, write_baseline=write_baseline,
     )
     return rc, "\n".join([*prefix, *lines])

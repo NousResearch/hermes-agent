@@ -423,3 +423,20 @@ def test_tailwind_has_variants_are_flagged_outside_comments():
     tsx = "// group-has-[x]:hidden is banned\nconst c = 'flex group-has-[[data-open]]:hidden'\n"
     found = GUARD.tailwind_has_variant_findings("app/chat/x.tsx", tsx)
     assert [(f.line, f.kind) for f in found] == [(2, "editor-ancestor-has")]
+
+
+@pytest.mark.parametrize(
+    ("css", "flagged"),
+    [
+        # #168688: the reduced-motion blanket rule turned on `transition: all` for every element.
+        ("@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0.01ms !important; } }", True),
+        (":root * { transition: 120ms ease; }", True),
+        ("@media (prefers-reduced-motion: reduce) { *, *::after { transition-duration: 0s !important; } "
+         "[class*='transition'] { transition-duration: 0.01ms !important; } }", False),
+        (".row * { transition-duration: 0ms; }", False),
+        (".row *.x { transition: opacity 120ms; }", False),
+    ],
+)
+def test_a_nonzero_transition_on_every_element_is_flagged(css, flagged):
+    found = GUARD.universal_transition_findings("styles.css", css)
+    assert [f.kind for f in found] == (["universal-transition"] if flagged else [])

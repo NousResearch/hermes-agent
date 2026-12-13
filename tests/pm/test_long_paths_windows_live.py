@@ -2,9 +2,9 @@
 
 Runs ONLY on a real Windows host whose registry value
 ``HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem\\LongPathsEnabled`` is 0
-(the Windows default). The on-demand ``wine2e/**`` lane
-(``.github/workflows/windows-venv-e2e.yml``) sets it in an earlier step, so this
-test's process starts with long paths off, and selects the file with
+(the Windows default). The retired on-demand ``wine2e/**`` lane used to set it
+in an earlier step, so the test process started with long paths off, and the
+lane selected the file with
 ``-m integration`` (the marker keeps it out of the ordinary OS lane, whose runner
 has long paths on and could not make the claim).
 

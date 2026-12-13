@@ -11,7 +11,7 @@ The comment is identified by the ``<!-- hermes-ci-review-bot -->`` marker
 — the same one ``assemble_review_comment.py`` uses — so it replaces any
 previous comment from an earlier run.
 
-This runs from ``.github/workflows/ci-review-comment.yml``, a separate
+Historically this ran from the retired PR-comment poller, a separate
 ``workflow_run`` workflow. Thus ``CI_RUN_ID`` names the CI run to report
 on, not the run that contains this script. (The variable cannot be
 called ``GITHUB_RUN_ID``: the Actions runner sets the ``GITHUB_*``

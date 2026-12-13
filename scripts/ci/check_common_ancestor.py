@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fail a PR whose branch shares no ancestor with origin/main, or carries a foreign root.
 
-Run by the ``Reject PRs with no common ancestor on main`` step of
-``.github/workflows/repo-guards.yml``. PR #25045 was merged from a branch disconnected from
+Run through ``scripts/ci/local_step.sh`` (``just check-repo-guards``), the local runner for the
+steps of the retired repo-guards lane. PR #25045 was merged from a branch disconnected from
 main's history; GitHub's merge UI accepted it and ~1500 files' ``git blame`` collapsed onto its
 parent-less root commit. ``git merge-base`` exits non-zero AND prints nothing when the two
 commits share no ancestor; both are checked so the message is clear whichever signal fires.

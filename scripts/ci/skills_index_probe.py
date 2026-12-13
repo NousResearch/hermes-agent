@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Judge a downloaded skills-index.json and print ``status=``/``detail=``/``summary=`` output lines.
 
-Run by ``.github/workflows/skills-index-freshness.yml`` after it downloads the live
-``/docs/api/skills-index.json``; the step appends stdout to ``$GITHUB_OUTPUT``. The index is
+Historically run by the retired skills-index freshness workflow after it downloaded the live
+``/docs/api/skills-index.json``; its step appended stdout to ``$GITHUB_OUTPUT``. The index is
 ``degraded`` when it is more than 26 hours old, a major source has collapsed below its floor, or
 the total falls under 1500. ``parse-failed`` and ``invalid-shape`` cover a file that is not the
-expected JSON. Every verdict exits 0 so the workflow's issue step decides what to do.
+expected JSON. Every verdict exits 0 so the watchdog's issue step
+(scripts/ci/skills_index_watchdog_issue.py) decides what to do.
 """
 
 from __future__ import annotations

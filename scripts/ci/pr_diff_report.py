@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write a PR's advisory diff report and publish it to the step summary.
 
-Run by two steps of ``.github/workflows/repo-guards.yml`` on pull requests, with the target
+Run for pull requests (historically as two steps of the retired repo-guards lane), with the target
 branch in ``BASE_REF``. Each report diffs from the merge base with ``origin/$BASE_REF``, not the
 base tip, so changes that landed on main after the branch point are not this PR's doing.
 

@@ -268,7 +268,7 @@ def _trim_silence_for_cloud_stt(file_path: str, stt_config: dict[str, Any]) -> O
             logger.debug("Cloud STT silence trim discarded for %s: saves <%.0f%% (%.1fs -> %.1fs)",
                          name, _CLOUD_TRIM_MIN_SAVING * 100, original_duration, trimmed_duration)
             return None
-        logger.info("Trimmed silence from %s before cloud STT upload (%.1fs -> %.1fs, -%d%%)", name,
+        logger.info("Trimmed silence before cloud STT upload (%.1fs -> %.1fs, -%d%%)",
                     original_duration, trimmed_duration, round((1 - trimmed_duration / original_duration) * 100))
         keep_result = True
         return trimmed_path

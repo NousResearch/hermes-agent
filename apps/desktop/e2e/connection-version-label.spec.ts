@@ -191,7 +191,11 @@ test('backend version label follows a switch to another connection; the client l
     await page.screenshot({ path: outPath('before-switch.png') })
     const before = await page.evaluate(() => (window as any).hermesDesktop.getVersion())
     expect(before.backendVersion, 'unscoped getVersion resolves the primary (A)').toBe('0.21.5')
-    expect(before.appVersion, "the app never labels itself with the remote's version").not.toBe('0.21.5')
+    const localVersion: string = before.appVersion
+    expect(localVersion, 'the app has a version of its own').toMatch(/^\d+\.\d+/)
+    expect(localVersion, "the app never labels itself with the remote's version").not.toBe('0.21.5')
+    const localLabel = await statusLabel(page, 'client')
+    expect(localLabel, 'the client label shows the local version').toBeTruthy()
 
     // Real user switch: Gateway B's device popover in the sidebar → "Switch to this machine".
     const bHitsBefore = b.hits.filter(h => h.startsWith('GET /api/health')).length
@@ -219,8 +223,8 @@ test('backend version label follows a switch to another connection; the client l
     }
 
     expect(scoped.backendVersion, 'preload forwards the scope, so main resolves B for gw-b').toBe('0.22.1+72')
-    expect(scoped.appVersion, "the app never labels itself with the remote's version").not.toBe('0.22.1+72')
-    expect(await statusLabel(page, 'client'), 'the client label stays local').not.toMatch(/^0\.22\.1/)
+    expect(scoped.appVersion, 'the app keeps its own version on another machine').toBe(localVersion)
+    expect(await statusLabel(page, 'client'), 'the client label stays local').toBe(localLabel)
   } finally {
     dump('final')
     await app.close().catch(() => undefined)

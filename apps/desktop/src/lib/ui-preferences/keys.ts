@@ -54,8 +54,11 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.sidebarShowAllSessions',
   'hermes.desktop.sidebarShowArchived',
   'hermes.desktop.sidebarSortKey',
-  // Status bar.
+  // Status bar. The v2 key stays shared as the migration source for v3: a
+  // fresh window hydrates it first, then `statusbar-prefs` seeds v3 from it
+  // (stripping the one default v3 surfaces). Drop it once every origin writes v3.
   'hermes.desktop.statusbarHidden.v2',
+  'hermes.desktop.statusbarHidden.v3',
   'hermes.desktop.statusbarOrder.v1',
   'hermes.desktop.statusbarVisible.v2',
   // Transcript and tools.

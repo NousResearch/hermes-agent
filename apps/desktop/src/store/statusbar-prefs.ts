@@ -6,11 +6,15 @@ import { modeBound } from '@/store/interface-mode'
 import { $statusbarStripAvailable } from '@/store/statusbar-strip'
 
 // v1 (`hermes.desktop.statusbarHidden`) was seeded with the approval pill
-// hidden, so every existing store carries an `approval-mode` the user never
+// hidden, so every existing store carried an `approval-mode` the user never
 // chose. v2 seeds from v1 minus that id: other customizations survive, the
-// pill appears once on update, and hiding it again persists here.
-const STATUSBAR_HIDDEN_STORAGE_KEY = 'hermes.desktop.statusbarHidden.v2'
-const LEGACY_HIDDEN_STORAGE_KEY = 'hermes.desktop.statusbarHidden'
+// pill appears once on update, and hiding it again persists here. v3 seeds from
+// v2 minus `context-usage`: that readout was hidden by default and became
+// undiscoverable in the redesign (HADESK-708), so it now ships visible while
+// every other choice survives; hiding it again persists here.
+const STATUSBAR_HIDDEN_STORAGE_KEY = 'hermes.desktop.statusbarHidden.v3'
+const LEGACY_HIDDEN_STORAGE_KEY = 'hermes.desktop.statusbarHidden.v2'
+const ANCIENT_HIDDEN_STORAGE_KEY = 'hermes.desktop.statusbarHidden'
 // v1 (`hermes.desktop.statusbarVisible`) shipped a stretch where the bar was
 // opt-in, so many stores hold a `false` the user never chose. v2 is read fresh
 // and the v1 key is deliberately NOT seeded from: every existing install comes
@@ -45,14 +49,14 @@ export function toggleStatusbarVisible() {
 // route shortcuts (cron/webhooks/agents) and the terminal toggle are
 // navigation, not status, so they start out of the way. The approval pill
 // (the yolo zap) stays: whether dangerous commands run unasked is state the
-// user should see at a glance. The per-turn
-// session readouts (running/session timers, context meter, cache hit rate,
-// tokens/sec) are diagnostics most users don't watch, so they start hidden too
-// and the bar stays quiet mid-turn.
+// user should see at a glance. Most per-turn diagnostics (the running/session
+// timers, cache hit rate, tokens/sec) start hidden so the bar stays quiet
+// mid-turn, but the context meter ships VISIBLE: with every readout hidden the
+// bar carried no chat status at all, and users could no longer find the
+// context-usage readout after the redesign (HADESK-708).
 export const STATUSBAR_HIDDEN_BY_DEFAULT: readonly string[] = [
   'agents',
   'cache-hit-rate',
-  'context-usage',
   'cron',
   'running-timer',
   'session-timer',
@@ -70,18 +74,37 @@ export const STATUSBAR_HIDDEN_BY_DEFAULT: readonly string[] = [
 const sanitizeHiddenIds = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && id.length > 0) : []
 
-function legacyHiddenSeed(): string[] {
-  const raw = readKey(LEGACY_HIDDEN_STORAGE_KEY)
+/** A stored hidden set, or null when the key is absent or unreadable. */
+function storedHiddenIds(key: string): string[] | null {
+  const raw = readKey(key)
 
   if (raw === null) {
-    return [...STATUSBAR_HIDDEN_BY_DEFAULT]
+    return null
   }
 
   try {
-    return sanitizeHiddenIds(JSON.parse(raw)).filter(id => id !== 'approval-mode')
+    return sanitizeHiddenIds(JSON.parse(raw))
   } catch {
-    return [...STATUSBAR_HIDDEN_BY_DEFAULT]
+    return null
   }
+}
+
+function legacyHiddenSeed(): string[] {
+  // Each version surfaces the id it changed the default of, keeping the rest of
+  // the user's layout. v2 dropped approval-mode; v3 drops context-usage.
+  const v2 = storedHiddenIds(LEGACY_HIDDEN_STORAGE_KEY)
+
+  if (v2) {
+    return v2.filter(id => id !== 'context-usage')
+  }
+
+  const v1 = storedHiddenIds(ANCIENT_HIDDEN_STORAGE_KEY)
+
+  // An install that never toggled under v2 jumps straight from v1: strip both
+  // defaults this migration surfaces (approval-mode in v2, context-usage now).
+  return v1
+    ? v1.filter(id => id !== 'approval-mode' && id !== 'context-usage')
+    : [...STATUSBAR_HIDDEN_BY_DEFAULT]
 }
 
 export const $statusbarHiddenIds = persistentAtom<string[]>(

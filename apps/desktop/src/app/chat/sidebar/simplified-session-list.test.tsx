@@ -272,12 +272,16 @@ describe('active running indicators (HADESK-284)', () => {
     const unreadRow = rows.find(row => row.textContent?.includes('Unread chat'))!
 
     expect(runningRow.dataset.working).toBe('true')
+    // The ring's CSS hook: the row paints its live state, so a running chat is
+    // unmistakable across parallel sessions (HADESK-708).
+    expect(runningRow.dataset.sessionState).toBe('working')
     expect(runningRow.querySelector('.arc-border.arc-row')).toBeNull()
     expect(runningRow.querySelector('.portal-row-mark[data-state="working"] [data-glyph="spinner"]')).not.toBeNull()
     expect(runningRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Working')
     expect(within(runningRow).getByRole('button', { name: 'Running chat, Working' })).toBeTruthy()
 
     expect(unreadRow.dataset.working).toBeUndefined()
+    expect(unreadRow.dataset.sessionState).toBe('unread')
     expect(unreadRow.querySelector('.arc-border.arc-row')).toBeNull()
     expect(unreadRow.querySelector('.portal-row-mark[data-state="unread"] [data-glyph="dot"]')).not.toBeNull()
     expect(within(unreadRow).getByRole('button', { name: 'Unread chat, Finished — unread' })).toBeTruthy()
@@ -317,12 +321,14 @@ describe('active running indicators (HADESK-284)', () => {
     const waitRow = rows.find(row => row.textContent?.includes('Waiting chat'))!
     const bgRow = rows.find(row => row.textContent?.includes('Background job chat'))!
 
+    expect(waitRow.dataset.sessionState).toBe('needs-input')
     expect(waitRow.querySelector('.arc-border.arc-row')).toBeNull()
     expect(
       waitRow.querySelector('.portal-row-mark[data-state="needs-input"] .portal-indicator-dot--attention')
     ).not.toBeNull()
     expect(waitRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Needs you')
 
+    expect(bgRow.dataset.sessionState).toBe('background')
     expect(bgRow.querySelector('.arc-border.arc-row')).toBeNull()
     expect(bgRow.querySelector('.portal-row-mark[data-state="background"] [data-glyph="orbit"]')).not.toBeNull()
     expect(bgRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Running')

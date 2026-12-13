@@ -263,7 +263,18 @@ Sidebar selection follows the focused chat pane. Opening or focusing a session t
 
 ### Chat
 
-The center of the app. You get:
+While Hermes is working, type a follow-up and check which action shows the send shortcut. Click a different action to override it for just that message:
+
+- **Steer** adds guidance to the current turn at a checkpoint without cutting off a running request.
+- **Queue** starts a new turn after the current one. Attachments go here, too.
+- **Ask aside** (`/btw`) answers a question from a snapshot. The answer stays separate from the agent's working conversation.
+- **Redirect** (`interrupt`) asks Hermes to change course now. It can restart a model request or move an eligible foreground command into the background. **Stop** ends the turn instead.
+
+For corrections, **Pending** means the gateway accepted the message. **In context** means the agent added it to the live conversation, not that the model has acted on it. Older gateways may show just the action. An empty Enter won't cancel a busy turn; use the queue's explicit controls to send a waiting message now.
+
+The default for new chats is set by `display.busy_input_mode` (`steer`, `queue`, or `interrupt`). Existing chats keep their own policy.
+
+Other chat features include:
 
 - **Streaming responses** with live tool activity and structured tool-call summaries as the agent works. When a tool works on an image (for example `vision_analyze` on a file under the backend's filesystem), expand its activity row to see the image and click it to open it full-size; on a remote connection the image is fetched from the remote machine, not from the computer running the app.
 - **Markdown line breaks** follow Markdown semantics: two trailing spaces create a hard line break; an ordinary newline stays a soft break. Media and preview extraction preserve text outside removed attachment spans, including first-line code indentation and unfinished fenced-code spacing. Code display and Copy preserve leading blank lines, trailing spaces, and terminal blank lines from the Markdown parser.

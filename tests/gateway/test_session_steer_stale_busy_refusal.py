@@ -16,7 +16,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.conversation_loop import _codex_app_server_turn
 from gateway.session_busy_controls import correct
+from tests.agent.test_steer import _bare_agent
 from tests.gateway.test_session_authority_cancel_settlement import (
     ACTOR, REF, _authority, _submit, _wire_turn_agent)
 
@@ -53,6 +55,52 @@ async def test_redirect_for_a_claimed_turn_with_no_agent_is_rejected_not_errored
                          'execution_generation': generation, 'authority_epoch': authority.epoch}
         release.set()
         await asyncio.wait_for(authority.sessions['s'].task, 5)
+
+
+@pytest.mark.asyncio
+async def test_codex_has_no_checkpoint_or_application_receipt(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    connection = SimpleNamespace(authority=authority, actor=ACTOR)
+    agent = _bare_agent()
+    agent.api_mode = 'codex_app_server'
+    sent = []
+    agent._codex_session = SimpleNamespace(request_steer=lambda text: sent.append(text) or True)
+    with db:
+        release = await _claim_without_agent(authority, monkeypatch)
+        generation = authority._handle(REF).execution_generation
+        _wire_turn_agent(authority, generation, agent)
+        params = {'session_id': 's', 'execution_generation': generation}
+        steer = await correct(connection, REF, dict(params, text='keep queued'), verb='steer')
+        redirect = await correct(connection, REF, dict(params, text='native'), verb='redirect')
+        release.set()
+        await asyncio.wait_for(authority.sessions['s'].task, 5)
+    assert steer['status'] == 'rejected' and steer['delivered'] is False
+    assert redirect['status'] == 'redirected' and sent == ['native']
+    assert 'correction_id' not in steer and 'correction_id' not in redirect
+    assert agent._drain_pending_steer() is None
+
+
+@pytest.mark.asyncio
+async def test_steer_acknowledged_before_codex_adoption_becomes_next_input(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    connection = SimpleNamespace(authority=authority, actor=ACTOR)
+    agent = _bare_agent()
+    agent.api_mode = 'codex_app_server'
+    agent._run_codex_app_server_turn = lambda **kwargs: {'completed': True}
+    state = SimpleNamespace(user_message='original', original_user_message='original', _spoken_reply_note='',
+                            messages=[], effective_task_id='t', _should_review_memory=False, turn_id=1)
+    with db:
+        release = await _claim_without_agent(authority, monkeypatch)
+        generation = authority._handle(REF).execution_generation
+        reply = await correct(connection, REF, {'session_id': 's', 'text': 'late',
+                                               'execution_generation': generation}, verb='steer')
+        _wire_turn_agent(authority, generation, agent)
+        result = _codex_app_server_turn(agent, state)
+        release.set()
+        await asyncio.wait_for(authority.sessions['s'].task, 5)
+    assert result is not None and result['pending_steer'] == 'late'
+    assert result['pending_steer_ids'] == [reply['correction_id']]
+    assert agent._drain_pending_steer() is None
 
 
 @pytest.mark.asyncio

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
 
 from agent.display import KawaiiSpinner
-from agent.interrupt_control import interrupt_issuer, interrupted_during_api_call_reason
+from agent.interrupt_control import SteerPart, interrupt_issuer, interrupted_during_api_call_reason
 from agent.turn_context_compaction import _reanchor
 from agent.turn_truncation import boosted_output_cap
 
@@ -487,7 +487,11 @@ def apply_retry_restarts(
             if _unapplied:
                 from agent.voice_turn_route import spoken_mode
                 _voice = spoken_mode(vars(agent).get("_redirect_last_drain_voices") or [None])
-                agent.steer(_unapplied, **({"voice": _voice} if _voice else {}))
+                ids = tuple(value for value in vars(agent).pop('_redirect_last_drain_ids', ()) if value)
+                if ids:
+                    agent._buffer_steer(SteerPart(None, _unapplied, _voice, ids))
+                else:
+                    agent.steer(_unapplied, **({"voice": _voice} if _voice else {}))
             return _verdict("break")
         # Cancelled request produced no valid assistant item: reuse the same logical
         # iteration after the outer loop appends partial context + correction.

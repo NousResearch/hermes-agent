@@ -738,6 +738,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         role: 'user',
         parts: [textPart(bubbleText || (attachmentRefs.length ? '' : attachments.map(a => a.label).join(', ')))],
         timestamp: submittedAt,
+        ...((options?.fromQueue || queueAdmission) && { followUp: 'queue' as const }),
         attachmentRefs,
         // Said aloud as an aside's follow-up: the row the backend stores carries the same flag.
         ...(options?.voiceAside && { voiceAside: true as const })

@@ -231,7 +231,7 @@ async def replace_queued(connection, ref, params):
     # Editing a text-only queued prompt must not sweep in or consume unrelated composer-staged images.
     request = connection.submission(
         ref,
-        {key: value for key, value in params.items() if key != 'admission_id'},
+        {key: value for key, value in params.items() if key != 'admission_id'} | {'queued': True},
         use_staged_images=False,
     )
     receipt, row = await _queued(connection, ref, old_id)

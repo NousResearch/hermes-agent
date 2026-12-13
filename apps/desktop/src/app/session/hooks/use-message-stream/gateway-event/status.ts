@@ -106,7 +106,61 @@ function markLiveReviewArrival(id: string, replayed?: boolean): void {
   }
 }
 
+function handleFollowUpEvent(ctx: GatewayEventContext): boolean {
+  const { deps: { flushQueuedDeltas, updateSessionState }, event, occurredAt, payload, sessionId } = ctx
+
+  if (event.type === 'correction.applied') {
+    const ids = payload?.correction_ids
+
+    if (ctx.explicitSid && sessionId && Array.isArray(ids) && ids.length) {
+      updateSessionState(sessionId, state => ({
+        ...state,
+        recentCorrections: [...(state.recentCorrections ?? []), ...ids].slice(-32),
+        messages: state.messages.map(message =>
+          message.correctionId && ids.includes(message.correctionId) ? { ...message, applied: true } : message
+        )
+      }))
+    }
+
+    return true
+  }
+
+  if (event.type === 'btw.complete') {
+    // Local notice only: the answer must stay out of the model transcript.
+    const text = coerceGatewayText(payload?.text).trim()
+
+    if (text && sessionId) {
+      const taskId = String(payload?.task_id ?? '').trim()
+      const question = coerceGatewayText(payload?.question).trim()
+      const answer = question ? `${question}\n${text}` : text
+
+      flushQueuedDeltas(sessionId)
+      updateSessionState(sessionId, state => ({
+        ...state,
+        messages: [
+          ...state.messages,
+          {
+            id: `btw-complete-${taskId || Date.now()}`,
+            followUp: 'btw',
+            role: 'system',
+            parts: [textPart(answer, occurredAt)],
+            timestamp: occurredAt
+          }
+        ]
+      }))
+    }
+
+    return true
+  }
+
+  return false
+}
+
 export function handleStatusEvent(ctx: GatewayEventContext): boolean {
+  if (handleFollowUpEvent(ctx)) {
+    return true
+  }
+
   const { deps, event, payload, sessionId, isActiveEvent, occurredAt } = ctx
 
   const {
@@ -209,35 +263,6 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
             id: `fallback-switch-${occurredAt}`,
             role: 'system',
             parts: [textPart(text, occurredAt)],
-            timestamp: occurredAt
-          }
-        ]
-      }))
-    }
-
-    return true
-  }
-
-  if (event.type === 'btw.complete') {
-    // prompt.btw answers a side question and emits this on the originating
-    // session. Persistent transcript line, matching the TUI's `[btw "q"]`
-    // — without it Desktop only ever showed the acknowledgement (#99065).
-    const text = coerceGatewayText(payload?.text).trim()
-
-    if (text && sessionId) {
-      const taskId = String(payload?.task_id ?? '').trim()
-      const question = coerceGatewayText(payload?.question).trim()
-      const header = `[btw${question ? ` "${question}"` : ''}${taskId ? ` (${taskId})` : ''}]`
-
-      flushQueuedDeltas(sessionId)
-      updateSessionState(sessionId, state => ({
-        ...state,
-        messages: [
-          ...state.messages,
-          {
-            id: `btw-complete-${taskId || Date.now()}`,
-            role: 'system',
-            parts: [textPart(`${header}\n${text}`, occurredAt)],
             timestamp: occurredAt
           }
         ]

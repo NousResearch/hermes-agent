@@ -48,7 +48,7 @@ from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import build_api_request
 from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
-from agent.turn_finalizer import finalize_turn
+from agent.turn_finalizer import _settle_leftover_steer, finalize_turn
 from agent.turn_iteration_prep import (
     announce_api_call,
     apply_retry_restarts,
@@ -1647,6 +1647,10 @@ def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     )
     from agent.turn_recovery import activate_codex_app_server_fallback
     if not activate_codex_app_server_fallback(agent, codex_result):
+        # This runtime bypasses the generic finalizer. A steer accepted before
+        # agent adoption still belongs to the caller as a next-turn follow-up.
+        if getattr(agent, '_pending_steer', None):
+            _settle_leftover_steer(agent, codex_result)
         return codex_result
     # Fallback activation rewrote provider/model/api_mode: retry this same user turn on the generic
     # loop below, keeping codex's projected rows and its failed API call in the turn's accounting.

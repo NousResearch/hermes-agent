@@ -664,7 +664,10 @@ def _settle_leftover_steer(agent, result) -> bool:
     if leftover:
         result["pending_steer"] = leftover
         from agent.voice_turn_route import note_leftover_aside
-        note_leftover_aside(agent, leftover, vars(agent).get("_steer_leftover_voices") or [None])
+        parts = vars(agent).pop("_steer_leftover_parts", ())
+        note_leftover_aside(agent, leftover, (part.voice for part in parts))
+        if ids := [value for part in parts for value in part.correction_ids]:
+            result["pending_steer_ids"] = ids
     return user_stop
 
 

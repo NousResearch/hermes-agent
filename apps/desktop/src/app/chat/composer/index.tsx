@@ -68,6 +68,7 @@ import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
 import { escapeHaltsTurn } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
+import { FollowUpActions } from './follow-up-actions'
 import { HelpHint } from './help-hint'
 import { HistoryGhost, useHistorySuggestion } from './history-ghost'
 import { useAtCompletions } from './hooks/use-at-completions'
@@ -572,7 +573,7 @@ export function ChatBar({
     insertInlineRefs,
     insertText,
     isHelpHint,
-    isSteerableText,
+    isSlash,
     loadIntoComposer,
     rememberDraftRetry,
     requestMainFocus,
@@ -678,9 +679,9 @@ export function ChatBar({
 
   const hasComposerPayload = hasText || attachments.length > 0
   const { cardWaiting } = useCardWaitingSubmit(sessionId ?? null, busy, hasComposerPayload)
+  const immediateSubmit = [cardWaiting, isSlash, queueEdit].some(Boolean)
   const replyPaused = useReplyPaused(activeQueueSessionKey, sessionId)
-
-  const { busyAction, canSteer, canSubmit } = deriveBusySubmitState({
+  const { busyAction, canSteer, canSubmit, canQueue, canAsk, enter } = deriveBusySubmitState({
     attachmentCount: attachments.length,
     blockingPrompt,
     busy,
@@ -688,7 +689,9 @@ export function ChatBar({
     compacting,
     hasComposerPayload,
     hasSteerHandler: !!onSteer,
-    isSteerableText
+    isSlash,
+    queueKey: activeQueueSessionKey,
+    replyPaused
   })
 
   // Resting / reconnecting / starting placeholder text, re-rolled only on a real
@@ -701,9 +704,7 @@ export function ChatBar({
     sessionId
   })
 
-  // The submit engine — the orchestration seam where draft + queue meet. Owns
-  // the submit decision tree, the send-with-restore primitive, and steer.
-  const { queueDraft, steerDraft, submitDraft } = useComposerSubmit({
+  const { queueDraft, sendFollowUp, steerDraft, submitDraft } = useComposerSubmit({
     busyInputMode,
     activeQueueSessionKey,
     activeQueueSessionKeyRef,
@@ -1287,8 +1288,7 @@ export function ChatBar({
       return
     }
 
-    // Cmd/Ctrl+Enter queues a follow-up while a turn runs. Plain Enter steers
-    // a text-only draft, so both live-turn actions stay reachable by keyboard.
+    // Queue explicitly; plain Enter follows the current session policy.
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
       event.preventDefault()
 
@@ -1330,15 +1330,8 @@ export function ChatBar({
         return
       }
 
-      // Empty Enter while busy. With prompts queued this is the double-send:
-      // the first Enter put the words in the queue, a second delivers them
-      // now — steered into the live turn when a steer can carry them, else
-      // promote + interrupt + drain on settle — mirroring the idle empty-Enter
-      // drain above. With nothing queued it stays a no-op — interrupting is
-      // explicit (Stop/Esc), never a stray Enter after sending. Gate on the live
-      // DOM payload (not the render-lagged composer state) so a message typed
-      // fast / via IME while busy still reaches submitDraft() and gets queued
-      // instead of being mistaken for an empty Enter.
+      // Only retry a steer on a genuinely empty editor (the DOM leads state
+      // during fast typing / IME). Never escalate an empty Enter to Stop.
       if (busy && !hasLivePayload) {
         const head = queuedPrompts.find(entry => entry.id !== queueEdit?.entryId)
 
@@ -1470,7 +1463,7 @@ export function ChatBar({
       busy={busy}
       {...pausedReplyControls(activePausedReply(replyPaused, sessionLoading), busyAction, canSteer ? () => steerDraft('steer') : undefined)}
       canSubmit={canSubmit}
-      cardWaiting={cardWaiting}
+      cardWaiting={immediateSubmit}
       compactModelPill={poppedOut || compactPill}
       conversation={{
         active: voiceConversationActive,
@@ -1569,15 +1562,7 @@ export function ChatBar({
     <>
       <ComposerDockGlow dockProximity={dockProximity} dragging={dragging} poppedOut={poppedOut} />
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
-        {/* Dock column: owns the composer's POSITION and stacks, bottom-up,
-            [micro actions] · [status stack] · [composer] · [underside].
-            Anchored at the bottom, so in-flow children grow upward and still
-            overlay the thread — no absolute lane needed.
-
-            The strips are siblings of the composer, not children: the pop-out
-            drag region is `absolute inset-0` INSIDE the composer, so anything
-            rendered in there is inside the grab area by construction. Keeping
-            them out here is what makes that impossible rather than excluded. */}
+        {/* Floating strips are dock siblings to stay outside the composer's pop-out grab area. */}
         <div
           className={cn(
             'group/composer-dock z-30 flex flex-col',
@@ -1764,9 +1749,16 @@ export function ChatBar({
                   )}
                   data-slot="composer-fade"
                 >
-                  {/* Contribution seams: banners above, a row below, inline
-                    additions beside the "+" menu and before the controls.
-                    All four render nothing until something contributes. */}
+                  <FollowUpActions
+                    {...{ busy, canAsk, canQueue, canSteer, cardWaiting, composing, enter, hasComposerPayload, voiceConversationActive }}
+                    completing={Boolean(trigger)}
+                    disabled={composerControlsDisabled}
+                    editing={Boolean(queueEdit)}
+                    onAction={action => {
+                      closeTrigger()
+                      sendFollowUp(action)
+                    }}
+                  />
                   <ComposerSurfaceBanners
                     activeQueueSessionKey={activeQueueSessionKey}
                     clearDraft={clearDraft}
@@ -1787,7 +1779,7 @@ export function ChatBar({
                       cancelDictation={cancelDictation}
                       canSteer={canSteer}
                       canSubmit={canSubmit}
-                      cardWaiting={cardWaiting}
+                      cardWaiting={immediateSubmit}
                       composing={composing}
                       conversation={conversation}
                       conversationActive={voiceConversationActive}

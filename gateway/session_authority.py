@@ -1007,7 +1007,7 @@ class SessionAuthority:
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
-                'voice_turn', 'voice_aside', 'display_kind', 'title_preview', 'turn_author', 'api_text', 'model_override',
+                'voice_turn', 'voice_aside', 'queued', 'display_kind', 'title_preview', 'turn_author', 'api_text', 'model_override',
                 'clarify_batch', 'client'}
                 or not isinstance(request.payload['text'], str)):
             raise AuthorityRefusal('invalid_params')
@@ -1322,7 +1322,7 @@ class SessionAuthority:
         agent = running.get(running_key(self.runner, live.route, ref.session_id))
         return agent is not None and agent is not _AGENT_PENDING_SENTINEL
 
-    def steer_agent(self, ref, generation, text, voice=None):
+    def steer_agent(self, ref, generation, text, voice=None, correction_id=None):
         """The agent a steer for this running generation reaches; the caller holds the session's
         event_stream.lock after check_approval_generation. Before the turn adopts its agent the
         resident one is the previous turn's cached agent, which this turn may replace, so *text* is
@@ -1337,7 +1337,7 @@ class SessionAuthority:
         if agent is not None or text is None or not adopts_owner_agent(self, ref):
             return agent, False
         latched, texts = self.pending_steers.get(ref.session_id, (None, []))
-        steer = (text, voice)  # ``voice``: the mode the client heard it said in (voice_turn_route)
+        steer = (text, voice, correction_id)  # ``voice``: the mode the client heard it said in (voice_turn_route)
         self.pending_steers[ref.session_id] = (generation, [*texts, steer] if latched == generation else [steer])
         return None, True
 
@@ -1359,8 +1359,14 @@ class SessionAuthority:
                 from agent.interrupt_compat import request_hard_interrupt
                 request_hard_interrupt(agent)
             latched, steers = self.pending_steers.pop(session_id, (None, ()))
-            for text, voice in steers if latched == generation else ():
-                agent.steer(text, **({'voice': voice} if voice else {}))
+            from agent.interrupt_control import InterruptControlMixin, SteerPart
+            for text, voice, correction_id in steers if latched == generation else ():
+                # Already acknowledged before the runtime was known. Even a native turn
+                # must hand these back as next-turn input if it has no checkpoint.
+                if isinstance(agent, InterruptControlMixin):
+                    agent._buffer_steer(SteerPart(None, text.strip(), voice, (correction_id,) if correction_id else ()))
+                else:
+                    agent.steer(text, **({'voice': voice} if voice else {}))
 
     def check_approval_generation(self, session_id, generation):
         handle = self._handle(SessionRef(self.profile_id, session_id))

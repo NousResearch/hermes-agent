@@ -41,6 +41,7 @@ from agent.image_token_cost import bind_image_token_cost
 from tools.connectors.data_use import record_data_use
 from agent.usage_anchor import anchored_context_tokens, restore_usage_anchor
 from agent.turn_author import parse_turn_author
+from agent.voice_turn_route import tag_corrections
 
 logger = logging.getLogger(__name__)
 
@@ -1359,6 +1360,7 @@ def build_turn_context(
     bind_image_token_cost(agent)
     # Append the user message now that close persistence is safe.
     append_message(messages, user_msg)
+    tag_corrections(agent, user_msg, (persist_user_display_metadata or {}).get('correction_ids', []))
     current_turn_user_idx = len(messages) - 1
     agent._persist_user_message_idx = current_turn_user_idx
 

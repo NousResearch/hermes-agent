@@ -13,7 +13,7 @@ from persistence.core.errors import AuthorityRefusal
 
 HIDDEN = 'hidden'
 _TITLE_PREVIEW_LIMIT = 1000
-_SUBMIT_FIELDS = ('display_kind', 'title_preview')
+_SUBMIT_FIELDS = ('display_kind', 'title_preview', 'queued')
 _display_turn: ContextVar[tuple | None] = ContextVar('display_turn', default=None)
 _submission_turn: ContextVar[tuple | None] = ContextVar('submission_turn', default=None)
 
@@ -34,6 +34,8 @@ def admit_display(params):
     if preview is not None and not isinstance(preview, str):
         raise AuthorityRefusal('invalid_params')
     committed = {}
+    if params.get('queued') is True:
+        committed['queued'] = True
     if kind:
         committed['kind'] = HIDDEN
     if preview and preview.strip():
@@ -44,9 +46,10 @@ def admit_display(params):
 def restore_display(committed):
     """A committed ``display_v1`` arriving across a process boundary (managed worker), re-checked by the
     admission validator: only an object admission itself could have committed is accepted."""
-    if not isinstance(committed, dict) or not committed or set(committed) - {'kind', 'title_preview'}:
+    if not isinstance(committed, dict) or not committed or set(committed) - {'kind', 'title_preview', 'queued'}:
         raise AuthorityRefusal('invalid_params')
-    wire = {'display_kind': committed.get('kind'), 'title_preview': committed.get('title_preview')}
+    wire = {'display_kind': committed.get('kind'), 'title_preview': committed.get('title_preview'),
+            'queued': committed.get('queued')}
     if admit_display(wire).get('display_v1') != committed:
         raise AuthorityRefusal('invalid_params')
     return committed
@@ -95,6 +98,11 @@ def worker_display_kwargs():
     """``run_conversation`` persistence kwargs of the managed child's single admitted turn."""
     bound = _display_turn.get()
     committed = bound[1] if bound is not None else {}
+    metadata = display_metadata(committed)
     return {**({'persist_user_display_kind': HIDDEN} if committed.get('kind') == HIDDEN else {}),
-            **({'persist_user_display_metadata': {'title_preview': committed['title_preview']}}
-               if committed.get('title_preview') else {})}
+            **({'persist_user_display_metadata': metadata} if metadata else {})}
+
+
+def display_metadata(committed):
+    return {**({'title_preview': committed['title_preview']} if committed.get('title_preview') else {}),
+            **({'follow_up': 'queue'} if committed.get('queued') else {})}

@@ -7,6 +7,11 @@ export const portalComposerCopy: Record<
   PortalComposerCopy
 > = {
   ar: {
+      followUp: {
+        group: 'إجراءات المتابعة', steer: 'توجيه', queue: 'إضافة للطابور', aside: 'سؤال جانبي', interrupt: 'تغيير المسار',
+        pending: 'قيد الانتظار', applied: 'في السياق',
+        queueHint: 'إرسال بعد انتهاء التشغيل الحالي', interruptHint: 'مقاطعة التشغيل الحالي وتطبيق التصحيح الآن'
+      },
       messageHermes: 'راسل Hermes',
       portalPlaceholders: [
         agent => `اسأل ${agent} أي شيء`,
@@ -47,6 +52,11 @@ export const portalComposerCopy: Record<
       queuedForRun: 'في الانتظار · يُرسل عند انتهاء التشغيل',
   },
   de: {
+      followUp: {
+        group: 'Folgeaktionen', steer: 'Steuern', queue: 'Einreihen', aside: 'Nebenfrage', interrupt: 'Umlenken',
+        pending: 'Ausstehend', applied: 'Im Kontext',
+        queueHint: 'Nach dem aktuellen Lauf senden', interruptHint: 'Den aktuellen Lauf unterbrechen und die Korrektur sofort anwenden'
+      },
       messageHermes: 'Nachricht an Hermes',
       portalPlaceholders: [
         agent => `Frag ${agent} alles`,
@@ -87,6 +97,11 @@ export const portalComposerCopy: Record<
       queuedForRun: 'In Warteschlange · sendet am Ende des Laufs',
   },
   es: {
+      followUp: {
+        group: 'Acciones de seguimiento', steer: 'Guiar', queue: 'Encolar', aside: 'Pregunta aparte', interrupt: 'Redirigir',
+        pending: 'Pendiente', applied: 'En contexto',
+        queueHint: 'Enviar cuando termine esta ejecución', interruptHint: 'Interrumpir la ejecución actual y aplicar la corrección ahora'
+      },
       messageHermes: 'Mensaje a Hermes',
       portalPlaceholders: [
         agent => `Pregunta lo que quieras a ${agent}`,
@@ -127,6 +142,11 @@ export const portalComposerCopy: Record<
       queuedForRun: 'En cola · se envía al terminar este turno',
   },
   fr: {
+      followUp: {
+        group: 'Actions de suivi', steer: 'Guider', queue: 'Mettre en file', aside: 'En aparté', interrupt: 'Rediriger',
+        pending: 'En attente', applied: 'Dans le contexte',
+        queueHint: 'Envoyer à la fin de cette exécution', interruptHint: 'Interrompre l’exécution et appliquer la correction maintenant'
+      },
       messageHermes: 'Message à Hermes',
       portalPlaceholders: [
         agent => `Demandez tout à ${agent}`,
@@ -167,6 +187,11 @@ export const portalComposerCopy: Record<
       queuedForRun: 'En file · envoyé à la fin de ce tour',
   },
   ja: {
+      followUp: {
+        group: '追加の操作', steer: '指示を追加', queue: '予約', aside: '別の質問', interrupt: '方向転換',
+        pending: '保留中', applied: 'コンテキストに追加済み',
+        queueHint: '現在の実行が終わったら送信', interruptHint: '現在の実行を中断して、すぐに修正を反映'
+      },
       messageHermes: 'Hermes へのメッセージ',
       portalPlaceholders: [
         agent => `${agent} に何でも聞く`,
@@ -207,6 +232,11 @@ export const portalComposerCopy: Record<
       queuedForRun: 'キュー済み · この実行の終了後に送信',
   },
   ru: {
+      followUp: {
+        group: 'Действия во время работы', steer: 'Направить', queue: 'В очередь', aside: 'Спросить отдельно', interrupt: 'Перенаправить',
+        pending: 'Ожидает', applied: 'В контексте',
+        queueHint: 'Отправить после завершения текущей задачи', interruptHint: 'Прервать текущую задачу и сразу применить исправление'
+      },
       messageHermes: 'Сообщение Hermes',
       portalPlaceholders: [
         agent => `Спросите ${agent} о чём угодно`,
@@ -247,6 +277,11 @@ export const portalComposerCopy: Record<
       queuedForRun: 'В очереди · отправится по завершении',
   },
   zh: {
+      followUp: {
+        group: '后续操作', steer: '引导', queue: '排队', aside: '顺便问', interrupt: '重定向',
+        pending: '待处理', applied: '已加入上下文',
+        queueHint: '当前运行结束后发送', interruptHint: '中断当前运行并立即应用你的更正'
+      },
       messageHermes: '给 Hermes 发消息',
       portalPlaceholders: [
         agent => `向 ${agent} 提问`,
@@ -287,6 +322,11 @@ export const portalComposerCopy: Record<
       queuedForRun: '已排队 · 本轮结束后发送',
   },
   zhhant: {
+      followUp: {
+        group: '後續操作', steer: '引導', queue: '排隊', aside: '順便問', interrupt: '重新導向',
+        pending: '等待中', applied: '已加入上下文',
+        queueHint: '目前執行結束後傳送', interruptHint: '中斷目前執行並立即套用你的修正'
+      },
       messageHermes: '傳訊息給 Hermes',
       portalPlaceholders: [
         agent => `向 ${agent} 提問`,

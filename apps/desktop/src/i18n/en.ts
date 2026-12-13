@@ -3781,11 +3781,11 @@ export const en: Translations = {
     dropFiles: 'Drop files to attach',
     dropSession: 'Drop to link this chat',
     messageHermes: 'Message Hermes',
-    portalPlaceholders: [
-      agent => `Ask ${agent} anything`,
-      agent => `Give ${agent} a task`,
-      agent => `Automate something with ${agent}`
-    ],
+    portalPlaceholders: [agent => `Ask ${agent} anything`, agent => `Give ${agent} a task`, agent => `Automate something with ${agent}`],
+    followUp: { pending: 'Pending', applied: 'In context',
+      group: 'Follow-up actions', steer: 'Steer', queue: 'Queue', aside: 'Ask aside', interrupt: 'Redirect',
+      queueHint: 'Send after this run finishes', interruptHint: 'Interrupt the current run and apply your correction now'
+    },
     talkToHermes: 'Talk to Hermes',
     dictate: 'Dictate',
     turnOffDictation: 'Turn off dictation',

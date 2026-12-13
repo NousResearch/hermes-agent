@@ -242,7 +242,7 @@ function ComposerPrimaryAction({
   const label = showStop ? t.composer.stop : sendLabel
 
   return (
-    <Tip label={<TipKeybindLabel actionId="composer.send" text={label} />} placement="control">
+    <Tip label={showStop ? label : <TipKeybindLabel actionId="composer.send" text={label} />} placement="control">
       <Button
         aria-label={label}
         className={redesigned ? 'composer-send-label' : PRIMARY_ICON_BTN}

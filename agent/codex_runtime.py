@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List
 
 from agent.display import redact_tool_args_for_display
+from agent.interrupt_control import is_user_stop
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
@@ -517,7 +518,10 @@ def _consume_user_interrupt(agent, active: bool = True) -> tuple[bool, Any]:
     interrupted = bool(active and getattr(agent, "_interrupt_requested", False))
     message = getattr(agent, "_interrupt_message", None) if interrupted else None
     if interrupted:
-        agent.clear_interrupt()
+        if is_user_stop(agent):
+            agent.clear_interrupt(hard_cancel=True)
+        else:
+            agent.clear_interrupt()
     return interrupted, message
 
 

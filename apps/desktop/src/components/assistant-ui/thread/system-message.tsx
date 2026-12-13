@@ -6,6 +6,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { failedTurnRetryAllowed } from '@/app/session/hooks/use-prompt-actions/utils'
 import { MarkdownTextContent } from '@/components/assistant-ui/markdown-text'
 import { messageContentText } from '@/components/assistant-ui/thread/content'
+import { FollowUpBadge } from '@/components/assistant-ui/thread/follow-up-badge'
 import { PluginCardRow, useClaimedPluginCard } from '@/components/assistant-ui/thread/plugin-card'
 import { ReviewNote } from '@/components/assistant-ui/thread/review-note'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
@@ -203,6 +204,7 @@ const FailedTurnRetryNotice: FC<{
 const SystemMessageBody: FC = () => {
   const { t } = useI18n()
   const text = useAuiState(s => messageContentText(s.message.content))
+  const aside = useAuiState(s => s.message.metadata.custom?.followUp === 'btw')
   const asyncResult = useAuiState(s => s.message.metadata.custom?.asyncResult)
   const processResult = useAuiState(s => s.message.metadata.custom?.asyncResultKind === 'process')
   const pluginCard = useClaimedPluginCard()
@@ -318,11 +320,13 @@ const SystemMessageBody: FC = () => {
     <MessagePrimitive.Root
       className={cn(
         'w-[60%] max-w-[44rem] self-center px-2 py-0.5 text-[0.6875rem] leading-5 text-muted-foreground/55',
-        multiline ? 'text-left' : 'text-center'
+        multiline ? 'text-left' : 'text-center',
+        aside && 'w-full rounded-md border-s-2 border-(--ui-purple) px-3 py-2 text-left text-sm text-foreground'
       )}
       data-role="system"
       data-slot="aui_system-message-root"
     >
+      <FollowUpBadge />
       <LinkifiedText className="whitespace-pre-wrap" explicitOnly pretty={false} text={text} />{' '}
       <MessageTimelineTimestamp className={cn(multiline ? 'mt-0.5 block' : 'ml-1.5')} />
     </MessagePrimitive.Root>

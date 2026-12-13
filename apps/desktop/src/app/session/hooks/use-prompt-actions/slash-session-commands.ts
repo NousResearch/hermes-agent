@@ -2,14 +2,14 @@ import type { MutableRefObject } from 'react'
 
 import type { ClientSessionState, SessionRedirectResponse } from '@/app/types'
 import { runtimeTranslations } from '@/i18n/runtime'
-import type { ChatMessage } from '@/lib/chat-messages'
+import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { setComposerDraft } from '@/store/composer'
 import { enqueueQueuedPrompt, getQueuedPrompts, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { $sessions, resolveComposerSessionKey } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 import { flushStreamDeltas } from '@/store/stream-delta-flush'
 
-import { sealLiveStream } from './rewind'
+import { correctionReceipt, sealLiveStream } from './rewind'
 import type { SubmissionDestination } from './submission-destination'
 import {
   type GatewayRequest,
@@ -371,26 +371,41 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         return out.render((await enqueue(out, text)) ? copy().steerNoActiveTurn(previewOf(text)) : copy().queueFailed)
       }
 
-      let accepted = false
+      let result: SessionRedirectResponse | undefined
 
       try {
-        const result = await requestGateway<SessionRedirectResponse>('session.steer', {
+        result = await requestGateway<SessionRedirectResponse>('session.steer', {
           session_id: out.sessionId,
           text
         })
-
-        accepted = result?.status === 'queued'
       } catch {
-        accepted = false
+        result = undefined
       }
 
-      if (accepted) {
+      if (result?.status === 'queued') {
         // The notice marks where the steer arrived: seal the live reply above it so the
         // output the model writes after reading the steer streams below, not above it.
         flushStreamDeltas(out.sessionId)
-        updateSessionState(out.sessionId, state => sealLiveStream(state, { keepRunningTools: true }))
+        const id = result.correction_id
+        updateSessionState(out.sessionId, state => {
+          const sealed = sealLiveStream(state, { keepRunningTools: true })
 
-        return out.render(copy().steerQueued(previewOf(text)))
+          if (!id) {
+            return sealed
+          }
+
+          const message: ChatMessage = {
+            id: `user-${id}`, role: 'user', parts: [textPart(text)], followUp: 'steer', ...correctionReceipt(state, id)
+          }
+
+          return { ...sealed, messages: [...sealed.messages, message] }
+        })
+
+        if (!id) {
+          out.render(copy().steerQueued(previewOf(text)))
+        }
+
+        return
       }
 
       // The turn ended before the steer landed (#64578): keep the words as the next turn.

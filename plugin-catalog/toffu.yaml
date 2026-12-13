@@ -1,0 +1,20 @@
+name: toffu
+title: Toffu
+repo: https://github.com/toffu-ai/toffu-mcp
+sha: 0cf7be3d0433f4458749883e4c05e271b3e8ef54
+version: "1.0.0"
+description: "Read and manage Google Ads, Meta Ads, LinkedIn Ads, TikTok Ads, Microsoft Ads, Reddit Ads, Pinterest Ads, X Ads and DV360 through Toffu's hosted MCP: query campaign performance, check account health, review creatives, and stage campaign changes. Agent Plugins v1 package (plugin.json + mcp.json + 11 skills for audits, pacing, spend anomalies, creative fatigue, budget allocation and reporting), configuration and skills only; Hermes runs no code from the package. Sign-in is Toffu's OAuth 2.1 through hermes mcp login toffu; Hermes stores the token. Disclosure — every tool call goes to mcp.toffu.ai. Changes to ad accounts are off until a workspace admin turns on MCP write access in Toffu; then a change is stored as a preview and the agent is told to apply it only after you confirm (not enforced, so unattended runs can apply it). A change edits a live ad account and can change spend. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Toffu
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/toffu-ai/toffu-mcp#readme
+readme: true
+platforms: []
+known_issues:
+  - "Install with --enable, then sign in once: hermes mcp login toffu, and approve in the browser."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

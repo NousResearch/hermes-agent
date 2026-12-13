@@ -70,6 +70,17 @@ def _memory_provider_setup_manifest(name: str) -> tuple[dict, dict]:
     }, inputs
 
 
+def _memory_provider_loadable(name: str) -> bool:
+    """True when the provider actually imports in this interpreter.
+
+    The gateway runs on its own toolchain Python, not the PM venv, so a
+    dependency stamp recorded by PM says nothing about what this process can
+    import. After an upgrade rewrites facts.json or the plugin tree the stamp
+    drifts, and every provider flips to "unavailable" while still working.
+    """
+    return _load_memory_provider(name, register_skills=False) is not None
+
+
 def _memory_provider_setup_info(name: str) -> dict[str, Any]:
     import pm
 
@@ -84,6 +95,12 @@ def _memory_provider_setup_info(name: str) -> dict[str, Any]:
     except Exception:
         _log.debug("Could not read dependency state for %s", name, exc_info=True)
         python_ready = False
+    if not python_ready:
+        # A record can drift from the tree it describes: an upgrade rewrites
+        # facts.json or the plugin dir, and PM's stamp then disagrees with what
+        # this runtime can actually import. A provider that loads here is ready
+        # regardless of the stamp.
+        python_ready = _memory_provider_loadable(name)
     setup["dependencies_installed"] = python_ready and _memory_provider_external_dependencies_installed(setup)
     return setup
 

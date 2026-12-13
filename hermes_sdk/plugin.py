@@ -223,6 +223,27 @@ def _matches(value: Any, spec: Schema) -> bool:
     return type(value) in _TYPES and kind in (None, _TYPES[type(value)])
 
 
+def _normalize_value(value: Any, spec: Schema) -> Any:
+    """Project validated JSON numbers into floats without mutating caller data."""
+    if "anyOf" in spec:
+        option = next(part for part in spec["anyOf"] if _matches(value, part))
+        return _normalize_value(value, option)
+    kind = spec.get("type")
+    if kind == "number" and type(value) is int:
+        try:
+            return float(value)
+        except OverflowError as exc:
+            raise ContractViolationError("number outside the float range") from exc
+    if kind == "array":
+        return [_normalize_value(item, spec["items"]) for item in value]
+    if kind == "object":
+        return {
+            key: _normalize_value(item, spec["additionalProperties"])
+            for key, item in value.items()
+        }
+    return value
+
+
 def _parameters(fn: Handler, signature: inspect.Signature) -> Schema:
     hints = get_type_hints(fn)
     props: Schema = {}
@@ -241,7 +262,7 @@ def _parameters(fn: Handler, signature: inspect.Signature) -> Schema:
         elif not _matches(param.default, spec):
             raise ContractViolationError(f"{_name(fn)}.{key}: incompatible default")
         else:
-            spec["default"] = deepcopy(param.default)
+            spec["default"] = _normalize_value(deepcopy(param.default), spec)
         props[key] = spec
     return {
         "type": "object",
@@ -298,8 +319,8 @@ def _tool(
                 raise ContractViolationError(
                     f"{name}.{key}: invalid argument type or value"
                 )
-            elif spec.get("type") == "number" and type(values[key]) is int:
-                values[key] = float(values[key])
+            else:
+                values[key] = _normalize_value(values[key], spec)
         return fn(**values)
 
     def run(args: dict[str, Any], **_: Any) -> str:
@@ -342,11 +363,6 @@ _PROVIDER_REGISTRARS: dict[str, str] = {
     "delegation": "register_delegation_provider",
     "terminal_env": "register_terminal_environment_provider",
     "memory": "register_memory_provider",
-    "image_gen": "register_image_gen_provider",
-    "video_gen": "register_video_gen_provider",
-    "web_search": "register_web_search_provider",
-    "context_engine": "register_context_engine",
-    "secret_source": "register_secret_source",
 }
 
 
@@ -382,14 +398,11 @@ def _bind_native(generation: _Generation, d: Declaration, call: Handler) -> Any:
             return ctx.register_prompt_section(d.name, call, **d.options)
         return ctx.register_system_prompt_section(d.name, call)
     if d.kind == "session_env":
-        if "names" not in inspect.signature(ctx.register_session_env).parameters:
-            return ctx.register_session_env(call)
-        return ctx.register_session_env(d.options["names"], call)
+        return ctx.register_session_env(list(d.options["names"]), call)
     if d.kind == "idle_task":
-        seconds = d.options["interval_seconds"]
-        if _accepts(ctx.register_idle_task, "interval_seconds"):
-            return ctx.register_idle_task(d.name, call, interval_seconds=seconds)
-        return ctx.register_idle_task(d.name, call, interval_hours=seconds / 3600)
+        return ctx.register_idle_task(
+            d.name, call, interval_hours=d.options["interval_seconds"] / 3600.0
+        )
     if d.kind in ("skill", "locale"):
         return getattr(ctx, f"register_{d.kind}")(d.name, d.options["path"])
     if d.kind == "provider":
@@ -637,7 +650,15 @@ class Plugin:
 
     def register(self, ctx: Any) -> None:
         """Bind a fresh generation. Multiple hosts can load the same declarations independently."""
-        if ctx.plugin_id != self.name:
+        # Host proxies may expose a forwarding callable or an inert property
+        # instead of a string. Never replace the registry key on the context.
+        declared = getattr(ctx, "plugin_name", None)
+        if not isinstance(declared, str) or not declared:
+            declared = getattr(getattr(ctx, "manifest", None), "name", None)
+        if not isinstance(declared, str) or not declared:
+            key = ctx.plugin_id
+            declared = key if key == self.name else key.rsplit("/", 1)[-1]
+        if declared != self.name:
             raise HostRefusedError("plugin identity mismatch")
         generation = _Generation(ctx)
         ctx.on_unload(generation.close)

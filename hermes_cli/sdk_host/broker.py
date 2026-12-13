@@ -1,4 +1,4 @@
-"""Opt-in SDK worker for explicitly pinned user plugins, not a sandbox.
+"""Internal, experimental SDK worker for explicitly pinned user plugins, not a sandbox.
 
 An admission selects an interpreter and immutable plugin bytes, never a profile
 or a set of grants. The real PluginContext owns registration, service scope and

@@ -16,14 +16,12 @@ from typing import Optional
 
 from agent.provider_registry import ProviderRegistry, configured_provider_name, is_available_safe
 from agent.video_gen_provider import VideoGenProvider
-from hermes_sdk.providers import VideoGenProviderProtocol
 
 logger = logging.getLogger(__name__)
 
 
 _registry: ProviderRegistry[VideoGenProvider] = ProviderRegistry(
     label="Video gen", provider_cls=VideoGenProvider, logger=logger,
-    sdk_protocol=VideoGenProviderProtocol,
 )
 _registry.export(globals())
 

@@ -79,6 +79,52 @@ def test_declaration_and_schema():
             reg["handler"](args)
 
 
+def test_declared_name_takes_precedence_over_registry_path():
+    plugin = Plugin("demo")
+    ctx = SimpleNamespace(plugin_id="team/demo", on_unload=lambda fn: None)
+    plugin.register(ctx)  # Minimal host with only a registry key.
+    ctx.plugin_id = "team/other"
+    with pytest.raises(HostRefusedError, match="identity"):
+        plugin.register(ctx)
+    ctx.manifest = SimpleNamespace(name="demo")
+    plugin.register(ctx)
+    ctx.plugin_name = "other"
+    with pytest.raises(HostRefusedError, match="identity"):
+        plugin.register(ctx)
+
+
+def test_float_normalization_includes_optional_containers_and_defaults():
+    plugin = Plugin("demo")
+
+    empty: list[float] = []
+    defaults: dict[str, float] = {"a": 1}
+
+    @plugin.tool
+    def number(
+        n: float = 1,
+        maybe: float | None = None,
+        items: list[float] = empty,
+        weights: dict[str, float] = defaults,
+    ):
+        result = []
+        for x in (n, maybe, *items, *weights.values()):
+            if x is not None:
+                assert type(x) is float
+                result.append(x.hex())
+        return result
+
+    row = bind(plugin)[0]["number"]
+    run = row["handler"]
+    assert json.loads(run({})) == [(1.0).hex(), (1.0).hex()]
+    args = {"n": 1, "maybe": 2, "items": [3], "weights": {"b": 4}}
+    assert json.loads(run(args)) == [x.hex() for x in (1.0, 2.0, 3.0, 4.0)]
+    assert type(args["items"][0]) is int and type(defaults["a"]) is int
+    with pytest.raises(TypeError):
+        run({"items": [True]})
+    with pytest.raises(TypeError):
+        run({"maybe": 10**400})
+
+
 def test_scope_expires_on_exception_and_unload():
     plugin = Plugin("demo")
     saved = []

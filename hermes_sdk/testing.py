@@ -9,6 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Mapping, Self
 
+from . import providers
 from .plugin import Handler, Plugin
 from .types import RegistrationHandle
 
@@ -49,7 +50,8 @@ class RecordingContext:
         self.prompt_sections: dict[str, Handler] = {}
         self.session_env: list[tuple[tuple[str, ...], Handler]] = []
         self.idle_tasks: dict[str, tuple[Handler, float]] = {}
-        self.providers: dict[str, Handler] = {}
+        self.providers: dict[str, Handler] = {}  # Scoped Plugin.provider factories.
+        self.provider_instances: dict[str, object] = {}  # Also populated by bind_*.
         self.skills: dict[str, Path] = {}
         self.locales: dict[str, Path] = {}
 
@@ -109,6 +111,7 @@ class RecordingContext:
                 self.session_env,
                 self.idle_tasks,
                 self.providers,
+                self.provider_instances,
                 self.skills,
                 self.locales,
             ):
@@ -150,12 +153,25 @@ class RecordingContext:
     def register_system_prompt_section(self, name: str, content: Handler) -> None:
         self.prompt_sections[name] = content
 
-    def register_session_env(self, names: tuple[str, ...], resolver: Handler) -> None:
-        self.session_env.append((names, resolver))
+    def register_session_env(
+        self, names: list[str] | tuple[str, ...], resolver: Handler
+    ) -> None:
+        self.session_env.append((tuple(names), resolver))
 
     def register_idle_task(
-        self, name: str, fn: Handler, *, interval_seconds: float
+        self,
+        name: str,
+        fn: Handler,
+        *,
+        interval_hours: float | None = None,
+        interval_seconds: float | None = None,
     ) -> None:
+        if interval_hours is not None:
+            if interval_seconds is not None:
+                raise TypeError("supply only one idle interval")
+            interval_seconds = interval_hours * 3600.0
+        if interval_seconds is None:
+            raise TypeError("an idle interval is required")
         self.idle_tasks[name] = (fn, interval_seconds)
 
     def register_provider(self, role: str, factory: Handler) -> None:
@@ -164,7 +180,43 @@ class RecordingContext:
 
         if role not in _PROVIDER_REGISTRARS:
             raise HostRefusedError(f"unsupported provider role: {role}")
+        getattr(self, _PROVIDER_REGISTRARS[role])(factory())
         self.providers[role] = factory
+
+    def _record_provider(self, role: str, provider: object) -> RegistrationHandle:
+        contract = providers.PROVIDER_ROLES[role]
+        if not isinstance(provider, contract):
+            raise TypeError(f"expected a {contract.__name__} instance")
+        self.provider_instances[role] = provider
+        return RegistrationHandle("provider", role, self.generation)
+
+    def register_tts_provider(
+        self, provider: providers.TTSProvider
+    ) -> RegistrationHandle:
+        return self._record_provider("tts", provider)
+
+    def register_transcription_provider(
+        self, provider: providers.TranscriptionProvider
+    ) -> RegistrationHandle:
+        return self._record_provider("transcription", provider)
+
+    def register_browser_provider(
+        self, provider: providers.BrowserProvider
+    ) -> RegistrationHandle:
+        return self._record_provider("browser", provider)
+
+    def register_delegation_provider(
+        self, provider: providers.DelegationProvider
+    ) -> RegistrationHandle:
+        return self._record_provider("delegation", provider)
+
+    def register_terminal_environment_provider(
+        self, provider: providers.TerminalEnvironmentProvider
+    ) -> RegistrationHandle:
+        return self._record_provider("terminal_env", provider)
+
+    def register_memory_provider(self, provider: providers.MemoryProvider) -> None:
+        self._record_provider("memory", provider)
 
     def register_skill(self, name: str, path: Path) -> None:
         self.skills[name] = path

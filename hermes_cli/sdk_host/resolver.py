@@ -1,4 +1,4 @@
-"""Opt-in, metadata-only discovery of private SDK wheel installations.
+"""Internal, experimental metadata-only discovery of private SDK wheel installations.
 
 Never extend sys.path or publish a candidate to the legacy entry-point group.
 Each site is an installed pure-Python wheel tree, not the host site-packages.

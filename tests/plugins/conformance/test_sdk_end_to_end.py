@@ -181,6 +181,128 @@ def home(tmp_path, monkeypatch):
         plugins._reset_plugin_managers_for_tests()
 
 
+def test_validated_plugin_keeps_registry_key_on_load(home, monkeypatch):
+    from hermes_cli import sdk_host
+    from hermes_cli.plugin_validate import validate_plugin_dir
+    from hermes_cli.plugins import PluginManager
+    from hermes_cli.plugins_manifest import parse_manifest_file
+    from hermes_cli.plugins_state import PluginState
+    from tools.registry import registry
+
+    folder = home / "plugins/team/demo"
+    folder.mkdir(parents=True)
+    path = folder / "plugin.yaml"
+    path.write_text(
+        "name: demo\nversion: 1.0.0\ndescription: Demo\nprovides_tools: [demo_key]\n",
+        encoding="utf-8",
+    )
+    (folder / "__init__.py").write_text(
+        """from hermes_sdk import Plugin, current
+plugin = Plugin("demo")
+@plugin.tool
+def demo_key():
+    key = current().setting("key")
+    current().state.set("seen", key)
+    return key
+register = plugin.register
+""",
+        encoding="utf-8",
+    )
+    report = validate_plugin_dir(folder, require_sdk=True)
+    assert report.ok, report.failures
+    entries = {key: {"settings": {"key": key}} for key in ("demo", "team/demo")}
+    (home / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": {"entries": entries}}), encoding="utf-8"
+    )
+    monkeypatch.delattr(sdk_host, "broker", raising=False)
+    monkeypatch.delitem(sys.modules, "hermes_cli.sdk_host.broker", raising=False)
+    manager = PluginManager()
+    try:
+        for prefix, key in [("", "demo"), ("team", "team/demo")]:
+            manifest = parse_manifest_file(path, folder, "user", prefix)
+            assert manifest is not None and manifest.key == key
+            manager._load_plugin(manifest)
+            loaded = manager._plugins[key]
+            assert loaded.enabled and loaded.error is None, loaded.error
+            assert registry.dispatch("demo_key", {}, scope=manager.scope_key) == key
+            assert PluginState(key).get("seen") == key
+            assert manager.unload(key)
+            assert registry.get_entry("demo_key", scope=manager.scope_key) is None
+        assert "hermes_cli.sdk_host.broker" not in sys.modules
+    finally:
+        manager.unload()
+
+
+@pytest.mark.parametrize("isolation", ["in_process", "host"])
+def test_session_env_and_idle_task_across_isolation_modes(home, isolation):
+    from hermes_cli.plugins import PluginManager, PluginManifest
+    from hermes_cli.plugins_idle_tasks import IdleTaskRun, registered_idle_tasks
+    from hermes_cli.plugins_session_env import resolve_session_env
+
+    (home / "config.yaml").write_text(
+        f"plugins:\n  isolation: {isolation}\n", encoding="utf-8"
+    )
+    folder = home / "plugins/team/demo"
+    folder.mkdir(parents=True)
+    (folder / "__init__.py").write_text(
+        """from hermes_sdk import Plugin
+plugin = Plugin("demo")
+@plugin.session_env(names=["DEMO"])
+def env(session): return {"DEMO": session}
+@plugin.session_env
+def BARE(session): return {"BARE": "bare-" + session}
+@plugin.idle_task("task", interval_seconds=3600)
+def idle(run): return "done"
+register = plugin.register
+""",
+        encoding="utf-8",
+    )
+    manager = PluginManager()
+    manifest = PluginManifest(
+        name="demo", key="team/demo", path=str(folder), source="user"
+    )
+    try:
+        manager._load_plugin(manifest)
+        loaded = manager._plugins[manifest.key]
+        assert loaded.enabled and loaded.error is None, loaded.error
+        assert (loaded.module is None) == (isolation == "host")
+        assert resolve_session_env("s") == {"DEMO": "s", "BARE": "bare-s"}
+        task = registered_idle_tasks(manager)["team/demo:task"]
+        assert (
+            task.interval_hours == 1
+            and task.fn(IdleTaskRun("task", 7200, None, 1)) == "done"
+        )
+    finally:
+        manager.unload()
+        if manager._running_plugin_host():
+            manager._plugin_host().shutdown()
+    assert not resolve_session_env("s") and not registered_idle_tasks(manager)
+
+
+@pytest.mark.parametrize(
+    "role", ["context_engine", "secret_source", "web_search", "image_gen", "video_gen"]
+)
+def test_native_registrars_still_require_concrete_bases(home, role):
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+    from hermes_sdk.providers import PROVIDER_ROLES
+
+    view = PROVIDER_ROLES[role]
+    partial = type("Partial", (view,), {"name": "partial", "api_version": 1})()
+    assert isinstance(partial, view)
+    manager = PluginManager()
+    ctx = PluginContext(PluginManifest(name="demo"), manager)
+    try:
+        if role in {"context_engine", "secret_source"}:
+            assert getattr(ctx, f"register_{role}")(partial) is None
+        else:
+            assert getattr(ctx, f"register_{role}_provider")(partial) is None
+            registry = importlib.import_module(f"agent.{role}_registry")
+            with pytest.raises(TypeError):
+                registry.register_provider(partial, scope=manager.scope_key)
+    finally:
+        manager.unload()
+
+
 def test_validate_sdk_opt_in(home):
     for name, flags, expected in [
         ("sdk-notes", ["--require-sdk"], 0),

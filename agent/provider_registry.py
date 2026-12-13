@@ -43,11 +43,9 @@ class ProviderRegistry(Generic[P]):
         self, *, label: str, provider_cls: type, logger: logging.Logger,
         normalize: Callable[[str], str] = str.strip, builtin_names: frozenset[str] = frozenset(),
         on_builtin_collision: Optional[Callable[[str], None]] = None, lock: Any = None,
-        sdk_protocol: Optional[type] = None,
     ) -> None:
         self.label = label
         self.provider_cls = provider_cls
-        self._sdk_protocol = sdk_protocol
         self.logger = logger
         self.normalize = normalize
         self.builtin_names = builtin_names
@@ -78,8 +76,7 @@ class ProviderRegistry(Generic[P]):
 
     def register(self, provider: P, *, scope: Optional[str] = None) -> None:
         """Register a provider; same-name re-registration overwrites (hot reload)."""
-        accepted = (self.provider_cls, self._sdk_protocol) if self._sdk_protocol is not None else self.provider_cls
-        if not isinstance(provider, accepted):
+        if not isinstance(provider, self.provider_cls):
             article = "an" if self.provider_cls.__name__[0] in "AEIOU" else "a"
             raise TypeError(
                 f"register_provider() expects {article} {self.provider_cls.__name__} "

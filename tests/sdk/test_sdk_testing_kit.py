@@ -11,7 +11,13 @@ from types import SimpleNamespace
 import pytest
 
 import hermes_sdk
-from hermes_sdk import Plugin, ServiceUnavailableError, StaleGenerationError, current
+from hermes_sdk import (
+    Plugin,
+    ServiceUnavailableError,
+    StaleGenerationError,
+    current,
+    providers,
+)
 from hermes_sdk.testing import RecordingContext, TestHost
 
 
@@ -76,11 +82,26 @@ def test_native_declarations_are_inert_and_scoped(tmp_path):
     p.idle_task("poll", interval_seconds=7200)(cb)
     p.skill("help", tmp_path)
     p.locale("en", tmp_path)
-    p.provider("tts", cb)
+
+    class Example(providers.DelegationProvider):
+        @property
+        def name(self):
+            return "example"
+
+        def route_task(self, task, config):
+            return {}
+
+    @p.provider("delegation")
+    def provider():
+        cb()
+        return Example()
+
     assert not calls
     assert p.manifest_summary()["commands"] == ["hello", "run"]
     ctx = RecordingContext("sample", settings={"id": "ok"})
     p.register(ctx)
+    assert calls == ["ok"]
+    assert isinstance(ctx.providers["delegation"](), Example)
     assert list(ctx.prompt_sections) == ["first", "last"]
     assert ctx.idle_tasks["poll"][1] == 7200
     assert ctx.skills["help"] == ctx.locales["en"] == tmp_path
@@ -90,13 +111,65 @@ def test_native_declarations_are_inert_and_scoped(tmp_path):
         ctx.rpcs["view"],
         ctx.prompt_sections["first"],
         ctx.idle_tasks["poll"][0],
-        ctx.providers["tts"],
         ctx.session_env[0][1],
     ]:
         assert fn() == "ok"
     ctx.unload()
     with pytest.raises(StaleGenerationError):
         fn()
+
+
+def test_session_env_and_idle_task_native_abi():
+    p = Plugin("demo")
+
+    @p.session_env
+    def BARE(session):
+        return {"BARE": session}
+
+    p.session_env(names=["DEMO"])(lambda session: {"DEMO": session})
+    p.idle_task("task", interval_seconds=3600)(lambda run: None)
+    with TestHost(p) as host:
+        assert [names for names, _ in host.session_env] == [("BARE",), ("DEMO",)]
+        assert host.idle_tasks["task"][1] == 3600
+        host.register_idle_task("direct", BARE, interval_hours=0.5)
+        host.register_idle_task("legacy", BARE, interval_seconds=1800)
+        assert host.idle_tasks["direct"] == host.idle_tasks["legacy"] == (BARE, 1800)
+
+
+@pytest.mark.parametrize(
+    "role", ["tts", "transcription", "browser", "delegation", "terminal_env", "memory"]
+)
+def test_offline_provider_binders_and_factories(role):
+    base = providers.PROVIDER_ROLES[role]
+    methods = dict.fromkeys(base.__abstractmethods__, lambda self: None)
+    factory = type("Example", (base,), {**methods, "name": "example"})
+    ctx = RecordingContext("demo")
+    getattr(providers, f"bind_{role}")(factory)(ctx)
+    assert isinstance(ctx.provider_instances[role], factory)
+    suffix = "terminal_environment" if role == "terminal_env" else role
+    with pytest.raises(TypeError, match=base.__name__):
+        getattr(ctx, f"register_{suffix}_provider")(object())
+    ctx.unload()
+    assert not ctx.provider_instances
+
+    p = Plugin("demo")
+    p.provider(role, factory)
+    with TestHost(p) as host:
+        assert isinstance(host.provider_instances[role], factory)
+    bad = Plugin("demo")
+    bad.provider(role, object)
+    with pytest.raises(TypeError, match=base.__name__):
+        TestHost(bad)
+
+
+@pytest.mark.parametrize(
+    "role", ["context_engine", "secret_source", "web_search", "image_gen", "video_gen"]
+)
+def test_structural_views_are_not_sdk_registration_contracts(role):
+    p = Plugin("demo")
+    p.provider(role, object)
+    with pytest.raises(hermes_sdk.HostRefusedError, match="unsupported provider role"):
+        TestHost(p)
 
 
 def test_hook_and_middleware_adapters_are_lazy_and_lease_bound(monkeypatch):

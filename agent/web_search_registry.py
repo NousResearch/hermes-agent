@@ -23,14 +23,12 @@ from typing import Optional
 
 from agent.provider_registry import ProviderRegistry, is_available_safe
 from agent.web_search_provider import WebSearchProvider
-from hermes_sdk.providers import WebSearchProviderProtocol
 
 logger = logging.getLogger(__name__)
 
 
 _registry: ProviderRegistry[WebSearchProvider] = ProviderRegistry(
     label="Web", provider_cls=WebSearchProvider, logger=logger,
-    sdk_protocol=WebSearchProviderProtocol,
 )
 _registry.export(globals())
 

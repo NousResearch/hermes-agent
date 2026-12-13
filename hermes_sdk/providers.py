@@ -1,5 +1,11 @@
 """Standalone provider contracts. Discovery, configuration and activation belong to the host.
 
+Only the six SDK-owned ABCs support ``Plugin.provider`` and ``bind_*``.
+The structural protocols in ``PROVIDER_ROLES`` are transitional inspection
+views, not registration contracts. Concrete host adapters for context engines,
+secret sources, web search, image and video generation are planned separately.
+Until then, use the existing host ABCs and loaders for these roles.
+
 Text-to-Speech Provider ABC.
 
 Providers register via ``PluginContext.register_tts_provider()`` and service

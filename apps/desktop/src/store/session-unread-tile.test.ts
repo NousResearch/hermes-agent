@@ -6,6 +6,8 @@ import * as tree from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { createClientSessionState } from '@/lib/chat-runtime'
 
+import { makeSessionInfo } from '../test/session-info'
+
 import * as session from './session'
 import * as states from './session-states'
 
@@ -83,6 +85,22 @@ describe('completed-unread dot follows the focused session', () => {
     finishTurn('tiled')
 
     expect(session.$unreadFinishedSessionIds.get()).toEqual([])
+  })
+
+  it('keeps the focused tile read as its message count grows, and dots it once focus leaves', async () => {
+    const { session, tree } = await setup()
+    const row = (message_count: number) => makeSessionInfo({ id: 'tiled', message_count })
+    disposers.push(() => session.setSessions([]))
+
+    tree.noteActiveTreeGroup('grp-tile')
+    session.setSessions([row(2)])
+    // A background-process notice runs a turn in the tab the user is reading.
+    session.setSessions([row(5)])
+    expect(session.$unreadFinishedSessionIds.get()).toEqual([])
+
+    tree.noteActiveTreeGroup('grp-main')
+    session.setSessions([row(8)])
+    expect(session.$unreadFinishedSessionIds.get()).toEqual(['tiled'])
   })
 
   it('marks the primary session when a tile has focus', async () => {

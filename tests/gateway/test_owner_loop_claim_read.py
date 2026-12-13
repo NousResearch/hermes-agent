@@ -16,7 +16,7 @@ import pytest
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
-SLOW_S = 2.0
+SLOW_S = 4.0
 
 
 @pytest.mark.asyncio

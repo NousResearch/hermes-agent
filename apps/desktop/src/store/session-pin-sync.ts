@@ -568,3 +568,43 @@ export function settleRemotePinWrite(row: SessionInfo, pinned: boolean): void {
   })
   publishUnconfirmed()
 }
+
+/**
+ * The Unpin verb for every surface: clear the local cache AND the durable flag.
+ *
+ * `unpinSession` alone filters `$pinnedSessionIds`, and the reconcile push pass
+ * only PATCHes `pinned=false` for ids this app tracked in `mirrored`/`pending`.
+ * A pin the sidebar renders from the server `pinned` flag that the local set
+ * never held — a row surfaced through slices `pullRemotePins` does not read,
+ * or an id orphaned when a rescope wipes the bookkeeping — therefore cannot be
+ * unpinned at all: the click is a silent no-op and the next page re-lists the
+ * chat (#149006). Write the unpin as explicit intent: every alias the set
+ * holds is dropped, and the flag is cleared through the same guarded write
+ * path a tracked unpin uses, routed to the row's own profile and connection so
+ * a pin shown from a non-active connection is still removable.
+ */
+export function unpinSessionSynced(id: string, row?: SessionInfo): void {
+  const target = row ?? loadedRowFor(id)
+  const pinId = target ? sessionPinId(target) : id
+  // The set may hold the id under any lineage identity; drop them all.
+  const held = $pinnedSessionIds
+    .get()
+    .filter(candidate => (target ? sessionMatchesStoredId(target, candidate) : candidate === id))
+  const aliases = new Set([...held, id])
+
+  batch(() => {
+    for (const alias of aliases) {
+      countLocalToggle(alias)
+      mirrored.delete(alias)
+      pending.delete(alias)
+    }
+
+    // The write's own guard and optimistic repaint fence the next page, so the
+    // row cannot re-list itself while the PATCH is in flight or just after.
+    void writePin(pinId, false, target?.profile ?? profileFor(pinId), target?.connection_id).catch(() => {})
+
+    for (const alias of aliases) {
+      unpinSession(alias)
+    }
+  })
+}

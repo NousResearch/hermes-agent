@@ -889,7 +889,7 @@ def _search_messages_impl(
 def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, route: _SearchRoute) -> list[dict[str, Any]]:
     """CJK routing: the unicode61 table splits CJK into single characters (false positives,
     missed phrases). Trigram serves >=3 CJK chars per token unless the query wants rows it
-    excludes (role='tool', cron/subagent sources); everything else is a LIKE substring scan
+    excludes (role='tool' or an excluded session source); otherwise use a LIKE substring scan
     with one clause per non-operator token so "广西 OR 桂林 OR 漓江" matches each term."""
     raw_query = _strip_cjk_wildcards(query).strip('"').strip()
     match_query = _quote_fts_tokens(raw_query)

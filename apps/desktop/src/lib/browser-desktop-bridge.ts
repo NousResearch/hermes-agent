@@ -240,9 +240,10 @@ export function installBrowserDesktopBridge(): boolean {
     api: rendererApi,
     // This renderer is built from the serving checkout, so the app's version is the serving host's.
     // The backend's is the gateway the scope names (else the window's), as in native Desktop.
+    // Passive: refreshing a label never wakes a sleeping Cloud machine or asks for a sign-in.
     getVersion: async scope => {
       const versionOf = (connectionId: string) =>
-        resolveGatewayVersion(path => browserApi(bootstrapFor(connectionId), { path, timeoutMs: 5000 }))
+        resolveGatewayVersion(path => browserApi(bootstrapFor(connectionId), { passive: true, path, timeoutMs: 5000 }))
       const backendId = scope?.connectionId || activeConnectionId()
       const appVersion = await versionOf(LOCAL_CONNECTION_ID)
 

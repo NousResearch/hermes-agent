@@ -35,8 +35,8 @@ def _no_backoff(monkeypatch):
 
 
 def _run_turn(monkeypatch, *, first_error: str, singleton_token: str):
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda **kwargs: [])
-    monkeypatch.setattr("model_tools.check_toolset_requirements", dict)
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kwargs: [])
+    monkeypatch.setattr("tools.schemas.check_toolset_requirements", dict)
     stale = _jwt("acct-1", -3600)
     agent = run_agent.AIAgent(
         model="grok-4.5", provider="xai-oauth", api_mode="codex_responses",

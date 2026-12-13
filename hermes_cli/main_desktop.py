@@ -1173,7 +1173,7 @@ def _desktop_linux_needs_no_sandbox() -> bool:
     """True when Electron should run ``--no-sandbox``: Ubuntu 23.10+ ``apparmor_restrict_unprivileged_userns``
     breaks the userns sandbox without a root-owned 4755 helper. Deliberately NOT True for root —
     Electron as root without a sandbox must stay an explicit choice."""
-    if os.environ.get("ELECTRON_DISABLE_SANDBOX", 0) == "1":
+    if os.environ.get("ELECTRON_DISABLE_SANDBOX") == "1":
         return True
 
     if sys.platform != "linux":
@@ -1872,34 +1872,12 @@ def cmd_gui(args: argparse.Namespace):
         # macOS/Linux keep the foreground run below: those launches are
         # expected to stay attached to the terminal, and the desktop_console
         # drain is a Windows-only concern.
-        from hermes_cli._subprocess_compat import (
-            windows_detach_flags,
-            windows_detach_flags_without_breakaway,
-        )
+        from hermes_cli._subprocess_compat import popen_detached
 
-        popen_kwargs = dict(
-            cwd=desktop_dir,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-        )
-        try:
-            subprocess.Popen(launch_command, creationflags=windows_detach_flags(), **popen_kwargs)
-        except OSError as exc:
-            # Only recover from a denied job breakaway (the parent's job object
-            # lacks JOB_OBJECT_LIMIT_BREAKAWAY_OK), which surfaces as
-            # ERROR_ACCESS_DENIED (winerror == 5). Re-raise every other spawn
-            # failure (bad argv/env, missing exe) so it stays a clear, single
-            # error instead of being masked by a doomed second attempt.
-            if getattr(exc, "winerror", None) != 5:
-                raise
-            subprocess.Popen(
-                launch_command,
-                creationflags=windows_detach_flags_without_breakaway(),
-                **popen_kwargs,
-            )
+        # A job that forbids breakaway is retried without it; any other refusal propagates.
+        # detached-spawn: ok — the Desktop launch outlives the shell that started it
+        popen_detached(launch_command, cwd=desktop_dir, env=env, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
         if deferred_entry is not None:
             deferred_entry.finish()
         desktop_launch_notice("✓ Hermes Desktop launched in a detached window; you can close this shell.")
@@ -1975,14 +1953,26 @@ def _launch_bundled_desktop(
         sys.exit(1)
 
     if layout.launcher is None:
+        if layout.problem:
+            print(f"✗ Cannot start Hermes Desktop: {layout.problem}.")
+            print("  Launch the Hermes AppImage directly, or reinstall Hermes from the website.")
+            sys.exit(1)
         print(f"✗ Found no Hermes Desktop launcher in {layout.app_root}.")
         print("  The install is damaged — reinstall Hermes from the website.")
         sys.exit(1)
 
-    launch_command = _packaged_desktop_launch_command(layout.launcher)
+    # An AppImage is started exactly as a double-click would start it: its own
+    # runtime mounts the image and its sandbox helper lives inside that mount,
+    # so the unpacked-tree sandbox fixup has nothing beside the file to check.
+    if layout.appimage:
+        launch_command = [str(layout.launcher)]
+    else:
+        launch_command = _packaged_desktop_launch_command(layout.launcher)
     launch_command.extend(electron_flags)
     launch_command.extend(_explicit_profile_args())
-    pid = launch_detached(launch_command, env=env, cwd=layout.app_root)
+    # An AppImage runs from beside its own file, never from the shared store.
+    launch_cwd = layout.launcher.parent if layout.appimage else layout.app_root
+    pid = launch_detached(launch_command, env=env, cwd=launch_cwd)
     print(f"→ Launched Hermes Desktop: {' '.join(launch_command)} (pid {pid})")
     sys.exit(0)
 

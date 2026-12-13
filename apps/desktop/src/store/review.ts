@@ -1,10 +1,8 @@
 import { atom, computed } from 'nanostores'
 
-import { SIDEBAR_COLLAPSE_MEDIA_QUERY } from '@/app/layout-constants'
-import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
-import { isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
+import { togglePaneReveal } from '@/components/pane-shell'
+import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo } from '@/global'
-import { matchesQuery } from '@/hooks/use-media-query'
 import { desktopGit } from '@/lib/desktop-git'
 import { isExcludedPath } from '@/lib/excluded-paths'
 import { requestOneShot } from '@/lib/oneshot'
@@ -15,7 +13,8 @@ import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
 import { stampSessionPrBranch } from './pull-requests'
 import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
-import { $sessionStates } from './session-states'
+import { $focusedStoredSessionId } from './session-focus'
+import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, storedSessionCwd } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
 // State for the review pane: the working-tree changed-file list, the selected
@@ -154,6 +153,19 @@ export const $reviewScopeCwd = atom<null | string>(null)
 // surface, but its "let the agent ship it" action must return to the session
 // whose worktree the user is reviewing, not broadcast to every mounted tile.
 export const $reviewScopeTarget = atom('main')
+
+/** The stored id of the chat the open pane belongs to when that chat is NOT the focused one, else
+ *  null. A pane opened for a tile stays pinned to it, and a main-chat pane stays on the main chat,
+ *  when focus moves elsewhere (2e3e9c17654); the header names that chat so the diff on screen is
+ *  never mistaken for the focused chat's. A focused draft (no stored id yet) is another chat too. */
+export const $reviewPinnedChatId = computed(
+  [$reviewOpen, $reviewScopeTarget, $selectedStoredSessionId, $focusedStoredSessionId],
+  (open, target, selected, focused) => {
+    const owner = target === 'main' ? selected : target.startsWith('tile:') ? target.slice('tile:'.length) : null
+
+    return open && owner && owner !== focused ? owner : null
+  }
+)
 
 /** The repo the pane is reading right now: its pinned scope, else the active
  *  session's cwd. Exported for pane helpers that join repo-relative paths. */
@@ -389,11 +401,73 @@ export function closeReview(): void {
   clearReviewSelection()
 }
 
+/** Where Review opens when the user asks without naming a chat (⌘G, the side panel's "+" menu,
+ *  the tree bringing the pane back): a focused split tile's repo and composer, the same folder
+ *  Files shows, else the main chat (a null scope follows its live cwd). The folder and composer
+ *  always come from the same chat: a tile whose folder is not known yet falls back to the main
+ *  chat for both, since a null scope reads the main chat's repo. */
+export function focusedReviewOrigin(): { cwd: null | string; target: string } {
+  const focused = $focusedStoredSessionId.get()
+  const tileCwd = focused && focused !== $selectedStoredSessionId.get() ? $focusedWorkspaceCwd.get().trim() : ''
+
+  return tileCwd ? { cwd: tileCwd, target: `tile:${focused}` } : { cwd: null, target: 'main' }
+}
+
+/** Open Review for a request: `requester` is the asking chat's composer target ('main' or
+ *  'tile:<id>', e.g. the agent's focus_pane call), or null when no chat asked (the tour, the tree
+ *  bringing the pane back), which means the focused chat. A pane pinned to a tile keeps its pin
+ *  unless that tile is the one asking, so another chat's agent never swaps the diff on screen. A
+ *  pin to a tile that has since closed is no pin: its composer is gone, so Review follows the
+ *  asking (or focused) chat instead of shipping to nothing. */
+export function openReviewFor(requester: null | string): void {
+  const pinnedCwd = $reviewScopeCwd.get()
+
+  if (pinnedCwd && requester !== $reviewScopeTarget.get() && pinStillOpen($reviewScopeTarget.get())) {
+    openReview(pinnedCwd, $reviewScopeTarget.get())
+
+    return
+  }
+
+  const origin = requester ? reviewOriginForTarget(requester) : focusedReviewOrigin()
+
+  openReview(origin.cwd, origin.target)
+}
+
+/** The pane's chat is still open: the main chat always is; a tile only while it has a tile. */
+function pinStillOpen(target: string): boolean {
+  const tile = target.startsWith('tile:') ? target.slice('tile:'.length) : ''
+
+  return !tile || $sessionTiles.get().some(candidate => candidate.storedSessionId === tile)
+}
+
+/** A named chat's repo and composer: a tile with a known folder, else the main chat (the same
+ *  same-chat fallback as `focusedReviewOrigin`). */
+function reviewOriginForTarget(target: string): { cwd: null | string; target: string } {
+  const tile = target.startsWith('tile:') ? target.slice('tile:'.length) : ''
+  const cwd = tile ? sessionWorkspaceCwd(tile) : ''
+
+  return cwd ? { cwd, target } : { cwd: null, target: 'main' }
+}
+
+/** A chat's folder for Review: its open tile's live runtime cwd, else its loaded row's. */
+function sessionWorkspaceCwd(storedSessionId: string): string {
+  const runtimeId = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId
+
+  return storedSessionCwd(storedSessionId, runtimeId ? $sessionStates.get()[runtimeId]?.cwd : undefined)
+}
+
+/** ⌘G: toggle Review for the chat the user is working in. */
+export function toggleFocusedReview(): void {
+  const origin = focusedReviewOrigin()
+
+  toggleReview(origin.cwd, origin.target)
+}
+
 export function toggleReview(scopeCwd: null | string = null, scopeTarget = 'main'): void {
   // Narrow width: the pane is a collapsed overlay (like the sidebar under ⌘B).
   // Make sure its data is loaded, then slide it in/out via the forced-reveal pin
   // — never the docked open state, which a 0px track would render invisibly.
-  if (matchesQuery(SIDEBAR_COLLAPSE_MEDIA_QUERY)) {
+  if (isNarrowViewport()) {
     const target = scopeTarget.trim() || 'main'
 
     const originChanged =
@@ -403,7 +477,7 @@ export function toggleReview(scopeCwd: null | string = null, scopeTarget = 'main
       openReview(scopeCwd, target)
     }
 
-    window.dispatchEvent(new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: REVIEW_PANE_ID } }))
+    togglePaneReveal(REVIEW_PANE_ID)
 
     return
   }
@@ -439,11 +513,11 @@ export function revealReview(scopeCwd: null | string = null, scopeTarget = 'main
     $reviewScopeTarget.set(target)
   }
 
-  if (matchesQuery(SIDEBAR_COLLAPSE_MEDIA_QUERY)) {
+  if (isNarrowViewport()) {
     // The reveal pin is a toggle, so only fire it when the overlay isn't
     // already slid in — otherwise "show me the diff" would hide the pane.
     if (!wasOpen) {
-      window.dispatchEvent(new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: REVIEW_PANE_ID } }))
+      togglePaneReveal(REVIEW_PANE_ID)
     }
 
     return

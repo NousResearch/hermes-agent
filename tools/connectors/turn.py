@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Iterator
+from typing import Any, Generator
 
 __all__ = [
     "CARD",
@@ -40,7 +40,7 @@ def side_agent_tool_drops(agent: Any) -> frozenset:
 
 
 @contextmanager
-def scoped_connection_surface(surface: str) -> Iterator[None]:
+def scoped_connection_surface(surface: str) -> Generator[None, None, None]:
     token = _SURFACE.set(surface)
     try:
         yield

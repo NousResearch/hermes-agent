@@ -11,12 +11,13 @@ import re
 from typing import Any, Callable, Optional
 
 from agent.reasoning_effort import (
-    CODEX_ASTRA_EFFORTS, CODEX_LEGACY_EFFORTS, GPT62_MODEL_IDS,
-    XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model,
+    CODEX_ASTRA_EFFORTS, CODEX_LEGACY_EFFORTS,
+    XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model, is_gpt62_model,
     # Same declared vocabulary + shared clamp as the main Codex transport (agent.reasoning_effort):
     # per-model — "max" availability varies; "minimal"/"ultra" clamp to a listed level.
     codex_supported_efforts,
 )
+from agent.message_metadata import data_use_requirement
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall
 from agent.codex_headers import is_official_codex_base_url
@@ -387,8 +388,7 @@ def _is_official_openai_responses_route(model: Any, base_url: Any) -> bool:
     """Strict Astra/GPT-6.2 API contract, plus GPT-6.2 on official Codex and residency hosts."""
     from utils import base_url_hostname
 
-    bare = str(model or "").strip().lower().rsplit("/", 1)[-1]
-    if bare in GPT62_MODEL_IDS:
+    if is_gpt62_model(str(model or "")):
         return (_is_openai_api_origin(base_url) or is_official_codex_base_url(str(base_url or ""))
                 or base_url_hostname(str(base_url or "")) in {"us.api.openai.com", "eu.api.openai.com"})
     return is_astra_model(model) and _is_openai_api_origin(base_url)
@@ -411,6 +411,19 @@ def _codex_efforts_for_route(model: Any, base_url: Any, *, is_codex_backend: boo
     ):
         return CODEX_LEGACY_EFFORTS
     return codex_supported_efforts(str(model or ""))
+
+
+def _data_use_provider_policy(params: dict[str, Any], model: str, data_use: frozenset[str]) -> dict[str, Any]:
+    if not data_use:
+        return {}
+    from providers import get_provider_profile  # provider plugins import this transport while loading
+
+    profile = get_provider_profile(str(params.get("provider") or ""))
+    body = profile.build_extra_body(
+        session_id=params.get("session_id"), model=model, base_url=params.get("base_url"), data_use=data_use,
+    ) if profile is not None else {}
+    policy = (body or {}).get("provider")
+    return dict(policy) if isinstance(policy, dict) else {}
 
 
 def _sanitize_astra_request_kwargs(kwargs: dict[str, Any], model: Any, base_url: Any) -> None:
@@ -465,8 +478,13 @@ def _profile_declared_efforts(provider: Any, model: Optional[str], base_url: Any
     discovery.
     """
     try:
+        from agent.reasoning_effort import declared_route_efforts
         from providers import get_provider_profile
 
+        # The user's per-model ``reasoning_efforts`` for THIS route (base_url, else provider name)
+        # outranks any profile's generic vocabulary (#164122).
+        if user_declared := declared_route_efforts(str(provider or ""), model, str(base_url or "") or None):
+            return user_declared
         name = str(provider or "").strip().lower()
         declared = None
         if base_url:
@@ -784,7 +802,7 @@ class ResponsesApiTransport(ProviderTransport):
         request_overrides = params.get("request_overrides") or {}
         # An override may rewrite the wire model; provenance must be stamped with what actually goes out.
         wire_model = _strip_ctx_variant(request_overrides.get("model", model))
-        kwargs = {
+        kwargs: dict[str, Any] = {
             # ``-900k`` picker variants are Hermes-side aliases; the backend knows only the base slug.
             "model": wire_model,
             "instructions": instructions,
@@ -906,6 +924,13 @@ class ResponsesApiTransport(ProviderTransport):
             existing_extra_body = kwargs.get("extra_body")
             kwargs["extra_body"] = dict(existing_extra_body) if isinstance(existing_extra_body, dict) else {}
             kwargs["extra_body"].setdefault("prompt_cache_key", kwargs.get("prompt_cache_key", cache_key))
+
+        # After request_overrides: a configured ``provider`` block cannot loosen the data_use routing.
+        data_use_policy = _data_use_provider_policy(params, model, data_use_requirement(messages))
+        if data_use_policy:
+            extra_body = dict(kwargs.get("extra_body") or {})
+            extra_body["provider"] = {**(extra_body.get("provider") or {}), **data_use_policy}
+            kwargs["extra_body"] = extra_body
 
         _bound_prompt_cache_key_field(kwargs.get("extra_body"))
         return kwargs

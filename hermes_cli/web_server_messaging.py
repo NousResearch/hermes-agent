@@ -229,6 +229,7 @@ class _WhatsAppOnboardingSession:
     starting_process: bool = False
     session_reserved: bool = False
     expiry_timer: threading.Timer | None = None
+    web_version: str = ""  # whatsapp.web_version, validated by the start route before the worker launches
 
 
 _whatsapp_onboarding_sessions: dict[str, _WhatsAppOnboardingSession] = {}

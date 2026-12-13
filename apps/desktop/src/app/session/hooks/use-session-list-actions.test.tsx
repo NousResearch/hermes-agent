@@ -2,7 +2,9 @@ import { act, render, renderHook, waitFor } from '@testing-library/react'
 import { Suspense } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { SessionInfo, SidebarSessionsResponse } from '@/hermes'
+import type { HermesConnection } from '@/global'
+import { type SessionInfo, setApiRequestConnection, type SidebarSessionsResponse } from '@/hermes'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
 import { $cronJobs, setCronJobs } from '@/store/cron'
 import {
@@ -13,6 +15,7 @@ import {
   recoverActiveSourceAfterFailedGatewaySwitch,
   registerGatewaySwitchLifecycle
 } from '@/store/gateway-switch'
+import { ALL_PROFILES } from '@/store/profile'
 import {
   $cronSessions,
   $messagingPlatformTotals,
@@ -24,6 +27,8 @@ import {
   $sessions,
   $sessionsLoadError,
   $sessionsLoading,
+  MESSAGING_SECTION_LIMIT,
+  setConnection,
   setCronSessions,
   setMessagingPlatformTotals,
   setMessagingSessions,
@@ -35,6 +40,13 @@ import {
   setSessionsLoadError,
   setSessionsLoading
 } from '@/store/session'
+import {
+  $workingSessionIds,
+  clearAllSessionStates,
+  publishSessionState,
+  recordSessionEventScope
+} from '@/store/session-states'
+import { resetSidebarSnapshotLiveState } from '@/store/sidebar-snapshot'
 
 import { deferred } from '../../../test/deferred'
 
@@ -129,6 +141,9 @@ beforeEach(() => {
   listSidebarSessions.mockReset()
   listAllProfileSessions.mockReset()
   removed.ids = new Set()
+  setConnection(null)
+  setApiRequestConnection(null)
+  resetSidebarSnapshotLiveState()
   setCronJobs([])
   setSessions([])
   setCronSessions([])
@@ -143,6 +158,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setConnection(null)
+  setApiRequestConnection(null)
+  resetSidebarSnapshotLiveState()
   setCronJobs([])
   setSessions([])
   setCronSessions([])
@@ -151,6 +169,7 @@ afterEach(() => {
   setMessagingTruncated(false)
   setSessionProfilesTruncated({})
   setSessionProfilesUsage({})
+  setSessionProfilesFailed([])
   setSessionsLoading(false)
   setSessionsLoadError(false)
 })
@@ -214,6 +233,23 @@ describe('refreshSessions cold-start load error', () => {
 
     expect($sessionsLoadError.get()).toBe(false)
     expect($sessions.get().map(s => s.id)).toEqual(['a'])
+  })
+
+  // A Cloud primary parked on a refused Nous login: the read rejects with the typed refusal, which
+  // is the one Sign in again prompt, so the list is empty, never the "Could not load chats" error.
+  it('a refused Cloud sign-in is not a list load error', async () => {
+    const { cloudSignInIpcSentinel, unwrapCloudSignInIpc } = await import('@hermes/shared')
+    listSidebarSessions.mockImplementationOnce(async () =>
+      unwrapCloudSignInIpc(cloudSignInIpcSentinel({ connectionId: 'owl', detail: 'x', reason: 'insufficient_scope' }))
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions().catch(() => undefined)
+    })
+
+    expect($sessionsLoadError.get()).toBe(false)
+    expect($sessionsLoading.get()).toBe(false)
   })
 
   it('flags a reported scan failure that leaves the list empty', async () => {
@@ -1384,6 +1420,316 @@ describe('refreshSessions lowers a loading flag it did not raise', () => {
       expect($sessionsLoading.get()).toBe(false)
     } finally {
       endGatewaySwitch(token)
+    }
+  })
+})
+
+// A gateway PICK is a live activation, not a switch: the outgoing backend keeps
+// its socket, so its turns stay busy in the mirror while the window shows the
+// new backend. The sidebar refresh pages ONE backend, and carrying a row into
+// it only because that row is running elsewhere paints the other backend's
+// conversation into this sidebar as if it lived here.
+describe('live rows stay on the backend that runs them', () => {
+  const connection = (connectionId: string, mode: 'local' | 'remote') =>
+    ({ baseUrl: 'http://127.0.0.1:9', connectionId, mode, profile: 'default' }) as unknown as HermesConnection
+
+  // The fetch's request scope switches ahead of the window's descriptor; a
+  // settled activation names the same backend in both.
+  const activate = (connectionId: string, mode: 'local' | 'remote') => {
+    setConnection(connection(connectionId, mode))
+    setApiRequestConnection(mode === 'local' ? null : connectionId)
+  }
+
+  afterEach(() => {
+    clearAllSessionStates()
+    setConnection(null)
+    setApiRequestConnection(null)
+  })
+
+  it('drops a row still running on the backend the window left', async () => {
+    activate('homelab', 'remote')
+    setSessions([row('local-running')])
+    // Local primary events arrive untagged, so this turn is this device's.
+    publishSessionState('rt-local', { ...createClientSessionState('local-running'), busy: true })
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('remote-idle')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['remote-idle'])
+    // Only the row left this sidebar; the turn keeps running where it started.
+    expect($workingSessionIds.get()).toContain('local-running')
+  })
+
+  it('drops a compressed row running on the backend the window left', async () => {
+    activate('homelab', 'remote')
+    // The live tip still answers to its lineage root, which the merge also matches.
+    setSessions([row('local-tip', { _lineage_root_id: 'local-root' })])
+    publishSessionState('rt-local', { ...createClientSessionState('local-tip'), busy: true })
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('remote-idle')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['remote-idle'])
+  })
+
+  it('drops a row whose turn on the backend the window left finishes mid-refresh', async () => {
+    activate('homelab', 'remote')
+    setSessions([row('local-done')])
+    const running = { ...createClientSessionState('local-done'), busy: true }
+    publishSessionState('rt-local', running)
+
+    const pending = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValue(pending.promise)
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    const refresh = result.current.refreshSessions()
+
+    // The outgoing turn ends before the new backend's page lands: the row
+    // moves from the working set into the settle grace set.
+    publishSessionState('rt-local', { ...running, busy: false })
+    settled.ids = ['local-done']
+
+    await act(async () => {
+      pending.resolve(sidebar({ sessions: [row('remote-idle')] }))
+      await refresh
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['remote-idle'])
+  })
+
+  it("keeps a running row the active backend's own socket reported", async () => {
+    activate('homelab', 'remote')
+    setSessions([row('remote-running')])
+    recordSessionEventScope({ connectionId: 'homelab', profile: 'default', session_id: 'rt-remote' })
+    publishSessionState('rt-remote', { ...createClientSessionState('remote-running'), busy: true })
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('remote-old')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect(
+      $sessions
+        .get()
+        .map(s => s.id)
+        .sort()
+    ).toEqual(['remote-old', 'remote-running'])
+  })
+
+  it("keeps another gateway's running row in the unified list, which shows every gateway", async () => {
+    activate('homelab', 'remote')
+    setSessions([row('local-running')])
+    publishSessionState('rt-local', { ...createClientSessionState('local-running'), busy: true })
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('remote-idle')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect(
+      $sessions
+        .get()
+        .map(s => s.id)
+        .sort()
+    ).toEqual(['local-running', 'remote-idle'])
+  })
+})
+
+describe('a sidebar refresh keeps messaging rows paged in with Load more', () => {
+  it('a capped messaging seed does not collapse a platform the user paged deeper', async () => {
+    // One recency page across platforms: Telegram traffic fills it, so only
+    // the 3 newest Signal rows make the seed.
+    const signal = Array.from({ length: 13 }, (_, i) => row(`signal-${i}`, { last_active: 2000 - i, source: 'signal' }))
+
+    const telegram = Array.from({ length: MESSAGING_SECTION_LIMIT - 3 }, (_, i) =>
+      row(`tg-${i}`, { last_active: 3000 - i, source: 'telegram' })
+    )
+
+    listAllProfileSessions.mockResolvedValueOnce({ limit: 113, offset: 0, sessions: signal, total: 13 })
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [] }, [], [...telegram, ...signal.slice(0, 3)]))
+    setMessagingSessions(signal.slice(0, 3))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.loadMoreMessagingForPlatform('signal')
+    })
+    expect($messagingSessions.get().filter(s => s.source === 'signal')).toHaveLength(13)
+
+    // Every finished turn re-reads the sidebar.
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect(
+      $messagingSessions
+        .get()
+        .filter(s => s.source === 'signal')
+        .map(s => s.id)
+    ).toEqual(signal.map(s => s.id))
+    expect($messagingSessions.get().filter(s => s.source === 'telegram')).toHaveLength(telegram.length)
+  })
+
+  it('keeps a paged chat older than a one-platform seed window through the next refresh', async () => {
+    // 100 newer Telegram chats fill the combined seed window; the paged one is older than all of them.
+    const seed = Array.from({ length: MESSAGING_SECTION_LIMIT }, (_, i) =>
+      row(`tg-${i}`, { last_active: 5000 - i, source: 'telegram', started_at: 4000 - i })
+    )
+
+    const paged = row('work-tg', { last_active: 100, profile: 'work', source: 'telegram', started_at: 90 })
+    const gone = row('gone-tg', { last_active: 4990, source: 'telegram', started_at: 4000 })
+    setMessagingSessions([...seed, gone])
+    listAllProfileSessions.mockResolvedValue({ sessions: [...seed, gone, paged], total: MESSAGING_SECTION_LIMIT + 2 })
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+
+    await act(async () => {
+      await result.current.loadMoreMessagingForPlatform('telegram')
+    })
+
+    expect($messagingSessions.get().map(s => s.id)).toContain('work-tg')
+
+    // The Load more click also deepens recents, whose batched refresh re-seeds messaging at the cap.
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [] }, [], seed))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    const ids = $messagingSessions.get().map(s => s.id)
+    // Older than the window's oldest row: the capped page says nothing about it, so it stays.
+    expect(ids).toContain('work-tg')
+    // Inside the window but not listed: the page is authoritative there, so it goes.
+    expect(ids).not.toContain('gone-tg')
+    expect(ids).toHaveLength(MESSAGING_SECTION_LIMIT + 1)
+  })
+})
+
+describe('HADESK-439: settled empty lists do not flash loading skeletons on idle background refreshes', () => {
+  it('keeps $sessionsLoading false on subsequent refreshes after a scope has settled live empty', async () => {
+    setConnection({
+      baseUrl: 'http://127.0.0.1:8787',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as HermesConnection)
+
+    const second = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockResolvedValueOnce(sidebar({ sessions: [] })).mockReturnValueOnce(second.promise)
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessions.get()).toEqual([])
+    expect($sessionsLoading.get()).toBe(false)
+
+    const states: boolean[] = []
+    const off = $sessionsLoading.listen(value => states.push(value))
+
+    try {
+      const idleRefresh = result.current.refreshSessions()
+      expect($sessionsLoading.get()).toBe(false)
+      expect(states).toEqual([])
+
+      await act(async () => {
+        second.resolve(sidebar({ sessions: [] }))
+        await idleRefresh
+      })
+
+      expect($sessionsLoading.get()).toBe(false)
+      expect(states).toEqual([])
+    } finally {
+      off()
+    }
+
+    // A real gateway switch still resets live provenance so the incoming gateway shows skeletons.
+    const token = beginGatewaySwitch()
+
+    try {
+      expect($sessionsLoading.get()).toBe(true)
+    } finally {
+      endGatewaySwitch(token)
+    }
+  })
+
+  it('still surfaces $sessionsLoadError on rejected or retryable-error refreshes over a settled empty list', async () => {
+    setConnection({
+      baseUrl: 'http://127.0.0.1:8787',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as HermesConnection)
+
+    listSidebarSessions
+      .mockResolvedValueOnce(sidebar({ sessions: [] }))
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      .mockResolvedValueOnce({ ...sidebar({ sessions: [] }), errors: [{ error: 'boom', profile: 'default' }] })
+      .mockResolvedValueOnce(sidebar({ sessions: [] }))
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessionsLoadError.get()).toBe(false)
+
+    // Rejected refresh over a settled empty list still offers Retry without flashing skeletons.
+    await act(async () => {
+      await result.current.refreshSessions().catch(() => undefined)
+    })
+    expect($sessionsLoadError.get()).toBe(true)
+    expect($sessionsLoading.get()).toBe(false)
+
+    // Retryable scan failure over a settled empty list keeps Retry visible.
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessionsLoadError.get()).toBe(true)
+    expect($sessionsLoading.get()).toBe(false)
+
+    // Subsequent healthy refresh clears the error banner.
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessionsLoadError.get()).toBe(false)
+  })
+
+  it('excludes dynamically discovered plugin messaging sources from recents so plugin chats never appear in both $sessions and $messagingSessions', async () => {
+    const { registerMessagingPlatformSources, resetDiscoveredMessagingSourcesForTests } =
+      await import('@/lib/session-source')
+    registerMessagingPlatformSources(['customchat'])
+
+    try {
+      const localRow = row('loc-1', { source: 'desktop' })
+      const pluginRow = row('plug-1', { source: 'customchat' })
+      listSidebarSessions.mockResolvedValueOnce({
+        cron: { sessions: [], truncated: false },
+        messaging: { sessions: [pluginRow], truncated: false },
+        recents: { sessions: [localRow, pluginRow], truncated: false }
+      })
+
+      const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+      await act(async () => {
+        await result.current.refreshSessions()
+      })
+
+      const call = listSidebarSessions.mock.calls.at(-1)?.[0] as { recentsExclude?: string[] }
+      expect(call.recentsExclude).toContain('customchat')
+      expect($sessions.get().map(s => s.id)).toEqual(['loc-1'])
+      expect($messagingSessions.get().map(s => s.id)).toEqual(['plug-1'])
+    } finally {
+      resetDiscoveredMessagingSourcesForTests()
     }
   })
 })

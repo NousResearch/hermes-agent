@@ -534,6 +534,60 @@ def test_update_sync_disables_later_plugin_of_unresolvable_union(admission_env):
 
 
 @pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
+def test_identical_buildable_clone_in_two_homes_builds_and_stays_enabled_in_both(admission_env):
+    """A cloned profile holds a byte-identical copy of the default home's buildable plugin (only
+    its install record differs). Both homes enabling it declared one package name twice, so
+    every real ``uv lock`` failed and the update had to disable a copy (#142712). The copies
+    are one package: the sync builds, both homes keep the plugin, and the environment is current."""
+    from pm.environments import selected_venv
+    from pm.install import sync_venv, venv_is_current
+
+    tmp_path, home = admission_env
+    core = tmp_path / "core"
+    backend = (
+        "import zipfile\nfrom pathlib import Path\n\n"
+        "def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):\n"
+        "    name = 'hermes_custodian_plugin-1-py3-none-any.whl'\n"
+        "    dist = 'hermes_custodian_plugin-1.dist-info'\n"
+        "    entries = {\n"
+        "        'custodian_plugin.py': 'VALUE = 1\\n',\n"
+        "        dist + '/METADATA': 'Metadata-Version: 2.1\\nName: hermes-custodian-plugin\\nVersion: 1\\n',\n"
+        "        dist + '/WHEEL': 'Wheel-Version: 1.0\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n',\n"
+        "    }\n"
+        "    entries[dist + '/RECORD'] = ''.join(path + ',,\\n' for path in entries)\n"
+        "    with zipfile.ZipFile(Path(wheel_directory) / name, 'w') as archive:\n"
+        "        for path, body in entries.items():\n"
+        "            info = zipfile.ZipInfo(path, date_time=(1980, 1, 1, 0, 0, 0))\n"
+        "            info.external_attr = 0o644 << 16\n"
+        "            archive.writestr(info, body)\n"
+        "    return name\n\n"
+        "def build_editable(wheel_directory, config_settings=None, metadata_directory=None):\n"
+        "    return build_wheel(wheel_directory, config_settings, metadata_directory)\n"
+    )
+    for tree, installed_at in ((home / "plugins" / "custodian", "2026-11-01"),
+                               (home / "profiles" / "bones" / "plugins" / "custodian", "2026-11-20")):
+        tree.mkdir(parents=True)
+        (tree / "plugin.yaml").write_text("name: custodian\n", encoding="utf-8")
+        (tree / "pyproject.toml").write_text(
+            '[project]\nname="hermes-custodian-plugin"\nversion="1"\nrequires-python=">=3.11"\n'
+            '[build-system]\nrequires=[]\nbuild-backend="local_backend"\nbackend-path=["."]\n',
+            encoding="utf-8")
+        (tree / "local_backend.py").write_text(backend, encoding="utf-8")
+        (tree / ".hermes-catalog.json").write_text(f'{{"installed_at": "{installed_at}"}}', encoding="utf-8")
+    _write_enabled(home, ["custodian"])
+    _write_enabled(home / "profiles" / "bones", ["custodian"])
+
+    sync_venv(explicit=True, evict_incompatible_plugins=True)
+
+    for config in (home / "config.yaml", home / "profiles" / "bones" / "config.yaml"):
+        cfg = yaml.safe_load(config.read_text(encoding="utf-8-sig"))
+        assert cfg["plugins"] == {"enabled": ["custodian"]}, cfg
+    members = list((selected_venv(core).parent / "workspace" / "plugin-sources").iterdir())
+    assert len(members) == 1, members
+    assert venv_is_current(project_root=core) is True
+
+
+@pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
 def test_update_sync_survives_unreadable_secondary_profile(admission_env):
     """A secondary profile's broken config.yaml cannot fail an update: its plugins sit out
     (reported), the rest build, and the next boot sees a current venv."""

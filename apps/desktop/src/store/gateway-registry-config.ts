@@ -16,6 +16,10 @@ export interface RegistryConfig {
   onServerRequest?: (request: ScopedServerRequest) => void
   onActiveConnectionInvalidated?: (fallbackProfile: string, activationEpoch: number) => void
   onActiveConnectionChanged?: (connection: HermesConnection) => void
+  /** The descriptor the window primary socket was last published with (the
+   *  boot hook's record). The registry hands it back to onActiveConnectionChanged
+   *  when the primary is shown again after another descriptor replaced it. */
+  primaryConnection?: () => HermesConnection | null
   /**
    * Fires whenever applyActive() moves the active route to a (possibly
    * different) profile — including registry-internal eviction fallbacks

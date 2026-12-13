@@ -1198,27 +1198,35 @@ def _iter_shell_command_payloads(command: str) -> Iterator[str]:
                 break
 
 
+# Shebang interpreters whose scripts are not shell. CLOSED on purpose: an unknown or unparsed
+# shebang keeps main's reading of the file as shell, so a mistake here can only fail toward main.
+_NON_SHELL_INTERPRETER_RE = re.compile(r"(?:node(?:js)?|deno|bun|tsx|ts-node|python[\d.]*|pypy[\d.]*)")
+_ENV_OPTIONS_WITH_VALUES = frozenset({"-u", "--unset", "-C", "--chdir"})
+
+
 def _interpreter_is_shell(script_text: str) -> bool:
     """Whether the kernel would hand *script_text* to a POSIX shell when it is executed.
 
     A missing shebang counts as shell: ``execve`` fails with ENOEXEC and the caller's shell runs the
-    file itself. A shebang naming another interpreter (``python3``, ``node``, ``perl`` …), directly
+    file itself. A shebang naming a known non-shell interpreter (``node``, ``python3`` …), directly
     or through ``env`` (``-S`` and other options skipped), means the text is that language, not
-    shell: tokenizing it as shell turns string literals into fake command words
-    (``os.path.expanduser("~/x.db")`` leaves ``~/x.db`` in command position). Paths found there are
-    still read and scanned by the walk, but as mentions, which never fail closed."""
+    shell: tokenizing it as shell turns string literals and ``import … from "./x.js"`` specifiers
+    into fake command words. Paths found there are still read and scanned by the walk, but as
+    mentions, which never fail closed."""
     if not script_text.startswith("#!"):
         return True
     words = script_text[2:].split("\n", 1)[0].split()
-    if not words:
-        return True
-    interpreter = _executable_name(words[0])
+    interpreter = _executable_name(words[0]) if words else ""
     if interpreter == "env":
-        rest = [word for word in words[1:] if not word.startswith("-") and "=" not in word]
-        if not rest:
-            return True
-        interpreter = _executable_name(rest[0])
-    return interpreter in _SHELL_EXECUTABLES
+        rest = iter(words[1:])
+        interpreter = ""
+        for word in rest:
+            if word in _ENV_OPTIONS_WITH_VALUES:
+                next(rest, None)
+            elif not word.startswith("-") and "=" not in word:
+                interpreter = _executable_name(word)
+                break
+    return _NON_SHELL_INTERPRETER_RE.fullmatch(interpreter) is None
 
 
 def _heredoc_write_targets(unit: str) -> Iterator[str]:
@@ -1431,7 +1439,7 @@ def _contains_unsafe_gateway_action(
     command: str, *, cwd: Optional[str], depth: int, visited: set[Path], budget: _LifecycleScanBudget,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None, executed: bool = True,
     written: Optional[dict[Path, list[str]]] = None, charge: bool = True,
-    gateway_pid: Optional[int] = None,
+    gateway_pid: Optional[int] = None, refs_executed: bool = True,
 ) -> bool:
     """``executed=False`` means *command* is the content of a file that is only MENTIONED in inert
     (masked) text: it is still scanned for a literal lifecycle command, but "could not scan" (budget,
@@ -1441,18 +1449,22 @@ def _contains_unsafe_gateway_action(
     *written* maps paths to the heredoc bodies written to them anywhere in the walk so far. It is
     shared by every depth so a nested ``sh -c 'bash P'`` / ``systemd-run bash -c P`` payload still
     resolves P to the body its parent wrote. ``charge=False`` is only for such a body: it is a
-    substring of text already charged, so its first scan is free and any repeat is charged."""
+    substring of text already charged, so its first scan is free and any repeat is charged.
+    ``refs_executed=False`` keeps *command* itself executed but makes the paths it names mentions:
+    the text of a non-shell interpreter script, whose words are not shell commands."""
     # Charge BEFORE _direct_lifecycle_scan: every scan in it tokenizes with shlex.
     if not budget.charge_text(command, written_body=not charge):
         return _budget_exhausted(budget, "text", depth) if executed else False
     # Before the PID check: a kill payload it rescans (`sh -c 'bash P'`) resolves P to its written body.
     written = _collect_heredoc_written_scripts(command, cwd, written)
 
-    def recurse(text: str, cwd: Optional[str], executed: bool, charge: bool = True) -> bool:
+    def recurse(
+        text: str, cwd: Optional[str], executed: bool, charge: bool = True, refs_executed: bool = True,
+    ) -> bool:
         return _contains_unsafe_gateway_action(
             text, cwd=cwd, depth=depth + 1, visited=visited, budget=budget,
             read_remote_script=read_remote_script, executed=executed, written=written,
-            charge=charge, gateway_pid=gateway_pid,
+            charge=charge, gateway_pid=gateway_pid, refs_executed=refs_executed,
         )
 
     if _direct_lifecycle_scan(command) or (
@@ -1482,7 +1494,7 @@ def _contains_unsafe_gateway_action(
     # `/x/restart.sh` to os.system() executes it. Only the fail-closed verdicts (cloud placeholder,
     # oversized/binary, budget) stay restricted to the executed view — a mere data mention must not
     # trip them. Executed candidates come first so a mention never starves a real script's budget.
-    for script_path, candidate_executed in _walk_candidates(command, walk_command, cwd, executed):
+    for script_path, candidate_executed in _walk_candidates(command, walk_command, cwd, executed and refs_executed):
         if _scan_written_bodies(written.pop(_resolve_lenient(script_path), []), recurse, cwd, candidate_executed):
             return True
         # Do not touch a FileProvider path even to discover whether the file is hydrated.
@@ -1530,9 +1542,10 @@ def _contains_unsafe_gateway_action(
             continue
         # Relative references inside a script resolve against that script's directory, not the cwd.
         # Only a shell script's own command words are executions; inside an interpreter script every
-        # path is a mention (read and scanned, never a fail-closed verdict on its own).
-        child_executed = candidate_executed and _interpreter_is_shell(script_text)
-        if recurse(script_text, _resolve_script_directory(str(resolved)) or cwd, child_executed):
+        # path is a mention (read and scanned, never a fail-closed verdict on its own). The script
+        # itself stays executed: its own text keeps the executed budget, depth and PID verdicts.
+        if recurse(script_text, _resolve_script_directory(str(resolved)) or cwd, candidate_executed,
+                   refs_executed=_interpreter_is_shell(script_text)):
             return True
     return False
 

@@ -23,8 +23,9 @@ def _manifest(*model_ids: str) -> dict:
 @pytest.fixture
 def catalog(tmp_path, monkeypatch):
     """A catalog host that honours ``If-None-Match`` and records every request it gets. It also
-    serves OpenRouter's live model list (every id tool-capable) at ``/openrouter/models``."""
-    state = {"body": _manifest("vendor/a"), "etag": '"v1"', "requests": [], "openrouter": []}
+    serves OpenRouter's live model list (every id tool-capable) at ``/openrouter/models``. Setting
+    ``hold`` to an Event makes it answer the manifest only once that Event is set."""
+    state = {"body": _manifest("vendor/a"), "etag": '"v1"', "requests": [], "openrouter": [], "hold": None}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -35,6 +36,8 @@ def catalog(tmp_path, monkeypatch):
                 self.wfile.write(json.dumps({"data": [
                     {"id": f"vendor/{c}", "supported_parameters": ["tools"]} for c in "abc"]}).encode())
                 return
+            if state["hold"] is not None:
+                state["hold"].wait(10)
             sent = self.headers.get("If-None-Match")
             status = 304 if sent == state["etag"] else 200
             state["requests"].append((self.path, sent, status))
@@ -133,6 +136,32 @@ def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openroute
     openrouter_row()
 
     assert openrouter_row() == ["vendor/a", "vendor/b"]
+
+
+def test_the_cli_preflight_shows_a_quick_answer_and_draws_within_its_wait_when_the_host_is_slow(catalog, clock):
+    """The classic CLI picker cannot redraw, so a stale open waits for the conditional request, but
+    only up to ``wait``: a slower answer lands for the next open."""
+    from hermes_cli import model_catalog
+    _open_picker()
+    catalog["body"], catalog["etag"] = _manifest("vendor/a", "vendor/b"), '"v2"'
+    clock(PAST_TTL)
+    model_catalog.revalidate_if_stale(wait=5)
+    assert model_catalog.get_curated_nous_models() == ["vendor/a", "vendor/b"]
+
+    catalog["body"], catalog["etag"], catalog["hold"] = _manifest("vendor/c"), '"v3"', threading.Event()
+    release = threading.Timer(5, catalog["hold"].set)
+    release.start()
+    clock(PAST_TTL)
+    started = time.monotonic()
+    model_catalog.revalidate_if_stale(wait=0.3)
+    waited = time.monotonic() - started
+    shown = model_catalog.get_curated_nous_models()
+    catalog["hold"].set()
+    release.cancel()
+    _join_background_refreshes()
+
+    assert waited < 2
+    assert shown == ["vendor/a", "vendor/b"]
 
 
 @pytest.mark.asyncio

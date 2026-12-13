@@ -1484,6 +1484,7 @@ class _LoopState:
     # a consecutive-ineffective-attempt backstop, rearmed only after a provider response
     # reports a prompt below threshold.
     max_compression_attempts: Any
+    kanban_card: Optional[dict[str, Any]] = None
     api_call_count: int = 0
     final_response: Any = None
     interrupted: bool = False
@@ -1662,6 +1663,8 @@ def _run_conversation_turn(
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
+    *,
+    kanban_card: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Run a complete conversation with tool calling until completion; returns the result dict.
 
@@ -1734,6 +1737,7 @@ def _run_conversation_turn(
 
     s = _LoopState(
         system_message=system_message,
+        kanban_card=kanban_card,
         max_compression_attempts=getattr(agent, "max_compression_attempts", 3),
         **{f.name: getattr(_ctx, f.name.lstrip("_")) for f in fields(_LoopState) if f.name in _CTX_FIELDS},
     )
@@ -1814,7 +1818,9 @@ def run_conversation(
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
-    *, hold_silence_reply: bool = False,
+    *,
+    hold_silence_reply: bool = False,
+    kanban_card: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Run one turn (see ``_run_conversation_turn``) and export the current-turn boundary.
 
@@ -1854,7 +1860,7 @@ def run_conversation(
                 persist_user_platform_id=persist_user_platform_id,
                 turn_author=turn_author,
                 title_user_message=title_user_message,
-                prelude=prelude,
+                prelude=prelude, kanban_card=kanban_card,
             )
         finally:
             end_voice_turn_route(agent)

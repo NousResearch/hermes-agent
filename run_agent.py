@@ -936,7 +936,7 @@ class AIAgent(
         _notify_context_engine_session_end(self, messages)
 
     def _sync_external_memory_for_turn(self, *, original_user_message: Any, final_response: Any, interrupted: bool,
-                                       messages: list | None = None) -> None:
+                                       messages: list | None = None, kanban_card: dict[str, Any] | None = None) -> None:
         """Mirror a completed turn into external memory providers (``sync_all`` + ``queue_prefetch_all``).
 
         Uses ``original_user_message`` (``user_message`` may carry injected skill content). Interrupted turns
@@ -961,6 +961,11 @@ class AIAgent(
             turn_author = getattr(self, "_turn_author", None)
             if turn_author is not None:
                 sync_kwargs["turn_author"] = turn_author
+            if kanban_card is not None:
+                from agent.turn_context import export_current_turn_boundary
+
+                boundary = export_current_turn_boundary(self, {"messages": messages}, original_user_message)
+                sync_kwargs.update(kanban_card=kanban_card, kanban_user_idx=boundary.get("current_turn_user_idx"))
             self._memory_manager.sync_all(user_text, response_text, **sync_kwargs)
             # Sibling of the build_turn_context() prefetch gate: don't key recall on zero-signal prompts.
             if not is_trivial_prompt(user_text):

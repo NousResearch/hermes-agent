@@ -404,6 +404,25 @@ class TestMemoryManager:
 
         assert legacy_provider.synced_turns == [("user", "assistant")]
 
+    def test_sync_all_keeps_card_metadata_out_of_legacy_transcripts(self):
+        manager = MemoryManager()
+        provider = MessagesMemoryProvider("messages")
+        manager.add_provider(provider)
+        messages = [{"role": "user", "content": "work kanban task t_1"}]
+
+        manager.sync_all(
+            "work kanban task t_1",
+            "done",
+            messages=messages,
+            kanban_card={"task_id": "t_1", "title": "Card", "body": "", "comments": []},
+            kanban_user_idx=0,
+        )
+        assert manager.flush_pending(timeout=5)
+
+        original = [{"role": "user", "content": "work kanban task t_1"}]
+        assert provider.synced_turns == [("work kanban task t_1", "done", "", original)]
+        assert messages == original
+
     def test_sync_all_forwards_author_only_to_providers_that_accept_it(self):
         """The author reaches the new-signature provider (None on a human turn). Legacy and messages-only
         providers get the call without the keywords they cannot take."""

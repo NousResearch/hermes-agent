@@ -219,6 +219,21 @@ function filePathForTarget(target: PreviewTarget) {
   return fileUrlToNativePath(target.url) ?? target.url
 }
 
+/** A gateway media attachment arrives as `<session-id>:file:///abs/path`. The
+ *  read bridge understands that spec, but the extractor endpoint needs the
+ *  native path — it answers "Path must be absolute" for the spec. */
+function nativeFilePath(path: string) {
+  const at = path.indexOf('file://')
+
+  if (at > 0) {
+    const url = path.slice(at)
+
+    return fileUrlToNativePath(url) ?? url
+  }
+
+  return path
+}
+
 function formatBytes(bytes: number | undefined) {
   if (!bytes) {
     return translateNow('preview.unknownSize')
@@ -909,7 +924,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const hoverRef = useRef(false)
   const connection = useStore($connection)
   const fsCacheKey = desktopFsCacheKey(connection)
-  const filePath = filePathForTarget(target)
+  const filePath = nativeFilePath(filePathForTarget(target))
   const filePathRef = useRef(filePath)
   filePathRef.current = filePath
   const renameAbortErrorRef = useRef(false)

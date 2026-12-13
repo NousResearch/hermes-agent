@@ -716,6 +716,29 @@ class TestA2AOrchestrate:
         assert out.startswith("[first: ")
         assert "win" in out
 
+    def test_first_mode_returns_before_a_slower_peer_finishes(self, monkeypatch):
+        """Mode first answers at the first success; it used to wait for every call that had started."""
+        monkeypatch.setattr(tools, "_load_config", lambda: _TWO_PEERS)
+        started, release, slow_done = threading.Event(), threading.Event(), threading.Event()
+
+        def call(name, entry, msg, ctx=""):
+            if name == "generalist":
+                started.set()
+                release.wait(timeout=10)
+                slow_done.set()
+            else:
+                assert started.wait(timeout=10)  # the slower call is running when this one succeeds
+            return (name, f"win {name}")
+
+        monkeypatch.setattr(tools, "_call_peer_sync", call)
+        try:
+            out = tools.a2a_orchestrate({"capability": "code", "message": "go", "mode": "first"})
+            assert out == "[first: coder]\nwin coder"
+            assert not slow_done.is_set()
+        finally:
+            release.set()
+        assert slow_done.wait(timeout=10)
+
 
 # ═════════════════════════════════════════════════════════════════════════════
 # SSRF protection for push callbacks

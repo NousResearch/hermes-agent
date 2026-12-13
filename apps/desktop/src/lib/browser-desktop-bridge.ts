@@ -239,14 +239,20 @@ export function installBrowserDesktopBridge(): boolean {
     ...uploads,
     api: rendererApi,
     // This renderer is built from the serving checkout, so its version is the
-    // server's, read the way native Desktop reads its runtime's.
-    getVersion: async () => ({
-      appVersion: await resolveGatewayVersion(path => api({ path, timeoutMs: 5000 })),
-      electronVersion: '',
-      hermesRoot: '',
-      nodeVersion: '',
-      platform: 'browser'
-    }),
+    // server's, read the way native Desktop reads its runtime's: the app's and
+    // the backend's version are the same one.
+    getVersion: async () => {
+      const version = await resolveGatewayVersion(path => api({ path, timeoutMs: 5000 }))
+
+      return {
+        appVersion: version,
+        backendVersion: version,
+        electronVersion: '',
+        hermesRoot: '',
+        nodeVersion: '',
+        platform: 'browser'
+      }
+    },
     findInPage: async (query: string) => {
       const find = (window as Window & { find?: (value: string) => boolean }).find
 

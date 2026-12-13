@@ -1437,6 +1437,12 @@ function failCliAttempt(attempt: CliSignInAttempt | null, provider: OAuthProvide
 
 /** Try again after a failed sign-in: a CLI sign-in repeats for the account it was for, anything else restarts. */
 export async function retryFailedSignIn(provider: OAuthProvider, ctx: OnboardingContext) {
+  // The card said its CLI is missing: read it again first, since the user may have just installed it.
+  if (provider.cli_missing) {
+    await refreshProviders()
+    provider = $desktopOnboarding.get().providers?.find(fresh => fresh.id === provider.id) ?? provider
+  }
+
   const attempt = $cliSignInAttempt.get()
 
   if (attempt?.phase === 'failed' && attempt.provider === provider.id) {

@@ -61,6 +61,45 @@ class _InlineThread:
         return None
 
 
+def _inline_spawn_context_thread(target, *, name, daemon=True, args=(), kwargs=None):
+    """Stand-in for ``agent.memory_provider.spawn_context_thread`` returning an
+    unstarted :class:`_InlineThread`.
+
+    Scoped ON PURPOSE to the prompt-turn seam (``_start_session_work`` late-imports
+    this function). The suite must NEVER patch the shared ``threading.Thread``:
+    the first ``perf_telemetry.emit`` inside a turn body runs ``install()`` →
+    ``QueueListener.start()``, and a global hijack ran the listener's infinite
+    dequeue loop on the test's main thread — the hang that pinned this file to
+    ``timeout`` wrappers (t_b38f0229). The inline body runs on the calling thread,
+    so the real ``ctx_bound`` contextvars transfer is a no-op we can skip.
+    """
+    return _InlineThread(target=target, name=name, daemon=daemon, args=args, kwargs=kwargs)
+
+
+def _stub_prompt_turn(mod, tmp_path, monkeypatch) -> None:
+    """Run ``_run_prompt_submit``'s turn body on the calling thread: the prompt
+    seam spawns inline, and the interactive plumbing goes away."""
+    import agent.memory_provider as _memory_provider
+
+    # Bind the MODULE OBJECT the SUT imports; never a dotted-string target. In a
+    # fresh process the compat Finder (installed at sys.meta_path[0]) hands the
+    # string form's import_module an alias object that the SUT's call-time
+    # ``from agent.memory_provider import spawn_context_thread`` (session_lifecycle)
+    # does not share — the write lands nowhere the SUT reads, the turn spawns a
+    # REAL thread, and the assertions race its settle thread. It only "worked"
+    # once an earlier test had warmed the alias: order luck, not hermeticity
+    # (t_b38f0229 round-1 blocker; probe receipts on the card).
+    monkeypatch.setattr(_memory_provider, "spawn_context_thread", _inline_spawn_context_thread)
+    monkeypatch.setattr(mod, "_wire_callbacks", lambda sid: None)
+    monkeypatch.setattr(mod, "_sync_agent_model_with_config", lambda sid, session: None)
+    monkeypatch.setattr(mod, "_session_cwd", lambda session: str(tmp_path))
+    monkeypatch.setattr(mod, "_register_session_cwd", lambda session: None)
+    monkeypatch.setattr(mod, "_tts_stream_begin", lambda: None)
+    monkeypatch.setattr(mod, "_sync_session_key_after_compress", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_get_usage", lambda agent: {})
+    monkeypatch.setattr(mod, "_emit", lambda event, sid, payload=None: None)
+
+
 @pytest.fixture()
 def gateway(tmp_path, monkeypatch):
     """The real server with HERMES_HOME in a tmp home holding one extra profile.
@@ -92,6 +131,14 @@ def gateway(tmp_path, monkeypatch):
         lambda name: str(home / "profiles" / name),
     )
     monkeypatch.setattr(cache, "_MIN_RECOMPUTE_SECONDS", _FLOOR_S)
+    # Hermetic telemetry knob: the deployed gateway env exports
+    # HERMES_PERF_TELEMETRY=1 and every kanban worker shell inherits it, so
+    # "offline" must be a fixture guarantee, not runner luck. (This env skew —
+    # knob-off CI vs knob-on box — is exactly why the install() hang rotted.)
+    # The guard test below flips the knob deliberately.
+    import perf_telemetry
+
+    monkeypatch.setattr(perf_telemetry, "ENABLED", False)
     cache.invalidate()
 
     yield mod, default_db, home
@@ -206,15 +253,7 @@ def test_finished_turn_shows_a_write_the_floor_would_hide(gateway, tmp_path, mon
     """The store behind the session IS this gateway's launch store: the settle
     step of prompt.submit must invalidate it even though the floor is running."""
     mod, _default_db, home = gateway
-    monkeypatch.setattr(mod.threading, "Thread", _InlineThread)
-    monkeypatch.setattr(mod, "_wire_callbacks", lambda sid: None)
-    monkeypatch.setattr(mod, "_sync_agent_model_with_config", lambda sid, session: None)
-    monkeypatch.setattr(mod, "_session_cwd", lambda session: str(tmp_path))
-    monkeypatch.setattr(mod, "_register_session_cwd", lambda session: None)
-    monkeypatch.setattr(mod, "_tts_stream_begin", lambda: None)
-    monkeypatch.setattr(mod, "_sync_session_key_after_compress", lambda *a, **k: None)
-    monkeypatch.setattr(mod, "_get_usage", lambda agent: {})
-    monkeypatch.setattr(mod, "_emit", lambda event, sid, payload=None: None)
+    _stub_prompt_turn(mod, tmp_path, monkeypatch)
 
     _seed(home, "20261204_000007_g", "first default chat")
     assert _row(mod, "default")["last_session"]["title"] == "first default chat"
@@ -224,6 +263,37 @@ def test_finished_turn_shows_a_write_the_floor_would_hide(gateway, tmp_path, mon
 
     mod._run_prompt_submit("rid", "sid-turn", _turn_session(), "do the thing")
 
+    assert _row(mod, "default")["last_session"]["title"] == "second default chat"
+
+
+def test_first_telemetry_emit_inside_the_turn_settles_instead_of_hanging(
+        gateway, tmp_path, monkeypatch):
+    """t_b38f0229 regression: the ADR-293 settle leg calls ``perf_telemetry.emit``
+    INSIDE the turn body, and the very first emit runs ``install()`` →
+    ``QueueListener.start()``. Under the old suite-wide ``threading.Thread``
+    hijack, the listener's monitor loop ran on the test's main thread and never
+    ended (solo runs needed a ``timeout`` wrapper to survive). With the inline
+    shim scoped to the prompt seam, the listener gets a real daemon thread: the
+    turn settles, the invalidation still lands, and install really happened
+    (``_installed`` — without that assert this would pass vacuously if emit
+    bailed). Knob and first-emit are FORCED so CI catches a reintroduction even
+    though the Woodpecker env runs with the knob off.
+    """
+    import perf_telemetry
+
+    mod, _default_db, home = gateway
+    _stub_prompt_turn(mod, tmp_path, monkeypatch)
+    monkeypatch.setattr(perf_telemetry, "ENABLED", True)
+    monkeypatch.setattr(perf_telemetry, "_installed", False)
+    monkeypatch.setattr(perf_telemetry, "_EMIT_FAILED", 0)
+
+    _seed(home, "20261204_000007_g", "first default chat")
+    _seed(home, "20261204_000008_h", "second default chat")
+
+    mod._run_prompt_submit("rid", "sid-telemetry", _turn_session(), "do the thing")
+
+    assert perf_telemetry._installed, "emit never reached install(): guard went vacuous"
+    assert perf_telemetry._EMIT_FAILED == 0, "the settle-leg emit swallowed a failure"
     assert _row(mod, "default")["last_session"]["title"] == "second default chat"
 
 

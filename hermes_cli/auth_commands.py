@@ -658,9 +658,13 @@ def auth_list_command(args) -> None:
 
 def _print_external_login_notice() -> None:
     """One line telling the user why no Codex CLI / Claude Code login shows up when adoption is off."""
-    from agent.credential_sources import EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE, adopt_external_logins_enabled
+    from agent.credential_sources import (
+        EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE, adopt_external_logins_enabled, cli_login_served_by)
     if not adopt_external_logins_enabled():
         print(EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE)
+    elif served_by := cli_login_served_by("claude_code"):
+        print(f"anthropic: the Claude Code login is used by {served_by}, not borrowed for this provider. "
+              "Run `hermes auth add anthropic` to give it a login of its own.")
 
 
     _print_oauth_heal_notices()

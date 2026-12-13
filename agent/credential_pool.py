@@ -2382,10 +2382,10 @@ def _seed_anthropic_singletons(seed: _Seeder) -> None:
         read_claude_code_credentials,
         read_hermes_oauth_credentials,
     )
-    from agent.credential_sources import adopt_external_logins_enabled
+    from agent.credential_sources import adopt_claude_code_login_enabled
 
     sources = [("hermes_pkce", read_hermes_oauth_credentials())]
-    if adopt_external_logins_enabled():
+    if adopt_claude_code_login_enabled():
         sources.append(("claude_code", read_claude_code_credentials()))
     else:
         # Singleton-seeded rows are otherwise never pruned; the opt-out must also drop the row an

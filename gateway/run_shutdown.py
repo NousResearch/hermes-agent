@@ -751,6 +751,11 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         needs_attention: Optional[bool] = None, retrying_since: Any = _UNSET,
     ) -> None:
         from gateway.run import _write_runtime_status_quiet
+        unavailable = self.__dict__.setdefault("_unavailable_platform_keys", set())
+        if error_code == "adapter_unavailable" or platform_state == "fatal":
+            unavailable.add(platform)
+        elif platform_state in ("connected", "disabled", "paused"):
+            unavailable.discard(platform)
         extra: dict[str, Any] = {}
         if needs_attention is not None:
             extra["needs_attention"] = needs_attention

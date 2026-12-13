@@ -36,12 +36,11 @@ describe('formatMessageTimestamp', () => {
 })
 
 describe('precise timeline timestamps', () => {
-  it('includes seconds and milliseconds for an event', () => {
+  it('includes seconds but not milliseconds for an event', () => {
     const local = new Date(2026, 4, 1, 13, 2, 3, 456)
     const formatted = formatTimelineTimestamp(local.getTime() / 1000)
 
     const expected = new Intl.DateTimeFormat(undefined, {
-      fractionalSecondDigits: 3,
       hour: 'numeric',
       minute: '2-digit',
       second: '2-digit'

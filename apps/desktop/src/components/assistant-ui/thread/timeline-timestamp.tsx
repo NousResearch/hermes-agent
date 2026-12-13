@@ -9,7 +9,6 @@ import { formatTimelineRange } from './timestamp'
 
 const preciseDateTime = new Intl.DateTimeFormat(undefined, {
   day: 'numeric',
-  fractionalSecondDigits: 3,
   hour: 'numeric',
   minute: '2-digit',
   month: 'short',

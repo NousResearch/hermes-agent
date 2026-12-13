@@ -64,6 +64,13 @@ export function fileExtension(value: string): string {
   return idx > 0 ? base.slice(idx).toLowerCase() : ''
 }
 
+/** True for the Office/OpenDocument/EPUB bodies the backend can extract to
+ *  markdown. Extension-only on purpose: the rail must treat them as documents
+ *  even when the file came from a remote backend that typed it `binary`. */
+export function isDocumentFile(path: string): boolean {
+  return DOCUMENT_EXTENSIONS.has(fileExtension(path))
+}
+
 export function classifyLocalPreviewFile(path: string): {
   label: string
   language: string

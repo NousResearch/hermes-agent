@@ -41,6 +41,7 @@ import { isComposerChord } from '@/lib/keybinds/chords'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { normalizeFilePreviewMath } from '@/lib/markdown-preprocess'
+import { isDocumentFile } from '@/lib/preview-file-target'
 import {
   decodeHashFragment,
   noteDirectory,
@@ -917,7 +918,9 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   // Office/OpenDocument/EPUB bodies are binary, but the backend renders them to
   // markdown on request — so they never take the "binary file" refusal path and
   // never enter the spot editor (the extract is a read-only projection).
-  const isDocument = target.previewKind === 'document'
+  // Extension is authoritative: a remote backend can type the same file
+  // `binary`, and the rail must still route it through the extractor.
+  const isDocument = target.previewKind === 'document' || isDocumentFile(filePath)
 
   useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
 
@@ -1342,6 +1345,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   if (
     !isImage &&
     !isPdf &&
+    !isDocument &&
     !forcePreview &&
     (target.binary || target.large || state.binary || (state.byteSize ?? 0) > TEXT_PREVIEW_MAX_BYTES)
   ) {

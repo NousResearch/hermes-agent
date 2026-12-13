@@ -288,6 +288,47 @@ def _method_of(req: Any) -> str:
     return "<invalid-request>"
 
 
+# ── session attribution (card t_e145383a, requested on t_96e93eed) ──────────
+# Which CHAT an exchange belongs to: the resume retry question (same chat retried, or a
+# convoy of different chats?) is unanswerable from conn= alone and the gateway journal
+# logs zero resume lines. Raw-log field only — session ids are high-cardinality and stay
+# OUT of the metrics label set (ADR-293 Decision 8), same rule that keeps err_code raw-only.
+_SESSION_ID_MAX = 128  # same discipline as op[:200]: one hostile value cannot eat the line
+
+
+def _clean_session_id(val: Any) -> str | None:
+    """Usable session id: non-empty str, capped. Non-str values are refused, not coerced
+    (the err_code doctrine): a malformed envelope leaves the field off rather than inventing."""
+    if not isinstance(val, str):
+        return None
+    val = val.strip()
+    return val[:_SESSION_ID_MAX] or None
+
+
+def _params_of(req: Any) -> Any:
+    return req.get("params") if isinstance(req, dict) else None
+
+
+def _session_id_of(params: Any, resp: Any) -> str | None:
+    """The session this exchange names: prefer ``result.session_id``, fall back to the
+    request params (``session_id``, then the minted ``session_key``). None = field omitted.
+
+    The params fallback is the load-bearing half: an error envelope carries no result, so
+    a refusal/retry burst is attributable ONLY through the request — that is exactly the
+    shape (slow session.resume rows, 96 errors/3 h) the PE must classify.
+    """
+    if isinstance(resp, dict) and isinstance(resp.get("result"), dict):
+        sid = _clean_session_id(resp["result"].get("session_id"))
+        if sid is not None:
+            return sid
+    if isinstance(params, dict):
+        for key in ("session_id", "session_key"):
+            sid = _clean_session_id(params.get(key))
+            if sid is not None:
+                return sid
+    return None
+
+
 # ── completion helpers (one per hook; all no-op on a None stamp) ────────────
 
 
@@ -312,7 +353,8 @@ def finish_stdio(t0: float | None, req: Any, resp: Any) -> None:
         return
     emit(proto="stdio", surface="tui_gateway.rpc", op=_method_of(req),
          conn=f"pid{os.getpid()}", ms=(time.monotonic() - t0) * 1000.0,
-         status=_rpc_status(resp), err_code=_err_code_of(resp))
+         status=_rpc_status(resp), err_code=_err_code_of(resp),
+         session_id=_session_id_of(_params_of(req), resp))
 
 
 def finish_ws(t0: float | None, req: Any, resp: Any, transport: Any) -> None:
@@ -332,21 +374,26 @@ def finish_ws(t0: float | None, req: Any, resp: Any, transport: Any) -> None:
     peers = _peers_of(transport)
     emit(proto=_proto_of(transport), surface="tui_gateway.rpc", op=_method_of(req),
          conn=_conn_of(transport), ms=(time.monotonic() - t0) * 1000.0,
-         status=_rpc_status(resp), err_code=_err_code_of(resp), peers=peers)
+         status=_rpc_status(resp), err_code=_err_code_of(resp), peers=peers,
+         session_id=_session_id_of(_params_of(req), resp))
 
 
-def finish_pool(t0_submit: float | None, method: str, transport: Any, resp: Any) -> None:
+def finish_pool(t0_submit: float | None, method: str, transport: Any, resp: Any,
+                params: Any = None) -> None:
     """Pool-lane RPC closed AT THE RESPONSE WRITE (rpc_dispatch ``run()``, after ``t.write``).
 
     ``t0_submit`` is the dispatch-time stamp, so ``ms`` covers queue + handler + write — the
     full round trip for exchanges whose reply arrives long after dispatch returned.
+    ``params`` is the request's params dict (dispatch passes it from the normalized frame):
+    the session-attribution fallback for error responses, which carry no result.
     """
     if t0_submit is None:
         return
     peers = _peers_of(transport)
     emit(proto=_proto_of(transport), surface="tui_gateway.rpc", op=_method_of({"method": method}),
          conn=_conn_of(transport), ms=(time.monotonic() - t0_submit) * 1000.0,
-         status=_rpc_status(resp), err_code=_err_code_of(resp), peers=peers)
+         status=_rpc_status(resp), err_code=_err_code_of(resp), peers=peers,
+         session_id=_session_id_of(params, resp))
 
 
 def finish_http(t0: float | None, *, surface: str, path: str, route: str | None,

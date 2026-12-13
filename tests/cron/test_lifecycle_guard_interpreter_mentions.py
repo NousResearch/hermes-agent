@@ -119,9 +119,29 @@ def test_a_mention_never_stands_in_for_a_later_shell_execution(tmp_path):
     assert scan_gateway_lifecycle("./notes2.py; bash ./many.sh", cwd=str(tmp_path)) == (False, None)
 
 
+def test_shell_code_reached_from_interpreter_code_keeps_run_checks(tmp_path):
+    # A readable shell helper an interpreter script hands to os.system() is checked as a run (the
+    # gateway PID check included), and a heredoc body a python mention sees first is still scanned
+    # as a run by the later explicit `bash`.
+    pid = 424242
+    _script(tmp_path / "helper.sh", f"kill {pid}\n", shebang="#!/bin/sh")
+    _script(tmp_path / "run.py", f'import os\nos.system("{tmp_path}/helper.sh")\n')
+    assert scan_gateway_lifecycle("./run.py", cwd=str(tmp_path), gateway_pid=pid)[0] is True
+
+    _oversized(tmp_path / "oversize")
+    _script(tmp_path / "notes.py", 'open("./generated.sh")\n')
+    for body in (f"kill {pid}", "./oversize"):
+        command = f"cat > generated.sh <<'EOF'\n{body}\nEOF\n./notes.py; bash ./generated.sh"
+        assert scan_gateway_lifecycle(command, cwd=str(tmp_path), gateway_pid=pid)[0] is True, body
+
+
 def test_unknown_or_env_wrapped_shell_shebangs_stay_shell(tmp_path):
     big = _oversized(tmp_path / "big.sh")
-    for shebang in ("#!/usr/bin/env -u NODE bash", "#!/opt/tool/runner", "#!/usr/bin/env -S"):
+    for shebang in (
+        "#!/usr/bin/env -u NODE bash", "#!/opt/tool/runner", "#!/usr/bin/env -S",
+        # option clusters and options we cannot read exactly keep main's shell reading
+        "#!/usr/bin/env -S -iu node bash", "#!/usr/bin/env -S -iC python bash", "#!/usr/bin/env -S --argv0 node bash",
+    ):
         script = _script(tmp_path / "run", f"{big}\n", shebang=shebang)
         unsafe, refusal = scan_gateway_lifecycle(str(script))
         assert unsafe is True and refusal, shebang

@@ -374,7 +374,7 @@ describe('desktop board: linked cards off screen follow one reading order', () =
     await openReading()
     h.hoverAndDraw('t_s')
     expect(band().getAttribute('aria-label'), 'the band group is named in English, without a side').toBe(
-      'Linked cards off screen'
+      'Linked cards'
     )
 
     step(DOWN)
@@ -420,10 +420,11 @@ describe('desktop board: linked cards off screen follow one reading order', () =
   it('the legend states the step keys in one line', async () => {
     await openReading()
 
-    expect(
-      scope().textContent ?? '',
-      'the legend has the step keys followed by the English hint'
-    ).toMatch(/\S+\/\S+: step through linked cards off screen/)
+    const legend = scope().textContent ?? ''
+    expect(legend, 'the legend has the step keys followed by the English hint').toMatch(
+      /\S+\/\S+: step through linked cards/
+    )
+    expect(legend, 'the band lists the whole scope, so the legend must not claim a visibility').not.toContain('off screen')
   })
 
   it('no locale keeps the retired side keys', () => {

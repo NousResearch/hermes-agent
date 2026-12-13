@@ -91,16 +91,14 @@ describe('kanban desktop board: arrow and counter tooltips', () => {
     const count = counterOf()
     expect(count, 'the counter must be rendered').not.toBeNull()
     await showTip(count!)
-    expect(openTipText(), 'before any selection the counter tooltip gives the total').toBe(
-      '3 linked cards off screen'
-    )
+    expect(openTipText(), 'before any selection the counter tooltip gives the total').toBe('3 linked cards')
     await h.advance(1000)
 
     // Every linked card sits above the source here, so up is the step that moves: from the source it reaches the last one.
     h.bandStep(UP)
     await showTip(counterOf()!)
     expect(openTipText(), 'after one step the counter tooltip gives the position and the total').toBe(
-      '3 of 3 linked cards off screen'
+      '3 of 3 linked cards'
     )
   })
 })
@@ -130,7 +128,7 @@ describe('kanban desktop board: navigation texts in every locale', () => {
       const countTip = openTipText() ?? ''
       expect(countTip.trim().length > 0, `${locale}: the counter tooltip must be non-empty`).toBe(true)
       expect(countTip, `${locale}: the counter tooltip must be translated, not the English text`).not.toMatch(
-        /linked cards off screen/
+        /linked cards/
       )
       expect(countTip, `${locale}: the counter tooltip must keep the total`).toMatch(/3/)
     })

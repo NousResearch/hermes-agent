@@ -190,10 +190,10 @@ describe('kanban desktop board: the return and step texts are translated in ever
   const STEP_EN: Record<string, string> = {
     dependencyNavPrevLabel: 'Previous linked card (3 of 7)',
     dependencyNavNextLabel: 'Next linked card (3 of 7)',
-    dependencyNavGroupLabel: 'Linked cards off screen',
-    dependencyNavTotalTip: '7 linked cards off screen',
-    dependencyNavPositionTip: '3 of 7 linked cards off screen',
-    dependencyStepKeysHelp: 'PrevKeyX/NextKeyX: step through linked cards off screen'
+    dependencyNavGroupLabel: 'Linked cards',
+    dependencyNavTotalTip: '7 linked cards',
+    dependencyNavPositionTip: '3 of 7 linked cards',
+    dependencyStepKeysHelp: 'PrevKeyX/NextKeyX: step through linked cards'
   }
 
   // Side words of the retired labels (left and right, in every locale): no text may name a side any more.

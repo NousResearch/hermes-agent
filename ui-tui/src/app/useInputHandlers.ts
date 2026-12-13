@@ -36,6 +36,7 @@ import {
   SENSITIVE_PROMPTS
 } from './overlayStore.js'
 import { togglePasteSections } from './pasteStore.js'
+import { handlePromptSuggestionKey } from './promptSuggestionStore.js'
 import { respondToServerRequest } from './serverRequestStore.js'
 import { turnController } from './turnController.js'
 import { patchTurnState } from './turnStore.js'
@@ -716,6 +717,12 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
     if (key.escape) {
       lastEscRef.current = isDouble || isVoiceKey ? 0 : now
+    }
+
+    const menuOpen = cState.completions.length > 0
+
+    if (handlePromptSuggestionKey(key, isVoiceKey ? null : composer.suggestion, menuOpen, cActions.setInput)) {
+      return
     }
 
     const escHandled = handleEscBacktrack({

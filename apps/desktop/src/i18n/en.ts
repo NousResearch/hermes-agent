@@ -3579,6 +3579,7 @@ export const en: Translations = {
     placeholderStarting: 'Starting Hermes...',
     placeholderReconnecting: 'Reconnecting to Hermes…',
     placeholderFollowUp: 'Send follow-up',
+    useSuggestion: 'Use suggestion',
     browseAllSessions: 'Browse all sessions…',
     newSessionPlaceholders: [
       'What are we building?',

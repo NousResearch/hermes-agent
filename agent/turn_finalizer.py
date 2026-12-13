@@ -513,6 +513,11 @@ def _apply_output_hooks(
         except Exception:
             side_question_token = None
             logger.warning("side question lease failed", exc_info=True)
+        try:
+            from agent.prompt_suggestion import capture_after_turn
+            capture_after_turn(agent, messages, turn_id)
+        except Exception:
+            logger.warning("prompt suggestion capture failed", exc_info=True)
         from hermes_cli.lifecycle import has_hook
         review_signals = build_review_signals(
             agent, memory_review_due=memory_review_due, skill_review_due=skill_review_due,

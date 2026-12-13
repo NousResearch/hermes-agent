@@ -130,6 +130,17 @@ describe('delegationPrompt: request boundaries', () => {
     }
   })
 
+  it('review R2: a full answer to the question half of an utterance never drops its work half', () => {
+    const asked = "What's two plus two, and book a table at Nopa for Friday"
+    const { prompt } = delegationPrompt([
+      user(asked, 0),
+      voice('Two plus two is four, of course.', 200),
+      user('And the table', 400)
+    ])
+
+    expect(prompt).toBe(`${asked} And the table`)
+  })
+
   it('Greptile: a request phrased as a question keeps its halves across any listening reply', () => {
     for (const reply of ["I'm all ears.", "Sure, I'm all ears, go ahead.", 'Go on.', 'Mm-hmm, I am listening now.']) {
       const context = [user('Can you find a restaurant', 0), voice(reply, 200), user('near the office', 400)]

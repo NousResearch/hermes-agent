@@ -30,29 +30,46 @@ const words = (text: string) =>
     .split(/[^\p{L}\p{N}'-]+/u)
     .filter(Boolean)
 
-/** Openers skipped before a clause's first real word ("And about how long…", "Hey, quick question:"). */
-const OPENERS = new Set('about also and but cool hey nice now oh ok okay so then um uh well'.split(' '))
+/** Openers skipped before a part's first real word ("And about how long…", "Remind me, what…"). */
+const OPENERS = new Set('about also and but cool hey me nice now oh ok okay remind so tell then um uh well'.split(' '))
 const WH = /^(?:what|what's|whats|who|who's|whom|whose|where|where's|when|when's|why|how|how's|which)$/
 /** "Can you find a restaurant": a request phrased as a question, never the voice's to answer. */
 const ASKS_FOR_WORK = /^(?:can|could|would|will) (?:you|we)\b|^(?:please|do you mind)\b/
 const AUX = /^(?:is|isn't|are|aren't|was|were|do|does|did|can|could|will|would|should|shall|may|might|has|have|am)$/
 
-/** The user asked something. GPT-Live's input transcript drops the question mark ("What's the
- *  tallest mountain in Japan"), so a clause that opens with a question word counts too. */
-function asks(text: string): boolean {
-  if (clean(text).endsWith('?')) {
-    return true
-  }
+/** "Hi", "Thanks!", "Hey, quick one to start": words that ask nothing of anyone. */
+const REACTIONS = new Set(
+  (
+    'afternoon all alright awesome bye cheers cool evening first good goodbye got great hello hey hi ' +
+    'hiya it later morning nice night no nope ok okay oh one perfect please question quick right see so ' +
+    'start sure thank thanks thing to well wow yeah yep yes you'
+  ).split(' ')
+)
 
-  return clean(text)
-    .split(/[.,;:!]/)
-    .some(clause => {
-      const spoken = words(clause)
+/** One thing said: a sentence, or a part joined by "and" / "also" / "then" ("What's two plus two,
+ *  and book a table at Nopa" is two). GPT-Live's input transcript drops punctuation, so the
+ *  joining words split too. */
+const CLAUSE_RE = /[.!?;:]|\b(?:and|also|then)\b/i
+
+/** Every part of the user's words is a question ("What's the tallest mountain in Japan", with or
+ *  without the question mark GPT-Live drops) or a greeting or thanks: nothing in them asks for
+ *  work ("book a table", "can you find…"), which stays for the request it opens. */
+function onlyAsks(text: string): boolean {
+  const parts = clean(text)
+    .split(CLAUSE_RE)
+    .map(words)
+    .filter(part => part.length)
+
+  return (
+    parts.length > 0 &&
+    parts.every(spoken => {
       const start = spoken.findIndex(word => !OPENERS.has(word))
       const first = spoken[start] ?? ''
+      const asked = (WH.test(first) || AUX.test(first)) && !ASKS_FOR_WORK.test(spoken.slice(start).join(' '))
 
-      return (WH.test(first) || AUX.test(first)) && !ASKS_FOR_WORK.test(spoken.slice(start).join(' '))
+      return asked || spoken.every(word => REACTIONS.has(word))
     })
+  )
 }
 
 /** Words below which a voice line reads as an acknowledgement ("Go on.", "I'm all ears."). A
@@ -66,7 +83,7 @@ function answered(question: Turn | undefined, reply: Turn): boolean {
 
   return (
     question?.speaker === 'user' &&
-    asks(question.text) &&
+    onlyAsks(question.text) &&
     !line.endsWith('?') &&
     !promisesWork(line) &&
     line.split(' ').length >= ANSWER_MIN_WORDS
@@ -74,25 +91,34 @@ function answered(question: Turn | undefined, reply: Turn): boolean {
 }
 
 /** The voice handled the user's words ending at `filed` itself: the captions filed them as "You
- *  said" (the voice replied, and no hand-off or more words came within the grace), and its reply
- *  in `context` answered them, a greeting back or a short answer alike. A question back ("Book a
- *  table" / "Which day?") or a promise to look it up leaves them for the request they open. */
+ *  said" (the voice replied, and no hand-off or more words came within the grace), they asked
+ *  nothing but questions or greetings (`onlyAsks`), and its reply in `context` answered them, a
+ *  greeting back or a short answer alike. A question back ("Book a table" / "Which day?"), a
+ *  promise to look it up, or any part that asks for work ("What's two plus two, and book a table at
+ *  Nopa" / "Four.") leaves the whole utterance for the request it opens. */
 export function answeredByVoice(context: LiveTranscriptFragment[], filed: LiveTranscriptFragment): boolean {
   const at = context.indexOf(filed)
+  let start = at
   let end = at + 1
+
+  while (start > 0 && context[start - 1].speaker === 'user') {
+    start--
+  }
 
   while (end < context.length && context[end].speaker === 'assistant') {
     end++
   }
 
-  const reply = clean(
-    context
-      .slice(at + 1, end)
-      .map(fragment => fragment.text)
-      .join('')
-  )
+  const text = (fragments: LiveTranscriptFragment[]) => clean(fragments.map(fragment => fragment.text).join(''))
+  const reply = text(context.slice(at + 1, end))
 
-  return at >= 0 && Boolean(reply) && !reply.endsWith('?') && !promisesWork(reply)
+  return (
+    at >= 0 &&
+    onlyAsks(text(context.slice(start, at + 1))) &&
+    Boolean(reply) &&
+    !reply.endsWith('?') &&
+    !promisesWork(reply)
+  )
 }
 
 /** Turn transcript fragments into the Hermes turn: `prompt` is what the user

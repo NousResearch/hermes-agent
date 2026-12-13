@@ -18,6 +18,25 @@ test('static export bookmarks redirect to the page without index.html', async ()
   await assertRedirect('/docs/zh-Hans/getting-started/installation/index.html', '/docs/zh-Hans/getting-started/installation');
 });
 
+test('retired bundled skills redirect to their replacements in both languages', async () => {
+  for (const docs of ['/docs', '/docs/zh-Hans']) {
+    const skills = `${docs}/user-guide/skills`;
+    const bundled = `${skills}/bundled`;
+    for (const id of [
+      'autonomous-ai-agents/autonomous-ai-agents-dynamic-workflow', 'creative/creative-ascii-art',
+      'research/research-rss-feeds', 'social-media/social-media-reddit-reading',
+    ]) {
+      await assertRedirect(`${bundled}/${id}`, `${skills}/optional/${id}`);
+    }
+    for (const id of ['powerpoint', 'docx', 'xlsx']) {
+      await assertRedirect(`${bundled}/productivity/productivity-${id}`, `${bundled}/productivity/productivity-microsoft-office`);
+    }
+    for (const id of ['auth', 'issues', 'repo-management', 'pr-workflow', 'issue-to-pr', 'code-review']) {
+      await assertRedirect(`${bundled}/github/github-github-${id}`, `${bundled}/software-development/software-development-github`);
+    }
+  }
+});
+
 test('legacy articles move hosts, machine files stay put and articles negotiate Markdown', async () => {
   const legacy = 'hermes-agent.nousresearch.com';
   const article = '/docs/user-guide/cli';

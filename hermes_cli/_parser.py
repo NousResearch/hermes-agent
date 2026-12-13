@@ -301,7 +301,9 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
     inherited(chat_parser, "--checkpoints", action="store_true", default=SUPPRESS,
               help="Enable filesystem checkpoints before destructive file operations (use /rollback to restore)")
     add("--max-turns", type=int, default=None, metavar="N",
-        help="Maximum tool-calling iterations per conversation turn (default: unlimited, or agent.max_turns in config)")
+        help="Maximum tool-calling iterations per conversation turn (default: unlimited, or agent.max_turns in "
+             "config — a one-shot/--oneshot wake of another seat inherits THAT seat's cap, and a turn that hits "
+             "it exits 1 after its earlier writes already landed; size it for multi-step lanes)")
     add("--run-budget", type=float, default=None, metavar="SECONDS", dest="run_budget", help=(
         "Optional wall-clock budget in seconds for each conversation run. "
         "At 80%% elapsed the agent gets a one-time wrap-up notice, and "

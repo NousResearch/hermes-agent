@@ -257,6 +257,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
                 turn_report_path, exit_code=_single_query_exit_code(res),
                 error=str(res.get("error") or "") if isinstance(res, dict) else "agent turn did not run",
                 reply=res.get("final_response", "") if isinstance(res, dict) else str(res),
+                turn_exit_reason=str(res.get("turn_exit_reason") or "") if isinstance(res, dict) else "",
             )
 
         _report_turn(result)
@@ -326,6 +327,21 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
         print(t("gateway.model.error_prefix", error=result["error"]), file=sys.stderr)
     elif response:
         print(response)
+
+    # A quiet run cannot report a mid-lane stop through stdout (stdout is the answer), so a
+    # capped turn reached its caller as rc=1 with no reason at all: the caller booked total
+    # failure while every write the turn completed before the cap was already persisted
+    # (est-n0xn0/ops#109: stamp + pinned merge landed, bookkeeping did not). Name the reason
+    # and the flag that raises the budget on stderr, beside the session_id line; the
+    # --stream-json path reports it in the result record instead (#134665).
+    _turn_end = str(result.get("turn_exit_reason") or "") if isinstance(result, dict) else ""
+    if emitter is None and _turn_end.startswith("max_iterations_reached("):
+        print(
+            f"\nturn_exit_reason: {_turn_end} — the turn stopped at its tool-calling iteration cap "
+            "(agent.max_turns in config; raise it per run with --max-turns N). Everything the turn "
+            "did before the cap is already persisted: audit the side effects before re-running.",
+            file=sys.stderr, flush=True,
+        )
 
     # ONE exit-code decision point for this driver, shared with the non-quiet one-shot
     # path via _single_query_exit_code: a quota/billing wall keeps the EX_TEMPFAIL

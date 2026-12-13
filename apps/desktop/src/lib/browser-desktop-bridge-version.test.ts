@@ -39,9 +39,14 @@ afterEach(() => {
 
 // The app is the serving host's checkout; the backend is whichever gateway the request names.
 it("labels the app with the serving host's version and a relayed gateway's backend with its own", async () => {
+  const backgroundReads: string[] = []
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (url: URL) => {
+    vi.fn(async (url: URL, init?: RequestInit) => {
+      if (new Headers(init?.headers).get('X-Hermes-Background') === '1') {
+        backgroundReads.push(url.pathname)
+      }
+
       const routes: Record<string, unknown> = {
         '/hermes/api/gateway-connections': {
           connections: [{ id: 'local', kind: 'local', label: 'Hub', tokenPreview: null, tokenSet: false }, MINI],
@@ -70,4 +75,6 @@ it("labels the app with the serving host's version and a relayed gateway's backe
     backendVersion: '1.0.2'
   })
   await expect(desktop.getVersion()).resolves.toMatchObject({ appVersion: '1.0.3', backendVersion: '1.0.3' })
+  // A label refresh never wakes a sleeping Cloud machine or prompts a sign-in.
+  expect(backgroundReads).toContain('/hermes/api/relay/mini/api/health')
 })

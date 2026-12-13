@@ -21,6 +21,7 @@ import importlib
 
 pm_ensure = importlib.import_module("pm.install")
 import speech.wake_word.listener as ww
+from tests.waiting import wait_until
 
 
 # ── Config helpers ───────────────────────────────────────────────────────
@@ -960,3 +961,45 @@ def test_feed_audio_rejects_wrong_owner(monkeypatch, tmp_path):
     ww.start_listening(lambda: None, owner=owner, config={}, external_audio=True)
     assert ww.feed_audio(owner=object(), pcm_int16=b"\x00\x00") is False
     assert ww.stop_listening(owner=owner) is True
+
+
+class _BrokenEngine(_FakeEngine):
+    def process(self, frame):
+        raise RuntimeError("TfLiteTensorCopyToBuffer failed")
+
+
+def test_a_failing_engine_warns_once_and_is_reported_while_listening(monkeypatch, tmp_path, caplog):
+    """Regression (#127034): engine exceptions were logged at DEBUG, so an engine failing on every
+    frame looked like a silent room while status said LISTENING."""
+    monkeypatch.setattr(ww, "_build_engine", lambda cfg: _BrokenEngine(fire=False))
+    monkeypatch.setattr(ww, "_lock_path", lambda: tmp_path / "wake.lock")
+    owner = object()
+    caplog.set_level("WARNING", logger=ww.logger.name)
+    ww.start_listening(lambda: None, owner=owner, config={}, external_audio=True)
+    try:
+        detector = ww._current_detector()
+        for _ in range(20):
+            detector._audio_q.put(_Frame([16, 16, 16, 16]))
+        # Every fed frame scored (and failed): the queue drains, and the error stays put.
+        wait_until(lambda: detector._audio_q.empty() and ww.engine_error(), timeout=5,
+                   what="the engine scoring the fed frames")
+        assert ww.engine_error() == "RuntimeError: TfLiteTensorCopyToBuffer failed"
+        warned = [r for r in caplog.records if "engine error" in r.getMessage()]
+        assert len(warned) == 1 and warned[0].levelname == "WARNING"
+    finally:
+        ww.stop_listening(owner=owner)
+    assert ww.engine_error() == ""
+
+
+def test_client_capture_quiet_room_is_not_a_silent_mic():
+    """Client capture sends nothing in a quiet room (and its own watchdog judges a dead mic), so
+    missing or near-zero client frames must not flag audio_silent: `/wake status` printed
+    "Audio: silent" and a mic-permission hint for a healthy quiet room."""
+    det = ww.WakeWordDetector(_FakeEngine(fire=False), lambda: None, external_audio=True)
+    for frame in (None, None, _Frame([0, 0, 0, 0]), None):
+        det._note_silence(frame, 1)  # each one alone would trip a local mic's alert
+    assert det.audio_silent is False
+
+    local = ww.WakeWordDetector(_FakeEngine(fire=False), lambda: None)
+    local._note_silence(_Frame([0, 0, 0, 0]), 1)
+    assert local.audio_silent is True  # a local mic still gets the backend's dead-mic check

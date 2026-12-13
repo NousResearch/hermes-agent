@@ -161,11 +161,19 @@ def test_desktop_connect_url_stays_on_the_live_operation_for_the_panel():
 
 def test_watcher_transitions_on_flip_and_settles_by_deadline_when_nothing_flips():
     gw = GatewayFake()
-    with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.05):
-        out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=_desktop_callback(), tick=0.01)
+    # Drive the watcher's clock by ticks, not time spent minting the operation or scheduling it.
+    with patch("tools.connectors.run.time") as clock:
+        def card(payload):
+            clock.time.return_value = payload["deadline_at"] - 2
+
+        def advance(_operation, tick):
+            clock.time.return_value += tick
+
+        with patch("tools.connectors.run._sleep_until_wake", side_effect=advance):
+            out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=card, tick=1)
     assert out["settled_by"] == "deadline"
     assert out["targets"][0]["state"] == "not_connected"
-    assert len(gw.reads) >= 2  # it did poll
+    assert len(gw.reads) == 2  # it polled at deadline-2 and deadline-1, then settled at the deadline
 
 
 def test_the_watcher_reads_one_account_per_target_per_tick_and_never_the_list():
@@ -192,7 +200,7 @@ def test_respond_from_the_card_skips_a_target_and_wakes_the_loop():
         threading.Timer(0.02, answer).start()
 
     out = _run({"action": "connect", "connectors": ["gmail", "notion"]}, gw, callback=cb, tick=0.01)
-    assert done.is_set()
+    assert done.wait(timeout=2)  # settlement can wake the watcher before the callback returns
     by = {t["name"]: t for t in out["targets"]}
     assert by["gmail"]["state"] == "connected" and by["notion"]["state"] == "skipped"
     assert out["settled_by"] == "all_resolved"

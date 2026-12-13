@@ -538,6 +538,24 @@ export async function readImageForRemoteAttach(
   return contentBase64 ? { contentBase64, filename: imageFilenameFromPath(filePath) } : null
 }
 
+// A path-only local file.attach the gateway could not read (macOS TCC denies a
+// launchd gateway ~/Downloads and ~/Desktop): retry once with Electron-read bytes.
+export function isLocalFilePathReadFallbackError(err: unknown): boolean {
+  if (!(err instanceof JsonRpcGatewayError)) {
+    return false
+  }
+
+  const data = err.data as { field?: unknown; reason?: unknown } | undefined
+
+  if (data?.reason === 'permission_denied' && data.field === 'path') {
+    return true
+  }
+
+  // Older gateways (<= v1.0.0) mapped source-file EPERM/PermissionError in
+  // gateway/session_ancillary.py::attach_file to storage_unavailable (#149139).
+  return data?.reason === 'storage_unavailable' || err.message === 'storage_unavailable'
+}
+
 // Read a non-image file as a data URL for upload via file.attach. Returns null
 // when the desktop bridge can't read the file (e.g. it was moved/deleted).
 // Prefer the attach-specific IPC (256 MiB) so remote uploads are not stuck on
@@ -861,6 +879,10 @@ export interface SubmitTextOptions {
    *  body — model-facing scaffolding the UI must never render — so the slash
    *  dispatcher passes the invocation (`/work fix the leak`) here. */
   displayText?: string
+  /** Context for the agent only (a composer middleware's, e.g. Bot Mode's resolved @mentions),
+   *  appended to the text the agent receives (a `/skill` send's expanded body included) as the
+   *  gateway's model-facing `api_text`; the transcript shows and stores the text without it. */
+  agentNote?: string
   /** `hidden` types the persisted user row (display_kind) so no bubble
    *  renders anywhere — the off-screen path for widget intents. The agent
    *  still receives the text as a normal user turn. */
@@ -890,4 +912,43 @@ export interface SubmitTextOptions {
   /** Stable stored session id for optimistic/cache updates and stale-runtime
    *  recovery. Distinct from the runtime session id minted by the gateway. */
   storedSessionId?: string | null
+}
+
+/** The model-facing `api_text` (`cli_turn_v1`) of a send carrying agent-only context: the text
+ *  the agent would receive, then the note. The persisted row keeps the text without it. */
+export function agentOnlyTextParam(
+  text: string,
+  options: Pick<SubmitTextOptions, 'agentNote'> | undefined
+): { api_text?: string } {
+  return options?.agentNote ? { api_text: text + options.agentNote } : {}
+}
+
+/** A backend older than `api_text` (v0.23.0) refusing it as an unknown key before any handler ran. */
+function isApiTextRefusal(error: unknown): boolean {
+  return (
+    error instanceof JsonRpcGatewayError &&
+    error.code === 4000 &&
+    error.message.startsWith('invalid params for prompt.submit: api_text:')
+  )
+}
+
+/**
+ * Send `prompt.submit` *params*; a backend that predates `api_text` gets the send once more with the
+ * agent-only note inlined into `text`, which the chat then shows and stores, as it did before the field.
+ */
+export async function submitWithAgentNoteFallback<T>(
+  params: Record<string, unknown>,
+  send: (params: Record<string, unknown>) => Promise<T>
+): Promise<T> {
+  try {
+    return await send(params)
+  } catch (error) {
+    if (typeof params.api_text !== 'string' || !isApiTextRefusal(error)) {
+      throw error
+    }
+
+    const { api_text: inlined, ...rest } = params
+
+    return send({ ...rest, text: inlined })
+  }
 }

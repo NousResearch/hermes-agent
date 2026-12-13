@@ -66,6 +66,7 @@ class HFFileGroup:
 
 _QUANT_RE = re.compile(r"(?:IQ|Q)\d[_A-Z0-9]*|F16|BF16|F32", re.IGNORECASE)
 _SPLIT_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+_COMPANION_RE = re.compile(r"(?:^|[-_.])(?:mmproj|dspark|mtp|draft)(?:[-_.]|$)", re.IGNORECASE)
 
 
 def search_models(query: str, limit: int = 20) -> list[HFModelHit]:
@@ -100,8 +101,8 @@ def repo_files(repo: str) -> list[HFFileGroup]:
         if not path.lower().endswith(".gguf"):
             continue
         name = path.rsplit("/", 1)[-1].lower()
-        # An MTP head (unsloth's mtp-<model>-<quant>.gguf) drafts for its model; it cannot serve.
-        if name.startswith(("mmproj", "dspark", "mtp-")) or "draft" in name:
+        # Vision projectors (mmproj), MTP heads, and draft models are companions, not standalone models.
+        if _COMPANION_RE.search(name):
             continue
         size = int(f.get("size") or 0)
         m = _SPLIT_RE.search(path)

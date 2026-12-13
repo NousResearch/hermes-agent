@@ -21,6 +21,8 @@ import { clearAllPaneSizeOverrides } from '@/store/panes'
 import { $portalShell, $shellChoice, rendersPortalShell } from '@/store/shell-variant'
 import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 
+import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
+
 import { adoptMissingPanesFromSource, type AdoptPaneHint, resolveAdoptTarget } from './adopt-missing'
 import {
   allPaneIds,
@@ -49,11 +51,14 @@ import {
   type SplitNode,
   type TabStripMode
 } from './model'
+import { $panesWithCloser, paneCloser, paneOpener, registerPaneCloser, registerPaneOpener } from './pane-handlers'
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
 import { followTabOpeners } from './tab-opener'
+
+export { $panesWithCloser, registerPaneCloser, registerPaneOpener }
 
 // v2: v1 trees were saved against placeholder panes with index-order zone
 // assignment (chat could land in a corner cell). Retire them wholesale.
@@ -411,40 +416,6 @@ $hiddenStripTabs.subscribe((hidden, previous) => {
   }
 })
 
-const paneClosers: Record<string, () => void> = {}
-const paneOpeners: Record<string, () => void> = {}
-
-/** Pane ids whose Close an app store owns. True for the main workspace, whose
- *  pane can't leave the tree but whose TAB can still be emptied — the close
- *  GESTURE (⌘-click / middle-click) keys off this rather than `uncloseable`.
- *  An atom, not a lookup: a closer registered by a wiring EFFECT lands after
- *  the strip's first paint, and a plain read would leave that tab gestureless
- *  until something else happened to re-render it. */
-export const $panesWithCloser = atom<ReadonlySet<string>>(new Set())
-
-/** Route a pane's Close through the app store that owns its visibility.
- *  Passing no closer unregisters (a wiring effect's cleanup). */
-export function registerPaneCloser(paneId: string, close?: () => void) {
-  if (close) {
-    paneClosers[paneId] = close
-  } else {
-    delete paneClosers[paneId]
-  }
-
-  $panesWithCloser.set(new Set(Object.keys(paneClosers)))
-}
-
-/**
- * Route a pane's "show it" intent through the app store that owns its
- * visibility — the mirror of `registerPaneCloser`, so a preset can reveal a
- * toggle-gated pane (e.g. the terminal, whose visibility ⌃`/`$terminalTakeover`
- * owns) while the toggle stays truthful. Applying a preset opens every pane it
- * places, except the ones it places resting.
- */
-export function registerPaneOpener(paneId: string, open: () => void) {
-  paneOpeners[paneId] = open
-}
-
 // TOOL PANELS (terminal, logs, …): their toggle COLLAPSES the zone to a rail
 // (tab stays) instead of hiding it, and the tab's ✕ REMOVES it (vs a session
 // tile, whose ✕ closes the session). Membership tells the renderer which
@@ -667,7 +638,7 @@ export function closeToolPane(paneId: string) {
   }
 
   dismissTreePane(paneId)
-  paneClosers[paneId]?.()
+  paneCloser(paneId)?.()
 }
 
 /** ⌘W over a TOOL PANEL zone (terminal / logs): close its active tab, the same
@@ -806,14 +777,26 @@ export const $newSessionTabAction = atom<(() => void) | null>(null)
  * pane sat earlier in the list (classic after-⌘W-shift offset).
  */
 export function shownPanesInGroup(group: { panes: readonly string[] }): string[] {
+  return resolveGroupNow(group).shown
+}
+
+/** The tab a zone paints: its active one, or, while that can't show (hidden or unregistered), the one
+ *  TreeGroup stands in for it: the workspace's remembered tab, else the first shown. */
+export function displayedPaneInGroup(group: { active?: string; panes: readonly string[] }): string {
+  return resolveGroupNow(group, workspaceScopeKey($workspaceMode.get(), $workspaceOwnerKey.get())).activeId
+}
+
+// The store's inputs to the renderer's resolver; `memoryKey` adds the workspace's remembered tab.
+function resolveGroupNow(group: { active?: string; panes: readonly string[] }, memoryKey?: string) {
   const registered = registry.getArea('panes')
 
   return resolveDisplayedGroupPanes(group, {
     hiddenPanes: $hiddenTreePanes.get(),
+    memoryKey,
     narrow: isNarrowViewport(),
     paneFor: id => registered.find(c => c.id === id),
     routeCollapsed: $routeCollapsedPanes.get()
-  }).shown
+  })
 }
 
 /** Is this zone showing a tab strip right now? The store's adapter over the
@@ -982,7 +965,7 @@ export function dismissTreePane(paneId: string) {
 }
 
 export function closeTreePane(paneId: string) {
-  const closer = paneClosers[paneId]
+  const closer = paneCloser(paneId)
 
   if (closer) {
     closer()
@@ -1732,7 +1715,7 @@ export function applyTree(tree: LayoutNode, presetId: string, resting: readonly 
 
   for (const paneId of allPaneIds(tree)) {
     if (rests.has(paneId)) {
-      paneClosers[paneId]?.()
+      paneCloser(paneId)?.()
 
       // A store already reading closed makes that closer a same-value no-op,
       // and the fresh tree carries no minimized flag — so a tool pane's rail
@@ -1742,7 +1725,7 @@ export function applyTree(tree: LayoutNode, presetId: string, resting: readonly 
         setPaneCollapsed(paneId, true)
       }
     } else {
-      paneOpeners[paneId]?.()
+      paneOpener(paneId)?.()
     }
   }
 
@@ -1826,7 +1809,7 @@ export function activateTreePane(groupId: string, paneId: string) {
   if (tree) {
     commit(setActivePaneOp(tree, groupId, paneId))
     // The redesign reopens a hidden pane whose tab is picked; classic only activates it, as main.
-    ;($portalShell.get() ? paneOpeners[paneId] : undefined)?.()
+    ;($portalShell.get() ? paneOpener(paneId) : undefined)?.()
   }
 }
 
@@ -1933,8 +1916,19 @@ export function setPaneCollapsed(paneId: string, collapsed: boolean) {
  *  the bindPaneCollapse listener never runs. `revealTreePane` is idempotent and
  *  does the real work — un-dismiss, un-collapse the side, un-minimize, front. */
 export function restoreTreePane(paneId: string) {
-  paneOpeners[paneId]?.()
+  paneOpener(paneId)?.()
   revealTreePane(paneId)
+}
+
+/** `restoreTreePane` for a pane its binding may keep hidden after opening (Files in a chat with no
+ *  folder): it stays hidden instead of being forced on screen as an empty tree. */
+export function reopenTreePane(paneId: string) {
+  const open = paneOpener(paneId)
+  open?.()
+
+  if (!open || !$hiddenTreePanes.get().has(paneId)) {
+    revealTreePane(paneId)
+  }
 }
 
 /** Is a pane actually ON SCREEN? In the tree, not dismissed, not chrome/side
@@ -2089,7 +2083,7 @@ export function togglePaneVisible(paneId: string) {
  *  zone directly. Gated on isCollapsePane so a non-tool pane's closer (a tile's
  *  REMOVES it) is never mistaken for a collapse. */
 export function collapseTreePane(paneId: string) {
-  const close = paneClosers[paneId]
+  const close = paneCloser(paneId)
 
   if (isCollapsePane(paneId) && close) {
     close()

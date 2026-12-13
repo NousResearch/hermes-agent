@@ -527,15 +527,62 @@ class TestMetricsAndAudit:
 # ---------------------------------------------------------------------------- memory hook
 
 
+class _EmptyBackend:
+    """The one surface ``memory_rpc._search_all`` uses: ``search(query, limit) -> [Hit]``."""
+
+    def search(self, query: str, limit: int) -> list:
+        return []
+
+
 class TestMemoryHook:
-    def test_memory_search_is_method_not_found_in_a_grants_only_build(self, live):
-        """``memory_rpc`` is absent in this branch; the method must not pretend to exist."""
+    def test_memory_search_is_method_not_found_in_a_grants_only_build(self, live, monkeypatch):
+        """A build without ``memory_rpc`` never pretends the method exists.
+
+        This tree has both streams; a grants-only build is simulated at the exact seam the adapter
+        imports through — ``from . import memory_rpc`` inside ``_rpc_memory_search`` — by halting
+        that module and dropping the package attribute the ``from ... import`` would otherwise
+        find without touching ``sys.modules``.
+        """
+        import sys
+
+        import plugins.platforms.a2a as a2a_package
+
+        monkeypatch.setitem(sys.modules, "plugins.platforms.a2a.memory_rpc", None)
+        monkeypatch.delattr(a2a_package, "memory_rpc", raising=False)
         base = live(extra=_STANDARD_TABLE)
         status, raw = _post(base + "/dev/", _rpc("hermes.memory.search", {"query": "anything"}), _ONLY_DEV)
         assert status == 200
         assert _json_body(raw) == {"jsonrpc": "2.0", "id": "1",
                                    "error": {"code": protocol.ERR_METHOD_NOT_FOUND,
                                              "message": "method not found: hermes.memory.search"}}
+
+    def test_memory_search_is_served_with_the_grant_view_as_its_scope(self, live, monkeypatch):
+        """With ``memory_rpc`` present the same request returns a result, scoped by grants."""
+        import sys
+
+        from plugins.platforms.a2a import memory_rpc
+
+        assert sys.modules.get("plugins.platforms.a2a.memory_rpc") is memory_rpc
+        monkeypatch.setattr(memory_rpc, "_backend_for",
+                            lambda slug, agent, caps: _EmptyBackend(), raising=True)
+        base = live(extra=_STANDARD_TABLE)
+        status, raw = _post(base + "/dev/", _rpc("hermes.memory.search", {"query": "anything"}),
+                            _ONLY_DEV)
+        assert status == 200
+        body = _json_body(raw)
+        assert "error" not in body, body
+        result = body["result"]
+        # carol is granted ``dev`` only: the root route and ``research`` are out of scope even
+        # though the request arrived on a granted route (ADR-002 §3).
+        assert result["agents_searched"] == ["dev"]
+        assert result["count"] == 0
+        # Asking for an ungranted agent is the same answer as asking for one that does not exist.
+        status, raw = _post(base + "/dev/",
+                            _rpc("hermes.memory.search", {"query": "x", "agents": ["research"]}),
+                            _ONLY_DEV)
+        assert status == 200
+        assert _json_body(raw)["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
+        assert _json_body(raw)["error"]["message"] == "agent not found"
 
     def test_memory_search_on_an_ungranted_route_is_the_same_denial_as_any_method(self, live):
         base = live(extra=_STANDARD_TABLE)

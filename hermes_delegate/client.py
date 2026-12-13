@@ -75,6 +75,11 @@ ERR_METHOD_NOT_FOUND = -32601
 #: message "session limit reached" (it used to be -32001 before the session work landed).
 ERR_RATE_LIMITED = -32051
 
+#: ADR-002's read-only memory lookup. Served on every granted route and scoped by ``params.agents``
+#: (the route a call arrives on does not scope it), so this client always sends it to the resolved
+#: route and lets the ``agents`` argument decide what is searched.
+MEMORY_SEARCH_METHOD = "hermes.memory.search"
+
 #: Longest a single tool call may block, in seconds: it has to stay inside the ~60s default
 #: timeout of MCP clients. Every HTTP round-trip and the poll loop share this one deadline.
 MAX_TOOL_SECONDS = 55.0
@@ -598,6 +603,16 @@ class A2AClient:
                 "is a pre-contract build. Point --url at a gateway built from "
                 "feat/a2a-delegation-sessions (or later) and restart this server."
             ))
+        if code_int == ERR_METHOD_NOT_FOUND and method == MEMORY_SEARCH_METHOD:
+            # The route answered -32601: either it is not granted to this credential, or the build
+            # has no memory RPC at all. Both are the operator's to fix, and the message says so
+            # instead of letting the model think the query was wrong.
+            return DelegateError(self._clean(
+                f"This gateway did not serve {MEMORY_SEARCH_METHOD} on that route (JSON-RPC -32601): "
+                "either its build predates the A2A memory RPC (ADR-002), or this credential is not "
+                "granted that route. Ask the gateway operator; hermes_agents still works for the "
+                "routes you do have."
+            ))
         return DelegateError(self._clean(f"A2A error {code_int or code}: {message or 'unknown error'}"))
 
     def _url(self, path: str) -> str:
@@ -649,7 +664,7 @@ class A2AClient:
         if not agents:
             self._explain_missing_agents()
         agents = self._validate_agents(agents)
-        self._assert_contract()
+        self._assert_contract(agents)
         return self._remember(agents)
 
     def _validate_agents(self, agents: list[dict]) -> list[dict]:
@@ -664,27 +679,50 @@ class A2AClient:
         return checked
 
     def _explain_missing_agents(self) -> None:
-        """``GET /`` served no agent list: name the cause instead of guessing a single agent."""
-        # A pre-contract build answers here with "method not found", which is the real problem.
-        self._assert_contract()
+        """``GET /`` served no agent list: name the cause instead of guessing a single agent.
+
+        An authenticated ``GET /`` that carries no ``served_agents`` is not a token problem — it
+        means the credential has no grants (ADR-002 §4), which is the operator's to change; blaming
+        the token sent people to re-copy a secret that was already correct.
+
+        But ``GET /`` hides the list from *unauthenticated* callers too, so a genuinely wrong token
+        lands here as well. One probe tells them apart: a rejected credential raises
+        :class:`AuthRejected` (the real answer), anything else leaves the grant message standing.
+        """
+        try:
+            self._assert_contract()
+        except AuthRejected:
+            raise  # the token really is wrong — never report that as "no grants"
+        except DelegateError:
+            pass   # ungranted route, pre-contract build or transient failure: grants is the answer
         raise DelegateError(self._clean(
-            f"The gateway at {self._endpoint()} answered GET / without a served_agents list, so it "
-            "named no agent to delegate to. An unauthenticated GET deliberately hides the list: "
-            "check that HERMES_DELEGATE_TOKEN (or --token-env) matches the gateway's "
-            "A2A_BEARER_TOKEN."
+            f"The gateway at {self._endpoint()} authenticated this credential but served no "
+            "agents: this credential has no agent grants — ask the gateway operator to grant it at "
+            "least one agent. (A gateway build that predates the A2A delegation-session contract "
+            "answers the same way.)"
         ))
 
-    def _assert_contract(self) -> None:
+    def _assert_contract(self, agents: Optional[list[dict]] = None) -> None:
         """Probe one session method: a gateway without ``hermes.session.*`` is a pre-contract build.
 
         Failing here, on the first call, is much better than the alternative: a pre-contract send
         blocks server-side for A2A_REPLY_TIMEOUT (300s) while this client's timeout fires, so the
         model would see a bare timeout and could re-send the work as a duplicate run.
+
+        The probe travels to a route this credential is **granted** — the first served agent — not
+        to ``/``: on a gateway where the root is not granted, a ``-32601`` from ``/`` means "route
+        not granted", not "method missing", and the client would report a perfectly current build as
+        pre-contract (ADR-002 §4).
         """
         if self._contract_checked:
             return
+        path = "/"
+        for entry in agents or []:
+            if candidate := str(entry.get("path") or "").strip():
+                path = candidate
+                break
         try:
-            self.rpc("/", "hermes.session.list", {}, missing="session")
+            self.rpc(path, "hermes.session.list", {}, missing="session")
         except (ContractMismatch, SessionLimitReached, AuthRejected):
             raise
         except DelegateError:  # a transient failure must not fail discovery
@@ -802,6 +840,39 @@ class A2AClient:
         result = self.rpc(self.agent_path(agent), "hermes.session.list", {}, missing="session") or {}
         sessions = result.get("sessions") if isinstance(result, dict) else None
         return [s for s in sessions or [] if isinstance(s, dict)]
+
+    # ------------------------------------------------------------------ memory
+
+    def memory_search(self, agent: str, query: str, *, agents: Optional[str] = None,
+                      limit: int = 5) -> dict:
+        """``hermes.memory.search`` (ADR-002): read-only memory lookup, no task, no session.
+
+        ``agents`` is a comma-separated scope of slugs from :meth:`list_agents`; empty means every
+        agent this credential is granted. ``limit`` is hits *per agent* (1-20). The gateway does the
+        fan-out, the redaction, the caps and the ranking; this side only refuses to send a request
+        the contract would reject anyway.
+        """
+        text = (query or "").strip()
+        if not text:
+            raise DelegateError("`query` must be a non-empty search string.")
+        try:
+            per_agent = int(limit)
+        except (TypeError, ValueError):
+            raise DelegateError("`limit` must be an integer between 1 and 20.") from None
+        params: dict[str, Any] = {"query": text, "limit": per_agent}
+        if scoped := split_agent_slugs(agents):
+            params["agents"] = scoped
+        return self.rpc(self.agent_path(agent), MEMORY_SEARCH_METHOD, params) or {}
+
+
+def split_agent_slugs(raw: Optional[str]) -> list[str]:
+    """``"apollo, athena"`` → ``["apollo", "athena"]``; blank/absent → ``[]`` (keep the order)."""
+    slugs: list[str] = []
+    for part in str(raw or "").split(","):
+        slug = part.strip()
+        if slug and slug not in slugs:
+            slugs.append(slug)
+    return slugs
 
 
 def _error_body(exc: urllib.error.HTTPError) -> str:

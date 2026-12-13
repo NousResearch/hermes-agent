@@ -62,6 +62,26 @@ def _wait_arg(wait_seconds: Optional[int], default: int) -> int:
     return max(0, min(value, MAX_WAIT_SECONDS))
 
 
+def _as_count(raw: Any) -> int:
+    """``count`` from the gateway as an int; a malformed value never breaks the tool payload."""
+    try:
+        return max(0, int(raw or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _memory_hit(hit: dict) -> dict:
+    """One hit in the frozen ``hermes_memory_search`` shape.
+
+    ``agent``/``source``/``document``/``title``/``snippet`` and nothing else: the RPC's ``score`` is
+    left out on purpose, because ClawMem's hybrid score and the files backend's substring count are
+    not comparable, and the merged order is round-robin over agents rather than a global ranking.
+    """
+    return {"agent": str(hit.get("agent") or ""), "source": str(hit.get("source") or ""),
+            "document": str(hit.get("document") or ""), "title": str(hit.get("title") or ""),
+            "snippet": str(hit.get("snippet") or "")}
+
+
 def _tool(method: Callable[..., str]) -> Callable[..., Any]:
     """Run one blocking tool body in a worker thread so the MCP event loop keeps serving.
 
@@ -269,6 +289,22 @@ class DelegateTools:
             sessions = self.client.session_list(agent or "")
         return self._dump({"sessions": sessions})
 
+    @_tool
+    def hermes_memory_search(self, query: str, agents: Optional[str] = None,
+                             limit: int = 5) -> str:
+        text = (query or "").strip()
+        if not text:
+            raise DelegateError("`query` must be a non-empty search string.")
+        with self.client.budget():
+            result = self.client.memory_search("", text, agents=agents, limit=limit)
+        return self._dump({
+            "results": [_memory_hit(hit) for hit in result.get("results") or []
+                        if isinstance(hit, dict)],
+            "count": _as_count(result.get("count")),
+            "agents": [str(slug) for slug in result.get("agents_searched") or [] if str(slug)],
+            "truncated": bool(result.get("truncated")),
+        })
+
 
 #: Registration table: name -> (method, description, read-only?).
 #: ``read_only`` becomes MCP ``ToolAnnotations.readOnlyHint`` so clients can auto-approve lookups.
@@ -308,4 +344,13 @@ TOOL_SPECS: tuple[tuple[str, str, str, bool], ...] = (
     ("hermes_session_list", "hermes_session_list",
      "List this credential's open sessions on the gateway (contextId, mode, state, agent, "
      "timestamps, expiry). Useful to recover a handle after a restart. Read-only.", True),
+    ("hermes_memory_search", "hermes_memory_search",
+     "Search the memories of the Hermes agents you can reach and return ranked, redacted "
+     "snippets. Read-only: it starts no task and no session. Use it before delegating when the "
+     "answer may already be known (or to see what an agent remembers about a topic). `agents` is a "
+     "comma-separated list of slugs from hermes_agents (default: every agent this credential is "
+     "granted); `limit` is hits per agent (1-20, default 5). Each result carries agent, source "
+     "('clawmem', 'memory_md', 'user_md' or 'memories_file'), document, title and snippet. If "
+     "`truncated` is true there is more: narrow the query, drop an agent, or raise the limit.",
+     True),
 )

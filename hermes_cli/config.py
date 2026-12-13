@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Mapping, MutableMapping, Optional, Set, Tuple
 
@@ -2110,12 +2110,12 @@ def save_config(
     raw config before normalisation), so config.yaml is never contaminated with defaults that
     would hide future default changes. ``merge_existing`` deep-merges the on-disk raw config
     under *config* so partial callers cannot drop sections they omitted."""
-    with _CONFIG_LOCK:
-        if is_managed():
-            managed_error("save configuration")
-            return
-
-        config_path, source_config = get_config_path(), config
+    if is_managed():
+        managed_error("save configuration")
+        return
+    config_path, source_config = get_config_path(), config
+    file_lock = _path_write_lock(config_path, "config") if supports_file_tooling() else nullcontext()
+    with file_lock, _CONFIG_LOCK:
         _refuse_failed_read(config_path, config)
         config = _strip_managed_keys_for_save(config)
 
@@ -2230,41 +2230,41 @@ _ENV_WRITE_LOCK_HOLDERS: dict[str, Any] = {}
 _ENV_WRITE_LOCK_HOLDERS_GUARD = threading.Lock()
 
 
-def _env_write_lock_holder(env_path: Path) -> Any:
-    """Reentrancy tracker for one canonical ``.env`` path (mirrors auth's
+def _path_write_lock_holder(lock_path: Path) -> Any:
+    """Reentrancy tracker for one canonical sibling lock file (mirrors auth's
     ``_auth_lock_holder_for``): multiplexed profiles each get their own tracker."""
-    key = str(env_path)
+    from hermes_cli.auth_store_paths import _resolved_key
+
+    key = _resolved_key(lock_path)
     with _ENV_WRITE_LOCK_HOLDERS_GUARD:
         return _ENV_WRITE_LOCK_HOLDERS.setdefault(key, threading.local())
 
 
 @contextmanager
-def _env_write_lock(env_path: Path):
-    """Serialize a whole ``.env`` read-modify-write cycle (#77187).
-
-    ``save_env_value`` / ``remove_env_value`` / ``sanitize_env_file`` read the file,
-    rewrite it in memory, then atomically replace it. Without a lock, two
-    concurrent writers (setup wizard + dashboard save, gateway + CLI) both
-    snapshot the pre-write file and the loser's replace silently drops the
-    winner's key. ``_CONFIG_LOCK`` cannot help: it guards in-memory config only.
-
-    Reuses ``hermes_cli.auth._file_lock`` (fcntl flock / msvcrt byte lock,
-    cross-process, reentrant per thread) rather than growing a second kernel-lock
-    implementation. The import is call-time: ``hermes_cli.auth`` imports this
-    module at import time, so a module-level import would be circular. Nothing
-    under this lock takes other locks, and the only nesting direction that exists
-    (credential_lifecycle takes ``_auth_store_lock`` around its own auth-store
-    writes, NOT around ``save_env_value``) keeps a single ordering — no cycle.
-    Without flock it degrades to a depth-only guard (as auth's locks do), never to a crash.
-    """
+def _path_write_lock(target_path: Path, label: str = "environment"):
+    """Cross-process advisory lock around a read-modify-write cycle on *target_path* (``.env`` or
+    ``config.yaml``). Reuses ``auth_store_paths.store_lock_path`` (symlink-aware so shared dotfiles
+    take one lock) and ``hermes_cli.auth._file_lock`` (fcntl flock / msvcrt byte lock, reentrant per
+    thread). Always taken OUTSIDE ``_CONFIG_LOCK`` (order: ``CONFIG_MUTATION_LOCK`` →
+    ``_path_write_lock`` → ``_CONFIG_LOCK``) so ``save_config`` and ``ConfigStore.patch_keys``
+    serialize across processes without lock-order cycles."""
     from hermes_cli.auth import _file_lock
+    from hermes_cli.auth_store_paths import store_lock_path
 
+    lock_path = store_lock_path(target_path, append_suffix=True)
     with _file_lock(
-        env_path.with_name(env_path.name + ".lock"),
-        _env_write_lock_holder(env_path),
+        lock_path,
+        _path_write_lock_holder(lock_path),
         15.0,
-        f"Timed out waiting for the environment file lock ({env_path})",
+        f"Timed out waiting for the {label} file lock ({target_path})",
     ):
+        yield
+
+
+@contextmanager
+def _env_write_lock(env_path: Path):
+    """Serialize a whole ``.env`` read-modify-write cycle (#77187)."""
+    with _path_write_lock(env_path, "environment"):
         yield
 
 

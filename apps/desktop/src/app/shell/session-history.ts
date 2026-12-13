@@ -4,7 +4,13 @@ import { type NavigateFunction, useLocation, useNavigationType } from 'react-rou
 import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { WorkspaceMode } from '@/contrib/types'
 import { clearStaleBrowserProfileSearch, sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
-import { $selectedStoredSessionId, ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
+import {
+  $selectedStoredSessionId,
+  $sessions,
+  lineageAliases,
+  ownerLookupSessionRows,
+  sessionMatchesStoredId
+} from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import {
@@ -194,8 +200,10 @@ export function replaySessionVisit(
   }
 
   if (isWorkspacePageRoute(route)) {
+    const aliases = lineageAliases(visit.sessionId, $sessions.get())
+
     return (
-      $sessionTiles.get().some(tile => tile.storedSessionId === visit.sessionId) &&
+      $sessionTiles.get().some(tile => aliases.includes(tile.storedSessionId)) &&
       focusOpenSession(visit.sessionId, scope) === 'tile'
     )
   }

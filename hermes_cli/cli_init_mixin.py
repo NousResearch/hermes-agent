@@ -304,6 +304,7 @@ class CLIInitMixin:
         self._provider_source: Optional[str] = None
         self.provider = self.requested_provider
         self.api_mode = "chat_completions"
+        self._explicit_runtime = ""  # this session's /model --runtime pick ("" = the profile decides)
         self.acp_command: Optional[str] = None
         self.acp_args: list[str] = []
         self.base_url = (

@@ -70,7 +70,7 @@ When the model wants one of these, codex spawns the `hermes_tools_mcp_server` su
 
 ### What's NOT available on this runtime
 
-These four Hermes tools require the running AIAgent context (mid-loop state) to dispatch, and a stateless MCP callback can't drive them. Switch back to the default runtime (`/model --runtime auto`) when you need any of them:
+These four Hermes tools require the running AIAgent context (mid-loop state) to dispatch, and a stateless MCP callback can't drive them. Switch to the Hermes runtime (`/model --runtime hermes`) when you need any of them:
 
 - **`delegate_task`** — spawn subagents
 - **`memory`** — Hermes' persistent memory store
@@ -203,10 +203,10 @@ uses:
 
 ## Enabling
 
-In a Hermes session:
+For the profile (every new session), in a Hermes session:
 
 ```
-/model --runtime codex_app_server
+/model --runtime codex_app_server --global
 ```
 
 That command:
@@ -218,7 +218,17 @@ That command:
 - **Writes `default_permissions = ":workspace"`** so the sandbox allows writes within the workspace without prompting for every operation.
 - Tells you what was migrated. Takes effect on the **next** session — the current cached agent keeps the prior runtime so prompt caches stay valid.
 
-Synonyms: `/model --runtime on`, `/model --runtime off`, `/model --runtime auto`.
+Synonyms: `/model --runtime on --global`, `/model --runtime off --global`, `/model --runtime auto --global`.
+
+For **this session only**, leave out `--global`:
+
+```
+/model --runtime codex_app_server     # alias: codex; keeps the session's provider and model
+/model --runtime hermes               # back to Hermes' own loop for this session
+/model --runtime auto                 # drop the session's pick: the profile decides again
+```
+
+A session pick takes effect on the next turn, never changes your provider, login or billing, and is refused (nothing changes) when the route cannot run on Codex — the same eligibility as the profile toggle — or when the `codex` CLI is missing. It does not run the `~/.codex/config.toml` migration; `hermes codex-runtime migrate` (or the `--global` toggle) does. It rides along later `/model` picks in the session whose route can run on it, ends with `/model reset` or `/new`, and in the messaging gateway survives a restart with the chat's `/model` override.
 
 To check current state without changing anything:
 ```
@@ -347,7 +357,7 @@ default_permissions = ":workspace"
 # end hermes-agent managed section
 ```
 
-Anything **outside** that block is yours. Re-running migration (via `/model --runtime codex_app_server`, whenever you toggle the runtime on, or `hermes codex-runtime migrate`) replaces the managed block in place but preserves user content above and below it verbatim. This means you can:
+Anything **outside** that block is yours. Re-running migration (via `/model --runtime codex_app_server --global`, whenever you toggle the runtime on, or `hermes codex-runtime migrate`) replaces the managed block in place but preserves user content above and below it verbatim. This means you can:
 
 - Add your own MCP servers Hermes doesn't know about
 - Override `default_permissions` to `:read-only` if you prefer to be prompted
@@ -367,7 +377,7 @@ hermes codex-runtime migrate --json     # machine-readable report (migrated, pre
 hermes -p work codex-runtime migrate    # a named profile's mcp_servers
 ```
 
-This is the same migration `/model --runtime codex_app_server` runs; it is idempotent, writes atomically, and exits non-zero when the report contains errors. It writes `$CODEX_HOME/config.toml` when `CODEX_HOME` is set (see below), otherwise `~/.codex/config.toml`.
+This is the same migration `/model --runtime codex_app_server --global` runs; it is idempotent, writes atomically, and exits non-zero when the report contains errors. It writes `$CODEX_HOME/config.toml` when `CODEX_HOME` is set (see below), otherwise `~/.codex/config.toml`.
 
 ## Multi-agent / multi-tenant setups [#multi-profile--multi-tenant-setups]
 
@@ -439,17 +449,17 @@ When the model calls `web_search` (or another exposed Hermes tool), codex spawns
 
 **Tools available via the callback:** `web_search`, `web_extract`, `vision_analyze`, `image_generate`, `skill_view`, `skills_list`, `text_to_speech`.
 
-**Tools NOT available:** `delegate_task`, `memory`, `session_search`, `todo`, and the browser tools. These need the running AIAgent context to dispatch (mid-loop state) and a stateless MCP callback can't drive them. Use the default Hermes runtime (`/model --runtime auto`) when you need these.
+**Tools NOT available:** `delegate_task`, `memory`, `session_search`, `todo`, and the browser tools. These need the running AIAgent context to dispatch (mid-loop state) and a stateless MCP callback can't drive them. Use the Hermes runtime (`/model --runtime hermes`) when you need these.
 
 ## Disabling
 
-Switch back at any time:
+Switch the profile back at any time:
 
 ```
-/model --runtime auto
+/model --runtime auto --global
 ```
 
-Effective on the next session. The Codex managed block stays in `~/.codex/config.toml` so you can re-enable later without losing config — or remove it manually if you prefer.
+Effective on the next session (`/model --runtime hermes` switches the current one). The Codex managed block stays in `~/.codex/config.toml` so you can re-enable later without losing config — or remove it manually if you prefer.
 
 ## Limitations
 
@@ -467,7 +477,7 @@ This runtime is **opt-in beta**. Working as of Hermes Agent 2026.5 + Codex CLI 0
 Known limitations:
 
 - **Hermes auth and codex auth are separate sessions.** You need both `codex login` AND `hermes auth add openai-codex` for the cleanest UX (the runtime uses codex's session for the LLM call). This is a deliberate design choice in Hermes' `_import_codex_cli_tokens` — Hermes won't share OAuth state with codex CLI to avoid clobbering each other on token refresh.
-- **`delegate_task`, `memory`, `session_search`, `todo` are unavailable on this runtime.** They need the running AIAgent context which a stateless MCP callback can't provide. Use `/model --runtime auto` when you need these.
+- **`delegate_task`, `memory`, `session_search`, `todo` are unavailable on this runtime.** They need the running AIAgent context which a stateless MCP callback can't provide. Use `/model --runtime hermes` when you need these.
 - **No inline patch preview in approval prompts when codex doesn't track the changeset.** Codex's `fileChange` approval params don't always carry the changeset. Hermes caches the data from the corresponding `item/started` notification when possible, but if approval arrives before the item has streamed, the prompt falls back to whatever `reason` codex provides.
 - **`fallback_providers` fail over only on quota and rate-limit failures.** When a codex app-server turn fails with a billing / usage-limit / rate-limit error, Hermes switches to the configured [fallback provider](./fallback-providers.md) and retries the same turn on it; auth failures (`codex login` expired), turn timeouts and unknown-model errors do not fail over on this runtime and surface as the turn's error instead.
 - **Prior Hermes history is seeded only into a thread codex starts from scratch.** A codex thread that codex hands back via `thread/resume` already holds the conversation. When no resumable thread exists — the session ran on another provider before `/model` switched to openai-codex, codex could not resume the stored thread, or the running thread was retired — the new thread's `developerInstructions` carry Hermes' system prompt followed by the session's prior turns (user and assistant text, tool names, tool-result previews; the most recent ~32K characters). When the composed prompt changes mid-session (for example `/personality` in the TUI or Desktop), the next turn retires the running thread and starts a new one carrying the updated prompt plus that same history seed.

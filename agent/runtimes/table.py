@@ -15,6 +15,17 @@ RUNTIMES: dict[str, AgentRuntime] = {runtime.name: runtime for runtime in (HERME
 _claimed: weakref.WeakKeyDictionary[Any, AgentRuntime] = weakref.WeakKeyDictionary()
 
 
+def runtime_named(word: Any) -> Optional[AgentRuntime]:
+    """The runtime a user selects by ``word`` (its name or an alias), or None."""
+    key = str(word or "").strip().lower()
+    return next((rt for rt in RUNTIMES.values() if key == rt.name or key in rt.aliases), None)
+
+
+def runtime_choices() -> tuple[str, ...]:
+    """The words that select a runtime, names first."""
+    return tuple(RUNTIMES) + tuple(alias for rt in RUNTIMES.values() for alias in rt.aliases)
+
+
 def runtime_for_api_mode(api_mode: Any) -> AgentRuntime:
     """The runtime whose api_mode this is; any other api_mode is a provider transport, which Hermes runs."""
     mode = str(api_mode or "").strip().lower()

@@ -33,7 +33,7 @@ _RUNTIME_FIELDS = (
 
 _SWITCH_INIT_FIELDS = (
     "_reasoning_user_set", "_model_is_default", "acp_command", "acp_args", "_credential_pool", "_provider_source",
-    "_credentials_rate_limited", "_credentials_terminal", "_active_agent_route_signature")
+    "_credentials_rate_limited", "_credentials_terminal", "_active_agent_route_signature", "_explicit_runtime")
 
 
 def _rollback_model_switch(cli, snapshot, previous_agent) -> None:
@@ -181,6 +181,8 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
         f"Adjust your self-identification accordingly.]")
     _cprint(f"  {t('cli.model.switched', model=_display_new)}")
     _cprint(f"    {t('gateway.model.provider_label', provider=result.provider_label or result.target_provider)}")
+    if getattr(result, "runtime", ""):
+        _cprint(f"    {t('gateway.model.runtime_label', runtime=result.runtime)}")
     if result.target_provider == "moa":
         # The preset name hides who pays: the aggregator runs every tool-loop step (#112359).
         from hermes_cli.moa_config import normalize_moa_config
@@ -224,14 +226,16 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
 
 
 def _switch_model_from(
-    cli, raw_input, *, is_global, explicit_provider, user_providers, custom_providers):
-    """``switch_model`` seeded with this CLI's live route."""
-    from hermes_cli.model_switch import switch_model
-    return switch_model(
+    cli, raw_input, *, is_global, explicit_provider, user_providers, custom_providers, runtime=""):
+    """``switch_model`` seeded with this CLI's live route; ``runtime`` is an explicit ``--runtime``, and the one this
+    session already chose (``_explicit_runtime``) rides along any other pick."""
+    from hermes_cli.codex_runtime_switch import switch_with_runtime
+    return switch_with_runtime(
         raw_input=raw_input, current_provider=cli.provider or "", current_model=cli.model or "",
         current_base_url=cli.base_url or "", current_api_key=cli.api_key or "", is_global=is_global,
         explicit_provider=explicit_provider, user_providers=user_providers,
-        custom_providers=custom_providers)
+        custom_providers=custom_providers, runtime=runtime,
+        current_runtime=getattr(cli, "_explicit_runtime", "") or "")
 
 
 def _run_confirm_and_apply(cli, target, *args) -> None:
@@ -872,6 +876,7 @@ class CLIModelSwitchMixin:
             self.base_url = result.base_url
         if result.api_mode:
             self.api_mode = result.api_mode
+        self._explicit_runtime = getattr(result, "runtime", "")
         try:
             _resolve_cli_reasoning(self)
             if cold_init:
@@ -1022,9 +1027,14 @@ class CLIModelSwitchMixin:
           /model <name> --provider <provider> — switch provider + model
           /model <name> --reasoning <level>   — switch and set reasoning effort in one step
           /model --provider <provider>        — switch to provider, auto-detect model
+          /model --runtime <runtime>          — run this session on ``hermes`` or ``codex_app_server`` (``codex``),
+                                                same provider and model; also beside a model or ``--provider``;
+                                                ``auto`` drops the choice so the profile decides
+          /model --runtime <auto|codex_app_server> --global — the profile's Codex toggle (_handle_codex_runtime)
           /model reset                        — back to config.yaml's model (keeps history)
 
-        Switches are session-scoped unless ``model.persist_switch_by_default`` or ``--global``.
+        Switches are session-scoped unless ``model.persist_switch_by_default`` or ``--global``; a runtime pick is
+        always this session's.
         """
         from cli import _cprint
         from hermes_cli.codex_runtime_switch import runtime_flag_args
@@ -1076,12 +1086,12 @@ class CLIModelSwitchMixin:
         user_provs = ctx.user_providers if ctx is not None else None
         custom_provs = ctx.custom_providers if ctx is not None else None
 
-        if not request.target and not request.explicit_provider:
+        if not request.target and not request.explicit_provider and not request.runtime:
             return _show_model_picker(self, ctx, request.force_refresh)
 
         result = _switch_model_from(
             self, target, is_global=persist_global, explicit_provider=explicit_provider,
-            user_providers=user_provs, custom_providers=custom_provs)
+            user_providers=user_provs, custom_providers=custom_provs, runtime=request.runtime)
         if not result.success:
             _cprint(f"  ✗ {result.error_message}")
             return
@@ -1109,13 +1119,13 @@ class CLIModelSwitchMixin:
             self._one_turn_selection_context = None
 
     def _handle_codex_runtime(self, cmd_original: str) -> None:
-        """Handle /model --runtime — toggle the codex app-server runtime opt-in.
+        """Handle the profile's Codex toggle (``model.openai_runtime``, written to config.yaml).
 
-        Usage:
-            /model --runtime                     — show current state
-            /model --runtime auto                — Hermes default (chat_completions)
-            /model --runtime codex_app_server    — hand turns to codex subprocess
-            /model --runtime on / off            — synonyms for the above
+        Usage (a profile write is explicit; without ``--global`` the runtime is this session's pick):
+            /model --runtime                               — show current state
+            /model --runtime auto --global                 — Hermes default (chat_completions)
+            /model --runtime codex_app_server --global     — hand turns to codex subprocess
+            /model --runtime on / off --global             — synonyms for the above
         """
         from cli import _cprint
         from hermes_cli import codex_runtime_switch as crs

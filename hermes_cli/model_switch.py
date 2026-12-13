@@ -17,6 +17,7 @@ from hermes_cli.providers import (
     LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
     host_mandated_api_mode, is_aggregator, normalize_provider, overlay_profile_id, resolve_provider_full)
 from hermes_cli.model_normalize import normalize_model_for_provider
+from hermes_cli.codex_runtime_switch import RUNTIME_FLAG_ERROR_TEXT, runtime_flag_errors
 from agent.models_dev import (
     ModelCapabilities, ModelInfo, get_model_capabilities, get_model_info, list_provider_models)
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
@@ -456,6 +457,7 @@ class ModelSwitchResult:
     # provider's route. ``resolved_via_alias`` alone is also set by a built-in shortcut, an endpointless
     # entry or a process provider's declared id, which name a model like a plain pick.
     alias_endpoint_applied: bool = False
+    runtime: str = ""  # this session's explicit runtime after the pick ("" = the profile decides; codex_runtime_switch)
 
 
 @dataclass(frozen=True)
@@ -468,17 +470,18 @@ class ModelFlagParseResult:
     force_refresh: bool = False
     is_session: bool = False
     is_once: bool = False
+    runtime: str = ""
 
 
 # --- Flag parsing
 
 _BOOL_FLAGS = {"--global": "is_global", "--session": "is_session", "--refresh": "force_refresh", "--once": "is_once"}
-_VALUE_FLAGS = {"--provider": "explicit_provider", "--reasoning": "reasoning_effort"}
+_VALUE_FLAGS = {"--provider": "explicit_provider", "--reasoning": "reasoning_effort", "--runtime": "runtime"}
 
 
 def parse_model_flags_detailed(raw_args: str) -> ModelFlagParseResult:
-    """Parse /model flags: ``--provider X``, ``--reasoning <level>``, ``--global``, ``--session``,
-    ``--refresh``, ``--once``.
+    """Parse /model flags: ``--provider X``, ``--reasoning <level>``, ``--runtime <runtime>``, ``--global``,
+    ``--session``, ``--refresh``, ``--once``.
 
     ``--once`` is parsed here but interpreted by each caller (each frontend has its own
     live-session restore hook). ``is_global`` / ``is_session`` are raw flag presences; the
@@ -487,7 +490,7 @@ def parse_model_flags_detailed(raw_args: str) -> ModelFlagParseResult:
     time) so a model pick and its effort travel as ONE request on every surface."""
     # Telegram/iOS auto-convert ``--`` to an em/en dash: normalize a single Unicode dash before
     # a flag keyword.
-    raw_args = re.sub(r'[\u2012\u2013\u2014\u2015](provider|reasoning|global|session|refresh|once)', r'--\1', raw_args)
+    raw_args = re.sub(r'[\u2012\u2013\u2014\u2015](provider|reasoning|runtime|global|session|refresh|once)', r'--\1', raw_args)
 
     # Hand-rolled: model IDs may contain colons/slashes and the historical parser did not
     # require shell quoting.
@@ -559,7 +562,7 @@ MODEL_SWITCH_ERROR_TEXT = {
     MODEL_SWITCH_ERR_BAD_REASONING: "/model --reasoning takes none, minimal, low, medium, high, xhigh, max or ultra.",
     MODEL_SWITCH_ERR_RESET_WITH_FLAGS: (
         "/model reset takes no flags — it clears this session's model override so the "
-        "configured default applies again.")}
+        "configured default applies again."), **RUNTIME_FLAG_ERROR_TEXT}
 
 # ``/model reset`` clears the session's /model override instead of switching to a model named
 # "reset". Deliberately NOT aliased to "default": MoA's default preset is literally named
@@ -585,6 +588,7 @@ class ModelSwitchRequest:
     is_session: bool = False
     is_once: bool = False
     force_refresh: bool = False
+    runtime: str = ""
     scope: str = "default"
     errors: tuple = ()
 
@@ -613,7 +617,7 @@ def parse_model_switch_args(raw: str) -> ModelSwitchRequest:
     raw = str(raw or "")
     parsed = parse_model_flags_detailed(raw)
 
-    errors: list = []
+    errors: list = runtime_flag_errors(parsed.runtime, is_once=parsed.is_once, is_global=parsed.is_global)
     if parsed.is_once and parsed.is_global:
         errors.append(MODEL_SWITCH_ERR_ONCE_WITH_GLOBAL)
     if parsed.is_once and not parsed.model_input and not parsed.explicit_provider:
@@ -623,16 +627,16 @@ def parse_model_switch_args(raw: str) -> ModelSwitchRequest:
         if parse_reasoning_effort(parsed.reasoning_effort) is None:
             errors.append(MODEL_SWITCH_ERR_BAD_REASONING)
     if parsed.model_input.strip().lower() == MODEL_SWITCH_RESET_TOKEN and (
-            parsed.explicit_provider or parsed.reasoning_effort or parsed.is_global
+            parsed.explicit_provider or parsed.reasoning_effort or parsed.runtime or parsed.is_global
             or parsed.is_session or parsed.is_once):
         errors.append(MODEL_SWITCH_ERR_RESET_WITH_FLAGS)
+    is_session = parsed.is_session or bool(parsed.runtime)  # a runtime pick is always this session's
     # First matching flag wins: once > session > global > default.
-    scope = next((name for name, on in (("once", parsed.is_once), ("session", parsed.is_session),
+    scope = next((name for name, on in (("once", parsed.is_once), ("session", is_session),
                                         ("global", parsed.is_global)) if on), "default")
     return ModelSwitchRequest(
-        raw=raw, target=parsed.model_input, scope=scope, errors=tuple(errors),
-        **{f: getattr(parsed, f)
-           for f in ("explicit_provider", "reasoning_effort", "is_global", "is_session", "is_once", "force_refresh")})
+        raw=raw, target=parsed.model_input, scope=scope, errors=tuple(errors), is_session=is_session,
+        **{f: getattr(parsed, f) for f in ("explicit_provider", "reasoning_effort", "runtime", "is_global", "is_once", "force_refresh")})
 
 
 def _effective_model_candidate(value: Any) -> str:

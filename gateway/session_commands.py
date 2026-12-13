@@ -102,8 +102,9 @@ _READ_ARGUMENTS = {
 # applied for this session's profile (`/memory` and `/skills` approve|reject their staged queues;
 # `approval` updates their config.yaml switch, as main's CLI wrote it).
 _CONTROL_ARGUMENTS = {
-    # `/model --runtime` is a setting (the codex runtime); every other /model form stays the client's picker.
-    'model': lambda arg: _first_word(arg) == '--runtime',
+    # `/model ... --runtime` is a setting (the profile's Codex toggle, or this session's runtime pick, which rides on
+    # the session's override); every other /model form stays the client's picker.
+    'model': lambda arg: '--runtime' in arg.lower().split(),
     'skills': lambda arg: _first_word(arg) in {'approve', 'apply', 'reject', 'deny', 'drop', 'approval', 'mode'},
     'memory': lambda arg: _first_word(arg) in {'approve', 'apply', 'reject', 'deny', 'drop', 'approval', 'mode'},
 }

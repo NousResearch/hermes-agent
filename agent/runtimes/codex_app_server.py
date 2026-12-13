@@ -15,6 +15,9 @@ _CODEX_PROVIDERS = frozenset({"openai", "openai-codex"})
 
 class CodexAppServerRuntime(AgentRuntime):
     name = api_mode = "codex_app_server"
+    aliases = ("codex",)
+    routes = ("it runs openai, openai-codex and named custom providers (codex's own login and config.toml, "
+              "never a Hermes credential)")
 
     def eligible(self, provider: str, requested_provider: str = "") -> bool:
         """``openai`` / ``openai-codex``, and a configured named custom provider (``providers.<name>``) whose id codex

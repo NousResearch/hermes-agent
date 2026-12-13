@@ -555,7 +555,7 @@ def _mirror_slash_side_effects(sid: str, session: dict, command: str) -> str:
         name = "compress"
     from hermes_cli.codex_runtime_switch import runtime_flag_args
     if name == "model" and runtime_flag_args(arg) is not None:
-        return ""  # `/model --runtime`: a config write the worker made, nothing live to mirror
+        return ""  # the profile's `/model --runtime ... --global` toggle: a config write the worker made, nothing live
     if name in _MUTATES_WHILE_RUNNING:
         if _session_uses_compute_host(session):
             return _compute_host_slash(sid, session, name, command)[1]

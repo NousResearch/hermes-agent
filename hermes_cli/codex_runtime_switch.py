@@ -1,11 +1,13 @@
-"""Shared logic for the /model --runtime slash command (CLI and gateway call into this module)."""
+"""Shared logic for the profile's Codex runtime toggle, ``/model --runtime <auto|codex_app_server> --global`` (CLI and
+gateway call into this module). Without ``--global``, ``/model --runtime <runtime>`` picks this session's runtime:
+that is ``/model``'s own flag (``hermes_cli.model_switch``)."""
 
 from __future__ import annotations
 
 import functools
 import logging
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -39,15 +41,110 @@ class CodexRuntimeStatus:
 
 
 RUNTIME_FLAG = "--runtime"
+_GLOBAL_FLAG = "--global"
 
 
 def runtime_flag_args(model_args: str) -> Optional[str]:
-    """``/model --runtime [value]`` -> the runtime argument string (``""`` = show state); ``None`` when
-    the /model arguments are not the runtime form. Every /model surface routes on this."""
-    tokens = (model_args or "").strip().split(None, 1)
-    if not tokens or tokens[0].lower() != RUNTIME_FLAG:
+    """The toggle's argument string (``""`` = show state) when the /model arguments are the profile toggle's form,
+    else ``None``. Every /model surface routes on this.
+
+    The toggle form is ``--runtime`` alone (show state) or ``--runtime <word> --global`` (either order): a profile
+    write is always explicit. Any other ``--runtime`` (alone with a word, or beside a model or ``--provider``) is
+    this session's runtime choice, which ``/model``'s own parser takes."""
+    tokens = (model_args or "").split()
+    rest = [t for t in tokens if t.lower() != _GLOBAL_FLAG]
+    if not rest or rest[0].lower() != RUNTIME_FLAG or len(rest) > 2 or len(tokens) - len(rest) > 1:
         return None
-    return tokens[1].strip() if len(tokens) > 1 else ""
+    if len(rest) == 1:
+        return ""
+    return rest[1] if len(rest) < len(tokens) else None
+
+
+# ``/model --runtime auto``: drop this session's runtime pick, so the profile (``model.openai_runtime``) decides.
+SESSION_AUTO = "auto"
+_BAD_RUNTIME, _RUNTIME_SCOPE = "bad_runtime", "runtime_scope"
+# Merged into ``model_switch.MODEL_SWITCH_ERROR_TEXT``: /model's one parser reports these codes.
+RUNTIME_FLAG_ERROR_TEXT = {
+    _BAD_RUNTIME: "/model --runtime takes hermes, codex_app_server (codex) or auto.",
+    _RUNTIME_SCOPE: ("/model --runtime picks this session's runtime: not with --once, nor with --global beside a "
+                     "model or --provider (the profile's runtime is `/model --runtime <auto|codex_app_server> "
+                     "--global` alone)."),
+}
+
+
+def runtime_flag_errors(runtime: str, *, is_once: bool, is_global: bool) -> list[str]:
+    """Error codes for ``/model``'s ``--runtime`` value (empty when there is none): a word that names no runtime,
+    and a scope it cannot have (a runtime pick is this session's)."""
+    if not runtime:
+        return []
+    from agent.runtimes import runtime_named
+    errors = [] if runtime.strip().lower() == SESSION_AUTO or runtime_named(runtime) else [_BAD_RUNTIME]
+    return errors + ([_RUNTIME_SCOPE] if is_once or is_global else [])
+
+
+def _session_runtime_unavailable(name: str, config: dict) -> str:
+    """Why the runtime ``name`` cannot start here (its native CLI is missing), else ''."""
+    from agent.runtimes import CODEX_APP_SERVER
+    if name != CODEX_APP_SERVER.name:
+        return ""
+    ok, detail = check_codex_binary_ok(get_configured_codex_binary(config))
+    return "" if ok else (f"Cannot run on codex_app_server: {detail or 'codex CLI not available'}\n"
+                          "Install with: npm i -g @openai/codex. Nothing was changed.")
+
+
+def _route_api_mode(result, name: str) -> str:
+    """The api_mode of ``result``'s route on the runtime ``name``; raises ``RuntimeSelectionError`` when the route
+    cannot run on it. A route the profile toggle put on codex is re-resolved for its own transport first."""
+    from agent.runtimes import CODEX_APP_SERVER
+    from hermes_cli.runtime_provider import apply_runtime_choice, resolve_runtime_provider
+    target = str(result.target_provider or "").strip().lower()  # a named ``providers:`` entry is ``custom:<key>``
+    wire = result.api_mode
+    if wire == CODEX_APP_SERVER.api_mode:
+        wire = resolve_runtime_provider(requested=target, target_model=result.new_model, runtime="hermes")["api_mode"]
+    return apply_runtime_choice(name, provider="custom" if target.startswith("custom:") else target, api_mode=wire,
+                                requested_provider=target)
+
+
+def switch_with_runtime(*, runtime: str = "", current_runtime: str = "", **switch: Any):
+    """``model_switch.switch_model`` with this session's runtime choice; provider, model and runtime are separate
+    choices. ``runtime`` is an explicit ``/model --runtime`` (``hermes``, ``codex_app_server``/``codex``;
+    ``auto`` drops the pick so the profile decides): alone it keeps the provider and model, and a route that cannot
+    run on it is refused with nothing changed (provider, login and billing are never switched for it).
+    ``current_runtime`` is the runtime the session already picked: it rides along a model or provider pick that can
+    run on it, and is dropped, with a warning, from one that cannot or that persists to the profile (``is_global``).
+    ``result.runtime`` is the session's explicit runtime afterwards ("" = the profile decides)."""
+    from agent.runtimes import runtime_named
+    from hermes_cli.config import load_config
+    from hermes_cli.model_switch import ModelSwitchResult, switch_model
+    from hermes_cli.runtime_provider import RuntimeSelectionError
+    choice = str(runtime or "").strip().lower()
+    selected = runtime_named(choice) if choice and choice != SESSION_AUTO else None
+    if choice and choice != SESSION_AUTO and selected is None:  # callers check the word first (runtime_flag_errors)
+        return ModelSwitchResult(success=False, is_global=bool(switch.get("is_global")),
+                                 error_message=RUNTIME_FLAG_ERROR_TEXT[_BAD_RUNTIME])
+    explicit = selected.name if selected is not None else ""
+    if choice and not str(switch.get("raw_input") or "").strip() and not switch.get("explicit_provider"):
+        switch["raw_input"] = switch.get("current_model") or ""
+    if explicit and (missing := _session_runtime_unavailable(explicit, load_config())):
+        return ModelSwitchResult(success=False, is_global=bool(switch.get("is_global")), error_message=missing)
+    result = switch_model(**switch)
+    carried = "" if choice else str(current_runtime or "")
+    if not result.success or not (explicit or carried):
+        return result
+    notes = []
+    if switch.get("is_global") and carried:
+        notes.append(f"a --global pick follows the profile's runtime; this session's runtime {carried} was dropped")
+    else:
+        try:
+            result.api_mode, result.runtime = _route_api_mode(result, explicit or carried), explicit or carried
+        except RuntimeSelectionError as exc:
+            if explicit:
+                return ModelSwitchResult(success=False, is_global=result.is_global, target_provider=result.target_provider,
+                                         error_message=f"{exc}. Nothing was changed.")
+            notes.append(f"this session's runtime {carried} cannot run {result.target_provider}; this pick runs on "
+                         "the profile's runtime")
+    result.warning_message = " | ".join([w for w in (result.warning_message, *notes) if w])
+    return result
 
 
 def parse_args(arg_string: str) -> tuple[Optional[str], list[str]]:
@@ -151,7 +248,9 @@ def apply(
         ok, ver = _check_binary_cached(codex_bin)
         msg = (
             f"openai_runtime: {current}\n"
-            f"codex CLI: {'OK ' + (ver or '') if ok else 'not available — ' + (ver or 'install with `npm i -g @openai/codex`')}"
+            f"codex CLI: {'OK ' + (ver or '') if ok else 'not available — ' + (ver or 'install with `npm i -g @openai/codex`')}\n"
+            "profile: /model --runtime <auto|codex_app_server> --global\n"
+            "this session only: /model --runtime <hermes|codex_app_server>; --runtime auto follows the profile"
         )
         return CodexRuntimeStatus(success=True, new_value=current, old_value=current, message=msg)
 

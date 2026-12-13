@@ -52,6 +52,7 @@ gateway:
     error_prefix: "خطأ: {error}"
     switched: "تم التبديل إلى النموذج `{model}`"
     provider_label: "المزوّد: {provider}"
+    runtime_label: "بيئة التشغيل: {runtime} (هذه الجلسة)"
     context_label: "السياق: {tokens} رمزًا"
     max_output_label: "أقصى خرج: {tokens} رمزًا"
     cost_label: "التكلفة: {cost}"

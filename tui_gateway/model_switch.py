@@ -180,7 +180,7 @@ def _switch_request(raw_input: str, parsed_flags, persist_override) -> tuple[str
     if persist_override is None:
         persist_override = resolve_persist_behavior(
             is_global_flag, is_session, is_once=one_turn, explicit_provider=explicit_provider)
-    if not model_input:
+    if not model_input and not getattr(f, "runtime", ""):  # ``--runtime X`` alone keeps the session's model
         raise ValueError("model value required")
     return model_input, explicit_provider, one_turn, persist_override, getattr(f, "reasoning_effort", "") or ""
 
@@ -290,7 +290,8 @@ def _apply_model_switch(
     persist_override: bool | None = None, count_switch: bool = True) -> dict:
     """``count_switch=False``: an internal swap (config adoption, MoA one-shot and its restore), not a
     user's /model pick, so it stays out of the shared-metrics switch count."""
-    from hermes_cli.model_switch import parse_model_switch_args, switch_model
+    from hermes_cli.codex_runtime_switch import switch_with_runtime
+    from hermes_cli.model_switch import parse_model_switch_args
     if parsed_flags is None:
         parsed_flags = parse_model_switch_args(raw_input)
     if getattr(parsed_flags, "is_reset", False):
@@ -312,11 +313,12 @@ def _apply_model_switch(
         cfg = load_config()
         user_provs = cfg.get("providers")
         custom_provs = get_compatible_custom_providers(cfg)
-    result = switch_model(
+    result = switch_with_runtime(
         raw_input=model_input, current_provider=current_provider, current_model=current_model,
         current_base_url=current_base_url, current_api_key=current_api_key, is_global=persist_global,
         explicit_provider=explicit_provider, user_providers=user_provs,
-        custom_providers=custom_provs)
+        custom_providers=custom_provs, runtime=getattr(parsed_flags, "runtime", "") or "",
+        current_runtime=session.get("explicit_runtime", "") if isinstance(session, dict) else "")
     if not result.success:
         raise ValueError(result.error_message or "model switch failed")
     if persist_global:  # the exact plan, incl. conditional clears: still before any confirm or commit
@@ -355,6 +357,8 @@ def _apply_model_switch(
         session["model_override"] = {
             "model": result.new_model, "provider": result.target_provider,
             "base_url": result.base_url, "api_key": result.api_key, "api_mode": result.api_mode}
+    if isinstance(session, dict) and not one_turn:
+        session["explicit_runtime"] = getattr(result, "runtime", "")  # this session's /model --runtime pick
     if persist_global:
         from hermes_cli.model_switch import persist_model_selection
         persist_model_selection(result)
@@ -383,13 +387,14 @@ def _reset_session_model_override(sid: str, session: dict) -> dict:
     with _transcript_claim(session):
         had_override = bool(session.get("model_override"))
         session.pop("model_override", None)
+        had_runtime = bool(session.pop("explicit_runtime", ""))
         session.pop("one_turn_model_restore", None)
         session.pop("config_model_seen", None)  # the pinned sync recorded the target without adopting it
         if "composer_override_profile" in session:
             session["composer_override_profile"] = None  # persisted as a removal
         model, provider = _config_model_target()
         agent = session.get("agent")
-        if model and agent is not None and (
+        if model and agent is not None and (had_runtime or
                 model != getattr(agent, "model", "") or (provider and provider != getattr(agent, "provider", ""))):
             _apply_model_switch(
                 sid, session, f"{model} --provider {provider}" if provider else model,

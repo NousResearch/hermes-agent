@@ -182,8 +182,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("config", "Show current configuration", "Configuration",
                cli_only=True),
     CommandDef("model", "Switch model (session-scoped; --global to persist)", "Configuration",
-               args_hint="[model|reset] [--provider name] [--reasoning level] [--global|--session] [--refresh] | --runtime [auto|codex_app_server]",
-               folded_hints=(("model-runtime", "--runtime [auto|codex_app_server]"),),
+               args_hint="[model|reset] [--provider name] [--runtime name] [--reasoning level] [--global|--session] [--refresh] | --runtime [auto|codex_app_server] --global",
+               folded_hints=(("model-runtime", "--runtime [auto|codex_app_server] --global"),),
                busy_policy="reject", busy_handler="model", desktop="hidden"),
     CommandDef("personality", "Set a predefined personality", "Configuration",
                args_hint="[name]", argument_mode="options"),
@@ -398,7 +398,7 @@ RETIRED_COMMANDS: dict[str, str] = {
     "battery": "statusbar battery",
     "indicator": "statusbar indicator",
     "egress": "status",
-    "codex-runtime": "model --runtime",
+    "codex-runtime": "model --runtime … --global",
     "hatch": "pet hatch",
     "generate-pet": "pet hatch",
     "subgoal": "goal add",
@@ -600,7 +600,7 @@ def _is_gateway_available(cmd: CommandDef, config_overrides: set[str] | None = N
 # Forms folded into another command that keep their own slash-access key (gateway.slash_access):
 # key -> the invocation a user-facing list names it by. Their descriptions are ``slash.folded.<key>``.
 FOLDED_PERMISSION_FORMS: dict[str, str] = {
-    "goal-add": "/goal add|remove|subgoals", "model-runtime": "/model --runtime",
+    "goal-add": "/goal add|remove|subgoals", "model-runtime": "/model --runtime … --global",
     "status-egress": "/status (egress)", "help-pages": "/help <page>"}
 def _hint_for(cmd: CommandDef, allowed_set: Optional[set]) -> str:
     """``cmd``'s usage hint, minus the ``folded_hints`` alternatives ``allowed_set`` (a restricted

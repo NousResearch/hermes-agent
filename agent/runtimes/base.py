@@ -49,6 +49,8 @@ class AgentRuntime(ABC):
 
     name: str
     api_mode: str
+    aliases: tuple[str, ...] = ()  # other words that select it (``/model --runtime <word>``)
+    routes: str = ""  # which provider routes it can run, for a refused selection
 
     @abstractmethod
     def eligible(self, provider: str, requested_provider: str = "") -> bool:

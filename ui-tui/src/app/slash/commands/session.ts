@@ -173,7 +173,8 @@ export const sessionCommands: SlashCommand[] = [
         return patchOverlayState({ modelPicker: true })
       }
 
-      // `/model --runtime [auto|codex_app_server]`: the backend's /model handler runs it.
+      // `/model --runtime ...`: the backend's /model handler runs it (the profile's Codex toggle with
+      // `--global`, or this session's runtime pick, which the live session mirrors).
       if (/^--runtime(\s|$)/i.test(arg.trim())) {
         return void ctx.gateway.gw
           .request<SlashExecResponse>('slash.exec', { command: cmd.slice(1), session_id: ctx.sid })

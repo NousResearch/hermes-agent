@@ -408,7 +408,7 @@ def test_oauth_alias_override_canonicalizes_and_registry_api_key_stops_fallthrou
     assert _session_override_uses_managed_oauth({"provider": "codex", "base_url": codex_url})
     monkeypatch.setattr(
         "gateway.run_turn_prepare.resolve_override_runtime_kwargs",
-        lambda provider, model, base_url: {
+        lambda provider, model, base_url, runtime_choice=None: {
             "provider": "openai-codex", "base_url": codex_url, "api_key": "fresh-codex-token",
         },
     )

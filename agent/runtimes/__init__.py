@@ -12,10 +12,12 @@ from agent.runtimes.base import AgentRuntime, Fate, Handoff, PreparedTurn
 from agent.runtimes.codex_app_server import CODEX_APP_SERVER
 from agent.runtimes.hermes import HERMES
 from agent.runtimes.table import (
-    RUNTIMES, interrupt, interrupt_all, runtime_for_api_mode, send, start_turn, turn_runtime,
+    RUNTIMES, interrupt, interrupt_all, runtime_choices, runtime_for_api_mode, runtime_named, send, start_turn,
+    turn_runtime,
 )
 
 __all__ = [
     "CODEX_APP_SERVER", "HERMES", "RUNTIMES", "AgentRuntime", "Fate", "Handoff", "PreparedTurn",
-    "interrupt", "interrupt_all", "runtime_for_api_mode", "send", "start_turn", "turn_runtime",
+    "interrupt", "interrupt_all", "runtime_choices", "runtime_for_api_mode", "runtime_named", "send", "start_turn",
+    "turn_runtime",
 ]

@@ -83,8 +83,18 @@ tables instead of ASCII box diagrams.
 ## Search verification
 
 The search page, dialog and MCP `search` tool query `hermes-docs-fumadocs-v1`
-with a locale filter. MCP returns matching text and section links. Run `npm run search:sync -- --dry-run` to build the index without
-contacting Algolia. The pinned Pages site retains its own DocSearch setup.
+with a locale filter. MCP includes the page title before the section heading.
+Run `npm run search:sync -- --dry-run` to build the index without contacting
+Algolia. Pull requests run this check. The pinned Pages site keeps its own DocSearch setup.
+
+When a push to `main` changes `apps/docs/content/`, the **Deploy Site** workflow
+runs `npm run search:sync -- --publish` in `publish-search`. It replaces the
+index for both languages using the latest `main`, even on a rerun. Set the
+GitHub Actions variable `NEXT_PUBLIC_ALGOLIA_APP_ID` to the app ID used by the
+site. Store `ALGOLIA_WRITE_KEY` as an Actions secret, separate from the public
+search key. The job fails if either value is missing. Allow the writer to update
+the index and its temporary copies (`hermes-docs-fumadocs-v1_tmp_*`).
+After publication, search for a phrase from the changed article and open the result.
 
 Run `node scripts/check-live-search.mjs` to check the deployed index, both
 search interfaces and section links in English and Simplified Chinese.

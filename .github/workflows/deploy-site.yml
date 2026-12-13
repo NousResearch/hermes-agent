@@ -37,8 +37,46 @@ permissions:
 concurrency:
   group: pages
   cancel-in-progress: false
+  # A catalog-only push must not displace a pending docs index update.
+  queue: max
 
 jobs:
+  publish-search:
+    if: github.repository == 'NousResearch/hermes-agent' && github.event_name == 'push'
+    permissions:
+      contents: read
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: main  # Rerunning an old push must not restore an old index.
+          fetch-depth: 0
+      - name: Check for article changes in this push
+        id: docs
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- apps/docs/content)
+          if [ -n "$changed" ]; then echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
+      - uses: ./.github/actions/setup-pm
+        if: steps.docs.outputs.changed == 'true'
+        with:
+          toolchain: node
+          node-package-manager: npm
+          node-cache-dependency-path: apps/docs/package-lock.json
+      - uses: ./.github/actions/retry
+        if: steps.docs.outputs.changed == 'true'
+        with:
+          command: just docs-install
+      - name: Publish the bilingual docs index
+        if: steps.docs.outputs.changed == 'true'
+        working-directory: apps/docs
+        env:
+          NEXT_PUBLIC_ALGOLIA_APP_ID: ${{ vars.NEXT_PUBLIC_ALGOLIA_APP_ID }}
+          ALGOLIA_WRITE_KEY: ${{ secrets.ALGOLIA_WRITE_KEY }}
+        run: npm run search:sync -- --publish
+
   deploy-vercel:
     # Triggered automatically on release publish (production cuts) and
     # manually via `gh workflow run deploy-site.yml` when an out-of-band

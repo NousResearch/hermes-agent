@@ -50,15 +50,15 @@ export async function searchIndex(source) {
 }
 
 function publisher() {
-  const { VERCEL_ENV, VERCEL_TARGET_ENV, VERCEL_GIT_COMMIT_REF, VERCEL_GIT_PULL_REQUEST_ID } = process.env;
-  if (VERCEL_ENV !== 'production' || VERCEL_TARGET_ENV !== 'production'
-    || VERCEL_GIT_COMMIT_REF !== 'main' || VERCEL_GIT_PULL_REQUEST_ID) {
-    throw new Error('Search publishing requires a production build from main');
+  const { GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_REPOSITORY } = process.env;
+  if (GITHUB_EVENT_NAME !== 'push' || GITHUB_REF !== 'refs/heads/main'
+    || GITHUB_REPOSITORY !== 'NousResearch/hermes-agent') {
+    throw new Error('Search publishing requires a push to main in NousResearch/hermes-agent');
   }
   const appId = process.env.NEXT_PUBLIC_ALGOLIA_APP_ID?.trim();
   const key = process.env.ALGOLIA_WRITE_KEY?.trim();
   if (!appId || !key || key === process.env.NEXT_PUBLIC_ALGOLIA_SEARCH_KEY?.trim()) {
-    throw new Error('Search publishing requires an app ID and a separate private write key');
+    throw new Error('Search publishing requires NEXT_PUBLIC_ALGOLIA_APP_ID and a separate ALGOLIA_WRITE_KEY secret');
   }
   return async ({ indexName, indexSettings, objects }) => {
     const { algoliasearch } = await import('algoliasearch');

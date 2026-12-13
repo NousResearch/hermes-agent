@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fail when uv.lock is out of sync with pyproject.toml, telling a registry outage apart.
 
-Run by the ``Verify uv.lock is up-to-date`` step of ``.github/workflows/repo-guards.yml``.
+Run through ``scripts/ci/local_step.sh`` (``just check-uv-lock``), the local runner for the
+retired uv.lock verification step.
 ``python -m pm.build_env --source . --check-lock`` re-resolves against PyPI (network), so it is
 retried: a registry blip must not read as "lockfile stale", while a genuinely stale lockfile
 fails every attempt (deterministic) and costs only seconds. The backoff is 5/15/45s rather than a

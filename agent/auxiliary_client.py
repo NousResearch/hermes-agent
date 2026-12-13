@@ -2047,27 +2047,9 @@ def _resolve_codex_credential_and_base(model: Optional[str] = None) -> tuple[Opt
 
 
 def _read_codex_singleton_token() -> Optional[str]:
-    """The profile's auth.json Codex access token (expired JWTs skipped), else None."""
-    try:
-        from hermes_cli.auth import _read_codex_tokens
-        access_token = _read_codex_tokens().get("tokens", {}).get("access_token")
-        if not isinstance(access_token, str) or not access_token.strip():
-            return None
-        # Expired JWTs would block the auto chain and prevent fallback to working providers.
-        try:
-            import base64
-            payload = access_token.split(".")[1]
-            payload += "=" * (-len(payload) % 4)
-            exp = json.loads(base64.urlsafe_b64decode(payload)).get("exp", 0)
-            if exp and time.time() > exp:
-                logger.debug("Codex access token expired (exp=%s), skipping", exp)
-                return None
-        except Exception:
-            pass  # Non-JWT token or decode error — use as-is
-        return access_token.strip()
-    except Exception as exc:
-        logger.debug("Could not read Codex auth for auxiliary client: %s", exc)
-        return None
+    """Read the singleton via the Codex authentication topic module."""
+    from hermes_cli.auth_codex import read_codex_singleton_token
+    return read_codex_singleton_token()
 
 
 def _resolve_api_key_provider() -> tuple[Optional[OpenAI], Optional[str]]:

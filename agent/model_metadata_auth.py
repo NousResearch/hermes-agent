@@ -116,11 +116,33 @@ def probe_api_key(api_key: object, base_url: str) -> object:
     return _resolve(base_url)[0]
 
 
+def _is_managed_oauth(token: str) -> bool:
+    """True when *token* is a bearer of a mixed-auth (``oauth_base_url``) profile, current or rotated out."""
+    from hermes_cli.auth import read_credential_pool
+    from providers import list_providers
+
+    for profile in list_providers():
+        if not profile.oauth_base_url:
+            continue
+        stale = getattr(profile, "is_stale_oauth_bearer", None)
+        if callable(stale) and stale(token):
+            return True
+        if any(isinstance(row, dict) and row.get("auth_type") == "oauth" and row.get("access_token") == token
+               for row in read_credential_pool(profile.name)):
+            return True
+    return False
+
+
 def probe_headers(api_key: object, base_url: str) -> dict[str, str]:
     """Headers for a metadata probe of *base_url*: the bearer of :func:`probe_api_key` plus configured headers."""
     token = materialize_probe_api_key(probe_api_key(api_key, base_url))
     headers = _resolve(base_url)[1] if base_url else {}
-    return {**({"Authorization": f"Bearer {token}"} if token else {}), **headers}
+    if token and _is_managed_oauth(token):
+        return {}
+    return {**({"Authorization": f"Bearer {token}"} if token else {}), **{
+        name: value for name, value in headers.items()
+        if name.lower() != "authorization" or not _is_managed_oauth(value.split(maxsplit=1)[-1] if value.strip() else "")
+    }}
 
 
 def probe_memo_key(normalized: str, api_key: object) -> tuple[str, str]:

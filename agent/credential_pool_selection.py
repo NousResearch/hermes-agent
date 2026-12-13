@@ -526,12 +526,12 @@ class CredentialPoolSelectionMixin:
         return entry
 
     def choose(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
-               as_called: AsCalled = None) -> Optional[PooledCredential]:
-        """The entry ``select`` would pick now, without counting it, rotating the pool, refreshing a token
-        or saving anything; ``commit`` records it once its key is actually used. Under ``random`` a later
-        ``select`` may pick another entry."""
+               as_called: AsCalled = None, refresh: bool = False) -> Optional[PooledCredential]:
+        """Pick without counting or rotating the pool; ``commit`` records actual use.
+        ``refresh=True`` prepares an expiring grant; the default is read-only.
+        Under ``random`` a later ``select`` may pick another entry."""
         with self._lock:
-            available = _serving(self._available_entries(model=model)[0], endpoint_url, as_called)
+            available = _serving(self._available_entries(model=model, refresh=refresh)[0], endpoint_url, as_called)
             return self._strategy_pick(available) if available else None
 
     def commit(self, credential_id: str, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,

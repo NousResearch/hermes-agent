@@ -20,13 +20,15 @@ Contract (documented in apps/docs/content/en/developer-guide/model-provider-plug
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from dataclasses import fields, replace
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, Tuple
 
 from hermes_cli.auth import _OAUTH_GRANT_DEAD_CODES
 from hermes_cli.auth_constants import AuthError
+from hermes_cli.auth_oauth_pool import REFRESH_FENCE, UnspentRefreshToken, owns_oauth_store, refresh_fence_state
 
 if TYPE_CHECKING:  # pragma: no cover
     from agent.credential_pool import CredentialPool, PooledCredential
@@ -36,6 +38,254 @@ logger = logging.getLogger(__name__)
 _UNREADABLE_EXPIRY_WARNED: set[tuple[str, str]] = set()
 
 _EXPIRY_SKEW_MS = 120_000
+
+def profile_pool_rows(provider: str, rows: Any, *, inherited: bool = False) -> list[Any]:
+    if not isinstance(rows, list) or not rows:
+        return []
+    if strict_refresh_enabled(provider) and (inherited or not owns_oauth_store()):
+        return [row for row in rows if not isinstance(row, dict) or row.get("auth_type") != "oauth"]
+    return list(rows)
+
+
+def profile_pool_dict(pool: dict[str, Any], merged: dict[str, Any]) -> dict[str, Any]:
+    """Filter a merged pool dict (local rows win) the way :func:`profile_pool_rows` filters one slice."""
+    return {key: profile_pool_rows(key, rows, inherited=not (isinstance(pool.get(key), list) and pool.get(key)))
+            for key, rows in merged.items()}
+
+
+def oauth_pool_api_key(provider_id: str, usable_secret: Callable[[str, Any, str], Any]) -> tuple[str, str]:
+    """First usable API-key row of a mixed-auth pool, or ("", "") — OAuth rows never become API keys."""
+    from hermes_cli.auth import read_credential_pool
+
+    source = f"credential_pool:{provider_id}"
+    for row in read_credential_pool(provider_id):
+        if isinstance(row, dict) and row.get("auth_type") == "api_key":
+            if val := usable_secret(provider_id, row.get("access_token"), source):
+                return val, source
+    return "", ""
+
+
+def dispatch_oauth_logout(target: str, args: Any) -> bool:
+    """Hand logout to the plugin handler of a mixed-auth (``oauth_base_url``) profile; False when none applies."""
+    from hermes_cli.auth_plugin_providers import dispatch_plugin_auth
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(target)
+    if not profile or not profile.oauth_base_url:
+        return False
+    if dispatch_plugin_auth("logout", args, profile.name):
+        return True
+    raise SystemExit(f"{profile.name} did not handle logout; no credentials were changed.")
+
+
+def managed_oauth_status(provider: str, status: dict[str, Any]) -> dict[str, Any]:
+    if status.get("logged_in"):
+        return status
+    from agent.credential_pool import PooledCredential
+    from hermes_cli.auth import read_credential_pool
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider)
+    if not profile or not profile.oauth_base_url:
+        return status
+    rows = [PooledCredential.from_dict(provider, row) for row in read_credential_pool(provider)
+            if isinstance(row, dict) and row.get("auth_type") == "oauth"]
+    if not rows:
+        return status
+    now = time.time()
+    live = any(strict_refresh_availability(row, True, now, False)[0] for row in rows)
+    return {**status, "configured": True, "logged_in": live, "auth_type": "oauth", "accounts": len(rows),
+            "base_url": profile.oauth_base_url, "needs_refresh": not live and any(
+                strict_refresh_availability(row, True, now, True)[1] for row in rows)}
+
+
+def strict_lease_rows(pool: CredentialPool) -> dict[str, PooledCredential] | None:
+    from agent.credential_pool import PooledCredential
+    from hermes_cli.auth import read_credential_pool
+
+    if not strict_refresh_enabled(pool.provider) or not any(row.auth_type == "oauth" for row in pool._entries):
+        return None
+    return {row["id"]: PooledCredential.from_dict(pool.provider, row)
+            for row in read_credential_pool(pool.provider)
+            if isinstance(row, dict) and row.get("auth_type") == "oauth" and row.get("id")}
+
+
+def strict_lease_row(
+    pool: CredentialPool, entry: PooledCredential, rows: dict[str, PooledCredential] | None, *, adopt: bool,
+) -> PooledCredential | None:
+    if entry.auth_type != "oauth" or rows is None:
+        return entry
+    stored = rows.get(entry.id)
+    if adopt and stored is not None and (
+        stored.extra.get(REFRESH_FENCE) != entry.extra.get(REFRESH_FENCE)
+        or stored.access_token != entry.access_token or stored.refresh_token != entry.refresh_token
+    ):
+        pool._replace_entry(entry, stored)
+    return stored
+
+
+def strict_refresh_enabled(provider: str) -> bool:
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider)
+    return bool(profile and profile.strict_refresh_fence)
+
+
+def strict_refresh_availability(entry: PooledCredential, strict: bool, now: float, refresh: bool) -> tuple[bool, bool]:
+    """Whether an OAuth row can participate in selection, and whether it can submit refresh."""
+    if entry.auth_type != "oauth" or not (strict or REFRESH_FENCE in entry.extra):
+        return True, refresh
+    if not strict:
+        return False, False
+    state, _, deadline = refresh_fence_state(entry)
+    if state in ("posting", "in_flight", "reconnect_required") or entry.last_status == "dead":
+        return False, False
+    rotate = bool(refresh and entry.refresh_token and now >= deadline)
+    return rotate or bool(entry.access_token and (entry.expires_at_ms or 0) > now * 1000), rotate
+
+
+def strict_lease_candidate(
+    pool: CredentialPool, candidate: PooledCredential, rows: dict[str, PooledCredential] | None, now: float, refresh: bool,
+) -> tuple[PooledCredential, bool] | None:
+    entry = strict_lease_row(pool, candidate, rows, adopt=refresh)
+    if entry is None or (entry.auth_type == "api_key" and not entry.runtime_api_key):
+        return None
+    lease, rotate = strict_refresh_availability(entry, rows is not None, now, refresh)
+    return (entry, rotate) if lease else None
+
+
+def oauth_entry_leasable(entry: PooledCredential, strict: bool) -> bool:
+    """Whether an OAuth row may be leased: a hydrated bearer, available under the strict fence."""
+    if entry.auth_type != "oauth":
+        return True
+    if not (entry.access_token or "").strip():
+        return False
+    return strict_refresh_availability(entry, strict, time.time(), False)[0]
+
+
+def strict_recheck_available(
+    pool: CredentialPool, available: list[PooledCredential], rows: dict[str, PooledCredential] | None,
+) -> list[PooledCredential]:
+    """Adopt the rows the store holds now and drop any a peer's rotation made unusable."""
+    if rows is None:
+        return available
+    stored = strict_lease_rows(pool)
+    return [row for entry in available
+            if (row := strict_lease_row(pool, entry, stored, adopt=True)) is not None
+            and strict_refresh_availability(row, True, time.time(), False)[0]]
+
+
+def refresh_for_lease(pool: CredentialPool, entry: PooledCredential, now: float, strict: bool) -> PooledCredential | None:
+    rotated = pool._refresh_entry(entry, force=False)
+    if rotated is not None or not strict or entry.auth_type != "oauth":
+        return rotated
+    current = pool._find(lambda row: row.id == entry.id)
+    if current is not None and (current.expires_at_ms or 0) > int(now * 1000):
+        state, _, deadline = refresh_fence_state(current)
+        if state == "cooldown_until" and now < deadline:
+            return current
+    return None
+
+
+def refresh_fenced_row(
+    pool: CredentialPool, entry: PooledCredential, post: Callable[[PooledCredential], Any], *,
+    allow_post: bool, failed_key: Optional[str],
+) -> Optional[PooledCredential]:
+    """Rotate a single-use pair under the pool's already-held owner lock."""
+    from agent.credential_pool import _MARK_OK, AUTH_TYPE_OAUTH, STATUS_DEAD, PooledCredential
+    from hermes_cli import auth
+
+    if not owns_oauth_store():
+        return None
+    store = auth._load_auth_store()
+    pools = store.get("credential_pool", {})
+    rows = pools.get(pool.provider, []) if isinstance(pools, dict) else []
+    if not isinstance(rows, list):
+        return None
+    index = next((i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("id") == entry.id), None)
+    if index is None:
+        return None
+    original = rows[index]
+    stored = PooledCredential.from_dict(pool.provider, original)
+    pool._replace_entry(entry, stored)
+    if stored.auth_type != AUTH_TYPE_OAUTH:
+        return None
+    state, generation, deadline = refresh_fence_state(stored)
+
+    def commit(updated: PooledCredential) -> PooledCredential:
+        rows[index] = updated.to_dict()
+        auth._save_auth_store(store)
+        pool._replace_entry(entry, updated)
+        return updated
+
+    def reconnect(revoke_token: str | None = None) -> None:
+        terminal = replace(
+            stored, access_token="", refresh_token=None, expires_at=None, expires_at_ms=None,
+            agent_key=None, agent_key_expires_at=None,
+            last_status=STATUS_DEAD, last_status_at=time.time(),
+            extra={**stored.extra, "revoke_refresh_token": revoke_token or stored.refresh_token,
+                   REFRESH_FENCE: {"state": "reconnect_required", "generation": generation}},
+        )
+        with contextlib.suppress(OSError):
+            commit(terminal)
+        pool._replace_entry(entry, terminal)
+        logger.warning(
+            "%s OAuth credential %s requires reconnect. Run 'hermes auth add %s --type oauth'.",
+            pool.provider, entry.id, pool.provider,
+        )
+
+    if state in ("posting", "in_flight"):
+        reconnect()
+        return None
+    if state == "reconnect_required" or stored.last_status == STATUS_DEAD or not stored.refresh_token:
+        return None
+    if state == "cooldown_until" and time.time() < deadline:
+        return None
+    replacement = (
+        stored.refresh_token != entry.refresh_token
+        or (failed_key is not None and stored.runtime_api_key != failed_key)
+    )
+    if replacement and (
+        stored.last_status in (None, "ok") and stored.access_token
+        and (stored.expires_at_ms or 0) > time.time() * 1000
+    ):
+        return stored
+    if not allow_post:
+        return None
+
+    posting = {"state": "posting", "generation": generation}
+    try:
+        commit(replace(stored, extra={**stored.extra, REFRESH_FENCE: posting}))
+    except OSError:
+        # The fence write failed. No request has been sent.
+        rows[index] = original
+        with contextlib.suppress(OSError):
+            auth._save_auth_store(store)
+        logger.warning("%s: could not durably fence OAuth refresh; no token was submitted.", pool.provider)
+        return None
+
+    rotated = None
+    try:
+        rotated = apply_plugin_refresh_result(stored, post(stored))
+        if (
+            not isinstance(rotated.access_token, str) or not rotated.access_token.strip()
+            or not isinstance(rotated.refresh_token, str) or not rotated.refresh_token.strip()
+            or rotated.refresh_token == stored.refresh_token
+            or type(rotated.expires_at_ms) is not int or rotated.expires_at_ms <= int(time.time() * 1000)
+        ):
+            raise ValueError("Invalid OAuth rotation")
+        return commit(replace(rotated, **_MARK_OK, extra={
+            **rotated.extra, REFRESH_FENCE: {"state": "ready", "generation": generation + 1},
+        }))
+    except UnspentRefreshToken as exc:
+        cooldown = {"state": "cooldown_until", "generation": generation, "deadline": time.time() + exc.retry_after}
+        try:
+            commit(replace(stored, extra={**stored.extra, REFRESH_FENCE: cooldown}))
+        except OSError:
+            reconnect()
+    except Exception:  # health: allow BLE001 -- plugin errors are untrusted; never log or replay the submitted grant
+        reconnect(rotated.refresh_token if rotated is not None else None)
+    return None
 
 
 def external_process_pool_key(provider: str) -> Optional[str]:

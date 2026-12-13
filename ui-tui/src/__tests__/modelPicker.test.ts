@@ -1,9 +1,9 @@
 import type { ModelOptionProvider } from '@hermes/shared/gateway-events'
 import { describe, expect, it } from 'vitest'
 
-import { providerIndexAfterClearingFilter } from '../components/modelPicker.js'
+import { providerIndexAfterClearingFilter, reanchorCursor } from '../components/modelPicker.js'
 
-const provider = (slug: string, name = slug): ModelOptionProvider => ({ name, slug })
+const provider = (slug: string, name = slug, models: string[] = []): ModelOptionProvider => ({ models, name, slug })
 
 describe('ModelPicker provider filtering', () => {
   it('keeps the selected provider when clearing the provider filter', () => {
@@ -44,5 +44,31 @@ describe('ModelPicker provider filtering', () => {
     ]
 
     expect(providerIndexAfterClearingFilter(rows, p)).toBe(0)
+  })
+})
+
+describe('ModelPicker list replaced while open', () => {
+  it('keeps the cursor on the same model when rows are inserted above it and reordered', () => {
+    const next = [
+      provider('anthropic', 'Anthropic', ['claude-new']),
+      provider('openrouter', 'OpenRouter', ['vendor/new', 'vendor/y', 'vendor/x']),
+      provider('nous', 'Nous Portal', ['hermes-4'])
+    ]
+
+    expect(
+      reanchorCursor(next, { filter: '', modelId: 'vendor/x', providerSlug: 'openrouter', stage: 'model' })
+    ).toEqual({ modelIdx: 2, providerIdx: 1 })
+  })
+
+  it('keeps the cursor on the same provider inside a filtered provider list', () => {
+    const next = [
+      provider('openrouter', 'OpenRouter', ['vendor/x']),
+      provider('ollama-cloud', 'Ollama Cloud', ['qwen']),
+      provider('nous', 'Nous Portal', ['hermes-4'])
+    ]
+
+    const at = reanchorCursor(next, { filter: 'ollama', modelId: '', providerSlug: 'ollama-cloud', stage: 'provider' })
+
+    expect(at.providerIdx).toBe(0)
   })
 })

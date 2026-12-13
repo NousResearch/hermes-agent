@@ -1,6 +1,7 @@
 import { Box, Text, useInput, useStdout } from '@hermes/ink'
 import { fuzzyRank } from '@hermes/shared/fuzzy'
 import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared/gateway-events'
+import type { AnyGatewayEvent } from '@hermes/shared/gateway-types'
 import { modelSearchText } from '@hermes/shared/model-search-text'
 import {
   formatUsageMultiplier,
@@ -13,7 +14,7 @@ import {
 import { providerDisplayNames } from '@hermes/shared/provider-names'
 import { REASONING_EFFORTS } from '@hermes/shared/reasoning-effort'
 import { TUI_SESSION_MODEL_FLAG } from '@hermes/shared/slash-input'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 
 import type { GatewayClient } from '../gatewayClient.js'
 import { messages } from '../i18n/runtime.js'
@@ -28,9 +29,17 @@ const VISIBLE = 12
 const MIN_WIDTH = 40
 const MAX_WIDTH = 90
 
-type Stage = 'provider' | 'key' | 'model' | 'reasoning' | 'disconnect'
+export type Stage = 'provider' | 'key' | 'model' | 'reasoning' | 'disconnect'
 
 type ProviderRow = { name: string; provider: ModelOptionProvider }
+
+/** What the cursor is on, by identity rather than row number. */
+export interface PickerCursor {
+  filter: string
+  modelId: string
+  providerSlug: string
+  stage: Stage
+}
 
 /** Rows of the effort step (step 3/3): the shared ladder, the off state, then
  *  "keep current" (empty value = no `--reasoning` flag on the emitted command).
@@ -64,6 +73,59 @@ export function modelPickerCommand(
   const effort = reasoning ? ` --reasoning ${reasoning}` : ''
 
   return `${model} --provider ${providerSlug}${effort} ${scope}`
+}
+
+function pickerProviderRows(providers: ModelOptionProvider[]): ProviderRow[] {
+  const names = providerDisplayNames(providers)
+
+  return providers.map((p, i) => ({ provider: p, name: names[i] ?? p.name ?? p.slug }))
+}
+
+/** The provider rows on screen: every row, or on the provider stage the fuzzy matches for `filter`
+ *  (name + slug + model ids, so the name/provider pairing survives ranking). */
+function filterProviderRows(rows: ProviderRow[], stage: Stage, filter: string): ProviderRow[] {
+  if (stage !== 'provider' || !filter.trim()) {
+    return rows
+  }
+
+  return fuzzyRank(
+    rows,
+    filter,
+    row => `${row.name} ${row.provider.slug} ${(row.provider.models ?? []).join(' ')}`
+  ).map(r => r.item)
+}
+
+/** The model rows on screen. modelSearchText adds aliases for brand-less wire ids (e.g. Kimi Coding
+ *  `k3` still matches a "kimi" query). */
+function filterModelRows(models: string[], stage: Stage, filter: string): string[] {
+  if (stage !== 'model' || !filter.trim()) {
+    return models
+  }
+
+  return fuzzyRank(models, filter, modelSearchText).map(r => r.item)
+}
+
+/** Row indices for `at` in a replaced provider list, under the same stage and filter: the same
+ *  provider and model id when both are still listed, the first model row when the model is gone,
+ *  and `providerIdx: -1` when the provider is gone. */
+export function reanchorCursor(next: ModelOptionProvider[], at: PickerCursor) {
+  const rows = filterProviderRows(pickerProviderRows(next), at.stage, at.filter)
+  const providerIdx = rows.findIndex(row => row.provider.slug === at.providerSlug)
+  const models = filterModelRows(rows[providerIdx]?.provider.models ?? [], at.stage, at.filter)
+
+  return { modelIdx: Math.max(0, models.indexOf(at.modelId)), providerIdx }
+}
+
+function modelOptionsParams(sessionId: string | null, refresh = false) {
+  return {
+    ...(sessionId ? { session_id: sessionId } : {}),
+    ...(refresh ? { refresh: true } : {}),
+    // The TUI picker shows the full provider universe with setup
+    // affordances ("paste KEY to activate"), so opt into unconfigured
+    // rows — the backend now defaults to the configured subset for
+    // desktop chat pickers (#56974).
+    include_unconfigured: true
+  }
 }
 
 export function providerIndexAfterClearingFilter(
@@ -151,15 +213,7 @@ export function ModelPicker({
     (allowPersistGlobal ? M.persist.toggleHint : M.persist.onlySuffix)
 
   useEffect(() => {
-    gw.request<ModelOptionsResult>('model.options', {
-      ...(sessionId ? { session_id: sessionId } : {}),
-      ...(initialRefresh ? { refresh: true } : {}),
-      // The TUI picker shows the full provider universe with setup
-      // affordances ("paste KEY to activate"), so opt into unconfigured
-      // rows — the backend now defaults to the configured subset for
-      // desktop chat pickers (#56974).
-      include_unconfigured: true
-    })
+    gw.request<ModelOptionsResult>('model.options', modelOptionsParams(sessionId, initialRefresh))
       .then(raw => {
         const r = asRpcResult<ModelOptionsResult>(raw)
 
@@ -190,44 +244,78 @@ export function ModelPicker({
       })
   }, [gw, initialRefresh, sessionId])
 
-  const names = useMemo(() => providerDisplayNames(providers), [providers])
-
-  // Provider rows carry their display name so fuzzy filtering can match on
-  // name + slug while keeping the name/provider pairing intact across ranking.
-  const providerRows = useMemo(
-    () => providers.map((p, i) => ({ provider: p, name: names[i] ?? p.name ?? p.slug })),
-    [providers, names]
-  )
+  const providerRows = useMemo(() => pickerProviderRows(providers), [providers])
 
   // providerIdx / modelIdx always index into the *displayed* (filtered) lists.
-  // With an empty filter the filtered list equals the full list, so navigation
-  // behaves exactly as before. Filtering only applies on the relevant stage.
-  const filteredProviderRows = useMemo(() => {
-    if (stage !== 'provider' || !filter.trim()) {
-      return providerRows
-    }
-
-    return fuzzyRank(
-      providerRows,
-      filter,
-      row => `${row.name} ${row.provider.slug} ${(row.provider.models ?? []).join(' ')}`
-    ).map(r => r.item)
-  }, [providerRows, filter, stage])
+  // With an empty filter the filtered list equals the full list. Filtering only
+  // applies on the relevant stage.
+  const filteredProviderRows = useMemo(
+    () => filterProviderRows(providerRows, stage, filter),
+    [providerRows, filter, stage]
+  )
 
   const provider = filteredProviderRows[providerIdx]?.provider
   const allModels = useMemo(() => provider?.models ?? [], [provider])
+  const models = useMemo(() => filterModelRows(allModels, stage, filter), [allModels, filter, stage])
 
-  const filteredModels = useMemo(() => {
-    if (stage !== 'model' || !filter.trim()) {
-      return allModels
+  // A list replaced while the picker is open keeps the cursor on the same provider and model id.
+  // The key and disconnect stages own their provider row and keep the list they started with.
+  const applyCatalogChange = useEffectEvent((next: ModelOptionsResult) => {
+    if (loading || keySaving || stage === 'key' || stage === 'disconnect' || !next.providers) {
+      return
     }
 
-    // modelSearchText adds aliases for brand-less wire ids (e.g. Kimi
-    // Coding `k3` still matches a "kimi" query).
-    return fuzzyRank(allModels, filter, modelSearchText).map(r => r.item)
-  }, [allModels, filter, stage])
+    const at = reanchorCursor(next.providers, {
+      filter,
+      modelId: models[modelIdx] ?? '',
+      providerSlug: provider?.slug ?? '',
+      stage
+    })
 
-  const models = filteredModels
+    setProviders(next.providers)
+    setCurrentModel(String(next.model ?? ''))
+
+    if (at.providerIdx < 0) {
+      setProviderIdx(0)
+      setModelIdx(0)
+
+      if (stage !== 'provider') {
+        setStage('provider')
+        setPendingModel('')
+        setFilter('')
+      }
+
+      return
+    }
+
+    setProviderIdx(at.providerIdx)
+    setModelIdx(at.modelIdx)
+  })
+
+  useEffect(() => {
+    const onEvent = (ev: AnyGatewayEvent) => {
+      if (ev.type !== 'model_catalog.changed') {
+        return
+      }
+
+      gw.request<ModelOptionsResult>('model.options', modelOptionsParams(sessionId))
+        .then(raw => {
+          const r = asRpcResult<ModelOptionsResult>(raw)
+
+          if (r) {
+            applyCatalogChange(r)
+          }
+        })
+        // A failed re-read keeps the list already on screen.
+        .catch(() => undefined)
+    }
+
+    gw.on('event', onEvent)
+
+    return () => {
+      gw.off('event', onEvent)
+    }
+  }, [gw, sessionId])
 
   // Keep the active selection within the (possibly filtered) list bounds.
   useEffect(() => {

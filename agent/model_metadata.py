@@ -31,6 +31,7 @@ from utils import atomic_json_write, base_url_host_matches, base_url_hostname
 from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
+from agent.tool_batch_replay import project_tool_calls
 from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and benches read it here
     _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, remember_message_tokens,
 )
@@ -2458,7 +2459,8 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
                 shadow["content"] = v
         elif k == "content" and sidecar_wins:
             continue
-        elif k == "content" and isinstance(v, list):
+        elif k in ("content", "output") and isinstance(v, list):
+            # Chat content and Responses function_call_output parts pay the flat image price.
             shadow[k] = [
                 {"type": part.get("type"), "image": "[stripped]"}
                 if isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
@@ -2467,16 +2469,8 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
             ]
         elif k == "content" and isinstance(v, dict) and v.get("_multimodal"):
             shadow[k] = v.get("text_summary", "")
-        elif k == "output" and isinstance(v, list):
-            # Responses ``function_call_output`` output parts: strip the image
-            # payload like the ``content`` branch above so encoded bytes are
-            # priced by the flat per-image model, never as text.
-            shadow[k] = [
-                {"type": part.get("type"), "image": "[stripped]"}
-                if isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
-                else part
-                for part in v
-            ]
+        elif k == "tool_calls" and isinstance(v, list):
+            shadow[k], _ = project_tool_calls(v)
         elif k == "codex_reasoning_items":
             shadow[k] = strip_opaque_replay_items(v)
         elif k == "encrypted_content":  # a Responses reasoning/compaction item passed as a row

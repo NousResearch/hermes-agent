@@ -1088,6 +1088,7 @@ ABSORBED_MESSAGE_UIDS = "_absorbed_message_uids"
 # ``tool_calls`` (``messages.tool_call_uids``) and its tool-result rows carry the matching uid
 # (``messages.tool_call_uid``). The provider-facing ``id`` is untouched; these never reach the wire.
 TOOL_CALL_UIDS = "_tool_call_uids"
+LOCAL_TOOL_BATCH = "_local_batch"
 
 
 def mint_uid() -> str:
@@ -1231,6 +1232,23 @@ def tool_call_id_variants(tc: Any) -> frozenset[str]:
 def tool_result_id_variants(tool_call_id: Any) -> frozenset[str]:
     """Return all matching variants for a role=tool ``tool_call_id``."""
     return _expand_tool_id_variants((tool_call_id,))
+
+
+def local_batch_ids(tc: Any) -> list[str]:
+    batch = _tc_field(tc, LOCAL_TOOL_BATCH)
+    ids = batch.get("ids") if isinstance(batch, dict) and isinstance(batch.get("arguments"), str) else None
+    if not isinstance(ids, list) or len(ids) < 2 or ids[0] != coalesce_tool_call_id(tc):
+        return []
+    return ids if all(isinstance(key, str) and key for key in ids) else []
+
+
+def answered_tool_calls(calls: list, result_ids: set[str]) -> list:
+    """Keep a partially flushed batch's parent if any entry is answered. Entry ids are not aliases."""
+    kept = [tc for tc in calls if tool_call_id_variants(tc) & result_ids]
+    if not kept or len(kept) == len(calls):
+        return kept
+    answered = {coalesce_tool_call_id(tc) for tc in kept}
+    return [tc for tc in calls if tool_call_id_variants(tc) & result_ids or not answered.isdisjoint(local_batch_ids(tc))]
 
 
 def coalesce_tool_call_id(tc: Any) -> str:
@@ -1623,7 +1641,7 @@ def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]
             tid = (follower.get("tool_call_id") or "").strip()
             if tid:
                 answered.update(tool_result_id_variants(tid))
-        kept_calls = [tc for tc in msg["tool_calls"] if tool_call_id_variants(tc) & answered]
+        kept_calls = answered_tool_calls(msg["tool_calls"], answered)
         if len(kept_calls) != len(msg["tool_calls"]):
             repairs += 1
             if not kept_calls and not _msg_has_payload({k: v for k, v in msg.items() if k != "tool_calls"}):

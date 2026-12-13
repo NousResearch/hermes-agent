@@ -1,4 +1,4 @@
-"""Local batches use the live agent pipeline, not registry fan-out."""
+"""Local batches execute per entry but replay as the emitted provider call (#168610)."""
 
 import copy
 import json
@@ -7,6 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
+from tests.fixtures.storage_read import conversation
 
 
 def _call(entries, call_id="batch"):
@@ -56,27 +59,41 @@ for line in sys.stdin:
         shutdown_mcp_servers()
 
 
-@pytest.mark.parametrize("mode", ["allow", "block", "scope", "schema", "interrupt"])
-def test_local_batch_runs_once_per_entry_through_agent_and_persists_pairs(mcp_server, mode):
+@pytest.fixture
+def batch_agent(mcp_server, tmp_path, monkeypatch):
     from run_agent import AIAgent
 
-    names, call_log = mcp_server
+    monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *a, **kw: None)
+    store = open_persistence(profile_scope(home=tmp_path))
     with patch("agent.process_bootstrap.OpenAI"), patch("agent.model_metadata.fetch_model_metadata", return_value={}):
         agent = AIAgent(
             model="test/model", api_key="test-key", base_url="http://127.0.0.1:1/v1",
             enabled_toolsets=["mcp-batchfixture"], quiet_mode=True,
-            skip_context_files=True, skip_memory=True, max_iterations=3)
+            skip_context_files=True, skip_memory=True, max_iterations=3, persistence=store)
     agent.client = MagicMock()
     agent._cached_system_prompt = "Use the available tools."
     agent._use_prompt_caching = False
     agent.compression_enabled = False
     agent.save_trajectories = False
+    try:
+        yield agent
+    finally:
+        agent.close()
+        store.close()
+
+
+@pytest.mark.parametrize("mode", ["allow", "block", "scope", "schema", "interrupt"])
+def test_local_batch_runs_once_per_entry_through_agent_and_persists_pairs(batch_agent, mcp_server, tmp_path, mode):
+    agent = batch_agent
+    names, call_log = mcp_server
     entries = [{"name": name, "arguments": {"key": "value"}} for name in names]
     if mode == "schema":
         entries[1]["arguments"] = {}
     if mode == "scope":
         agent.disabled_toolsets = ["mcp-batchfixture"]
-    agent.client.chat.completions.create.side_effect = [_response([_call(entries)]), _response()]
+    batch = _call(entries)
+    pending = [batch.id]  # The bridge registers the active response, independently of the replay.
+    agent.client.chat.completions.create.side_effect = [_response([batch]), _response()]
     if mode == "interrupt":
         def stop_after_first(event, name, *args, **kwargs):
             if event == "tool.completed" and name == names[0]:
@@ -121,10 +138,79 @@ def test_local_batch_runs_once_per_entry_through_agent_and_persists_pairs(mcp_se
     assert not any(m["role"] == "tool" for m in before_results)
     assert next(m for m in before_results if m.get("tool_calls"))["tool_calls"] == assistant["tool_calls"]
     assert any(sum(m["role"] == "tool" for m in s) == 2 for s in snapshots)
+    # A fresh reader has no access to the in-flight agent's dispatch plan.
+    with open_persistence_reader(tmp_path / "state.db") as reader:
+        history = conversation(reader, agent.session_id)
+    stored = copy.deepcopy(history)
+    resumed = agent._sanitize_api_messages(history)
+    assert history == stored
+    assert agent._sanitize_api_messages(resumed) == resumed
+    resumed_results = [m for m in resumed if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in resumed_results] == pending
+    assert all(m["content"] in resumed_results[0]["content"] for m in results)
+    if mode == "allow":
+        from agent.context_compressor import _estimate_msg_budget_tokens
+        from agent.model_metadata import estimate_messages_tokens_rough
+
+        # The envelope and the per-entry calls must not both count toward compaction.
+        original = next(m for m in history if m.get("tool_calls"))
+        replay = next(m for m in resumed if m.get("tool_calls"))
+        assert estimate_messages_tokens_rough([original]) == estimate_messages_tokens_rough([replay])
+        assert _estimate_msg_budget_tokens(original) == _estimate_msg_budget_tokens(replay)
+
+        # A process can exit with only one result durable. A skipped duplicate
+        # can be recorded even before the first entry starts.
+        for saved in results:
+            partial = copy.deepcopy([
+                m for m in history if m["role"] != "tool" or m["tool_call_id"] == saved["tool_call_id"]
+            ])
+            agent._repair_message_sequence(partial)
+            recovered = agent._sanitize_api_messages(partial)
+            replies = [m for m in recovered if m["role"] == "tool"]
+            assert [m["tool_call_id"] for m in replies] == pending
+            assert saved["content"] in replies[0]["content"]
+            assert "unavailable" in replies[0]["content"].lower()
+    if mode != "interrupt":
+        wire = agent.client.chat.completions.create.call_args_list[1].kwargs["messages"]
+        replies = [m for m in wire if m["role"] == "tool"]
+        assert [m["tool_call_id"] for m in replies] == pending
+        calls = next(m["tool_calls"] for m in wire if m.get("tool_calls"))
+        assert [c["id"] for c in calls] == pending
+        assert json.loads(calls[0]["function"]["arguments"]) == {"calls": entries}
+        assert replies[0]["content"] == resumed_results[0]["content"]
+        assert set(calls[0]) == {"id", "type", "function"}
+
+
+def test_overlapping_batches_and_singleton_keep_independent_results(batch_agent, mcp_server):
+    from agent.tool_call_batches import expand_local_tool_batches
+
+    names, call_log = mcp_server
+    first, second = ({"name": name, "arguments": {"key": "one"}} for name in names)
+    single, last = ({"name": name, "arguments": {"key": "two"}} for name in names)
+    parent = _call([first, second], "p")
+    # Even a real id that collides with the would-be second entry must win.
+    expanded, _ = expand_local_tool_batches([parent])
+    calls = [parent, _call([single], expanded[1].id), _call([first, last], "q"), _call([first, second], "r")]
+    pending = [c.id for c in calls]
+    batch_agent.client.chat.completions.create.side_effect = [_response(calls), _response()]
+    result = batch_agent.run_conversation("Read both sets.")
+    assert result["final_response"] == "done"
+    executed = [json.loads(line) for line in call_log.read_text(encoding="utf-8-sig").splitlines()]
+    assert executed == ["read_alpha", "read_beta"] * 2
+    wire = batch_agent.client.chat.completions.create.call_args_list[1].kwargs["messages"]
+    replay = next(m["tool_calls"] for m in wire if m.get("tool_calls"))
+    assert [c["id"] for c in replay] == pending
+    replies = [m for m in wire if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in replies] == pending
+    assert "read_alpha-result" in replies[1]["content"] and "read_beta-result" not in replies[1]["content"]
+    assert replies[2]["content"].index("duplicate") < replies[2]["content"].index("read_beta-result")
+    # Even a fully repeated envelope has its own outstanding id, but no new side effects.
+    assert replies[3]["content"].count("duplicate") == 2
 
 
 def test_expansion_preserves_connector_batches_and_rejects_bad_envelopes():
     from agent.tool_call_batches import expand_local_tool_batches
+    from agent.transports.types import build_tool_call
     from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
 
     local = {"name": "mcp__fixture__read", "arguments": {"path": "alpha"}}
@@ -132,27 +218,48 @@ def test_expansion_preserves_connector_batches_and_rejects_bad_envelopes():
     for entries in ([remote, remote], [local], [local] * (MAX_CALLS_PER_DISPATCH + 1), [local, {}]):
         call = _call(entries)
         original = call.function.arguments
-        assert expand_local_tool_batches([call]) == [call]
+        assert expand_local_tool_batches([call]) == ([call], {})
         assert call.function.arguments == original
-    call = _call([local, remote])
+    signature = {"google": {"thought_signature": "sig"}}
+    call = build_tool_call("batch", "tool_call", {"calls": [local, remote]}, extra_content=signature)
     original = call.function.arguments
-    expanded = expand_local_tool_batches([call])
+    expanded, batches = expand_local_tool_batches([call])
     assert [json.loads(c.function.arguments)["calls"] for c in expanded] == [[local], [remote]]
+    assert [c.extra_content for c in expanded] == [signature, None]
     assert call.function.arguments == original
-    assert [c.id for c in expand_local_tool_batches([call])] == [c.id for c in expanded]
-    thinking = {"type": "thinking", "thinking": "opaque", "signature": "signed"}
-    bedrock_thinking = {"reasoningContent": {"reasoningText": {"text": "opaque", "signature": "signed"}}}
-    provider_data = {
-        "anthropic_content_blocks": [thinking, {"type": "tool_use", "id": "batch",
-            "name": "tool_call", "input": json.loads(original)}],
-        "bedrock_content_blocks": [bedrock_thinking, {"toolUse": {"toolUseId": "batch",
-            "name": "tool_call", "input": json.loads(original)}}],
-    }
-    expanded = expand_local_tool_batches([call], provider_data=provider_data)
-    assert provider_data["anthropic_content_blocks"][0] is thinking
-    assert provider_data["bedrock_content_blocks"][0] is bedrock_thinking
-    for index, child in enumerate(expanded, 1):
-        anthropic = provider_data["anthropic_content_blocks"][index]
-        bedrock = provider_data["bedrock_content_blocks"][index]["toolUse"]
-        assert anthropic["id"] == bedrock["toolUseId"] == child.id
-        assert anthropic["input"] == bedrock["input"] == json.loads(child.function.arguments)
+    assert [c.id for c in expand_local_tool_batches([call])[0]] == [c.id for c in expanded]
+    assert batches["batch"].arguments == original
+
+
+@pytest.mark.parametrize("api_mode", ["anthropic_messages", "bedrock_converse"])
+def test_native_batch_replay_retains_signed_order_and_original_inputs(batch_agent, mcp_server, api_mode):
+    names, _ = mcp_server
+    entries = [{"name": name, "arguments": {"key": "value"}} for name in names]
+    parent = _call(entries)
+    payload = {"name": "tool_call", "input": {"calls": entries}}
+    anthropic = [{"type": "thinking", "thinking": "opaque", "signature": "signed"},
+                 {"type": "tool_use", "id": parent.id, **payload}]
+    bedrock = [{"reasoningContent": {"reasoningText": {"text": "opaque", "signature": "signed"}}},
+               {"toolUse": {"toolUseId": parent.id, **payload}}]
+
+    def block(fields):
+        return SimpleNamespace(model_dump=lambda **_: fields, **fields)
+
+    batch_agent.api_mode = api_mode
+    if api_mode == "anthropic_messages":
+        response = SimpleNamespace(stop_reason="tool_use", content=list(map(block, anthropic)), usage=None)
+        final = SimpleNamespace(stop_reason="end_turn", content=[block({"type": "text", "text": "Done."})], usage=None)
+    else:
+        response = {"output": {"message": {"role": "assistant", "content": bedrock}}, "stopReason": "tool_use"}
+        final = {"output": {"message": {"role": "assistant", "content": [{"text": "Done."}]}}, "stopReason": "end_turn"}
+
+    with patch.object(batch_agent, "_interruptible_api_call", side_effect=[response, final]) as send:
+        result = batch_agent.run_conversation("Read both.")
+    assert result["final_response"] == "Done."
+    wire = send.call_args_list[1].args[0]["messages"]
+    if api_mode == "anthropic_messages":
+        assert wire[1]["content"] == anthropic
+        assert [b["tool_use_id"] for b in wire[2]["content"]] == [parent.id]
+    else:
+        assert wire[1]["content"] == bedrock
+        assert [b["toolResult"]["toolUseId"] for b in wire[2]["content"]] == [parent.id]

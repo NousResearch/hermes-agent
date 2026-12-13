@@ -47,6 +47,7 @@ from agent.context_compressor_tail import (
 from agent.context_compressor_telemetry import CompressionTelemetryMixin
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, stamp_data_use
+from agent.tool_batch_replay import project_tool_calls, replay_local_tool_batches
 from agent.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from agent.model_metadata import (
@@ -1230,7 +1231,8 @@ def _estimate_msg_budget_tokens(msg: dict, charge_stale_thinking: bool = True) -
     content = sidecar if isinstance(sidecar, str) and sidecar and msg.get("role") in ("user", "assistant") else msg.get("content") or ""
     text_tokens = estimate_tokens_rough(content) if isinstance(content, str) else _content_length_for_budget(content) // _CHARS_PER_TOKEN
     tokens = text_tokens + 10  # +10 for role/key overhead
-    tokens += sum(estimate_tokens_rough(str(tc)) for tc in msg.get("tool_calls") or [] if isinstance(tc, dict))
+    calls, _ = project_tool_calls(msg.get("tool_calls") or [])
+    tokens += sum(estimate_tokens_rough(str(tc)) for tc in calls if isinstance(tc, dict))
     for key in _ALWAYS_REPLAYED_BUDGET_KEYS:  # ciphertext priced by provider count, never bytes (#125920)
         tokens += _serialized_length_for_budget(strip_opaque_replay_items(msg.get(key))) // _CHARS_PER_TOKEN
     tokens += codex_reasoning_replay_tokens(msg)
@@ -3566,14 +3568,15 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         ))[:_MAX_PRUNED_SKILL_MARKERS]
         # Lean mode even-samples oversized input (one bounded request, never a second).
         if getattr(self, "tail_mode", "lean") == "lean":
-            records = self._serialize_records_for_summary(turns_to_summarize)
+            replay = replay_local_tool_batches(turns_to_summarize)
+            records = self._serialize_records_for_summary(replay)
             slices: list = []
             content_to_summarize, coverage = self._sample_summary_records(records, slices)
             self._record_summary_input_coverage(coverage)
             # Typed turns (#146750): user, assistant tool_calls and tool output each keep their real role.
             # Typed rows (async-delegation results, notices; not /steer) and flagged nudges are not user input.
             typed_turns = typed_summary_messages(
-                turns_to_summarize, records, slices,
+                replay, records, slices,
                 lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
                 self._render_tool_args_for_summary,
             )
@@ -4081,19 +4084,8 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     @staticmethod
     def _get_tool_call_id(tc) -> str:
-        """Canonical call ID for logging only; matching must use _tool_call_id_variants."""
+        """Canonical call ID for logging only; the shared turn policy owns matching."""
         return (_tc_get(tc, "call_id") or _tc_get(tc, "id") or "").strip()
-
-    @staticmethod
-    def _tool_call_id_variants(tc) -> set:
-        """Return every id variant a result might reference *tc* by (forwards to session_rules.turns).
-
-        Thin forwarder — the policy owner is ``session_rules.turns.tool_call_id_variants``, which
-        also expands ``response_item_id`` and composite ``call|item`` bridge spellings (#63000), so the
-        compressor's pairing tolerance matches the pre-call sanitizer's exactly and the two can never drift.
-        """
-        from session_rules.turns import tool_call_id_variants
-        return set(tool_call_id_variants(tc))
 
     def _sanitize_tool_pairs(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Remove orphaned tool results and strip orphaned tool_calls after compression.
@@ -4119,7 +4111,7 @@ Write only the summary body. Do not include any preamble or prefix."""
             tcs = msg.get("tool_calls")
             if msg.get("role") != "assistant" or msg is trailing_inflight or not tcs:
                 continue
-            kept = [tc for tc in tcs if self._tool_call_id_variants(tc) & result_call_ids]
+            kept = _turns.answered_tool_calls(tcs, result_call_ids)
             if len(kept) == len(tcs):
                 continue
             stripped_count += len(tcs) - len(kept)

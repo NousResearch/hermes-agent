@@ -29,6 +29,7 @@ from persistence.conversation.messages import MessageRecord, MessageStorageState
 from persistence.conversation.search import SearchHit, SearchSort
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, RecentBrowseQuery, SessionRecord
 from persistence.sqlite._state.common import _PREVIEW_MAX_CHARS
+from session_rules.turns import LOCAL_TOOL_BATCH
 from tools.connectors.data_use import record_data_use
 
 # Hidden from browsing/searching — integrations (HERMES_SESSION_SOURCE=tool), delegate
@@ -310,14 +311,17 @@ def _is_compacted_message(persistence, message_id) -> bool:
     return _is_compacted_state(_get_message_storage_state(persistence, message_id))
 
 
-def _redact_tool_calls(tool_calls: Any) -> Any:
-    """Strictly redact each call's ``function.arguments`` (field-wise, so the JSON shape survives)."""
+def _recall_tool_calls(tool_calls: Any, *, derived: bool) -> Any:
+    """Recall individual calls. The replay envelope duplicates raw arguments outside
+    the per-call redaction and preview limits, so never include it in search output."""
     if not isinstance(tool_calls, (list, tuple)):
-        return _redact_derived_value(tool_calls)
+        return _redact_derived_value(tool_calls) if derived else tool_calls
     out = []
     for call in tool_calls:
+        if isinstance(call, dict) and LOCAL_TOOL_BATCH in call:
+            call = {k: v for k, v in call.items() if k != LOCAL_TOOL_BATCH}
         fn = call.get("function") if isinstance(call, dict) else None
-        if isinstance(fn, dict) and fn.get("arguments") is not None:
+        if derived and isinstance(fn, dict) and fn.get("arguments") is not None:
             call = {**call, "function": {**fn, "arguments": _redact_derived_value(fn["arguments"])}}
         out.append(call)
     return out
@@ -383,8 +387,8 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
     if isinstance(stored, list) and stored:
         entry[DATA_USE] = [r for r in stored if isinstance(r, str)]
     entry.update({k: getattr(m, k) for k in ("tool_name", "tool_calls", "tool_call_id") if getattr(m, k)})
-    if derived and entry.get("tool_calls"):
-        entry["tool_calls"] = _redact_tool_calls(entry["tool_calls"])
+    if entry.get("tool_calls"):
+        entry["tool_calls"] = _recall_tool_calls(entry["tool_calls"], derived=derived)
     is_anchor = anchor_id is not None and m.id == anchor_id
     if entry.get("tool_calls"):
         cap = anchor_args_max if is_anchor else _TOOL_ARGS_PREVIEW
@@ -496,7 +500,7 @@ def _derived_snippet(fts_snippet: Any, anchor: Optional[MessageRecord]) -> str:
     sources = [_content_text(_redact_derived_value(anchor.content))]
     calls = anchor.tool_calls
     if calls:
-        calls = _redact_tool_calls(calls)
+        calls = _recall_tool_calls(calls, derived=True)
         sources.append(calls if isinstance(calls, str) else json.dumps(calls, ensure_ascii=False))
     # LIKE-fallback snippets carry no markers: locate by their leading text instead.
     probes = terms or [str(fts_snippet or "").strip(". ")[:20]]

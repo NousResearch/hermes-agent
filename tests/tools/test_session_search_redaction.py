@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from session_rules.turns import LOCAL_TOOL_BATCH
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tools.session_search_tool import session_search
@@ -27,6 +28,12 @@ def db(tmp_path):
     seed_messages(db, "s_secret", {"role": "assistant", "content": "sure", "tool_calls": [{
         "id": "c1", "type": "function",
         "function": {"name": "terminal", "arguments": json.dumps({"command": f"export GITHUB_TOKEN={SECRET}"})}}]})
+    entries = [{"name": "mcp__fixture__read", "arguments": {"key": key}} for key in ("alpha", SK_KEY)]
+    calls = [{"id": cid, "type": "function",
+              "function": {"name": "tool_call", "arguments": json.dumps({"calls": [entry]})}}
+             for cid, entry in zip(("a", "b"), entries)]
+    calls[0][LOCAL_TOOL_BATCH] = {"arguments": json.dumps({"calls": entries}), "ids": ["a", "b"]}
+    seed_messages(db, "s_secret", {"role": "assistant", "content": "checking", "tool_calls": calls})
     seed_messages(db, "s_secret", {"role": "user", "content": f"deployneedle token is {SECRET}"})
     seed_messages(db, "s_secret", {"role": "assistant", "content": "deployed"})
     return db
@@ -45,6 +52,8 @@ def test_discovery_never_returns_secret_in_message_bodies(db, monkeypatch, detai
     hit = out["results"][0]
     assert any(m.get("anchor") for m in hit["messages"])
     assert SECRET not in _dump(hit)
+    assert SK_TAIL not in _dump(hit)
+    assert LOCAL_TOOL_BATCH not in _dump(hit)
 
 
 def test_title_match_discovery_redacts_window(db, monkeypatch):
@@ -58,6 +67,8 @@ def test_title_match_discovery_redacts_window(db, monkeypatch):
 def test_explicit_session_read_stays_verbatim(db):
     read = _search(db, session_id="s_secret")
     assert SECRET in _dump(read["messages"])
+    assert SK_KEY in _dump(read["messages"])
+    assert LOCAL_TOOL_BATCH not in _dump(read["messages"])
 
 
 @pytest.fixture

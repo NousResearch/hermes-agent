@@ -60,8 +60,9 @@ const RECOVERABLE_TRANSPORT_CODES = new Set([
   'UND_ERR_RES_CONTENT_LENGTH_MISMATCH',
   'UND_ERR_INFO',
 ])
-// A CDN edge that just cut a stream needs a moment: retries back off 1 s, then 2 s.
-const RETRY_BACKOFF_MS = 1000
+// A CDN edge that just cut a stream needs a moment: retries back off 1 s, then 2 s. Tests that drive
+// real retries set backoffMs to 0, so the wait never eats their timeout.
+export const retryTiming = { backoffMs: 1000 }
 
 function isRecoverableTransportError(error) {
   if (!error || error?.[TERMINAL]) return false
@@ -158,7 +159,7 @@ async function withRetries(attempt, tries = 3, signal) {
       if (signal?.aborted || error?.[TERMINAL] || !error?.[TRANSIENT] || n >= tries) throw error
       console.error(`transient network failure (attempt ${n} of ${tries}): ${describeError(error)}`)
       // An abort mid-wait ends the wait; the check above then throws the abort's reason.
-      await sleep(RETRY_BACKOFF_MS * n, undefined, { signal }).catch(() => {})
+      await sleep(retryTiming.backoffMs * n, undefined, { signal }).catch(() => {})
     }
   }
 }

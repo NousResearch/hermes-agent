@@ -7,14 +7,20 @@ import os from 'node:os'
 import path from 'node:path'
 import tls from 'node:tls'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, test, vi } from 'vitest'
-import { describeError, downloadArtifact, stageBundleInputs } from '../tests/install/e2e-assets/bundle-inputs.mjs'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { describeError, downloadArtifact, retryTiming, stageBundleInputs } from '../tests/install/e2e-assets/bundle-inputs.mjs'
 import { validateBundleInputs, validateDownloadedBundle } from '../tests/install/e2e-assets/bundle-manifest.cjs'
 import { bundledMatrix, renderMarkdownResults } from '../scripts/sandbox/generate-e2e-matrix.mjs'
 import { releaseVersion } from '../scripts/msix-shared.mjs'
 
 const cleanup = []
-afterEach(async () => { while (cleanup.length) await cleanup.pop()() })
+// Retries here are real (real servers cut real streams); only the 1 s, 2 s backoff between them is not,
+// or a case that retries four times sleeps 4 s of its 5 s timeout and a busy runner times it out.
+beforeEach(() => { retryTiming.backoffMs = 0 })
+afterEach(async () => {
+  retryTiming.backoffMs = 1000
+  while (cleanup.length) await cleanup.pop()()
+})
 function fixture(platform = 'windows') {
   const extension = platform === 'windows' ? 'msixbundle' : 'zip'
   return { schema: 1, platform, arch: 'x64', old: {

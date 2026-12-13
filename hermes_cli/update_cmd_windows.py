@@ -777,8 +777,10 @@ def _restore_windows_gateway_service(name: str, *, timeout: float = 60.0) -> Non
 def _windows_cold_start_plan() -> dict | None:
     """Pause token for the no-running-gateway case: cold-start after update when an autostart entry exists.
 
-    An installed autostart entry is an explicit "I want a gateway" signal; a gateway that died between
+    An *enabled* autostart entry is an explicit "I want a gateway" signal; a gateway that died between
     updates would otherwise stay down until next login (resume only relaunches what was running).
+    A registered but *disabled* Scheduled Task is the opposite signal (#169146) — the user (or Desktop
+    ``service_disabled`` path) wants the local gateway down; do not cold-start around that disable.
     Desktop-owned lifecycle -> ``None`` (spawning ``gateway run`` beside Desktop races ports/state);
     the skip is ownership, not liveness — except when the start attestation reports a vouched-for
     gateway that died without a clean exit. The Desktop hand-off exits the app before the updater starts
@@ -793,6 +795,13 @@ def _windows_cold_start_plan() -> dict | None:
     from hermes_cli import gateway_windows
     with _best_effort('Could not check Windows gateway autostart state before update: %s'):
         if not gateway_windows.is_installed():
+            return None
+        # Disabled task alone is not "I want a gateway"; Startup-folder fallback still is.
+        if (
+            gateway_windows.is_task_enabled() is False
+            and not gateway_windows.is_startup_entry_installed()
+        ):
+            logger.debug("Skipping Windows gateway cold-start plan: Scheduled Task is disabled")
             return None
         token = {"resume_needed": True, "profiles": {}, "unmapped_pids": [], "unmapped": [], "cold_start_if_installed": True}
         with _best_effort('Could not check Desktop gateway-lifecycle ownership before update: %s'):

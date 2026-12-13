@@ -1463,6 +1463,23 @@ def is_task_registered() -> bool:
     return code == 0
 
 
+def is_task_enabled() -> bool | None:
+    """Whether the registered Hermes_Gateway task is enabled.
+
+    Reads ``Settings/Enabled`` from ``schtasks /Query /XML``. Absent means enabled
+    (Windows default; schtasks omits the element for that default — #139013). Explicit
+    empty or non-``true`` is disabled. ``None`` when the task is unregistered or its
+    XML cannot be read (callers fail open: unknown is not evidence of a disable).
+    """
+    xml = _query_scheduled_task_xml(get_task_name())
+    if xml is None:
+        return None
+    leaves = _task_xml_leaf_values(xml)
+    if leaves is None:
+        return None
+    return leaves.get("Task/Settings/Enabled", "true").strip().lower() == "true"
+
+
 def is_startup_entry_installed() -> bool:
     return get_startup_entry_path().exists() or _legacy_startup_entry_path().exists()
 

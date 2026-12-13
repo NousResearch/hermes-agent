@@ -24,9 +24,12 @@ def mark_of(session_id: str) -> str:
       return d.$sessionDotStateById.get()[{json.dumps(session_id)}] ?? 'idle' }})()"""
 
 
-def row_mark_dom(index: int) -> str:
-    return f"""(() => {{ const m = [...document.querySelectorAll('[data-slot="session-status"]')]
-      .filter(e => e.getBoundingClientRect().width > 0)[{index}]; return m ? m.getAttribute('data-state') : null }})()"""
+def row_mark_dom(tag: str) -> str:
+    return f"""(() => {{ const e = [...document.querySelectorAll('[data-slot="row-button"]')]
+      .find(e => e.getBoundingClientRect().width > 0 && e.innerText.includes('first chat ' + {json.dumps(tag)}));
+      // The mark is the row button's sibling.
+      const m = e?.parentElement?.querySelector(':scope > [data-slot="session-status"]');
+      return m ? m.getAttribute('data-state') : null }})()"""
 
 
 def send(leg, text: str) -> None:
@@ -45,30 +48,39 @@ def wait_count(leg, session_id: str, at_least: int, timeout: float = 60) -> None
     )
 
 
+def new_chat(leg, text: str) -> str:
+    """Start a chat with *text* and return the id of the session it created. Diffed against the
+    ids listed before the send, so a rig that already holds chats never hands back an old one."""
+    known = {sid for sid, _ in leg.eval(SESSIONS)}
+    leg.goto("/")
+    time.sleep(1.5)
+    send(leg, text)
+    leg.wait_for(
+        f"{SESSIONS}.then(r => r.some(([id]) => !{json.dumps(sorted(known))}.includes(id)))", 60, f"chat {text!r} listed"
+    )
+    chat = next(sid for sid, _ in leg.eval(SESSIONS) if sid not in known)
+    wait_count(leg, chat, 2)
+    return chat
+
+
+def row_point(tag: str) -> str:
+    """Centre of the visible sidebar row whose text carries *tag* (rows show the first message)."""
+    return f"""(() => {{ const e = [...document.querySelectorAll('[data-slot="row-button"]')]
+      .find(e => e.getBoundingClientRect().width > 0 && e.innerText.includes({json.dumps(tag)}));
+      if (!e) return null; const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] }})()"""
+
+
 def run(leg):
     leg.switch_machine(None)
     leg.dismiss_first_run()
-    leg.goto("/")
-    time.sleep(1.5)
-    send(leg, "first chat")
-    leg.wait_for(f"{SESSIONS}.then(r => r.length >= 1)", 60, "chat A listed")
-    chat_a = leg.eval(SESSIONS)[0][0]
-    wait_count(leg, chat_a, 2)
-
-    leg.goto("/")
-    time.sleep(1.5)
-    send(leg, "second chat")
-    leg.wait_for(f"{SESSIONS}.then(r => r.length >= 2)", 60, "chat B listed")
-    chat_b = next(sid for sid, _ in leg.eval(SESSIONS) if sid != chat_a)
-    wait_count(leg, chat_b, 2)
+    tag = f"r{int(time.time())}"
+    chat_a = new_chat(leg, f"first chat {tag}")
+    new_chat(leg, f"second chat {tag}")
     time.sleep(2)
 
     # Open A as a tab through the row menu, the way the user keeps chats open.
-    point = leg.eval(
-        """(() => { const rows = [...document.querySelectorAll('[data-slot="session-status"]')]
-          .filter(e => e.getBoundingClientRect().width > 0); const e = rows[1]?.closest('[data-slot="row-button"]') ?? rows[1];
-          const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()"""
-    )
+    leg.wait_for(f"!!{row_point('first chat ' + tag)}", 30, "chat A row")
+    point = leg.eval(row_point(f"first chat {tag}"))
     for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
         leg.cdp("Input.dispatchMouseEvent", type=kind, x=point[0], y=point[1], button="right", clickCount=1)
     time.sleep(0.6)
@@ -85,5 +97,5 @@ def run(leg):
     leg.record("chat_a", chat_a)
     leg.record("selected_focused_after_turn", leg.eval(FOCUS))
     leg.record("tab_mark", leg.eval(mark_of(chat_a)))
-    leg.record("sidebar_marks_dom", [leg.eval(row_mark_dom(i)) for i in range(2)])
+    leg.record("tab_mark_dom", leg.eval(row_mark_dom(tag)))
     leg.shot("focused-tab-after-turn")

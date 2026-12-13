@@ -230,7 +230,9 @@ def _read_profile_db(name: str, home, errors: Optional[list[dict[str, str]]],
     store = None
     try:
         store = _open_session_db_at_path(db_path, read_only=True)
-        return fn(store)
+        from persistence.sqlite._state.readpool import dashboard_read_scope
+        with dashboard_read_scope():
+            return fn(store)
     except Exception as exc:
         _warn_profile_read_error(name, exc)
         if errors is not None:

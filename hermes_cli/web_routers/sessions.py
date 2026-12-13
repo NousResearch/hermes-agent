@@ -235,6 +235,10 @@ def _with_db(profile: Optional[str], fn: Callable, *, read_only: bool):
     """Open the profile's storage interface handle, run ``fn(store)``, always close."""
     def run():
         with _profile_store(profile, read_only=read_only) as store:
+            if read_only:
+                from persistence.sqlite._state.readpool import dashboard_read_scope
+                with dashboard_read_scope():
+                    return fn(store)
             return fn(store)
     if read_only:
         return run()

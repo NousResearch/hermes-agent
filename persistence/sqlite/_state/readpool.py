@@ -3,12 +3,14 @@ process-wide permit ceilings plus a descriptor-headroom gate, so N handles on
 one state.db cannot walk the process into EMFILE. Idle pooled connections keep
 their permit and are reclaimable across peers on the same path."""
 
+import contextvars
 import errno
 import logging
 import os
 import threading
 import time
 import weakref
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Optional
 
@@ -277,14 +279,18 @@ class _PathReadBudget:
             global _read_open_denied_fd_headroom
             with _read_budgets_lock:
                 _read_open_denied_fd_headroom += 1
+            _set_pool_denial("descriptors")
             return False
         # Acquire the per-path permit first (both are non-blocking): a path-saturated reader
         # never takes and returns a temporary process permit, preventing missed cross-path wakeups.
         if not self._acquire_path_permit(requester):
+            _set_pool_denial("per-file")
             return False
         if self._acquire_process_permit():
+            _set_pool_denial(None)
             return True
         self.permits.release()
+        _set_pool_denial("per-process")
         return False
 
     def release(self) -> None:
@@ -437,8 +443,41 @@ _pool_exhaustion_warned_at: dict[str, float] = {}
 _pool_exhaustion_suppressed: dict[str, int] = {}
 
 
-def note_read_pool_exhausted(db_path) -> None:
-    """Log (rate-limited) that a read degraded to the locked writer connection for ``db_path``."""
+_POOL_LIMITS = ("per-file", "per-process", "descriptors")
+dashboard_read: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "hermes_dashboard_read", default=False)
+_pool_denial = threading.local()
+
+
+def clear_pool_denial() -> None:
+    _pool_denial.reason = None
+
+
+def pool_denial() -> Optional[str]:
+    reason = getattr(_pool_denial, "reason", None)
+    return reason if reason in _POOL_LIMITS else None
+
+
+def _set_pool_denial(reason: Optional[str]) -> None:
+    _pool_denial.reason = reason
+
+
+@contextmanager
+def dashboard_read_scope():
+    """Mark the current thread's reads as dashboard reads. A full pool then returns busy."""
+    token = dashboard_read.set(True)
+    try:
+        yield
+    finally:
+        dashboard_read.reset(token)
+
+
+def note_read_pool_exhausted(db_path, *, refused: bool = False) -> None:
+    """Log (rate-limited) which pool limit was hit for ``db_path``.
+
+    ``refused`` is the dashboard path: the read returns busy and does not take the writer lock.
+    Otherwise the read still falls back to the locked writer connection.
+    """
     key = str(db_path)
     now = time.monotonic()
     with _pool_exhaustion_lock:
@@ -448,11 +487,18 @@ def note_read_pool_exhausted(db_path) -> None:
             return
         _pool_exhaustion_warned_at[key] = now
         suppressed = _pool_exhaustion_suppressed.pop(key, 0)
+    limit = pool_denial() or "per-file"
+    extra = f" ({suppressed} more reads since the last warning)" if last is not None else ""
+    if refused:
+        logger.warning(
+            "read pool at capacity (%s) for %s; this dashboard read returns busy and does not take "
+            "the writer lock%s. Limit hit: %s. Logged at most once per %.0fs per database.",
+            limit, db_path, extra, limit, _POOL_EXHAUSTION_WARN_INTERVAL_S,
+        )
+        return
     logger.warning(
-        "read pool at capacity (%d) for %s; serving this read from the locked writer connection, so it waits "
+        "read pool at capacity (%s) for %s; serving this read from the locked writer connection, so it waits "
         "behind every in-flight write%s. Sustained, this means long writes or slow storage (a network "
         "filesystem) are holding readers too. Logged at most once per %.0fs per database.",
-        _READ_POOL_MAX, db_path,
-        f" ({suppressed} more reads since the last warning)" if last is not None else "",
-        _POOL_EXHAUSTION_WARN_INTERVAL_S,
+        limit, db_path, extra, _POOL_EXHAUSTION_WARN_INTERVAL_S,
     )

@@ -46,7 +46,7 @@ from persistence.sqlite._state.guard import (
 from persistence.sqlite._state import readpool as _readpool
 from persistence.sqlite._state.readpool import (
     _READ_POOL_MAX, _fd_headroom_ok, _proc_fd_targets, _read_budget_for,
-    note_read_pool_exhausted,
+    clear_pool_denial, dashboard_read, note_read_pool_exhausted, pool_denial,
 )
 from persistence.sqlite._state import holders as _state_holders
 from persistence.sqlite._state import lockguard as _lockguard
@@ -494,6 +494,7 @@ class StoreHolder:
                         self._trigram_available = (
                             _fts_table_probe(self, cursor, "messages_fts_trigram") is True
                         )
+                    self._wal_active = _on_disk_journal_mode(conn) == "wal"
                 except BaseException:
                     self._conn = None
                     self._close_connection_quietly(conn)
@@ -613,7 +614,7 @@ class StoreHolder:
         writer, so reads skip self._lock; under DELETE journal mode (NFS fallback)
         readers hit SQLITE_BUSY storms, so the legacy locked path stays. Autocommit
         reads see everything committed so far (read-your-writes for flush-then-search)."""
-        if not self._wal_active or self.read_only:
+        if not self._wal_active or (self.read_only and not dashboard_read.get()):
             return None
         with self._read_conns_lock:
             failed_at = self._read_open_failed_at
@@ -665,7 +666,8 @@ class StoreHolder:
         """Borrow a read connection, opening on a miss; wait briefly for a returned pooled slot
         before degrading to the locked writer connection. None when the read path is unavailable.
         A pool hit costs no permit (the connection already holds one)."""
-        if not self._wal_active or self.read_only:
+        clear_pool_denial()
+        if not self._wal_active or (self.read_only and not dashboard_read.get()):
             return None
         gen = _readpool.slot_generation()
         try:
@@ -714,7 +716,8 @@ class StoreHolder:
                         break
             finally:
                 self._read_budget.note_wait(time.monotonic() - started, served=conn is not None)
-        note_read_pool_exhausted(self.db_path)
+        if not dashboard_read.get():
+            note_read_pool_exhausted(self.db_path)
         return None
 
     @overload
@@ -779,7 +782,7 @@ class StoreHolder:
             return
         self._log_reopen_notice("read")
         if pooled_only:
-            self._thread_read_conn.no_wait = True
+            self._thread_read_conn.no_wait = not dashboard_read.get()
             try:
                 conn = self._checkout_read_conn()
             finally:
@@ -795,6 +798,15 @@ class StoreHolder:
             finally:
                 self._release_thread_read_conn()
             return
+        if dashboard_read.get():
+            limit = pool_denial()
+            if limit in ("per-file", "per-process", "descriptors"):
+                note_read_pool_exhausted(self.db_path, refused=True)
+                from persistence.core.errors import TransientStoreError
+                raise TransientStoreError(
+                    f"database is busy: read pool full ({limit})",
+                    reason="busy",
+                )
         if pooled_only:
             yield None
             return
@@ -874,6 +886,10 @@ class StoreHolder:
             if conn is None:
                 start = self._write_generation()
                 yield ReadCheck(lambda: self._write_generation() == start, pinned=False)
+                return
+            if self.read_only:  # pins nothing, as above; data_version sees every other connection's commit
+                start = conn.execute("PRAGMA main.data_version").fetchone()[0]
+                yield ReadCheck(lambda: conn.execute("PRAGMA main.data_version").fetchone()[0] == start, pinned=False)
                 return
             began = not conn.in_transaction
             if began:

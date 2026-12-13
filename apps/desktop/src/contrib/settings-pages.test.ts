@@ -5,6 +5,7 @@ import type { AgentPluginRow } from '@/store/agent-plugins'
 import { createPluginContext } from './plugin'
 import { registry } from './registry'
 import {
+  corePluginSettingsKeyFor,
   corePluginSettingsPageFor,
   pluginSettingsEntries,
   pluginSettingsHref,
@@ -211,20 +212,24 @@ describe('pluginSettingsEntries', () => {
     expect(pluginSettingsNavId(entries[0]!)).toBe('plugins:agent:advanced-delegation')
   })
 
-  it('lists a core page once even when two rows answer to its name', () => {
+  it('lists a core page once, under its core key, even when two rows answer to its name', () => {
     const coreOwned = { 'advanced-delegation': { render, title: 'Advanced Delegation' } }
 
-    const entries = pluginSettingsEntries({
-      configTitle: 'Agent settings',
-      contributions: [],
-      coreOwned,
-      rows: [
-        row({ key: 'advanced-delegation', name: 'advanced-delegation' }),
-        row({ key: 'git/advanced-delegation', name: 'advanced-delegation' })
-      ]
-    })
+    const rows = [
+      row({ key: 'git/advanced-delegation', name: 'advanced-delegation' }),
+      row({ key: 'advanced-delegation', name: 'advanced-delegation' })
+    ]
+
+    const entries = pluginSettingsEntries({ configTitle: 'Agent settings', contributions: [], coreOwned, rows })
 
     expect(entries.map(entry => entry.uid)).toEqual(['agent:advanced-delegation'])
+
+    // Each row's gear link (`?agent=<core key>`) opens that one entry, whichever row it came from.
+    for (const each of rows) {
+      const agent = corePluginSettingsKeyFor(coreOwned, each)!
+
+      expect(resolvePluginSettingsTarget(entries, { agent })?.entry).toBe(entries[0])
+    }
   })
 
   it('lists no core-owned page for a plugin the scope does not have installed', () => {

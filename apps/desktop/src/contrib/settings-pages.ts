@@ -191,19 +191,26 @@ export interface CorePluginSettingsPage {
   render: () => ReactNode
 }
 
+/** The `coreOwned` name `row` answers to (manifest name, then registry key). It is also the page's
+ *  `?agent=` key, so every row sharing it (two packages, one manifest name) links to the one listed entry. */
+export function corePluginSettingsKeyFor(
+  coreOwned: Readonly<Record<string, CorePluginSettingsPage>> | undefined,
+  row: Pick<AgentPluginRow, 'key' | 'name'>
+): string | undefined {
+  const own = (name: string | undefined) =>
+    coreOwned && name && Object.prototype.hasOwnProperty.call(coreOwned, name) ? name : undefined
+
+  return own(row.name) ?? own(row.key)
+}
+
 /** The core page for `row`, matched by manifest name, then registry key. */
 export function corePluginSettingsPageFor(
   coreOwned: Readonly<Record<string, CorePluginSettingsPage>> | undefined,
   row: Pick<AgentPluginRow, 'key' | 'name'>
 ): CorePluginSettingsPage | undefined {
-  if (!coreOwned) {
-    return undefined
-  }
+  const name = corePluginSettingsKeyFor(coreOwned, row)
 
-  const own = (name: string | undefined) =>
-    name && Object.prototype.hasOwnProperty.call(coreOwned, name) ? coreOwned[name] : undefined
-
-  return own(row.name) ?? own(row.key)
+  return name ? coreOwned![name] : undefined
 }
 
 export interface PluginSettingsEntriesInput {
@@ -259,9 +266,10 @@ export function pluginSettingsEntries({
       continue
     }
 
-    const core = corePluginSettingsPageFor(coreOwned, row)
+    const coreKey = corePluginSettingsKeyFor(coreOwned, row)
+    const core = coreKey ? coreOwned![coreKey] : undefined
 
-    if (core && typeof core.render === 'function') {
+    if (coreKey && core && typeof core.render === 'function') {
       if (corePagesListed.has(core)) {
         continue
       }
@@ -270,13 +278,13 @@ export function pluginSettingsEntries({
       entries.push({
         children: [],
         icon: core.icon,
-        id: row.key,
-        key: row.key,
+        id: coreKey,
+        key: coreKey,
         kind: 'agent',
         order: 0,
         render: core.render,
         title: core.title || row.name || row.key,
-        uid: `agent:${row.key}`
+        uid: `agent:${coreKey}`
       })
 
       continue

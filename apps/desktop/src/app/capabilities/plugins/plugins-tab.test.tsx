@@ -459,6 +459,40 @@ describe('PluginsTab', () => {
     expect(window.location.hash).toBe('#/settings?tab=plugins&agent=advanced-delegation&profile=workbot')
   })
 
+  it('sends every package sharing a core-owned name to the one page Settings lists', async () => {
+    const row = {
+      description: '',
+      name: 'advanced-delegation',
+      source: 'user',
+      status: 'disabled' as const,
+      version: '1.2.1'
+    }
+
+    $agentPlugins.set([
+      { ...row, key: 'advanced-delegation' },
+      { ...row, key: 'git/advanced-delegation' }
+    ])
+    requestGateway.mockImplementation(async () => ({ plugins: $agentPlugins.get() }))
+    renderPlugins({ profile: 'workbot' })
+
+    // Two cards (one per package); each opens its own detail pane with a gear.
+    const cards = await waitFor(() => {
+      const found = screen
+        .getAllByRole('button', { name: 'advanced-delegation' })
+        .filter(n => n.hasAttribute('aria-pressed'))
+      expect(found).toHaveLength(2)
+
+      return found
+    })
+
+    for (const card of cards) {
+      fireEvent.click(card)
+      window.location.hash = ''
+      fireEvent.click(await screen.findByRole('button', { name: 'Settings: advanced-delegation' }))
+      expect(window.location.hash).toBe('#/settings?tab=plugins&agent=advanced-delegation&profile=workbot')
+    }
+  })
+
   it('toggles by canonical key through plugins.manage', async () => {
     $agentPlugins.set([
       {

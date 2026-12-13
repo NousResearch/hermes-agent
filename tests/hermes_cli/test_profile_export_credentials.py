@@ -388,3 +388,102 @@ def test_clone_all_leaves_the_source_proxy_token_behind(profile_env, token_name)
     assert sorted(p.name for p in profile_dir.iterdir() if "proxy_token" in p.name.casefold()) == ["proxy_token_notes.md"]
     assert (profile_dir / "work" / "proxy_token" / "keep.txt").read_text(encoding="utf-8") == "kept\n"
     assert (default_home / token_name).read_text(encoding="utf-8") == "source-live-token\n"
+
+
+def _live_plugin_db(profile_dir):
+    """A plugin database held open by this process, as during ``/export`` or a dashboard clone."""
+    import sqlite3
+
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    (profile_dir / "config.yaml").write_text("model: gpt-4\n")
+    db = sqlite3.connect(profile_dir / "plugin.db")
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("CREATE TABLE notes(t)")
+    db.execute("INSERT INTO notes VALUES('before')")
+    db.commit()
+    return db
+
+
+def _visit_from_another_process(db_path):
+    """Read *db_path* from a fresh process and close it — the close that unlinks a live ``-wal``
+    whose holder lost its POSIX locks."""
+    import subprocess
+    import sys
+
+    script = ("import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); "
+              "print([r[0] for r in c.execute('SELECT t FROM notes')]); c.close()")
+    result = subprocess.run([sys.executable, "-I", "-c", script, str(db_path)],
+                            capture_output=True, text=True, check=True)
+    return result.stdout.strip()
+
+
+def _assert_source_survives(db, db_path):
+    _visit_from_another_process(db_path)
+    db.execute("INSERT INTO notes VALUES('after')")
+    db.commit()
+    assert _visit_from_another_process(db_path) == "['before', 'after']"
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="POSIX advisory locks only")
+def test_export_snapshots_a_live_plugin_db_without_dropping_its_locks(tmp_path, monkeypatch):
+    """Exporting a profile whose plugin database this process holds open must ship a consistent
+    snapshot (no sidecars) and must not cancel the holder's locks: a plain copy — or a backup-API
+    snapshot without the OFD lock guard — lets the next foreign close unlink the live ``-wal``,
+    after which committed rows silently vanish (#169067)."""
+    import sqlite3
+
+    profiles_root = tmp_path / "profiles"
+    profile_dir = profiles_root / "testprofile"
+    db = _live_plugin_db(profile_dir)
+    try:
+        _patch_named_profile(monkeypatch, profiles_root, profile_dir)
+        with tarfile.open(export_profile("testprofile", str(tmp_path / "export.tar.gz")), "r:gz") as tf:
+            names = tf.getnames()
+            assert "testprofile/plugin.db" in names
+            assert not any(n.endswith(("-wal", "-shm", "-journal")) for n in names), names
+            tf.extract("testprofile/plugin.db", tmp_path / "extracted")
+        snapshot = sqlite3.connect(tmp_path / "extracted" / "testprofile" / "plugin.db")
+        try:
+            assert [r[0] for r in snapshot.execute("SELECT t FROM notes")] == ["before"]
+        finally:
+            snapshot.close()
+        _assert_source_survives(db, profile_dir / "plugin.db")
+    finally:
+        db.close()
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="POSIX advisory locks only")
+def test_clone_all_snapshots_a_live_plugin_db_without_dropping_its_locks(profile_env):
+    """The ``--clone-all`` leg of #169067: the clone gets the snapshot, no sidecars travel, and
+    the source holder keeps its locks."""
+    import sqlite3
+
+    default_home = profile_env / ".hermes"
+    db = _live_plugin_db(default_home)
+    try:
+        clone_dir = create_profile("coder", clone_all=True, no_alias=True)
+        assert not list(clone_dir.glob("plugin.db-*"))
+        snapshot = sqlite3.connect(clone_dir / "plugin.db")
+        try:
+            assert [r[0] for r in snapshot.execute("SELECT t FROM notes")] == ["before"]
+        finally:
+            snapshot.close()
+        _assert_source_survives(db, default_home / "plugin.db")
+    finally:
+        db.close()
+
+
+def test_export_copies_a_non_sqlite_db_named_file_plainly(tmp_path, monkeypatch):
+    """A ``.db``-named file without the SQLite header is not a database: it still exports
+    byte-for-byte, while its sidecar-named neighbour does not travel."""
+    profiles_root = tmp_path / "profiles"
+    profile_dir = profiles_root / "testprofile"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "config.yaml").write_text("model: gpt-4\n")
+    (profile_dir / "notes.db").write_bytes(b"plain text, not a database\n")
+    (profile_dir / "notes.db-wal").write_bytes(b"stale sidecar\n")
+    _patch_named_profile(monkeypatch, profiles_root, profile_dir)
+
+    with tarfile.open(export_profile("testprofile", str(tmp_path / "export.tar.gz")), "r:gz") as tf:
+        assert tf.extractfile("testprofile/notes.db").read() == b"plain text, not a database\n"
+        assert "testprofile/notes.db-wal" not in tf.getnames()

@@ -25,14 +25,14 @@ from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, H
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, wait_profile_unowned
 from hermes_cli.profiles_export_scrub import (
     GATEWAY_CONNECTION_STORE_RE as _GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES as _GATEWAY_CONNECTION_STORES,
+    copy_profile_file as _copy_profile_file, is_sqlite_sidecar as _is_sqlite_sidecar,
     scrub_export_secrets as _scrub_export_secrets)
 from hermes_cli.profiles_run_elsewhere import own_profile_dir_when_unlistable, without_profiles_run_elsewhere
 from hermes_constants import (
     LOCAL_RUNTIME_ROOT_DIRS, PROFILE_ID_RE, clear_named_profile_deleted, mark_named_profile_deleted,
     named_profile_delete_incomplete, named_profile_has_identity, named_profile_is_deleted, named_profile_is_live, profile_layout_root,
 )
-from hermes_cli.config_backend import (
-    config_cache_version, config_cache_version_or_none, config_exists, require_file_tooling)
+from hermes_cli.config_backend import config_cache_version, config_cache_version_or_none, config_exists, require_file_tooling
 from hermes_cli.profiles_cache import _PROFILE_FILE_CACHE, _cached_profile_read, json_safe_dumps
 from hermes_cli._startup_fast import project_root_str
 
@@ -114,13 +114,13 @@ _PLACEHOLDER_ENV = (
 
 def _non_exportable_entries(directory: str, contents: list) -> set:
     """Entries under *directory* that must never be copied out of a profile: bytecode caches,
-    ``*.sock``/``*.tmp`` names, and anything that is not a regular file, directory, or symlink.
+    ``*.sock``/``*.tmp`` names, SQLite sidecars (snapshotted via :func:`_copy_profile_file`), and non-file/dir/symlinks.
     :func:`shutil.copytree` cannot copy special files, so a single live Unix socket without a
     ``.sock`` name (or a FIFO, or a device node) would abort the whole export or clone with
     ``[Errno 6] No such device or address``. Symlinks survive — copytree recreates them."""
     ignored: set = set()
     for entry in contents:
-        if entry == "__pycache__" or entry.endswith((".sock", ".tmp", ".pyc", ".pyo")):
+        if entry == "__pycache__" or entry.endswith((".sock", ".tmp", ".pyc", ".pyo")) or _is_sqlite_sidecar(entry):
             ignored.add(entry)
             continue
         try:
@@ -1208,7 +1208,7 @@ def _copytree_keep_junctions(src: Path, dst: Path, ignore, dirs_exist_ok: bool =
                 ignored.add(name)
         return ignored
 
-    shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=dirs_exist_ok, ignore=_ignore)
+    shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=dirs_exist_ok, ignore=_ignore, copy_function=_copy_profile_file)
     if junctions:
         import _winapi  # Windows-only stdlib module; only reachable once a junction was seen
     for link, target in junctions.items():
@@ -2138,7 +2138,7 @@ def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, 
     ignore = _default_export_ignore(profile_dir) if canon == "default" else _ignore_credentials
     with tempfile.TemporaryDirectory() as tmpdir:
         staged = Path(tmpdir) / canon
-        shutil.copytree(profile_dir, staged, symlinks=True, ignore=ignore)
+        shutil.copytree(profile_dir, staged, symlinks=True, ignore=ignore, copy_function=_copy_profile_file)
         for rel, content in (extra_files or {}).items():
             write_staged_archive_file(staged, rel, content)
         _scrub_export_secrets(staged)

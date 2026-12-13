@@ -1,4 +1,4 @@
-import { openSearchXml } from '../../../../../scripts/opensearch.mjs';
+import { openSearchXml } from '@/lib/opensearch';
 import { routeLocale } from '@/lib/i18n';
 
 export const dynamic = 'force-static';

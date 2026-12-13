@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openSearchXml } from '../scripts/opensearch.mjs';
+import { openSearchXml } from '../src/lib/opensearch.ts';
 
 test('the English descriptor points at the English search page and itself', () => {
   const xml = openSearchXml('en');

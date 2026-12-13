@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { expect, test } from 'vitest'
+import { JsonRpcGatewayClient } from '@hermes/shared'
+import { afterEach, expect, test, vi } from 'vitest'
 
 import { HermesGateway } from './client'
 
@@ -91,5 +92,28 @@ test('a canonical clarify prompt drives the question card and its lock answers o
 
     for (const socket of server.clients) { socket.terminate() }
     await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})
+
+afterEach(() => vi.restoreAllMocks())
+
+test('a clarify lock whose prompt owner record is gone refuses instead of silently expiring', async () => {
+  vi.spyOn(JsonRpcGatewayClient.prototype, 'connect').mockResolvedValue()
+  const wire = vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockResolvedValue({ status: 'ok' } as never)
+  const client = new HermesGateway()
+
+  try {
+    await client.connect('ws://localhost/api/ws?native_dial=fixture&ticket=fixture')
+    await expect(client.request('clarify.lock', { request_id: 'gone', question_id: 'gone', answer: 'staging' }))
+      .rejects.toThrow('Clarify prompt owner unavailable')
+    expect(wire).not.toHaveBeenCalled()
+
+    // Batch server requests still lock on the generic wire.
+    await expect(client.request('clarify.lock', { request_id: 'srq-1', question_id: 'q1', answer: 'staging' }))
+      .resolves.toEqual({ status: 'ok' })
+    expect(wire).toHaveBeenCalledWith('clarify.lock',
+      { request_id: 'srq-1', question_id: 'q1', answer: 'staging' }, expect.any(Number), undefined)
+  } finally {
+    client.close()
   }
 })

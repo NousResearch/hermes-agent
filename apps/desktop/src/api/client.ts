@@ -742,6 +742,14 @@ export class HermesGateway extends JsonRpcGatewayClient {
       method === 'clarify.lock' ? this.deliveredPrompts.get(String(params.request_id ?? '')) : undefined
 
     if (!promptOwner) {
+      // A batch clarify server request (`srq-…`) locks on the generic wire. A canonical
+      // prompt whose owner record was wiped (redial, settled frame) has no generic route:
+      // sending it there resolves as `expired` and the card clears as if answered, so
+      // refuse instead and let the card surface the failure and stay answerable.
+      if (method === 'clarify.lock' && !String(params.request_id ?? '').startsWith('srq-')) {
+        throw new Error('Clarify prompt owner unavailable; reopen the session before answering')
+      }
+
       return null
     }
 

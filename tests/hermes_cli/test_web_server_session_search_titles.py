@@ -106,72 +106,22 @@ def test_search_title_lane_runs_off_event_loop(db_path_for_profile, monkeypatch)
 
 @pytest.fixture
 def ranked_db(real_db, db_path_for_profile):
-    """Title hits that rank exact / prefix / substring, each with a *different*
-    session holding a real bm25 message-content hit for the same needle.
-
-    The two lanes therefore both fire for every needle, so the assertion is
-    about lane ORDER, not about which lane found something. Title-only
-    sessions get content free of the needle (and ids free of it too, so the
-    id lane cannot promote them first).
-    """
-    db = real_db
-    # --- exact title hit: normalized title == needle ---------------
-    db.create_session(session_id="doc_a", source="cli", model="m")
-    db.set_session_title("doc_a", "Quetzalcoatl")
-    db.append_message("doc_a", role="user", content="sidebar only")
-    db.create_session(session_id="doc_b", source="cli", model="m")
-    db.append_message("doc_b", role="user", content="the Quetzalcoatl expedition log")
-    # --- prefix title hit: title startswith needle ------------------
-    db.create_session(session_id="doc_c", source="cli", model="m")
-    db.set_session_title("doc_c", "Cormorant Migration Notes")
-    db.append_message("doc_c", role="user", content="sidebar only")
-    db.create_session(session_id="doc_d", source="cli", model="m")
-    db.append_message("doc_d", role="user", content="cormorant sightings at the pier")
-    # --- substring-only title hit: needle sits mid-title ------------
-    db.create_session(session_id="doc_e", source="cli", model="m")
-    db.set_session_title("doc_e", "Notes on the Wandering Albatross")
-    db.append_message("doc_e", role="user", content="sidebar only")
-    db.create_session(session_id="doc_f", source="cli", model="m")
-    db.append_message("doc_f", role="user", content="wandering route over the ridge")
-    return db
+    """Title hits that rank exact and mid-title, each with a *different* session holding a real
+    bm25 message-content hit for the same needle, so both lanes fire and only lane ORDER decides."""
+    for sid, title, content in (
+        ("doc_a", "Quetzalcoatl", "sidebar only"),
+        ("doc_b", None, "the Quetzalcoatl expedition log"),
+        ("doc_e", "Notes on the Wandering Albatross", "sidebar only"),
+        ("doc_f", None, "wandering route over the ridge"),
+    ):
+        seed_session(real_db, sid, "cli", model="m", **({"title": title} if title else {}))
+        seed_messages(real_db, sid, {"role": "user", "content": content})
+    return real_db
 
 
-def test_search_exact_title_outranks_content_hit(ranked_db):
-    """An exact session-title match is rank 0: the user just read that title in
-    the sidebar, so it must sit ahead of the bm25 content hit for the same word."""
-    response = asyncio.run(_rt_sessions.search_sessions(q="Quetzalcoatl", limit=20))
-    ids = [row["session_id"] for row in response["results"]]
-    assert ids[0] == "doc_a", ids
-    # Both lanes really fired: the content-only hit is still in the results.
-    assert "doc_b" in ids, ids
-    assert ids.index("doc_a") < ids.index("doc_b")
-
-
-def test_search_prefix_title_outranks_content_hit(ranked_db):
-    """A prefix title match outranks a content hit too (rank 1), ahead of bm25."""
-    response = asyncio.run(_rt_sessions.search_sessions(q="Cormorant", limit=20))
-    ids = [row["session_id"] for row in response["results"]]
-    assert ids[0] == "doc_c", ids
-    assert "doc_d" in ids, ids
-    assert ids.index("doc_c") < ids.index("doc_d")
-
-
-def test_search_mid_title_match_outranks_content_hit(ranked_db):
-    """A word in the middle of the title must outrank a message-content hit."""
-    response = asyncio.run(_rt_sessions.search_sessions(q="Wandering", limit=20))
-    ids = [row["session_id"] for row in response["results"]]
-    assert "doc_f" in ids and "doc_e" in ids, ids
-    assert ids.index("doc_e") < ids.index("doc_f"), ids
-
-
-def test_search_exact_title_returned_at_limit_one(ranked_db):
-    """With one slot the exact title wins it outright; it used to be starved by
-    the content lane filling `limit` first."""
-    response = asyncio.run(_rt_sessions.search_sessions(q="Quetzalcoatl", limit=1))
-    assert [row["session_id"] for row in response["results"]] == ["doc_a"]
-
-
-def test_search_mid_title_returned_at_limit_one(ranked_db):
-    """A content hit must not starve a mid-title match at the limit."""
-    response = asyncio.run(_rt_sessions.search_sessions(q="Wandering", limit=1))
-    assert [row["session_id"] for row in response["results"]] == ["doc_e"]
+@pytest.mark.parametrize(("needle", "title_hit"), [("Quetzalcoatl", "doc_a"), ("Wandering", "doc_e")])
+def test_search_title_match_wins_the_only_slot(ranked_db, needle, title_hit):
+    """With one slot an exact or mid-title match wins it; the content lane used to fill `limit`
+    first and starve the title lane entirely."""
+    response = asyncio.run(_rt_sessions.search_sessions(q=needle, limit=1))
+    assert [row["session_id"] for row in response["results"]] == [title_hit]

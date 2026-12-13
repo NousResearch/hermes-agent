@@ -1,4 +1,5 @@
 import type { LiveTranscriptFragment } from '@/lib/voice-live'
+import { promisesWork } from '@/lib/voice-live-promise'
 
 /** The Hermes turn a live voice delegation becomes, read off the call's transcript. */
 
@@ -20,21 +21,56 @@ function mergeTurns(fragments: LiveTranscriptFragment[]): Turn[] {
   return turns
 }
 
-/** Words below which a voice line reads as an acknowledgement ("Go on.", "Got it, keep going."). */
-const ANSWER_MIN_WORDS = 5
-
 const clean = (text: string) => text.replace(/\s+/g, ' ').trim()
 
-/** The voice answered the user's question itself: they asked one and it replied with a full
- *  sentence, not a question back. */
+const words = (text: string) =>
+  clean(text)
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .split(/[^\p{L}\p{N}'-]+/u)
+    .filter(Boolean)
+
+/** Openers skipped before a clause's first real word ("And about how long…", "Hey, quick question:"). */
+const OPENERS = new Set('about also and but cool hey nice now oh ok okay so then um uh well'.split(' '))
+const WH = /^(?:what|what's|whats|who|who's|whom|whose|where|where's|when|when's|why|how|how's|which)$/
+const AUX = /^(?:is|isn't|are|aren't|was|were|do|does|did|can|could|will|would|should|shall|may|might|has|have|am)$/
+
+/** The user asked something. GPT-Live's input transcript drops the question mark ("What's the
+ *  tallest mountain in Japan"), so a clause that opens with a question word counts too. */
+function asks(text: string): boolean {
+  if (clean(text).endsWith('?')) {
+    return true
+  }
+
+  return clean(text)
+    .split(/[.,;:!]/)
+    .some(clause => {
+      const first = words(clause).find(word => !OPENERS.has(word)) ?? ''
+
+      return WH.test(first) || AUX.test(first)
+    })
+}
+
+/** What a voice says while listening ("Go on.", "Okay, I'm listening."): no answer in it. */
+const LISTENING = new Set(
+  (
+    "ahead all alright am and continue go going got gotcha hmm i i'm im it keep listening mhm " +
+    'mm mm-hm mm-hmm mmm ok okay on please right see still sure uh-huh yeah yep yes'
+  ).split(' ')
+)
+
+/** The voice answered the user's question itself: they asked one and its reply holds an answer
+ *  ("Mount Fuji.", "17 times 23 is 391."), not a question back, a promise to look it up (the work
+ *  is still the request's) or only listening words. */
 function answered(question: Turn | undefined, reply: Turn): boolean {
   const line = clean(reply.text)
 
   return (
     question?.speaker === 'user' &&
-    clean(question.text).endsWith('?') &&
+    asks(question.text) &&
     !line.endsWith('?') &&
-    line.split(' ').length >= ANSWER_MIN_WORDS
+    !promisesWork(line) &&
+    words(line).some(word => !LISTENING.has(word))
   )
 }
 
@@ -50,14 +86,19 @@ function answered(question: Turn | undefined, reply: Turn): boolean {
  *  handled. A realtime socket answers each pause in the user's speech with a
  *  full response, so a voice line alone never ends a request: "Go on." mid-
  *  request and "Nine PM." arrive as the same events. Only a question the user
- *  asked and the voice answered in a full sentence ("What's 17 times 23?" /
- *  "17 times 23 is 391.") was the voice's to handle, and what came before it is
- *  not this request's. When unsure, the words stay in: a request missing its
+ *  asked and the voice answered ("What's 17 times 23?" / "17 times 23 is 391.",
+ *  "What's the tallest mountain in Japan" / "Mount Fuji.") was the voice's to
+ *  handle, and what came before it is not this request's. When unsure, the words stay in: a request missing its
  *  first half is the worse failure. */
 export function delegationPrompt(
   context: LiveTranscriptFragment[],
   delegatedThrough: LiveTranscriptFragment | null = null
-): { context: string; prompt: string; said: string; through: LiveTranscriptFragment | null } {
+): {
+  context: string
+  prompt: string
+  said: string
+  through: LiveTranscriptFragment | null
+} {
   const turns = mergeTurns(context)
   const fresh = delegatedThrough ? mergeTurns(context.slice(context.lastIndexOf(delegatedThrough) + 1)) : turns
 
@@ -84,7 +125,12 @@ export function delegationPrompt(
 
   const through = context.findLast(fragment => fragment.speaker === 'user') ?? delegatedThrough
 
-  return { context: transcript, prompt: prompt || transcript.slice(-400), said: prompt, through }
+  return {
+    context: transcript,
+    prompt: prompt || transcript.slice(-400),
+    said: prompt,
+    through
+  }
 }
 
 /**

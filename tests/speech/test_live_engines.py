@@ -135,7 +135,7 @@ def test_mode_spellings(raw, expected):
 
 @pytest.mark.parametrize("engine", _ENGINES)
 def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypatch, engine):
-    """The "answer simple things yourself, delegate real work" policy is in the instructions each
+    """The "Hermes answers every question, the voice keeps the conversation" policy is in the instructions each
     vendor receives, and the function-calling engines declare the same hand-off tools."""
     keys.available = {engine}
     _use_config(monkeypatch, {"voice_chat_mode": engine})

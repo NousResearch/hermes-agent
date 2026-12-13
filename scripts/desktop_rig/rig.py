@@ -1,0 +1,289 @@
+"""Rig lifecycle: ``up`` builds and starts a run, ``down`` stops exactly what it started."""
+
+from __future__ import annotations
+
+import json
+import secrets
+import shutil
+import sys
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+from hermes_constants import get_hermes_home
+from scripts.desktop_rig import paths, procs, seed, trees
+
+WINDOW = (1440, 900)
+STATE = "state.json"
+
+
+@dataclass(frozen=True)
+class Named:
+    """``label=spec`` from the command line."""
+
+    label: str
+    spec: str
+
+    @classmethod
+    def parse(cls, text: str) -> Named:
+        label, sep, spec = text.partition("=")
+        if not sep or not label.strip() or not spec.strip():
+            raise SystemExit(f"expected LABEL=REF_OR_PATH, got {text!r}")
+        return cls(label.strip(), spec.strip())
+
+
+class Run:
+    """One run's state file; saved after every spawn so a failed ``up`` can still be downed."""
+
+    def __init__(self, run_id: str, state: dict):
+        self.id = run_id
+        self.dir = paths.run_dir(run_id)
+        self.state = state
+
+    @classmethod
+    def load(cls, run_id: str | None) -> Run:
+        run_id = run_id or latest_run_id()
+        return cls(run_id, json.loads((paths.run_dir(run_id) / STATE).read_text(encoding="utf-8-sig")))
+
+    def save(self) -> None:
+        (self.dir / STATE).write_text(json.dumps(self.state, indent=1), encoding="utf-8")
+
+    def records(self) -> list[procs.ProcRecord]:
+        return [procs.ProcRecord(**row) for row in self.state["procs"]]
+
+    def spawn(self, name: str, argv: list[str], *, env: dict, cwd: Path) -> procs.ProcRecord:
+        env = {**env, procs.RUN_TAG_VAR: self.id}
+        record = procs.spawn(name, argv, env=env, cwd=cwd, log=self.dir / "logs" / f"{name}.log")
+        self.state["procs"].append(record.as_dict())
+        self.save()
+        return record
+
+
+def all_runs() -> list[Run]:
+    runs = []
+    for state in sorted(paths.runs_root().glob(f"{paths.RUN_PREFIX}*/{STATE}"), key=lambda p: p.stat().st_mtime):
+        runs.append(Run(state.parent.name[len(paths.RUN_PREFIX):], json.loads(state.read_text(encoding="utf-8-sig"))))
+    return runs
+
+
+def latest_run_id() -> str:
+    runs = all_runs()
+    if not runs:
+        raise SystemExit("no desktop-rig runs found")
+    return runs[-1].id
+
+
+def live_runs() -> list[Run]:
+    return [run for run in all_runs() if any(procs.is_alive(r) for r in run.records())]
+
+
+def _wait_listening(port: int, record: procs.ProcRecord, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not procs.port_is_free(port):
+            return
+        if not procs.is_alive(record):
+            raise RuntimeError(f"{record.name} exited before binding :{port}; see {record.log}")
+        time.sleep(0.25)
+    raise RuntimeError(f"{record.name} did not bind :{port} in {timeout:.0f}s; see {record.log}")
+
+
+def _wait_page(cdp_port: int, dev_server: str, record: procs.ProcRecord, timeout: float = 120) -> str:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not procs.is_alive(record):
+            raise RuntimeError(f"{record.name} exited; see {record.log}")
+        try:
+            targets = json.load(urllib.request.urlopen(f"http://127.0.0.1:{cdp_port}/json", timeout=2))
+        except OSError:
+            targets = []
+        for target in targets:
+            if target.get("type") == "page" and target.get("url", "").startswith(dev_server):
+                return target["webSocketDebuggerUrl"]
+        time.sleep(0.5)
+    raise RuntimeError(f"no renderer page on CDP :{cdp_port}; see {record.log}")
+
+
+def _prepare_leg(leg: dict, node_env: dict) -> dict:
+    tree = Path(leg["tree"])
+    log = paths.run_dir(leg["run"]) / "logs" / f"build-{leg['name']}.log"
+    started = time.monotonic()
+    python = trees.activate(tree)
+    timings = {"activate_s": round(time.monotonic() - started, 1), **trees.prepare_desktop(tree, node_env, log)}
+    return {**leg, "python": python, "electron": str(trees.electron_binary(tree)), "timings": timings}
+
+
+def _checkout_all(run: Run, legs: list[Named], machines: list[Named]) -> None:
+    rows = []
+    for leg in legs:
+        tree, sha = trees.checkout(f"leg-{paths.slug(leg.label)}", leg.spec)
+        rows.append({"run": run.id, "name": paths.slug(leg.label), "spec": leg.spec, "tree": str(tree), "sha": sha})
+    run.state["legs"] = rows
+    for index, machine in enumerate(machines):
+        if machine.spec == "HEAD":
+            tree, sha = Path(rows[-1]["tree"]), rows[-1]["sha"]
+        else:
+            tree, sha = trees.checkout(f"machine-{paths.slug(machine.spec)}", machine.spec)
+        run.state["machines"].append({"id": f"m{index + 1}-{paths.slug(machine.label)}", "label": machine.label,
+                                      "spec": machine.spec, "tree": str(tree), "sha": sha})
+    run.save()
+
+
+def _refuse_shared_slots(run: Run) -> None:
+    mine = {row["tree"] for row in run.state["legs"] + run.state["machines"]}
+    for other in live_runs():
+        theirs = {row["tree"] for row in other.state.get("legs", []) + other.state.get("machines", [])}
+        clash = sorted(mine & theirs & {str(p) for p in paths.trees_root().glob("*")})
+        if clash and other.id != run.id:
+            raise SystemExit(f"run {other.id} is live on {clash}; `down --run {other.id}` first")
+
+
+def _start_provider(run: Run) -> None:
+    port = run.state["provider_port"]
+    record = run.spawn("provider", [sys.executable, str(Path(__file__).with_name("fake_provider.py")), str(port),
+                                    str(run.dir / "requests.jsonl")], env=trees.clean_env(), cwd=run.dir)
+    _wait_listening(port, record, 20)
+
+
+def _spawn_machine(run: Run, leg: dict, machine: dict, python: str) -> procs.ProcRecord:
+    """One leg's copy of a machine: a backend trusts a single dev-renderer origin
+    (``HERMES_DESKTOP_DEV_SERVER``), so every leg dials machines of its own; that also keeps
+    one leg's clicks (update checks, chats) out of the other leg's evidence."""
+    dirs = seed.home_dirs(run.dir / "legs" / leg["name"] / "machines" / machine["id"])
+    seed.seed_home(dirs, run.state["provider_port"])
+    env = {**seed.isolated_env(dirs, get_hermes_home() / "tools"), "PYTHONPATH": machine["tree"],
+           "HERMES_DASHBOARD_SESSION_TOKEN": machine["token"], "HERMES_DESKTOP_DEV_SERVER": leg["dev_server"]}
+    tree, name = Path(machine["tree"]), f"{leg['name']}-{machine['id']}"
+    run.spawn(f"{name}-gateway", [python, "-m", "hermes_cli.main", "gateway", "run", "--force"], env=env, cwd=tree)
+    return run.spawn(f"{name}-serve", [python, "-m", "hermes_cli.main", "serve", "--isolated", "--skip-build",
+                                       "--host", "127.0.0.1", "--port", str(machine["port"])], env=env, cwd=tree)
+
+
+def _start_machines(run: Run, python: str) -> None:
+    started = [(machine["port"], _spawn_machine(run, leg, machine, python))
+               for leg in run.state["legs"] for machine in leg["machines"]]
+    for port, serve in started:
+        _wait_listening(port, serve, 120)
+
+
+def _electron_env(run: Run, leg: dict, node_env: dict) -> dict:
+    root = run.dir / "legs" / leg["name"]
+    dirs = seed.home_dirs(root)
+    seed.seed_home(dirs, run.state["provider_port"])
+    seed.seed_app_user_data(root / "ud", leg["machines"], WINDOW)
+    seed.link_install_record(dirs["hermes_home"], Path(leg["tree"]))
+    sock = paths.socket_dir(run.id) / leg["name"]
+    sock.mkdir(parents=True, exist_ok=True)
+    (root / "tmp").mkdir(exist_ok=True)
+    return {**seed.isolated_env(dirs, get_hermes_home() / "tools"), "PATH": node_env["PATH"],
+            "TMPDIR": str(sock), "HERMES_DESKTOP_TMPDIR": str(root / "tmp"),
+            "HERMES_DESKTOP_USER_DATA_DIR": str(root / "ud"), "HERMES_DESKTOP_IGNORE_EXISTING": "1",
+            "HERMES_DESKTOP_APP_NAME": f"HermesRig-{run.id}-{leg['name']}",
+            "HERMES_DESKTOP_HERMES_ROOT": leg["tree"], "HERMES_DESKTOP_PYTHON": leg["python"],
+            "HERMES_DESKTOP_DEV_SERVER": leg["dev_server"], "HERMES_DESKTOP_CDP_PORT": str(leg["cdp_port"])}
+
+
+def _start_leg(run: Run, leg: dict, node_env: dict) -> None:
+    desktop = Path(leg["tree"]) / "apps" / "desktop"
+    vite = run.spawn(f"{leg['name']}-vite", ["node", "node_modules/vite/bin/vite.js", "--host", "127.0.0.1", "--port",
+                                             str(leg["vite_port"]), "--strictPort", "--clearScreen", "false"],
+                     env={**node_env, "CHOKIDAR_USEPOLLING": "1"}, cwd=desktop)
+    _wait_listening(leg["vite_port"], vite, 60)
+    width, height = WINDOW
+    electron = run.spawn(f"{leg['name']}-electron", [
+        leg["electron"], ".", "--no-sandbox", f"--user-data-dir={run.dir / 'legs' / leg['name'] / 'ud'}",
+        "--ozone-platform=headless", f"--ozone-override-screen-size={width},{height}", "--disable-gpu",
+    ], env=_electron_env(run, leg, node_env), cwd=desktop)
+    leg["page_ws"] = _wait_page(leg["cdp_port"], leg["dev_server"], electron)
+
+
+def _assign_ports(run: Run) -> None:
+    taken = {port for other in live_runs() for port in other.state.get("ports", [])}
+    machines, legs = run.state["machines"], run.state["legs"]
+    ports = procs.allocate_ports(1 + len(legs) * (2 + len(machines)), taken)
+    run.state["ports"] = ports
+    run.state["provider_port"] = ports[0]
+    free = iter(ports[1:])
+    for leg in legs:
+        leg["vite_port"], leg["cdp_port"] = next(free), next(free)
+        leg["dev_server"] = f"http://127.0.0.1:{leg['vite_port']}"
+        leg["cdp"] = f"http://127.0.0.1:{leg['cdp_port']}"
+        leg["machines"] = [{**machine, "port": next(free), "token": secrets.token_hex(16)} for machine in machines]
+
+
+def up(legs: list[Named], machines: list[Named], machine_python: str | None) -> Run:
+    run_id = secrets.token_hex(3)
+    run = Run(run_id, {"run": run_id, "created": time.time(), "procs": [], "legs": [], "machines": [], "ports": [],
+                       "timings": {}})
+    run.dir.mkdir(parents=True)
+    (run.dir / "logs").mkdir()
+    paths.socket_dir(run_id).mkdir(mode=0o700)
+    started = time.monotonic()
+    try:
+        _checkout_all(run, legs, machines)
+        _refuse_shared_slots(run)
+        run.state["timings"]["checkout_s"] = round(time.monotonic() - started, 1)
+        node_env = trees.node_env()
+        with ThreadPoolExecutor(max_workers=len(legs)) as pool:
+            run.state["legs"] = list(pool.map(lambda leg: _prepare_leg(leg, node_env), run.state["legs"]))
+        run.state["timings"]["prepare_s"] = round(time.monotonic() - started, 1)
+        _assign_ports(run)
+        run.save()
+        _start_provider(run)
+        python = machine_python or trees.own_env_python()
+        _start_machines(run, python)
+        for leg in run.state["legs"]:
+            _start_leg(run, leg, node_env)
+        run.state["timings"]["up_s"] = round(time.monotonic() - started, 1)
+        run.save()
+    except BaseException:
+        down(run)
+        raise
+    return run
+
+
+def down(run: Run) -> dict:
+    """Stop this run's recorded roots newest-first (each root-first), sweep its tagged
+    stragglers, confirm its ports are free and delete the socket dir."""
+    for record in reversed(run.records()):
+        procs.stop_root_first(record, run.id)
+    swept = procs.sweep_tagged(run.id)
+    busy = procs.wait_ports_free(run.state.get("ports", []))
+    shutil.rmtree(paths.socket_dir(run.id), ignore_errors=True)
+    leftover = [r.pid for r in run.records() if procs.is_alive(r)] + procs.tagged_pids(run.id)
+    run.state["stopped"] = time.time()
+    run.save()
+    return {"run": run.id, "stopped": [r.pid for r in run.records()], "swept_tagged": swept,
+            "leftover_pids": leftover, "busy_ports": busy}
+
+
+def summary(run: Run) -> dict:
+    alive = {r.name: r.pid for r in run.records() if procs.is_alive(r)}
+    return {"run": run.id, "dir": str(run.dir), "provider_port": run.state.get("provider_port"),
+            "timings": run.state.get("timings"), "alive": alive,
+            "machines": [{k: m.get(k) for k in ("label", "spec", "sha", "tree")} for m in run.state["machines"]],
+            "legs": [{k: leg.get(k) for k in ("name", "spec", "sha", "tree", "dev_server", "cdp", "timings")}
+                     | {"machines": {m["label"]: f"http://127.0.0.1:{m['port']}" for m in leg.get("machines", [])}}
+                     for leg in run.state["legs"]]}
+
+
+def gc(days: float) -> dict:
+    """Drop cached trees unused for *days* and finished run dirs older than that."""
+    cutoff = time.time() - days * 86400
+    in_use = {row["tree"] for run in live_runs() for row in run.state.get("legs", []) + run.state.get("machines", [])}
+    removed_trees, removed_runs = [], []
+    for stamp in paths.trees_root().glob("*.used"):
+        tree = stamp.with_suffix("")
+        if stamp.stat().st_mtime < cutoff and str(tree) not in in_use:
+            trees.git("worktree", "remove", "--force", str(tree))
+            stamp.unlink()
+            removed_trees.append(str(tree))
+    trees.git("worktree", "prune")
+    live = {run.id for run in live_runs()}
+    for run in all_runs():
+        if run.id not in live and run.state.get("created", 0) < cutoff:
+            shutil.rmtree(run.dir)
+            removed_runs.append(run.id)
+    return {"removed_trees": removed_trees, "removed_runs": removed_runs}

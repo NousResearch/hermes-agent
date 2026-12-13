@@ -224,7 +224,7 @@ def _fetch_manifest(url: str, timeout: float, etag: str = "") -> FetchOutcome:
             return UNCHANGED
         logger.info("model catalog fetch failed (%s): %s", url, exc)
         return FAILED
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+    except (OSError, ValueError) as exc:
         logger.info("model catalog fetch failed (%s): %s", url, exc)
         return FAILED
     except Exception as exc:  # pragma: no cover — defensive
@@ -283,7 +283,7 @@ def _read_disk_cache() -> _DiskCopy | None:
         mtime = path.stat().st_mtime
         with open(path, encoding="utf-8-sig") as fh:
             data = json.load(fh)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
     validator = _parse_validator(data.pop(_VALIDATOR_KEY, None)) if isinstance(data, dict) else None
     return _DiskCopy(data, mtime, validator) if _validate_manifest(data) else None
@@ -509,7 +509,7 @@ def seed_cache_from_checkout(project_root: Path | str) -> bool:
         try:
             with open(src, encoding="utf-8-sig") as fh:
                 data = json.load(fh)
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError) as exc:
             logger.debug("model catalog seed from checkout skipped (%s): %s", src, exc)
             continue
         if not _validate_manifest(data):

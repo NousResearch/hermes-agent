@@ -367,7 +367,7 @@ describe('ErrorBoundary DOM desync recovery', () => {
     )
 
     box.error = null
-    act(() => vi.runOnlyPendingTimers())
+    void act(() => vi.runOnlyPendingTimers())
 
     expect(screen.getByText('recovered')).toBeTruthy()
     expect(screen.queryByText('scoped fallback')).toBeNull()
@@ -386,7 +386,7 @@ describe('ErrorBoundary DOM desync recovery', () => {
     )
 
     box.error = null
-    act(() => vi.runOnlyPendingTimers())
+    void act(() => vi.runOnlyPendingTimers())
 
     expect(screen.getByText('recovered')).toBeTruthy()
     expect(domRecoveryWarningCount(warnSpy.mock.calls)).toBe(1)
@@ -403,7 +403,7 @@ describe('ErrorBoundary DOM desync recovery', () => {
     )
 
     for (let attempt = 0; attempt < 4; attempt += 1) {
-      act(() => vi.runOnlyPendingTimers())
+      void act(() => vi.runOnlyPendingTimers())
     }
 
     expect(screen.getByText('scoped fallback')).toBeTruthy()
@@ -424,7 +424,7 @@ describe('ErrorBoundary DOM desync recovery', () => {
       </ErrorBoundary>
     )
 
-    act(() => vi.runAllTimers())
+    void act(() => vi.runAllTimers())
 
     expect(screen.getByText('scoped fallback')).toBeTruthy()
     expect(domRecoveryWarningCount(warnSpy.mock.calls)).toBe(0)
@@ -449,6 +449,7 @@ describe('ErrorBoundary DOM desync recovery', () => {
           return
         }
 
+        // eslint-disable-next-line no-restricted-globals -- the desync needs the live document
         const para = document.getElementById('para')
 
         if (!para) {
@@ -461,14 +462,18 @@ describe('ErrorBoundary DOM desync recovery', () => {
           return
         }
 
+        // eslint-disable-next-line no-restricted-globals -- the desync needs the live document
         const fragment = document.createDocumentFragment()
 
+        // eslint-disable-next-line no-restricted-globals -- the desync needs the live document
         fragment.appendChild(document.createTextNode('ta'))
+        // eslint-disable-next-line no-restricted-globals -- the desync needs the live document
         const mark = document.createElement('mark')
 
         mark.className = 'find-hit'
         mark.textContent = 'i'
         fragment.appendChild(mark)
+        // eslint-disable-next-line no-restricted-globals -- the desync needs the live document
         fragment.appendChild(document.createTextNode('l'))
         para.replaceChild(fragment, textNode)
       }, [version])

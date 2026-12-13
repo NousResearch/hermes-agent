@@ -26,9 +26,11 @@ import { ErrorBoundary } from '@/components/error-boundary'
 import { captureFindScope, performScopedFind, releaseFindScope } from './find-in-page-scope'
 
 function plantSurface(): HTMLElement {
+  // eslint-disable-next-line no-restricted-globals -- a real DOM surface is what the walker mutates
   const root = document.createElement('div')
 
   root.setAttribute('data-chat-surface', '')
+  // eslint-disable-next-line no-restricted-globals -- the surface must live in the live document
   document.body.appendChild(root)
 
   return root
@@ -37,6 +39,7 @@ function plantSurface(): HTMLElement {
 afterEach(() => {
   releaseFindScope()
   cleanup()
+  // eslint-disable-next-line no-restricted-globals -- the planted surface must leave the live document
   document.body.innerHTML = ''
   vi.restoreAllMocks()
 })

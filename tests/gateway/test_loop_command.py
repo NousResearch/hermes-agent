@@ -13,9 +13,8 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
-from hermes_cli import goals, loops
-
-
+from hermes_cli import loops
+from hermes_cli.goals import manager as goals
 class _FakeSessionEntry:
     session_id = "sid-gateway-loop"
 
@@ -218,8 +217,7 @@ async def test_failed_turn_with_text_never_drives_goal_or_until_judge(loop_env, 
     goal judge must not run on it (it burned the whole turn budget in seconds) and the /loop tick is
     released with no text, so a --until judge never grades it; the loop still reschedules."""
     from gateway.session_results import execution_result
-    from hermes_cli import goals
-
+    from hermes_cli.goals import manager as goals
     runner = _make_runner()
     await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI --until CI is green"))
     mgr = loops.LoopManager(session_id="sid-gateway-loop")

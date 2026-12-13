@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { I18nProvider } from '@/i18n'
+import { closeManualOnboarding } from '@/store/onboarding'
+import { clearPendingProviderOAuth, peekPendingProviderOAuth } from '@/store/onboarding'
 import { $routeRequest } from '@/store/recovery-requests'
 import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord } from '@/store/wake-word'
@@ -14,10 +16,12 @@ import { VoiceMenu } from './voice-menu'
 const BASE_WAKE = {
   available: true,
   enabled: false,
+  engineFailing: false,
   listening: false,
   notice: '',
   pending: false,
-  phrase: 'hey hermes'
+  phrase: 'hey hermes',
+  unheard: [], unsaved: '', unsavedIf: ''
 }
 
 beforeEach(() => {
@@ -28,6 +32,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  closeManualOnboarding()
   $routeRequest.set(null)
   $voiceLiveStatus.set(null)
   $wakeWord.set(BASE_WAKE)
@@ -74,8 +79,21 @@ describe('VoiceMenu wake-word feedback (HADESK-85)', () => {
 })
 
 describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
-  it('offers an enabled menu item opening Voice settings when live voice is unavailable', () => {
-    $voiceLiveStatus.set({ available: false, mode: 'chained', model: 'gpt-realtime', reason: 'Add OPENAI_API_KEY in settings', voice: 'alloy' })
+  it("opens each missing engine's own vendor key card, and says the live engines are not part of Nous", () => {
+    $voiceLiveStatus.set({
+      available: false,
+      engines: {
+        'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, source: null, voice: 'Kore' },
+        'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', source: null, voice: 'marin' },
+        'grok-live': { available: false, model: 'grok-voice-latest', reason: 'no xAI API key', source: null, voice: 'ara' }
+      },
+      greeting: true,
+      mode: 'chained',
+      model: '',
+      reason: null,
+      selected: 'chained',
+      voice: ''
+    })
     render(
       <I18nProvider configClient={null} initialLocale="en">
         <DropdownMenu open>
@@ -86,12 +104,91 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
       </I18nProvider>
     )
 
-    const reason = screen.getByText('Add OPENAI_API_KEY in settings')
-    const actionItem = reason.closest('[role="menuitem"]')
-    expect(actionItem).not.toBeNull()
-    expect(actionItem?.getAttribute('aria-disabled')).not.toBe('true')
+    const opened = (text: string) => {
+      const item = screen.getByText(text).closest('[role="menuitem"]')
+      expect(item?.getAttribute('aria-disabled')).not.toBe('true')
+      fireEvent.click(item!)
+      const url = new URL($routeRequest.get()!.path, 'app://hermes')
 
-    fireEvent.click(actionItem!)
-    expect($routeRequest.get()?.path).toBe('/settings?tab=config:voice&full=1')
+      return [url.pathname, url.searchParams.get('tab'), url.searchParams.get('pview'), url.searchParams.get('key')]
+    }
+
+    expect(opened('Grok Voice: sign in or add an xAI API key')).toEqual(['/settings', 'providers', 'keys', 'XAI_API_KEY'])
+    expect(opened('GPT-Live: sign in or add an OpenAI API key')).toEqual([
+      '/settings',
+      'providers',
+      'keys',
+      'OPENAI_API_KEY'
+    ])
+    // Gemini has its key: no row for it.
+    expect(screen.queryByText(/^Gemini Live: sign in/)).toBeNull()
+    expect(screen.getByText(/not on your Nous subscription/)).toBeTruthy()
+  })
+})
+
+describe('VoiceEngineRows Grok Voice sign-in', () => {
+  it('offers the xAI sign-in when Grok Voice has no credential', () => {
+    clearPendingProviderOAuth()
+    $voiceLiveStatus.set({
+      available: false,
+      engines: {
+        'grok-live': { available: false, model: 'grok-voice-latest', reason: 'no credential', source: null, voice: 'ara' }
+      },
+      greeting: true,
+      mode: 'chained',
+      model: '',
+      reason: null,
+      selected: 'chained',
+      voice: ''
+    })
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <DropdownMenu open>
+          <DropdownMenuContent>
+            <VoiceEngineRows disabled={false} />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </I18nProvider>
+    )
+
+    expect(screen.getByText('Grok Voice: sign in or add an xAI API key')).toBeTruthy()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Sign in with xAI' }))
+    expect(peekPendingProviderOAuth()).toBe('xai-oauth')
+    clearPendingProviderOAuth()
+  })
+})
+
+describe('VoiceEngineRows engine family', () => {
+  it('names the engine Auto picked and enables only the engines with a key', () => {
+    $voiceLiveStatus.set({
+      available: true,
+      engines: {
+        'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, source: null, voice: 'Laomedeia' },
+        'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', source: null, voice: 'marin' },
+        'grok-live': { available: true, model: 'grok-voice-latest', reason: null, source: null, voice: 'eve' }
+      },
+      greeting: true,
+      mode: 'grok-live',
+      model: 'grok-voice-latest',
+      reason: null,
+      selected: 'auto',
+      voice: 'eve'
+    })
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <DropdownMenu open>
+          <DropdownMenuContent>
+            <VoiceEngineRows disabled={false} />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </I18nProvider>
+    )
+
+    const auto = screen.getByRole('menuitemradio', { name: 'Auto — Grok Voice' })
+    expect(auto.getAttribute('aria-checked')).toBe('true')
+    const disabled = (name: RegExp) => screen.getByRole('menuitemradio', { name }).hasAttribute('data-disabled')
+    expect(disabled(/^GPT-Live/)).toBe(true)
+    expect(disabled(/^Grok Voice \(/)).toBe(false)
+    expect(disabled(/^Gemini Live/)).toBe(false)
   })
 })

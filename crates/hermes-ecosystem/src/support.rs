@@ -1,0 +1,270 @@
+//! Internal security, HTTP, digest, and atomic-I/O helpers shared by `hermes-ecosystem` modules.
+
+use std::net::SocketAddr;
+use std::path::{Component, Path};
+use std::time::Duration;
+
+use hermes_core::{HermesError, HermesResult, ensure_private_dir};
+use hermes_security::{Redactor, SsrfPolicy};
+use reqwest::redirect::Policy;
+use reqwest::{Client, Response};
+use url::{Host, Url};
+use uuid::Uuid;
+
+/// Default outbound HTTP timeout in seconds.
+pub(crate) const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 30;
+
+/// Maximum identifier length for skill/plugin slugs.
+pub(crate) const MAX_SLUG_LEN: usize = 64;
+
+/// Atomically write `bytes` to `path` with owner-only `0600` permissions on Unix.
+///
+/// Refuses symlink targets, ensures parent directories exist with `0700` permissions,
+/// creates a uniquely named temporary file directly with `0600` mode (no `0644 -> 0600`
+/// umask race), syncs it, and renames it into place.
+pub(crate) fn atomic_write_private(path: &Path, bytes: &[u8]) -> HermesResult<()> {
+    reject_symlink(path)?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_private_dir(parent)?;
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("state");
+    let tmp_name = format!(".{file_name}.tmp.{}", Uuid::new_v4());
+    let tmp_path = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => Path::new(&tmp_name).to_path_buf(),
+    };
+
+    if let Err(err) = write_private_new(&tmp_path, bytes) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(HermesError::Io(err));
+    }
+
+    Ok(())
+}
+
+/// Refuse `path` if it already exists as a symlink.
+pub(crate) fn reject_symlink(path: &Path) -> HermesResult<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(HermesError::Security(format!(
+            "refusing symlink target '{}'",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_private_new(path: &Path, bytes: &[u8]) -> HermesResult<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_private_new(path: &Path, bytes: &[u8]) -> HermesResult<()> {
+    use std::io::Write;
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// Validate `raw_url` against [`SsrfPolicy`] (including DNS resolution) and construct a
+/// [`reqwest::Client`] pinned to the validated socket addresses with `redirect::Policy::none()`.
+pub(crate) async fn resolve_and_build_client(
+    raw_url: &str,
+    allow_private: bool,
+    timeout_secs: u64,
+) -> HermesResult<(Url, Client)> {
+    let owned_url = raw_url.to_owned();
+    let (validated_url, pinned_addrs): (Url, Vec<SocketAddr>) =
+        tokio::task::spawn_blocking(move || {
+            SsrfPolicy::resolve_and_validate_url(&owned_url, allow_private)
+        })
+        .await
+        .map_err(|err| HermesError::Protocol(format!("URL resolution task failed: {err}")))??;
+
+    let mut builder = Client::builder().redirect(Policy::none());
+    if let Some(Host::Domain(domain)) = validated_url.host() {
+        builder = builder.resolve_to_addrs(domain, &pinned_addrs);
+    }
+    let client = builder
+        .timeout(Duration::from_secs(timeout_secs))
+        .user_agent(concat!("hermes-ecosystem/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|err| {
+            HermesError::Protocol(format!("HTTP client initialization failed: {err}"))
+        })?;
+
+    Ok((validated_url, client))
+}
+
+/// Reject any 3xx redirect response returned when `redirect::Policy::none()` is active.
+pub(crate) fn reject_redirect(response: &Response) -> HermesResult<()> {
+    if response.status().is_redirection() {
+        return Err(HermesError::Security(format!(
+            "HTTP redirect ({}) refused by redirect policy",
+            response.status()
+        )));
+    }
+    Ok(())
+}
+
+/// Read an HTTP response body while enforcing an upper byte limit (`max_bytes`).
+///
+/// Fails closed if `Content-Length` or the streamed payload exceeds `max_bytes`.
+pub(crate) async fn read_bounded_bytes(
+    mut response: Response,
+    max_bytes: usize,
+) -> HermesResult<Vec<u8>> {
+    if let Some(length) = response.content_length()
+        && length > max_bytes as u64
+    {
+        return Err(HermesError::Security(format!(
+            "response body size ({length} bytes) exceeds limit ({max_bytes} bytes)"
+        )));
+    }
+
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| HermesError::Protocol(format!("failed reading HTTP body: {err}")))?
+    {
+        let next_len = bytes.len().saturating_add(chunk.len());
+        if next_len > max_bytes {
+            return Err(HermesError::Security(format!(
+                "streamed response body exceeded limit ({max_bytes} bytes)"
+            )));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// Perform an SSRF-guarded, non-redirecting HTTP GET returning at most `max_bytes`.
+pub(crate) async fn http_get_bounded(
+    raw_url: &str,
+    allow_private: bool,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> HermesResult<Vec<u8>> {
+    let (url, client) = resolve_and_build_client(raw_url, allow_private, timeout_secs).await?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| HermesError::Protocol(format!("HTTP GET failed: {err}")))?;
+    reject_redirect(&response)?;
+    if !response.status().is_success() {
+        return Err(HermesError::Protocol(format!(
+            "HTTP GET failed with status {}",
+            response.status()
+        )));
+    }
+    read_bounded_bytes(response, max_bytes).await
+}
+
+/// Validate a 64-character hex SHA-256 string and return its normalized lowercase representation.
+pub(crate) fn normalize_sha256_hex(raw: &str) -> HermesResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(HermesError::Validation(format!(
+            "invalid SHA-256 hex digest (expected 64 hex chars, got {} chars)",
+            trimmed.len()
+        )));
+    }
+    Ok(trimmed.to_ascii_lowercase())
+}
+
+/// Verify that `bytes` match `expected_hex` using constant-time digest comparison.
+///
+/// Returns the computed lowercase SHA-256 hex digest on success.
+pub(crate) fn verify_sha256_hex(bytes: &[u8], expected_hex: &str) -> HermesResult<String> {
+    let expected = normalize_sha256_hex(expected_hex)?;
+    let actual = Redactor::sha256_hex(bytes);
+    if !Redactor::constant_time_eq(actual.as_bytes(), expected.as_bytes()) {
+        return Err(HermesError::Security(format!(
+            "SHA-256 digest mismatch: expected {expected}, computed {actual}"
+        )));
+    }
+    Ok(actual)
+}
+
+/// Validate a strict slug identifier (`[a-z0-9][a-z0-9_-]{0,63}`).
+pub(crate) fn validate_slug(value: &str, kind: &str) -> HermesResult<()> {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_SLUG_LEN {
+        return Err(HermesError::Validation(format!(
+            "{kind} name '{value}' must be 1..={MAX_SLUG_LEN} ASCII characters"
+        )));
+    }
+    let head_ok = bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit();
+    let tail_ok = bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_');
+    if !head_ok || !tail_ok {
+        return Err(HermesError::Validation(format!(
+            "invalid {kind} name '{value}': must match [a-z0-9][a-z0-9_-]*"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate a relative path string with no traversal, root/prefix, backslashes, or NUL bytes.
+pub(crate) fn validate_safe_relative_path(raw: &str, kind: &str) -> HermesResult<()> {
+    if raw.is_empty() || raw.contains('\0') || raw.contains('\\') {
+        return Err(HermesError::Security(format!(
+            "invalid {kind} relative path '{raw}'"
+        )));
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return Err(HermesError::Security(format!(
+            "{kind} path '{raw}' must be relative"
+        )));
+    }
+    let mut has_normal = false;
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => has_normal = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(HermesError::Security(format!(
+                    "{kind} path '{raw}' contains forbidden path traversal or root component"
+                )));
+            }
+        }
+    }
+    if !has_normal {
+        return Err(HermesError::Security(format!(
+            "{kind} path '{raw}' has no file component"
+        )));
+    }
+    Ok(())
+}

@@ -1,0 +1,436 @@
+//! JSONL evaluation suite loader, bounded-concurrency batch runner, and metric reporting.
+
+use std::future::Future;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use hermes_core::{HermesError, HermesResult};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+
+use crate::support::{atomic_write_private, reject_symlink};
+
+/// Default character limit for [`EvalResult::output_preview`].
+pub const DEFAULT_PREVIEW_MAX_CHARS: usize = 240;
+
+/// Single evaluation test case loaded from a JSONL evaluation suite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvalCase {
+    /// Unique identifier for this evaluation case.
+    pub id: String,
+    /// Prompt or input passed to the evaluation callback.
+    pub prompt: String,
+    /// Substrings that must all appear in the model/agent output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_contains: Vec<String>,
+    /// Optional regular expression that must match the output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_regex: Option<String>,
+    /// Optional categorization tags for filtering and slicing results.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+impl EvalCase {
+    /// Validate that this case has a non-empty `id` and a valid `expected_regex` (if present).
+    pub fn validate(&self) -> HermesResult<()> {
+        if self.id.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "eval case 'id' must not be empty".to_owned(),
+            ));
+        }
+        if let Some(pattern) = self.expected_regex.as_deref() {
+            let _ = Regex::new(pattern).map_err(|err| {
+                HermesError::Validation(format!(
+                    "eval case '{}' has invalid expected_regex '{pattern}': {err}",
+                    self.id
+                ))
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Evaluation outcome for one [`EvalCase`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvalResult {
+    /// Identifier of the evaluated [`EvalCase`].
+    pub case_id: String,
+    /// Whether all assertions succeeded without error.
+    pub passed: bool,
+    /// Wall-clock callback execution latency in milliseconds.
+    pub latency_ms: u64,
+    /// Normalized assertion score in `0.0..=1.0`.
+    pub score: f64,
+    /// UTF-8 safe bounded preview of the produced output.
+    pub output_preview: String,
+    /// Error description if the callback or regex check failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Aggregate evaluation metrics and per-case results for an evaluation batch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvalReport {
+    /// Total number of evaluated cases.
+    pub total: usize,
+    /// Number of cases that passed all checks.
+    pub passed: usize,
+    /// Number of cases that failed or errored.
+    pub failed: usize,
+    /// Fraction of passing cases in `0.0..=1.0` (`0.0` when `total == 0`).
+    pub pass_rate: f64,
+    /// Mean execution latency across all cases in milliseconds (`0.0` when `total == 0`).
+    pub avg_latency_ms: f64,
+    /// Ordered per-case results.
+    pub results: Vec<EvalResult>,
+}
+
+impl EvalReport {
+    /// Aggregate summary statistics from ordered [`EvalResult`] entries.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn from_results(results: Vec<EvalResult>) -> Self {
+        let total = results.len();
+        let passed = results.iter().filter(|res| res.passed).count();
+        let failed = total.saturating_sub(passed);
+        let pass_rate = if total == 0 {
+            0.0
+        } else {
+            passed as f64 / total as f64
+        };
+        let total_latency: u128 = results.iter().map(|res| u128::from(res.latency_ms)).sum();
+        let avg_latency_ms = if total == 0 {
+            0.0
+        } else {
+            total_latency as f64 / total as f64
+        };
+        Self {
+            total,
+            passed,
+            failed,
+            pass_rate,
+            avg_latency_ms,
+            results,
+        }
+    }
+
+    /// Atomically write the full [`EvalReport`] as pretty-printed JSON (`0600` permissions).
+    pub fn write_json(&self, path: &Path) -> HermesResult<()> {
+        let bytes = serde_json::to_vec_pretty(self)?;
+        atomic_write_private(path, &bytes)
+    }
+
+    /// Atomically write per-case [`EvalResult`] records as newline-delimited JSONL (`0600` permissions).
+    pub fn write_jsonl(&self, path: &Path) -> HermesResult<()> {
+        let mut buf = String::new();
+        for result in &self.results {
+            let line = serde_json::to_string(result)?;
+            buf.push_str(&line);
+            buf.push('\n');
+        }
+        atomic_write_private(path, buf.as_bytes())
+    }
+}
+
+/// Single-case and JSONL-suite evaluation engine.
+#[derive(Debug, Clone)]
+pub struct EvalRunner {
+    preview_max_chars: usize,
+    default_concurrency: usize,
+}
+
+impl Default for EvalRunner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EvalRunner {
+    /// Construct an [`EvalRunner`] with default preview truncation and concurrency (`4`).
+    pub const fn new() -> Self {
+        Self {
+            preview_max_chars: DEFAULT_PREVIEW_MAX_CHARS,
+            default_concurrency: 4,
+        }
+    }
+
+    /// Override the maximum preview length stored in [`EvalResult::output_preview`].
+    pub const fn with_preview_max_chars(mut self, max_chars: usize) -> Self {
+        self.preview_max_chars = max_chars;
+        self
+    }
+
+    /// Override the default batch concurrency used by [`EvalRunner::run_suite`].
+    pub fn with_concurrency(mut self, max_concurrency: usize) -> HermesResult<Self> {
+        if max_concurrency == 0 {
+            return Err(HermesError::Validation(
+                "eval concurrency must be >= 1".to_owned(),
+            ));
+        }
+        self.default_concurrency = max_concurrency;
+        Ok(self)
+    }
+
+    /// Parse newline-delimited JSONL evaluation cases from an in-memory string.
+    ///
+    /// Blank lines and `#`-prefixed comment lines are skipped cleanly.
+    pub fn parse_jsonl(raw: &str) -> HermesResult<Vec<EvalCase>> {
+        let mut cases = Vec::new();
+        for (idx, line) in raw.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let case: EvalCase = serde_json::from_str(trimmed).map_err(|err| {
+                HermesError::Serialization(format!(
+                    "failed parsing eval JSONL line {}: {err}",
+                    idx + 1
+                ))
+            })?;
+            case.validate()?;
+            cases.push(case);
+        }
+        Ok(cases)
+    }
+
+    /// Load and validate a JSONL evaluation suite from disk (refusing symlinks).
+    pub fn load_jsonl(path: &Path) -> HermesResult<Vec<EvalCase>> {
+        reject_symlink(path)?;
+        let raw = std::fs::read_to_string(path)?;
+        Self::parse_jsonl(&raw)
+    }
+
+    /// Score a candidate output string against an [`EvalCase`]'s assertions.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn evaluate_output(
+        &self,
+        case: &EvalCase,
+        output: &str,
+        latency_ms: u64,
+    ) -> HermesResult<EvalResult> {
+        let mut total_checks: usize = 0;
+        let mut matched_checks: usize = 0;
+
+        for expected in &case.expected_contains {
+            total_checks += 1;
+            if output.contains(expected.as_str()) {
+                matched_checks += 1;
+            }
+        }
+
+        if let Some(pattern) = case.expected_regex.as_deref() {
+            total_checks += 1;
+            let regex = Regex::new(pattern).map_err(|err| {
+                HermesError::Validation(format!(
+                    "eval case '{}' has invalid regex '{pattern}': {err}",
+                    case.id
+                ))
+            })?;
+            if regex.is_match(output) {
+                matched_checks += 1;
+            }
+        }
+
+        let (passed, score) = if total_checks == 0 {
+            (true, 1.0)
+        } else {
+            (
+                matched_checks == total_checks,
+                matched_checks as f64 / total_checks as f64,
+            )
+        };
+
+        Ok(EvalResult {
+            case_id: case.id.clone(),
+            passed,
+            latency_ms,
+            score,
+            output_preview: truncate_preview(output, self.preview_max_chars),
+            error: None,
+        })
+    }
+
+    /// Execute one [`EvalCase`] against an asynchronous evaluation callback and measure latency.
+    pub async fn run_case<F, Fut>(&self, case: &EvalCase, callback: F) -> EvalResult
+    where
+        F: FnOnce(EvalCase) -> Fut,
+        Fut: Future<Output = HermesResult<String>>,
+    {
+        let started = Instant::now();
+        let outcome = callback(case.clone()).await;
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        match outcome {
+            Ok(output) => match self.evaluate_output(case, &output, latency_ms) {
+                Ok(result) => result,
+                Err(err) => EvalResult {
+                    case_id: case.id.clone(),
+                    passed: false,
+                    latency_ms,
+                    score: 0.0,
+                    output_preview: truncate_preview(&output, self.preview_max_chars),
+                    error: Some(err.to_string()),
+                },
+            },
+            Err(err) => EvalResult {
+                case_id: case.id.clone(),
+                passed: false,
+                latency_ms,
+                score: 0.0,
+                output_preview: String::new(),
+                error: Some(err.to_string()),
+            },
+        }
+    }
+
+    /// Run a suite of cases using [`BatchRunner`] with this runner's configured concurrency.
+    pub async fn run_suite<F, Fut>(
+        &self,
+        cases: Vec<EvalCase>,
+        callback: Arc<F>,
+    ) -> HermesResult<EvalReport>
+    where
+        F: Fn(EvalCase) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HermesResult<String>> + Send + 'static,
+    {
+        let batch = BatchRunner::new(self.default_concurrency)?
+            .with_preview_max_chars(self.preview_max_chars);
+        batch.run(cases, callback).await
+    }
+}
+
+/// Bounded-concurrency asynchronous batch evaluator powered by [`tokio::sync::Semaphore`].
+#[derive(Debug, Clone)]
+pub struct BatchRunner {
+    max_concurrency: usize,
+    preview_max_chars: usize,
+}
+
+impl BatchRunner {
+    /// Construct a [`BatchRunner`] permitting at most `max_concurrency` in-flight evaluations.
+    pub fn new(max_concurrency: usize) -> HermesResult<Self> {
+        if max_concurrency == 0 {
+            return Err(HermesError::Validation(
+                "batch runner max_concurrency must be >= 1".to_owned(),
+            ));
+        }
+        Ok(Self {
+            max_concurrency,
+            preview_max_chars: DEFAULT_PREVIEW_MAX_CHARS,
+        })
+    }
+
+    /// Configured concurrency ceiling.
+    pub const fn max_concurrency(&self) -> usize {
+        self.max_concurrency
+    }
+
+    /// Override maximum output preview length captured per result.
+    pub const fn with_preview_max_chars(mut self, max_chars: usize) -> Self {
+        self.preview_max_chars = max_chars;
+        self
+    }
+
+    /// Execute `cases` with at most `max_concurrency` concurrent callbacks, preserving original
+    /// input ordering in [`EvalReport::results`].
+    pub async fn run<F, Fut>(
+        &self,
+        cases: Vec<EvalCase>,
+        callback: Arc<F>,
+    ) -> HermesResult<EvalReport>
+    where
+        F: Fn(EvalCase) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HermesResult<String>> + Send + 'static,
+    {
+        for case in &cases {
+            case.validate()?;
+        }
+
+        let total = cases.len();
+        if total == 0 {
+            return Ok(EvalReport::from_results(Vec::new()));
+        }
+
+        let semaphore = Arc::new(Semaphore::new(self.max_concurrency));
+        let preview_max_chars = self.preview_max_chars;
+        let mut join_set: JoinSet<(usize, EvalResult)> = JoinSet::new();
+
+        for (index, case) in cases.into_iter().enumerate() {
+            let permit_sem = Arc::clone(&semaphore);
+            let cb = Arc::clone(&callback);
+            let runner = EvalRunner::new().with_preview_max_chars(preview_max_chars);
+
+            join_set.spawn(async move {
+                let Ok(_permit) = permit_sem.acquire_owned().await else {
+                    return (
+                        index,
+                        EvalResult {
+                            case_id: case.id,
+                            passed: false,
+                            latency_ms: 0,
+                            score: 0.0,
+                            output_preview: String::new(),
+                            error: Some("evaluation semaphore closed unexpectedly".to_owned()),
+                        },
+                    );
+                };
+                let result = runner.run_case(&case, move |c| cb(c)).await;
+                (index, result)
+            });
+        }
+
+        let mut ordered: Vec<Option<EvalResult>> = vec![None; total];
+        while let Some(joined) = join_set.join_next().await {
+            let (index, result) = joined.map_err(|err| {
+                HermesError::Tool(format!(
+                    "evaluation worker task panicked or cancelled: {err}"
+                ))
+            })?;
+            if let Some(slot) = ordered.get_mut(index) {
+                *slot = Some(result);
+            }
+        }
+
+        let results: Vec<EvalResult> = ordered.into_iter().flatten().collect();
+        Ok(EvalReport::from_results(results))
+    }
+
+    /// Load a JSONL suite from `suite_path`, execute all cases, and optionally write JSON/JSONL reports.
+    pub async fn run_jsonl_file<F, Fut>(
+        &self,
+        suite_path: &Path,
+        callback: Arc<F>,
+        json_report_path: Option<&Path>,
+        jsonl_report_path: Option<&Path>,
+    ) -> HermesResult<EvalReport>
+    where
+        F: Fn(EvalCase) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HermesResult<String>> + Send + 'static,
+    {
+        let cases = EvalRunner::load_jsonl(suite_path)?;
+        let report = self.run(cases, callback).await?;
+        if let Some(path) = json_report_path {
+            report.write_json(path)?;
+        }
+        if let Some(path) = jsonl_report_path {
+            report.write_jsonl(path)?;
+        }
+        Ok(report)
+    }
+}
+
+fn truncate_preview(output: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut chars = output.chars();
+    let preview: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{preview}...")
+    } else {
+        preview
+    }
+}

@@ -1,0 +1,743 @@
+//! OAuth 2.0 PKCE (RFC 7636) and Device Authorization Grant (RFC 8628) client with
+//! `Zeroizing` secret handling, SSRF guards, and `SecretScope` persistence.
+
+use std::fmt;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Utc};
+use hermes_core::{HermesError, HermesResult, SecretScope};
+use hermes_security::{Redactor, SsrfPolicy};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use url::Url;
+use zeroize::Zeroizing;
+
+use crate::support::{
+    DEFAULT_HTTP_TIMEOUT_SECS, read_bounded_bytes, reject_redirect, resolve_and_build_client,
+};
+
+/// PKCE code challenge method (always SHA-256 per RFC 7636).
+pub const PKCE_METHOD_S256: &str = "S256";
+
+/// Default expiration leeway in seconds when checking whether a token should be refreshed.
+pub const DEFAULT_EXPIRY_LEEWAY_SECS: i64 = 30;
+
+/// Maximum OAuth JSON response body size (256 KiB).
+pub const MAX_OAUTH_RESPONSE_BYTES: usize = 256 * 1024;
+
+/// Default RFC 8628 device flow polling interval in seconds.
+const DEFAULT_DEVICE_POLL_INTERVAL_SECS: u64 = 5;
+
+/// RFC 8628 `slow_down` increment in seconds.
+const DEVICE_SLOW_DOWN_INCREMENT_SECS: u64 = 5;
+
+/// RFC 7636 PKCE verifier and S256 challenge pair.
+///
+/// The `verifier` is held in [`Zeroizing<String>`] and redacted from [`fmt::Debug`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct PkceChallenge {
+    /// High-entropy PKCE `code_verifier` (43..=128 URL-safe characters), zeroized on drop.
+    pub verifier: Zeroizing<String>,
+    /// Base64url-encoded SHA-256 `code_challenge`.
+    pub challenge: String,
+    /// Challenge method (`"S256"`).
+    pub method: String,
+}
+
+impl fmt::Debug for PkceChallenge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PkceChallenge")
+            .field("verifier", &"[REDACTED]")
+            .field("challenge", &self.challenge)
+            .field("method", &self.method)
+            .finish()
+    }
+}
+
+impl PkceChallenge {
+    /// Generate a cryptographically random 32-byte PKCE verifier and its S256 challenge.
+    pub fn generate() -> Self {
+        let mut entropy = [0_u8; 32];
+        rand::rng().fill_bytes(&mut entropy);
+        let verifier = URL_SAFE_NO_PAD.encode(entropy);
+        let challenge = compute_s256_challenge(&verifier);
+        Self {
+            verifier: Zeroizing::new(verifier),
+            challenge,
+            method: PKCE_METHOD_S256.to_owned(),
+        }
+    }
+
+    /// Construct a PKCE challenge from an explicit verifier string (validated per RFC 7636 §4.1).
+    pub fn from_verifier(verifier: impl Into<String>) -> HermesResult<Self> {
+        let verifier = verifier.into();
+        let len = verifier.len();
+        if !(43..=128).contains(&len) {
+            return Err(HermesError::Validation(format!(
+                "PKCE verifier length must be 43..=128 bytes, got {len}"
+            )));
+        }
+        if !verifier
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+        {
+            return Err(HermesError::Validation(
+                "PKCE verifier contains characters outside RFC 7636 unreserved set".to_owned(),
+            ));
+        }
+        let challenge = compute_s256_challenge(&verifier);
+        Ok(Self {
+            verifier: Zeroizing::new(verifier),
+            challenge,
+            method: PKCE_METHOD_S256.to_owned(),
+        })
+    }
+
+    /// Access the PKCE `code_verifier` secret string.
+    pub fn verifier(&self) -> &str {
+        self.verifier.as_str()
+    }
+
+    /// Access the derived S256 `code_challenge`.
+    pub fn challenge(&self) -> &str {
+        &self.challenge
+    }
+
+    /// Access the PKCE challenge method (`"S256"`).
+    pub fn method(&self) -> &str {
+        &self.method
+    }
+}
+
+fn compute_s256_challenge(verifier: &str) -> String {
+    let digest = Sha256::digest(verifier.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest)
+}
+
+/// Configuration for an OAuth 2.0 provider.
+///
+/// Every endpoint URL (`authorize_url`, `token_url`, `device_authorization_url`, and
+/// `redirect_uri`) is validated against [`SsrfPolicy`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthConfig {
+    /// Logical provider name (used to derive `SecretScope` keys, e.g. `"github"`, `"openai"`).
+    pub provider: String,
+    /// OAuth 2.0 authorization endpoint URL.
+    pub authorize_url: String,
+    /// OAuth 2.0 token endpoint URL.
+    pub token_url: String,
+    /// Optional RFC 8628 device authorization endpoint URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_authorization_url: Option<String>,
+    /// Public OAuth client identifier.
+    pub client_id: String,
+    /// Requested OAuth scopes.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// Optional redirect URI for authorization-code flows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+}
+
+impl OAuthConfig {
+    /// Validate provider identifier, client ID, and all configured URLs under [`SsrfPolicy`].
+    pub fn validate(&self, allow_private: bool) -> HermesResult<()> {
+        validate_provider_name(&self.provider)?;
+        if self.client_id.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "OAuth client_id must not be empty".to_owned(),
+            ));
+        }
+        let _ = SsrfPolicy::validate_url(&self.authorize_url, allow_private)?;
+        let _ = SsrfPolicy::validate_url(&self.token_url, allow_private)?;
+        if let Some(device_url) = self.device_authorization_url.as_deref() {
+            let _ = SsrfPolicy::validate_url(device_url, allow_private)?;
+        }
+        if let Some(redirect) = self.redirect_uri.as_deref() {
+            let _ = SsrfPolicy::validate_url(redirect, allow_private)?;
+        }
+        Ok(())
+    }
+}
+
+/// Response from an RFC 8628 Device Authorization endpoint.
+///
+/// `device_code` is stored in [`Zeroizing<String>`] and redacted from [`fmt::Debug`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct DeviceCodeResponse {
+    /// Secret device verification code used to poll the token endpoint.
+    pub device_code: Zeroizing<String>,
+    /// Short user-facing verification code entered in the browser.
+    pub user_code: String,
+    /// Verification URL presented to the user.
+    pub verification_uri: String,
+    /// Optional verification URL with `user_code` pre-populated.
+    pub verification_uri_complete: Option<String>,
+    /// Lifetime of `device_code` and `user_code` in seconds.
+    pub expires_in: u64,
+    /// Minimum polling interval in seconds recommended by the server.
+    pub interval: u64,
+}
+
+impl fmt::Debug for DeviceCodeResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceCodeResponse")
+            .field("device_code", &"[REDACTED]")
+            .field("user_code", &self.user_code)
+            .field("verification_uri", &self.verification_uri)
+            .field("verification_uri_complete", &self.verification_uri_complete)
+            .field("expires_in", &self.expires_in)
+            .field("interval", &self.interval)
+            .finish()
+    }
+}
+
+/// OAuth 2.0 token bundle with redacted [`fmt::Debug`] and zeroized token storage.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OAuthTokenSet {
+    /// Bearer access token, zeroized on drop.
+    pub access_token: Zeroizing<String>,
+    /// Optional refresh token, zeroized on drop.
+    pub refresh_token: Option<Zeroizing<String>>,
+    /// Token type reported by the authorization server (typically `"Bearer"`).
+    pub token_type: String,
+    /// Granted scope string, if returned.
+    pub scope: Option<String>,
+    /// UTC expiry instant computed from `expires_in`, if returned.
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+impl fmt::Debug for OAuthTokenSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthTokenSet")
+            .field("access_token", &"[REDACTED]")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("token_type", &self.token_type)
+            .field("scope", &self.scope)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+impl OAuthTokenSet {
+    /// Returns `true` if the token has an expiry timestamp and is expired (or within
+    /// [`DEFAULT_EXPIRY_LEEWAY_SECS`] of expiry) relative to `Utc::now()`.
+    pub fn is_expired(&self) -> bool {
+        self.is_expired_at(Utc::now(), DEFAULT_EXPIRY_LEEWAY_SECS)
+    }
+
+    /// Deterministic expiry check relative to `now` with configurable `leeway_secs`.
+    pub fn is_expired_at(&self, now: DateTime<Utc>, leeway_secs: i64) -> bool {
+        let Some(expires_at) = self.expires_at else {
+            return false;
+        };
+        let threshold = now + chrono::Duration::seconds(leeway_secs.max(0));
+        expires_at <= threshold
+    }
+}
+
+/// Prepared PKCE authorization request with CSRF `state` and verifier bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorizationRequest {
+    /// Full provider authorize URL including PKCE `code_challenge` and CSRF `state`.
+    pub url: Url,
+    /// Random CSRF state token that must match the callback's `state` parameter.
+    pub state: String,
+    /// Associated PKCE verifier/challenge pair.
+    pub pkce: PkceChallenge,
+}
+
+#[derive(Deserialize)]
+struct WireDeviceCodeResponse {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    #[serde(default)]
+    verification_uri_complete: Option<String>,
+    expires_in: u64,
+    #[serde(default = "default_device_interval")]
+    interval: u64,
+}
+
+const fn default_device_interval() -> u64 {
+    DEFAULT_DEVICE_POLL_INTERVAL_SECS
+}
+
+#[derive(Deserialize)]
+struct WireTokenResponse {
+    access_token: String,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default = "default_token_type")]
+    token_type: String,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    expires_in: Option<i64>,
+}
+
+fn default_token_type() -> String {
+    "Bearer".to_owned()
+}
+
+#[derive(Deserialize)]
+struct WireOAuthError {
+    error: String,
+    #[serde(default)]
+    error_description: Option<String>,
+}
+
+/// Hardened OAuth 2.0 client supporting PKCE code exchange, RFC 8628 device flows,
+/// token refresh, and [`SecretScope`] persistence.
+#[derive(Debug, Clone)]
+pub struct OAuthClient {
+    config: OAuthConfig,
+    allow_private: bool,
+    timeout_secs: u64,
+}
+
+impl OAuthClient {
+    /// Construct an OAuth client with strict public-only SSRF enforcement (`allow_private = false`).
+    pub fn new(config: OAuthConfig) -> HermesResult<Self> {
+        Self::new_with_allow_private(config, false)
+    }
+
+    /// Construct an OAuth client with explicit control over private/loopback SSRF allowance
+    /// (intended for loopback mock-server tests or explicitly trusted local IdPs).
+    pub fn new_with_allow_private(config: OAuthConfig, allow_private: bool) -> HermesResult<Self> {
+        config.validate(allow_private)?;
+        Ok(Self {
+            config,
+            allow_private,
+            timeout_secs: DEFAULT_HTTP_TIMEOUT_SECS,
+        })
+    }
+
+    /// Access the validated [`OAuthConfig`].
+    pub fn config(&self) -> &OAuthConfig {
+        &self.config
+    }
+
+    /// Build a PKCE S256 authorization URL with a fresh random CSRF `state` token.
+    pub fn build_authorize_request(&self) -> HermesResult<AuthorizationRequest> {
+        let mut url = SsrfPolicy::validate_url(&self.config.authorize_url, self.allow_private)?;
+        let pkce = PkceChallenge::generate();
+        let state = generate_csrf_state();
+
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("response_type", "code");
+            query.append_pair("client_id", &self.config.client_id);
+            if let Some(redirect_uri) = self.config.redirect_uri.as_deref() {
+                query.append_pair("redirect_uri", redirect_uri);
+            }
+            if !self.config.scopes.is_empty() {
+                query.append_pair("scope", &self.config.scopes.join(" "));
+            }
+            query.append_pair("state", &state);
+            query.append_pair("code_challenge", pkce.challenge());
+            query.append_pair("code_challenge_method", pkce.method());
+        }
+
+        Ok(AuthorizationRequest { url, state, pkce })
+    }
+
+    /// Verify that the callback's `returned_state` matches `expected_state` in constant time.
+    pub fn verify_state(expected_state: &str, returned_state: &str) -> HermesResult<()> {
+        if expected_state.is_empty() || returned_state.is_empty() {
+            return Err(HermesError::Security(
+                "OAuth CSRF state parameter must not be empty".to_owned(),
+            ));
+        }
+        if !Redactor::constant_time_eq(expected_state.as_bytes(), returned_state.as_bytes()) {
+            return Err(HermesError::Security(
+                "OAuth CSRF state mismatch — possible cross-site request forgery".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Exchange an authorization `code` for an [`OAuthTokenSet`] after verifying CSRF `state`.
+    pub async fn exchange_code(
+        &self,
+        code: &str,
+        expected_state: &str,
+        returned_state: &str,
+        pkce: &PkceChallenge,
+    ) -> HermesResult<OAuthTokenSet> {
+        Self::verify_state(expected_state, returned_state)?;
+        if code.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "OAuth authorization code must not be empty".to_owned(),
+            ));
+        }
+
+        let mut form: Vec<(&str, &str)> = vec![
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("client_id", &self.config.client_id),
+            ("code_verifier", pkce.verifier()),
+        ];
+        if let Some(redirect_uri) = self.config.redirect_uri.as_deref() {
+            form.push(("redirect_uri", redirect_uri));
+        }
+
+        let (status, body) = self.post_form(&self.config.token_url, &form).await?;
+        parse_token_response(status, &body, None)
+    }
+
+    /// Initiate an RFC 8628 Device Authorization flow and return the user/device code bundle.
+    pub async fn start_device_flow(&self) -> HermesResult<DeviceCodeResponse> {
+        let Some(device_url) = self.config.device_authorization_url.as_deref() else {
+            return Err(HermesError::Config(format!(
+                "OAuth provider '{}' has no device_authorization_url configured",
+                self.config.provider
+            )));
+        };
+
+        let scope_str = self.config.scopes.join(" ");
+        let mut form: Vec<(&str, &str)> = vec![("client_id", &self.config.client_id)];
+        if !scope_str.is_empty() {
+            form.push(("scope", &scope_str));
+        }
+
+        let (status, body) = self.post_form(device_url, &form).await?;
+        if !status.is_success() {
+            return Err(parse_oauth_error(status, &body));
+        }
+        let wire: WireDeviceCodeResponse = serde_json::from_slice(&body)?;
+        if wire.device_code.is_empty() || wire.user_code.is_empty() {
+            return Err(HermesError::Protocol(
+                "device authorization response missing device_code or user_code".to_owned(),
+            ));
+        }
+        Ok(DeviceCodeResponse {
+            device_code: Zeroizing::new(wire.device_code),
+            user_code: wire.user_code,
+            verification_uri: wire.verification_uri,
+            verification_uri_complete: wire.verification_uri_complete,
+            expires_in: wire.expires_in,
+            interval: wire.interval.max(1),
+        })
+    }
+
+    /// Poll the token endpoint for an RFC 8628 device flow until a token is granted,
+    /// handling `authorization_pending` and `slow_down` per RFC 8628 §3.5.
+    ///
+    /// Pass `poll_interval_override` (e.g. `Some(Duration::from_millis(5))`) in tests to avoid
+    /// multi-second sleeps while still exercising `slow_down` backoff behavior.
+    pub async fn poll_device_token(
+        &self,
+        device: &DeviceCodeResponse,
+        max_attempts: usize,
+        poll_interval_override: Option<Duration>,
+    ) -> HermesResult<OAuthTokenSet> {
+        if max_attempts == 0 {
+            return Err(HermesError::Validation(
+                "device flow max_attempts must be >= 1".to_owned(),
+            ));
+        }
+
+        let mut interval =
+            poll_interval_override.unwrap_or_else(|| Duration::from_secs(device.interval.max(1)));
+        let slow_down_step = poll_interval_override.map_or_else(
+            || Duration::from_secs(DEVICE_SLOW_DOWN_INCREMENT_SECS),
+            |base| base.max(Duration::from_millis(1)),
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(device.expires_in.max(1));
+
+        let form: [(&str, &str); 3] = [
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ("device_code", device.device_code.as_str()),
+            ("client_id", &self.config.client_id),
+        ];
+
+        for attempt in 0..max_attempts {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(HermesError::Timeout(
+                    "OAuth device authorization code expired before completion".to_owned(),
+                ));
+            }
+
+            let (status, body) = self.post_form(&self.config.token_url, &form).await?;
+            if status.is_success() {
+                return parse_token_response(status, &body, None);
+            }
+
+            if let Ok(err_payload) = serde_json::from_slice::<WireOAuthError>(&body) {
+                match err_payload.error.as_str() {
+                    "authorization_pending" => {
+                        if attempt + 1 < max_attempts {
+                            tokio::time::sleep(interval).await;
+                        }
+                        continue;
+                    }
+                    "slow_down" => {
+                        interval = interval.saturating_add(slow_down_step);
+                        if attempt + 1 < max_attempts {
+                            tokio::time::sleep(interval).await;
+                        }
+                        continue;
+                    }
+                    "access_denied" => {
+                        return Err(HermesError::Security(
+                            "OAuth device authorization denied by user".to_owned(),
+                        ));
+                    }
+                    "expired_token" => {
+                        return Err(HermesError::Timeout(
+                            "OAuth device authorization code expired".to_owned(),
+                        ));
+                    }
+                    other => {
+                        let desc = err_payload.error_description.unwrap_or_default();
+                        return Err(HermesError::Protocol(format!(
+                            "OAuth device token error '{other}': {desc}"
+                        )));
+                    }
+                }
+            }
+
+            return Err(HermesError::Protocol(format!(
+                "OAuth device token polling failed with status {status}"
+            )));
+        }
+
+        Err(HermesError::Timeout(format!(
+            "OAuth device polling exhausted {max_attempts} attempts without authorization"
+        )))
+    }
+
+    /// Refresh an [`OAuthTokenSet`] using its `refresh_token`.
+    ///
+    /// Preserves the existing `refresh_token` if the provider omits a rotated one.
+    pub async fn refresh_token(&self, current: &OAuthTokenSet) -> HermesResult<OAuthTokenSet> {
+        let Some(refresh) = current.refresh_token.as_ref() else {
+            return Err(HermesError::Validation(format!(
+                "cannot refresh OAuth token for '{}': no refresh_token present",
+                self.config.provider
+            )));
+        };
+        if refresh.is_empty() {
+            return Err(HermesError::Validation(format!(
+                "cannot refresh OAuth token for '{}': refresh_token is empty",
+                self.config.provider
+            )));
+        }
+
+        let scope_str = self.config.scopes.join(" ");
+        let mut form: Vec<(&str, &str)> = vec![
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh.as_str()),
+            ("client_id", &self.config.client_id),
+        ];
+        if !scope_str.is_empty() {
+            form.push(("scope", &scope_str));
+        }
+
+        let (status, body) = self.post_form(&self.config.token_url, &form).await?;
+        parse_token_response(status, &body, current.refresh_token.clone())
+    }
+
+    /// Persist `tokens` for this client's provider into a profile-scoped [`SecretScope`].
+    pub fn save_tokens(&self, tokens: &OAuthTokenSet, scope: &mut SecretScope) -> HermesResult<()> {
+        persist_tokens(&self.config.provider, tokens, scope)
+    }
+
+    /// Load previously persisted tokens for this client's provider from [`SecretScope`].
+    pub fn load_tokens(&self, scope: &SecretScope) -> HermesResult<Option<OAuthTokenSet>> {
+        load_tokens(&self.config.provider, scope)
+    }
+
+    /// Remove persisted tokens for this client's provider from [`SecretScope`].
+    pub fn clear_tokens(&self, scope: &mut SecretScope) -> HermesResult<()> {
+        clear_tokens(&self.config.provider, scope)
+    }
+
+    async fn post_form(
+        &self,
+        raw_url: &str,
+        form: &[(&str, &str)],
+    ) -> HermesResult<(reqwest::StatusCode, Vec<u8>)> {
+        let (url, client) =
+            resolve_and_build_client(raw_url, self.allow_private, self.timeout_secs).await?;
+        let response = client
+            .post(url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .form(form)
+            .send()
+            .await
+            .map_err(|err| HermesError::Protocol(format!("OAuth HTTP POST failed: {err}")))?;
+        reject_redirect(&response)?;
+        let status = response.status();
+        let body = read_bounded_bytes(response, MAX_OAUTH_RESPONSE_BYTES).await?;
+        Ok((status, body))
+    }
+}
+
+/// Persist an [`OAuthTokenSet`] under provider-namespaced keys inside [`SecretScope`].
+pub fn persist_tokens(
+    provider: &str,
+    tokens: &OAuthTokenSet,
+    scope: &mut SecretScope,
+) -> HermesResult<()> {
+    let prefix = provider_env_prefix(provider)?;
+    scope.set(
+        &format!("{prefix}_ACCESS_TOKEN"),
+        tokens.access_token.as_str(),
+    )?;
+    scope.set(&format!("{prefix}_TOKEN_TYPE"), &tokens.token_type)?;
+    if let Some(refresh) = tokens.refresh_token.as_ref() {
+        scope.set(&format!("{prefix}_REFRESH_TOKEN"), refresh.as_str())?;
+    } else {
+        scope.remove(&format!("{prefix}_REFRESH_TOKEN"));
+    }
+    if let Some(granted_scope) = tokens.scope.as_deref() {
+        scope.set(&format!("{prefix}_SCOPE"), granted_scope)?;
+    } else {
+        scope.remove(&format!("{prefix}_SCOPE"));
+    }
+    if let Some(expires_at) = tokens.expires_at {
+        scope.set(&format!("{prefix}_EXPIRES_AT"), expires_at.to_rfc3339())?;
+    } else {
+        scope.remove(&format!("{prefix}_EXPIRES_AT"));
+    }
+    Ok(())
+}
+
+/// Load a provider's [`OAuthTokenSet`] from [`SecretScope`], returning `None` if absent.
+pub fn load_tokens(provider: &str, scope: &SecretScope) -> HermesResult<Option<OAuthTokenSet>> {
+    let prefix = provider_env_prefix(provider)?;
+    let Some(access_token) = scope.get(&format!("{prefix}_ACCESS_TOKEN")) else {
+        return Ok(None);
+    };
+    let refresh_token = scope.get(&format!("{prefix}_REFRESH_TOKEN"));
+    let token_type = scope
+        .get(&format!("{prefix}_TOKEN_TYPE"))
+        .map_or_else(default_token_type, |val| val.as_str().to_owned());
+    let granted_scope = scope
+        .get(&format!("{prefix}_SCOPE"))
+        .map(|val| val.as_str().to_owned());
+    let expires_at = match scope.get(&format!("{prefix}_EXPIRES_AT")) {
+        Some(raw) => {
+            let parsed = DateTime::parse_from_rfc3339(raw.as_str()).map_err(|err| {
+                HermesError::Config(format!(
+                    "invalid stored OAuth expiry timestamp for '{provider}': {err}"
+                ))
+            })?;
+            Some(parsed.with_timezone(&Utc))
+        }
+        None => None,
+    };
+
+    Ok(Some(OAuthTokenSet {
+        access_token,
+        refresh_token,
+        token_type,
+        scope: granted_scope,
+        expires_at,
+    }))
+}
+
+/// Remove all stored OAuth keys for `provider` from [`SecretScope`].
+pub fn clear_tokens(provider: &str, scope: &mut SecretScope) -> HermesResult<()> {
+    let prefix = provider_env_prefix(provider)?;
+    for suffix in [
+        "ACCESS_TOKEN",
+        "REFRESH_TOKEN",
+        "TOKEN_TYPE",
+        "SCOPE",
+        "EXPIRES_AT",
+    ] {
+        scope.remove(&format!("{prefix}_{suffix}"));
+    }
+    Ok(())
+}
+
+fn parse_token_response(
+    status: reqwest::StatusCode,
+    body: &[u8],
+    fallback_refresh: Option<Zeroizing<String>>,
+) -> HermesResult<OAuthTokenSet> {
+    if !status.is_success() {
+        return Err(parse_oauth_error(status, body));
+    }
+    let wire: WireTokenResponse = serde_json::from_slice(body)?;
+    if wire.access_token.trim().is_empty() {
+        return Err(HermesError::Protocol(
+            "OAuth token response contained an empty access_token".to_owned(),
+        ));
+    }
+    let expires_at = wire
+        .expires_in
+        .filter(|secs| *secs >= 0)
+        .map(|secs| Utc::now() + chrono::Duration::seconds(secs));
+    let refresh_token = wire
+        .refresh_token
+        .filter(|tok| !tok.is_empty())
+        .map(Zeroizing::new)
+        .or(fallback_refresh);
+
+    Ok(OAuthTokenSet {
+        access_token: Zeroizing::new(wire.access_token),
+        refresh_token,
+        token_type: wire.token_type,
+        scope: wire.scope,
+        expires_at,
+    })
+}
+
+fn parse_oauth_error(status: reqwest::StatusCode, body: &[u8]) -> HermesError {
+    if let Ok(err) = serde_json::from_slice::<WireOAuthError>(body) {
+        let desc = err.error_description.unwrap_or_default();
+        return HermesError::Protocol(format!(
+            "OAuth endpoint error ({status}) '{}': {desc}",
+            err.error
+        ));
+    }
+    HermesError::Protocol(format!("OAuth endpoint returned HTTP {status}"))
+}
+
+fn generate_csrf_state() -> String {
+    let mut bytes = [0_u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn validate_provider_name(provider: &str) -> HermesResult<()> {
+    if provider.is_empty() || provider.len() > 48 {
+        return Err(HermesError::Validation(format!(
+            "OAuth provider name '{provider}' must be 1..=48 characters"
+        )));
+    }
+    if !provider
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(HermesError::Validation(format!(
+            "invalid OAuth provider name '{provider}': only [A-Za-z0-9_-] allowed"
+        )));
+    }
+    Ok(())
+}
+
+fn provider_env_prefix(provider: &str) -> HermesResult<String> {
+    validate_provider_name(provider)?;
+    let normalized: String = provider
+        .bytes()
+        .map(|b| {
+            if b == b'-' {
+                '_'
+            } else {
+                char::from(b).to_ascii_uppercase()
+            }
+        })
+        .collect();
+    Ok(format!("HERMES_OAUTH_{normalized}"))
+}

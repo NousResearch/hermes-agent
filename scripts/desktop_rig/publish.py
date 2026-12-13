@@ -13,6 +13,7 @@ import urllib.request
 from pathlib import Path
 
 from scripts.desktop_rig.rig import Run
+from scripts.desktop_rig.shoot import LATEST
 
 BEGIN, END = "<!-- desktop-rig:shots -->", "<!-- /desktop-rig:shots -->"
 INFOGRAPHIC = "## Infographic"
@@ -39,7 +40,8 @@ def _push_files(run: Run, gist_id: str, files: list[Path]) -> None:
     _sh("git", "add", "--all", cwd=clone)
     if _sh("git", "status", "--porcelain", cwd=clone):
         _sh("git", "commit", "--quiet", "-m", f"desktop-rig {run.id}", cwd=clone)
-        _sh("git", "push", "--quiet", "origin", "HEAD", cwd=clone)
+    # Unconditional: a commit whose push failed last time must still reach the gist.
+    _sh("git", "push", "--quiet", "origin", "HEAD", cwd=clone)
 
 
 def _raw_urls(gist_id: str, names: list[str]) -> dict[str, str]:
@@ -86,9 +88,12 @@ def apply_to_pr(run: Run, pr: str, block: str) -> None:
 
 
 def publish(run: Run, gist_id: str | None, legs: list[str], pr: str | None) -> dict:
-    files = sorted((run.dir / "shots").glob("*.png"))
+    latest = run.dir / "shots" / LATEST
+    if not latest.exists():
+        raise SystemExit(f"no completed `shoot` attempt under {latest.parent}; run `shoot` first")
+    files = [Path(path) for path in json.loads(latest.read_text(encoding="utf-8-sig"))["shots"]]
     if not files:
-        raise SystemExit(f"no shots under {run.dir / 'shots'}; run `shoot` first")
+        raise SystemExit(f"the last `shoot` ({latest}) took no shots")
     gist_id = gist_id or _create_gist(run)
     _push_files(run, gist_id, files)
     urls = _raw_urls(gist_id, [f.name for f in files])

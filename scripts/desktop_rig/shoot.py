@@ -10,6 +10,8 @@ from pathlib import Path
 from scripts.desktop_rig.cdp import Leg
 from scripts.desktop_rig.rig import WINDOW, Run
 
+LATEST = "latest.json"  # the last successful attempt's shots
+
 
 def load_scenario(path: Path):
     spec = importlib.util.spec_from_file_location(f"desktop_rig_scenario_{path.stem}", path)
@@ -38,7 +40,10 @@ def shoot(run: Run, scenario: Path, only: list[str], expectations: list[str]) ->
     module = load_scenario(scenario)
     out = run.dir / "shots"
     out.mkdir(exist_ok=True)
-    results = {}
+    # The attempt's own file list is what `publish` uploads: drop the last one first, so a
+    # failed attempt (which may have overwritten some legs' PNGs) leaves nothing to publish.
+    (out / LATEST).unlink(missing_ok=True)
+    results, shots = {}, []
     for row in run.state["legs"]:
         if only and row["name"] not in only:
             continue
@@ -50,7 +55,9 @@ def shoot(run: Run, scenario: Path, only: list[str], expectations: list[str]) ->
             module.run(leg)
         finally:
             leg.close()
+        shots.extend(leg.shots.values())
         results[row["name"]] = {"shots": leg.shots, "records": leg.records,
                                 "seconds": round(time.monotonic() - started, 1)}
     (out / f"{scenario.stem}.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
+    (out / LATEST).write_text(json.dumps({"scenario": str(scenario), "shots": sorted(shots)}, indent=1), encoding="utf-8")
     return {"run": run.id, "scenario": str(scenario), "legs": results, "failed": check(results, expectations)}

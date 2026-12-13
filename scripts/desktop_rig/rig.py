@@ -9,12 +9,14 @@ import sys
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
 from hermes_constants import get_hermes_home
 from pm.environments import install_key, installs_root
 from scripts.desktop_rig import paths, procs, seed, trees
+from utils.files import atomic_json_write
 
 WINDOW = (1440, 900)
 STATE = "state.json"
@@ -49,7 +51,7 @@ class Run:
         return cls(run_id, json.loads((paths.run_dir(run_id) / STATE).read_text(encoding="utf-8-sig")))
 
     def save(self) -> None:
-        (self.dir / STATE).write_text(json.dumps(self.state, indent=1), encoding="utf-8")
+        atomic_json_write(self.dir / STATE, self.state, indent=1)
 
     def records(self) -> list[procs.ProcRecord]:
         return [procs.ProcRecord(**row) for row in self.state["procs"]]
@@ -63,10 +65,10 @@ class Run:
 
 
 def all_runs() -> list[Run]:
-    runs = []
-    for state in sorted(paths.runs_root().glob(f"{paths.RUN_PREFIX}*/{STATE}"), key=lambda p: p.stat().st_mtime):
-        runs.append(Run(state.parent.name[len(paths.RUN_PREFIX):], json.loads(state.read_text(encoding="utf-8-sig"))))
-    return runs
+    """Every run, oldest first by its saved ``created`` (``down`` rewrites state.json, so mtime lies)."""
+    runs = [Run(state.parent.name[len(paths.RUN_PREFIX):], json.loads(state.read_text(encoding="utf-8-sig")))
+            for state in paths.runs_root().glob(f"{paths.RUN_PREFIX}*/{STATE}")]
+    return sorted(runs, key=lambda run: run.state.get("created", 0))
 
 
 def latest_run_id() -> str:
@@ -108,37 +110,69 @@ def _wait_page(cdp_port: int, dev_server: str, record: procs.ProcRecord, timeout
 
 
 def _prepare_leg(leg: dict, node_env: dict) -> dict:
-    tree = Path(leg["tree"])
+    """Activation and build children carry the run tag, so ``down`` (and ``up``'s own
+    cancellation) stops them like any other process of the run."""
+    tree, tag = Path(leg["tree"]), {procs.RUN_TAG_VAR: leg["run"]}
     log = paths.run_dir(leg["run"]) / "logs" / f"build-{leg['name']}.log"
     started = time.monotonic()
-    python = trees.activate(tree)
-    timings = {"activate_s": round(time.monotonic() - started, 1), **trees.prepare_desktop(tree, node_env, log)}
+    python = trees.activate(tree, {**trees.clean_env(), **tag})
+    timings = {"activate_s": round(time.monotonic() - started, 1), **trees.prepare_desktop(tree, {**node_env, **tag}, log)}
     return {**leg, "python": python, "electron": str(trees.electron_binary(tree)), "timings": timings}
+
+
+def _leg_slot(leg: Named) -> str:
+    return f"leg-{paths.slug(leg.label)}"
+
+
+def _machine_slot(machine: Named) -> str:
+    return f"machine-{paths.slug(machine.spec)}"
+
+
+def _claim_slots(stack: ExitStack, legs: list[Named], machines: list[Named]) -> None:
+    """Claim every cached slot this run checks out BEFORE any checkout touches it: an ``up``
+    still preparing holds the slot's lock, a started run is live on it. The claims are held
+    until ``up`` returns, by when this run's own recorded processes keep the slot live."""
+    slots = {_leg_slot(leg) for leg in legs if not Path(leg.spec).is_dir()}
+    slots |= {_machine_slot(m) for m in machines if m.spec != "HEAD" and not Path(m.spec).is_dir()}
+    for slot in sorted(slots):
+        try:
+            stack.enter_context(trees.claim(slot))
+        except trees.SlotBusy as busy:
+            raise SystemExit(f"{busy}; wait for that `up` to finish") from None
+    wanted = {str(paths.trees_root() / slot) for slot in slots}
+    for other in live_runs():
+        clash = sorted(wanted & {row["tree"] for row in other.state.get("legs", []) + other.state.get("machines", [])})
+        if clash:
+            raise SystemExit(f"run {other.id} is live on {clash}; `down --run {other.id}` first")
 
 
 def _checkout_all(run: Run, legs: list[Named], machines: list[Named]) -> None:
     rows = []
     for leg in legs:
-        tree, sha = trees.checkout(f"leg-{paths.slug(leg.label)}", leg.spec)
+        tree, sha = trees.checkout(_leg_slot(leg), leg.spec)
         rows.append({"run": run.id, "name": paths.slug(leg.label), "spec": leg.spec, "tree": str(tree), "sha": sha})
     run.state["legs"] = rows
     for index, machine in enumerate(machines):
         if machine.spec == "HEAD":
             tree, sha = Path(rows[-1]["tree"]), rows[-1]["sha"]
         else:
-            tree, sha = trees.checkout(f"machine-{paths.slug(machine.spec)}", machine.spec)
+            tree, sha = trees.checkout(_machine_slot(machine), machine.spec)
         run.state["machines"].append({"id": f"m{index + 1}-{paths.slug(machine.label)}", "label": machine.label,
                                       "spec": machine.spec, "tree": str(tree), "sha": sha})
     run.save()
 
 
-def _refuse_shared_slots(run: Run) -> None:
-    mine = {row["tree"] for row in run.state["legs"] + run.state["machines"]}
-    for other in live_runs():
-        theirs = {row["tree"] for row in other.state.get("legs", []) + other.state.get("machines", [])}
-        clash = sorted(mine & theirs & {str(p) for p in paths.trees_root().glob("*")})
-        if clash and other.id != run.id:
-            raise SystemExit(f"run {other.id} is live on {clash}; `down --run {other.id}` first")
+def _prepare_all(run: Run, node_env: dict) -> None:
+    """Prepare legs in parallel; on any failure or interrupt, stop the other legs' tagged
+    builds before joining their workers instead of waiting out their timeouts."""
+    pool = ThreadPoolExecutor(max_workers=len(run.state["legs"]))
+    try:
+        run.state["legs"] = list(pool.map(lambda leg: _prepare_leg(leg, node_env), run.state["legs"]))
+    except BaseException:
+        procs.sweep_tagged(run.id)
+        raise
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def _start_provider(run: Run) -> None:
@@ -222,26 +256,26 @@ def up(legs: list[Named], machines: list[Named], machine_python: str | None) -> 
     (run.dir / "logs").mkdir()
     paths.socket_dir(run_id).mkdir(mode=0o700)
     started = time.monotonic()
-    try:
-        _checkout_all(run, legs, machines)
-        _refuse_shared_slots(run)
-        run.state["timings"]["checkout_s"] = round(time.monotonic() - started, 1)
-        node_env = trees.node_env()
-        with ThreadPoolExecutor(max_workers=len(legs)) as pool:
-            run.state["legs"] = list(pool.map(lambda leg: _prepare_leg(leg, node_env), run.state["legs"]))
-        run.state["timings"]["prepare_s"] = round(time.monotonic() - started, 1)
-        _assign_ports(run)
-        run.save()
-        _start_provider(run)
-        python = machine_python or trees.own_env_python()
-        _start_machines(run, python)
-        for leg in run.state["legs"]:
-            _start_leg(run, leg, node_env)
-        run.state["timings"]["up_s"] = round(time.monotonic() - started, 1)
-        run.save()
-    except BaseException:
-        down(run)
-        raise
+    with ExitStack() as claims:
+        try:
+            _claim_slots(claims, legs, machines)
+            _checkout_all(run, legs, machines)
+            run.state["timings"]["checkout_s"] = round(time.monotonic() - started, 1)
+            node_env = trees.node_env()
+            _prepare_all(run, node_env)
+            run.state["timings"]["prepare_s"] = round(time.monotonic() - started, 1)
+            _assign_ports(run)
+            run.save()
+            _start_provider(run)
+            python = machine_python or trees.own_env_python()
+            _start_machines(run, python)
+            for leg in run.state["legs"]:
+                _start_leg(run, leg, node_env)
+            run.state["timings"]["up_s"] = round(time.monotonic() - started, 1)
+            run.save()
+        except BaseException:
+            down(run)
+            raise
     return run
 
 
@@ -277,12 +311,17 @@ def gc(days: float) -> dict:
     removed_trees, removed_runs = [], []
     for stamp in paths.trees_root().glob("*.used"):
         tree = stamp.with_suffix("")
-        if stamp.stat().st_mtime < cutoff and str(tree) not in in_use:
-            # The tree's PM install record (its env) is keyed by the tree path: it goes with it.
-            shutil.rmtree(installs_root() / install_key(tree), ignore_errors=True)
-            trees.git("worktree", "remove", "--force", str(tree))
-            stamp.unlink()
-            removed_trees.append(str(tree))
+        if stamp.stat().st_mtime >= cutoff or str(tree) in in_use:
+            continue
+        try:
+            with trees.claim(tree.name):  # an `up` still preparing this slot holds it
+                # The tree's PM install record (its env) is keyed by the tree path: it goes with it.
+                shutil.rmtree(installs_root() / install_key(tree), ignore_errors=True)
+                trees.git("worktree", "remove", "--force", str(tree))
+                stamp.unlink()
+        except trees.SlotBusy:
+            continue
+        removed_trees.append(str(tree))
     trees.git("worktree", "prune")
     live = {run.id for run in live_runs()}
     for run in all_runs():

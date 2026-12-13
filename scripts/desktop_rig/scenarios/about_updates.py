@@ -18,6 +18,8 @@ DESKTOP_APP_DESCRIPTION = """[...document.querySelectorAll('[data-slot="settings
 
 
 def run(leg):
+    # A previous shoot on this rig left the window on MACHINE: start from This device.
+    leg.switch_machine(None)
     leg.goto("/settings?tab=about")
     leg.wait_for(f"{ROW_TITLES}.length > 0", 30, "About rows")
     leg.record("rows_this_device", leg.eval(ROW_TITLES))

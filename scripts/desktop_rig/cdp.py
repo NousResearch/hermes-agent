@@ -103,15 +103,17 @@ class Leg:
         self.eval(f"location.hash = {json.dumps('#' + route)}")
         time.sleep(0.8)
 
-    def switch_machine(self, label: str, timeout: float = 30) -> None:
-        """Put this window on the saved connection named *label* (the switcher's own action)."""
+    def switch_machine(self, label: str | None, timeout: float = 30) -> None:
+        """Put this window on the saved connection named *label*, or on This device (the local
+        connection) for ``None``, through the switcher's own action."""
+        match = "x.kind === 'local'" if label is None else f"x.label === {json.dumps(label)}"
         self.eval(f"""(async () => {{ const c = await import('/src/store/connections.ts');
-            const hit = c.$connectionsRegistry.get().connections.find(x => x.label === {json.dumps(label)});
+            const hit = c.$connectionsRegistry.get().connections.find(x => {match});
             if (!hit) throw new Error('no saved connection ' + {json.dumps(label)});
             await c.selectConnection(hit.id); return hit.id }})()""")
         self.wait_for(f"""(async () => {{ const c = await import('/src/store/connections.ts');
             const id = c.$activeConnectionId.get();
-            return c.$connectionsRegistry.get().connections.find(x => x.id === id)?.label === {json.dumps(label)} }})()""",
+            const x = c.$connectionsRegistry.get().connections.find(x => x.id === id); return !!x && {match} }})()""",
                       timeout, f"window on {label!r}")
         time.sleep(1.5)
 

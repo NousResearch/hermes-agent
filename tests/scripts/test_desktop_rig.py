@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.desktop_rig import procs, rig
+from scripts.desktop_rig import paths, procs, rig, trees
 from tests.waiting import wait_until
 
 # A run's root that starts a grandchild in a NEW session, the way an Electron leg starts its
@@ -24,14 +24,26 @@ time.sleep(120)
 
 @pytest.mark.platforms("linux")
 @pytest.mark.live_system_guard_bypass  # real signals to the test's own spawned tree are the contract
-def test_down_stops_its_own_tree_and_leaves_other_processes_alive(tmp_path: Path):
-    run = rig.Run("t0", {"run": "t0", "procs": [], "legs": [], "machines": [], "ports": []})
+def test_a_run_owns_its_tree_and_slots_until_down(tmp_path: Path):
+    """Another `up` naming a live run's slot refuses before its checkout touches that tree;
+    `down` then stops the run's whole tree and nothing it did not start."""
+    slot = paths.trees_root() / "leg-head"
+    slot.parent.mkdir(parents=True)
+    trees.git("worktree", "add", "--quiet", "--detach", "--no-checkout", str(slot), "HEAD")
+    run = rig.Run("t0", {"run": "t0", "created": 0, "procs": [], "legs": [{"tree": str(slot)}], "machines": [], "ports": []})
     run.dir.mkdir(parents=True)
     pid_file = tmp_path / "grandchild.pid"
     root = run.spawn("root", [sys.executable, "-c", ROOT, str(pid_file)], env={"PATH": "/usr/bin:/bin"}, cwd=tmp_path)
     grandchild = int(wait_until(lambda: pid_file.exists() and pid_file.read_text(encoding="utf-8-sig"), what="grandchild pid"))
     bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
     try:
+        trees.git("checkout", "HEAD", "--", "README.md", cwd=slot)
+        (slot / "README.md").write_text("the live run's edit", encoding="utf-8")
+
+        with pytest.raises(SystemExit, match="run t0 is live"):
+            rig.up([rig.Named("head", "HEAD")], [], None)
+        assert (slot / "README.md").read_text(encoding="utf-8") == "the live run's edit"
+
         result = rig.down(run)
 
         assert procs.start_ticks(root.pid) is None
@@ -41,6 +53,7 @@ def test_down_stops_its_own_tree_and_leaves_other_processes_alive(tmp_path: Path
     finally:
         bystander.kill()
         bystander.wait()
+        trees.git("worktree", "remove", "--force", str(slot))
 
 
 def test_allocated_ports_are_bindable_and_never_busy_or_taken():

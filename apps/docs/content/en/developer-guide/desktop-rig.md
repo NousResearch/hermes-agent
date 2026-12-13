@@ -39,7 +39,8 @@ just desktop-rig shoot scripts/desktop_rig/scenarios/about_updates.py \
     --expect "main.window_machine_row=Connected machine" --expect "head.window_machine_row=Cloud box"
 
 # Upload the shots to a new public gist (or --gist <id>), verify raw URLs, print a main|head table;
-# --pr <N> also writes the table into that PR's body between desktop-rig markers
+# --pr <N> also writes the table into that PR's body between desktop-rig markers. It uploads only
+# the shots of the last `shoot` that finished, never PNGs a failed or older attempt left behind
 just desktop-rig publish --legs main,head
 
 just desktop-rig down          # stop the newest run (or --run <id>)
@@ -56,7 +57,7 @@ A scenario is a Python file with `run(leg)`. `leg` drives one CDP page session:
 | Call | Does |
 |---|---|
 | `goto(route)` | sets the hash route, e.g. `goto("/settings?tab=about")` |
-| `switch_machine(label)` | puts the window on the saved connection named `label` |
+| `switch_machine(label)` | puts the window on the saved connection named `label` (`None`: This device) |
 | `click(text)` / `click(selector=css)` | trusted mouse click on a visible control |
 | `wait_text(text)`, `wait_for(js_expr)` | poll until true |
 | `dom_text(selector)`, `eval(js_expr)` | read the DOM |

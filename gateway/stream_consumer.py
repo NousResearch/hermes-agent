@@ -675,7 +675,12 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             return False
         # A closing marker cut off by an overflow split would appear as a bare marker.
         self._accumulated = _strip_trailing_silence_marker(self._accumulated)
-        if self._accumulated:
+        # On the edit transport an unsplit first send can still be a preview.
+        # _finalize_turn pauses before its required closing edit. A split can return earlier.
+        first_preview = (self._adapter_requires_finalize and self._message_id is None
+                         and not self._use_native_streaming and not self._use_draft_streaming
+                         and not self._overflows())
+        if self._accumulated and not first_preview:
             await self._notify_before_finalize()
         return True
 

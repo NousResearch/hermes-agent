@@ -150,7 +150,7 @@
     "date": "2026-12-01",
     "category": "business-ops",
     "headline": "Sorts and rates resume folders and checks manufacturing production sheets every 3 hours",
-    "quote": "1. I drop a stack of resumes in a folder and have my Hermes review them, sort them, rate them and place them in a seperate folder for my teams review. … 2. Cron Job checks manufacturing production spreadsheet every 3 hours and reports if our team is not hitting goals.",
+    "quote": "1. I drop a stack of resumes in a folder and have my Hermes review them, sort them, rate them and place them in a separate  folder for my teams review. … 2. Cron Job checks manufacturing production spreadsheet every 3 hours and reports if our team is not hitting goals.",
     "size": "md"
   },
   {
@@ -205,7 +205,7 @@
     "date": "2026-12-01",
     "category": "privacy",
     "headline": "Medical forensic examiner de-identifies sensitive data locally before compiling reports",
-    "quote": "I use it to help de-identify sensitive information locally and then switch to a different model to process that information and compiele it into a comprehensive report.",
+    "quote": "I use it to help de-identify sensitive information locally and then switch to a different model to process that information and compile it into a comprehensive report.",
     "size": "md"
   },
   {
@@ -2086,7 +2086,7 @@
     "date": "",
     "category": "general",
     "headline": "I can't type well — voice from the terminal is huge for me",
-    "quote": "i cant type to well so being able to use voice from terminal window is huge for me. would be a great accsesabilty feature to add in.",
+    "quote": "i cant type to well so being able to use voice from terminal window is huge for me. would be a great accessibility feature to add in.",
     "size": "sm"
   },
   {

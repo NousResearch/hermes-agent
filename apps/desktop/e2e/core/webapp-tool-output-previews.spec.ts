@@ -126,6 +126,12 @@ test('Webapp loads 2 KB previews on initial transcript open, keeps patch diffs w
       expect(patchMsg?.content_truncated).toBeUndefined()
       expect(String(patchMsg?.content ?? '')).toContain(PATCH_DIFF_TAIL)
 
+      // A settled turn folds its calls into one "Worked for" line (532a8133ae01); open it to reach them.
+      const workFold = page.locator('[data-slot="aui_turn-work-summary"] [aria-expanded]').first()
+      await expect(workFold).toHaveAttribute('aria-expanded', 'false')
+      await workFold.click()
+      await expect(workFold).toHaveAttribute('aria-expanded', 'true')
+
       // Structured patch diff card stayed whole and painted without truncation.
       await expect(page.getByText(new RegExp(PATCH_DIFF_TAIL))).toBeVisible({ timeout: 15_000 })
 

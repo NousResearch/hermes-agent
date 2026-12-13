@@ -97,6 +97,13 @@ class SessionTranscriptMixin:
     """SessionStore transcript I/O: SQLite append with a per-session retry queue,
     compression-reroute following, FTS corruption recovery, rewrite/rewind/load."""
 
+    if TYPE_CHECKING:
+        _entries: dict[str, SessionEntry]
+        def _persistence_for_key(self, session_key: Optional[str]) -> Any: ...
+        def _ensure_loaded(self) -> None: ...
+        def _routing_save_locked(self, *replaced: str) -> tuple[dict[str, Any], int]: ...
+        def _persist_routing_data(self, data: dict[str, Any], generation: int) -> bool: ...
+
     _MAX_PENDING_PER_SESSION = 200  # in-memory pending messages per session (DB broken)
     # Cooldown between FTS5 rebuild attempts (see _rebuild_fts_once); avoids permanently
     # disabling recovery after one failed attempt while still avoiding a rebuild storm against
@@ -107,10 +114,15 @@ class SessionTranscriptMixin:
     # no longer a transient blip and needs operator attention.
     _TRANSCRIPT_APPEND_FAILURE_ESCALATION_THRESHOLD = 3
 
-    def _compression_tip_for_session_id(self, session_id: Optional[str]) -> Optional[str]:
+    def _compression_tip_for_session_id(
+        self, session_id: Optional[str], *, session_key: Optional[str] = None,
+    ) -> Optional[str]:
         """Latest compression continuation for *session_id* (heals a mapping left pointing at a
         compressed parent by a restart or failed send)."""
-        store = self._persistence_for_session_id(session_id) if session_id else None
+        store = (
+            self._persistence_for_key(session_key)
+            if session_key else self._persistence_for_session_id(session_id)
+        ) if session_id else None
         if store is None:
             return session_id
         try:
@@ -142,16 +154,18 @@ class SessionTranscriptMixin:
         must fail closed."""
         if not session_key or not expected_session_id or not target_session_id:
             return None
+        self._ensure_loaded()
         with self._lock:
-            entry = self._entry_locked(session_key)
+            entry = self._entries.get(session_key)
             if entry is None:
                 return None
             if entry.session_id == target_session_id:
                 return entry
             if not self._heal_compression_tip_locked(entry, expected_session_id, target_session_id):
                 return None  # route moved (session_id != expected) or nothing to heal
-            self._save()  # bookkeeping, not user activity: leave ``updated_at`` alone
-            return entry
+            save = self._routing_save_locked(session_key)  # bookkeeping: ``updated_at`` stays
+        self._persist_routing_data(*save)
+        return entry
 
     def _get_transcript_drain_lock(self):
         """Return the lock that serializes pending-queue drain boundaries."""
@@ -262,11 +276,13 @@ class SessionTranscriptMixin:
 
     def _publish_transcript_reroute(self, session_id: str, child_id: str) -> None:
         """Repoint every route at the compression child and save (index authoritative again)."""
+        self._ensure_loaded()
         with self._lock:
-            for entry in self._entries.values():
-                if entry.session_id == session_id:
-                    entry.session_id = child_id
-            self._save()
+            repointed = [key for key, entry in self._entries.items() if entry.session_id == session_id]
+            for key in repointed:
+                self._entries[key].session_id = child_id
+            save = self._routing_save_locked(*repointed)
+        self._persist_routing_data(*save)
         (getattr(self, "_session_owner_hints", None) or {}).pop(child_id, None)
 
     def _append_to_transcript_serialized(self, session_id: str, message: dict[str, Any]) -> None:

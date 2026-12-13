@@ -441,8 +441,9 @@ def local_file_layer(config_path: PathLike) -> tuple[ConfigBackend, Path]:
     """``(backend, home)`` for the LOCAL file at *config_path*, whichever backend is selected.
 
     Only for callers that must see the bytes on disk: PM's dependency runtime publishes plugin
-    selections to the local file and compare-and-swaps those bytes, and uninstall's ownership
-    check asks whether this directory holds a Hermes config. Neither carries the remote
+    selections to the local file and compare-and-swaps those bytes, uninstall's ownership
+    check asks whether this directory holds a Hermes config, and a root service command reads
+    another account's home without that account's credentials. None of them carries the remote
     backend's client nor the plane credential. Everything else goes through :func:`_route`."""
     path = Path(config_path)
     return _ExplicitFile(path), path.parent
@@ -488,6 +489,31 @@ def config_version_or_none(config_path: PathLike) -> Optional[tuple[Any, ...]]:
         return config_version(config_path)
     except OSError:
         return None
+
+
+def versioned_cache_entry(
+    cache: Mapping[str, tuple[Any, ...]],
+    path_key: str,
+    cache_key: Optional[tuple[Any, ...]],
+) -> Optional[tuple[Any, ...]]:
+    """Payload tail after ``cache_key`` when ``cache[path_key]`` starts with ``cache_key``, else ``None``."""
+    if cache_key is None:
+        return None
+    cached = cache.get(path_key)
+    n = len(cache_key)
+    if cached is None or cached[:n] != cache_key:
+        return None
+    return cached[n:]
+
+
+def versioned_cache_value(
+    cache: Mapping[str, tuple[Any, ...]],
+    path_key: str,
+    cache_key: Optional[tuple[Any, ...]],
+) -> Any:
+    """First payload item after ``cache_key`` when ``cache[path_key]`` starts with ``cache_key``, else ``None``."""
+    payload = versioned_cache_entry(cache, path_key, cache_key)
+    return payload[0] if payload is not None else None
 
 
 def version_token(version: Optional[tuple[Any, ...]]) -> float:
@@ -538,6 +564,27 @@ def _write(config_path: PathLike, changes: Changes) -> None:
 def write_config_document(config_path: PathLike, document: dict, *, extra_content_on_create: Optional[str] = None) -> None:
     """Replace a config file's document (comment-preserving merge for the file backend)."""
     _write(config_path, Changes(document=document, extra_content_on_create=extra_content_on_create))
+
+
+def create_config_if_absent(config_path: PathLike, document: dict) -> bool:
+    """Create a local *config_path* with *document* only if absent; return whether created."""
+    global _WRITE_GENERATION
+    refuse_ignored_write()
+    backend, _home = _route(config_path)
+    if not backend.supports_file_tooling():
+        raise ConfigWriteError(
+            f"exclusive config creation is not supported by the {backend.name!r} backend",
+            code="config_exclusive_create_unsupported",
+        )
+    from utils.files import atomic_roundtrip_yaml_create_exclusive
+
+    target = Path(config_path)
+    created = atomic_roundtrip_yaml_create_exclusive(target, document)
+    if created:
+        drop_other_access(target)
+        with _WRITE_GENERATION_LOCK:
+            _WRITE_GENERATION += 1
+    return created
 
 
 def config_destination(config_path: PathLike) -> str:

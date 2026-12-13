@@ -45,6 +45,7 @@ import { SessionControlSections } from './session-control'
 import { useSessionValue } from './session-control-utils'
 import { StatusItemRow } from './status-row'
 import { SeededSubagentSection } from './subagent-section'
+import { insertTasksLine, useSimpleTasks } from './tasks-running-line'
 import { useBackgroundProcessSync } from './use-background-process-sync'
 import { useSubagentSnapshot } from './use-subagent-snapshot'
 
@@ -134,9 +135,6 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const durableId = statusTarget.durableId
   const interfaceMode = useStore($interfaceMode)
   const shown = useMemo(() => shownInMode(interfaceMode), [interfaceMode])
-  // Hydrate always (delegate cards and session dots read the same store after
-  // a reload); keep POLLING only while the subagent group is on the shelf.
-  useSubagentSnapshot(sessionId, shown(GROUP_TIER.subagent))
   // Subscribe to THIS session's slice only; both maps churn on other
   // sessions' activity, and the durable stored-id projection covers the
   // rebind gap where the route names a chat whose runtime is not bound yet.
@@ -171,20 +169,34 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // alive) even when Simple keeps the background group itself off screen.
   const allGroups = useMemo(() => groupStatusItems(items), [items])
 
-  const hasRunningBackground = allGroups.some(
-    g => g.type === 'background' && g.items.some(i => i.state === 'running' && !i.placeholder)
-  )
+  const groupShown = useMemo(() => (type: StatusGroup['type']) => shown(GROUP_TIER[type]), [shown])
+
+  const tasks = useSimpleTasks({
+    actionSessionId,
+    allGroups,
+    durableId,
+    groupShown,
+    seededSubagents,
+    sessionId,
+    subagentSummary
+  })
+
+  const hasRunningBackground = tasks.runningBackground > 0
 
   const groups = useMemo(
     () =>
       buildVisibleGroups(allGroups, {
         seededSubagents,
-        shown: groupType => shown(GROUP_TIER[groupType]),
+        shown: tasks.showGroup,
         structuredSupported: isStructuredSupported,
         subagentSummary
       }),
-    [allGroups, isStructuredSupported, seededSubagents, shown, subagentSummary]
+    [allGroups, isStructuredSupported, seededSubagents, subagentSummary, tasks.showGroup]
   )
+
+  // Hydrate always (delegate cards and session dots read the same store after
+  // a reload); keep POLLING only while something on screen reads the answer.
+  useSubagentSnapshot(sessionId, tasks.pollSubagents)
 
   useBackgroundProcessSync(sessionId, hasRunningBackground, storedSessionId)
 
@@ -260,6 +272,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
         key: group.type,
         node: (
           <SeededSubagentSection
+            defaultCollapsed={!tasks.expanded}
             durableId={durableId}
             runtimeBelongsToRoute={Boolean(actionSessionId)}
             seeded={seededSubagents}
@@ -285,7 +298,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
               />
             ) : undefined
           }
-          defaultCollapsed={group.type !== 'todo'}
+          defaultCollapsed={tasks.groupCollapsed(group.type)}
           icon={<Codicon className="text-muted-foreground/70" name={GROUP_ICON[group.type]} size="0.8rem" />}
           label={groupLabel(group, t.statusStack)}
         >
@@ -303,6 +316,8 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       )
     })
   }
+
+  insertTasksLine(sections, tasks)
 
   // A settled snapshot is reviewable but never re-enters the live progress
   // feed. Only show this disclosure once the live Todo section has retired.

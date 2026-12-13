@@ -573,6 +573,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
     from hermes_cli.home_data_layout import (
         HERMES_PROTECTED_SUBPATHS,
         HOME_ENV_FILES,
+        PROXY_TOKEN_FILE,
         SECRET_CACHE_STORES,
     )
     from hermes_cli.web_routers.files import (
@@ -600,6 +601,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
         "auth/google_oauth.json",
         *GOOGLE_WORKSPACE_CREDENTIAL_FILES,
         *SECRET_CACHE_STORES,
+        PROXY_TOKEN_FILE,
     ]
     return json.dumps(
         {
@@ -720,6 +722,9 @@ def get_ssh_workspace_fs(profile_key: str, terminal_config: dict[str, Any]) -> S
                     port=config.port,
                     key_path=config.key_path,
                     sync_files=False,
+                    # Workspace file-panel commands/probes run outside agent turns and never need
+                    # terminal.env_passthrough secrets (which fail closed unscoped under multiplex).
+                    passthrough_env=False,
                 )
         except Exception as exc:
             raise SshWorkspaceFsError("ECONN", "Could not connect to the SSH workspace") from exc

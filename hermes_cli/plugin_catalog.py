@@ -6,7 +6,7 @@ new, re-reviewed PRs; ``removed.yaml`` is the kill list (installs of a removed n
 with the recorded reason). Full policy: ``plugin-catalog/README.md``.
 
 Live refresh: the docs build publishes the same data as ONE JSON document
-(``website/scripts/extract-plugins.py`` → ``/docs/api/plugin-catalog.json``, like the skills index), so
+(``apps/docs/scripts/extract-plugins.py`` → ``/docs/api/plugin-catalog.json``, like the skills index), so
 an installed Hermes sees new entries and removals without updating. The doc is built from the same merged
 directory on ``main``, so it is trusted only as served over HTTPS by the docs host or its GitHub Pages
 origin (redirects elsewhere are refused). A fetch failure reuses the last valid
@@ -22,7 +22,11 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -670,24 +674,26 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
             for e in entries]
 
 
-def live_cache_signature() -> Optional[str]:
-    """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and within TTL."""
+def live_cache_signature(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[str]:
+    """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and younger than
+    *max_age* (the TTL; :data:`LIVE_CATALOG_MAX_STALE_SECONDS` for a caller that serves a stale copy)."""
     cache = _live_cache_path()
     try:
         st = cache.stat()
     except OSError:
         return None
-    if time.time() - st.st_mtime >= LIVE_CATALOG_TTL_SECONDS:
+    if time.time() - st.st_mtime >= max_age:
         return None
     return f"{st.st_mtime_ns}:{st.st_size}"
 
 
-def load_catalog_cached() -> Optional[list[PluginCatalogEntry]]:
-    """Merged catalog entries from the fresh on-disk live cache (within :data:`LIVE_CATALOG_TTL_SECONDS`),
-    with ZERO network I/O. Returns ``None`` when the cache is missing, expired, or unreadable."""
+def load_catalog_cached(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[list[PluginCatalogEntry]]:
+    """Merged catalog entries from the on-disk live cache when younger than *max_age* (default
+    :data:`LIVE_CATALOG_TTL_SECONDS`), with ZERO network I/O. Returns ``None`` when the cache is missing,
+    older, or unreadable."""
     cache = _live_cache_path()
     try:
-        if time.time() - cache.stat().st_mtime >= LIVE_CATALOG_TTL_SECONDS:
+        if time.time() - cache.stat().st_mtime >= max_age:
             return None
         data = json.loads(cache.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
@@ -695,11 +701,34 @@ def load_catalog_cached() -> Optional[list[PluginCatalogEntry]]:
     return entries_from_live_payload(data)
 
 
+# One snapshot for the kill list, pin checks and re-pins in a manual operation.
+# Resolve lazily: a check without catalog installs needs no network request.
+_update_catalog: ContextVar[Callable[[], Optional[dict[str, Any]]] | None] = ContextVar(
+    "plugin_update_catalog", default=None)
+
+
+@contextmanager
+def refresh_catalog_once() -> Iterator[None]:
+    """Nested updates share the batch's first fetch, including its offline fallback."""
+    if _update_catalog.get() is not None:
+        yield
+        return
+    token = _update_catalog.set(cache(lambda: fetch_live_catalog(force=True)))
+    try:
+        yield
+    finally:
+        _update_catalog.reset(token)
+
+
+def _catalog_payload() -> Optional[dict[str, Any]]:
+    return (_update_catalog.get() or fetch_live_catalog)()
+
+
 def load_catalog_live() -> list[PluginCatalogEntry]:
     """Entries from the live (or cached) catalog, else the in-tree catalog. When both name an entry at
     different pins the NEWER source supplies it — right after ``hermes update`` bumps an in-tree pin,
     a cache fetched before the bump must not re-install the old one (see :func:`_prefer_in_tree_entry`)."""
-    merged = entries_from_live_payload(fetch_live_catalog())
+    merged = entries_from_live_payload(_catalog_payload())
     return merged if merged is not None else load_catalog()
 
 
@@ -718,7 +747,7 @@ def _with_curated_fields(live: PluginCatalogEntry, tree: Optional[PluginCatalogE
 
 
 def live_removed_list() -> list[RemovedEntry]:
-    data = fetch_live_catalog()
+    data = _catalog_payload()
     return _removed_from_list(data.get("removed")) if data else []
 
 

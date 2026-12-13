@@ -35,7 +35,8 @@ import {
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
-import { $projectTree, $startWorkSessionRequest } from '@/store/projects'
+import { $activeProjectId, $projectTree, $startWorkSessionRequest, setActiveProject } from '@/store/projects'
+import type * as ProjectsStore from '@/store/projects'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
@@ -54,6 +55,18 @@ vi.mock('@/store/gateway', async importOriginal => ({
   activeGatewayConnectionId: () => 'ham',
   requestGatewayForAgent: (...args: unknown[]) => requestGatewayForAgent(...args)
 }))
+
+// The menu's write door: the backend answers with the new active id, as `projects.set_active` does.
+vi.mock('@/store/projects', async importOriginal => {
+  const actual = await importOriginal<typeof ProjectsStore>()
+
+  return {
+    ...actual,
+    setActiveProject: vi.fn(async (id: null | string) => {
+      actual.$activeProjectId.set(id)
+    })
+  }
+})
 
 const remoteOwner = { connectionId: 'ham', profile: 'default' }
 const remoteAgent = {
@@ -574,6 +587,29 @@ describe('PortalAgentProjects reordering', () => {
     expect(projectNames()).toEqual(['Beta', 'Gamma', 'Alpha'])
   })
 
+  it('offers Reveal for a project folder only where this computer has a file manager', async () => {
+    createPortalProject(localOwner, 'Atlas', undefined, '/srv/atlas')
+    const reveal = () => screen.queryByRole('menuitem', { name: /reveal/i })
+
+    const view = renderProjectList({ agent: localAgent, owner: localOwner })
+    openMenu('Atlas')
+    expect(await screen.findByRole('menuitem', { name: 'Copy path' })).toBeTruthy()
+    expect(reveal()).toBeTruthy()
+    view.unmount()
+
+    // A Webapp tab: the folder is on the gateway serving it, and the tab cannot reveal it.
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      renderProjectList({ agent: localAgent, owner: localOwner })
+      openMenu('Atlas')
+      expect(await screen.findByRole('menuitem', { name: 'Copy path' })).toBeTruthy()
+      expect(reveal()).toBeNull()
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+    }
+  })
+
   it('moves projects from the ⋯ menu and disables the edge moves', async () => {
     const [alphaId, betaId, gammaId] = seedProjects('Alpha', 'Beta', 'Gamma')
 
@@ -735,6 +771,72 @@ describe('PortalAgentProjects reordering', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete project' }))
 
     expect(await screen.findByText('Delete “Alpha Renamed”?')).toBeTruthy()
+  })
+
+  it('ignores IME composition Enter while renaming but commits on a plain Enter (HADESK-570)', async () => {
+    const [alphaId] = seedProjects('Alpha')
+
+    renderProjectList({ agent: localAgent, owner: localOwner })
+
+    fireEvent.contextMenu(item('Alpha'), { button: 2 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename…' }))
+
+    const input = await screen.findByRole('textbox', { name: 'Rename Alpha' })
+
+    await waitFor(() => expect(window.document.activeElement).toBe(input))
+
+    fireEvent.change(input, { target: { value: 'Alpha Composed' } })
+
+    // Composition commits carry isComposing or the legacy VK_PROCESSKEY keyCode;
+    // neither may double as the rename shortcut.
+    fireEvent.keyDown(input, { isComposing: true, key: 'Enter' })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+
+    const projectName = () =>
+      agentPortalProjectsFor($portalAgentProjects.get(), localOwner).projects.find(p => p.id === alphaId)?.name
+
+    expect(projectName()).toBe('Alpha')
+    expect(input.isConnected).toBe(true)
+
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(projectName()).toBe('Alpha Composed'))
+  })
+})
+
+describe('PortalAgentProjects active project (#168436)', () => {
+  function openMenu(name: string) {
+    const trigger = screen.getByRole('button', { name: `Project actions: ${name}` })
+
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+  }
+
+  afterEach(() => {
+    $activeProjectId.set(null)
+  })
+
+  it('clears the active project from its own menu, then offers Set active again', async () => {
+    mergeBackendPortalProjects(remoteOwner, [
+      { created_at: 1, folders: [{ path: '/srv/live' }], id: 'p_live', name: 'Alpha Live', primary_path: '/srv/live' }
+    ])
+    $activeProjectId.set('p_live')
+
+    renderProjectList({})
+    openMenu('Alpha Live')
+
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Clear active' }))
+
+    expect(setActiveProject).toHaveBeenLastCalledWith(null)
+    expect($activeProjectId.get()).toBeNull()
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Clear active' })).toBeNull())
+
+    openMenu('Alpha Live')
+
+    const setActive = await screen.findByRole('menuitem', { name: 'Set active' })
+
+    expect(setActive.getAttribute('aria-disabled')).toBeNull()
   })
 })
 

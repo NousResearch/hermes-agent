@@ -28,7 +28,7 @@ import {
   wrapHandoffForDetachedConsole
 } from '../updater-process'
 
-import { type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
+import { type SourceChannelName, type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
 import { type MarkerHelperOp, type MarkerHelperVerdict, readHandoffProtocol, runMarkerHelper } from './marker-helper'
 
 import type { UpdaterApplyResultWire, UpdaterMechanism, UpdaterStatusWire, UpdaterStrategy } from './index'
@@ -45,7 +45,7 @@ export interface CheckoutStrategyDeps {
   resolveUpdateRoot: () => string
   readSourceUpdate: (
     root: string,
-    opts: { force?: boolean; setChannel?: 'main' | 'stable' }
+    opts: { force?: boolean; setChannel?: SourceChannelName }
   ) => Promise<SourceUpdate | null>
   hermesHome: string
   isWindows: boolean
@@ -139,7 +139,7 @@ export function readStampedCommit(root: string): string | null {
  * every result the way the wire contract expects.
  */
 export interface CheckoutStrategy extends UpdaterStrategy {
-  check(opts?: { force?: boolean; setChannel?: 'main' | 'stable' }): Promise<UpdaterStatusWire>
+  check(opts?: { force?: boolean; setChannel?: SourceChannelName }): Promise<UpdaterStatusWire>
 }
 
 /**
@@ -333,7 +333,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
 
   const mechanism: UpdaterMechanism = deps.isWindows ? 'windows-handoff' : 'posix-handoff'
 
-  async function check(opts: { force?: boolean; setChannel?: 'main' | 'stable' } = {}): Promise<UpdaterStatusWire> {
+  async function check(opts: { force?: boolean; setChannel?: SourceChannelName } = {}): Promise<UpdaterStatusWire> {
     const root: string = deps.resolveUpdateRoot()
 
     // A checkout without the source probe predates source channels, so it can

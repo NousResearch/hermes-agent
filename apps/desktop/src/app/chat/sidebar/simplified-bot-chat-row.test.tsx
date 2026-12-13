@@ -169,3 +169,22 @@ it.each(['disabled', 'error'] as const)('starts a normal chat with the agent whe
     targetProfile: 'actual-alpha'
   })
 })
+
+it('shows only the bare chat count on a slim or rows card while a screen reader still hears the whole line', () => {
+  $lastRoster.set([
+    { connectionId: 'remote', description: 'Writes the docs', name: 'alpha', sourceScoped: true } as RosterRow
+  ])
+  render(
+    <>
+      <SimplifiedBotChatRow agent={agent} count="3" fallbackSummary="3 chats" />
+      <SimplifiedBotChatRow agent={{ ...agent, connectionId: 'other' }} count="" fallbackSummary="No chats yet" />
+    </>
+  )
+  const [counted, empty] = screen.getAllByRole('button', { name: 'Alpha' })
+
+  expect(counted.querySelector('.portal-agent-subtitle [aria-hidden]')?.textContent).toBe('3')
+  expect(counted.textContent).not.toContain('Writes the docs')
+  expect(screen.getByRole('button', { description: '3 chats' })).toBe(counted)
+  expect(empty.querySelector('.portal-agent-subtitle [aria-hidden]')?.textContent).toBe('')
+  expect(screen.getByRole('button', { description: 'No chats yet' })).toBe(empty)
+})

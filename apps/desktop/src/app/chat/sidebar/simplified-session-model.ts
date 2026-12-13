@@ -64,3 +64,41 @@ export function simplifiedPins(
         (rankById.get(sessionPinId(a)) ?? pinIds.length) - (rankById.get(sessionPinId(b)) ?? pinIds.length)
     )
 }
+
+/**
+ * One row per chat for Pinned, a flat list across machines. One gateway can be saved twice (a direct
+ * address and an SSH connection), and each connection lists its chats, so every pinned chat showed
+ * twice (HADESK-486). Rows whose connections report the same install id are one chat. The copy kept
+ * is the one that can open it: a copy `openable` accepts (an open tile pins the chat to its route),
+ * then one on a usable connection (reachable and signed in), then the row on `owner` (the window's
+ * own connection), else the first. A connection with no known install id stands for itself. A bare
+ * row belongs to `owner`, as everywhere in the sidebar.
+ */
+export function onePinnedRowPerChat(
+  rows: readonly SessionInfo[],
+  gateway: {
+    installIdOf: (connectionId: string) => string | undefined
+    openable: (row: SessionInfo) => boolean
+    unusable: ReadonlySet<string>
+  },
+  owner: string | null
+): SessionInfo[] {
+  const kept = new Map<string, { rank: number; row: SessionInfo }>()
+
+  for (const row of rows) {
+    const connection = row.connection_id || owner || ''
+    const id = gateway.installIdOf(connection) ?? `connection:${connection}`
+    const key = JSON.stringify([id, row.profile?.trim() || 'default', sessionPinId(row)])
+
+    const rank =
+      (gateway.openable(row) ? 0 : 4) + (gateway.unusable.has(connection) ? 2 : 0) + (connection === owner ? 0 : 1)
+
+    const held = kept.get(key)
+
+    if (!held || rank < held.rank) {
+      kept.set(key, { rank, row })
+    }
+  }
+
+  return [...kept.values()].map(entry => entry.row)
+}

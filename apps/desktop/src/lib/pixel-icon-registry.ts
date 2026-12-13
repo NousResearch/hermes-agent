@@ -167,7 +167,6 @@ import { SquareAlert as PxSquareAlert } from 'pixelarticons/react/SquareAlert.js
 import { SquareCursor as PxSquareCursor } from 'pixelarticons/react/SquareCursor.js'
 import { Star as PxStar } from 'pixelarticons/react/Star.js'
 import { Stop as PxStop } from 'pixelarticons/react/Stop.js'
-import { StopSolid as PxStopSolid } from 'pixelarticons/react/StopSolid.js'
 import { Sun as PxSun } from 'pixelarticons/react/Sun.js'
 import { Target as PxTarget } from 'pixelarticons/react/Target.js'
 import { Terminal as PxTerminal } from 'pixelarticons/react/Terminal.js'
@@ -284,6 +283,27 @@ const PxStarFilled: ComponentType<SVGProps<SVGSVGElement>> = props =>
     },
     createElement('path', {
       d: 'M11 1h2v2h-2ZM9 3h6v4H9ZM1 7h22v4H1ZM3 11h18v2H3ZM5 13h14v3H5ZM3 16h18v2H3ZM3 18h7v2H3ZM14 18h7v2h-7ZM3 20h5v2H3ZM16 20h5v2h-5Z'
+    })
+  )
+
+/** A solid stop square: the set's own `stop-solid` is a frame with a punched-out centre (its inner
+ *  subpath winds against the outer one), so the composer's stop control read as a hollow box with a
+ *  white dot in the middle. This draws the filled twin on the same 24×24 2px grid — a 20-unit square
+ *  (larger than the set's 16, so it sits proportioned inside the 36px circle) with one 2px step per
+ *  corner. Every subpath winds the same way and none nests, so the fill stays solid (#HADESK-580). */
+const PxStopSolid: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M4 2h16v2H4zM2 4h20v2H2zM2 6h20v12H2zM2 18h20v2H2zM4 20h16v2H4z'
     })
   )
 

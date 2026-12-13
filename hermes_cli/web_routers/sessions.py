@@ -8,12 +8,15 @@ helpers are reached via the late-binding seam so monkeypatching keeps working.
 
 import asyncio
 import contextlib
+import contextvars
+import functools
 import hashlib
 import json
 import os
 import re
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated, Callable, Optional
 
@@ -237,6 +240,21 @@ def _with_db(profile: Optional[str], fn: Callable, *, read_only: bool):
         return run()
     from hermes_cli.web_server_sessions import _with_session_maintenance
     return _with_session_maintenance(profile, run)
+
+
+# Transcript reads (a page, a prompt window, the timeline, one message) scale with the chat, not the
+# request: a long compaction lineage can still cost seconds, and on the loop's default executor a few of
+# them in flight held every other endpoint's ``asyncio.to_thread`` call (status, profiles, config) behind
+# them (#164919). Their own pool bounds that to transcript reads; a pool thread starts on first use.
+_TRANSCRIPT_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="transcript-read")
+
+
+async def _on_transcript_pool(fn: Callable, *args, **kwargs):
+    """``fn(*args, **kwargs)`` on the transcript pool, in this request's context (its profile scope), as
+    ``asyncio.to_thread`` would run it on the default executor."""
+    context = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(
+        _TRANSCRIPT_POOL, functools.partial(context.run, fn, *args, **kwargs))
 
 
 def _serving_profile(profile: Optional[str]) -> str:
@@ -990,13 +1008,13 @@ async def get_session_messages(
         return sid, _limit, latest_page, [row.as_wire_row() for row in page.rows], page.has_more, page.next_cursor
 
     try:
-        result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+        result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     if result is None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
     sid, _limit, latest_page, messages, has_more, next_cursor = result
-    projected_messages = await asyncio.to_thread(
+    projected_messages = await _on_transcript_pool(
         _project_for_display, messages, home=_history_profile_home(profile),
         inline_images=inline_images)
     pagination = {
@@ -1061,7 +1079,7 @@ async def get_session_timeline(
                                "returned": timeline.returned, "total": timeline.total,
                                "has_more": timeline.has_more, "next_cursor": timeline.next_cursor}}
 
-    return await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    return await _on_transcript_pool(_with_db, profile, _read, read_only=True)
 
 
 @manage_router.get("/api/sessions/{session_id}/messages/around")
@@ -1085,8 +1103,8 @@ async def get_session_messages_around(
                                "order": "oldest", "offset": page.offset, "total": page.total,
                                "has_older": page.has_older, "has_newer": page.has_newer}}
 
-    result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
-    result["messages"] = await asyncio.to_thread(
+    result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
+    result["messages"] = await _on_transcript_pool(
         _project_for_display, result["messages"], home=_history_profile_home(profile))
     return result
 
@@ -1112,11 +1130,11 @@ async def get_session_message(
             return None
         return sid, row.as_wire_row()
 
-    result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
     if result is None:
         raise HTTPException(status_code=404, detail="Message not found")
     sid, wire_row = result
-    projected = await asyncio.to_thread(
+    projected = await _on_transcript_pool(
         _project_for_display, [wire_row], home=_history_profile_home(profile),
         inline_images=inline_images)
     if not projected:

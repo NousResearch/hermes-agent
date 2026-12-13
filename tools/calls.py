@@ -93,6 +93,23 @@ def _tool_result_observer_fields(tool_name: str, result: Any) -> tuple[str, Opti
     return "ok", None, None
 
 
+def _emit_on_tool_start_hook(
+    *, function_name: str, function_args: dict[str, Any], ids: CallIds,
+    middleware_trace: Optional[list[dict[str, Any]]] = None,
+) -> None:
+    """Emit the non-blocking ``on_tool_start`` observer hook right after authorization (fail-open)."""
+    try:
+        from hermes_cli.lifecycle import has_hook, invoke_hook  # health: allow PLC0415 -- keep hermes_cli.lifecycle lazy, matching _emit_post_tool_call_hook
+        if not has_hook("on_tool_start"):
+            return
+        invoke_hook(
+            "on_tool_start", tool_name=function_name, args=function_args,
+            **ids.hook_kwargs(), middleware_trace=list(middleware_trace or []),
+        )
+    except Exception as _hook_err:  # health: allow BLE001 -- fail-open observer must never block tool execution
+        logger.debug("on_tool_start hook error: %s", _hook_err)
+
+
 def _emit_post_tool_call_hook(
     *, function_name: str, function_args: dict[str, Any], result: Any,
     task_id: Optional[str] = None, session_id: Optional[str] = None, tool_call_id: Optional[str] = None,
@@ -187,7 +204,7 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
         current_defs = []
     args = function_args or {}
     from tools.managed_gateway_identity import CallRef
-    call = CallRef(turn_id=ids.turn_id, tool_call_id=ids.tool_call_id) if ids else None
+    call = CallRef(turn_id=ids.turn_id, tool_call_id=ids.tool_call_id, task_id=ids.task_id) if ids else None
     if function_name == ts.TOOL_SEARCH_NAME:
         return ts.dispatch_tool_search(args, current_tool_defs=current_defs, call=call), None
     if function_name == ts.TOOL_DESCRIBE_NAME:
@@ -260,7 +277,8 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
     # via ContextVar only for ACP sessions, so CLI/gateway paths are unaffected.
     try:
         from acp_adapter.edit_approval import maybe_require_edit_approval
-        edit_block_message = maybe_require_edit_approval(function_name, function_args)
+        # The same task key the file tool resolves its backend by (``task_id or "default"``).
+        edit_block_message = maybe_require_edit_approval(function_name, function_args, ids.task_id or "default")
         if edit_block_message is not None:
             return function_args, (edit_block_message, "edit_approval_denied", None)
     except Exception as _edit_approval_err:
@@ -405,6 +423,9 @@ def handle_function_call(
     # Tool Search bridge: tool_search / tool_describe are catalog reads handled
     # inline; tool_call is unwrapped so every downstream hook (pre/post, edit
     # approval, guardrails) sees the real tool name, never the bridge.
+    if function_name in {"tool_search", "tool_describe"}:
+        _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
+                                 middleware_trace=trace)
     bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids)
     if bridged is not None:
         result, underlying = bridged
@@ -453,11 +474,15 @@ def handle_function_call(
         if blocked is not None:
             result, error_type, error_message = blocked
             return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
+        # Always emit on_tool_start here after _pre_dispatch_guards approves (including ACP edit approval);
+        # outer executors skip their own emit for calls routed through handle_function_call.
+        _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
+                                 middleware_trace=trace)
 
         # Any non-read/search tool resets the consecutive-read-loop counter.
         if function_name not in _READ_SEARCH_TOOLS:
             try:
-                from tools.file_tools_read_tracking import notify_other_tool_call
+                from tools.builtin.files.tracking import notify_other_tool_call
                 notify_other_tool_call(task_id or "default")
             except Exception:
                 pass  # file_tools may not be loaded yet

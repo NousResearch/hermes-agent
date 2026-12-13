@@ -1,14 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
+import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { notifyError } from '@/store/notifications'
 import type * as SessionStore from '@/store/session'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
-import type * as UpdatesStore from '@/store/updates'
 import {
   $backendUpdateStatus,
   $desktopVersion,
@@ -19,6 +20,7 @@ import {
   openUpdateOverlayFor,
   refreshDesktopVersion,
   refreshPrestagePreference,
+  setBackendUpdateChannel,
   setPrestagePreference,
   setUpdateChannel,
   startActiveUpdate,
@@ -65,10 +67,9 @@ vi.mock('@/store/updates', async (): Promise<Record<string, unknown>> => {
     checkUpdates: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
     refreshDesktopVersion: vi.fn<() => Promise<DesktopVersionInfo | null>>().mockResolvedValue(null),
     refreshPrestagePreference: vi.fn<() => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
+    setBackendUpdateChannel: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
     setPrestagePreference: vi.fn<(enabled: boolean) => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
     setUpdateChannel: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
-    sourceUpdateChannel: (await vi.importActual<typeof UpdatesStore>('@/store/updates')).sourceUpdateChannel,
-    sourceUpdateTrack: (await vi.importActual<typeof UpdatesStore>('@/store/updates')).sourceUpdateTrack,
     openUpdateOverlayFor: vi.fn(),
     openUpdatesWindow: vi.fn(),
     startActiveUpdate: vi.fn()
@@ -198,19 +199,116 @@ describe('AboutSettings', (): void => {
     await waitFor((): void => {
       expect(screen.getByRole('button', { name: about.stable }).getAttribute('aria-pressed')).toBe('true')
     })
+    fireEvent.click(screen.getByRole('button', { name: en.updates.channels.canary }))
+    await waitFor((): void => {
+      expect(setUpdateChannel).toHaveBeenCalledWith('canary')
+    })
+    expect($confirmRequest.get()).toBeNull()
+
     fireEvent.click(screen.getByRole('button', { name: about.main }))
     await waitFor((): void => {
       expect(setUpdateChannel).toHaveBeenCalledWith('main')
     })
     expect($confirmRequest.get()).toBeNull()
 
-    // An older runtime cannot save a channel, and a packaged install owns its own.
+    // An older source runtime cannot save a channel.
     $updateStatus.set({ ...source, channel: 'stable', channelSelectable: undefined })
     await waitFor((): void => {
       expect(screen.queryByText(about.title)).toBeNull()
     })
+
+    // A packaged build renders its baked channel read-only with a side-by-side download link.
     $updateStatus.set({ ...source, mechanism: 'electron-updater', channel: 'stable' })
-    expect(screen.queryByText(about.title)).toBeNull()
+    await waitFor((): void => {
+      expect(screen.getByText(about.title)).toBeTruthy()
+    })
+    expect(screen.getByText(en.updates.channels.stable)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: about.stable })).toBeNull()
+    expect(screen.queryByRole('button', { name: about.main })).toBeNull()
+    expect(screen.getByRole('link', { name: about.downloadCanary }).getAttribute('href')).toBe(
+      'https://hermes-assets.nousresearch.com/releases/canary/index.html'
+    )
+  })
+
+  it('shows read-only packaged channel and side-by-side links across standalone Stable, Store, Canary, and custom builds', (): void => {
+    const about = en.settings.about.channel
+    const openExternal = vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined)
+    vi.stubGlobal('hermesDesktop', { openExternal })
+
+    try {
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'app-installer',
+        channel: 'stable'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'app-installer', updateAvailable: false })
+      const { rerender } = render(<AboutSettings />)
+
+      expect(screen.getByText(about.title)).toBeTruthy()
+      expect(screen.getByText(en.updates.channels.stable)).toBeTruthy()
+      expect(screen.getByText(about.packagedStableDescription)).toBeTruthy()
+      const canaryLink = screen.getByRole('link', { name: about.downloadCanary })
+      expect(canaryLink.getAttribute('href')).toBe('https://hermes-assets.nousresearch.com/releases/canary/index.html')
+      fireEvent.click(canaryLink)
+      expect(openExternal).toHaveBeenCalledWith('https://hermes-assets.nousresearch.com/releases/canary/index.html')
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'microsoft-store',
+        channel: 'stable'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'microsoft-store', updateAvailable: false })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText(en.updates.channels.stable)).toBeTruthy()
+      expect(screen.getByText(about.packagedStoreDescription)).toBeTruthy()
+      expect(screen.queryByRole('link', { name: about.downloadCanary })).toBeNull()
+      const storeCanaryLink = screen.getByRole('link', { name: about.aboutCanary })
+      expect(storeCanaryLink.getAttribute('href')).toBe(
+        'https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds'
+      )
+      fireEvent.click(storeCanaryLink)
+      expect(openExternal).toHaveBeenCalledWith(
+        'https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds'
+      )
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'app-installer',
+        channel: 'canary'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'app-installer', updateAvailable: false })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText(en.updates.channels.canary)).toBeTruthy()
+      expect(screen.getByText(about.packagedCanaryDescription)).toBeTruthy()
+      const stableLink = screen.getByRole('link', { name: about.downloadStable })
+      expect(stableLink.getAttribute('href')).toBe('https://hermesagent.com/')
+      fireEvent.click(stableLink)
+      expect(openExternal).toHaveBeenCalledWith('https://hermesagent.com/')
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'electron-updater',
+        channel: 'beta'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'beta' })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText('beta')).toBeTruthy()
+      expect(screen.getByText(about.packagedChannelDescription('beta'))).toBeTruthy()
+      const customStableLink = screen.getByRole('link', { name: about.downloadStable })
+      expect(customStableLink.getAttribute('href')).toBe('https://hermesagent.com/')
+      fireEvent.click(customStableLink)
+      expect(openExternal).toHaveBeenLastCalledWith('https://hermesagent.com/')
+      expect(setUpdateChannel).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('a commit client refuses updates without hiding an unrelated backend update', (): void => {
@@ -503,6 +601,194 @@ describe('AboutSettings', (): void => {
         expect(notifyError).toHaveBeenCalledWith(diskError, en.settings.about.prestageFailed)
         expect(refreshPrestagePreference).toHaveBeenCalledTimes(1)
       })
+    })
+
+    it('renders the read-only packaged channel row with side-by-side links in the Version card', (): void => {
+      const about = en.settings.about.channel
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'electron-updater',
+        channel: 'stable'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'stable' })
+      const { rerender } = render(<AboutSettings />)
+
+      expect(screen.getByText(about.title)).toBeTruthy()
+      expect(screen.getByText(en.updates.channels.stable)).toBeTruthy()
+      expect(screen.getByText(about.packagedStableDescription)).toBeTruthy()
+      expect(screen.getByRole('link', { name: about.downloadCanary }).getAttribute('href')).toBe(
+        'https://hermes-assets.nousresearch.com/releases/canary/index.html'
+      )
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'microsoft-store',
+        channel: 'stable'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'microsoft-store' })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText(about.packagedStoreDescription)).toBeTruthy()
+      expect(screen.queryByRole('link', { name: about.downloadCanary })).toBeNull()
+      expect(screen.getByRole('link', { name: about.aboutCanary }).getAttribute('href')).toBe(
+        'https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds'
+      )
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'electron-updater',
+        channel: 'canary'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'canary' })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText(en.updates.channels.canary)).toBeTruthy()
+      expect(screen.getByText(about.packagedCanaryDescription)).toBeTruthy()
+      expect(screen.getByRole('link', { name: about.downloadStable }).getAttribute('href')).toBe(
+        'https://hermesagent.com/'
+      )
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'electron-updater',
+        channel: 'beta'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'beta' })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText('beta')).toBeTruthy()
+      expect(screen.getByText(about.packagedChannelDescription('beta'))).toBeTruthy()
+      expect(screen.getByRole('link', { name: about.downloadStable }).getAttribute('href')).toBe(
+        'https://hermesagent.com/'
+      )
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        source: 'commit-build',
+        updateMechanism: 'external',
+        channel: null
+      })
+      $updateStatus.set({ supported: false, mechanism: 'external', reason: 'commit-build' })
+      rerender(<AboutSettings />)
+
+      expect(screen.queryByText(about.title)).toBeNull()
+    })
+
+    it('lets Webapp users switch a remote source host between Stable, Canary, and Every commit', async (): Promise<void> => {
+      const about = en.settings.about.channel
+      setApiRequestConnection('box-a')
+      setApiRequestProfile('work')
+      $connection.set({ ...connection('remote'), connectionId: 'box-a' })
+      $desktopVersion.set({ ...$desktopVersion.get()!, platform: 'browser', backendVersion: '1.2.3' })
+      $updateStatus.set({ supported: false, reason: 'browser-hosted' })
+      $backendUpdateStatus.set({ supported: true, behind: 0, branch: 'main', channelSelectable: true })
+
+      try {
+        render(<AboutSettings />)
+
+        expect(screen.getByText(about.title)).toBeTruthy()
+        expect(screen.getByRole('button', { name: about.main }).getAttribute('aria-pressed')).toBe('true')
+
+        // Switching to Canary saves immediately without a downgrade confirm dialog.
+        fireEvent.click(screen.getByRole('button', { name: en.updates.channels.canary }))
+        await waitFor((): void => {
+          expect(setBackendUpdateChannel).toHaveBeenCalledWith('canary', { connectionId: 'box-a', profile: 'work' })
+        })
+        expect($confirmRequest.get()).toBeNull()
+        expect(setUpdateChannel).not.toHaveBeenCalled()
+
+        // Moving to Stable releases asks for confirmation first.
+        $backendUpdateStatus.set({ supported: true, behind: 0, channel: 'canary', channelSelectable: true })
+        await waitFor((): void => {
+          expect(screen.getByRole('button', { name: en.updates.channels.canary }).getAttribute('aria-pressed')).toBe(
+            'true'
+          )
+        })
+        fireEvent.click(screen.getByRole('button', { name: about.stable }))
+        await waitFor((): void => {
+          expect($confirmRequest.get()?.title).toBe(about.stableConfirmTitle)
+        })
+        settleConfirm(true)
+        await waitFor((): void => {
+          expect(setBackendUpdateChannel).toHaveBeenCalledWith('stable', { connectionId: 'box-a', profile: 'work' })
+        })
+
+        // Older backends omitting channelSelectable hide the selector cleanly.
+        $backendUpdateStatus.set({ supported: true, behind: 0, channel: 'canary', channelSelectable: undefined })
+        await waitFor((): void => {
+          expect(screen.queryByText(about.title)).toBeNull()
+        })
+      } finally {
+        setApiRequestConnection(null)
+        setApiRequestProfile(null)
+      }
+    })
+
+    it('cancels a pending Stable switch if the active machine changes while the confirm dialog is open', async (): Promise<void> => {
+      const about = en.settings.about.channel
+      setApiRequestConnection('box-a')
+      setApiRequestProfile(null)
+      $connection.set({ ...connection('remote'), connectionId: 'box-a', baseUrl: 'http://box-a:9119' })
+      $desktopVersion.set({ ...$desktopVersion.get()!, platform: 'browser', backendVersion: '1.2.3' })
+      $updateStatus.set({ supported: false, reason: 'browser-hosted' })
+      $backendUpdateStatus.set({ supported: true, behind: 0, channel: 'canary', channelSelectable: true })
+
+      try {
+        render(<AboutSettings />)
+
+        fireEvent.click(screen.getByRole('button', { name: about.stable }))
+        await waitFor((): void => {
+          expect($confirmRequest.get()?.title).toBe(about.stableConfirmTitle)
+        })
+
+        // Switch to another remote machine before confirming the dialog.
+        setApiRequestConnection('box-b')
+        $connection.set({ ...connection('remote'), connectionId: 'box-b', baseUrl: 'http://box-b:9119' })
+        settleConfirm(true)
+
+        await waitFor((): void => {
+          expect($confirmRequest.get()).toBeNull()
+        })
+        expect(setBackendUpdateChannel).not.toHaveBeenCalled()
+      } finally {
+        setApiRequestConnection(null)
+        setApiRequestProfile(null)
+      }
+    })
+
+    it('distinguishes a packaged Desktop channel from a connected remote source machine channel', (): void => {
+      const about = en.settings.about.channel
+      $connection.set(connection('remote'))
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        commit: 'd233b6d7a9c5b79288e48dfb3b29e2ead106ac73',
+        payload: 'bundled',
+        updateMechanism: 'electron-updater',
+        channel: 'stable'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'stable' })
+      $backendUpdateStatus.set({ supported: true, behind: 0, channel: 'canary', channelSelectable: true })
+
+      render(
+        <I18nProvider>
+          <AboutSettings />
+        </I18nProvider>
+      )
+
+      // Client keeps read-only packaged channel row; remote machine gets its own interactive selector.
+      expect(screen.getByText(about.title)).toBeTruthy()
+      expect(screen.getByRole('link', { name: about.downloadCanary })).toBeTruthy()
+      expect(screen.getByText('Machine update channel')).toBeTruthy()
+      expect(screen.getByRole('button', { name: en.updates.channels.canary }).getAttribute('aria-pressed')).toBe('true')
+
+      // Advanced build details describe the local packaged Desktop only — never mix the remote host's channel in.
+      expect(screen.getByText('d233b6d7a9c5b7')).toBeTruthy()
+      expect(screen.queryByText(about.detailsLabel)).toBeNull()
     })
   })
 })

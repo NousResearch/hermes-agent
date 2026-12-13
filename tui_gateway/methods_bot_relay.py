@@ -16,9 +16,16 @@ method = _registry.method
 
 
 def _relay_root() -> Path:
-    """Install root shared by every profile (relay state is install-wide). Same formula as the
-    writers (``bots/relay``, ``bots/dm_delivery``): both ends of the mailbox must agree for
-    every HERMES_HOME, including non-``profiles/`` subdirs of ``~/.hermes``."""
+    """This gateway's relay mailbox folder: ``bots.relay.relay_mailbox_root`` of HERMES_HOME. Not where
+    teammates are listed: that is ``_roster_root``."""
+    from bots.relay import relay_mailbox_root
+    from bots.roster_probe import _default_home
+    return relay_mailbox_root(_default_home())
+
+
+def _roster_root() -> Path:
+    """The install root whose profiles are this gateway's teammates, the root ``message_agent`` lists
+    them from; a ``..`` home such as ``<root>/profiles/x/../w`` is ``<root>``'s."""
     from bots.roster_probe import _default_home, _hermes_root
     return _hermes_root(Path(_default_home()))
 
@@ -65,7 +72,7 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
 
 
 @method("bot_relay.deliver")
-def _(rid, params: dict, _root=_relay_root) -> dict:
+def _(rid, params: dict, _root=_relay_root, _roster_root=_roster_root) -> dict:
     """Legacy transport bridge only: canonical admission or an explicit refusal."""
     from bots.live_delivery import _delivery_id, authority_delivery
     from bots.relay import _HANDLE_RE
@@ -100,7 +107,7 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
     # Same identity predicate as `profile list`: infra dirs and tombstones under profiles/ are
     # not teammates (#99392), so a DM never targets one.
     from bots.roster_probe import _profile_for_handle, _roster
-    roster = dict(_roster(root))
+    roster = dict(_roster(_roster_root()))
     resolved = _profile_for_handle('hermes', roster) if profile.lower() == 'hermes' else profile
     home = roster.get(resolved)
     if home is None:
@@ -141,7 +148,7 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
 
 
 @method("bot_delivery.list")
-def _(rid, params: dict, _root=_relay_root) -> dict:
+def _(rid, params: dict, _roster_root=_roster_root) -> dict:
     """Read-only list of the ``profile`` bot's unsettled teammate deliveries (contract:
     ``bot_delivery.list``). This sidecar holds no target authority, so rows carry the durable
     admission state only; ``waiting_on_you`` needs the owner (``gateway/session_teammate_waits.py``).
@@ -150,7 +157,7 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
     from bots.roster_probe import _profile_for_handle, _roster
 
     profile = params.get("profile") or "default"
-    root = _root()
+    root = _roster_root()
     roster = _roster(root)
     resolved = _profile_for_handle(profile, {name for name, _home in roster})
     if resolved not in dict(roster):

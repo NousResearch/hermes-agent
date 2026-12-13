@@ -161,17 +161,17 @@ describe('redactBrowserLogText', () => {
       {
         expected: 'password="[REDACTED]" status=200',
         input: 'password="don\'t-share-this" status=200',
-        leaks: ['don\'t', 'share', 'this']
+        leaks: ["don't", 'share', 'this']
       },
       {
-        expected: 'password=\'[REDACTED]\' status=200',
+        expected: "password='[REDACTED]' status=200",
         input: 'password=\'say "secret" now\' status=200',
         leaks: ['say', 'secret', 'now']
       },
       {
         expected: 'X-API-Key: "[REDACTED]" status=401',
         input: 'X-API-Key: "don\'t-leak-header" status=401',
-        leaks: ['don\'t', 'leak', 'header']
+        leaks: ["don't", 'leak', 'header']
       },
       {
         expected: 'password="[REDACTED]"\nnext=ok',
@@ -179,8 +179,8 @@ describe('redactBrowserLogText', () => {
         leaks: ['unterminated', 'secret', 'tail']
       },
       {
-        expected: 'X-Hermes-Session-Token: \'[REDACTED]\'',
-        input: 'X-Hermes-Session-Token: \'unterminated-session-token\\',
+        expected: "X-Hermes-Session-Token: '[REDACTED]'",
+        input: "X-Hermes-Session-Token: 'unterminated-session-token\\",
         leaks: ['unterminated', 'session', 'token']
       }
     ]
@@ -240,7 +240,18 @@ describe('createBrowserClientLogs', () => {
 
     const line = logs.getLines().join('\n')
 
-    for (const leaked of ['correct', 'horse', 'battery', 'staple', 'alpha', 'beta', 'part1', 'part2', 'multi', 'chunk']) {
+    for (const leaked of [
+      'correct',
+      'horse',
+      'battery',
+      'staple',
+      'alpha',
+      'beta',
+      'part1',
+      'part2',
+      'multi',
+      'chunk'
+    ]) {
       expect(line, `secret token leaked: ${leaked}`).not.toContain(leaked)
     }
 

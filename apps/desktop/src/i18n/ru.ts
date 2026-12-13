@@ -137,8 +137,6 @@ export const ruOverrides = {
   },
   boot: ruBoot.boot,
   notifications: {
-    sharedProfileWarning:
-      'Другая установка Hermes использует этот профиль. Обе установки используют общие настройки и данные, поэтому изменения могут конфликтовать. Можно продолжить работу или закрыть другую установку перед внесением изменений.',
     region: 'Уведомления',
     hide: 'Скрыть',
     show: 'Показать',
@@ -232,6 +230,7 @@ export const ruOverrides = {
       speechFailed: p => `Не удаётся озвучить ответы: ошибка ${p}. Ответы остаются в чате; проверьте Настройки > Голос.`,
       speechKeyRejected: p => `Не удаётся озвучить ответы: ${p} отклонил ключ. Исправьте в Настройки > Голос.`,
       speechProviderUnknown: 'голосовой провайдер',
+      speechUnavailable: 'Не удаётся озвучивать ответы: для этого агента не настроен голос. Ответы остаются в чате.',
       recordingFailed: 'Не удалось записать голос',
       sayStopToEnd: phrase => `Скажите «${phrase}», чтобы закончить голосовой чат.`,
       transcriptionFailed: 'Не удалось расшифровать речь',
@@ -735,7 +734,7 @@ export const ruOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
-      'voice.voiceChatMode': 'Режим голосового чата',
+      'voice.voiceChatMode': 'Тип звонка',
       'voice.gptLive.voice': 'Голос GPT-Live',
       'voice.gptLive.instructions': 'Персона GPT-Live',
       'voice.clientDirect': 'Обращаться к голосовым провайдерам напрямую',
@@ -1215,6 +1214,10 @@ export const ruOverrides = {
         'Hermes обновится и перезапустится на каждом из них. Текущие ходы остановятся, пока он не вернётся.',
       updateSkippedCloud: 'Управляется Hermes Cloud',
       updateSkippedTargetChanged: 'Не обновлено: подключение теперь указывает на другой адрес, а не на подтверждённый',
+      updateUpToDate: 'Актуально',
+      updateAvailableShort: 'Доступно обновление',
+      updateAllNothing: 'Все экземпляры в актуальном состоянии.',
+      updateAllUnknown: 'Не удалось проверить, остаётся как есть',
       kindLocal: 'Локальный',
       kindRemote: 'Удалённый шлюз',
       kindCloud: 'Hermes Cloud',
@@ -3181,6 +3184,9 @@ export const ruOverrides = {
       stopLoopConfirmTitle: 'Остановить цикл?',
       stopLoopConfirmBody: 'Вы уверены, что хотите остановить этот цикл?',
       dismissLoop: 'Закрыть цикл',
+      dismissGoal: 'Закрыть цель',
+      goalIdleHours: hours => `простой ${hours} ч`,
+      goalIdleDays: days => `простой ${days} д`,
       loopPromptLabel: 'Промпт',
       loopCadenceLabel: 'Интервал',
       loopUntilLabel: 'Условие окончания',

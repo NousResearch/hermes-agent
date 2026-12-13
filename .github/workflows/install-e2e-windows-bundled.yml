@@ -67,7 +67,9 @@ jobs:
   bundled-e2e:
     name: Windows packaged bundle (open-app-update)
     if: inputs.install-method == 'packaged-app' && inputs.update-method == 'open-app-update'
-    runs-on: ${{ inputs.bundle-arch == 'arm64' && 'windows-latest-32-arm-core' || 'blacksmith-32vcpu-windows-2025' }}
+    # GitHub-hosted on purpose: Blacksmith Windows runners can deny CreateProcess on the installed
+    # MSIX exe under C:\Program Files\WindowsApps ("Access is denied.").
+    runs-on: ${{ inputs.bundle-arch == 'arm64' && 'windows-latest-32-arm-core' || 'windows-2025' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1

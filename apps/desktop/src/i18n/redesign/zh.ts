@@ -48,8 +48,6 @@ export const zhRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      '另一个 Hermes 安装实例正在使用此智能体。两个实例共享该智能体的设置和数据，因此更改可能发生冲突。你可以继续使用，也可以在更改前关闭另一个实例。',
     errors: {
       gatewayAuthFailed: '此 Hermes 不再接受你保存的登录信息。请打开“机器”重新登录（或粘贴新的访问令牌），然后重试。'
     },
@@ -380,7 +378,7 @@ export const zhRedesign: RedesignOverlay = {
       }
     },
     fieldLabels: {
-      'voice.voiceChatMode': '语音对话模式'
+      'voice.voiceChatMode': '通话类型'
     },
     fieldDescriptions: {
       'display.personality': '新对话的默认助手风格。',

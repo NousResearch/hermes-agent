@@ -1,0 +1,8 @@
+{
+  "title": "Configuration Reference",
+  "pages": [
+    "../environment-variables",
+    "../mcp-config-reference",
+    "../model-catalog"
+  ]
+}

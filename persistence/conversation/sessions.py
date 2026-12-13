@@ -35,6 +35,7 @@ __all__ = [
     "LOCAL_CHAT_PREFIX",
     "MAX_TITLE_LENGTH",
     "ONBOARDING_RUN_KEY",
+    "PREVIEW_MAX_CHARS",
     "RECENT_BROWSE_CANDIDATE_CAP",
     "RECENT_BROWSE_LINEAGE_CAP",
     "RECOVERABLE_END_REASONS",
@@ -178,6 +179,9 @@ ERROR_FINISH_REASONS: frozenset[str] = frozenset({"error", "agent_error", "conte
 #: Heads of a first user turn that was a ``/skill`` expansion or a gateway skill auto-load.
 SKILL_SCAFFOLD_PREFIX = "[IMPORTANT: The user has invoked the "
 AUTO_LOAD_SCAFFOLD_PREFIX = '[IMPORTANT: The "'
+
+#: Maximum character length of a browse preview before the trailing ``...`` ellipsis.
+PREVIEW_MAX_CHARS = 60
 
 #: Ceilings of the bounded recent browse.
 RECENT_BROWSE_CANDIDATE_CAP = 2048
@@ -500,6 +504,9 @@ class SessionRecord:
         }
         if self.fork_after_row_id is not None:
             markers["fork_after_row_id"] = self.fork_after_row_id
+        # A voice-only chat lists with no message (the listing floor admits it); clients keep it on the same rule.
+        if isinstance(self.model_config, Mapping) and self.model_config.get("_voice_chat") is True:
+            markers["_voice_chat"] = True
         return markers
 
 

@@ -198,11 +198,11 @@ def load_cli_config() -> dict[str, Any]:
     skips the file) with the CLI's own defaults, mirrored into env vars.
     """
     from collections.abc import Mapping
-    from hermes_cli.config import load_config
-    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_cli.config_store import ConfigLayer, ConfigStore
 
-    config = load_config()
-    user = load_user_config_effective()
+    store = ConfigStore.active()
+    config = store.read(ConfigLayer.MERGED)
+    user = store.read(ConfigLayer.EFFECTIVE)
     _apply_cli_defaults(config, user)
     # Only a terminal section in a user/managed file this run reads may overwrite TERMINAL_*
     # values already set (TERMINAL_CWD follows its own rule in _mirror_config_to_env).

@@ -86,7 +86,8 @@ canonical_method("prompt.resolve_unknown", params=PromptResolveUnknownParams, re
 class SessionMutateParams(Params):
     """``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``;
     ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.
-    ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite
+    ``rename`` (``{title}``, plus ``voice_chat: true`` for a Desktop voice-only chat: derived title, listed with no
+    message) and ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite
     the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy``
     (``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes)."""
 
@@ -138,6 +139,28 @@ canonical_method("session.prune", params=SessionPruneParams, result=SessionPrune
                      "selected, skipping busy sessions and retained reset owners; or the dashboard's "
                      "bulk delete of named sessions, or its sweep of empty ones.")
 
+
+
+class PromptHistoryListResult(Result):
+    """Newest first, unique, at most 1000: the owner's typed prompts from every surface."""
+
+    entries: list[str]
+
+
+class PromptHistoryAddParams(ProfileParams):
+    text: str
+
+
+class PromptHistoryAddResult(Result):
+    ok: bool
+
+
+canonical_method("prompt.history.list", params=ProfileParams, result=PromptHistoryListResult,
+                 doc="The machine owner's prompt history (`<profile home>/.hermes_history`, the file the "
+                     "classic CLI and the TUI complete from), for Desktop's composer suggestions.")
+canonical_method("prompt.history.add", params=PromptHistoryAddParams, result=PromptHistoryAddResult,
+                 doc="Append one prompt the owner sent from Desktop to the profile's prompt history "
+                     "(skipped when it repeats the newest entry).")
 
 class CommandObserveParams(Params):
     session_id: str

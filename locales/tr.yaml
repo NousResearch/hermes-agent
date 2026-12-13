@@ -2545,7 +2545,6 @@ cli:
     provider_setup_incomplete: "Sağlayıcı kurulumu tamamlanmadı. Yeniden denemek için 'hermes model' komutunu çalıştırın."
     unknown_toolsets: "Uyarı: Bilinmeyen araç setleri: {names}"
     stdin_unusable: "\nHata: stdin kullanılamıyor ({error}).\nBu durum, kqueue'nun fd 0'ı kaydedemediği bazı Python kurulumlarında\n(örn. macOS'ta uv ile yönetilen cPython) görülebilir.\nPython'ı pyenv veya Homebrew ile yeniden kurup şunu tekrar çalıştırın: hermes setup"
-    warning: "Uyarı: {warning}"
   chat:
     initializing_agent: "Ajan başlatılıyor..."
     context_refs: "[@ bağlam: {count} referans, {tokens} token]"

@@ -72,6 +72,8 @@ interface UseComposerVoiceArgs {
   onSteer?: ChatBarProps['onSteer']
   /** A note to the running turn with no user bubble (`session.steer`): chained Voice Chat's mid-task words. */
   onSteerHidden?: ChatBarProps['onSteerHidden']
+  /** Create the chat for a live call the voice answers itself, from a fresh draft. */
+  onStartVoiceChat?: ChatBarProps['onStartVoiceChat']
   onSubmit: ChatBarProps['onSubmit']
   onTranscribeAudio: ChatBarProps['onTranscribeAudio']
   /** Dictation that goes straight out as a turn (`↑` in the strip). */
@@ -102,6 +104,7 @@ export function useComposerVoice({
   onInterrupt,
   onSteer,
   onSteerHidden,
+  onStartVoiceChat,
   onSubmit,
   onTranscribeAudio,
   onTranscriptAndSend,
@@ -116,7 +119,8 @@ export function useComposerVoice({
   // Where the voice's spoken lines are shown (store/voice-spoken-lines.ts): display only, they never
   // become a message, a submit or model input.
   const { beginSpokenLine, endSpokenLines, sendSpokenAside, submitFromVoice } = useVoiceSpokenLineBinding(
-    useSessionView().$transcriptStoredId
+    useSessionView().$transcriptStoredId,
+    onStartVoiceChat
   )
 
   // Wake the voice loop once when a pending reply first becomes speakable,
@@ -166,6 +170,7 @@ export function useComposerVoice({
   const {
     cancel: cancelDictation,
     dictate,
+    finishDictation,
     stopAndSend,
     voiceActivityState,
     voiceStatus
@@ -237,6 +242,16 @@ export function useComposerVoice({
     }
   }
 
+  // A call started from dictation keeps the words dictated into the draft: its spoken turns never
+  // clear them (the user may still send or edit them after the call).
+  const keepDraftRef = useRef(false)
+
+  const clearDraftForVoice = () => {
+    if (!keepDraftRef.current) {
+      clearDraft()
+    }
+  }
+
   const submitVoiceTurn = async (text: string, voiceAside?: VoiceAside) => {
     if (busyRef.current) {
       return
@@ -244,7 +259,7 @@ export function useComposerVoice({
 
     triggerHaptic('submit')
     resetBrowseState(sessionId)
-    clearDraft()
+    clearDraftForVoice()
     await submitFromVoice(() => onSubmit(text, { voiceTurn: true, ...(voiceAside && { voiceAside }) }))
   }
 
@@ -253,7 +268,7 @@ export function useComposerVoice({
   const submitLiveDelegation = async (text: string, voiceContext: string) => {
     triggerHaptic('submit')
     resetBrowseState(sessionId)
-    clearDraft()
+    clearDraftForVoice()
     await submitFromVoice(() => onSubmit(text, { surface: 'voice-live', voiceContext }))
   }
 
@@ -512,7 +527,13 @@ export function useComposerVoice({
     seedHistory: seedLiveHistory
   })
 
-  const conversation = liveEngineActive ? liveConversation : chainedConversation
+  // Chained Voice Chat's waveform is the shared mic's level; its live words are the turn's live STT.
+  const chainedView = {
+    ...chainedConversation,
+    micLevelStore: chainedConversation.levelStore,
+    wordsStore: chainedConversation.liveTranscript
+  }
+  const conversation = liveEngineActive ? liveConversation : chainedView
 
   useEffect(() => {
     if (!voiceConversationActive) {
@@ -547,6 +568,38 @@ export function useComposerVoice({
   // The `composer.voice` hotkey toggles the conversation. Starting
   // with STT unconfigured lets the conversation surface its own "configure
   // speech-to-text" notice rather than silently no-opping.
+  // Talk while dictating: dictation turns off first (the mic is released and its words land in the
+  // draft), then the call starts on a free mic. One hand-off at a time; a call the user ended or a
+  // composer disabled meanwhile is not started.
+  const handingOffRef = useRef(false)
+  const dictatingRef = useRef(false)
+  dictatingRef.current = voiceStatus !== 'idle'
+  const finishDictationRef = useRef(finishDictation)
+  finishDictationRef.current = finishDictation
+
+  const startCall = useCallback(() => {
+    if (!dictatingRef.current) {
+      keepDraftRef.current = false
+      activateConversation()
+
+      return
+    }
+
+    if (handingOffRef.current) {
+      return
+    }
+
+    handingOffRef.current = true
+    void finishDictationRef.current().then(() => {
+      handingOffRef.current = false
+
+      if (!callAgainBlockedRef.current) {
+        keepDraftRef.current = true
+        activateConversation()
+      }
+    })
+  }, [activateConversation])
+
   const toggleVoiceConversation = useCallback(() => {
     if (voiceConversationActive) {
       setVoiceConversationActive(false)
@@ -559,8 +612,8 @@ export function useComposerVoice({
       return
     }
 
-    activateConversation()
-  }, [activateConversation, conversation, disabled, voiceConversationActive])
+    startCall()
+  }, [conversation, disabled, startCall, voiceConversationActive])
 
   useEffect(
     () => onComposerVoiceToggleRequest(toggled => toggled === target && toggleVoiceConversation()),
@@ -577,9 +630,9 @@ export function useComposerVoice({
 
   useEffect(() => {
     if (target === 'main' && !disabled && takeVoiceConversationStart(voiceStartRequest) && !voiceConversationActive) {
-      activateConversation()
+      startCall()
     }
-  }, [activateConversation, disabled, target, voiceConversationActive, voiceStartRequest])
+  }, [disabled, startCall, target, voiceConversationActive, voiceStartRequest])
 
   const resumeWakeIfPaused = useCallback(() => {
     if (!wakePausedRef.current) {
@@ -664,7 +717,7 @@ export function useComposerVoice({
 
   // Explicit start/end for the on-screen conversation controls (the hotkey uses
   // the gated toggle above).
-  const startConversation = activateConversation
+  const startConversation = startCall
 
   const endConversation = useCallback(() => {
     setVoiceConversationActive(false)

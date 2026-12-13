@@ -4,7 +4,7 @@ import { base64FromBytes, float32ToPcm16 } from './live-pcm'
 import { openRealtimeMic, type RealtimeMic } from './realtime-socket-mic'
 import { RealtimePlayback } from './realtime-socket-playback'
 import { CompletedToolCalls, type FunctionCallItem, parseArgs, TOOL_ACTIONS } from './realtime-socket-tool-calls'
-import { ResponseTurns } from './realtime-socket-turns'
+import { ResponseTurns, type TurnKind } from './realtime-socket-turns'
 import {
   closeReason,
   REALTIME_SOCKET_VENDORS,
@@ -207,6 +207,8 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
         return
       }
 
+      this.handlers.onMicStream?.(this.mic.stream)
+
       if (!minted.token || !minted.url || !minted.session_update) {
         throw new Error(`${this.vendor.label} session creation failed`)
       }
@@ -318,6 +320,12 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
   private readonly eventHandlers: Readonly<Record<string, (event: RealtimeServerEvent) => void>> = {
     'conversation.item.input_audio_transcription.completed': event => this.onUserTranscript(event),
+    // xAI's cumulative live hypothesis (grok-transcribe); display only, the `completed` text is the words.
+    'conversation.item.input_audio_transcription.updated': event => {
+      if (typeof event.transcript === 'string') {
+        this.handlers.onUserHearing?.(event.transcript)
+      }
+    },
     error: event => this.handlers.onError(errorText(event, this.vendor.label), false),
     'input_audio_buffer.speech_started': () => this.onUserSpeechStarted(),
     'input_audio_buffer.speech_stopped': () => this.onUserSpeechStopped(),
@@ -576,26 +584,30 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     }
   }
 
+  dropQueuedSpeech(): void {
+    this.turns.dropRelayed()
+  }
+
   progress(_delegationId: null | string, note: null | string): void {
-    this.instruct(progressInstruction(note))
+    this.ask(progressInstruction(note), 'progress')
   }
 
   /** The close of a long answer, in the voice's words but restating Hermes' answer. */
   wrapUp(_delegationId: null | string, fullAnswer: string, remainingItems: number): void {
-    this.ask(wrapUpInstruction(fullAnswer, remainingItems), true)
+    this.ask(wrapUpInstruction(fullAnswer, remainingItems), 'close')
   }
 
+  /** Steer the voice to answer now (e.g. "Respond now to what they said."). */
   instruct(content: string): void {
-    this.ask(content, false)
+    this.ask(content, 'nudge')
   }
 
-  /** A system note the voice answers now; `relayed`: its answer restates Hermes' text. */
-  private ask(content: string, relayed: boolean): void {
+  /** A system note the voice answers in a turn of `kind`. */
+  private ask(content: string, kind: TurnKind): void {
     const text = content.replace(/\s+/g, ' ').trim()
 
     if (text) {
-      this.systemNote(`[System] ${text}`)
-      this.turns.requestResponse(relayed)
+      this.turns.requestResponse(kind, () => this.systemNote(`[System] ${text}`))
     }
   }
 

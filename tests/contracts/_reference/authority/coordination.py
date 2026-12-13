@@ -293,13 +293,14 @@ class InMemoryCoordinationRepository(SubagentRecords, DelegationLedger, Obligati
     def check_handoff_settled(self, *, session_id: SessionId) -> None:
         self._require_settled(str(session_id))
 
-    def request_handoff(self, *, session_id: SessionId, platform: str, require_settled: bool = False) -> bool:
+    def request_handoff(self, *, session_id: SessionId, platform: str, require_settled: bool = False,
+                        summarize: bool = False) -> bool:
         if require_settled:
             self._require_settled(str(session_id))
         row = self._handoff_row(str(session_id))
         if row is None or row["status"] not in (None, HandoffStatus.COMPLETED, HandoffStatus.FAILED):
             return False
-        row.update(status=HandoffStatus.PENDING.value, platform=platform, error=None)
+        row.update(status=HandoffStatus.PENDING.value, platform=platform, error=None, summarize=summarize)
         return True
 
     def claim_handoff(self, *, session_id: SessionId) -> bool:

@@ -1282,7 +1282,7 @@ def _(rid, params: dict, session: dict) -> dict:
         return _err(rid, 4009, "session busy — wait for the current turn to finish, then retry the handoff")
     if not (platform_name := (params.get("platform", "") or "").strip().lower()):
         return _err(rid, 4023, "platform required")
-    # Validate up front: an unconfigured platform / missing home channel pends forever.
+    if not isinstance((summarize := params.get("summarize", False)), bool): return _err(rid, 4023, "summarize must be a boolean")  # ty: ignore[unresolved-reference]
     from gateway.config import Platform, load_gateway_config
     try:
         platform = Platform(platform_name)
@@ -1307,7 +1307,7 @@ def _(rid, params: dict, session: dict) -> dict:
         try:
             if persistence.sessions.get(key) is None:
                 persistence.sessions.set_title(key, f"handoff-{key[:8]}")
-            if not persistence.coordination.request_handoff(session_id=key, platform=platform_name, summarize=bool(params.get("summarize", False))):
+            if not persistence.coordination.request_handoff(session_id=key, platform=platform_name, summarize=summarize):
                 return _err(rid, 4027, "session is already in flight for handoff — wait for it to settle, then retry")
         except Exception as e:
             return _err(rid, 5007, str(e))

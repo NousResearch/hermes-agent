@@ -52,6 +52,13 @@ _LOCK_FAILURES = (PersistenceError, RuntimeError)
 _setup_done: weakref.WeakKeyDictionary[Any, tuple[Any, set[Any]]] = weakref.WeakKeyDictionary()
 _setup_lock = threading.Lock()
 
+_HANDOFF_SUMMARIZE_PREFIX = "handoff_summarize:"
+
+
+def _handoff_summarize_key(session_id: SessionId) -> str:
+    return f"{_HANDOFF_SUMMARIZE_PREFIX}{session_id}"
+
+
 _HANDOFF_FAIL_SQL = "UPDATE sessions SET handoff_state = 'failed', handoff_error = ? WHERE "
 
 
@@ -377,7 +384,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                 "WHERE id = ? AND (handoff_state IS NULL OR handoff_state IN ('completed', 'failed'))",
                 (platform, session_id)).rowcount
             if updated > 0:
-                meta_key = f"handoff_summarize:{session_id}"
+                meta_key = _handoff_summarize_key(session_id)
                 if summarize:
                     conn.execute("INSERT OR REPLACE INTO state_meta (key, value) VALUES (?, '1')", (meta_key,))
                 else:
@@ -403,7 +410,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             conn.execute(
                 "UPDATE sessions SET handoff_state = 'completed', handoff_error = NULL WHERE id = ?",
                 (session_id,))
-            conn.execute("DELETE FROM state_meta WHERE key = ?", (f"handoff_summarize:{session_id}",))
+            conn.execute("DELETE FROM state_meta WHERE key = ?", (_handoff_summarize_key(session_id),))
         with translated():
             self._store.holder()._execute_write(_do)
 
@@ -417,7 +424,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         def _do(conn):
             updated = conn.execute(sql, (error[:500], session_id, *states)).rowcount
             if updated > 0:
-                conn.execute("DELETE FROM state_meta WHERE key = ?", (f"handoff_summarize:{session_id}",))
+                conn.execute("DELETE FROM state_meta WHERE key = ?", (_handoff_summarize_key(session_id),))
             return updated
         with translated():
             return self._store.holder()._execute_write(_do) > 0
@@ -430,7 +437,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             ids = [r[0] for r in cur.fetchall()]
             if ids:
                 conn.execute(_HANDOFF_FAIL_SQL + "handoff_state = 'running'", (error[:500],))
-                conn.executemany("DELETE FROM state_meta WHERE key = ?", [(f"handoff_summarize:{i}",) for i in ids])
+                conn.executemany("DELETE FROM state_meta WHERE key = ?", [(_handoff_summarize_key(SessionId(i)),) for i in ids])
             return ids
         try:
             with translated():
@@ -461,7 +468,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                 "SELECT s.*, COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved, "
                 "sm.value AS _handoff_summarize FROM sessions s "
                 "LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash "
-                "LEFT JOIN state_meta sm ON sm.key = 'handoff_summarize:' || s.id "
+                f"LEFT JOIN state_meta sm ON sm.key = '{_HANDOFF_SUMMARIZE_PREFIX}' || s.id "
                 "WHERE s.handoff_state = 'pending' "
                 "ORDER BY s.started_at ASC")
             return tuple(PendingHandoff(session_id=SessionId(r["id"]), platform=r["handoff_platform"],

@@ -152,7 +152,7 @@ def test_handoff_request_uses_session_profile_home(monkeypatch, tmp_path):
         def get(self, _key):
             return _stored({"id": _key})
 
-        def request_handoff(self, *, session_id, platform):
+        def request_handoff(self, *, session_id, platform, summarize=False):
             return platform == "discord"
 
     @contextlib.contextmanager

@@ -821,8 +821,8 @@ def test_partial_clones_are_refused_on_git_without_no_lazy_fetch(tmp_path, versi
     repository's unpinned uploadpack, is trusted from 2.45.1 and the listed maintenance releases and
     measured on any other git: Ubuntu's 2.43.0 carries the backport under its old version string.
     On a git that ignores it only partial clones are refused; a full clone keeps working."""
-    if not _honouring_git():
-        pytest.skip("the real git ignores GIT_NO_LAZY_FETCH")
+    if honours and not _honouring_git():
+        pytest.skip("the real git ignores GIT_NO_LAZY_FETCH, so no stand-in can honour it")
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
     base = {**_CLEAN_GIT_ENV, "PATH": _git_reporting(tmp_path, version, honours)}

@@ -9,6 +9,7 @@ Hermes never regenerates, or from a co-located file whose name names the model.
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -41,6 +42,29 @@ def sideloaded(monkeypatch):
     models = bootstrap.models_dir()
     models.mkdir(parents=True, exist_ok=True)
     return models
+
+
+def _write_gguf(path, metadata: dict):
+    """Minimal GGUF v3 header with uint32/string metadata and no tensors."""
+    def text(v: str) -> bytes:
+        return struct.pack("<Q", len(v.encode())) + v.encode()
+
+    out = b"GGUF" + struct.pack("<IQQ", 3, 0, len(metadata))
+    for key, value in metadata.items():
+        out += text(key) + (struct.pack("<I", 8) + text(value) if isinstance(value, str)
+                            else struct.pack("<II", 4, value))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(out)
+    return path
+
+
+def _model(path, width):
+    return _write_gguf(path, {"general.architecture": "qwen35", "qwen35.embedding_length": width})
+
+
+def _projector(path, width):
+    return _write_gguf(path, {"general.architecture": "clip", "clip.vision.projection_dim": width,
+                              "clip.vision.embedding_length": 1152})
 
 
 def _touch(path, size=0):
@@ -180,3 +204,46 @@ def test_a_sideloaded_model_with_a_projector_reports_vision(sideloaded, monkeypa
     assert capabilities.managed_model_supports_vision(gguf.stem) is None
     _touch(sideloaded / PROJECTOR)
     assert capabilities.managed_model_supports_vision(gguf.stem) is True
+
+
+def test_a_projector_of_another_width_is_skipped_rather_than_breaking_the_load(sideloaded):
+    """llama.cpp refuses a projector whose output width differs from the model's embedding
+    width, and the model then fails to load at all. A co-located one that cannot fit is skipped."""
+    gguf = _model(sideloaded / MODEL, 2048)
+    _projector(sideloaded / "mmproj-F16.gguf", 4096)
+    assert "mmproj" not in presets.preset_for_model(gguf, UNIFIED_128, set()).keys
+
+    fitting = _projector(sideloaded / "mmproj-BF16.gguf", 2048)
+    assert presets.preset_for_model(gguf, UNIFIED_128, set()).keys["mmproj"] == str(fitting)
+
+
+def test_a_named_projector_is_checked_too_and_the_fitting_one_wins(sideloaded):
+    gguf = _model(sideloaded / MODEL, 2048)
+    _projector(sideloaded / PROJECTOR, 5120)
+    fitting = _projector(sideloaded / PROJECTOR.replace("-f16", "-bf16"), 2048)
+
+    assert presets.preset_for_model(gguf, UNIFIED_128, set()).keys["mmproj"] == str(fitting)
+
+
+def test_an_mtp_head_of_another_width_is_skipped(sideloaded):
+    gguf = _model(sideloaded / MODEL, 2048)
+    _model(sideloaded / "mtp-Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q8_0.gguf", 4096)
+    assert "model-draft" not in presets.preset_for_model(gguf, UNIFIED_128, set()).keys
+
+
+def test_widths_come_from_the_header_and_unknown_ones_do_not_block(tmp_path):
+    assert sideload.embedding_width(_projector(tmp_path / "p.gguf", 2048), "mmproj") == 2048
+    assert sideload.embedding_width(_model(tmp_path / "m.gguf", 4096), None) == 4096
+    # A projector that records no projection dim, or a file that is not a GGUF, is unknown.
+    bare = _write_gguf(tmp_path / "bare.gguf", {"general.architecture": "clip"})
+    assert sideload.embedding_width(bare, "mmproj") is None
+    assert sideload.embedding_width(_touch(tmp_path / "junk.gguf", 8), None) is None
+    assert sideload.fits_model(bare, "mmproj", tmp_path / "m.gguf")
+
+
+def test_a_declared_projector_is_the_users_choice_and_is_not_second_guessed(sideloaded, tmp_path):
+    gguf = _model(sideloaded / MODEL, 2048)
+    declared = _projector(tmp_path / "mine" / "vision.gguf", 4096)
+    sideload.declare(gguf.stem, "mmproj", declared)
+
+    assert presets.preset_for_model(gguf, UNIFIED_128, set()).keys["mmproj"] == str(declared)

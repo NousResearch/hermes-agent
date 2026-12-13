@@ -18,11 +18,13 @@ A sideloaded model's companions come from, in order:
    or in ``models/assets/``. A companion whose name names the model
    (``mmproj-<model>-F16.gguf``, ``mtp-<model>-Q8_0.gguf``) belongs to it wherever it sits; a
    generic one (``mmproj-F16.gguf``) only in a folder that holds that one model, since a projector
-   attached to the wrong model fails the model's load.
+   attached to the wrong model fails the model's load. A co-located companion whose recorded width
+   differs from the model's is skipped either way (``fits_model``).
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
@@ -96,6 +98,46 @@ def _models_in(folder: Path) -> int:
         return 0
 
 
+# llama.cpp's converters record the text model's embedding width as a projector's projection dim,
+# and the engine refuses a pair whose widths differ. An MTP head shares its target's width.
+_PROJECTION_KEYS = ("clip.vision.projection_dim", "clip.audio.projection_dim")
+
+
+@functools.lru_cache(maxsize=128)
+def _width_at(path: str, kind: str, mtime_ns: int, size: int) -> int | None:
+    from hermes_cli.local_runtime.gguf import read_gguf_header
+
+    try:
+        header = read_gguf_header(path)
+    except (ValueError, OSError):
+        return None
+    if kind == "mmproj":
+        widths = [header.metadata.get(key) for key in _PROJECTION_KEYS]
+        return next((int(w) for w in widths if isinstance(w, int) and w > 0), None)
+    return header.n_embd or None
+
+
+def embedding_width(path: Path, kind: str | None) -> int | None:
+    """The width ``path`` joins at: a projector's output, or a model's or MTP head's embedding.
+    None when the file does not record it or cannot be read."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return _width_at(str(path), kind or "model", st.st_mtime_ns, st.st_size)
+
+
+def fits_model(companion: Path, kind: str, gguf: Path) -> bool:
+    """False only when both widths are recorded and differ: the engine would refuse the pair and
+    the model would fail to load. Unknown widths fall back to the naming rules. A legacy LLaVA
+    projector records CLIP's own projection dim instead; declare one of those explicitly."""
+    theirs, ours = embedding_width(companion, kind), embedding_width(gguf, None)
+    if theirs is None or ours is None or theirs == ours:
+        return True
+    logger.info("%s %s skipped for %s: width %d, model %d", kind, companion.name, gguf.name, theirs, ours)
+    return False
+
+
 def _candidates(folder: Path, kind: str) -> list[Path]:
     try:
         files = [p for p in folder.glob("*.gguf") if p.is_file()]
@@ -122,7 +164,7 @@ def find_colocated(gguf: Path, kind: str) -> Path | None:
         if folder in seen:
             continue
         seen.add(folder)
-        candidates = _candidates(folder, kind)
+        candidates = [p for p in _candidates(folder, kind) if fits_model(p, kind, gguf)]
         named = [p for p in candidates if base and name_base(p.name) == base]
         if named:
             return named[0]

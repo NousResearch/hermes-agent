@@ -2,10 +2,10 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
-import { $botMeta } from '@/plugins/hermes-bots/data'
+import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
-import { $portalAgentOrderByMachine, $portalMachineOrder } from '@/store/portal-agent-order'
+import { $portalAgentOrderByMachine, $portalAgentOrderMode, $portalMachineOrder } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
 import { setConnection } from '@/store/session'
 import { makeSessionInfo } from '@/test/session-info'
@@ -34,6 +34,8 @@ afterEach(() => {
   $apiRequestScope.set({ connectionId: null, profile: null })
   $portalMachineOrder.set([])
   $portalAgentOrderByMachine.set({})
+  $portalAgentOrderMode.set(null)
+  $lastRoster.set([])
   setConnection(null)
 })
 
@@ -119,6 +121,40 @@ it('renders machines in the persisted custom order', () => {
   const { result } = renderHook(() => useSimplifiedAgents([]))
 
   expect(result.current.agents.map(agent => agent.connectionId)).toEqual(['remote-1', 'local'])
+})
+
+it('sorts one machine by the classic activity clock when recency is chosen', () => {
+  $profiles.set([
+    { name: 'alpha', is_default: false },
+    { name: 'zeta', is_default: false }
+  ] as typeof $profiles.value)
+  $portalAgentOrderByMachine.set({
+    local: [agentKey({ connectionId: 'local', profile: 'zeta' }), agentKey({ connectionId: 'local', profile: 'alpha' })]
+  })
+  $portalAgentOrderMode.set('recency')
+  $lastRoster.set([
+    { name: 'alpha', ui_meta: { 'hermes-bots': { created: 1_000 } } },
+    { name: 'zeta', last_session: { last_active: 20 } }
+  ])
+
+  const { result } = renderHook(() => useSimplifiedAgents([]))
+
+  expect(result.current.agents.map(agent => agent.profile)).toEqual(['zeta', 'alpha'])
+})
+
+it('an explicit alphabetic choice ignores a stored hand order', () => {
+  $profiles.set([
+    { name: 'zeta', is_default: false },
+    { name: 'alpha', is_default: false }
+  ] as typeof $profiles.value)
+  $portalAgentOrderByMachine.set({
+    local: [agentKey({ connectionId: 'local', profile: 'zeta' }), agentKey({ connectionId: 'local', profile: 'alpha' })]
+  })
+  $portalAgentOrderMode.set('alphabetic')
+
+  const { result } = renderHook(() => useSimplifiedAgents([]))
+
+  expect(result.current.agents.map(agent => agent.profile)).toEqual(['alpha', 'zeta'])
 })
 
 it('renders one machine’s agents in the persisted custom order', () => {

@@ -6,21 +6,27 @@ import type { DesktopConnectionKind } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
-import { $botMeta, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
+import { $botMeta, $lastRoster, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
+import { rosterActivityMs } from '@/plugins/hermes-bots/roster-pane-derivation'
+import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
   $portalAgentOrderByMachine,
+  $portalAgentOrderMode,
   $portalMachineOrder,
-  compareAgentOrder,
+  type AgentOrderMode,
+  compareAgentsByMode,
   compareMachineOrder,
+  effectiveAgentOrderMode,
   machineOrderKey
 } from '@/store/portal-agent-order'
 import { $profiles, defaultAgentDisplayName } from '@/store/profile'
 import { secondaryWindowOwnerRoute } from '@/store/windows'
 
+import { agentRosterRow } from './agent-roster-row'
 import { gatewayLabel } from './gateway-group-model'
 
 export interface SimplifiedAgent {
@@ -152,6 +158,58 @@ function useMachineLabel(owner: string | null) {
   )
 }
 
+/** Recency uses the classic pane clock, resolved per machine so a remote profile does not borrow a
+ *  local row by name. Other modes leave the map empty. The sidebar session list is the wrong clock. */
+function recencyByAgent(
+  agents: readonly SimplifiedAgent[],
+  mode: AgentOrderMode,
+  rosterRows: RosterRow[],
+  owner: null | string,
+  metaAll: BotMetaSnapshot
+): Map<string, number> {
+  const activity = new Map<string, number>()
+
+  if (mode !== 'recency') {
+    return activity
+  }
+
+  for (const agent of agents) {
+    activity.set(agentKey(agent), rosterActivityMs(agentRosterRow(agent, rosterRows, owner), metaAll))
+  }
+
+  return activity
+}
+
+function sortSimplifiedAgents(
+  agents: Iterable<SimplifiedAgent>,
+  mode: AgentOrderMode,
+  machineOrder: readonly string[],
+  agentOrderByMachine: Record<string, readonly string[] | undefined>,
+  activity: ReadonlyMap<string, number>
+): SimplifiedAgent[] {
+  return [...agents].sort((a, b) => {
+    const aMachine = machineOrderKey(a.connectionId)
+    const bMachine = machineOrderKey(b.connectionId)
+    const aKey = agentKey(a)
+    const bKey = agentKey(b)
+
+    return (
+      compareMachineOrder(machineOrder, aMachine, bMachine, a.gateway, b.gateway) ||
+      compareAgentsByMode(
+        mode,
+        agentOrderByMachine[aMachine],
+        aKey,
+        bKey,
+        a.label,
+        b.label,
+        activity.get(aKey) ?? 0,
+        activity.get(bKey) ?? 0
+      ) ||
+      a.id.localeCompare(b.id)
+    )
+  })
+}
+
 export function useSimplifiedAgents(sessions: SessionInfo[]) {
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
@@ -159,6 +217,8 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
   const metaAll = useStore($botMeta)
   const machineOrder = useStore($portalMachineOrder)
   const agentOrderByMachine = useStore($portalAgentOrderByMachine)
+  const agentOrderMode = useStore($portalAgentOrderMode)
+  const rosterRows = useStore($lastRoster)
   const owner = useSimplifiedOwner()
   const machineLabel = useMachineLabel(owner)
 
@@ -250,20 +310,20 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
       }
     }
 
-    const sorted = [...agents.values()].sort((a, b) => {
-      const aMachine = machineOrderKey(a.connectionId)
-      const bMachine = machineOrderKey(b.connectionId)
-
-      return (
-        compareMachineOrder(machineOrder, aMachine, bMachine, a.gateway, b.gateway) ||
-        compareAgentOrder(agentOrderByMachine[aMachine], agentKey(a), agentKey(b), a.label, b.label) ||
-        a.id.localeCompare(b.id)
-      )
-    })
+    const mode = effectiveAgentOrderMode(agentOrderMode, agentOrderByMachine)
+    const list = [...agents.values()]
+    const sorted = sortSimplifiedAgents(
+      list,
+      mode,
+      machineOrder,
+      agentOrderByMachine,
+      recencyByAgent(list, mode, rosterRows, owner, metaAll)
+    )
 
     return { agents: sorted, owner, sessionsByAgent }
   }, [
     agentOrderByMachine,
+    agentOrderMode,
     machineLabel,
     machineOrder,
     metaAll,
@@ -272,6 +332,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     profiles,
     registry,
     roster,
+    rosterRows,
     sessions
   ])
 }

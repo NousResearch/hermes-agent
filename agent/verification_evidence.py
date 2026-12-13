@@ -395,6 +395,12 @@ def _find_canonical_match(
             continue
         for index, segment in enumerate(segments):
             candidate_tokens = _normalize_tokens(_strip_command_prefix(segment.tokens))
+            # A venv pytest executable is the canonical pytest command; do not
+            # normalize other path-based commands or any argument tokens.
+            if needle == ["pytest"] and candidate_tokens:
+                name = candidate_tokens[0].replace("\\", "/").rsplit("/", 1)[-1]
+                if name.lower() in {"pytest", "pytest.exe"}:
+                    candidate_tokens[0] = "pytest"
             status = _segment_status(segments, index, exit_code, pipeline_status)
             if status is None and attributed:
                 continue

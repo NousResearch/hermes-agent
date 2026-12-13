@@ -35,6 +35,16 @@ def _python_project(root: Path) -> None:
     (root / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
 
 
+@pytest.mark.parametrize("command", [".venv/bin/pytest -q", "/project/.venv/bin/pytest -q"])
+def test_venv_pytest_records_suite_evidence(tmp_path, monkeypatch, command):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    _python_project(tmp_path)
+    mark_workspace_edited(session_id="venv", cwd=tmp_path, paths=[str(tmp_path / "app.py")])
+    event = record_terminal_result(command=command, cwd=tmp_path, session_id="venv", exit_code=0, output="15 passed")
+    assert event is not None
+    assert verification_status(session_id="venv", cwd=tmp_path)["status"] == "passed"
+
+
 
 
 

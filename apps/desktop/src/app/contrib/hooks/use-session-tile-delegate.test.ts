@@ -105,8 +105,9 @@ describe('isLatchedKanbanWatchPass', () => {
     // The reconnect-driven pass (tile resume effect): no live re-dispatch.
     expect(isLatchedKanbanWatchPass('kb-gate')).toBe(true)
     expect(isLatchedKanbanWatchPass('kb-gate', {})).toBe(true)
-    // Explicit reopen / authoritative snapshot still probe live once — that's
-    // how the tile returns to normal semantics when the run ends.
+    // Explicit reopen / authoritative snapshot still probe live once: bounded
+    // by user clicks (not reconnect-driven), and an honest re-check in case the
+    // server's kanban verdict ever changes.
     expect(isLatchedKanbanWatchPass('kb-gate', { refreshTranscript: true })).toBe(false)
     expect(isLatchedKanbanWatchPass('kb-gate', { authoritativeSnapshot: true })).toBe(false)
     // An unrelated session is never gated by someone else's refusal.
@@ -1466,32 +1467,38 @@ describe('useSessionTileDelegate kanban worker watch (4132 resume-refusal storm)
     expect($notifications.get()[0]?.title).toBe(translateNow('desktop.kanbanWorkerWatchTitle'))
   })
 
-  it('an explicit reopen re-probes the live resume once and clears the watch latch when the run has ended', async () => {
+  it('an explicit reopen re-probes the live resume once, and a live-resume success clears the watch latch', async () => {
+    // Client-side guarantee only: the real server guard keys on persisted
+    // kanban provenance, so a kanban transcript keeps refusing 4132 even after
+    // its run ends. This test pins the CLIENT behaviour — an explicit reopen
+    // probes live once (user-click-bounded), and should a live resume ever
+    // succeed (a server-verdict change), the latch clears and normal resume
+    // semantics return.
     setSessions([row({ id: kanbanId, profile: 'default' })])
 
-    let runOwnsTranscript = true
+    let resumeRefused = true
 
     vi.mocked(requestGatewayForProfile).mockImplementation(async (_scope, method) => {
       if (method !== 'session.resume') {
         return {}
       }
 
-      if (runOwnsTranscript) {
+      if (resumeRefused) {
         throw new JsonRpcGatewayError(refusalMessage, { code: 4132 })
       }
 
-      return { running: false, session_id: 'runtime-ended' }
+      return { running: false, session_id: 'runtime-live' }
     })
 
     watchHarness()
 
     expect(await sessionTileDelegate()!.resumeTile(kanbanId)).toBe(readOnlyId)
 
-    // The dispatcher released the transcript (run completed): the explicit
-    // reopen's live probe succeeds and normal resume semantics resume.
-    runOwnsTranscript = false
+    // A successful live resume (the guard's verdict ever changing is the only
+    // way here): the explicit reopen's probe lands live and both latches clear.
+    resumeRefused = false
 
-    expect(await sessionTileDelegate()!.resumeTile(kanbanId, { refreshTranscript: true })).toBe('runtime-ended')
+    expect(await sessionTileDelegate()!.resumeTile(kanbanId, { refreshTranscript: true })).toBe('runtime-live')
     expect(resumeCalls()).toBe(2)
     expect(isKanbanWorkerWatch(kanbanId)).toBe(false)
     expect(isStoredTranscriptReadOnly(kanbanId)).toBe(false)

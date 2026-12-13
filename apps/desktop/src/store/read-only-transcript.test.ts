@@ -196,7 +196,7 @@ describe('kanban worker watch refusal (4132, #68779)', () => {
     expect(isKanbanWorkerWatch('kb-2')).toBe(false)
   })
 
-  it('a later live resume clears the kanban watch latch (the run ended)', async () => {
+  it('a later live resume clears the kanban watch latch (defensive client guarantee)', async () => {
     markKanbanWorkerWatch('kb-3')
     markStoredTranscriptReadOnly('kb-3')
 

@@ -24,10 +24,11 @@
  * A third reason is the kanban worker watch: while a dispatcher run owns a
  * chat, `session.resume` refuses with code 4132 by design (doctrine #68779) —
  * a resumed session would be a write-capable second writer racing the worker.
- * The refusal is terminal for live mode until the run ends, so the same
- * read-only recovery applies to it, plus a WATCH LATCH (see
- * `$kanbanWorkerWatch` below): while latched, reconnect-driven re-resumes skip
- * the guaranteed-to-fail live call entirely and refresh over the id-only REST
+ * The server guard keys on PERSISTED kanban provenance, not run liveness, so
+ * live mode never returns for these transcripts and the same read-only
+ * recovery applies to them, plus a WATCH LATCH (see `$kanbanWorkerWatch`
+ * below): while latched, reconnect-driven re-resumes skip the
+ * guaranteed-to-fail live call entirely and refresh over the id-only REST
  * read instead.
  */
 
@@ -117,7 +118,8 @@ export function isCronRunReadOnly(storedSessionId: null | string | undefined): b
 
 /**
  * Kanban worker watch latch (#68779 client side), one entry per worker chat the
- * desktop has seen refused (4132) — NOT a permanent lockout.
+ * desktop has seen refused (4132). In-memory only — not a client-enforced
+ * lockout.
  *
  * While a dispatcher run owns a transcript, `session.resume` refuses by design
  * and the tile serves the stored transcript read-only. The latch exists because
@@ -127,9 +129,12 @@ export function isCronRunReadOnly(storedSessionId: null | string | undefined): b
  * reconnect-driven `resumeTile` passes skip the live call and refresh over the
  * id-only REST read.
  *
- * A live resume success clears it (the dispatcher released the transcript), so
- * the next explicit reopen after the run ends returns to normal resume
- * semantics. Deliberately separate from the owner-recovery set: the write gate
+ * A live resume success clears it. That is a defensive client guarantee, not
+ * a promise the server keeps: the 4132 guard keys on persisted kanban
+ * provenance (`source='kanban'`), never on whether the run is still alive, so
+ * a finished worker transcript is still refused and the latch stands. Clearing
+ * on success keeps the client honest if the server verdict ever changes.
+ * Deliberately separate from the owner-recovery set: the write gate
  * answers should be one question, the "do not keep dialling" verdict another.
  */
 export const $kanbanWorkerWatch = atom<ReadonlySet<string>>(new Set())
@@ -190,9 +195,10 @@ export type StoredTranscriptResumeOutcome<TResumed, TTranscript> =
 /**
  * Dispatch a live resume, recovering into a read-only stored-transcript open
  * when the owner is unresolvable (#94724) or when the kanban-ownership guard
- * refuses the transcript for as long as its dispatcher run lives (4132,
- * #68779 — `kanbanWorker: true`, and the watch latch keeps later reconnect
- * passes off the live RPC). `fetchStoredTranscript` must be an id-only
+ * refuses the transcript (4132, #68779 — the guard keys on persisted kanban
+ * provenance, so the refusal stands even after the run ends; `kanbanWorker:
+ * true`, and the watch latch keeps later reconnect passes off the live RPC).
+ * `fetchStoredTranscript` must be an id-only
  * stored read (REST `/api/sessions/:id/messages`) that performs NO gateway
  * routing — that is the whole point of the recovery path.
  *
@@ -210,8 +216,9 @@ export async function resumeWithStoredTranscriptFallback<TResumed, TTranscript>(
     const resumed = await resume()
 
     // A live resume proves the session is routable again (the owner backfill
-    // stamped the row, a topology change resolved it, or the kanban dispatcher
-    // released the transcript when its run ended) — drop the read-only latches.
+    // stamped the row, or a topology change resolved it) — drop the read-only
+    // latches. For kanban-provenance transcripts the current server guard
+    // never lets this leg run; the clear is defensive (see $kanbanWorkerWatch).
     clearStoredTranscriptReadOnly(storedSessionId)
     clearKanbanWorkerWatch(storedSessionId)
 

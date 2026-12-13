@@ -122,9 +122,9 @@ function isWarmTileState(
 /**
  * Gating for the latched kanban-watch fast path (unit-tested there): a
  * reconnect-driven resume pass — not an explicit reopen (`refreshTranscript`)
- * and not an authoritative snapshot — against a transcript a dispatcher run
- * still owns. The live resume is refused (4132) for the whole run, so these
- * passes must never re-dispatch it.
+ * and not an authoritative snapshot — against a transcript the server refuses
+ * as kanban-owned. The 4132 guard keys on persisted provenance, so the refusal
+ * does not expire when the run ends; these passes must never re-dispatch it.
  */
 export function isLatchedKanbanWatchPass(
   storedSessionId: string,
@@ -524,14 +524,17 @@ export function useSessionTileDelegate({
         const restScope = tileRestScope(owner)
 
         // Kanban worker watch (#68779 client side): a dispatcher run owns this
-        // transcript, so session.resume refuses (4132) for the whole run — the
-        // first pass already opened the stored transcript read-only. A gateway
-        // reconnect drops the tile's read-only binding and re-arms the pane's
-        // resume effect; re-dispatching the refused call every reconnect is the
-        // storm t_af61cac4 measured (one refusal per watched tile per
-        // reconnect). Gating lives in isLatchedKanbanWatchPass; latched passes
-        // refresh over the id-only REST read instead, and the next explicit
-        // reopen probes live so normal semantics return when the run ends.
+        // transcript, so session.resume refuses (4132) — the guard keys on
+        // persisted kanban provenance, not run liveness, so the verdict stands
+        // after the run too — and the first pass already opened the stored
+        // transcript read-only. A gateway reconnect drops the tile's read-only
+        // binding and re-arms the pane's resume effect; re-dispatching the
+        // refused call every reconnect is the storm t_af61cac4 measured (one
+        // refusal per watched tile per reconnect). Gating lives in
+        // isLatchedKanbanWatchPass; latched passes refresh over the id-only
+        // REST read instead. Explicit reopens still probe live once — bounded
+        // by user clicks, and an honest re-check if the server verdict ever
+        // changes.
         if (isLatchedKanbanWatchPass(storedSessionId, options)) {
           return await refreshKanbanWatchTranscript(storedSessionId, restScope)
         }

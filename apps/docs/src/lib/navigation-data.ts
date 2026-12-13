@@ -372,6 +372,7 @@ const navigation: NavigationConfig = {
                     'user-guide/skills/optional/creative/creative-excalidraw',
                     'user-guide/skills/optional/creative/creative-heartmula',
                     'user-guide/skills/optional/creative/creative-hyperframes',
+                    'user-guide/skills/optional/creative/creative-icon-design',
                     'user-guide/skills/optional/creative/creative-impeccable',
                     'user-guide/skills/optional/creative/creative-ip-as-logo',
                     'user-guide/skills/optional/creative/creative-kanban-video-orchestrator',

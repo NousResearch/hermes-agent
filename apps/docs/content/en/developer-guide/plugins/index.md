@@ -2662,7 +2662,11 @@ def on_message(ctx, selected_workflow, account_id, message):
 
 `fields` describes required top-level trigger payload or action output properties. The supported types are `string`, `boolean`, `integer`, `number`, `object` and `array`. The editor suggests these fields before the first run. Conditions have no field map.
 
-Handlers receive `data["payload"]`, direct `inputs` and ancestor `outputs`. Hermes supplies a separate `origin` with `workflow`, `run_id`, `step`, `source` and `test`. For actions that require a live event, reject tests and check the source against `plugin_trigger:<plugin_id>:<key>:<version>:<workflow_id>`. Treat payloads as untrusted data. Run history stores payloads and outputs, so leave out credentials and unnecessary private content.
+Handlers receive `data["payload"]`, direct `inputs` and ancestor `outputs`. Hermes supplies a separate `origin` with `workflow`, `run_id`, `step`, `occurrence_id`, `source` and `test`. For actions that require a live event, reject tests and check the source against `plugin_trigger:<plugin_id>:<key>:<version>:<workflow_id>`. Treat payloads as untrusted data. Run history stores payloads and outputs, so leave out credentials and unnecessary private content.
+
+For an action that writes to an external service, use `origin["occurrence_id"]` as the idempotency key for that write. Scope it to the owning profile and destination. Each visit to the same step gets a distinct ID, even when two loop items have identical values or an inner loop repeats under a new outer item. The ID is stable for the same checkpoint and independent of the payload.
+
+The trigger's `delivery` key deduplicates incoming events before the workflow runs. One delivery can produce many action occurrences. If a worker stops during an action, Hermes marks the step interrupted on recovery. Check the external service before starting a fresh run, which gets new occurrence IDs.
 
 ### Reconcile an agent's platforms in a running gateway [#reconcile-a-profiles-platforms-in-a-running-gateway]
 

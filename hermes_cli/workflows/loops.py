@@ -1,8 +1,18 @@
 """Checkpoint serial iterations without creating back edges or rerunning side effects."""
 
+import hashlib
+
 from .graph import MAX_LOOP_ITEMS, MAX_PAYLOAD_BYTES, json_text, matches, path_value
 
 MAX_LOOP_HISTORY_BYTES = 8 * MAX_PAYLOAD_BYTES
+
+
+def occurrence_id(run_id: str, step_id: str, row: dict) -> str:
+    """Derive the agent or plugin invocation ID from a live or archived checkpoint."""
+    key = [run_id, step_id]
+    if "iteration" in row:
+        key.extend((row["loop"], row.get("iteration_path", row["iteration"])))
+    return hashlib.sha256(json_text(key).encode()).hexdigest()
 
 
 def begin_loop(state, key, row, config, data, now, body):

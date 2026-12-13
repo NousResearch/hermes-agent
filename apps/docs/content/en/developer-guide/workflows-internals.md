@@ -48,7 +48,7 @@ and outputs above the 64 KiB source limit unchanged.
 ## Run ownership and checkpoints
 
 1. `Store.admit()` writes the definition snapshot and a queued run together.
-   An authenticated webhook delivery key returns the prior run on retry.
+   A webhook or plugin trigger with the same delivery key and source returns the prior run on retry.
    Manual runs and cron fires get fresh IDs. The run records the selected
    trigger and marks the other trigger roots skipped. A scheduled launcher
    binds a particular node ID and a signed webhook matches its gateway route
@@ -62,7 +62,7 @@ and outputs above the 64 KiB source limit unchanged.
    its recorded output port. A node with zero live incoming edges is skipped.
    Independent ready branches can progress while another branch waits.
 4. `runner._run_one()` rechecks controls when it commits the outcome. A confirmed
-   cancel stops the graph. If an agent or script already returned successfully,
+   cancel stops the graph. If an agent, script or plugin action already returned successfully,
    the cancelled node records `execution_outcome: completed_before_settlement`
    alongside any session or admission reference. The result payload is discarded.
    An unknown external outcome remains interrupted. After restart, recovery can
@@ -86,6 +86,13 @@ so they cannot overlap with the same step from a previous item. Completed item
 history is bounded to 8 MiB per run and the Done result uses the ordinary
 1 MiB node output limit. If either cap is exceeded, the run fails with its
 already completed checkpoints available for inspection.
+
+Agent requests and plugin handlers share `loops.occurrence_id()`. It hashes
+the run ID and step ID using the existing agent encoding. A loop body adds
+its owning loop ID and zero-based iteration index. Nested loops use the
+full index path in place of the single index. The saved checkpoint contains
+all of these fields, so recovery can identify an occurrence without reading
+the event payload or repeating the action.
 
 ## Editor tests
 
@@ -125,6 +132,9 @@ reference and a signal when the chat needs input.
 
 - `tests/hermes_cli/test_workflows.py` covers graph behavior, script execution,
   controls across processes, draft tests, pinned output, and the dashboard and cron entry points.
+- `tests/hermes_cli/test_workflow_blocks.py` covers plugin registration, delivery
+  retries, distinct occurrences for identical items in serial and nested loops,
+  and recovery after a worker stops during an action.
 - `tests/gateway/test_workflow_webhook.py` covers signed admission and delivery
   retries.
 - `tests/e2e/core/workflows/test_workflow_agent_profiles.py` exercises profile

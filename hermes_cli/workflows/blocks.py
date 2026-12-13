@@ -7,6 +7,7 @@ from typing import Callable
 
 from agent.runtime_scope import bind_profile_scope
 from .graph import PLUGIN_KINDS, identifier, json_text, plugin_source
+from .loops import occurrence_id
 
 _TYPES = {
     "string": str,
@@ -183,11 +184,13 @@ def execute(home, state, step, data):
     """Supply a separate origin from the stored run, never from untrusted payload fields."""
     with bind_profile_scope(home, hydrate_secrets=False):
         block = _resolve(_registry(home), step["kind"], step["config"])
+        key = step["id"]
         origin = {
             "source": state["source"],
             "run_id": state["id"],
             "workflow": state["workflow"],
-            "step": step["id"],
+            "step": key,
+            "occurrence_id": occurrence_id(state["id"], key, state["nodes"][key]),
             "test": "test" in state,
         }
         result = block.handler(data, origin)

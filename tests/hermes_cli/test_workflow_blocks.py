@@ -9,6 +9,7 @@ from hermes_cli.plugins import PluginContext, PluginManifest, get_plugin_manager
 from hermes_cli.web_routers.workflows import workflow_blocks
 from hermes_cli.workflows import runner
 from hermes_cli.workflows.graph import parse
+from hermes_cli.workflows.loops import occurrence_id
 from hermes_cli.workflows.store import Store
 from hermes_constants import get_hermes_home
 
@@ -110,6 +111,101 @@ def test_catalog_and_durable_delivery_across_concurrent_retries(inbox):
     assert calls[0][2]["source"] == "plugin_trigger:mail:new:1:inbox"
     store.save(graph("second"))
     assert send(ctx, workflow="second") != ids[0]
+
+
+def loop_graph(nested):
+    """Route each item directly to the action, optionally through an inner loop."""
+    doc = graph()
+    trigger, _, action = doc["scenario"]["steps"]
+    each = {"id": "each", "kind": "loop", "config": {"path": "payload.items"}}
+    steps = [trigger, each]
+    edges = [{"source": "new", "target": "each"}]
+    if nested:
+        steps.append(
+            {"id": "inner", "kind": "loop", "config": {"path": "outputs.each.item"}}
+        )
+        edges.append({"source": "each", "target": "inner", "sourceHandle": "item"})
+    edges.append({"source": steps[-1]["id"], "target": "track", "sourceHandle": "item"})
+    doc["scenario"].update(steps=[*steps, action], edges=edges)
+    return doc
+
+
+def deliver_items(ctx, nested=False):
+    items = ["same", "same"]
+    return ctx.deliver_workflow_trigger(
+        "new",
+        workflow="inbox",
+        delivery="one-message",
+        payload={
+            "subject": "Shipped",
+            "items": [items, items] if nested else items,
+            "occurrence_id": "untrusted",
+        },
+    )
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["serial", "nested"])
+def test_identical_items_have_distinct_plugin_occurrences(inbox, nested):
+    ctx, store, calls, _ = inbox
+    store.save(loop_graph(nested))
+    run = deliver_items(ctx, nested)
+    home = store.root.parent
+    runner.advance(home, run)
+    saved = Store(home).read(run)
+    assert saved["status"] == "completed"
+    assert deliver_items(ctx, nested) == run
+    runner.advance(home, run)
+    origins = [origin for _, _, origin in calls]
+    assert len(origins) == (4 if nested else 2)
+    assert all(o["run_id"] == run and o["step"] == "track" for o in origins)
+    ids = [o["occurrence_id"] for o in origins]
+    assert len(set(ids)) == len(origins)
+    assert "untrusted" not in ids
+
+    # Reconstruct each ID from the archived checkpoint without calling the plugin.
+    frames = saved["loops"]["each"]["iterations"]
+    if nested:
+        frames = [
+            item for frame in frames for item in frame["loops"]["inner"]["iterations"]
+        ]
+    assert ids == [
+        occurrence_id(run, "track", frame["nodes"]["track"]) for frame in frames
+    ]
+
+
+def test_interrupted_plugin_occurrence_survives_recovery_without_replay(inbox):
+    """Lose the worker after the external write but before it can settle the node."""
+    ctx, store, _, handles = inbox
+    home = store.root.parent
+    writes = []
+
+    class WorkerLost(BaseException):
+        pass
+
+    def track(data, origin):
+        writes.append(origin)
+        raise WorkerLost
+
+    handles[2].dispose()
+    handles[2] = ctx.register_workflow_block(
+        "track", kind="action", title="Track", handler=track
+    )
+    store.save(loop_graph(nested=False))
+    run = deliver_items(ctx)
+    with pytest.raises(WorkerLost):
+        runner.advance(home, run)
+    checkpoint = Store(home).read(run)
+    assert checkpoint["nodes"]["track"]["status"] == "running"
+    runner.advance(home, run)
+    assert deliver_items(ctx) == run
+    runner.advance(home, run)
+    recovered = Store(home).read(run)
+    assert recovered["status"] == recovered["nodes"]["track"]["status"] == "interrupted"
+    assert len(writes) == 1
+    for state in (checkpoint, recovered):
+        assert writes[0]["occurrence_id"] == occurrence_id(
+            run, "track", state["nodes"]["track"]
+        )
 
 
 def test_condition_false_and_untrusted_payload_cannot_change_origin(inbox):

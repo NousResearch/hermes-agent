@@ -1,6 +1,5 @@
 """Advance saved workflow runs without replaying an interrupted side effect."""
 
-import hashlib
 import logging
 from pathlib import Path
 import threading
@@ -11,7 +10,7 @@ from gateway.status import _try_acquire_file_lock
 from hermes_constants import get_hermes_home
 from . import blocks, steps
 from .graph import TRIGGERS, json_text, matches, parse
-from .loops import ancestor_outputs, begin_loop, settle_loops
+from .loops import ancestor_outputs, begin_loop, occurrence_id, settle_loops
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -147,11 +146,8 @@ def _execute(home, state, step, data, cancelled, checkpoint):
     if kind == "script":
         return "out", steps.script(home, config, data, cancelled)
     if kind == "agent":
-        key = [state["id"], step["id"]]
-        row = state["nodes"].get(step["id"], {})
-        if "iteration" in row:
-            key.extend((row["loop"], row.get("iteration_path", row["iteration"])))
-        identity = hashlib.sha256(json_text(key).encode()).hexdigest()
+        key = step["id"]
+        identity = occurrence_id(state["id"], key, state["nodes"].get(key, {}))
         return "out", steps.agent(home, config, data, identity, cancelled, checkpoint)
     raise ValueError(f"Unexpected executing step kind {kind}")
 

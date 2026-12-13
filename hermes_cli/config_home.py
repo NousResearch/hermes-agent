@@ -57,12 +57,13 @@ def _ensure_directory(path: Path, *, create: bool, secure: bool, home: Path) -> 
 
 def initialize_home(home: Path, subdirs: tuple[str, ...], ensured: set[str]) -> None:
     from hermes_cli.config import _ensure_default_soul_md, is_managed
+    from hermes_cli.home_layout import HomeLayout
 
     managed = is_managed()
     old_umask = os.umask(0o007) if managed else None
     try:
         _ensure_directory(home, create=not managed, secure=not managed, home=home)
-        required = ("cron", "sessions", "logs", "memories") if managed else subdirs
+        required = HomeLayout.MANAGED_REQUIRED_SUBDIRS if managed else subdirs
         for subdir in required:
             _ensure_directory(home / subdir, create=not managed, secure=not managed, home=home)
         if managed:

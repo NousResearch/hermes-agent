@@ -36,7 +36,7 @@ import {
 } from '@/store/updates'
 import { packagedUpdateChannel, sourceUpdateChannel, sourceUpdateTrack } from '@/store/updates-channel'
 
-import { useWindowMachineId } from './machine-version'
+import { useWindowMachineId, useWindowMachineLabel } from './machine-version'
 import { MachineVersionsGroup } from './machine-version-rows'
 import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import {
@@ -327,8 +327,7 @@ function GatewayVersionRow({ version }: { version: DesktopVersionInfo | null }):
   )
   const lead = reported ? `v${shortVersion(reported)}` : ''
   // Named like every machine row below it; a window with no saved row keeps the generic title.
-  const machineId = useWindowMachineId()
-  const label = useStore($connectionsRegistry)?.connections.find(row => row.id === machineId)?.label
+  const label = useWindowMachineLabel()
 
   return (
     <ListRow

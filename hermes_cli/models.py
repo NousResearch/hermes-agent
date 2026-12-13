@@ -1422,6 +1422,11 @@ def _anthropic_catalog(normalized: str, force_refresh: bool) -> list[str]:
     return live if route["base_url"] else _merge_unique(curated, live)
 
 
+def _is_openai_astra63_model(model: str) -> bool:
+    """The public OpenAI API slug, without Codex-only picker aliases."""
+    return model.strip().lower().rsplit("/", 1)[-1] == "gpt-6.3-astra"
+
+
 def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
     api_key = _provider_env("OPENAI_API_KEY")
     if not api_key:
@@ -1453,7 +1458,7 @@ def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]
     discovered = [m for m in curated if m.lower() in live_lower]
     # Astra is intentionally absent from offline/static catalogs: the official API's
     # account-scoped /models response is the only source that may advertise it.
-    discovered.extend(m for m in live if is_astra_model(m))
+    discovered.extend(m for m in live if is_astra_model(m) or _is_openai_astra63_model(m))
     return discovered or curated or live
 
 
@@ -1982,8 +1987,17 @@ def _normalized_cache_slug(provider: Optional[str]) -> str:
 def _model_requires_account_discovery(provider: Optional[str], model: str) -> bool:
     from hermes_cli.codex_models import codex_model_requires_account_discovery
     slug = _normalized_cache_slug(provider)
-    return codex_model_requires_account_discovery(model) if slug == "openai-codex" else (
-        slug in {"openai", "openai-api"} and is_astra_model(model))
+    if slug == "openai-codex":
+        return codex_model_requires_account_discovery(model)
+    if slug not in {"openai", "openai-api"}:
+        return False
+    if is_astra_model(model):
+        return True
+    if not _is_openai_astra63_model(model):
+        return False
+    from hermes_cli.providers import is_official_openai_host
+
+    return is_official_openai_host(_openai_discovery_base_url(slug))
 
 
 def cached_provider_model_ids(

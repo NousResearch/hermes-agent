@@ -163,6 +163,28 @@ class TestProviderModelsSWR:
         spawn.assert_called_once_with("openai-codex")
 
     @pytest.mark.parametrize("fallback,age,expected", [(False, 0, True), (True, 0, False), (False, 2, False)])
+    def test_openai_astra63_cache_requires_fresh_verified_discovery(self, monkeypatch, fallback, age, expected):
+        from hermes_cli import models as mod
+
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+        model = "gpt-6.3-astra"
+        default = mod.static_catalog("openai-api")[0]
+        row = {**self._cache_entry([model, default], age), "fallback": fallback}
+        monkeypatch.setattr(mod, "_load_provider_models_cache", lambda: {"openai-api": row, "openai": row})
+        monkeypatch.setattr(mod, "_credential_fingerprint", lambda _: "fp")
+        monkeypatch.setattr(mod, "_spawn_swr_refresh", lambda _: None)
+        result = mod.cached_provider_model_ids("openai-api", non_blocking=True, ttl_seconds=1)
+        assert (model in result) is expected
+        assert default in result
+
+        # A failed official refresh must not resurrect a previously seen model.
+        # OpenAI-compatible endpoints retain their existing cache behavior.
+        monkeypatch.setattr(mod, "provider_model_ids", lambda *a, **kw: [])
+        assert mod.cached_provider_model_ids("openai", force_refresh=True) == [default]
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.corp.test/v1")
+        assert mod.cached_provider_model_ids("openai", force_refresh=True) == [model, default]
+
+    @pytest.mark.parametrize("fallback,age,expected", [(False, 0, True), (True, 0, False), (False, 2, False)])
     def test_codex_gpt62_cache_requires_fresh_verified_discovery(self, monkeypatch, fallback, age, expected):
         from hermes_cli import models as mod
 

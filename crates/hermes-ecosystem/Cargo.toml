@@ -1,0 +1,40 @@
+[package]
+name = "hermes-ecosystem"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Hermes remote Skills Hub, OAuth PKCE/device flows, plugin manager, Kanban, Git worktrees, self-update guard, and eval runner"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+hermes-core.workspace = true
+hermes-security.workspace = true
+hermes-skills.workspace = true
+hermes-storage.workspace = true
+hermes-tools.workspace = true
+hex.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+walkdir.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tempfile.workspace = true

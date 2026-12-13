@@ -874,6 +874,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermes-browser"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "hermes-core",
+ "hermes-security",
+ "hermes-tools",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "hermes-core"
 version = "0.1.0"
 dependencies = [
@@ -905,6 +928,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermes-ecosystem"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "hermes-core",
+ "hermes-security",
+ "hermes-skills",
+ "hermes-storage",
+ "hermes-tools",
+ "hex",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "walkdir",
+ "zeroize",
+]
+
+[[package]]
 name = "hermes-gateway"
 version = "0.1.0"
 dependencies = [
@@ -933,6 +986,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermes-media"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "hermes-core",
+ "hermes-security",
+ "hermes-tools",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "hermes-platforms"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "hermes-core",
+ "hermes-gateway",
+ "hermes-security",
+ "hex",
+ "hmac",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "hermes-providers"
 version = "0.1.0"
 dependencies = [
@@ -951,6 +1049,27 @@ dependencies = [
  "tracing",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "hermes-sandbox"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "hermes-core",
+ "hermes-security",
+ "hermes-terminal",
+ "hermes-tools",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]

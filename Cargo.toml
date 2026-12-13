@@ -8,9 +8,14 @@ members = [
     "crates/hermes-skills",
     "crates/hermes-terminal",
     "crates/hermes-tools",
+    "crates/hermes-browser",
+    "crates/hermes-media",
+    "crates/hermes-sandbox",
+    "crates/hermes-ecosystem",
     "crates/hermes-agent",
     "crates/hermes-cron",
     "crates/hermes-gateway",
+    "crates/hermes-platforms",
     "crates/hermes-tui",
 ]
 
@@ -49,6 +54,7 @@ futures-util = "0.3"
 hex = "0.4"
 hmac = "0.12"
 pulldown-cmark = "0.13"
+rand = "0.9"
 ratatui = "0.30"
 regex = "1.13"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
@@ -60,6 +66,8 @@ sha2 = "0.10"
 tempfile = "3.27"
 thiserror = "2.0"
 tokio = { version = "1.54", features = ["full"] }
+tokio-tungstenite = "0.29"
+tower-http = { version = "0.6", features = ["fs", "set-header"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json"] }
 unicode-width = "0.2"
@@ -75,9 +83,14 @@ hermes-providers = { path = "crates/hermes-providers" }
 hermes-skills = { path = "crates/hermes-skills" }
 hermes-terminal = { path = "crates/hermes-terminal" }
 hermes-tools = { path = "crates/hermes-tools" }
+hermes-browser = { path = "crates/hermes-browser" }
+hermes-media = { path = "crates/hermes-media" }
+hermes-sandbox = { path = "crates/hermes-sandbox" }
+hermes-ecosystem = { path = "crates/hermes-ecosystem" }
 hermes-agent = { path = "crates/hermes-agent" }
 hermes-cron = { path = "crates/hermes-cron" }
 hermes-gateway = { path = "crates/hermes-gateway" }
+hermes-platforms = { path = "crates/hermes-platforms" }
 hermes-tui = { path = "crates/hermes-tui" }
 
 [package]

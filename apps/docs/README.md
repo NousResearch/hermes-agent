@@ -105,12 +105,9 @@ in `.cache/catalog-inputs` and run these commands from `apps/docs`:
 
 ```sh
 uv run --no-project --with ruamel.yaml node scripts/prepare-catalogs.mjs --input-dir .cache/catalog-inputs
-uv run --no-project python ../../scripts/publish_catalogs.py .cache/catalogs --dry-run
 ```
 
-The publisher writes nothing by default. For a local R2 check, install Wrangler
-and replace `--dry-run` with `--local <state-directory> --bucket <test-bucket>`.
-Never publish a previous snapshot after a failed generation.
+It writes `.cache/catalogs` only when all nine feeds pass `scripts/validate-feeds.mjs`.
 
 `public/api` also contains machine-consumed catalogs. The repository retains
 `website/static/api/model-catalog.json` for released clients whose fallback URL

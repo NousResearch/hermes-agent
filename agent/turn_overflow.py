@@ -256,7 +256,7 @@ def _fit_request_bytes(st: _Recovery, error_msg: str) -> Optional[OverflowVerdic
             f"({_megabytes(fit.before)} → {_megabytes(fit.after)}), retrying..."
         )
         return st.done("continue")
-    strip_turn_uploads(st.messages, model=agent.model)
+    strip_turn_uploads(st.messages, model=agent.model, agent=agent)
     return st.fail_turn(
         site_copy("attachments_too_large", model=agent.model),
         notices=("❌ This message's images do not fit the provider's request size limit, even shrunk.",),

@@ -228,26 +228,32 @@ class UploadFit:
 _MAX_FITTED_RENDITIONS = 32
 
 
+@dataclass(frozen=True)
+class _Rendition:
+    url: str
+    digest: str
+    orig_len: int
+
+
 def _url_digest(url: str) -> str:
     """Stable SHA-256 hex key for a data URL so the latch never pins multi-MB original strings."""
     return hashlib.sha256(url.encode("utf-8")).hexdigest()
 
 
-def _fitted_store(agent: Any) -> tuple[dict[str, str], set[int], set[str]]:
-    """Agent-scoped content-addressed rendition store: ``(orig_digest → fitted_url, orig_lengths, fitted_digests)``.
+def _fitted_store(agent: Any) -> dict[str, _Rendition]:
+    """Agent-scoped content-addressed rendition store: ``orig_digest → _Rendition``.
     Survives compaction's ``session_id`` rotation (keys are SHA-256 hashes of image bytes, never
-    session-local IDs) so a ``TEXT_BOUND`` fit→compact→resend never replays full-size originals,
-    and caps retained entries at ``_MAX_FITTED_RENDITIONS``."""
+    session-local IDs) so a ``TEXT_BOUND`` fit→compact→resend never replays full-size originals."""
     held = getattr(agent, "_fitted_image_renditions", None)
-    if not (isinstance(held, tuple) and len(held) == 3 and isinstance(held[0], dict)):
-        held = ({}, set(), set())
+    if not isinstance(held, dict):
+        held = {}
         agent._fitted_image_renditions = held
     return held
 
 
 def fitted_renditions(agent: Any) -> dict[str, str]:
     """The agent's content-addressed latch of SHA-256(original image URL) → fitted rendition."""
-    return _fitted_store(agent)[0]
+    return {k: r.url for k, r in _fitted_store(agent).items()}
 
 
 def _active_image_digests(api_messages: list) -> set[str]:
@@ -264,43 +270,45 @@ def _active_image_digests(api_messages: list) -> set[str]:
     return digests
 
 
-def _prune_inactive_renditions(
-    renditions: dict[str, str], fitted_digests: set[str], active_digests: set[str],
-) -> None:
+def _prune_inactive_renditions(store: dict[str, _Rendition], active_digests: set[str]) -> None:
     """Evict oldest renditions no longer referenced in ``api_messages`` once over the cap.
     Live history entries (matched by either original or fitted digest) are never evicted."""
-    if len(renditions) <= _MAX_FITTED_RENDITIONS:
+    if len(store) <= _MAX_FITTED_RENDITIONS:
         return
-    for key in list(renditions):
-        if len(renditions) <= _MAX_FITTED_RENDITIONS:
+    for key in list(store):
+        if len(store) <= _MAX_FITTED_RENDITIONS:
             break
-        fitted_digest = _url_digest(renditions[key])
-        if key in active_digests or fitted_digest in active_digests:
+        rec = store[key]
+        if key in active_digests or rec.digest in active_digests:
             continue
-        renditions.pop(key, None)
-        fitted_digests.discard(fitted_digest)
+        store.pop(key, None)
 
 
-def _latch_rendition(
-    agent: Any, orig_url: str, new_url: str, *, active_digests: Optional[set[str]] = None,
-) -> None:
-    renditions, orig_lengths, fitted_digests = _fitted_store(agent)
-    key = _url_digest(orig_url)
-    renditions[key] = new_url
-    orig_lengths.add(len(orig_url))
-    fitted_digests.add(_url_digest(new_url))
-    if active_digests is not None:
-        _prune_inactive_renditions(renditions, fitted_digests, active_digests)
+def _latch_rendition(agent: Any, orig_url: str, new_url: str) -> None:
+    store = _fitted_store(agent)
+    store[_url_digest(orig_url)] = _Rendition(url=new_url, digest=_url_digest(new_url), orig_len=len(orig_url))
 
 
 def apply_fitted_renditions(agent: Any, api_messages: list) -> int:
     """Swap latched renditions into the per-call ``api_messages``; returns parts swapped.
     Runs before the send-path image eviction, so eviction counts the fitted bytes."""
-    renditions, orig_lengths, fitted_digests = _fitted_store(agent)
-    if not renditions:
+    store = _fitted_store(agent)
+    if not store:
         return 0
+    orig_lengths = {r.orig_len for r in store.values()}
+    prev_memo = getattr(agent, "_rendition_digest_memo", None)
+    prev_memo = prev_memo if isinstance(prev_memo, dict) else {}
+    next_memo: dict[int, tuple[str, str]] = {}
+
+    def _digest_cached(u: str) -> str:
+        hit = prev_memo.get(id(u))
+        d = hit[1] if hit is not None and hit[0] is u else _url_digest(u)
+        next_memo[id(u)] = (u, d)
+        return d
+
     swapped = 0
-    active_digests: Optional[set[str]] = set() if len(renditions) > _MAX_FITTED_RENDITIONS else None
+    over_cap = len(store) > _MAX_FITTED_RENDITIONS
+    active_digests: Optional[set[str]] = set() if over_cap else None
     for msg in api_messages:
         content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):
@@ -310,62 +318,90 @@ def apply_fitted_renditions(agent: Any, api_messages: list) -> int:
             url = _part_image_url(part)
             if not url:
                 continue
-            digest = _url_digest(url) if (active_digests is not None or not orig_lengths or len(url) in orig_lengths) else None
-            if digest is not None:
+            if active_digests is not None or len(url) in orig_lengths:
+                digest = _digest_cached(url)
                 if active_digests is not None:
                     active_digests.add(digest)
-                if fitted := renditions.get(digest):
-                    replacements[i] = fitted
+                if (rec := store.get(digest)) is not None:
+                    replacements[i] = rec.url
         if replacements:
             _replace_parts(msg, replacements)
             swapped += len(replacements)
+    agent._rendition_digest_memo = next_memo
     if active_digests is not None:
-        _prune_inactive_renditions(renditions, fitted_digests, active_digests)
+        _prune_inactive_renditions(store, active_digests)
     return swapped
 
 
-def strip_turn_uploads(messages: list, *, model: str = "") -> int:
-    """Replace rejected inline image uploads on this turn's last user message with a text stub.
+def _turn_upload_message_index(messages: list) -> Optional[int]:
+    """Index of the current unaccepted user turn message, or ``None`` once an assistant message
+    follows it (on tool-loop iterations the provider already accepted those uploads)."""
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role == "assistant":
+            return None
+        if role == "user":
+            return idx
+    return None
+
+
+def _strip_inline_data_images(parts: list, *, model: str = "") -> tuple[list, int]:
+    kept = [p for p in parts if not ((u := _part_image_url(p)) and u.startswith("data:"))]
+    dropped = len(parts) - len(kept)
+    if dropped:
+        target = f" for {model}" if model else ""
+        kept.append({"type": "text", "text": f"[{dropped} image(s) not sent: exceeded request size limit{target}]"})
+    return kept, dropped
+
+
+def strip_turn_uploads(messages: list, *, model: str = "", agent: Any = None) -> int:
+    """Replace rejected inline image uploads on this turn's unaccepted user message with a text stub.
 
     Called only on ``Fit.TURN_TOO_LARGE`` (the provider never accepted the uploads), so a
     follow-up turn in the same session does not replay the rejected batch and trigger wasted
-    text compaction. Drops replay sidecars (``api_content``, ``codex_message_items``,
-    Anthropic/Bedrock ordered blocks) and ``_DB_PERSISTED_MARKER`` via ``drop_stale_api_content``.
+    text compaction. Pops ``_DB_PERSISTED_MARKER``, drops replay sidecars via
+    ``drop_stale_api_content``, and strips any list-valued ``agent._persist_user_message_override``
+    so TUI/desktop persistence cannot write the rejected images back into the session DB.
     Returns the number of image parts removed from ``content``.
     """
     from agent.context_compressor import _DB_PERSISTED_MARKER
     from session_rules.turns import drop_stale_api_content
 
-    for msg_idx in range(len(messages) - 1, -1, -1):
-        msg = messages[msg_idx]
-        if not (isinstance(msg, dict) and msg.get("role") == "user"):
-            continue
-        parts = msg.get("content")
-        if not isinstance(parts, list):
-            return 0
-        kept = [p for p in parts if not ((u := _part_image_url(p)) and u.startswith("data:"))]
-        dropped = len(parts) - len(kept)
-        if dropped:
-            target = f" for {model}" if model else ""
-            kept.append({"type": "text", "text": f"[{dropped} image(s) not sent: exceeded request size limit{target}]"})
-            msg["content"] = kept
-            msg.pop(_DB_PERSISTED_MARKER, None)
-            drop_stale_api_content(msg)
-        return dropped
-    return 0
+    msg_idx = _turn_upload_message_index(messages)
+    if msg_idx is None:
+        return 0
+    msg = messages[msg_idx]
+    parts = msg.get("content")
+    if not isinstance(parts, list):
+        return 0
+    kept, dropped = _strip_inline_data_images(parts, model=model)
+    if dropped:
+        msg["content"] = kept
+        msg.pop(_DB_PERSISTED_MARKER, None)
+        drop_stale_api_content(msg)
+        override = getattr(agent, "_persist_user_message_override", None) if agent is not None else None
+        if isinstance(override, list):
+            stripped_override, override_dropped = _strip_inline_data_images(override, model=model)
+            if override_dropped:
+                agent._persist_user_message_override = stripped_override
+    return dropped
 
 
 def _turn_uploads(api_messages: list, latched_digests: set[str]) -> list[tuple[int, int, str]]:
     """``(message index, part index, data URL)`` of each inline image the user attached this turn
-    (the last user message) that is not already a fitted rendition."""
-    for msg_idx in range(len(api_messages) - 1, -1, -1):
-        msg = api_messages[msg_idx]
-        if isinstance(msg, dict) and msg.get("role") == "user":
-            content = msg.get("content")
-            parts = content if isinstance(content, list) else ()
-            return [(msg_idx, i, url) for i, part in enumerate(parts)
-                    if (url := _part_image_url(part)) and url.startswith("data:") and _url_digest(url) not in latched_digests]
-    return []
+    (only before any assistant reply in the turn) that is not already a fitted rendition."""
+    msg_idx = _turn_upload_message_index(api_messages)
+    if msg_idx is None:
+        return []
+    content = api_messages[msg_idx].get("content")
+    parts = content if isinstance(content, list) else ()
+    return [
+        (msg_idx, i, url) for i, part in enumerate(parts)
+        if (url := _part_image_url(part)) and url.startswith("data:") and _url_digest(url) not in latched_digests
+    ]
 
 
 def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional[UploadFit]:
@@ -375,8 +411,8 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional
     ``None`` when this turn attached no inline image the fit may touch (or vision resizer unavailable)."""
     from agent.message_sanitization import serialized_messages_bytes
 
-    renditions, _, fitted_digests = _fitted_store(agent)
-    latched_digests = fitted_digests or ({_url_digest(v) for v in renditions.values()} if renditions else set())
+    store = _fitted_store(agent)
+    latched_digests = {r.digest for r in store.values()}
     uploads = _turn_uploads(api_messages, latched_digests)
     if not uploads:
         return None
@@ -388,7 +424,10 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional
     try:
         from tools.vision_tools import _resize_image_for_vision
     except ImportError as exc:
-        logger.warning("request-bytes fit: vision_tools unavailable — %s", exc)
+        logger.warning(
+            "request-bytes fit: vision_tools unavailable (%s) — install Pillow to enable local image shrinking",
+            exc,
+        )
         return None
 
     def _fit(job: tuple[tuple[int, int, str], int]) -> Optional[str]:
@@ -406,20 +445,25 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional
     with ThreadPoolExecutor(max_workers=min(_FIT_WORKERS, len(jobs))) as pool:
         fitted = list(pool.map(_fit, jobs))
     by_message: dict[int, dict[int, str]] = {}
-    for (msg_idx, part_idx, _url), new_url in zip(uploads, fitted):
+    latched_pairs: list[tuple[str, str]] = []
+    upload_bytes = 0
+    for (msg_idx, part_idx, url), new_url in zip(uploads, fitted):
         if new_url:
             by_message.setdefault(msg_idx, {})[part_idx] = new_url
+            latched_pairs.append((url, new_url))
+            upload_bytes += len(new_url)
+        else:
+            upload_bytes += len(url)
     for msg_idx, replacements in by_message.items():
         _replace_parts(api_messages[msg_idx], replacements)
-    count = sum(map(len, by_message.values()))
+    count = len(latched_pairs)
     after = serialized_messages_bytes(api_messages)
-    upload_bytes = sum(len(new_url or url) for (*_, url), new_url in zip(uploads, fitted))
     verdict = settle_fit(plan, request_bytes=after, upload_bytes=upload_bytes, changed=count > 0)
-    if verdict is not Fit.TURN_TOO_LARGE:
-        active_digests = _active_image_digests(api_messages)
-        for (*_, url), new_url in zip(uploads, fitted):
-            if new_url:
-                _latch_rendition(agent, url, new_url, active_digests=active_digests)
+    if verdict is not Fit.TURN_TOO_LARGE and latched_pairs:
+        for url, new_url in latched_pairs:
+            _latch_rendition(agent, url, new_url)
+        if len(store) > _MAX_FITTED_RENDITIONS:
+            _prune_inactive_renditions(store, _active_image_digests(api_messages))
     logger.info("request-bytes fit: %s, %d of %d upload(s) re-encoded, %d → %d bytes (limit %s)",
                 verdict.value, count, len(uploads), before, after, limit)
     return UploadFit(verdict, count, before, after, limit)

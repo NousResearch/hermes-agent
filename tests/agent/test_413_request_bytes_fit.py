@@ -254,19 +254,19 @@ def test_rendition_latch_never_evicts_images_still_live_in_history_and_prunes_dr
     """Exceeding _MAX_FITTED_RENDITIONS must keep renditions still referenced in api_messages
     (whether original or already-swapped fitted URLs) and prune entries dropped by compaction."""
     from agent.conversation_compression_image_shrink import (
-        _MAX_FITTED_RENDITIONS, _active_image_digests, _latch_rendition,
-        apply_fitted_renditions, fitted_renditions,
+        _MAX_FITTED_RENDITIONS, _active_image_digests, _fitted_store, _latch_rendition,
+        _prune_inactive_renditions, apply_fitted_renditions, fitted_renditions,
     )
 
     agent = _make_agent()
     total = _MAX_FITTED_RENDITIONS + 5
     originals = [f"data:image/png;base64,orig-{i:04d}-" + ("A" * 80) for i in range(total)]
     fitted = [f"data:image/jpeg;base64,fit-{i:04d}" for i in range(total)]
-    # Earlier turns carry their already-swapped fitted URLs; the newest turn carries its original.
+    # Earlier turns carry their already-swapped fitted URLs.
     history = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": f}}]} for f in fitted]
-    active = _active_image_digests(history)
     for orig, fit in zip(originals, fitted):
-        _latch_rendition(agent, orig, fit, active_digests=active)
+        _latch_rendition(agent, orig, fit)
+    _prune_inactive_renditions(_fitted_store(agent), _active_image_digests(history))
 
     assert len(fitted_renditions(agent)) == total
     replay = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}}]} for u in originals]
@@ -276,3 +276,42 @@ def test_rendition_latch_never_evicts_images_still_live_in_history_and_prunes_dr
     trimmed = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": originals[-1]}}]}]
     assert apply_fitted_renditions(agent, trimmed) == 1
     assert len(fitted_renditions(agent)) == _MAX_FITTED_RENDITIONS
+
+
+def test_strip_turn_uploads_clears_tui_list_persist_override(shots):
+    """P1 regression: on TUI/desktop paths, agent._persist_user_message_override is a list holding
+    the original multimodal parts. strip_turn_uploads must strip it too so durable_user_row_content
+    does not write the rejected images back into SQLite."""
+    from agent.conversation_compression_image_shrink import strip_turn_uploads
+    from agent.session_persistence import durable_user_row_content
+
+    agent = _make_agent()
+    parts = [{"type": "text", "text": "compare"}] + [{"type": "image_url", "image_url": {"url": u}} for u in shots]
+    agent._persist_user_message_override = list(parts)
+    msg = {"role": "user", "content": list(parts)}
+
+    removed = strip_turn_uploads([msg], model="test/vision-model", agent=agent)
+    assert removed == len(shots)
+
+    persisted_content, _ = durable_user_row_content(agent, msg, msg["content"], None)
+    assert isinstance(persisted_content, list)
+    assert not any(
+        isinstance(p, dict) and p.get("type") == "image_url" for p in persisted_content
+    ), persisted_content
+    assert any("image(s) not sent" in str(p.get("text", "")) for p in persisted_content if isinstance(p, dict))
+
+
+def test_tool_loop_iterations_do_not_refit_or_strip_accepted_uploads(shots):
+    """Once an assistant message follows the user message (tool-loop iteration 2+), the provider
+    already accepted those uploads; fit_turn_uploads and strip_turn_uploads must leave them untouched."""
+    from agent.conversation_compression_image_shrink import fit_turn_uploads, strip_turn_uploads
+
+    agent = _make_agent()
+    msgs = [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": shots[0]}}]},
+        {"role": "assistant", "content": "calling tool"},
+        {"role": "tool", "tool_call_id": "t1", "content": "x" * 1000},
+    ]
+    assert fit_turn_uploads(agent, msgs, f"limit is {_LIMIT} bytes") is None
+    assert strip_turn_uploads(msgs, model="test/vision-model", agent=agent) == 0
+    assert msgs[0]["content"][0]["image_url"]["url"] == shots[0]

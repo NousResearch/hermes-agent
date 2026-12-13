@@ -54,6 +54,8 @@ def test_request_body_byte_cap_compresses(message, status, body):
      FailoverReason.context_overflow),
     # A body echoing request fields names ``max_tokens``, which is not token wording on its own.
     ('Error code: 413 - {"error": "request too large", "max_tokens": 4096}', FailoverReason.payload_too_large),
+    # A byte-cap 413 mentioning "tokens" in advice must still fit images rather than byte-blind compact.
+    ("Request body too large (25MB > 20MB). Reduce images or tokens.", FailoverReason.payload_too_large),
 ])
 def test_413_is_three_way(message, reason):
     """A 413 names a size, not which one: a throttle backs off, a token cap compacts, bytes fit images."""
@@ -76,6 +78,9 @@ def test_whole_payload_byte_cap_is_payload_too_large(status):
     "response: body exceeds 50331648 bytes",
     "response message size (30037042 bytes) exceeds 30.000MB limit.",
     "message size exceeds 1000 characters",
+    "tool message size exceeds 1 kb limit",
+    "image message size exceeds 5 mb",
+    "Request exceeds the maximum size of 100 tools",
     "request size parameter page_size exceeds the maximum of 100",
     # Token cap in byte wording (GitHub Models / Azure AI Inference, code tokens_limit_reached).
     "Request body too large for gpt-4.1 model. Max size: 8000 tokens.",
@@ -118,3 +123,8 @@ def test_parse_byte_limit_reads_hosted_mb_limit():
     from agent.turn.decide.request_bytes import parse_byte_limit
 
     assert parse_byte_limit("The message size (30037042 bytes) exceeds 30.000MB limit.") == 30_000_000
+
+
+def test_max_tokens_maximum_size_400_stays_context_overflow():
+    result = classify_api_error(_APIError("request exceeds the maximum size allowed for max_tokens", status_code=400))
+    assert result.reason == FailoverReason.context_overflow

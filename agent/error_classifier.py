@@ -227,14 +227,13 @@ _BYTE_SIZE_SUBJECT = re.compile(
     r"|request body(?: is)? too large|(?:request )?payload(?: is)? too large"
     # OpenCode Go ("decoded body exceeds N bytes"), hosted 400 ("The message size (N bytes) exceeds 30.000MB limit."), NVIDIA NIM.
     r"|\b(?:decoded|request) body exceeds \d+ bytes"
-    r"|message size (?:\(\d+ bytes?\) )?(?:is )?exceeds? \d+(?:\.\d+)?\s*(?:bytes?|[kmg]i?b)\b"
+    r"|(?<!tool )(?<!image )message size (?:\(\d+ bytes?\) )?(?:is )?exceeds? \d+(?:\.\d+)?\s*(?:bytes?|[kmg]i?b)\b"
     r"|make sure your payload is below)"
 )
 _BYTE_SIZE_OVERFLOW = re.compile(r"exceed|too large|too big|payload is below")
-# A size subject that counts tokens is a token cap ("Request body too large for gpt-4.1 model. Max size:
-# 8000 tokens." from GitHub Models / Azure AI Inference), so it keeps the token rules; only the
-# context-overflow path adopts a quoted limit, and the byte path would compress against the old window.
-_TOKEN_COUNT = re.compile(r"\btokens?\b")
+# Token-cap / TPM wording (not a bare mention of "tokens" inside a byte cap like "Reduce images or tokens").
+_TOKEN_COUNT = re.compile(r"\b(?:\d[\d,]*\s*tokens?|tokens?\s*(?:per minute|/min)|\(tpm\)|prompt is too long|context length)\b")
+_NON_BYTE_MAX_SIZE = re.compile(r"maximum size (?:allowed for\b|of \d+\s+(?!bytes?\b|[kmg]i?b\b))")
 _REQUEST_WORDS = {"request", "requestsize", "byte", "bytes"}
 
 
@@ -1586,7 +1585,7 @@ def _classify_400(c: _Ctx) -> Verdict:
         return _V_ROLE_ALTERNATION
     # Body byte cap before the invalid-body and token-overflow rules: Novita tags it
     # INVALID_REQUEST_BODY and Z.AI's "request size exceeds the limit" trips "exceeds the limit".
-    if (any(p in msg for p in _PAYLOAD_TOO_LARGE_PATTERNS) and not _TOKEN_COUNT.search(msg)) or _is_byte_size_limit_message(msg):
+    if (any(p in msg for p in _PAYLOAD_TOO_LARGE_PATTERNS) and not _TOKEN_COUNT.search(msg) and not _NON_BYTE_MAX_SIZE.search(msg)) or _is_byte_size_limit_message(msg):
         return _V_PAYLOAD_TOO_LARGE
     # Invalid API key reported as 400 (xAI ``invalid-argument``, Google ``INVALID_ARGUMENT`` +
     # ``API_KEY_INVALID``): the credential is bad, so rotate/fall back as a 401 would. Must precede

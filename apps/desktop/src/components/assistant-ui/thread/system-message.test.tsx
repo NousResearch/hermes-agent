@@ -42,6 +42,28 @@ function Harness({ text, asyncResult }: { text: string; asyncResult?: string }) 
   )
 }
 
+function SlashHarness({ text, extraMessages = [] }: { text: string; extraMessages?: ThreadMessage[] }) {
+  const slashMessage = {
+    id: 'system-slash',
+    role: 'system',
+    content: [{ type: 'text', text }],
+    createdAt: timestamp,
+    metadata: { custom: {} }
+  } as unknown as ThreadMessage
+
+  const runtime = useExternalStoreRuntime<ThreadMessage>({
+    messages: [slashMessage, ...extraMessages],
+    isRunning: false,
+    onNew: async () => {}
+  })
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <Thread />
+    </AssistantRuntimeProvider>
+  )
+}
+
 const FAILED_TURN_NOTICE =
   'Your request was not processed. Send it again if you still want me to carry it out.'
 
@@ -241,6 +263,40 @@ describe('slash output face', () => {
     const { container } = render(<Harness text={`slash:/usage\n${output}`} />)
 
     expect(body(container)?.className).toContain('font-mono')
+  })
+})
+
+describe('slash-status expiry', () => {
+  const SLASH_TEXT = 'slash:/model\nmodel changed to the new default'
+
+  it('keeps the freshest slash result visible while nothing newer has been asked', () => {
+    const { container } = render(<SlashHarness text={SLASH_TEXT} />)
+
+    expect(container.textContent).toContain('model changed to the new default')
+  })
+
+  it('stops rendering a superseded slash result once a newer user message exists', () => {
+    const { container } = render(
+      <SlashHarness extraMessages={laterTurnMessages()} text={SLASH_TEXT} />
+    )
+
+    expect(container.textContent).not.toContain('model changed to the new default')
+    expect(container.textContent).toContain('a newer prompt')
+  })
+
+  it('keeps a slash result when only assistant output follows it', () => {
+    const assistantOnly: ThreadMessage[] = [laterTurnMessages()[1]]
+    const { container } = render(<SlashHarness extraMessages={assistantOnly} text={SLASH_TEXT} />)
+
+    expect(container.textContent).toContain('model changed to the new default')
+  })
+
+  it('leaves non-slash system rows visible after a newer user message', () => {
+    const { container } = render(
+      <SlashHarness extraMessages={laterTurnMessages()} text="Review saved." />
+    )
+
+    expect(container.textContent).toContain('Review saved.')
   })
 })
 

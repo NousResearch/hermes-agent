@@ -211,6 +211,20 @@ const SystemMessageBody: FC = () => {
     s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string }
   )
 
+  // Slash-command results are ephemeral feedback, not transcript history: the
+  // row is rendered inline but never persisted, and a stale result line reads
+  // like a current state long after the fact (a "service stopped" echo still
+  // sitting above the composer after the service came back). Once a NEWER
+  // USER message exists after this row, the result has been superseded — stop
+  // rendering it. The freshest result stays visible until the next user turn,
+  // and re-running the command is one keystroke away.
+  const supersededByNewerUserTurn = useAuiState(s => {
+    const messages = s.thread.messages
+    const index = messages.findIndex(message => message.id === s.message.id)
+
+    return index >= 0 && messages.slice(index + 1).some(message => message.role === 'user')
+  })
+
   // A safety-refused turn, kept for display only: the user's own message, greyed
   // and non-interactive, with a short notice. Not a user bubble, not a reply.
   if (contentRefused) {
@@ -275,6 +289,9 @@ const SystemMessageBody: FC = () => {
   const slashStatus = text.match(SLASH_STATUS_RE)
 
   if (slashStatus?.groups) {
+    if (supersededByNewerUserTurn) {
+      return null
+    }
     const output = slashStatus.groups.output.trim()
     // Single-line status (e.g. "model → x") reads best centered inline; padded
     // multiline output (catalogs, usage tables) needs left-aligned, wider room

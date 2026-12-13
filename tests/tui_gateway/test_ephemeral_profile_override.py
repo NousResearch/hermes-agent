@@ -16,8 +16,10 @@ a non-default profile would run against the wrong home. This module locks in:
      like the normal prompt turn, and skip the bind entirely when no profile is set.
 
 How to test: run this module with pytest; each test drives the real RPC handler
-from ``tui_gateway.server._methods`` with ``threading.Thread`` patched to run the
-target inline, then asserts on the recorded override set/reset calls and the agent.
+from ``tui_gateway.server._methods`` with the prompt-turn spawn seam
+(``agent.memory_provider.spawn_context_thread``) patched to run the target
+inline — never the shared ``threading.Thread`` (t_b38f0229 hang) — then asserts
+on the recorded override set/reset calls and the agent.
 """
 
 from unittest.mock import MagicMock, patch
@@ -43,6 +45,25 @@ class _InlineThread:
     def start(self):
         if self._target is not None:
             self._target()
+
+
+def _inline_spawn_context_thread(target, *, name, daemon=True, args=(), kwargs=None):
+    """Stand-in for ``agent.memory_provider.spawn_context_thread`` returning an
+    unstarted :class:`_InlineThread`.
+
+    Scoped to the spawn seam ON PURPOSE (t_b38f0229 recipe, carried to the
+    siblings by t_17050a28): the side-agent and prompt-turn paths
+    (``_spawn_side_agent`` / ``session_lifecycle._start_session_work``)
+    late-import the real function, so patching the MODULE ATTRIBUTE takes
+    effect (never the dotted-string form — the compat Finder makes it a silent
+    no-op in a fresh process). The suite must NEVER patch the shared
+    ``threading`` module: the first ``perf_telemetry.emit`` inside a hijacked
+    window boots ``install()`` → ``QueueListener.start()``, and a global
+    ``Thread`` hijack ran the listener's forever dequeue loop on the test's
+    main thread (t_b38f0229 knob-on solo hang).
+    """
+    return _InlineThread(target=target, name=name, daemon=daemon, args=args, kwargs=kwargs)
+
 
 @pytest.fixture
 def fake_session():
@@ -76,7 +97,11 @@ def override_calls():
 
     agent_instance.run_conversation.side_effect = _run_conversation
 
-    with patch("tui_gateway.server.threading.Thread", _InlineThread), \
+    import agent.memory_provider as _memory_provider
+    import perf_telemetry
+
+    with patch.object(_memory_provider, "spawn_context_thread", _inline_spawn_context_thread), \
+        patch.object(perf_telemetry, "ENABLED", False), \
         patch("tui_gateway.server._background_agent_kwargs", return_value={}), \
         patch("tui_gateway.server._ephemeral_preview_agent_kwargs", return_value={}), \
         patch("tui_gateway.server._preview_restart_callbacks", return_value={}), \

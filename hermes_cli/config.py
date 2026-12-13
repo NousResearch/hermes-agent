@@ -1159,8 +1159,7 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, A
 
     stamp_missing_config()  # a missing config.yaml reads as current below: stamp its legacy browser settings
     # Validate before any side effect: sanitize_env_file() rewrites .env, never for refused (malformed) YAML.
-    stamp, latest_ver = read_config_version_stamp(raise_on_parse_error=True)
-    current_ver = 0 if stamp is None else stamp
+    read_config_version_stamp(raise_on_parse_error=True)
 
     try:
         fixes = sanitize_env_file()
@@ -1169,21 +1168,22 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, A
     except Exception:
         pass  # best-effort; never block migration on sanitize failure
 
-    # Auto-migration support floor (v12): an EXPLICIT on-disk ``_config_version`` below the floor is
-    # left untouched (deep-merge supplies defaults). Unversioned configs get legacy-key steps + stamp.
     from hermes_cli.config_migrations import (
-        MIGRATIONS, SUPPORT_FLOOR_VERSION, commit_migration, disable_suspicious_mcp_servers,
-        finish_migration_effects, run_migrations, support_floor_message)
+        MIGRATIONS, SUPPORT_FLOOR_VERSION, commit_migration, compute_migration_stamp,
+        disable_suspicious_mcp_servers, finish_migration_effects, run_migrations, support_floor_message)
 
-    has_explicit_version = stamp is not None
-    floor_refused = has_explicit_version and current_ver < SUPPORT_FLOOR_VERSION and current_ver < latest_ver
-    newer = has_explicit_version and current_ver > latest_ver  # newer build's stamp: leave untouched
     effects = []
-    # Serialize the non-interactive read -> ladder -> effects -> write pass under _CONFIG_LOCK so
-    # in-process saves cannot land in the gap (_CONFIG_LOCK -> _env_write_lock is one-directional).
-    with _CONFIG_LOCK:
+    # Lock order: _CONFIG_LOCK -> _path_write_lock(config.yaml) -> _path_write_lock(.env).
+    cfg_path = get_config_path()
+    if supports_file_tooling() and cfg_path.parent.is_dir() and not os.access(cfg_path.parent, os.W_OK):
+        _secure_dir(cfg_path.parent)  # make a 0555 user-owned home writable before opening the lock file
+    with _CONFIG_LOCK, (_path_write_lock(cfg_path, "config") if supports_file_tooling() else nullcontext()):
+        stamp, latest_ver = read_config_version_stamp(raise_on_parse_error=True)
+        current_ver, has_explicit_version = (0 if stamp is None else stamp), stamp is not None
+        floor_refused = has_explicit_version and current_ver < SUPPORT_FLOOR_VERSION and current_ver < latest_ver
+        newer = has_explicit_version and current_ver > latest_ver
         original = read_raw_config()
-        unreadable = isinstance(original, FailedConfigRead)  # fallback doc: migrating it would wipe the file
+        unreadable = isinstance(original, FailedConfigRead)
         config = copy.deepcopy(original)
         if floor_refused or newer or unreadable:
             msg = (f"config.yaml could not be read, so it was not migrated: {original.read_error}" if unreadable
@@ -1198,12 +1198,12 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, A
         else:
             config = run_migrations(current_ver, results, quiet, config=config, effects=effects,
                                     unversioned=not has_explicit_version)
-        failed = results.get("failed_step")
-        stamp_to = latest_ver if failed is None else (max(current_ver, failed - 1) if has_explicit_version else None)
+        stamp_to = compute_migration_stamp(
+            current_ver, latest_ver, has_explicit_version=has_explicit_version, failed_step=results.get("failed_step"))
         if not (newer or unreadable):
             disable_suspicious_mcp_servers(config, results, quiet, effects=effects)
         finish_migration_effects(effects, results)
-        refused = floor_refused or unreadable  # below the floor: no stamp, but the MCP check's disables land
+        refused = floor_refused or unreadable
         written = commit_migration(config, original, None if floor_refused else stamp_to, current_ver, unreadable)
     _warn_invalid_platform_toolsets(config, results, quiet)
     if written and stamp_to is not None and current_ver < stamp_to and not quiet and not refused:

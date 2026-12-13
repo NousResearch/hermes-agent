@@ -50,6 +50,7 @@ class TurnContext:
     history: Any = None
     context_prompt: Optional[str] = None
     channel_prompt: Optional[str] = None
+    channel_context: Optional[str] = None
     session_id: Optional[str] = None
     session_key: Optional[str] = None
     run_generation: Optional[int] = None

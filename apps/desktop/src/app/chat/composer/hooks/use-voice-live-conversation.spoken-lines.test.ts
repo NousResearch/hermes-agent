@@ -370,4 +370,23 @@ describe('Words filed as "You said" are the voice\'s', () => {
       'Nice. Can you look up the weather at Mount Fuji right now'
     ])
   })
+  it('Greptile: words the voice asked back about stay in the request they open, however long the pause', async () => {
+    const { handlers, onSubmit, wait } = await liveCall(() => () => {})
+    const asked = heard('Book a table', 1, 0)
+    const back = said('Which day?', { endMs: 2_000, startMs: 1_500 })
+    const day = heard('Tomorrow', 2, 8_000)
+
+    transport.context = [asked, back]
+    act(() => handlers.onTranscript?.(asked))
+    act(() => handlers.onTranscript?.(back))
+    await wait(5_000)
+    transport.context = [asked, back, day]
+    act(() => handlers.onTranscript?.(day))
+    act(() => {
+      handlers.onDelegation('d1', [asked, back, day])
+    })
+    await wait(3_000)
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual(['Book a table Tomorrow'])
+  })
 })

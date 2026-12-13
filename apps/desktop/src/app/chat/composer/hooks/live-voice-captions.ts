@@ -21,8 +21,8 @@
  *   replied (plus `REPLY_GRACE_MS`, the time a delegation takes to arrive behind its "On it.") or,
  *   with no reply, `UNANSWERED_HOLD_MS` after the user stopped. Words a Hermes turn took meanwhile
  *   (`delegated`: a request said in two breaths is one prompt row) are dropped; the rest become
- *   "You said" lines, each before the voice's reply to it, and are the voice's (`filedHeard`): a
- *   later request never repeats them.
+ *   "You said" lines, each before the voice's reply to it (`filedHeard`: a question the voice
+ *   answered there is never repeated in a later request).
  */
 import type { LiveTranscriptFragment } from '@/lib/voice-live'
 import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
@@ -32,7 +32,7 @@ interface LiveVoiceCaptionsOptions {
   begin: () => null | VoiceSpokenLineSink
   /** The voice is still producing audio. */
   isSpeaking: () => boolean
-  /** The user's words up to `endMs` (call clock) were filed as "You said": the voice handled them. */
+  /** The user's words up to `endMs` (call clock) were filed as "You said": no hand-off took them. */
   filedHeard?: (endMs: number) => void
 }
 

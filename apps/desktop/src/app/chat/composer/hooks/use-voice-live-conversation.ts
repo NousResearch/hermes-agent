@@ -29,7 +29,7 @@ import { LiveAskedCard } from './live-voice-asked-card'
 import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
 import { LiveFinishedNote } from './live-voice-finished-note'
-import { delegationPrompt, delegationTurn, requestKey } from './live-voice-prompt'
+import { answeredByVoice, delegationPrompt, delegationTurn, requestKey } from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
 
@@ -247,7 +247,8 @@ export function useVoiceLiveConversation({
     () =>
       new LiveVoiceCaptions({
         begin: () => latest.current.beginSpokenLine?.() ?? null,
-        // Words shown as "You said" were the voice's to answer: like a hand-off, they are taken.
+        // A question shown as "You said" with the voice's answer was the voice's: like a hand-off,
+        // its words are taken. One it asked back about stays for the request it opens.
         filedHeard: endMs => {
           const window = sessionRef.current?.contextWindow() ?? []
           const from = delegatedThroughRef.current ? window.indexOf(delegatedThroughRef.current) : -1
@@ -255,7 +256,7 @@ export function useVoiceLiveConversation({
             (fragment, index) => index > from && fragment.speaker === 'user' && fragment.endMs <= endMs
           )
 
-          if (filed) {
+          if (filed && answeredByVoice(window, filed)) {
             delegatedThroughRef.current = filed
           }
         },

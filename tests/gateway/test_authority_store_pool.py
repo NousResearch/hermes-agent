@@ -194,7 +194,7 @@ def test_worker_persist_claims_verifies_and_writes_on_the_store_pool(monkeypatch
 
 
 def test_claim_next_lists_and_claims_on_the_store_pool_while_default_is_saturated():
-    from gateway.session_runtime_workers import tracked_write
+    from gateway.config import Platform
 
     threads = []
 
@@ -205,30 +205,37 @@ def test_claim_next_lists_and_claims_on_the_store_pool_while_default_is_saturate
 
         def claim(self, **kwargs):
             threads.append(("claim", threading.current_thread().name))
-            return {"admission_id": "adm-1", "status": "claimed"}
+            return types.SimpleNamespace(admission_id="adm-1", request_id="req-1", status="claimed")
 
     store = _store(admissions=_Admissions())
-    authority = types.SimpleNamespace(persistence=store, _mutation_tasks=set(), _retired=False)
     stamped = []
 
+    async def no_classic_hold(_route):
+        return False
+
+    authority = types.SimpleNamespace(
+        persistence=store, epoch=1, _mutation_tasks=set(), _retired=False,
+        _classic_turn_holds=no_classic_hold, _require_admission_open=lambda: None,
+        gate_refusal=lambda: None,
+        _stamp_claim=lambda ref, live, row: stamped.append(row) or row,
+    )
+    ref = types.SimpleNamespace(session_id="s1")
+
     async def scenario():
+        live = types.SimpleNamespace(
+            claim_gate=asyncio.Lock(), mutation_lock=asyncio.Lock(),
+            source=types.SimpleNamespace(platform=Platform.TELEGRAM),
+            detached=False, held_requests=set(), rescan=False, route="r1",
+        )
         async with _saturated_default_pool():
-            pending = await asyncio.wait_for(store.aio.admissions.list(session_id="s1"), 10)
-            row = await asyncio.wait_for(
-                tracked_write(
-                    authority,
-                    lambda: store.admissions.claim(epoch=1, session_id="s1", gate=None, head=None),
-                    then=lambda claimed: stamped.append(claimed) or claimed,
-                    runner=store.aio.call,
-                ),
-                10,
-            )
-            return pending, row
+            return await asyncio.wait_for(SessionAuthority._claim_next(cast(Any, authority), ref, live), 10)
 
     try:
-        pending, row = asyncio.run(scenario())
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("gateway.session_authority.admission_row", lambda record: record)
+            row, first = asyncio.run(scenario())
     finally:
         store.executor.shutdown(wait=True)
-    assert pending == [] and row["status"] == "claimed" and len(stamped) == 1
+    assert first is None and row.admission_id == "adm-1" and len(stamped) == 1
     assert [step for step, _ in threads] == ["list", "claim"]
     assert _on_store_pool([name for _, name in threads]), threads

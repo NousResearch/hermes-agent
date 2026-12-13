@@ -414,11 +414,11 @@ def get_container_exec_info() -> Optional[dict]:
 
 
 # ---- Config paths / HERMES_HOME skeleton ----
+from hermes_cli.home_layout import HomeLayout
+
 
 def get_config_path() -> Path:
     """Get the main config file path."""
-    from hermes_cli.home_layout import HomeLayout
-
     return HomeLayout.for_home(get_hermes_home()).config_file
 
 
@@ -459,8 +459,6 @@ def require_parseable_user_config(*, ignore_user_config: bool = False) -> None:
 
 def get_env_path() -> Path:
     """Get the .env file path (for API keys)."""
-    from hermes_cli.home_layout import HomeLayout
-
     return HomeLayout.for_home(get_hermes_home()).env_file
 
 
@@ -549,8 +547,6 @@ def _ensure_default_soul_md(home: Path) -> None:
 
 # Home paths whose directory skeleton was created this process. Only successful passes are
 # recorded, so a raised managed-mode/missing-profile error keeps re-checking on later loads.
-from hermes_cli.home_layout import HomeLayout
-
 _HERMES_HOME_ENSURED: set = set()
 _HERMES_HOME_SUBDIRS = HomeLayout.REQUIRED_SUBDIRS
 
@@ -1040,11 +1036,13 @@ def validate_config_structure(config: Optional[dict[str, Any]] = None) -> list[C
             from hermes_cli.config_home import config_load_issue
             return [config_load_issue(exc)]
 
+    from hermes_cli.config_schema import validate_registered_sections
     from hermes_cli.config_value_checks import (
         _validate_quoted_containers, _validate_timezone, _validate_voice)
     issues: list[ConfigIssue] = []
     _validate_voice(config, issues)
     _validate_timezone(config, issues)
+    issues.extend(validate_registered_sections(config))
     cp = config.get("custom_providers")
     fb = config.get("fallback_model")
     for value, validator in ((cp, _validate_custom_providers), (fb, _validate_fallback_model)):

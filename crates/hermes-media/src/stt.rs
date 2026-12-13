@@ -11,17 +11,21 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult};
-use reqwest::{Client, header::CONTENT_TYPE};
+use reqwest::header::CONTENT_TYPE;
 use serde_json::Value;
 use url::Url;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::audio::{AudioFormat, MAX_AUDIO_BYTES, ensure_audio_size};
 use crate::http::{
-    build_client, join_endpoint, parse_json_response, read_bounded_response, read_error_body,
-    status_error, transport_error, validate_media_endpoint,
+    build_pinned_client, join_endpoint, parse_json_response, read_bounded_response,
+    read_error_body, status_error, transport_error, validate_media_endpoint,
 };
-use crate::process::{CommandPlan, TempMediaFile, contains_placeholder, render_args, run_command};
+use crate::process::{
+    CommandPlan, TempMediaFile, contains_placeholder, render_args, run_command,
+    validate_substituted_option,
+};
 
 /// Maximum accepted transcript size (1 MiB).
 pub const MAX_TRANSCRIPT_BYTES: usize = 1024 * 1024;
@@ -189,9 +193,9 @@ pub trait SttProvider: Send + Sync {
 
 /// OpenAI-compatible transcription provider (`POST /v1/audio/transcriptions`).
 pub struct OpenAiSttProvider {
-    api_key: String,
+    api_key: Zeroizing<String>,
     endpoint: Url,
-    client: Client,
+    allow_loopback: bool,
 }
 
 impl std::fmt::Debug for OpenAiSttProvider {
@@ -199,6 +203,8 @@ impl std::fmt::Debug for OpenAiSttProvider {
         formatter
             .debug_struct("OpenAiSttProvider")
             .field("endpoint", &self.endpoint.as_str())
+            .field("allow_loopback", &self.allow_loopback)
+            .field("api_key", &"[REDACTED]")
             .finish_non_exhaustive()
     }
 }
@@ -224,9 +230,9 @@ impl OpenAiSttProvider {
         let base = validate_media_endpoint(base_url, allow_loopback)?;
         let endpoint = join_endpoint(&base, "v1/audio/transcriptions")?;
         Ok(Self {
-            api_key,
+            api_key: Zeroizing::new(api_key),
             endpoint,
-            client: build_client(STT_TIMEOUT)?,
+            allow_loopback,
         })
     }
 
@@ -246,10 +252,11 @@ impl SttProvider for OpenAiSttProvider {
     async fn transcribe(&self, request: &SttRequest) -> HermesResult<SttResponse> {
         request.validate()?;
         let (content_type, body) = build_multipart(request)?;
-        let response = self
-            .client
-            .post(self.endpoint.clone())
-            .bearer_auth(&self.api_key)
+        let (endpoint, client) =
+            build_pinned_client(self.endpoint.as_str(), self.allow_loopback, STT_TIMEOUT).await?;
+        let response = client
+            .post(endpoint)
+            .bearer_auth(self.api_key.as_str())
             .header(CONTENT_TYPE, content_type)
             .body(body)
             .send()
@@ -262,7 +269,7 @@ impl SttProvider for OpenAiSttProvider {
                 "OpenAI STT",
                 status,
                 &error_body,
-                Some(&self.api_key),
+                Some(self.api_key.as_str()),
             ));
         }
         let payload = read_bounded_response(response, MAX_STT_RESPONSE_BYTES, "OpenAI STT").await?;
@@ -342,10 +349,12 @@ fn push_form_field(body: &mut Vec<u8>, boundary: &str, name: &str, value: &str) 
 /// Local command-based transcription provider using an argv template.
 ///
 /// Placeholders substituted literally in arguments are `{audio}`, `{format}`,
-/// `{language}`, and `{model}`. The audio argument points at a private temporary file
-/// that is removed after the command completes. When `{audio}` is absent the encoded
-/// audio is streamed to standard input instead. Standard output is trimmed and
-/// capped at [`MAX_TRANSCRIPT_BYTES`].
+/// `{language}`, and `{model}`. The audio argument points at a file inside a private
+/// mode-`0700` temporary directory that is removed after the command completes. When
+/// `{audio}` is absent the encoded audio is streamed to standard input instead.
+/// `{language}` and `{model}` values beginning with `-` or containing control
+/// characters are refused so they cannot inject extra CLI options. Standard output is
+/// trimmed and capped at [`MAX_TRANSCRIPT_BYTES`].
 #[derive(Debug, Clone)]
 pub struct CommandSttProvider {
     program: String,
@@ -380,11 +389,17 @@ impl SttProvider for CommandSttProvider {
 
     async fn transcribe(&self, request: &SttRequest) -> HermesResult<SttResponse> {
         request.validate()?;
+        let language = request.language.as_deref().unwrap_or_default();
+        let model = request.model.as_deref().unwrap_or_default();
+        if contains_placeholder(&self.args, "{language}") {
+            validate_substituted_option("STT language", language)?;
+        }
+        if contains_placeholder(&self.args, "{model}") {
+            validate_substituted_option("STT model", model)?;
+        }
         let audio_file =
             TempMediaFile::create("stt-input", request.format.extension(), &request.audio)?;
         let audio_path = audio_file.path().to_string_lossy().into_owned();
-        let language = request.language.as_deref().unwrap_or_default();
-        let model = request.model.as_deref().unwrap_or_default();
         let rendered = render_args(
             &self.args,
             &[

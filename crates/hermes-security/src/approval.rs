@@ -427,7 +427,11 @@ impl ApprovalEngine {
             }
             "code_execution" => self.evaluate_code_execution(args),
             "browser"
-                if args.get("action").and_then(serde_json::Value::as_str) == Some("evaluate") =>
+                if args
+                    .get("action")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    == Some("evaluate") =>
             {
                 self.decide_by_risk(
                     RiskLevel::High,
@@ -483,8 +487,40 @@ impl ApprovalEngine {
     }
 
     fn evaluate_shell_code(&self, code: &str) -> ApprovalDecision {
+        // Normalize backslash line continuations (`\\\n`) and line-spanning pipes (`|\n`)
+        // so split payloads like `rm \\\n-rf /` or `curl ... |\n bash` cannot evade
+        // deny patterns or built-in threat detection.
+        let backslash_joined = collapse_shell_continuations(code);
+        let pipe_joined = collapse_pipe_continuations(&backslash_joined);
         let mut gated: Option<(RiskLevel, String)> = None;
-        for line in code.lines().map(str::trim).filter(|line| !line.is_empty()) {
+
+        for candidate in [code, backslash_joined.as_str(), pipe_joined.as_str()] {
+            for pattern in &self.deny_patterns {
+                if pattern.is_match(candidate) {
+                    return ApprovalDecision::Deny {
+                        reason: format!(
+                            "shell snippet matches deny pattern '{}'",
+                            pattern.as_str()
+                        ),
+                        risk: RiskLevel::Critical,
+                    };
+                }
+            }
+            if let Some((risk, reason)) = self.match_threat(candidate) {
+                if risk == RiskLevel::Critical {
+                    return ApprovalDecision::Deny { reason, risk };
+                }
+                if gated.as_ref().is_none_or(|(current, _)| risk > *current) {
+                    gated = Some((risk, reason));
+                }
+            }
+        }
+
+        for line in pipe_joined
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
             if let Some((RiskLevel::Critical, reason)) = self.match_threat(line) {
                 return ApprovalDecision::Deny {
                     reason,
@@ -679,4 +715,51 @@ fn contains_output_redirect(segment: &str) -> bool {
     segment
         .char_indices()
         .any(|(index, ch)| ch == '>' && !segment[index + 1..].starts_with('&'))
+}
+
+/// Collapse POSIX shell backslash-newline line continuations (`\\\n`, `\\\r\n`).
+fn collapse_shell_continuations(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut chars = code.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.peek() {
+                Some('\n') => {
+                    chars.next();
+                    continue;
+                }
+                Some('\r') => {
+                    chars.next();
+                    if matches!(chars.peek(), Some('\n')) {
+                        chars.next();
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Join shell lines whose previous non-empty line ends with a pipe (`|`) or
+/// chaining operator (`&&`, `||`) onto one logical line for threat inspection.
+fn collapse_pipe_continuations(code: &str) -> String {
+    let mut joined = String::with_capacity(code.len());
+    let mut pending_join = false;
+    for raw_line in code.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if pending_join {
+            joined.push(' ');
+        } else if !joined.is_empty() {
+            joined.push('\n');
+        }
+        joined.push_str(trimmed);
+        pending_join = trimmed.ends_with('|') || trimmed.ends_with("&&") || trimmed.ends_with("||");
+    }
+    joined
 }

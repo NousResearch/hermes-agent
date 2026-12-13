@@ -12,17 +12,19 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult};
-use reqwest::{Client, header::CONTENT_TYPE};
+use reqwest::header::CONTENT_TYPE;
 use serde_json::{Map, Value, json};
 use url::Url;
+use zeroize::Zeroizing;
 
 use crate::audio::{AudioFormat, MAX_AUDIO_BYTES, ensure_audio_size};
 use crate::http::{
-    build_client, join_endpoint, read_bounded_response, read_error_body, sanitize_secret_text,
-    status_error, transport_error, truncate_chars, validate_media_endpoint,
+    build_pinned_client, join_endpoint, read_bounded_response, read_error_body,
+    sanitize_secret_text, status_error, transport_error, truncate_chars, validate_media_endpoint,
 };
 use crate::process::{
     CommandPlan, TempMediaFile, contains_placeholder, read_file_bounded, render_args, run_command,
+    validate_substituted_option, validate_text_argument,
 };
 
 /// Maximum number of Unicode scalar values accepted in one synthesis request.
@@ -177,9 +179,9 @@ pub trait TtsProvider: Send + Sync {
 
 /// OpenAI-compatible speech provider (`POST /v1/audio/speech`).
 pub struct OpenAiTtsProvider {
-    api_key: String,
+    api_key: Zeroizing<String>,
     endpoint: Url,
-    client: Client,
+    allow_loopback: bool,
 }
 
 impl fmt::Debug for OpenAiTtsProvider {
@@ -187,6 +189,8 @@ impl fmt::Debug for OpenAiTtsProvider {
         formatter
             .debug_struct("OpenAiTtsProvider")
             .field("endpoint", &self.endpoint.as_str())
+            .field("allow_loopback", &self.allow_loopback)
+            .field("api_key", &"[REDACTED]")
             .finish_non_exhaustive()
     }
 }
@@ -214,9 +218,9 @@ impl OpenAiTtsProvider {
         let base = validate_media_endpoint(base_url, allow_loopback)?;
         let endpoint = join_endpoint(&base, "v1/audio/speech")?;
         Ok(Self {
-            api_key,
+            api_key: Zeroizing::new(api_key),
             endpoint,
-            client: build_client(TTS_TIMEOUT)?,
+            allow_loopback,
         })
     }
 
@@ -251,10 +255,11 @@ impl TtsProvider for OpenAiTtsProvider {
         if let Some(instructions) = request.instructions.as_deref() {
             body.insert("instructions".to_owned(), json!(instructions));
         }
-        let response = self
-            .client
-            .post(self.endpoint.clone())
-            .bearer_auth(&self.api_key)
+        let (endpoint, client) =
+            build_pinned_client(self.endpoint.as_str(), self.allow_loopback, TTS_TIMEOUT).await?;
+        let response = client
+            .post(endpoint)
+            .bearer_auth(self.api_key.as_str())
             .json(&Value::Object(body))
             .send()
             .await
@@ -266,7 +271,7 @@ impl TtsProvider for OpenAiTtsProvider {
                 "OpenAI TTS",
                 status,
                 &error_body,
-                Some(&self.api_key),
+                Some(self.api_key.as_str()),
             ));
         }
         let content_type = header_string(&response, CONTENT_TYPE);
@@ -412,9 +417,9 @@ pub fn parse_elevenlabs_error(status: u16, body: &str, api_key: Option<&str>) ->
 
 /// ElevenLabs speech provider (`POST /v1/text-to-speech/{voice_id}`).
 pub struct ElevenLabsTtsProvider {
-    api_key: String,
+    api_key: Zeroizing<String>,
     base: Url,
-    client: Client,
+    allow_loopback: bool,
 }
 
 impl fmt::Debug for ElevenLabsTtsProvider {
@@ -422,6 +427,8 @@ impl fmt::Debug for ElevenLabsTtsProvider {
         formatter
             .debug_struct("ElevenLabsTtsProvider")
             .field("base", &self.base.as_str())
+            .field("allow_loopback", &self.allow_loopback)
+            .field("api_key", &"[REDACTED]")
             .finish_non_exhaustive()
     }
 }
@@ -446,9 +453,9 @@ impl ElevenLabsTtsProvider {
         }
         let base = validate_media_endpoint(base_url, allow_loopback)?;
         Ok(Self {
-            api_key,
+            api_key: Zeroizing::new(api_key),
             base,
-            client: build_client(TTS_TIMEOUT)?,
+            allow_loopback,
         })
     }
 
@@ -486,10 +493,11 @@ impl TtsProvider for ElevenLabsTtsProvider {
             "voice_settings".to_owned(),
             json!({"stability": 0.5, "similarity_boost": 0.75}),
         );
-        let response = self
-            .client
+        let (endpoint, client) =
+            build_pinned_client(endpoint.as_str(), self.allow_loopback, TTS_TIMEOUT).await?;
+        let response = client
             .post(endpoint)
-            .header("xi-api-key", &self.api_key)
+            .header("xi-api-key", self.api_key.as_str())
             .header("accept", "audio/mpeg")
             .json(&Value::Object(body))
             .send()
@@ -503,7 +511,7 @@ impl TtsProvider for ElevenLabsTtsProvider {
             );
             let error_body = read_error_body(response).await;
             let mut structured =
-                parse_elevenlabs_error(status.as_u16(), &error_body, Some(&self.api_key));
+                parse_elevenlabs_error(status.as_u16(), &error_body, Some(self.api_key.as_str()));
             if structured.request_id.is_none() {
                 structured.request_id = request_id;
             }
@@ -524,10 +532,13 @@ impl TtsProvider for ElevenLabsTtsProvider {
 
 /// Local command-based TTS provider using an argv template.
 ///
-/// Placeholders substituted literally in arguments are `{text}`, `{output}`, and
-/// `{format}`. When `{output}` is present the child writes encoded audio there;
-/// otherwise standard output is treated as audio. When `{text}` is absent the request
-/// text is streamed to standard input.
+/// Placeholders substituted literally in arguments are `{text}`, `{output}`,
+/// `{format}`, `{voice}`, and `{model}`. When `{output}` is present the child writes
+/// encoded audio there; otherwise standard output is treated as audio. When `{text}`
+/// is absent the request text is streamed to standard input, which also avoids argv
+/// option injection. A `{text}` value beginning with `-` is refused unless the
+/// template inserts it immediately after a literal `--`; `{voice}` and `{model}`
+/// values beginning with `-` or containing control characters are always refused.
 #[derive(Debug, Clone)]
 pub struct CommandTtsProvider {
     program: String,
@@ -570,8 +581,17 @@ impl TtsProvider for CommandTtsProvider {
 
     async fn synthesize(&self, request: &TtsRequest) -> HermesResult<TtsResponse> {
         request.validate()?;
+        let voice = request.voice.as_deref().unwrap_or_default();
+        let model = request.model.as_deref().unwrap_or_default();
+        if contains_placeholder(&self.args, "{voice}") {
+            validate_substituted_option("TTS voice", voice)?;
+        }
+        if contains_placeholder(&self.args, "{model}") {
+            validate_substituted_option("TTS model", model)?;
+        }
+        validate_text_argument(&self.args, &request.text)?;
         let output_file = if contains_placeholder(&self.args, "{output}") {
-            Some(TempMediaFile::reserve("tts", self.format.extension()))
+            Some(TempMediaFile::reserve("tts", self.format.extension())?)
         } else {
             None
         };
@@ -584,6 +604,8 @@ impl TtsProvider for CommandTtsProvider {
                 ("{text}", request.text.as_str()),
                 ("{output}", output_path.as_str()),
                 ("{format}", self.format.as_str()),
+                ("{voice}", voice),
+                ("{model}", model),
             ],
         );
         let text_in_argv = contains_placeholder(&self.args, "{text}");

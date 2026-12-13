@@ -150,13 +150,14 @@ impl BrowserTool {
         }
     }
 
-    /// Open one CDP-backed tab, connecting lazily through the configured or
-    /// provided endpoint.
+    /// Open one CDP-backed tab using the operator-configured endpoint.
     ///
-    /// Re-opening an already-live tab is idempotent and never opens a second
-    /// connection; the response reports whether a new tab was created.
+    /// Untrusted caller-supplied endpoints are deliberately rejected so a
+    /// prompt-injected model cannot redirect CDP discovery to arbitrary local
+    /// or external hosts. Re-opening an already-live tab is idempotent and
+    /// never opens a second connection.
     async fn open(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
-        ensure_fields(args, &["action", "tab", "endpoint"])?;
+        ensure_fields(args, &["action", "tab"])?;
         let tab = tab_name(args)?;
         let session_id = ctx.session_id.as_str();
         if self.sessions.transport(session_id, &tab).await.is_ok() {
@@ -170,29 +171,11 @@ impl BrowserTool {
                 ctx,
             );
         }
-        let config = match args.get("endpoint") {
-            None | Some(Value::Null) => self.cdp_config.clone().ok_or_else(|| {
-                HermesError::Validation(
-                    "browser tool has no configured CDP endpoint; provide 'endpoint'".to_owned(),
-                )
-            })?,
-            Some(Value::String(endpoint)) => {
-                let endpoint = endpoint.trim();
-                if endpoint.is_empty() {
-                    return Err(HermesError::Validation(
-                        "'endpoint' must be a non-empty string".to_owned(),
-                    ));
-                }
-                let mut config = self.cdp_config.clone().unwrap_or_default();
-                endpoint.clone_into(&mut config.endpoint);
-                config
-            }
-            Some(_) => {
-                return Err(HermesError::Validation(
-                    "'endpoint' must be a string".to_owned(),
-                ));
-            }
-        };
+        let config = self.cdp_config.clone().ok_or_else(|| {
+            HermesError::Validation(
+                "browser tool has no operator-configured CDP endpoint".to_owned(),
+            )
+        })?;
         let endpoint = config.endpoint.clone();
         let transport = shared_transport(CdpClient::connect(config).await?);
         let opened = match self
@@ -490,7 +473,6 @@ impl Tool for BrowserTool {
                     "enum": ["open", "navigate", "snapshot", "screenshot", "click", "type", "evaluate", "dialog", "tabs", "close"]
                 },
                 "tab": {"type": "string", "default": DEFAULT_TAB},
-                "endpoint": {"type": "string", "description": "CDP HTTP discovery endpoint used by the open action; defaults to the configured endpoint."},
                 "url": {"type": "string", "description": "Absolute HTTP(S) URL or about:blank for navigate."},
                 "max_chars": {"type": "integer", "minimum": 1, "maximum": MAX_DOM_SNAPSHOT_CHARS},
                 "full_page": {"type": "boolean", "default": false},
@@ -1241,7 +1223,7 @@ mod tests {
         let actions = schema["properties"]["action"]["enum"].as_array().unwrap();
         assert_eq!(actions.len(), 10);
         assert!(actions.contains(&json!("open")));
-        assert!(schema["properties"].get("endpoint").is_some());
+        assert!(schema["properties"].get("endpoint").is_none());
         assert_eq!(schema["additionalProperties"], false);
     }
 

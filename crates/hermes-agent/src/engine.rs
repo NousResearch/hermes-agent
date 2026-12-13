@@ -1166,6 +1166,7 @@ impl AIAgent {
                     .arguments
                     .get("action")
                     .and_then(|value| value.as_str())
+                    .map(str::trim)
                     == Some("evaluate"));
         if !requires_per_call_approval && self.tool_is_session_approved(session_id, &call.name) {
             return self

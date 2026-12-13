@@ -773,7 +773,7 @@ mod tests {
         assert_dynamic_execution_needs_approval_for_every_payload(
             "browser",
             serde_json::json!({"action": "evaluate", "expression": "1 + 1"}),
-            serde_json::json!({"action": "evaluate", "expression": "2 + 2"}),
+            serde_json::json!({"action": " evaluate ", "expression": "2 + 2"}),
         )
         .await;
     }

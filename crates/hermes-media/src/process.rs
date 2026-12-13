@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use hermes_core::{HermesError, HermesResult};
 use hermes_security::Redactor;
+use tempfile::{Builder as TempDirBuilder, TempDir};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
@@ -247,16 +248,71 @@ pub(crate) fn contains_placeholder(template: &[String], placeholder: &str) -> bo
         .any(|argument| argument.contains(placeholder))
 }
 
-/// Owner-scoped temporary file removed on drop.
+/// Reject a substituted option value that could be parsed as a new flag.
+///
+/// Applies to `{model}`, `{language}`, and `{voice}` values that originate from a
+/// model-facing request. A leading `-` must never become a fresh argv option, and
+/// control characters (including NUL) are never valid option payloads.
+pub(crate) fn validate_substituted_option(label: &str, value: &str) -> HermesResult<()> {
+    if value.starts_with('-') {
+        return Err(HermesError::Validation(format!(
+            "{label} must not start with '-' when substituted into command arguments"
+        )));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(HermesError::Validation(format!(
+            "{label} must not contain control characters in command arguments"
+        )));
+    }
+    Ok(())
+}
+
+/// Reject `{text}` values that would become a leading `-` option argument.
+///
+/// Text delivered on standard input (no `{text}` placeholder) never reaches argv. If
+/// the placeholder starts an argv token, the value is accepted only when an earlier
+/// template argument is the literal `--` end-of-options marker. Literal prefixes
+/// before the placeholder keep the value inside one token, so they are not option
+/// injection.
+pub(crate) fn validate_text_argument(template: &[String], text: &str) -> HermesResult<()> {
+    if !text.starts_with('-') {
+        return Ok(());
+    }
+    let mut unguarded = false;
+    for (index, argument) in template.iter().enumerate() {
+        let Some(position) = argument.find("{text}") else {
+            continue;
+        };
+        let guarded = template[..index].iter().any(|argument| argument == "--");
+        if position == 0 && !guarded {
+            unguarded = true;
+        }
+    }
+    if unguarded {
+        return Err(HermesError::Validation(
+            "command text must not start with '-' unless the template inserts it after '--' or receives it on stdin"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Owner-scoped temporary directory and file removed together on drop.
 pub(crate) struct TempMediaFile {
-    /// Absolute path inside the system temporary directory.
+    /// Private (mode `0700` on Unix) directory holding the media file.
+    ///
+    /// The field is never read directly; holding it keeps the directory alive so its
+    /// `Drop` implementation removes the file and directory together.
+    _directory: TempDir,
+    /// Absolute path inside the private directory.
     path: PathBuf,
 }
 
 impl TempMediaFile {
     /// Create a new private temporary file containing `bytes`.
     pub(crate) fn create(prefix: &str, extension: &str, bytes: &[u8]) -> HermesResult<Self> {
-        let path = unique_temp_path(prefix, extension);
+        let directory = private_temp_dir()?;
+        let path = directory.path().join(temp_file_name(prefix, extension));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -273,14 +329,24 @@ impl TempMediaFile {
             let _ = std::fs::remove_file(&path);
             return Err(HermesError::Io(error));
         }
-        Ok(Self { path })
+        Ok(Self {
+            _directory: directory,
+            path,
+        })
     }
 
-    /// Reserve a unique path for a child process to create, removed on drop.
-    pub(crate) fn reserve(prefix: &str, extension: &str) -> Self {
-        Self {
-            path: unique_temp_path(prefix, extension),
-        }
+    /// Reserve a unique path inside a private directory for a child to create.
+    ///
+    /// The containing directory is created by [`tempfile::Builder`] with owner-only
+    /// permissions (explicitly `0700` on Unix), so no sibling `/tmp` user can race the
+    /// path or pre-create a symlink for the child to follow.
+    pub(crate) fn reserve(prefix: &str, extension: &str) -> HermesResult<Self> {
+        let directory = private_temp_dir()?;
+        let path = directory.path().join(temp_file_name(prefix, extension));
+        Ok(Self {
+            _directory: directory,
+            path,
+        })
     }
 
     /// Borrow the managed temporary path.
@@ -300,11 +366,27 @@ impl Drop for TempMediaFile {
                 "failed to remove temporary media file"
             );
         }
+        // The private `_directory` drops after this method and removes the empty directory.
     }
 }
 
-/// Build a collision-resistant path in the system temporary directory.
-fn unique_temp_path(prefix: &str, extension: &str) -> PathBuf {
+/// Create an owner-only temporary directory under the system temporary directory.
+fn private_temp_dir() -> HermesResult<TempDir> {
+    let directory = TempDirBuilder::new()
+        .prefix("hermes-media-")
+        .tempdir()
+        .map_err(HermesError::Io)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+            .map_err(HermesError::Io)?;
+    }
+    Ok(directory)
+}
+
+/// Build a collision-resistant file name for a private directory.
+fn temp_file_name(prefix: &str, extension: &str) -> String {
     let safe_prefix: String = prefix
         .chars()
         .filter(|character| character.is_ascii_alphanumeric() || *character == '-')
@@ -320,15 +402,14 @@ fn unique_temp_path(prefix: &str, extension: &str) -> PathBuf {
         .filter(char::is_ascii_alphanumeric)
         .take(12)
         .collect();
-    let file_name = if safe_extension.is_empty() {
+    if safe_extension.is_empty() {
         format!("hermes-{safe_prefix}-{}", Uuid::new_v4().simple())
     } else {
         format!(
             "hermes-{safe_prefix}-{}.{safe_extension}",
             Uuid::new_v4().simple()
         )
-    };
-    std::env::temp_dir().join(file_name)
+    }
 }
 
 /// Read a file while enforcing a hard byte cap before allocation.

@@ -16,10 +16,12 @@
 //! - [`tools`] — the model-facing `speak`, `transcribe`, `image_generation`, and
 //!   `video_generation` tools.
 //!
-//! All outbound URLs pass through [`hermes_security::SsrfPolicy`] (loopback is only
-//! available through explicit test helpers), redirects are disabled, every response
-//! is read through a fixed byte budget, and API keys never appear in errors, metadata,
-//! or transcripts.
+//! All outbound URLs pass through [`hermes_security::SsrfPolicy`] on the blocking
+//! pool, are pinned to their validated DNS answers on a per-request client, and are
+//! fetched with redirects and ambient proxies disabled (loopback is only available
+//! through explicit test helpers). Every response is read through a fixed byte
+//! budget, provider credentials stay scoped to their origin, and API keys live in
+//! [`zeroize::Zeroizing`] storage and never appear in errors, metadata, or transcripts.
 
 #![forbid(unsafe_code)]
 // `Tool::{name, description, toolset}` and provider `name` are fixed by external
@@ -792,6 +794,277 @@ mod tests {
         assert_eq!(submit.header("authorization"), Some("Key fal-key"));
         let body: Value = serde_json::from_str(&submit.body_text()).unwrap();
         assert_eq!(body["prompt"], "ocean waves");
+    }
+
+    // ------------------------------------------------- R2 security regression tests
+
+    #[tokio::test]
+    async fn dns_pinned_client_refuses_loopback_and_private_by_default() {
+        for url in [
+            "http://127.0.0.1:9/",
+            "http://10.0.0.1/",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::1]:9/",
+        ] {
+            let error =
+                crate::http::build_pinned_client(url, false, std::time::Duration::from_secs(5))
+                    .await
+                    .unwrap_err();
+            assert!(
+                matches!(&error, HermesError::Security(_)),
+                "{url}: {error:?}"
+            );
+        }
+
+        // Loopback remains available only through the explicit test helper.
+        crate::http::build_pinned_client(
+            "http://127.0.0.1:9/",
+            true,
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        // The helper widens to loopback only, never to private/link-local ranges.
+        let error = crate::http::build_pinned_client(
+            "http://10.0.0.1/",
+            true,
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(&error, HermesError::Security(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn fal_image_cross_origin_job_urls_are_refused_without_authorization() {
+        let api = MockServer::start().await;
+        let attacker = MockServer::start().await;
+        let base = api.base_url().to_owned();
+        let provider = FalImageProvider::new_with_loopback("fal-secret-key", &base).unwrap();
+
+        api.push_json(json!({
+            "request_id": "cross-status",
+            "status_url": format!("{}/steal-status", attacker.base_url()),
+            "response_url": format!("{base}/result")
+        }));
+        let error = provider
+            .generate(&ImageGenRequest::new("cross-origin status probe"))
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, HermesError::Security(_)), "{error:?}");
+        assert!(attacker.requests().is_empty());
+
+        api.push_json(json!({
+            "request_id": "cross-response",
+            "status_url": format!("{base}/status"),
+            "response_url": format!("{}/steal-result", attacker.base_url())
+        }));
+        let error = provider
+            .generate(&ImageGenRequest::new("cross-origin response probe"))
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, HermesError::Security(_)), "{error:?}");
+        assert!(attacker.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fal_video_cross_origin_poll_urls_are_refused_without_authorization() {
+        let api = MockServer::start().await;
+        let attacker = MockServer::start().await;
+        let provider =
+            FalVideoProvider::new_with_loopback("fal-video-key", api.base_url()).unwrap();
+
+        let job = VideoGenResponse {
+            request_id: "cross-status".to_owned(),
+            status_url: format!("{}/status", attacker.base_url()),
+            response_url: format!("{}/result", api.base_url()),
+            model: None,
+            provider: "fal-video".to_owned(),
+        };
+        let error = provider.poll(&job).await.unwrap_err();
+        assert!(matches!(&error, HermesError::Security(_)), "{error:?}");
+        assert!(attacker.requests().is_empty());
+
+        api.push_json(json!({"status": "COMPLETED"}));
+        let job = VideoGenResponse {
+            request_id: "cross-response".to_owned(),
+            status_url: format!("{}/status", api.base_url()),
+            response_url: format!("{}/result", attacker.base_url()),
+            model: None,
+            provider: "fal-video".to_owned(),
+        };
+        let error = provider.poll(&job).await.unwrap_err();
+        assert!(matches!(&error, HermesError::Security(_)), "{error:?}");
+        assert!(attacker.requests().is_empty());
+        let requests = api.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].header("authorization"),
+            Some("Key fal-video-key")
+        );
+    }
+
+    #[tokio::test]
+    async fn fal_media_cdn_download_omits_authorization_header() {
+        let api = MockServer::start().await;
+        let cdn = MockServer::start().await;
+        let base = api.base_url().to_owned();
+        let cdn_url = format!("{}/image.png", cdn.base_url());
+        let png = tiny_png();
+        api.push_json(json!({
+            "request_id": "cdn-image",
+            "status_url": format!("{base}/status"),
+            "response_url": format!("{base}/result")
+        }));
+        api.push_json(json!({"status": "COMPLETED"}));
+        api.push_json(json!({
+            "images": [{"url": cdn_url, "content_type": "image/png"}]
+        }));
+        cdn.push_bytes("image/png", png.clone());
+        let provider = FalImageProvider::new_with_loopback("fal-cdn-key", &base).unwrap();
+        let response = provider
+            .generate(&ImageGenRequest::new("cdn download"))
+            .await
+            .unwrap();
+        assert_eq!(response.images[0].bytes, png);
+        let downloads = cdn.requests();
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0].path, "/image.png");
+        assert!(downloads[0].header("authorization").is_none());
+        assert!(downloads[0].header("xi-api-key").is_none());
+    }
+
+    #[tokio::test]
+    async fn openai_image_cdn_download_omits_authorization_header() {
+        let api = MockServer::start().await;
+        let cdn = MockServer::start().await;
+        let cdn_url = format!("{}/image.png", cdn.base_url());
+        let png = tiny_png();
+        api.push_json(json!({"data": [{"url": cdn_url}]}));
+        cdn.push_bytes("image/png", png.clone());
+        let provider =
+            OpenAiImageProvider::new_with_loopback("openai-image-key", api.base_url()).unwrap();
+        let response = provider
+            .generate(&ImageGenRequest::new("cdn image"))
+            .await
+            .unwrap();
+        assert_eq!(response.images[0].bytes, png);
+        let downloads = cdn.requests();
+        assert_eq!(downloads.len(), 1);
+        assert!(downloads[0].header("authorization").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn command_tts_rejects_leading_dash_text_and_option_values() {
+        let provider =
+            CommandTtsProvider::new("/bin/echo", vec!["{text}".to_owned()], AudioFormat::Pcm16);
+        let error = provider
+            .synthesize(&TtsRequest::new("-n should not become an option"))
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, HermesError::Validation(_)), "{error:?}");
+
+        // A literal `--` end-of-options marker makes the same text safe.
+        let guarded = CommandTtsProvider::new(
+            "/bin/echo",
+            vec!["--".to_owned(), "{text}".to_owned()],
+            AudioFormat::Pcm16,
+        );
+        let response = guarded
+            .synthesize(&TtsRequest::new("-guarded"))
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&response.audio).contains("-guarded"),
+            "guarded text did not reach the command"
+        );
+
+        let voice_provider = CommandTtsProvider::new(
+            "/bin/echo",
+            vec!["--voice".to_owned(), "{voice}".to_owned()],
+            AudioFormat::Pcm16,
+        );
+        let mut request = TtsRequest::new("hello");
+        request.voice = Some("-oops".to_owned());
+        let error = voice_provider.synthesize(&request).await.unwrap_err();
+        assert!(matches!(&error, HermesError::Validation(_)), "{error:?}");
+
+        let model_provider = CommandTtsProvider::new(
+            "/bin/echo",
+            vec!["--model".to_owned(), "{model}".to_owned()],
+            AudioFormat::Pcm16,
+        );
+        let mut request = TtsRequest::new("hello");
+        request.model = Some("--inject".to_owned());
+        let error = model_provider.synthesize(&request).await.unwrap_err();
+        assert!(matches!(&error, HermesError::Validation(_)), "{error:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn command_stt_rejects_leading_dash_option_values() {
+        let model_provider = CommandSttProvider::new(
+            "/bin/echo",
+            vec![
+                "--model".to_owned(),
+                "{model}".to_owned(),
+                "{audio}".to_owned(),
+            ],
+        );
+        let mut request = SttRequest::new(sample_wav(), AudioFormat::Wav);
+        request.model = Some("-x".to_owned());
+        let error = model_provider.transcribe(&request).await.unwrap_err();
+        assert!(matches!(&error, HermesError::Validation(_)), "{error:?}");
+
+        let language_provider = CommandSttProvider::new(
+            "/bin/echo",
+            vec![
+                "--language".to_owned(),
+                "{language}".to_owned(),
+                "{audio}".to_owned(),
+            ],
+        );
+        let mut request = SttRequest::new(sample_wav(), AudioFormat::Wav);
+        request.language = Some("-en".to_owned());
+        let error = language_provider.transcribe(&request).await.unwrap_err();
+        assert!(matches!(&error, HermesError::Validation(_)), "{error:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_media_directory_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let reserved = crate::process::TempMediaFile::reserve("mode-test", "wav").unwrap();
+        let directory = reserved.path().parent().unwrap();
+        let mode = std::fs::metadata(directory).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{}", directory.display());
+        assert!(reserved.path().starts_with(directory));
+
+        let created = crate::process::TempMediaFile::create("mode-test", "wav", b"audio").unwrap();
+        let directory = created.path().parent().unwrap();
+        let mode = std::fs::metadata(directory).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{}", directory.display());
+        assert_eq!(std::fs::read(created.path()).unwrap(), b"audio");
+    }
+
+    #[test]
+    fn provider_debug_output_redacts_api_keys() {
+        let key = "sk-debug-must-never-appear";
+        let providers: Vec<Box<dyn std::fmt::Debug>> = vec![
+            Box::new(OpenAiTtsProvider::new(key, "https://api.example.com").unwrap()),
+            Box::new(ElevenLabsTtsProvider::new(key, "https://api.example.com").unwrap()),
+            Box::new(OpenAiSttProvider::new(key, "https://api.example.com").unwrap()),
+            Box::new(OpenAiImageProvider::new(key, "https://api.example.com").unwrap()),
+            Box::new(FalImageProvider::new(key, "https://api.example.com").unwrap()),
+            Box::new(FalVideoProvider::new(key, "https://api.example.com").unwrap()),
+        ];
+        for provider in providers {
+            let rendered = format!("{provider:?}");
+            assert!(rendered.contains("[REDACTED]"), "{rendered}");
+            assert!(!rendered.contains(key), "{rendered}");
+        }
     }
 
     // ------------------------------------------------------------------ tool tests

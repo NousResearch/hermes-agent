@@ -15,14 +15,15 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use hermes_core::{HermesError, HermesResult};
 use hermes_security::PathPolicy;
-use reqwest::{Client, header::CONTENT_TYPE};
+use reqwest::header::CONTENT_TYPE;
 use serde_json::{Map, Value, json};
 use url::Url;
+use zeroize::Zeroizing;
 
 use crate::http::{
-    build_client, join_endpoint, parse_json_response, read_bounded_response, read_error_body,
-    resolve_server_url, sanitize_secret_text, status_error, transport_error,
-    validate_media_endpoint,
+    build_pinned_client, ensure_same_origin, join_endpoint, parse_json_response,
+    read_bounded_response, read_error_body, resolve_media_endpoint, resolve_server_url,
+    sanitize_secret_text, status_error, transport_error, validate_media_endpoint,
 };
 
 /// Hard upper bound for one generated image (20 MiB).
@@ -298,9 +299,8 @@ pub fn write_generated_image(
 
 /// OpenAI image provider (`POST /v1/images/generations`).
 pub struct OpenAiImageProvider {
-    api_key: String,
+    api_key: Zeroizing<String>,
     endpoint: Url,
-    client: Client,
     allow_loopback: bool,
 }
 
@@ -310,6 +310,7 @@ impl std::fmt::Debug for OpenAiImageProvider {
             .debug_struct("OpenAiImageProvider")
             .field("endpoint", &self.endpoint.as_str())
             .field("allow_loopback", &self.allow_loopback)
+            .field("api_key", &"[REDACTED]")
             .finish_non_exhaustive()
     }
 }
@@ -335,9 +336,8 @@ impl OpenAiImageProvider {
         let base = validate_media_endpoint(base_url, allow_loopback)?;
         let endpoint = join_endpoint(&base, "v1/images/generations")?;
         Ok(Self {
-            api_key,
+            api_key: Zeroizing::new(api_key),
             endpoint,
-            client: build_client(IMAGE_TIMEOUT)?,
             allow_loopback,
         })
     }
@@ -354,9 +354,11 @@ impl OpenAiImageProvider {
         url: &str,
         revised_prompt: Option<String>,
     ) -> HermesResult<GeneratedImage> {
-        let validated = validate_media_endpoint(url, self.allow_loopback)?;
-        let response = self
-            .client
+        let (validated, client) =
+            build_pinned_client(url, self.allow_loopback, IMAGE_TIMEOUT).await?;
+        // Provider credentials are scoped to the API origin only; CDN downloads are
+        // unauthenticated and still DNS-pinned and SSRF-checked.
+        let response = client
             .get(validated)
             .send()
             .await
@@ -368,7 +370,7 @@ impl OpenAiImageProvider {
                 "OpenAI image download",
                 status,
                 &body,
-                Some(&self.api_key),
+                Some(self.api_key.as_str()),
             ));
         }
         let declared = response
@@ -410,10 +412,11 @@ impl ImageGenProvider for OpenAiImageProvider {
         if let Some(quality) = request.quality.as_deref() {
             body.insert("quality".to_owned(), json!(quality));
         }
-        let response = self
-            .client
-            .post(self.endpoint.clone())
-            .bearer_auth(&self.api_key)
+        let (endpoint, client) =
+            build_pinned_client(self.endpoint.as_str(), self.allow_loopback, IMAGE_TIMEOUT).await?;
+        let response = client
+            .post(endpoint)
+            .bearer_auth(self.api_key.as_str())
             .json(&Value::Object(body))
             .send()
             .await
@@ -425,7 +428,7 @@ impl ImageGenProvider for OpenAiImageProvider {
                 "OpenAI image",
                 status,
                 &error_body,
-                Some(&self.api_key),
+                Some(self.api_key.as_str()),
             ));
         }
         let payload =
@@ -504,9 +507,8 @@ impl PollConfig {
 
 /// FAL queue image provider.
 pub struct FalImageProvider {
-    api_key: String,
+    api_key: Zeroizing<String>,
     base: Url,
-    client: Client,
     allow_loopback: bool,
     poll: PollConfig,
 }
@@ -518,6 +520,7 @@ impl std::fmt::Debug for FalImageProvider {
             .field("base", &self.base.as_str())
             .field("allow_loopback", &self.allow_loopback)
             .field("poll", &self.poll)
+            .field("api_key", &"[REDACTED]")
             .finish_non_exhaustive()
     }
 }
@@ -541,9 +544,8 @@ impl FalImageProvider {
             ));
         }
         Ok(Self {
-            api_key,
+            api_key: Zeroizing::new(api_key),
             base: validate_media_endpoint(base_url, allow_loopback)?,
-            client: build_client(IMAGE_TIMEOUT)?,
             allow_loopback,
             poll: PollConfig::default(),
         })
@@ -569,10 +571,11 @@ impl FalImageProvider {
         if let Some(size) = request.size.as_deref() {
             body.insert("image_size".to_owned(), json!(size));
         }
-        let response = self
-            .client
+        let (submit_url, client) =
+            build_pinned_client(submit_url.as_str(), self.allow_loopback, IMAGE_TIMEOUT).await?;
+        let response = client
             .post(submit_url)
-            .header("authorization", format!("Key {}", self.api_key))
+            .header("authorization", format!("Key {}", self.api_key.as_str()))
             .json(&Value::Object(body))
             .send()
             .await
@@ -584,7 +587,7 @@ impl FalImageProvider {
                 "FAL image submit",
                 status,
                 &error_body,
-                Some(&self.api_key),
+                Some(self.api_key.as_str()),
             ));
         }
         let payload =
@@ -596,11 +599,13 @@ impl FalImageProvider {
             &required_string(&value, "status_url")?,
             self.allow_loopback,
         )?;
+        ensure_same_origin(&self.base, &status_url, "FAL image status URL")?;
         let response_url = resolve_server_url(
             &self.base,
             &required_string(&value, "response_url")?,
             self.allow_loopback,
         )?;
+        ensure_same_origin(&self.base, &response_url, "FAL image response URL")?;
         Ok(VideoGenResponse {
             request_id,
             status_url: status_url.to_string(),
@@ -613,10 +618,12 @@ impl FalImageProvider {
     /// Poll one status endpoint and collect the result once complete.
     async fn poll_once(&self, job: &VideoGenResponse) -> HermesResult<FalImagePoll> {
         let status_url = validate_media_endpoint(&job.status_url, self.allow_loopback)?;
-        let response = self
-            .client
+        ensure_same_origin(&self.base, &status_url, "FAL image status URL")?;
+        let (status_url, client) =
+            build_pinned_client(status_url.as_str(), self.allow_loopback, IMAGE_TIMEOUT).await?;
+        let response = client
             .get(status_url)
-            .header("authorization", format!("Key {}", self.api_key))
+            .header("authorization", format!("Key {}", self.api_key.as_str()))
             .send()
             .await
             .map_err(|error| transport_error("FAL image status", &error))?;
@@ -627,7 +634,7 @@ impl FalImageProvider {
                 "FAL image status",
                 status,
                 &body,
-                Some(&self.api_key),
+                Some(self.api_key.as_str()),
             ));
         }
         let payload =
@@ -636,10 +643,13 @@ impl FalImageProvider {
         let state = job_state(&value)?;
         if state == VideoJobStatus::Completed {
             let response_url = validate_media_endpoint(&job.response_url, self.allow_loopback)?;
-            let result_response = self
-                .client
+            ensure_same_origin(&self.base, &response_url, "FAL image response URL")?;
+            let (response_url, result_client) =
+                build_pinned_client(response_url.as_str(), self.allow_loopback, IMAGE_TIMEOUT)
+                    .await?;
+            let result_response = result_client
                 .get(response_url)
-                .header("authorization", format!("Key {}", self.api_key))
+                .header("authorization", format!("Key {}", self.api_key.as_str()))
                 .send()
                 .await
                 .map_err(|error| transport_error("FAL image result", &error))?;
@@ -650,7 +660,7 @@ impl FalImageProvider {
                     "FAL image result",
                     result_status,
                     &body,
-                    Some(&self.api_key),
+                    Some(self.api_key.as_str()),
                 ));
             }
             let result_payload = read_bounded_response(
@@ -670,7 +680,7 @@ impl FalImageProvider {
         Ok(FalImagePoll {
             state,
             images: Vec::new(),
-            error: video_error_text(&value, &self.api_key),
+            error: video_error_text(&value, self.api_key.as_str()),
         })
     }
 
@@ -730,9 +740,11 @@ impl FalImageProvider {
         declared: Option<&str>,
         revised: Option<String>,
     ) -> HermesResult<GeneratedImage> {
-        let validated = validate_media_endpoint(url, self.allow_loopback)?;
-        let response = self
-            .client
+        let (validated, client) =
+            build_pinned_client(url, self.allow_loopback, IMAGE_TIMEOUT).await?;
+        // Media CDN URLs are unauthenticated by design: the FAL key never leaves the
+        // provider origin, while the download remains DNS-pinned and SSRF-checked.
+        let response = client
             .get(validated)
             .send()
             .await
@@ -744,7 +756,7 @@ impl FalImageProvider {
                 "FAL image download",
                 status,
                 &body,
-                Some(&self.api_key),
+                Some(self.api_key.as_str()),
             ));
         }
         let bytes = read_bounded_response(response, MAX_IMAGE_BYTES, "FAL image download").await?;
@@ -927,9 +939,8 @@ pub trait VideoGenProvider: Send + Sync {
 
 /// FAL-compatible queue video provider.
 pub struct FalVideoProvider {
-    api_key: String,
+    api_key: Zeroizing<String>,
     base: Url,
-    client: Client,
     allow_loopback: bool,
     poll: PollConfig,
 }
@@ -941,6 +952,7 @@ impl std::fmt::Debug for FalVideoProvider {
             .field("base", &self.base.as_str())
             .field("allow_loopback", &self.allow_loopback)
             .field("poll", &self.poll)
+            .field("api_key", &"[REDACTED]")
             .finish_non_exhaustive()
     }
 }
@@ -964,9 +976,8 @@ impl FalVideoProvider {
             ));
         }
         Ok(Self {
-            api_key,
+            api_key: Zeroizing::new(api_key),
             base: validate_media_endpoint(base_url, allow_loopback)?,
-            client: build_client(VIDEO_TIMEOUT)?,
             allow_loopback,
             poll: PollConfig::default(),
         })
@@ -980,18 +991,29 @@ impl FalVideoProvider {
     }
 
     /// Fetch a JSON job endpoint with bounded reads and sanitized errors.
+    ///
+    /// The FAL key is only ever attached to requests whose URL is on the configured
+    /// provider origin. Any server-returned URL that points elsewhere is refused
+    /// before a client or request is created.
     async fn fetch_job_json(&self, url: &Url, label: &str) -> HermesResult<Value> {
-        let response = self
-            .client
-            .get(url.clone())
-            .header("authorization", format!("Key {}", self.api_key))
+        ensure_same_origin(&self.base, url, label)?;
+        let (url, client) =
+            build_pinned_client(url.as_str(), self.allow_loopback, VIDEO_TIMEOUT).await?;
+        let response = client
+            .get(url)
+            .header("authorization", format!("Key {}", self.api_key.as_str()))
             .send()
             .await
             .map_err(|error| transport_error(label, &error))?;
         let status = response.status();
         if !status.is_success() {
             let body = read_error_body(response).await;
-            return Err(status_error(label, status, &body, Some(&self.api_key)));
+            return Err(status_error(
+                label,
+                status,
+                &body,
+                Some(self.api_key.as_str()),
+            ));
         }
         let payload = read_bounded_response(response, MAX_JOB_METADATA_BYTES, label).await?;
         parse_json_response(&payload, label)
@@ -1021,10 +1043,11 @@ impl VideoGenProvider for FalVideoProvider {
         if let Some(aspect_ratio) = request.aspect_ratio.as_deref() {
             body.insert("aspect_ratio".to_owned(), json!(aspect_ratio));
         }
-        let response = self
-            .client
+        let (submit_url, client) =
+            build_pinned_client(submit_url.as_str(), self.allow_loopback, VIDEO_TIMEOUT).await?;
+        let response = client
             .post(submit_url)
-            .header("authorization", format!("Key {}", self.api_key))
+            .header("authorization", format!("Key {}", self.api_key.as_str()))
             .json(&Value::Object(body))
             .send()
             .await
@@ -1036,7 +1059,7 @@ impl VideoGenProvider for FalVideoProvider {
                 "FAL video submit",
                 status,
                 &error_body,
-                Some(&self.api_key),
+                Some(self.api_key.as_str()),
             ));
         }
         let payload =
@@ -1048,11 +1071,13 @@ impl VideoGenProvider for FalVideoProvider {
             &required_string(&value, "status_url")?,
             self.allow_loopback,
         )?;
+        ensure_same_origin(&self.base, &status_url, "FAL video status URL")?;
         let response_url = resolve_server_url(
             &self.base,
             &required_string(&value, "response_url")?,
             self.allow_loopback,
         )?;
+        ensure_same_origin(&self.base, &response_url, "FAL video response URL")?;
         Ok(VideoGenResponse {
             request_id,
             status_url: status_url.to_string(),
@@ -1067,7 +1092,7 @@ impl VideoGenProvider for FalVideoProvider {
         let value = self.fetch_job_json(&status_url, "FAL video status").await?;
         let state = job_state(&value)?;
         let mut video_url = extract_video_url(&value);
-        let mut error = video_error_text(&value, &self.api_key);
+        let mut error = video_error_text(&value, self.api_key.as_str());
         if state == VideoJobStatus::Completed && video_url.is_none() {
             let response_url = validate_media_endpoint(&job.response_url, self.allow_loopback)?;
             let result = self
@@ -1075,11 +1100,14 @@ impl VideoGenProvider for FalVideoProvider {
                 .await?;
             video_url = extract_video_url(&result);
             if error.is_none() {
-                error = video_error_text(&result, &self.api_key);
+                error = video_error_text(&result, self.api_key.as_str());
             }
         }
         if let Some(url) = video_url.as_deref() {
-            validate_media_endpoint(url, self.allow_loopback)?;
+            // The final media URL may legitimately live on a CDN, so it is not
+            // constrained to the provider origin, but it still gets full DNS-pinned
+            // SSRF validation. No provider credential is attached to it.
+            resolve_media_endpoint(url, self.allow_loopback).await?;
         }
         if state == VideoJobStatus::Completed && video_url.is_none() {
             return Err(HermesError::Provider(format!(

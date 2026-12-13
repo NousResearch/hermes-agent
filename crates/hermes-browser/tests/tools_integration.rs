@@ -834,7 +834,7 @@ async fn browser_tool_with_cdp_config_lazily_connects_and_opens_tabs() {
 }
 
 #[tokio::test]
-async fn browser_open_without_endpoint_configuration_is_rejected() {
+async fn browser_open_without_endpoint_configuration_and_untrusted_override_are_rejected() {
     let directory = TempDir::new().unwrap();
     let ctx = context(directory.path());
     let sessions = Arc::new(BrowserSessionManager::default());
@@ -845,20 +845,39 @@ async fn browser_open_without_endpoint_configuration_is_rejected() {
         .await
         .unwrap_err();
     assert!(matches!(error, HermesError::Validation(_)), "{error}");
-    // An explicitly provided loopback endpoint still works without a
-    // pre-configured CDP endpoint.
-    let server = LoopbackCdpServer::start().await;
-    let opened = execute(
-        &tool,
-        json!({"action": "open", "tab": "direct", "endpoint": server.endpoint}),
-        &ctx,
-    )
-    .await;
-    assert_eq!(opened["opened"], true);
-    assert_eq!(sessions.session_count().await, 1);
 
-    // Unknown fields are still rejected for the new action.
+    // Untrusted caller-supplied CDP endpoints must be rejected even when a
+    // live loopback server exists (prevents arbitrary loopback/remote SSRF).
+    let server = LoopbackCdpServer::start().await;
     let error = tool
+        .execute(
+            json!({"action": "open", "tab": "probe", "endpoint": server.endpoint}),
+            &ctx,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, HermesError::Validation(_)), "{error}");
+    assert_eq!(sessions.session_count().await, 0);
+
+    // Even a tool with an operator-configured CDP endpoint must refuse any
+    // caller-supplied `endpoint` override.
+    let configured = BrowserTool::with_cdp_config(
+        Arc::clone(&sessions),
+        BrowserUrlPolicy::new_allow_private(),
+        server.config(),
+    );
+    let error = configured
+        .execute(
+            json!({"action": "open", "tab": "probe", "endpoint": "http://127.0.0.1:8787"}),
+            &ctx,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, HermesError::Validation(_)), "{error}");
+    assert_eq!(sessions.session_count().await, 0);
+
+    // Unknown fields are still rejected for the open action.
+    let error = configured
         .execute(
             json!({"action": "open", "tab": "other", "session": "bogus"}),
             &ctx,

@@ -1,12 +1,17 @@
 //! Hardened HTTP plumbing shared by the media transports.
 //!
-//! Every transport builds its client through [`build_client`], which disables
-//! redirects and applies explicit connect/request deadlines. Response payloads are
-//! always streamed through [`read_bounded_response`] so a hostile or buggy upstream
-//! cannot force unbounded allocation. Error bodies pass through
-//! [`sanitize_secret_text`] before they become part of a [`hermes_core::HermesError`],
-//! which keeps provider keys out of logs and model-visible messages.
+//! Every outbound request is built through [`build_pinned_client`], which resolves
+//! the destination host off the async runtime, checks every resolved address with
+//! [`hermes_security::SsrfPolicy`], and pins those validated socket addresses on the
+//! `reqwest` client. Redirects, ambient proxies, and late DNS re-resolution are all
+//! disabled, so a name cannot pass validation and then resolve somewhere private at
+//! connect time. Response payloads are always streamed through
+//! [`read_bounded_response`] so a hostile or buggy upstream cannot force unbounded
+//! allocation. Error bodies pass through [`sanitize_secret_text`] before they become
+//! part of a [`hermes_core::HermesError`], which keeps provider keys out of logs and
+//! model-visible messages.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use hermes_core::{HermesError, HermesResult};
@@ -23,27 +28,97 @@ const MAX_ERROR_TEXT_CHARS: usize = 2_048;
 /// Connect deadline applied to every media HTTP client.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Build a hardened HTTP client with redirects disabled and the supplied deadline.
-pub(crate) fn build_client(timeout: Duration) -> HermesResult<Client> {
-    Client::builder()
+/// Resolve, validate, and pin a media endpoint for one hardened HTTP client.
+///
+/// DNS resolution is blocking, so the whole
+/// [`SsrfPolicy::resolve_and_validate_url`] check runs on the blocking pool. The
+/// returned URL and client are paired deliberately: callers must send the request to
+/// the returned URL (the host key used for pinning) and must never reuse the client
+/// for a different host.
+pub(crate) async fn build_pinned_client(
+    raw_url: &str,
+    allow_loopback: bool,
+    timeout: Duration,
+) -> HermesResult<(Url, Client)> {
+    let (url, addrs) = resolve_media_endpoint(raw_url, allow_loopback).await?;
+    let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(timeout)
-        .build()
-        .map_err(|error| {
-            HermesError::Provider(format!(
-                "failed to build media HTTP client: {}",
-                Redactor::redact_text(&error.to_string(), None)
-            ))
-        })
+        .timeout(timeout);
+    if let Some(Host::Domain(domain)) = url.host() {
+        let port = url.port_or_known_default().ok_or_else(|| {
+            HermesError::Security(
+                "media endpoint has no usable default port for IP pinning".to_owned(),
+            )
+        })?;
+        let pinned = addrs
+            .iter()
+            .copied()
+            .filter(|address| address.port() == port)
+            .collect::<Vec<_>>();
+        if pinned.is_empty() {
+            return Err(HermesError::Security(
+                "media endpoint resolved to no address matching its effective port".to_owned(),
+            ));
+        }
+        builder = builder.resolve_to_addrs(domain, &pinned);
+    }
+    let client = builder.build().map_err(|error| {
+        HermesError::Provider(format!(
+            "failed to build media HTTP client: {}",
+            Redactor::redact_text(&error.to_string(), None)
+        ))
+    })?;
+    Ok((url, client))
 }
 
-/// Validate an outbound media endpoint against [`SsrfPolicy`].
+/// Resolve and validate a media endpoint, checking every DNS answer.
 ///
-/// The check is strict by default. Passing `allow_loopback` permits only loopback
-/// destinations (`127.0.0.0/8`, `::1`, `localhost`, or `*.localhost`) so local mock
-/// servers and on-device gateways can be exercised; private, link-local, and cloud
-/// metadata addresses remain blocked.
+/// `allow_loopback` is intentionally narrower than the SSRF policy's
+/// `allow_private` flag: it only re-enables loopback hosts, and the resolved
+/// addresses are re-checked to guarantee they are loopback. Private, link-local,
+/// cloud-metadata, and all other non-public ranges stay refused in either mode.
+pub(crate) async fn resolve_media_endpoint(
+    raw_url: &str,
+    allow_loopback: bool,
+) -> HermesResult<(Url, Vec<SocketAddr>)> {
+    let parsed = Url::parse(raw_url).map_err(|error| {
+        HermesError::Validation(format!(
+            "media endpoint is not a valid URL: {}",
+            Redactor::redact_text(&error.to_string(), None)
+        ))
+    })?;
+    let allow_loopback = allow_loopback && host_is_loopback(&parsed);
+    let owned = raw_url.to_owned();
+    let (url, addrs) = tokio::task::spawn_blocking(move || {
+        SsrfPolicy::resolve_and_validate_url(&owned, allow_loopback)
+    })
+    .await
+    .map_err(|error| {
+        HermesError::Provider(format!(
+            "media endpoint resolution task failed: {}",
+            Redactor::redact_text(&error.to_string(), None)
+        ))
+    })?
+    .map_err(sanitize_endpoint_error)?;
+    if allow_loopback && !addrs.iter().all(|address| address.ip().is_loopback()) {
+        return Err(HermesError::Security(
+            "media endpoint resolved outside the loopback interface".to_owned(),
+        ));
+    }
+    Ok((url, addrs))
+}
+
+/// Validate the static shape and literal address of an outbound media endpoint.
+///
+/// This is the synchronous gate used by constructors and server-supplied URL
+/// parsing; every request additionally passes through [`build_pinned_client`], which
+/// performs DNS resolution on the blocking pool, checks every resolved address, and
+/// pins the result. The check here is strict by default. Passing `allow_loopback`
+/// permits only loopback destinations (`127.0.0.0/8`, `::1`, `localhost`, or
+/// `*.localhost`) so local mock servers and on-device gateways can be exercised;
+/// private, link-local, and cloud metadata addresses remain blocked.
 pub fn validate_media_endpoint(raw_url: &str, allow_loopback: bool) -> HermesResult<Url> {
     let parsed = Url::parse(raw_url).map_err(|error| {
         HermesError::Validation(format!(
@@ -81,6 +156,49 @@ fn host_is_loopback(url: &Url) -> bool {
             normalized == "localhost" || normalized.ends_with(".localhost")
         }
         None => false,
+    }
+}
+
+/// Whether two URLs share an exact origin (scheme, host, and effective port).
+///
+/// Host comparison is case-insensitive and uses the parsed [`Host`] value so IPv4,
+/// IPv6, and domain forms are compared canonically. Default ports (`80`/`443`) are
+/// normalized before comparison.
+pub(crate) fn same_origin(base: &Url, candidate: &Url) -> bool {
+    if !base.scheme().eq_ignore_ascii_case(candidate.scheme()) {
+        return false;
+    }
+    let hosts_match = match (base.host(), candidate.host()) {
+        (Some(Host::Domain(left)), Some(Host::Domain(right))) => left.eq_ignore_ascii_case(right),
+        (Some(Host::Ipv4(left)), Some(Host::Ipv4(right))) => left == right,
+        (Some(Host::Ipv6(left)), Some(Host::Ipv6(right))) => left == right,
+        _ => false,
+    };
+    hosts_match && base.port_or_known_default() == candidate.port_or_known_default()
+}
+
+/// Refuse a credential-bearing request whose URL is not on the configured origin.
+///
+/// The diagnostic only names schemes, hosts, and effective ports; it never echoes a
+/// query string, path, or credential-bearing component.
+pub(crate) fn ensure_same_origin(base: &Url, candidate: &Url, label: &str) -> HermesResult<()> {
+    if same_origin(base, candidate) {
+        return Ok(());
+    }
+    Err(HermesError::Security(format!(
+        "{label} origin '{}' does not match the provider origin '{}'; refusing to send credentials",
+        origin_scope(candidate),
+        origin_scope(base)
+    )))
+}
+
+/// Compact `scheme://host:port` description used in security diagnostics.
+fn origin_scope(url: &Url) -> String {
+    let scheme = url.scheme();
+    let host = url.host_str().unwrap_or("<missing>");
+    match url.port_or_known_default() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
     }
 }
 

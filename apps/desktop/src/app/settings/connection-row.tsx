@@ -21,6 +21,7 @@ import { $connectionSockets } from '@/store/connection-sockets'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { machineRowFacts } from '@/store/machine-status'
+import { $machineVersions, refreshMachineVersion } from '@/store/machine-versions'
 import { $gatewayState } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -33,6 +34,8 @@ import {
   STATUS_TONE
 } from './cloud-machines-state'
 import { connectionAddress, connectionAgentCount, type ConnectionStatus, connectionStatus } from './connection-status'
+import { MachineUpdateAction, machineVersionLine } from './machine-version'
+import { useMachineVersionCopy } from './machine-version-copy'
 import { ListRow, Pill } from './primitives'
 import { useSettingsPagesCopy } from './settings-pages-copy'
 
@@ -155,14 +158,19 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
     row: machineRowFacts(conn.id, { connections: [conn] }, failures, sockets)
   })
   const agents = connectionAgentCount(conn.id, roster)
+  const versionCopy = useMachineVersionCopy()
+  const version = useStore($machineVersions)[conn.id]
 
   // The status is the fleet probe's; it runs on demand (not on a timer), and this page asks for it.
   useEffect(() => void refreshFleetRoster(), [])
+  // Each machine's version is its own backend's answer, asked again whenever its row mounts.
+  useEffect(() => void refreshMachineVersion(conn), [conn])
 
   const description = [
     cloudOrigin
       ? cloudCopy.rowTeam(accountTeamName(cloudOrigin.account))
       : connectionAddress(conn) || kindMeta[conn.kind].desc,
+    machineVersionLine(version, versionCopy),
     agents === null ? null : pages.gateway.agents(agents),
     isPrimary ? s.primaryPill : null,
     peerHint
@@ -176,6 +184,7 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
       action={
         // The row's one status sits right-aligned before the row's own menu.
         <>
+          <MachineUpdateAction row={conn} />
           <ConnectionStatusIndicator cloudOrigin={cloudOrigin} status={status} />
           <ConnectionManageMenu {...actions} />
         </>

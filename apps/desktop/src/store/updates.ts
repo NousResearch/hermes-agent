@@ -50,6 +50,7 @@ import { cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
 import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { recordIaAction } from '@/store/ia-metrics'
+import { refreshMachineVersions, startMachineVersionWatch, stopMachineVersionWatch } from '@/store/machine-versions'
 import { $notifications, dismissNotification, notify } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { createUpdateCheckLane, mapBackendCheck } from '@/store/updates-backend-check'
@@ -1896,6 +1897,7 @@ function runPassiveChecks(): void {
   persistString(FOCUS_RECHECK_KEY, String(Date.now()))
   void checkUpdates()
   void checkBackendUpdates()
+  void refreshMachineVersions()
 }
 
 /** Wire up background polling + progress streaming. Idempotent. */
@@ -1911,6 +1913,7 @@ export function startUpdatePoller(): void {
   }
 
   pollerStarted = true
+  startMachineVersionWatch()
   runPassiveChecks()
   lastVersionScopeKey = versionScopeKey()
   void refreshDesktopVersion()
@@ -1973,6 +1976,7 @@ export function stopUpdatePoller(): void {
   connectionUnsub = null
   versionScopeUnsub?.()
   versionScopeUnsub = null
+  stopMachineVersionWatch()
   lastConnectionKey = undefined
   lastVersionScopeKey = undefined
   versionRequestSeq++

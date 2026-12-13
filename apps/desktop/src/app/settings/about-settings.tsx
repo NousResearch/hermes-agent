@@ -16,6 +16,7 @@ import { Loader2, RefreshCw } from '@/lib/icons'
 import { sameVersionLine, shortVersion } from '@/lib/version-label'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -34,6 +35,7 @@ import {
 } from '@/store/updates'
 import { packagedUpdateChannel, sourceUpdateChannel, sourceUpdateTrack } from '@/store/updates-channel'
 
+import { MachineVersionsGroup } from './machine-version-rows'
 import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import {
   SettingsCard,
@@ -162,6 +164,10 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
   const showDetails = Boolean(
     version && hasVersionDetailRows(version, { channel: Boolean(track), showVersions: false })
   )
+  // One row per saved machine, each with the version its own backend reports. A surface with no
+  // saved machines (an older main, the served webapp) keeps the window's single machine row.
+  const registry = useStore($connectionsRegistry)
+  const machines = registry?.connections.length ? registry.connections : null
 
   return (
     <SettingsContent>
@@ -171,8 +177,8 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
         <SettingsGroup id={settingElementId(SETTING_IDS.about.updates)} title={pages.version}>
           <SettingsCard>
             <AppVersionRow clientOwned={clientOwned} separateGateway={showBackend} version={version} />
-            {showBackend && <GatewayVersionRow version={version} />}
-            {!remote && <LocalAgentVersionRow version={version} />}
+            {!machines && showBackend && <GatewayVersionRow version={version} />}
+            {!machines && !remote && <LocalAgentVersionRow version={version} />}
             {!clientOwned && <UpdateChannelRow />}
             {showBackend && (
               <UpdateChannelRow
@@ -183,6 +189,7 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
             {!clientOwned && <PrestageUpdatesRow />}
           </SettingsCard>
         </SettingsGroup>
+        {machines && <MachineVersionsGroup connections={machines} />}
         {showDetails && version && (
           <SettingsDisclosure description={pages.about.detailsDesc} title={t.settings.sections.advanced}>
             <VersionDetails showVersions={false} target={detailsTarget} version={version} />

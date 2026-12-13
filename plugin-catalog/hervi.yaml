@@ -1,0 +1,51 @@
+name: hervi
+title: Hervi
+repo: https://github.com/dillonbrowne/hervi-plugin
+sha: 5f468f83d2f69c7637590adcc8e27966468f54fc
+version: "0.4.2"
+description: >-
+  Ask your iPhone to add reminders or calendar events, check the weather or share
+  your approximate location in a Hervi chat. You approve each request on the phone,
+  including reads. Apple Health reads and push notifications are separately opt-in.
+  Disclosure — approved results reach your Hermes chat history and model provider.
+  Push stores device registrations in the profile and sends App Attest requests,
+  notification tokens, relay passes, notification metadata and opaque tags to
+  relay.hervi.app by default, never chat content.
+maintainer: dillonbrowne
+tier: community
+category: tools
+requires_hermes: ">=0.22.5,<0.24"
+platforms:
+  - linux
+  - macos
+docs_url: https://github.com/dillonbrowne/hervi-plugin/blob/5f468f83d2f69c7637590adcc8e27966468f54fc/README.md
+known_issues:
+  - "Requires the Hervi iPhone app and in-process dashboard chats through hermes serve. Uses internal Hermes APIs; this release does not support Hermes 0.24 or later."
+  - "Use one profile per person. Two phones on the same profile can both receive and act on a request."
+capabilities:
+  provides_tools:
+    - hervi_reminders_add
+    - hervi_reminders_list
+    - hervi_reminders_complete
+    - hervi_calendar_list
+    - hervi_calendar_add
+    - hervi_weather_get
+    - hervi_location_get
+    - hervi_health_activity
+    - hervi_health_sleep
+    - hervi_health_heart
+    - hervi_health_body
+    - hervi_health_workouts
+    - hervi_health_mindfulness
+    - hervi_health_nutrition
+    - hervi_health_mobility
+    - hervi_health_cycle
+    - hervi_health_mood
+    - hervi_health_medications
+    - hervi_health_symptoms
+    - hervi_health_alcohol
+  provides_hooks:
+    - on_session_end
+    - on_human_input_request
+  provides_middleware: []
+  requires_env: []

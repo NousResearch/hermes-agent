@@ -1224,8 +1224,10 @@ _ENV_OPTIONS_WITH_VALUES = frozenset({"-u", "--unset", "-C", "--chdir"})
 # `env` options that take no value. Any other option, including clusters (`-iu NAME`), glued values
 # and `--argv0`, keeps main's shell reading: guessing where its value ends could excuse a shell.
 _ENV_FLAGS = frozenset({"-", "-i", "--ignore-environment", "-0", "--null", "-S", "--split-string", "-v", "--debug"})
-# A file reached from non-shell code with no shebang is read by its own language when its suffix
-# says so (`import("./chunk.js")`); anything else stays shell, as the kernel would run it.
+# A file non-shell code names with no shebang is a script only when it looks like one: a shell
+# suffix, or the exec bit without a non-shell suffix. Data it reads (`files.txt`) and modules it
+# imports (`import("./chunk.js")`) are not run as shell, so their paths stay soft references.
+_SHELL_SUFFIXES = frozenset({".sh", ".bash", ".zsh", ".ksh"})
 _NON_SHELL_SUFFIXES = frozenset({
     ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".json", ".map", ".py", ".pyi", ".pyw",
 })
@@ -1264,10 +1266,19 @@ def _env_interpreter(words: list[str]) -> str:
 
 
 def _soft_target_is_shell(path: Path, text: str) -> bool:
-    """Whether a file non-shell code names is shell text: by its shebang, else by its suffix."""
+    """Whether a file non-shell code names is a shell script it may run: by its shebang, else by a
+    shell suffix, else by the exec bit on a file without a non-shell suffix."""
     if text.startswith("#!"):
         return _interpreter_is_shell(text)
-    return path.suffix.lower() not in _NON_SHELL_SUFFIXES
+    suffix = path.suffix.lower()
+    if suffix in _SHELL_SUFFIXES:
+        return True
+    if suffix in _NON_SHELL_SUFFIXES:
+        return False
+    try:
+        return bool(path.stat().st_mode & 0o111)
+    except (OSError, ValueError):
+        return False
 
 
 def _heredoc_write_targets(unit: str) -> Iterator[str]:
@@ -1609,8 +1620,9 @@ def _contains_unsafe_gateway_action(
         command, walk_command, cwd, executed and not soft_refs, soft_refs,
     ):
         resolved = _resolve_lenient(script_path)
-        # Written bodies are shell text: a soft reference to one runs it unless its suffix says not.
-        body_run = candidate_executed or (soft and resolved.suffix.lower() not in _NON_SHELL_SUFFIXES)
+        # A soft reference runs a written body only when the target looks like a script (see above).
+        written_here = written.get(resolved, [])
+        body_run = candidate_executed or bool(soft and written_here and _soft_target_is_shell(resolved, written_here[0]))
         bodies = _pending_written_bodies(written, budget.body_levels, resolved, int(body_run))
         if _scan_written_bodies(bodies, recurse, cwd, body_run):
             return True

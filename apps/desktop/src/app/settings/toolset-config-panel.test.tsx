@@ -348,6 +348,83 @@ describe('ToolsetConfigPanel', () => {
     await waitFor(() => expect(selectToolsetModel).toHaveBeenCalledWith('image_gen', 'flux-2-pro', 'FAL.ai'))
   })
 
+  it('shows Default instead of In use on inactive backend models and refreshes when activated', async () => {
+    let activeProvider = 'Nous Subscription'
+    getToolsetConfig.mockImplementation(async () =>
+      config({
+        active_provider: activeProvider,
+        providers: [
+          {
+            name: 'Nous Subscription',
+            badge: 'included',
+            tag: 'Managed image generation',
+            env_vars: [],
+            post_setup: null,
+            requires_nous_auth: false,
+            is_active: activeProvider === 'Nous Subscription'
+          },
+          {
+            name: 'OpenRouter',
+            badge: 'paid',
+            tag: 'OpenRouter image catalog',
+            env_vars: [],
+            post_setup: null,
+            requires_nous_auth: false,
+            is_active: activeProvider === 'OpenRouter'
+          }
+        ]
+      })
+    )
+    selectToolsetProvider.mockImplementation(async (_toolset: string, provider: string) => {
+      activeProvider = provider
+      return { ok: true }
+    })
+    getToolsetModels.mockImplementation(async (_toolset: string, provider?: string) => {
+      if (provider === 'OpenRouter') {
+        return {
+          name: 'image_gen',
+          has_models: true,
+          provider: 'OpenRouter',
+          plugin: 'openrouter',
+          models: [
+            { id: 'openai/gpt-5.4-image-2', display: 'OpenAI: GPT-5.4 Image 2', speed: '', strengths: '', price: '' },
+            { id: 'google/gemini-3-pro-image', display: 'Google: Gemini 3 Pro Image', speed: '', strengths: '', price: '' }
+          ],
+          // Even if an older backend sends a non-null current for an inactive provider, UI must not show "In use".
+          current: 'openai/gpt-5.4-image-2',
+          default: 'openai/gpt-5.4-image-2'
+        }
+      }
+
+      return {
+        name: 'image_gen',
+        has_models: true,
+        provider: 'Nous Subscription',
+        plugin: 'nous',
+        models: [{ id: 'gpt-image-2.6-starburst', display: 'GPT Image 2.6 Starburst', speed: '', strengths: '', price: '' }],
+        current: 'gpt-image-2.6-starburst',
+        default: 'gpt-image-2.6-starburst'
+      }
+    })
+
+    render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="image_gen" />)
+
+    // Active backend shows "In use".
+    expect(await screen.findByText('GPT Image 2.6 Starburst')).toBeTruthy()
+    expect(screen.getByText('In use')).toBeTruthy()
+
+    // Expand the inactive OpenRouter backend: must show "Default", NEVER "In use".
+    fireEvent.click(screen.getByRole('button', { name: /OpenRouter/ }))
+    const inactiveRow = await screen.findByRole('button', { name: /OpenAI: GPT-5\.4 Image 2/ })
+    expect(inactiveRow.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByText('In use')).toBeNull()
+    expect(screen.getByText('default')).toBeTruthy()
+    // Activating OpenRouter flips isActiveBackend -> true, refreshes models, and marks it "In use".
+    fireEvent.click(screen.getByRole('button', { name: /Use this backend/ }))
+    await waitFor(() => expect(screen.getByText('In use')).toBeTruthy())
+    expect(screen.getByRole('button', { name: /OpenAI: GPT-5\.4 Image 2/ }).getAttribute('aria-pressed')).toBe('true')
+  })
+
   it('saves an API key for a provider env var', async () => {
     render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
 

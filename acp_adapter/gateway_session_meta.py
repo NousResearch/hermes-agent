@@ -61,11 +61,16 @@ def available_commands_update(skills: dict[str, str] | None = None) -> Available
 
 def skill_commands(catalog: dict) -> dict[str, str]:
     """``slug -> description`` for each skill a ``commands.catalog`` reply lists (``skills`` keys are
-    ``/slug``; their descriptions are the matching ``pairs`` rows)."""
+    ``/slug``; their descriptions are the matching ``pairs`` rows). A skill sharing its name with a
+    registry, quick or plugin command is left out: ``command.dispatch`` runs that command first, so
+    typing the name never loads the skill."""
     keys = catalog.get("skills") or {}
+    taken = {str(key).lower() for key in catalog.get("canon") or {}}
+    taken |= {f"/{name}".lower() for name in catalog.get("plugin_commands") or {}}
     described = {row[0]: row[1] for row in (catalog.get("pairs") or [])
                  if isinstance(row, (list, tuple)) and len(row) >= 2 and row[0] in keys}
-    return {key.lstrip("/").lower(): str(described.get(key) or "Skill") for key in keys if key.lstrip("/")}
+    return {key.lstrip("/").lower(): str(described.get(key) or "Skill") for key in keys
+            if key.lstrip("/") and key.lower() not in taken}
 
 
 def help_text() -> str:

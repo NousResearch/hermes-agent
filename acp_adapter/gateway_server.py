@@ -338,6 +338,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         # Then the session's skills, as the CLI and TUI offer them: the scan can take a moment, so the
         # built-ins are already in the menu. Same connection: a background read never reconnects.
         try:
+            # Re-read on every attach: a load or resume from another folder moves the session's workspace.
+            self._skills.pop(session_id, None)
             skills = await self._skill_commands(session_id, client) if client is not None else None
             if skills:
                 await self._conn.session_update(session_id=editor_id, update=available_commands_update(skills))
@@ -351,6 +353,22 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             client = client or await self._client()
             self._skills[session_id] = skill_commands(await client.rpc("commands.catalog", session_id=session_id))
         return self._skills[session_id]
+
+    async def _expand_unless_stopped(self, session_id, text, attachments):
+        """``text`` with a skill's slash expanded like the CLI's (a registered command already ran in
+        ``_run_slash``), or None when the editor's Stop arrived while the skill loaded: that Stop is held
+        like one during staging, and the prompt is never sent."""
+        if attachments or _slash_command(text) is not None:
+            return text
+        self._submitting.add(session_id)
+        try:
+            text = await self._expand_skill(session_id, text) or text
+        finally:
+            self._submitting.discard(session_id)
+        if session_id in self._pending_cancels:
+            self._pending_cancels.discard(session_id)
+            return None
+        return text
 
     async def _expand_skill(self, session_id, text):
         """The owner's expansion of a typed ``/skill args``, or None to send ``text`` as it is.
@@ -715,6 +733,9 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         answered, text = await self._run_slash(held_id, session_id, text) if not attachments else (False, text)
         if answered:
             return PromptResponse(stop_reason='end_turn')
+        text = await self._expand_unless_stopped(session_id, text, attachments)
+        if text is None:
+            return PromptResponse(stop_reason='cancelled')
         # ... and every prepared control's (a slash keeps its own key: apply retires the rest).
         self._mutations.retire(session_id)
         submit = {'text': text}
@@ -731,7 +752,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             if not isinstance(exc, GatewayRPCError):
                 # Transport loss, timeout or cancel before the ack: the owner may hold this admission.
                 # Keep its identity for the editor's retry of the same prompt (latest 64 sessions).
-                self._unacked[session_id] = (retry_key, input_id, staged)
+                # The payload as submitted (a slash already expanded), so the retry resends it unchanged.
+                self._unacked[session_id] = (retry_key, input_id, (text, attachments))
                 while len(self._unacked) > 64:
                     self._unacked.pop(next(iter(self._unacked)))
             self._pending_cancels.discard(session_id)
@@ -805,9 +827,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         """Run a slash command's local half: ``(answered, text to submit)``; answered ends the prompt."""
         command = _slash_command(text)
         if command is None:
-            # A registered command always wins; a skill's slash is expanded like the CLI's.
-            expanded = await self._expand_skill(session_id, text)
-            return False, expanded if expanded is not None else text
+            return False, text
         from acp_adapter.gateway_commands import CommandRefused, run_command
         parts = text.strip().split(None, 1)
         try:

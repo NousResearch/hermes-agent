@@ -36,12 +36,15 @@ class Layer(str, enum.Enum):
     ALLOW_ALL_BRIDGE = "allow_all_bridge"
     """The process's own profile's ``config.yaml`` ``allow_all_users`` grant, which lives only in
     ``os.environ`` (bridged by ``gateway.config_loader``)."""
+    SOURCE_FILL = "source_fill"
+    """A name a secret source supplied without ``override_existing``: it fills a name the ``.env`` lacks,
+    and a later ``.env`` edit beats it (the recorded value is what the name held at the load)."""
     PROFILE_DOTENV = "profile_dotenv"
     """``<home>/.env``, launch-only keys dropped, ``${VAR}`` expanded as the load expands it (a templated
     process-global name the managed ``.env`` also sets takes the managed file's value)."""
     SECRET_SOURCES = "secret_sources"
-    """The home's external secret sources, as ``load_hermes_dotenv`` / ``hydrate_profile_secret_sources``
-    recorded them (``override_existing`` / ``preserve_existing`` already applied)."""
+    """The names a secret source applied over the ``.env`` (``override_existing`` on, not in
+    ``preserve_existing``), as ``load_hermes_dotenv`` / ``hydrate_profile_secret_sources`` recorded them."""
     MANAGED_DOTENV = "managed_dotenv"
     """The administrator-managed ``.env``: policy beats a user's own value, as in the launch process."""
 
@@ -104,10 +107,10 @@ def _layers(home: Path, *, process_home: Optional[bool],
     dotenv = {k: v for k, v in profile_env.load_env_file(home / ".env").items() if not is_launch_only_env_key(k)}
     managed = {k: v for k, v in load_managed_env().items() if not profile_env.is_global_env(k)}
     try:
-        from hermes_cli.env_loader import get_secret_source_values
-        sources = get_secret_source_values(home)
+        from hermes_cli.env_loader import get_secret_source_overrides, get_secret_source_values
+        sources, overrides = get_secret_source_values(home), get_secret_source_overrides(home)
     except Exception:  # health: allow BLE001 -- moved as is from build_profile_secret_scope: a scope builds without sources
-        sources = {}
+        sources, overrides = {}, {}
     sources = {k: v for k, v in sources.items() if not profile_env.is_global_env(k)}
     bridged = bridged_allow_all_users()
     # A secondary never inherits the process's own profile's grant (#80099 class).
@@ -115,8 +118,9 @@ def _layers(home: Path, *, process_home: Optional[bool],
     return {
         Layer.LAUNCH_ENV: dict(launch_env or {}),
         Layer.ALLOW_ALL_BRIDGE: {"GATEWAY_ALLOW_ALL_USERS": bridged} if owned_grant else {},
+        Layer.SOURCE_FILL: {k: v for k, v in sources.items() if k not in overrides},
         Layer.PROFILE_DOTENV: dotenv,
-        Layer.SECRET_SOURCES: sources,
+        Layer.SECRET_SOURCES: {k: v for k, v in sources.items() if k in overrides},
         Layer.MANAGED_DOTENV: managed,
     }
 

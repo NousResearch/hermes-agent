@@ -171,7 +171,7 @@ export const deRedesign: RedesignOverlay = {
       'session.slot.9': 'Zu letztem Chat 9 wechseln',
       'session.focusSearch': 'Chats durchsuchen',
       'session.togglePin': 'Aktuellen Chat anheften / lösen',
-      'session.archive': 'Aktuellen Chat archivieren',
+      'session.archive': 'Chat unter dem Zeiger oder aktuellen archivieren',
       'view.toggleSidebar': 'Chat-Sidebar umschalten',
       'view.cycleSidebarGrouping': 'Chat-Gruppierung wechseln'
     }

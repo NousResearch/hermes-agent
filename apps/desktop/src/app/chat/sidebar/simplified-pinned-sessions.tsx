@@ -13,36 +13,12 @@ import { PortalSectionHeader } from './portal/portal-section-header'
  *  shelf (see PortalPinnedShelf). */
 export function SimplifiedPinnedSessions(props: ComponentProps<typeof FocusedSessionList>) {
   const { t } = useI18n()
-  const pinsOpen = useStore($portalPinnedSectionOpen)
 
   return (
-    <section
-      aria-label={t.sidebar.pinned}
-      className="portal-section"
-      data-open={pinsOpen}
-      data-session-pin-drop=""
-      data-slot="pinned-section"
-    >
-      <PortalSectionHeader
-        label={t.sidebar.pinned}
-        onToggle={() => {
-          recordIaAction(pinsOpen ? 'ia.section.pinned_collapsed' : 'ia.section.pinned_expanded')
-          $portalPinnedSectionOpen.set(!pinsOpen)
-        }}
-        open={pinsOpen}
-      />
-      {pinsOpen && (
-        <FadeScroll className="portal-section-scroll" maxHeight="none">
-          <FocusedSessionList {...props} showAgent />
-        </FadeScroll>
-      )}
-    </section>
+    <SimplifiedSessionSection {...props} label={t.sidebar.pinned} open={$portalPinnedSectionOpen} slot="pinned-section" />
   )
 }
 
-/** Active and Working (the attention-first sidebar): Pinned's two-line list without its drop target
- *  or hand order, under a caption that folds it away and then counts what it holds. Drawn only
- *  while it holds rows. */
 export function SimplifiedSessionSection({
   label,
   open,
@@ -51,25 +27,38 @@ export function SimplifiedSessionSection({
 }: ComponentProps<typeof FocusedSessionList> & {
   label: string
   open: typeof $portalPinnedSectionOpen
-  slot: string
+  slot: 'active-section' | 'working-section' | 'pinned-section'
 }) {
   const isOpen = useStore(open)
+  const pinned = slot === 'pinned-section'
 
-  if (props.sessions.length === 0) {
+  if (!pinned && props.sessions.length === 0) {
     return null
   }
 
   return (
-    <section aria-label={label} className="portal-section" data-open={isOpen} data-slot={slot}>
+    <section
+      aria-label={label}
+      className="portal-section"
+      data-open={isOpen}
+      data-session-pin-drop={pinned ? '' : undefined}
+      data-slot={slot}
+    >
       <PortalSectionHeader
-        count={isOpen ? undefined : props.sessions.length}
+        count={isOpen || pinned ? undefined : props.sessions.length}
         label={label}
-        onToggle={() => open.set(!isOpen)}
+        onToggle={() => {
+          if (pinned) {
+            recordIaAction(isOpen ? 'ia.section.pinned_collapsed' : 'ia.section.pinned_expanded')
+          }
+
+          open.set(!isOpen)
+        }}
         open={isOpen}
       />
       {isOpen && (
         <FadeScroll className="portal-section-scroll" maxHeight="none">
-          <FocusedSessionList {...props} showAgent />
+          <FocusedSessionList {...props} showAgent={pinned} />
         </FadeScroll>
       )}
     </section>

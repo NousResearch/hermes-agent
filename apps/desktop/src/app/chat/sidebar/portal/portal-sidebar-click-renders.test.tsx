@@ -8,6 +8,7 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
+import { $portalAttentionSections } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -146,6 +147,7 @@ describe('PortalSidebar session click', () => {
 
   afterEach(() => {
     cleanup()
+    $portalAttentionSections.set(false)
     $fleetRoster.set(null)
     $sessions.set([])
     $selectedStoredSessionId.set(null)
@@ -153,12 +155,18 @@ describe('PortalSidebar session click', () => {
     $gatewayState.set('idle')
   })
 
-  it('re-renders only the agents a click leaves and lands on, not every agent and chat', () => {
+  it.each(['agent', 'active', 'working'])('limits cross-agent click and resume renders in %s lists', section => {
+    $portalAttentionSections.set(section !== 'agent')
+    if (section === 'working') {
+      $sessions.set(SESSIONS.map(row => ({ ...row, is_active: true })))
+    }
+
     const { container } = mount()
     const from = SESSIONS[0].id
     const to = SESSIONS[SESSIONS.length - 1].id
 
     expect(container.querySelectorAll('.portal-session-row')).toHaveLength(SESSIONS.length)
+    expect(rowOf(container, from)?.closest(`[data-slot="${section}-section"]`)).toBeTruthy()
     act(() => {
       fireEvent.click(rowOf(container, from)!)
     })
@@ -178,9 +186,24 @@ describe('PortalSidebar session click', () => {
     // The selection moved: the old row let go of it, the new one holds it.
     expect(rowOf(container, from)?.getAttribute('aria-current')).toBeNull()
     expect(rowOf(container, to)?.getAttribute('aria-current')).toBe('page')
-    // Two agent cards and their two chat lists, whatever the fleet's size.
+    // At most two agent lists, or just the changing rows of a shared section.
     expect(renders.cards).toBeLessThanOrEqual(2)
-    expect(renders.rows).toBeLessThanOrEqual(2 * CHATS_PER_AGENT)
+    expect(renders.rows).toBeLessThanOrEqual(section === 'agent' ? 2 * CHATS_PER_AGENT : 2)
+  })
+
+  it('does not repaint the fleet for an unpinned chat on two routes when the sections are off', () => {
+    const twin = SESSIONS[0]
+    $sessions.set(SESSIONS.map((row, index) => (index === CHATS_PER_AGENT ? { ...twin, connection_id: 'm1' } : row)))
+    $selectedStoredSessionId.set(SESSIONS[1].id)
+    const { container } = mount()
+
+    expect(container.querySelectorAll(`[data-session-key*="${twin.id}"]`)).toHaveLength(2)
+    expect(rowOf(container, SESSIONS[1].id)?.getAttribute('aria-current')).toBe('page')
+    renders.cards = 0
+    act(() => setSelectedStoredSessionId(twin.id))
+
+    expect(rowOf(container, SESSIONS[1].id)?.getAttribute('aria-current')).toBeNull()
+    expect(renders.cards).toBeLessThanOrEqual(2)
   })
 
   it('keeps a click inside search results to the lists it leaves and lands on', () => {

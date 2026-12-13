@@ -33,7 +33,7 @@ describe('KEYBIND_ACTIONS', () => {
 
     expect(action).toMatchObject({ category: 'session', defaults: [] })
     expect(defaultBindings()['session.archive']).toEqual([])
-    expect(en.keybinds.actions['session.archive']).toBe('Archive current session')
+    expect(en.keybinds.actions['session.archive']).toBe('Archive hovered or current session')
     expect(KEYBIND_ACTIONS.filter(candidate => candidate.id === 'session.archive')).toHaveLength(1)
   })
 

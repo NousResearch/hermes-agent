@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -9,6 +9,7 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $portalAttentionSections } from '@/store/agent-sidebar-preferences'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
 import { $sessions } from '@/store/session'
 import { $sessionStates, clearAllSessionStates } from '@/store/session-states'
@@ -46,6 +47,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   clearAllSessionStates()
+  $fleetRoster.set(null)
   $sessions.set([])
   $portalAttentionSections.set(false)
 })
@@ -104,6 +106,44 @@ it('moves your chats to Active, or to Working while a turn runs, and out of thei
   }
 
   expect(screen.getByText('Board task').closest('[data-slot="active-section"], [data-slot="working-section"]')).toBeNull()
+
+  const busy = screen.getByText('Busy plan').closest<HTMLElement>('.portal-session-row')!
+  fireEvent.mouseEnter(busy)
+  expect($hoveredSessionRow.get()?.el).toBe(busy)
+  act(() => {
+    $sessionStates.set({
+      ...$sessionStates.get(),
+      b: { ...createClientSessionState('busy'), busy: true, needsInput: true }
+    })
+  })
+  expect($hoveredSessionRow.get()).toBeNull()
+  expect(titlesIn('Active')).toContain('Busy plan')
+  expect(screen.queryByRole('region', { name: 'Working' })).toBeNull()
+  expect(screen.getAllByText('Busy plan')).toHaveLength(1)
+})
+
+it('keeps one reachable copy in Active and neither copy under the agents', () => {
+  $portalAttentionSections.set(true)
+  const routes = ['direct', 'ssh']
+  $fleetRoster.set({
+    agents: [],
+    sources: routes.map(connectionId => ({
+      connectionId,
+      installId: 'shared',
+      kind: 'remote',
+      label: connectionId,
+      reachable: connectionId === 'ssh'
+    }))
+  })
+  $sessions.set(
+    routes.map(connection_id =>
+      makeSessionInfo({ connection_id, id: 'same-chat', source: 'local', title: `Plan via ${connection_id}` })
+    )
+  )
+  renderSidebar()
+
+  expect(titlesIn('Active')).toEqual(['Plan via ssh'])
+  expect(screen.getAllByText(/^Plan via /)).toHaveLength(1)
 })
 
 it('lets the Archive shortcut reach the hovered row without opening it', () => {

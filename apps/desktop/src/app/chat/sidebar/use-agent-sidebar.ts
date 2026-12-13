@@ -51,7 +51,7 @@ import { $sidebarEffectiveHideMessaging, $sidebarMessagingEligible } from '@/sto
 
 import { fullWindowConnections, messagingPageOwners } from './portal/agent-paging'
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
-import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
+import { effectiveDotState, filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
@@ -326,11 +326,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [all, ambientOwner, dotStates, hideMessaging, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
   )
   const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
-  // Only a pinned main chat is held to one route, so the selection is read through the pins: opening
-  // an unpinned chat leaves the pinned rows (and everything built on them) alone.
-  const selectedPinnedId = useStoreSelector($selectedStoredSessionId, id =>
-    id && pinnedBase.some(row => row.id === id) ? id : null
-  )
   const ambiguousIds = useMemo(
     () => ambiguousSessionIds([...all, ...rows], ambientOwner),
     [all, ambientOwner, rows]
@@ -458,6 +453,38 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [agents, expanded, fullConnections, hiddenAgents, hideMessaging, messagingPages, showArchived, truncated]
   )
 
+  const attentionSections = useStore($portalAttentionSections)
+  const attentionRows = useMemo(() => {
+    if (!attentionSections || isSearching || showArchived) {
+      return []
+    }
+
+    // Desktop and CLI chats are also stored as `local` or `gui` by the shared gateway.
+    return rows.filter(row => {
+      const key = sessionAgentKey(row, owner)
+
+      return (
+        !row.provisional &&
+        !pinnedIds.has(sessionRowKey(row)) &&
+        ['acp', 'cli', 'desktop', 'gui', 'local', 'tui'].includes(normalizeSessionSource(row.source) ?? '') &&
+        agents.sessionsByAgent.has(key) &&
+        !hiddenAgents.includes(key)
+      )
+    })
+  }, [agents.sessionsByAgent, attentionSections, hiddenAgents, isSearching, owner, pinnedIds, rows, showArchived])
+  // Exclude every route from the agents, even when the section only shows one copy.
+  const listedAbove = useMemo(
+    () => (attentionRows.length ? new Set([...pinnedIds, ...attentionRows.map(row => sessionRowKey(row))]) : pinnedIds),
+    [attentionRows, pinnedIds]
+  )
+  // Only twins in a shared section can change which copy it keeps. All other selection
+  // stays local to the affected lists, including twins in the ordinary per-agent view.
+  const selectedTwinId = useStoreSelector($selectedStoredSessionId, id =>
+    id && ambiguousIds.has(id) && (pinnedBase.some(row => row.id === id) || attentionRows.some(row => row.id === id))
+      ? id
+      : null
+  )
+
   // Which gateway each connection reaches, by its install id: the roster's live answer, else the one
   // the registry recorded. Two connections to one gateway share it. A connection is unusable while
   // unreachable or signed out: it may list the chat but cannot open it.
@@ -484,8 +511,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     // Only an open chat (a tile or the main chat) is held to one route.
     const open = new Set(sessionTiles.map(tile => tile.storedSessionId))
 
-    if (selectedPinnedId) {
-      open.add(selectedPinnedId)
+    if (selectedTwinId) {
+      open.add(selectedTwinId)
     }
 
     return {
@@ -494,7 +521,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       openable: (row: SessionInfo) => !open.has(row.id) || sessionOwnerOpenable(row.id, sessionOwnerRouteFromRow(row)),
       unusable
     }
-  }, [connectionsRegistry, fleetRoster, selectedPinnedId, sessionTiles])
+  }, [connectionsRegistry, fleetRoster, selectedTwinId, sessionTiles])
 
   // Hidden agents drop out before the copies collapse, so a chat whose kept copy would sit under a
   // hidden agent still shows through its visible one.
@@ -508,32 +535,17 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [gateway, hiddenAgents, isSearching, matches, owner, pinnedBase, query, search.reportedActivity]
   )
 
-  const attentionSections = useStore($portalAttentionSections)
   const attention = useMemo(() => {
-    if (!attentionSections || isSearching || showArchived) {
-      return { active: [], working: [], listedAbove: pinnedIds }
-    }
-
-    // Desktop and CLI chats are also stored as `local` or `gui` by the shared gateway.
-    const mine = rows.filter(
-      row =>
-        !row.provisional &&
-        !pinnedIds.has(sessionRowKey(row)) &&
-        ['acp', 'cli', 'desktop', 'gui', 'local', 'tui'].includes(normalizeSessionSource(row.source) ?? '') &&
-        !hiddenAgents.includes(sessionAgentKey(row, owner))
-    )
-    // Exclude every route from the agents, even when the section only shows one copy.
-    const listedAbove = new Set([...pinnedIds, ...mine.map(row => sessionRowKey(row))])
     const active: SessionInfo[] = []
     const working: SessionInfo[] = []
 
-    for (const row of onePinnedRowPerChat(mine, gateway, owner)) {
-      const section = showsRunningArc(dotStates[row.id] ?? 'idle') ? working : active
+    for (const row of onePinnedRowPerChat(attentionRows, gateway, owner)) {
+      const section = showsRunningArc(effectiveDotState(row, dotStates) ?? 'idle') ? working : active
       section.push(row)
     }
 
     return { active, working, listedAbove }
-  }, [attentionSections, dotStates, gateway, hiddenAgents, isSearching, owner, pinnedIds, rows, showArchived])
+  }, [attentionRows, dotStates, gateway, listedAbove, owner])
 
   return {
     t,

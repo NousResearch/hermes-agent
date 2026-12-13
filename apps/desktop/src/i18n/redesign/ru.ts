@@ -146,7 +146,7 @@ export const ruRedesign: RedesignOverlay = {
       'session.slot.9': 'Переключить на недавний чат 9',
       'session.focusSearch': 'Поиск по чатам',
       'session.togglePin': 'Закрепить / открепить текущий чат',
-      'session.archive': 'В архив текущий чат',
+      'session.archive': 'В архив чат под курсором или текущий',
       'view.toggleSidebar': 'Показать / скрыть панель чатов'
     }
   },

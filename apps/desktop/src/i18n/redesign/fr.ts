@@ -184,7 +184,7 @@ export const frRedesign: RedesignOverlay = {
       'session.slot.9': 'Basculer vers la discussion récente 9',
       'session.focusSearch': 'Rechercher des discussions',
       'session.togglePin': 'Épingler / désépingler la discussion actuelle',
-      'session.archive': 'Archiver la discussion actuelle',
+      'session.archive': 'Archiver la discussion survolée ou actuelle',
       'view.toggleSidebar': 'Basculer la barre latérale des discussions',
       'view.cycleSidebarGrouping': 'Changer le regroupement des discussions'
     }

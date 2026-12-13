@@ -32,7 +32,7 @@ export function isPortalFilterViewCustomized(
     effectivePortalOrdering(ordering) !== 'updated'
   )
 }
-function effectiveDotState(
+export function effectiveDotState(
   row: SessionInfo,
   dotStates: Readonly<Record<string, SessionDotState>>
 ): SessionDotState | undefined {

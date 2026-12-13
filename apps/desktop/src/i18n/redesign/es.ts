@@ -163,7 +163,7 @@ export const esRedesign: RedesignOverlay = {
       'session.slot.9': 'Cambiar al chat reciente 9',
       'session.focusSearch': 'Buscar chats',
       'session.togglePin': 'Fijar / desfijar chat actual',
-      'session.archive': 'Archivar el chat actual',
+      'session.archive': 'Archivar el chat señalado o el actual',
       'view.toggleSidebar': 'Alternar barra lateral de chats',
       'view.cycleSidebarGrouping': 'Cambiar la agrupación de chats'
     }

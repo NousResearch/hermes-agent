@@ -6,10 +6,12 @@ import {
   Fragment,
   type HTMLAttributes,
   type KeyboardEvent,
+  memo,
   type MouseEvent,
   type PointerEvent,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState
 } from 'react'
@@ -244,7 +246,7 @@ interface SimplifiedSessionListProps {
   /** Full non-archived session list used to recover parent context when only a branch matches search. */
   contextSessions?: readonly SessionInfo[]
   showAgent?: boolean
-  /** With `showAgent`: a row's project and agent, drawn on a second line under its title. */
+  /** A shared section's project and agent, drawn on a second line under the title. */
   identity?: (row: SessionInfo) => PinnedRowIdentity
   sessions: SessionInfo[]
   activeSessionId: string | null
@@ -704,6 +706,10 @@ function StoredSessionRow({
 
       if (rowEl) {
         releaseSubagentPopoverAnchor(rowEl)
+
+        if ($hoveredSessionRow.get()?.el === rowEl) {
+          $hoveredSessionRow.set(null)
+        }
       }
     }
   }, [])
@@ -1013,9 +1019,9 @@ function ProvisionalSessionRow({
   )
 }
 
-/** Every list row: an ordinary stored chat gets the full row, while a draft's
- *  provisional row stays a light, history-free placeholder. */
-function SessionRow(props: SessionRowProps) {
+// One Active list can hold the whole fleet. A focus change should only repaint the rows
+// whose selected flag changed; each stored row subscribes to its own live status.
+const SessionRow = memo(function SessionRow(props: SessionRowProps) {
   return props.row.provisional ? (
     <ProvisionalSessionRow
       onDeleteSession={props.onDeleteSession}
@@ -1026,7 +1032,7 @@ function SessionRow(props: SessionRowProps) {
   ) : (
     <StoredSessionRow {...props} />
   )
-}
+})
 
 /** Who owns the focused chat: the profile and connection a row must match to read as selected. */
 function focusedOwner(activeSessionId: string | null) {
@@ -1141,33 +1147,40 @@ export function SimplifiedSessionList({
     keys: []
   })
 
-  const allClusters = groupPortalBranches(sessions, {
-    contextSessions: props.contextSessions,
-    preserveOrder: Boolean(props.showAgent || props.searching),
-    searching: Boolean(props.searching)
-  })
+  const sharedSection = Boolean(props.identity || props.showAgent)
+  const allClusters = useMemo(
+    () =>
+      groupPortalBranches(sessions, {
+        contextSessions: props.contextSessions,
+        preserveOrder: sharedSection || Boolean(props.searching),
+        searching: Boolean(props.searching)
+      }),
+    [sessions, props.contextSessions, props.searching, sharedSection]
+  )
 
   // A search lists pinned matches first, then the rest. They are a partition of their own: a row
   // moves only among its partition, so no drag or Alt+arrow can land somewhere the pinned-first
   // order undoes. (A resting agent list holds no pinned chats — the Pinned section owns them — so
   // its first partition is empty and every row can still be dragged onto Pinned.)
   const partitionClusters = (clusters: PortalBranchCluster[]) =>
-    props.showAgent
+    sharedSection
       ? [clusters]
       : [
           clusters.filter(cluster => isPinned(cluster.parent)),
           clusters.filter(cluster => !isPinned(cluster.parent))
         ]
 
-  const orderedClusters = partitionClusters(allClusters).flat()
+  const orderedClusters = sharedSection ? allClusters : partitionClusters(allClusters).flat()
 
   // A search lists every match; otherwise the cap keeps the selected chats and chats with a live
   // turn unconditionally, and bounds extra unread rows (backend or client dot) so unread bursts
   // never swallow sibling agents.
   const foldAt = cap && !cap.showAll && !props.searching ? cap.limit + (cap.extra ?? 0) : null
-  const opened = orderedClusters
-    .filter(cluster => !isProvisionalCluster(cluster) && clusterRows(cluster).some(isRowSelected))
-    .map(cluster => sessionRowKey(cluster.parent))
+  const opened = cap
+    ? orderedClusters
+        .filter(cluster => !isProvisionalCluster(cluster) && clusterRows(cluster).some(isRowSelected))
+        .map(cluster => sessionRowKey(cluster.parent))
+    : []
 
   if (foldAt !== null) {
     const indexOf = storedClusterIndices(orderedClusters)
@@ -1199,10 +1212,11 @@ export function SimplifiedSessionList({
   const reorder = props.searching ? undefined : onReorder
 
   // Rows past the cap and in the other partition keep their places: only the moved ones trade slots.
-  const clusterByParentKey = new Map(orderedClusters.map(cluster => [sessionRowKey(cluster.parent), cluster]))
-  const byKey = new Map(orderedClusters.flatMap(cluster => clusterRows(cluster).map(row => [sessionRowKey(row), row])))
+  const byKey = new Map(reorder ? orderedClusters.map(({ parent }) => [sessionRowKey(parent), parent] as const) : [])
 
   const commit = (keys: string[]) => {
+    const clusterByParentKey = new Map(orderedClusters.map(cluster => [sessionRowKey(cluster.parent), cluster]))
+
     reorder?.(
       mergeVisibleReorder(
         orderedClusters.map(cluster => sessionRowKey(cluster.parent)),
@@ -1259,7 +1273,7 @@ export function SimplifiedSessionList({
     const keys = clusters.map(cluster => sessionRowKey(cluster.parent))
     // Draft rows are selectable but never arrangeable: they have no persisted
     // chat identity, so keyboard moves and drags may not name them.
-    const sortableKeys = keys.filter(key => !byKey.get(key)?.provisional)
+    const sortableKeys = reorder ? keys.filter(key => !byKey.get(key)?.provisional) : []
     const sortableIndex = new Map(sortableKeys.map((key, index) => [key, index]))
     // The unpinned chats of an agent's list can also be carried onto Pinned, even a lone one; and
     // a pinned chat can be carried back out of Pinned, so a lone pinned one is draggable too.

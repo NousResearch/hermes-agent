@@ -241,7 +241,7 @@ function resolveAgentProjectSessions(
     optimisticMap?: Readonly<Record<string, string | null | undefined>>
     owner?: AgentSidebarOwner
   }
-): { looseCount: number; map: Map<string, string | null> } {
+): Map<string, string | null> {
   const map = new Map<string, string | null>()
 
   for (const row of agentSessions) {
@@ -273,27 +273,18 @@ function resolveAgentProjectSessions(
     }
   }
 
-  const loose: SessionInfo[] = []
-
   for (const row of agentSessions) {
-    let pid = map.get(row.id) ?? null
-
-    if (!pid && row.project_id !== '') {
+    if (!map.get(row.id) && row.project_id !== '') {
       const parentId = forkParentId(row)
       const inherited = parentId ? byId.get(parentId) : undefined
 
       if (inherited) {
-        pid = inherited
         map.set(row.id, inherited)
       }
     }
-
-    if (!pid) {
-      loose.push(row)
-    }
   }
 
-  return { looseCount: countPortalTopLevelClusters(loose), map }
+  return map
 }
 
 function countExpandedProjectRows(
@@ -340,7 +331,7 @@ function measureAgentChats(params: {
   expandedProjects: Record<string, boolean>
   activeConnection: string | null
   activeProfile: string | null
-  /** Chats the Pinned section owns: an agent's resting list, and its cap, leaves them out. */
+  /** Chats already shown above the agents do not spend an agent's rows or cap. */
   pinnedKeys: ReadonlySet<string>
 }) {
   const machineIds = new Set(params.agents.agents.map(a => a.connectionId))
@@ -365,14 +356,13 @@ function measureAgentChats(params: {
     const rawAgentSessions = agentRows.filter(row => !row.provisional)
     const backendSupportsProjectId = ownerSupportsProjectMembership(owner, rawAgentSessions, params.backendSupport)
     const allAgentSessionsById = new Map(rawAgentSessions.map(row => [row.id, row]))
-    // Pinned chats live in the Pinned section alone: they never spend an agent's rows or its cap.
-    const agentSessions = rawAgentSessions.filter(row => !params.pinnedKeys.has(sessionRowKey(row)))
-    const resolved = resolveAgentProjectSessions(agentProjects, agentSessions, backendOwnerMap, {
+    // Resolve before partitioning: a branch and its parent can sit in different sections.
+    const resolved = resolveAgentProjectSessions(agentProjects, rawAgentSessions, backendOwnerMap, {
       backendSupportsProjectId,
       optimisticMap: params.optimisticMap,
       owner
     })
-    resolvedProjectsByAgent.set(agentKey(agent), resolved.map)
+    resolvedProjectsByAgent.set(key, resolved)
 
     if (!isOpen) {
       collapsedAgentCount += 1
@@ -381,10 +371,11 @@ function measureAgentChats(params: {
 
     provisionalRowsOverhead += agentRows.length - rawAgentSessions.length
 
+    const agentSessions = rawAgentSessions.filter(row => !params.pinnedKeys.has(sessionRowKey(row)))
     const projectCounts = new Map<string, number>()
 
     for (const project of agentProjects.projects) {
-      const loaded = agentSessions.filter(row => !row.provisional && resolved.map.get(row.id) === project.id)
+      const loaded = agentSessions.filter(row => resolved.get(row.id) === project.id)
       const view = mergePortalProjectView({
         agentProjects,
         allAgentSessionsById,
@@ -411,12 +402,12 @@ function measureAgentChats(params: {
     projectRowsOverhead += countExpandedProjectRows(
       activePortalProjects(agentProjects.projects),
       params.expandedProjects,
-      resolved.map,
+      resolved,
       projectCounts
     )
     openAgents.push({
       key,
-      count: resolved.looseCount,
+      count: countPortalTopLevelClusters(agentSessions.filter(row => !resolved.get(row.id))),
       showAll: false,
       active: agent.connectionId === params.activeConnection && agent.profile === params.activeProfile
     })
@@ -459,36 +450,6 @@ function buildAgentChatLimits(
     openAgents: measured.openAgents,
     pinnedRows: layout.pinnedRows
   })
-}
-
-/** A pinned chat's second line: its agent, and the project that agent's own list files it under —
- *  for a branch with no project of its own, its parent's (resolveAgentProjectSessions). */
-function pinnedRowIdentity(params: {
-  agentOf: ReturnType<typeof sessionAgentIdentity>
-  allProjects: ReturnType<typeof $portalAgentProjects.get>
-  backendOwnersByAgent: ReadonlyMap<string, ReadonlyMap<string, string>>
-  backendSupport: Readonly<Record<string, boolean>>
-  optimisticMap: Readonly<Record<string, string | null | undefined>>
-  sessionsByAgent: ReadonlyMap<string, readonly SessionInfo[]>
-}) {
-  return (row: SessionInfo): PinnedRowIdentity => {
-    const agent = params.agentOf(row)
-    const owner = { connectionId: agent.connectionId, profile: agent.profile }
-    const key = agentSidebarKey(owner)
-    const agentProjects = agentPortalProjectsFor(params.allProjects, owner)
-    const projectOf = (session: SessionInfo) =>
-      resolvePortalProjectForSession(agentProjects, session, params.backendOwnersByAgent.get(key), {
-        backendSupportsProjectId: ownerSupportsProjectMembership(owner, [session], params.backendSupport),
-        optimistic: params.optimisticMap[portalOptimisticKey(owner, session.id)]
-      })
-    const parentId = row.project_id === '' ? undefined : forkParentId(row)
-    const parent = parentId
-      ? params.sessionsByAgent.get(key)?.find(s => s.id === parentId || s._lineage_root_id === parentId)
-      : undefined
-    const projectId = projectOf(row) ?? (parent ? projectOf(parent) : null)
-
-    return { agent, project: agentProjects.projects.find(project => project.id === projectId) ?? null }
-  }
 }
 
 export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
@@ -546,7 +507,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
   const chatOrder = useStore($portalAgentChatOrder)
   const compactDensity = useStore($portalDensity) === 'compact'
-  const pinnedAgent = useMemo(() => sessionAgentIdentity(agents.agents, agents.owner), [agents])
+
   // Session-only stepped expansion (+10 per click) so one lookup never permanently blows up the sidebar.
   const [extraChatsByAgent, setExtraChatsByAgent] = useState<Record<string, number>>({})
   const allProjects = useStore($portalAgentProjects)
@@ -595,6 +556,17 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       removedSessionIds
     ]
   )
+  const identity = useMemo(() => {
+    const agentOf = sessionAgentIdentity(agents.agents, agents.owner)
+
+    return (row: SessionInfo): PinnedRowIdentity => {
+      const agent = agentOf(row)
+      const projectId = agentChats.resolvedProjectsByAgent.get(agentSidebarKey(agent))?.get(row.id)
+      const { projects } = agentPortalProjectsFor(allProjects, agent)
+
+      return { agent, project: projects.find(project => project.id === projectId) ?? null }
+    }
+  }, [agents, agentChats.resolvedProjectsByAgent, allProjects])
   // Grouping every session by owner once per list beats rescanning `all` inside each agent card.
   const allSessionIdsByOwner = useMemo(() => {
     const byOwner = new Map<string, string[]>()
@@ -758,15 +730,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       screenChromePx: layoutMetrics.screenChromePx,
       sectionsHeight: layoutMetrics.sectionsHeight
     })
-    const identity = pinnedRowIdentity({
-      agentOf: pinnedAgent,
-      allProjects,
-      backendOwnersByAgent,
-      backendSupport,
-      optimisticMap,
-      sessionsByAgent: agents.sessionsByAgent
-    })
-
     return (
       <>
         {nothingFound && (

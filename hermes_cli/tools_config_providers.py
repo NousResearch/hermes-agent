@@ -467,7 +467,9 @@ def _managed_provider_active(provider: dict, config: dict, managed_feature: str,
     for marker, section, key in _MANAGED_SELECTION_KEYS:
         if _has_marker(provider, marker):
             current = cfg_get(config, section, key)
-            return feature.managed_by_nous and current in {provider[marker], NOUS_MANAGED_PROVIDER}
+            # An unset stt.provider runs the managed route whenever it is managed (signed in).
+            unset_stt = section == "stt" and not current
+            return feature.managed_by_nous and (unset_stt or current in {provider[marker], NOUS_MANAGED_PROVIDER})
     return feature.managed_by_nous
 
 

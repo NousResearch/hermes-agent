@@ -45,6 +45,7 @@ def _sign_in_to_nous(monkeypatch):
     import tools.managed_tool_gateway as gateway
 
     monkeypatch.setattr(nous_account, "get_nous_portal_account_info", lambda *a, **k: _Account())
+    monkeypatch.setattr("hermes_cli.nous_subscription.get_nous_portal_account_info", lambda *a, **k: _Account())
     monkeypatch.setattr(gateway, "read_nous_access_token", lambda: "nous-token")
     monkeypatch.setattr(gateway, "peek_nous_access_token", lambda: "nous-token")
     monkeypatch.setattr(gateway, "build_vendor_gateway_url", lambda vendor: f"https://{vendor}.gateway.test")
@@ -81,3 +82,16 @@ def test_explicit_pick_wins_over_the_default(home, monkeypatch):
     stt = _stt_config()
     assert tr.auto_stt_provider(stt) is None
     assert tr._action_provider(stt) == "groq"
+
+
+def test_hermes_tools_marks_the_row_the_default_runs(home, monkeypatch):
+    """`hermes tools` cursor = what an unset provider runs: Nous when signed in, else Local Whisper."""
+    from hermes_cli.config import load_config
+    from hermes_cli.tools_config import TOOL_CATEGORIES
+    from hermes_cli.tools_config_providers import _detect_active_provider_index
+
+    rows = TOOL_CATEGORIES["stt"]["providers"]
+    assert rows[_detect_active_provider_index(rows, load_config())].get("stt_provider") == "local"
+    _sign_in_to_nous(monkeypatch)
+    assert rows[_detect_active_provider_index(rows, load_config())].get("managed_nous_feature") == "stt"
+

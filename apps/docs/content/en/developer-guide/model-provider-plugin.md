@@ -325,6 +325,8 @@ meaning says otherwise.
 | `request_rejection_hint()` | User-facing lines for an endpoint's hard rejection of any route | `()` |
 | `external_auth_evidence()` | Subprocess-free `(verified, source)` login evidence for an external CLI | `None` (binary resolves) |
 | `missing_credentials_hint()` | One sentence appended to every "No usable credentials found" message (runtime resolution, CLI and Desktop readiness), e.g. the provider's sign-in command | `None` |
+| `missing_command_hint()` | External-process providers: the next step when `process_command` resolves nowhere (chat replies, `hermes model`), e.g. the CLI's install command; pure | `None` ("Install it") |
+| `login_env()` | External-process providers: env assignments the CLI's own sign-in needs for this profile's login (e.g. its config directory); sign-in hints show them before the binary and `hermes model` runs the login with them; pure | `{}` |
 | `responses_replay_item_ids` | Replayed Responses `message` items keep their `id` | `True` |
 | `responses_prompt_cache_key` | The Responses body carries `prompt_cache_key` | `True` |
 | `responses_issuer_kind` | Persisted issuer stamp for encrypted reasoning minted here | `""` (URL-derived) |

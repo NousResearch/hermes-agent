@@ -55,3 +55,18 @@ def test_a_credential_failure_still_offers_the_key_fix():
     _, surface = _surface(AuthError("API key rejected", provider="openrouter", code="invalid_api_key"), Platform.LOCAL)
 
     assert (surface["layer"], surface["code"]) == ("auth", "auth_permanent")
+
+
+def test_a_missing_provider_cli_names_its_install_step_in_a_chat_not_a_sign_in():
+    """A messaging chat on an external-process provider whose CLI isn't installed on the gateway host gets the
+    resolver's install sentence; "use /login" can't fix a missing binary (hermes-agent#150427)."""
+    from gateway.config import Platform
+    from hermes_cli.auth import AuthError
+
+    reason = "Vendor CLI needs the `vendor` command, and Hermes can't find it. Install Vendor, then try again."
+    wrapped = RuntimeError("resolution failed")
+    wrapped.__cause__ = AuthError(reason, provider="vendor-cli", code="missing_external_process_cli")
+    from gateway.run_turn_runner import _resolution_failure_reply
+
+    text, _, retryable = _resolution_failure_reply(wrapped, Platform.TELEGRAM)
+    assert text == f"⚠️ {reason}" and "/login" not in text and retryable is False

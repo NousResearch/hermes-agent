@@ -74,6 +74,27 @@ def external_process_command_and_path(profile) -> tuple[str, Optional[str]]:
     return default, fallback
 
 
+def missing_command_message(profile, provider_id: str) -> str:
+    """The refusal when an external-process provider's CLI resolves nowhere: what is missing, then the
+    next step (the profile's own install sentence when it declares one). A pinned override that points
+    nowhere is named, because unsetting it is part of the fix."""
+    from hermes_constants import display_hermes_home
+
+    label = str(getattr(profile, "display_name", "") or provider_id)
+    default = str(getattr(profile, "process_command", "") or "") or "(none configured)"
+    env_vars = tuple(getattr(profile, "process_command_env_vars", ()) or ())
+    stale = next(((var, os.getenv(var, "").strip()) for var in env_vars if os.getenv(var, "").strip()), None)
+    hint = profile.missing_command_hint() if callable(getattr(profile, "missing_command_hint", None)) else None
+    if not hint:
+        hint = (f"Install it, or set {env_vars[0]} to its full path, then try again." if env_vars
+                else "Install it, then try again.")
+    if stale:
+        var, value = stale
+        return (f"{var} points at {value}, which isn't there, and Hermes can't find `{default}` either. "
+                f"Remove {var} from {display_hermes_home()}/.env (or point it at the new path). {hint}")
+    return f"{label} needs the `{default}` command, and Hermes can't find it. {hint}"
+
+
 def external_process_launch_env_names() -> frozenset[str]:
     """Env names that choose an external-process provider's executable or argv, from every registered
     profile's ``process_command_env_vars`` and ``process_args_env_var``: executable authority, so the

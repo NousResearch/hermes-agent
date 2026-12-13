@@ -244,6 +244,12 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # Nothing is selected, so the generic "use /login" reply misleads a named profile whose login
         # is shared but whose provider choice is its own: the resolver's sentence names the fix (#88609).
         return f"⚠️ {no_provider}", auth_permanent, False
+    missing_cli = next((link for link in _cause_chain(exc)
+                        if isinstance(link, AuthError) and link.code == "missing_external_process_cli"), None)
+    if missing_cli is not None:
+        # The provider's CLI isn't installed where the gateway runs (or a pinned path points nowhere): no sign-in
+        # fixes that, and the resolver's sentence names the install step the provider declares.
+        return f"⚠️ {missing_cli}", auth_permanent, False
     if isinstance(exc, AuthorityRefusal) and exc.reason == 'launch_credentials_unavailable':
         # The session's launch key is gone (a restart revoked a CLI --api-key, a route key changed):
         # the shared refusal copy names /new, never a resend.

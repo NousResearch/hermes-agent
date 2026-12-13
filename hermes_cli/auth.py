@@ -2221,12 +2221,11 @@ def resolve_external_process_provider_credentials(provider_id: str, *, login: Li
             f"Provider '{provider_id}' is not an external-process provider.",
             provider=provider_id, code="invalid_provider")
 
-    command, args, base_url, resolved_command, command_env_vars = _external_process_spec(pconfig)
+    command, args, base_url, resolved_command, _ = _external_process_spec(pconfig)
     if not resolved_command and not base_url.startswith("acp+tcp://"):
-        _hint = " or set " + "/".join(command_env_vars) if command_env_vars else ""
-        raise AuthError(
-            f"Could not find the '{provider_id}' CLI command "
-            f"'{command or '(none configured)'}'. Install it{_hint}.", provider=provider_id, code="missing_external_process_cli")
+        from hermes_cli.auth_external_process import missing_command_message
+        raise AuthError(missing_command_message(_credential_profile(provider_id), provider_id),
+                        provider=provider_id, code="missing_external_process_cli")
     # api_key names the pooled login (`hermes auth add <provider>`), else it is a placeholder keyed on the provider id.
     from agent.credential_pool_plugin import external_process_login
     pooled = external_process_login(provider_id, mode=login)  # raises when every pooled login is out

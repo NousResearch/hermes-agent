@@ -532,22 +532,26 @@ def declared_login_command(profile: Any) -> str:
 
     command, resolved = external_process_command_and_path(profile)
     binary = resolved or command
-    return render_login_command([binary, *(str(part) for part in login_args)]) if binary else ""
+    login_env = profile.login_env() if callable(getattr(profile, "login_env", None)) else {}
+    return render_login_command([binary, *(str(part) for part in login_args)], env=login_env) if binary else ""
 
 
-def render_login_command(argv: list[str]) -> str:
-    """``argv`` as one line a user can paste into their shell, or "" when no single line would run."""
+def render_login_command(argv: list[str], env: Optional[dict] = None) -> str:
+    """``argv`` (after ``env`` assignments) as one line a user can paste into their shell, or "" when no
+    single line would run."""
     import sys
 
     if sys.platform == "win32":
-        # No POSIX quotes on Windows, and a quoted path runs in cmd.exe but not PowerShell (it needs `&`): keep the fallback.
+        # No POSIX quotes on Windows, and a quoted path runs in cmd.exe but not PowerShell (it needs `&`): keep
+        # the fallback. Neither shell takes a `NAME=value cmd` prefix either.
         import subprocess
 
         line = subprocess.list2cmdline(argv)
-        return "" if line.startswith('"') else line
+        return "" if line.startswith('"') or env else line
     import shlex
 
-    return shlex.join(argv)
+    prefix = "".join(f"{name}={shlex.quote(str(value))} " for name, value in (env or {}).items())
+    return prefix + shlex.join(argv)
 
 
 def external_cli_relogin_command(slug: str) -> str:
@@ -602,6 +606,11 @@ def nonretryable_copy(
     ``agent`` is the turn's agent: a sign-in it sent (a Claude Code login on Anthropic) gets the
     re-login copy even when the provider sits on the API-keys tab (#158828)."""
     label = provider_label_for(provider)
+    display = (getattr(classified, "error_context", None) or {}).get("display_message")
+    if isinstance(display, str) and display.strip():
+        # The provider worded the refusal and its next step itself (a CLI plugin naming the exact install or
+        # sign-in command for THIS profile's login): shown as is, so every surface says what the provider says.
+        return display.strip()
     if getattr(classified, "is_auth", False):
         from agent.error_surface import auth_kind
 

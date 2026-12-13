@@ -14,6 +14,8 @@ import { $boardSlug, bindApi } from './api'
 import { BoardSwitcher } from './board-switcher'
 import { KANBAN_LOCALES } from './i18n'
 
+vi.mock('./workspace-tabs-available', () => ({ workspaceTabsAvailable: () => false }))
+
 vi.mock('./api', async importOriginal => ({
   ...(await importOriginal<typeof KanbanApi>()),
   fetchBoards: vi.fn(async () => ({

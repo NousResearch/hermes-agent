@@ -33,6 +33,7 @@ import {
 import { $boardSlug, bindApi, boardKey, fetchBoard, useKanbanScope } from './api'
 import { KanbanBoardPage } from './board'
 import { KANBAN_LOCALES } from './i18n'
+import { installPinnedWorkspaceTabs, PinnedWorkspaceSync } from './pinned-workspace'
 import { $newTaskLane, useKanban } from './ui'
 
 // Live "N running / ready" pill — one glance at fleet activity from anywhere,
@@ -86,6 +87,7 @@ const plugin: HermesPlugin = {
   register(ctx) {
     ctx.i18n.register(KANBAN_LOCALES)
     ctx.onDispose(bindApi(ctx.rest, ctx.storage, ctx.socket, { os: ctx.os, t: ctx.i18n.t }))
+    ctx.onDispose(installPinnedWorkspaceTabs())
 
     // The plugin command pattern: ONE action id (`kanban.newTask`) wired into
     // two areas — a keybind (dispatch + rebindable panel row) and a palette row
@@ -116,6 +118,12 @@ const plugin: HermesPlugin = {
         area: STATUSBAR_AREAS.right,
         order: 80,
         render: () => <KanbanCount />
+      },
+      {
+        id: 'pinned-sync',
+        area: STATUSBAR_AREAS.right,
+        order: 81,
+        render: () => <PinnedWorkspaceSync />
       }
     ])
 

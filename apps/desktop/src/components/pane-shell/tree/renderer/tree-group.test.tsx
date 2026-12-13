@@ -203,6 +203,34 @@ describe('TreeGroup', () => {
       expect(container!.querySelector('[data-zone-tabstrip]')).toBeNull()
     })
 
+    it('does not fold a tab the user opened into the page-header tray', () => {
+      mountCrowdedStrip(800)
+      act(() => {
+        registry.register({
+          area: 'panes',
+          id: 'terminal',
+          title: 'Kanban',
+          data: {
+            placement: 'main',
+            headerVeto: true,
+            headerContent: () => <button type="button">Board picker</button>
+          },
+          render: () => <div>Board content</div>
+        })
+        registry.register({
+          area: 'panes',
+          id: 'terminal-2',
+          title: 'Contable',
+          data: { placement: 'main', tabPeer: true },
+          render: () => <div>Contable</div>
+        })
+      })
+
+      expect(container!.querySelector('[data-panel-page-header]')).toBeNull()
+      expect(container!.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+      expect(container!.querySelector('[data-tree-tab="terminal-2"]')).not.toBeNull()
+    })
+
     it('keeps a fixed drag handle outside the tablist when tabs share the titlebar', () => {
       const { handles } = mountCrowdedStrip(800)
       const fixed = handles.filter(handle => !handle.closest('[role="tablist"]') && handle.style.width !== '')

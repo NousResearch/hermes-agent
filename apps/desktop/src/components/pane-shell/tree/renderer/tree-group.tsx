@@ -761,6 +761,10 @@ export function TreeGroup({
   })
 
   const pageHeader = paneChrome(active).headerContent
+  // A page header is one tab. That tab is max-w-48, so anything the page
+  // stacks inside it (pinned boards) collapses into a single chip tray.
+  // A tab the user opened stays a sibling in the real strip instead.
+  const pageOwnsRow = Boolean(pageHeader) && !shown.some(id => id !== activeId && paneChrome(paneFor(id)).tabPeer)
 
   // What the strip's "+" makes. The pane you are LOOKING AT answers first (a
   // Browser tab makes another Browser, even stacked into the chat strip), then
@@ -998,7 +1002,7 @@ export function TreeGroup({
             <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-left, 100%)' }} />
           )}
           {headerLeading}
-          {pageHeader && headerVisible ? (
+          {pageHeader && pageOwnsRow && headerVisible ? (
             <ZonePageHeader belowControls={tabsBelowControls} render={pageHeader} />
           ) : headerVisible && stripShown && compactTabs ? (
             <CompactZoneTabs

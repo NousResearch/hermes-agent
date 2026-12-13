@@ -40,6 +40,9 @@ export function openPluginWorkspace(id: string, options: PluginWorkspaceOptions)
       headerVeto: options.headerVeto,
       minWidth: options.minWidth ?? '22rem',
       placement: inToolPanel ? 'right' : 'main',
+      // A page veto hides the strip and paints one page-header tab. This
+      // pane is a tab the user opened; it stays in the strip beside that page.
+      tabPeer: true,
       tabLead: options.tabLead,
       uncloseable: options.uncloseable
     },

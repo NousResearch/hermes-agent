@@ -118,8 +118,13 @@ interface PaneChrome extends PaneSizing {
   tabDrag?: (event: React.PointerEvent<HTMLElement>, onTap: () => void) => boolean
   /** Suppress the zone header while THIS pane is active — full-page views
    *  (artifacts/skills/plugin pages) are not tab-able surfaces. The flag is
-   *  live: the workspace contribution re-registers it on route changes. */
+   *  live: the workspace contribution re-registers it on route changes.
+   *  A sibling with `tabPeer` still keeps the strip: the page declines to be
+   *  a tab, it does not hide tabs the user opened. */
   headerVeto?: boolean
+  /** This pane is a tab the user opened (`host.openWorkspace`). A page veto
+   *  must not swallow it into the page-header row. */
+  tabPeer?: boolean
   /** Page-owned controls in the panel's normal tab-header space. */
   headerContent?: () => React.ReactNode
   /** A lead NODE for this pane's TAB, rendered before the label. A session

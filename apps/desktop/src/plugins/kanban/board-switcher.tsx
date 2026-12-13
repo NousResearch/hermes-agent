@@ -59,6 +59,7 @@ import { PinnedBoardTabs } from './pinned-board-tabs'
 import { runExportBoardFlow, runImportBoardFlow } from './transfer'
 import type { BoardMeta, KanbanAgentProject } from './types'
 import { errText, FIELD_LABEL, useKanban } from './ui'
+import { workspaceTabsAvailable } from './workspace-tabs-available'
 
 const NO_PROJECT = '__none__'
 const NO_CHOICE: BoardProjectChoice = { id: '', profile: '' }
@@ -503,7 +504,9 @@ export function BoardSwitcher() {
           )}
         </DropdownMenuContent>
       </DropdownMenu>
-      <PinnedBoardTabs boards={boards.boards} currentSlug={currentSlug} serverCurrent={boards.current} />
+      {workspaceTabsAvailable() ? null : (
+        <PinnedBoardTabs boards={boards.boards} currentSlug={currentSlug} serverCurrent={boards.current} />
+      )}
       <NewBoardDialog onClose={() => setAdding(false)} open={adding} />
       <RenameBoardDialog board={renameFor} onClose={() => setRenameFor(null)} />
       <BoardSettingsDialog board={settingsFor} onClose={() => setSettingsFor(null)} />

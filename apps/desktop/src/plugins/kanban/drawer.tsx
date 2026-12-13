@@ -57,6 +57,7 @@ import {
   uploadAttachment,
   useKanbanScope
 } from './api'
+import { useScopedBoard } from './board-scope'
 import { ModelOverrideField, overridePatch } from './model-override'
 import {
   type Diagnostic,
@@ -585,10 +586,11 @@ function AttachmentsSection({
 // layout jump when it runs.
 function EstimateSection({ id }: { id: string }) {
   const k = useKanban()
+  const board = useScopedBoard()
   const [result, setResult] = useState<null | TaskEstimate>(null)
 
   const est = useMutation({
-    mutationFn: () => estimateTask(id),
+    mutationFn: () => estimateTask(id, board),
     onError: err => host.notify({ kind: 'error', message: errText(err) }),
     onSuccess: r => {
       if (r.ok) {
@@ -845,12 +847,14 @@ export function TaskDrawer({
   const k = useKanban()
   const qc = useQueryClient()
   const scope = useKanbanScope()
-  const slug = useValue($boardSlug)
+  const board = useScopedBoard()
+  const selected = useValue($boardSlug)
+  const slug = board ?? selected
 
   // Socket-invalidated (bindApi); the interval is only the socketless heartbeat.
   const { data: detail, error } = useQuery({
     enabled: query => !!id && routedToScope(query),
-    queryFn: () => fetchTask(id!),
+    queryFn: () => fetchTask(id!, board),
     queryKey: taskKey(scope, slug, id ?? ''),
     refetchInterval: 30_000
   })
@@ -861,7 +865,7 @@ export function TaskDrawer({
 
   const { data: log } = useQuery({
     enabled: query => !!id && routedToScope(query),
-    queryFn: () => fetchLog(id!),
+    queryFn: () => fetchLog(id!, board),
     queryKey: logKey(scope, slug, id ?? ''),
     refetchInterval: running ? 3_000 : 15_000
   })
@@ -874,7 +878,7 @@ export function TaskDrawer({
   // Optimistic status change against the task cache; rolls back + toasts on a
   // rejected transition (the backend enforces the workflow).
   const moveMut = useMutation({
-    mutationFn: (status: string) => patchTask(id!, { status }),
+    mutationFn: (status: string) => patchTask(id!, { status }, board),
     onMutate: async status => {
       await qc.cancelQueries({ queryKey: taskKey(scope, slug, id!) })
       const previous = qc.getQueryData<KanbanTaskDetail>(taskKey(scope, slug, id!))
@@ -905,7 +909,7 @@ export function TaskDrawer({
     )
 
   const commentMut = useMutation({
-    mutationFn: (body: string) => addComment(id!, body),
+    mutationFn: (body: string) => addComment(id!, body, board),
     onError: err => host.notify({ kind: 'error', message: errText(err) }),
     onSuccess: invalidate
   })
@@ -915,8 +919,8 @@ export function TaskDrawer({
   // replacement for the block → comment → unblock dance.
   const requeueMut = useMutation({
     mutationFn: async (body: string) => {
-      await addComment(id!, body)
-      await reclaimTask(id!)
+      await addComment(id!, body, board)
+      await reclaimTask(id!, board)
     },
     onError: err => host.notify({ kind: 'error', message: errText(err) }),
     onSuccess: () => {
@@ -927,11 +931,15 @@ export function TaskDrawer({
 
   const uploadMut = useMutation({
     mutationFn: async (file: File) =>
-      uploadAttachment(id!, {
-        bytes: await file.arrayBuffer(),
-        contentType: file.type || undefined,
-        filename: file.name
-      }),
+      uploadAttachment(
+        id!,
+        {
+          bytes: await file.arrayBuffer(),
+          contentType: file.type || undefined,
+          filename: file.name
+        },
+        board
+      ),
     onError: err => host.notify({ kind: 'error', message: errText(err) }),
     onSuccess: invalidate
   })
@@ -1014,13 +1022,15 @@ export function TaskDrawer({
                       {k.copyTitle}
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem onSelect={mutate(() => patchTask(task.id, { status: 'archived' }), onClose)}>
+                    <DropdownMenuItem
+                      onSelect={mutate(() => patchTask(task.id, { status: 'archived' }, board), onClose)}
+                    >
                       <Codicon name="archive" size="0.85rem" />
                       {k.archive}
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       className="text-destructive"
-                      onSelect={mutate(() => deleteTask(task.id), onClose)}
+                      onSelect={mutate(() => deleteTask(task.id, board), onClose)}
                     >
                       <Codicon name="trash" size="0.85rem" />
                       {k.delete}
@@ -1061,10 +1071,10 @@ export function TaskDrawer({
                     <Section label={k.diagnosticsN(task.diagnostics.length)}>
                       <Diagnostics
                         items={task.diagnostics}
-                        onReclaim={() => void mutate(() => reclaimTask(task.id))()}
+                        onReclaim={() => void mutate(() => reclaimTask(task.id, board))()}
                         onUnblock={() =>
                           void mutate(
-                            () => patchTask(task.id, { status: 'ready' }),
+                            () => patchTask(task.id, { status: 'ready' }, board),
                             () => host.notify({ kind: 'success', message: k.unblockedMessage(shortId(task.id)) })
                           )()
                         }
@@ -1074,7 +1084,7 @@ export function TaskDrawer({
 
                   <DescriptionSection
                     body={task.body}
-                    onSave={body => void mutate(() => patchTask(task.id, { body }))()}
+                    onSave={body => void mutate(() => patchTask(task.id, { body }, board))()}
                   />
 
                   {task.result && (
@@ -1103,7 +1113,7 @@ export function TaskDrawer({
                 <MetaRow label={k.assignee}>
                   <AssigneeMenu
                     current={task.assignee}
-                    onReassign={profile => void mutate(() => reassignTask(task.id, profile))()}
+                    onReassign={profile => void mutate(() => reassignTask(task.id, profile, board))()}
                   />
                 </MetaRow>
                 {typeof task.priority === 'number' && (
@@ -1146,7 +1156,7 @@ export function TaskDrawer({
                 )}
                 <MetaRow label={k.model}>
                   <ModelOverrideField
-                    onChange={next => void mutate(() => patchTask(task.id, overridePatch(next)))()}
+                    onChange={next => void mutate(() => patchTask(task.id, overridePatch(next), board))()}
                     value={{
                       effort: task.reasoning_effort ?? '',
                       model: task.model_override ?? '',

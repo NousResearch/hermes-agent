@@ -2,22 +2,20 @@
 
 import threading
 
-from tools.skills_hub_models import SkillMeta, SkillSource
-from tools.skills_hub_search import unified_search
+from tools.skills_hub_models import SkillMeta, SkillSource, _dedupe_by_trust
+from tools.skills_hub_search import parallel_search_sources
 
 
 class _Source(SkillSource):
-    def __init__(self, source_id, meta, *, wait_for=None, done=None):
-        self._id, self._meta, self._wait_for, self._done = source_id, meta, wait_for, done
+    def __init__(self, source_id, meta, release=None):
+        self._id, self._meta, self._release = source_id, meta, release
 
     def source_id(self):
         return self._id
 
     def search(self, query, limit=10):
-        if self._wait_for is not None:
-            assert self._wait_for.wait(10), "the other source never answered"
-        if self._done is not None:
-            self._done.set()
+        if self._release is not None:
+            assert self._release.wait(10), "the other source was never collected"
         return [self._meta]
 
     def fetch(self, identifier):
@@ -32,10 +30,17 @@ def test_equal_trust_tie_keeps_the_earlier_source_even_when_it_answers_last():
         return SkillMeta(name="skill", description=description, source=source,
                          identifier="shared/skill", trust_level="community")
 
-    b_answered = threading.Event()
-    first = _Source("a", meta("a", "from A"), wait_for=b_answered)
-    second = _Source("b", meta("b", "from B"), done=b_answered)
+    # ``a`` answers only once the collector has taken ``b``'s results (its progress callback).
+    b_collected = threading.Event()
+    sources: list[SkillSource] = [_Source("a", meta("a", "from A"), release=b_collected),
+                                  _Source("b", meta("b", "from B"))]
 
-    results = unified_search("skill", [first, second])
+    def on_source_done(source_id, _count):
+        if source_id == "b":
+            b_collected.set()
 
-    assert [r.description for r in results] == ["from A"]
+    results, counts, timed_out = parallel_search_sources(sources, query="skill", on_source_done=on_source_done)
+
+    assert counts == {"a": 1, "b": 1} and timed_out == []
+    assert [r.description for r in results] == ["from A", "from B"]
+    assert [r.description for r in _dedupe_by_trust(results)] == ["from A"]

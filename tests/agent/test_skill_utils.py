@@ -338,6 +338,9 @@ def test_is_excluded_skill_path_without_root_ignores_the_absolute_prefix():
     # applies, a hidden ancestor alone does not exclude the skill.
     assert is_excluded_skill_path(Path("/Users/x/.local/share/external-skills/demo/SKILL.md")) is False
     assert is_excluded_skill_path(Path("/Users/x/.local/share/external-skills/node_modules/demo/SKILL.md")) is True
+    # The denylist still covers components above the anchor: a dependency tree that ships its own
+    # ``skills/`` dir stays excluded.
+    assert is_excluded_skill_path(Path("/home/u/.hermes/skills/tool/node_modules/pkg/skills/demo/SKILL.md")) is True
 
 
 def test_iter_skill_index_files_prunes_skill_support_dirs(tmp_path):

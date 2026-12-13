@@ -19,6 +19,7 @@ from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     EXCLUDED_SKILL_DIRS as _EXCLUDED_SKILL_DIRS,
     SKILL_SUPPORT_DIRS as _SKILL_SUPPORT_DIRS,
+    is_excluded_skill_dir,
     is_skill_support_path as _is_skill_support_path,
 )
 from tools.skills_tool_setup import (
@@ -67,7 +68,7 @@ def _walk_dir_tree_signature(
     skill_md_stamp: tuple[int, int, int, int] | None = None
     for entry in entries:
         entry_name = entry.name
-        if entry_name in _EXCLUDED_SKILL_DIRS:
+        if is_excluded_skill_dir(entry_name):
             continue
         with suppress(OSError):
             if entry_name == "SKILL.md":

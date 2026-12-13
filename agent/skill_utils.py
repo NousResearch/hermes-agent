@@ -42,24 +42,23 @@ def is_excluded_skill_dir(name: str) -> bool:
 
 def is_excluded_skill_path(path, *, root: Optional[Path] = None) -> bool:
     """True if *path* should be skipped by skill scanners (VCS/dependency/cache
-    dirs + support packages). Apply to every SKILL.md from a direct ``rglob``."""
-    path_obj = Path(path) if isinstance(path, Path) else Path(str(path))
+    dirs + support packages). Apply to every SKILL.md from a direct ``rglob``.
+
+    The denylist applies to every component; the hidden-dir rule only to components
+    below the skills root (*root*, else the nearest ``skills`` component), because
+    absolute paths carry hidden ancestors such as ``~/.hermes``."""
+    full = PurePath(str(path)).parts
     if root is not None:
         try:
-            parts = path_obj.relative_to(root).parts
+            below = PurePath(str(path)).relative_to(root).parts
         except ValueError:
-            parts = PurePath(str(path)).parts
+            below = () if PurePath(str(path)).is_absolute() else full
     else:
-        full = PurePath(str(path)).parts
-        # Absolute paths include the hidden home directory; only components below
-        # the nearest skills root are categories. Without a skills component the
-        # path may be an external skills dir under a hidden ancestor, so only the
-        # denylist applies there.
-        if "skills" in full:
-            parts = full[max(i for i, part in enumerate(full) if part == "skills") + 1:]
-        else:
-            return any(part in EXCLUDED_SKILL_DIRS for part in full) or is_skill_support_path(path, root=root)
-    return any(is_excluded_skill_dir(part) for part in parts[:-1]) or is_skill_support_path(path, root=root)
+        anchor = max((i for i, part in enumerate(full) if part == "skills"), default=None)
+        below = full[anchor + 1:] if anchor is not None else ()
+    return (any(part in EXCLUDED_SKILL_DIRS for part in full)
+            or any(part.startswith(".") for part in below[:-1])
+            or is_skill_support_path(path, root=root))
 
 
 def is_skill_support_path(path, *, root: Optional[Path] = None) -> bool:

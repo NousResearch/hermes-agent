@@ -89,6 +89,7 @@ import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings 
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
+import { SessionSettlementControl, settleRowKey } from './session-settlement-control'
 import { sessionRowKey } from './simplified-session-identity'
 import { WINDOW_ROWS_AT, WindowedRows } from './windowed-rows'
 
@@ -696,6 +697,7 @@ function StoredSessionRow({
   })
 
   const actions = {
+    settlementSession: row,
     archived: Boolean(row.archived),
     onArchive: () => props.onArchiveSession(row.id, row),
     onBranch: () => props.onBranchSession(row.id, row.profile, row),
@@ -868,10 +870,12 @@ function StoredSessionRow({
       data-dragging={sortable?.dragging || undefined}
       data-search-context-parent={searchContextParent ? 'true' : undefined}
       data-session-key={sessionRowKey(row)}
+      onKeyDownCapture={event => settleRowKey(event, row)}
       ref={sortable?.ref}
       style={sortable?.style}
     >
       {button}
+      {!ambiguous && <SessionSettlementControl className="portal-settle-action" row={row} />}
       {!ambiguous && (
         <Tooltip>
           <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>

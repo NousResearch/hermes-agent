@@ -333,6 +333,8 @@ class SessionRename(BaseModel):
     pinned: Optional[StrictBool] = None  # durable "keep" (Desktop pins); exempt from auto_archive
     # Read-state watermark (sessions.last_read_at): True = unread, False = read now, None = leave.
     unread: Optional[StrictBool] = None
+    settled: Optional[StrictBool] = None
+    auto_settle_before: Optional[float] = Field(None, gt=0, allow_inf_nan=False, strict=True)
     project_membership: Optional[ProjectMembershipEdit] = None
     profile: Optional[str] = None  # session owned by another profile (opens its state.db)
 

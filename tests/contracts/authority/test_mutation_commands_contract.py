@@ -27,9 +27,20 @@ VALID = [
     ("rename", {"title": "t"}, rt.Rename("t")),
     ("archive", {"archived": True}, rt.Archive(True)),
     ("sidebar", {"pinned": True, "unread": False}, rt.Sidebar(pinned=True, unread=False)),
+    ("sidebar", {"settled": True, "auto_settle_before": 100.0}, rt.Sidebar(settled=True, auto_settle_before=100.0)),
 ]
 
 INVALID = [
+    ("sidebar", {"auto_settle_before": 100.0}),
+    ("sidebar", {"settled": False, "auto_settle_before": 100.0}),
+    ("sidebar", {"settled": True, "auto_settle_before": float("nan")}),
+    ("sidebar", {"settled": True, "auto_settle_before": float("inf")}),
+    ("sidebar", {"settled": True, "auto_settle_before": True}),
+    ("sidebar", {"settled": True, "auto_settle_before": "100"}),
+    ("sidebar", {"settled": True, "auto_settle_before": -1.0}),
+    ("sidebar", {"settled": True, "auto_settle_before": 0.0}),
+    ("sidebar", {"settled": True, "auto_settle_before": 100.0, "pinned": True}),
+    ("rename", {"settled": True, "auto_settle_before": 100.0}),
     ("model", {"model": " "}), ("model", {"model": "m", "reasoning": "hgih"}), ("model", {"model": "m", "extra": "x"}),
     ("branch", {"through_message_id": 0}), ("branch", {"mcp_servers": {"fingerprint": 1}}), ("reasoning", {"effort": "loud"}),
     ("workspace", {"cwd": "  "}), ("edit_policy", {"policy": "never"}), ("compress", {"keep_last": 2}), ("compress", {"preview": 1}),

@@ -54,9 +54,11 @@ import {
 } from './chrome'
 import { shellOwnsPress } from './reorderable-list'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { SessionRowControls } from './session-row-controls'
 import { sessionRowDetails } from './session-row-details'
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
+import { settleRowKey } from './session-settlement-control'
 import { useProfilePrewarm } from './use-profile-prewarm'
 
 interface SidebarSessionRowProps extends React.ComponentProps<'div'> {
@@ -196,13 +198,8 @@ function SidebarSessionRowImpl({
     rowMeta.includes('cost') && cost >= 0.01 ? `$${cost.toFixed(2)}` : null
   ].filter(Boolean) as string[]
 
-  // Everything the Show menu puts after the title shares ONE right-aligned
-  // slot, in reading order: identity chips, then the figures. The kebab covers
-  // the END of that slot on hover, so only the last thing in it steps aside —
-  // with tokens and age both on you lose the age and keep the number you
-  // switched on, and a PR keeps its place (and its click) unless it IS the last
-  // thing. Chips used to render in the body instead, which left them stranded
-  // to the left of the kebab's own column: never flush right, never swapping.
+  // Identity chips and figures share the right-aligned metadata slot. Both
+  // actions follow in independent slots, preserving their pointer targets.
   const trailing: { key: string; node: React.ReactNode }[] = []
 
   if ((showProfile || pinnedProfile) && hasProfileTag) {
@@ -293,15 +290,17 @@ function SidebarSessionRowImpl({
     </SidebarRowLeadGlyph>
   ) : null
 
-  // The trailing metadata sits in normal flow and the kebab lifts out of it,
-  // so this cluster's intrinsic width IS the metadata's. In the one-line row
-  // it rides the shell's `auto` actions column and the title truncates
-  // against it. In the card it renders INSIDE the header row instead — the
-  // shell column would span the card's full height and shave every line,
-  // when only the header shares its line with the age and kebab.
+  // Keep card actions in its header; an outer shell slot would consume
+  // width from every line of the card.
+  const rowActions = {
+    archived: Boolean(session.archived), onArchive, onBranch, onDelete, onPin, onToggleUnread,
+    ownerRoute: sessionOwnerRouteFromRow(session), pinned: isPinned, profile: session.profile,
+    sessionId: session.id, settlementSession: session, title, unread
+  }
+
   const actionsNode = (
     <div
-      className="relative z-2 flex shrink-0 items-center justify-end gap-1"
+      className="relative z-2 flex min-w-0 shrink-0 items-center justify-end gap-1"
       data-row-actions
       // Radix renders the menu content in a portal, but React still bubbles its
       // events through this logical parent (#85163): in card (Inbox) mode this
@@ -314,67 +313,47 @@ function SidebarSessionRowImpl({
       // outside the row button via the shell's `actions` column).
       onClick={event => event.stopPropagation()}
       onPointerDown={event => event.stopPropagation()}
+      style={{ maxWidth: 'max(3.75rem, calc(100cqw - 3rem))' }}
     >
-      {trailing.map(({ key, node }, index) => (
-        <span
-          className={
-            chipEndsSlot && index === trailing.length - 1 ? cn('inline-flex justify-end', TAIL_HIDES) : undefined
-          }
-          key={key}
-        >
-          {node}
-        </span>
-      ))}
-      <SessionActionsMenu
-        archived={Boolean(session.archived)}
-        onArchive={onArchive}
-        onBranch={onBranch}
-        onDelete={onDelete}
-        onPin={onPin}
-        onToggleUnread={onToggleUnread}
-        ownerRoute={sessionOwnerRouteFromRow(session)}
-        pinned={isPinned}
-        profile={session.profile}
-        sessionId={session.id}
-        title={title}
-        unread={unread}
-      >
-        <Button
-          aria-label={r.sessionActions}
-          className={cn(
-            'size-5 rounded-[4px] bg-transparent text-transparent transition-colors duration-100 hover:bg-(--ui-control-active-background) hover:text-foreground focus-visible:bg-(--ui-control-active-background) focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground group-hover:text-(--ui-text-tertiary) [&_svg]:size-3.5!',
-            trailing.length > 0 && 'absolute right-0',
-            pr && KEBAB_YIELDS
-          )}
-          data-session-actions
-          size="icon"
-          variant="ghost"
-        >
-          <Codicon name="kebab-vertical" size="0.875rem" />
-        </Button>
-      </SessionActionsMenu>
+      {trailing.length > 0 && (
+        <div className="flex min-w-0 items-center gap-1 overflow-hidden">
+          {trailing.map(({ key, node }, index) => (
+            <span
+              className={
+                chipEndsSlot && index === trailing.length - 1 ? cn('inline-flex justify-end', TAIL_HIDES) : undefined
+              }
+              key={key}
+            >
+              {node}
+            </span>
+          ))}
+        </div>
+      )}
+      <SessionRowControls row={session}>
+        <SessionActionsMenu {...rowActions}>
+          <Button
+            aria-label={r.sessionActions}
+            className={cn(
+              'relative inset-auto size-7 rounded-[4px] focus-visible:ring-inset bg-transparent text-transparent transition-colors duration-100 hover:bg-(--ui-control-active-background) hover:text-foreground focus-visible:bg-(--ui-control-active-background) focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground group-hover:text-(--ui-text-tertiary) [&_svg]:size-3.5!',
+              pr && KEBAB_YIELDS
+            )}
+            data-session-actions
+            size="icon"
+            variant="ghost"
+          >
+            <Codicon name="kebab-vertical" size="0.875rem" />
+          </Button>
+        </SessionActionsMenu>
+      </SessionRowControls>
     </div>
   )
 
   return (
-    <SessionContextMenu
-      archived={Boolean(session.archived)}
-      onArchive={onArchive}
-      onBranch={onBranch}
-      onDelete={onDelete}
-      onPin={onPin}
-      onToggleUnread={onToggleUnread}
-      ownerRoute={sessionOwnerRouteFromRow(session)}
-      pinned={isPinned}
-      profile={session.profile}
-      sessionId={session.id}
-      title={title}
-      unread={unread}
-    >
+    <SessionContextMenu {...rowActions}>
       <SidebarRowShell
         actions={card ? undefined : actionsNode}
         className={cn(
-          'group row-hover relative',
+          'group row-hover relative [container-type:inline-size]',
           card && SIDEBAR_ROW_CARD_MIN_H,
           // Density-aware minimum heights for the inline (non-card) row: the
           // metadata / preview lines below need the extra rows (#68119).
@@ -394,6 +373,7 @@ function SidebarSessionRowImpl({
         )}
         data-glass-opaque={dragging ? '' : undefined}
         data-working={liveTurn ? 'true' : undefined}
+        onKeyDownCapture={event => settleRowKey(event, session)}
         // The row runs BOTH drags off one press, and each declines outside its
         // own region — so no timing/arbitration rule is needed and neither can
         // steal the other's gesture. Over the sidebar only the reorder has a

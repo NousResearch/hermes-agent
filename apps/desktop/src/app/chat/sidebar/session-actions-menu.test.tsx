@@ -170,6 +170,7 @@ vi.mock('@/store/session-color', () => ({
   $sessionColorOverrides: atom<Record<string, string>>({}),
   setSessionColorOverride: vi.fn()
 }))
+vi.mock('@/store/session-dot-state', () => ({ $sessionDotStateById: atom({}) }))
 vi.mock('@/store/session-states', () => ({
   $sessionStates: atom<Record<string, unknown>>({}),
   $sessionTiles: atom<unknown[]>([]),

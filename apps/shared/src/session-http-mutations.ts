@@ -22,7 +22,7 @@ export interface SessionMutationIdentity {
 /** True when the backend definitively rejected a session mutation (nothing was written). Any other
  *  failure, such as a timeout or a lost reply, may have come after the write committed. */
 export function isDefinitiveSessionMutationRejection(error: unknown): boolean {
-  return /revision_conflict|stale_generation|permission_denied|profile_mismatch|invalid_params|invalid_project|admission_conflict|session_busy|retained_receipts|runtime_coordination_required|unknown_execution|not_found|mutation_identity_required/.test(String(error))
+  return /revision_conflict|stale_generation|permission_denied|profile_mismatch|invalid_params|invalid_project|admission_conflict|session_busy|session_unread|retained_receipts|runtime_coordination_required|unknown_execution|not_found|mutation_identity_required/.test(String(error))
 }
 
 export function createSessionMutationClient() {

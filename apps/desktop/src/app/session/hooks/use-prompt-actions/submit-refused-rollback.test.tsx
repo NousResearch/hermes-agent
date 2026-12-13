@@ -105,7 +105,7 @@ it('redesign: a send nothing gives back keeps its bubble and the in-thread error
   })
 
   expect(state().messages.filter(message => message.role === 'user')).toHaveLength(1)
-  expect(state().messages.some(message => message.error)).toBe(true)
+  expect(state().messages.find(message => message.error)?.failedSend).toBe(true)
 })
 
 it('classic: a refused composer send keeps the bubble with its error card, as on main', async () => {
@@ -117,7 +117,7 @@ it('classic: a refused composer send keeps the bubble with its error card, as on
   })
 
   expect(state().messages.filter(message => message.role === 'user')).toHaveLength(1)
-  expect(state().messages.some(message => message.error)).toBe(true)
+  expect(state().messages.find(message => message.error)?.failedSend).toBe(true)
 })
 
 // A sent message (and a newcomer's first one) is one the backend took: a refused send spends nothing.

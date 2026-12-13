@@ -18,6 +18,7 @@ from typing import Any, Literal
 from persistence.authority.vocabulary import (
     ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input)
 from persistence.authority.admissions import raise_gate
+from ..conversation._store.settlement import wake_in_transaction
 from persistence.core.errors import AuthorityRefusal
 
 from ._admission_owner import authorize_admission, close_discarded_turn
@@ -114,6 +115,7 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
             target_session_id,lineage_json,payload_json,payload_digest,intent,status,owner_epoch)
             VALUES(?,?,?,?,?,?,?,?,'queued',?)''',
             (admission_id, request_id, principal_id, session_id, json.dumps([session_id]), stored_payload, digest, intent, epoch))
+        wake_in_transaction(holder, conn, session_id)
         return _row(_admission(conn, admission_id)), True
     return holder._execute_write(write)
 

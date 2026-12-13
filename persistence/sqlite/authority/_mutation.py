@@ -18,6 +18,8 @@ from session_rules.legacy_local import bindings_agree
 from session_rules.turns import typed_prompt_content
 
 from .._schema import TITLE_SOURCE_USER
+from ..conversation._store.settlement import set_settled_in_transaction
+from ..conversation._store.session_flags import _LINEAGE_CTE_SQL, _set_lineage_column_in_transaction
 from ._runtime import _epoch, _json, _sqlite_text, _text, replay_mutation_receipt
 
 
@@ -133,11 +135,12 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
     if operation in handlers:
         return handlers[operation](holder, conn, session_id, payload)
     from ..conversation._store.compression import _compression_tip_on
-    from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _set_lineage_column_in_transaction
     from ..conversation._store.titles import _retire_canonical_bot_chat_in_transaction, _set_session_title_in_transaction, sanitize_title
     affected = set()
     result = {}
-    for key, value in payload.items():
+    metadata = dict(payload)
+    metadata.pop('auto_settle_before', None)
+    for key, value in metadata.items():
         if key == 'title':
             # The listing shows a compressed conversation under its live tip's title, so a rename
             # addressed to an ended segment (a stale tab/row) lands there. Every segment can rename
@@ -164,6 +167,9 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
             affected.update(_set_lineage_column_in_transaction(holder, conn, 'project_id', session_id, stored))
             result['project_membership'] = membership.to_wire()
             result['project_id'] = stored
+        elif key == 'settled':
+            affected.update(set_settled_in_transaction(holder, conn, session_id, value, auto_before=payload.get('auto_settle_before')))
+            result[key] = value
         else:
             column = 'last_read_at' if key == 'unread' else key
             stored = (0.0 if value else time.time()) if key == 'unread' else int(value)

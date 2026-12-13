@@ -13,7 +13,8 @@ from persistence.sqlite._schema_ddl import _COMPRESSION_CHILD_SQL, _non_continua
 from persistence.sqlite.conversation._store.compression import _compression_tip_on, get_compression_tip
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, MAX_TITLE_LENGTH, _session_row_dict
 from persistence.sqlite.conversation._store.rules import _sanitize_surrogates
-from persistence.sqlite.conversation._store.sessions import _EMPTY_SESSION_WHERE, _LINEAGE_CTE_SQL, get_session
+from persistence.sqlite.conversation._store.sessions import _EMPTY_SESSION_WHERE, get_session
+from .session_flags import _LINEAGE_CTE_SQL
 from persistence.sqlite.conversation._store.sql_common import (
     _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, escape_like as _escape_like,
 )

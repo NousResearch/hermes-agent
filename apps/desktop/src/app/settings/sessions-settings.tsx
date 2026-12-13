@@ -28,6 +28,7 @@ import { listEveryArchivedSession } from '@/store/sidebar-archive'
 import type { SessionInfo } from '@/types/hermes'
 
 import { AUTO_ARCHIVE_PERIODS, useAutoArchiveConfig } from './auto-archive'
+import { AutoSettleSetting } from './auto-settle-setting'
 import { EmptyState, ListRow, SectionHeading, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
 import {
   SettingsCard,
@@ -258,6 +259,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
             <>
               <SettingsCard>
                 <AutoArchivePeriodRow />
+                <AutoSettleSetting />
                 <ListRow
                   action={
                     <Button
@@ -283,6 +285,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
             <>
               <SettingsCard classicClassName="">
                 <AutoArchiveSetting />
+                <AutoSettleSetting />
               </SettingsCard>
 
               <SettingsDisclosure

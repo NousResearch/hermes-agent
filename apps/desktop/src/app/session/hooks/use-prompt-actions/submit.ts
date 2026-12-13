@@ -196,6 +196,7 @@ function withFailedSendCard(state: ClientSessionState, err: unknown, fallback: s
     role: 'assistant',
     parts: [],
     error: inlineErrorMessage(err, fallback) || fallback,
+    failedSend: true,
     ...ownershipErrorSurface(err),
     branchGroupId: state.pendingBranchGroup ?? undefined,
     completedAt: occurredAt,

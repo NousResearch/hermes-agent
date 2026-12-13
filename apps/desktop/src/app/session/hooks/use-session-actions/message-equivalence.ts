@@ -35,6 +35,7 @@ const COMPARED_FIELDS = [
   'role',
   'pending',
   'error',
+  'failedSend',
   // Structured failure layer — drives the error card's title and action row,
   // so a change (e.g. resume replay attaching the descriptor) must repaint.
   'errorSurface',
@@ -175,7 +176,7 @@ export function chatReactionsEquivalent(a: ChatMessage['reactions'], b: ChatMess
 // the continuation's start, so a resume waiting meanwhile must keep it;
 // `voiceAside` can reach a row only on a later refresh, and voice speech reads
 // it to keep the unheard answer before that row.
-const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued', 'voiceAside'] as const
+const FLAG_FIELDS = ['failedSend', 'interim', 'queuedTurnStarted', 'continued', 'voiceAside'] as const
 
 const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
   a.pluginCard?.cardId !== b.pluginCard?.cardId ||

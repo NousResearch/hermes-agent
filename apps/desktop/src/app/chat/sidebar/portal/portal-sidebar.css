@@ -2889,3 +2889,15 @@ button.portal-section-title:hover {
 :root[data-renderer-animations-paused] .portal-session-row::after {
   transition: none;
 }
+
+.portal-session-item > .portal-settle-action {
+  position: absolute;
+  right: 28px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+}
+.portal-session-item:hover > .portal-settle-action,
+.portal-session-item:focus-within > .portal-settle-action {
+  opacity: 1;
+}

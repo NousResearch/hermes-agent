@@ -8,6 +8,7 @@ Owner checks arrive as data: ``live_guard`` is the gateway's runtime-coordinatio
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
@@ -66,7 +67,7 @@ __all__ = [
 ]
 
 #: The sidebar metadata fields and their exact value types.
-METADATA_FIELDS: Mapping[str, type] = {"title": str, "archived": bool, "hidden": bool, "pinned": bool, "unread": bool}
+METADATA_FIELDS: Mapping[str, type] = {"title": str, "archived": bool, "hidden": bool, "pinned": bool, "unread": bool, "settled": bool}
 
 #: The rewind refusal's ``detail`` for a target compaction summarized; clients match the ``compacted:`` prefix.
 COMPACTED_TARGET_DETAIL = "compacted: target user message was summarized when the session was compressed"
@@ -328,9 +329,11 @@ class Sidebar(_Command):
     hidden: bool | None = None
     pinned: bool | None = None
     unread: bool | None = None
+    settled: bool | None = None
+    auto_settle_before: float | None = None
     project_membership: ProjectMembership | None = None
     operation: ClassVar[str] = "sidebar"
-    _keys: ClassVar[tuple[str, ...]] = ("title", "archived", "hidden", "pinned", "unread")
+    _keys: ClassVar[tuple[str, ...]] = ("title", "archived", "hidden", "pinned", "unread", "settled", "auto_settle_before")
 
     def payload(self) -> dict[str, Any]:
         # Named, not zero-argument super(): ``slots=True`` rebuilds the class, and that form then
@@ -405,7 +408,18 @@ def _parse_transcript(operation: str, payload: dict[str, Any]) -> MutationComman
     return None
 
 
+def _parse_auto_settle(operation: str, payload: dict[str, Any]) -> MutationCommand:
+    before = payload.get("auto_settle_before")
+    if (operation != "sidebar" or set(payload) != {"settled", "auto_settle_before"}
+            or payload.get("settled") is not True or type(before) is not float
+            or not math.isfinite(before) or before <= 0):
+        raise AuthorityRefusal("invalid_params")
+    return Sidebar(settled=True, auto_settle_before=float(before))
+
+
 def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
+    if "auto_settle_before" in payload:
+        return _parse_auto_settle(operation, payload)
     required = {"rename": {"title"}, "archive": {"archived"}}
     allowed_sidebar = METADATA_FIELDS.keys() | {"project_membership"}
     if operation == "sidebar":

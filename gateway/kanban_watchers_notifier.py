@@ -308,6 +308,17 @@ class _Collector:
                          slug, sorted(self.notifier_profiles))
         return count != 0
 
+    def _board_has_unseen_events(self, slug: str) -> bool:
+        try:
+            return _kbn().has_unseen_notify_events(
+                board=slug, notifier_profiles=self.notifier_profiles, include_unowned=self.include_unowned,
+                platforms=self.active_platforms, kinds=TERMINAL_KINDS,
+            )
+        except Exception:  # health: allow BLE001 -- a failed optimization must never suppress delivery
+            logger.debug("kanban notifier: read-only event probe failed for board %s; "
+                         "falling back to writable open", slug, exc_info=True)
+            return True
+
     def _gc_stale_subs(self, conn: Any, slug: str) -> None:
         """Best-effort stale-sub sweep: a failed sweep never blocks delivery; the next hourly gate retries."""
         try:
@@ -343,7 +354,11 @@ class _Collector:
 
     def collect_board(self, slug: str) -> None:
         """Claim events on one board, appending delivery dicts to ``deliveries``."""
-        if not self._board_has_subs(slug):
+        # GC needs retained subscriptions even when every cursor is caught up.
+        if self.gc_due:
+            if not self._board_has_subs(slug):
+                return
+        elif not self._board_has_unseen_events(slug):
             return
         try:
             conn = _kbc().connect(board=slug)

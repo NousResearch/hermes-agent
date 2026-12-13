@@ -1,11 +1,10 @@
-"""Tests for the kanban notifier zero-subscription early exit.
+"""Tests for the kanban notifier's read-only early exits.
 
 The notifier used to writable-open EVERY board DB on every tick even when a
 board had zero subscriptions — paying schema init/migration on first open,
 WAL/-shm sidecar creation, and checkpoint traffic for boards with nothing to
-notify. Per-board work is now gated by a read-only subscription probe
-(``kanban_db.count_notify_subs``), so boards with zero subscriptions are
-never opened writable.
+notify. Retained subscriptions need a writable open only for unseen events
+or the hourly stale-sub sweep.
 
 (The companion machine-global ``.notifier.lock`` singleton gate from PR
 #63001 was deliberately NOT salvaged: a lock-winning default-profile gateway
@@ -17,10 +16,12 @@ win without that risk.)
 """
 
 import asyncio
-
+import sqlite3
+from contextlib import closing
 from unittest.mock import patch
 
 from gateway.config import Platform
+from gateway.kanban_watchers_notifier import _KanbanNotification, _notifier_collect
 from gateway.run import GatewayRunner
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
@@ -43,45 +44,85 @@ def _make_runner(adapter):
     return runner
 
 
-async def _run_one_notifier_tick(monkeypatch, runner):
-    real_sleep = asyncio.sleep
-
-    async def fake_sleep(delay):
-        if delay == 5:
-            return
-        runner._running = False
-        await real_sleep(0)
-
-    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
-    await runner._kanban_notifier_watcher(interval=1)
+async def _tick(runner, *, gc_due=False):
+    deliveries = _notifier_collect(
+        runner, kb, notifier_profile="default", gc_due=gc_due, gc_retention_days=30,
+    )
+    for delivery in deliveries:
+        await _KanbanNotification(
+            runner, delivery, platform_cls=Platform, sub_fail_counts=runner._kanban_sub_fail_counts,
+        ).deliver()
 
 
-def _create_completed_task(*, subscribe: bool) -> str:
-    conn = kbc.connect()
-    try:
+def _create_completed_task(tmp_path, monkeypatch, *, platform="telegram") -> str:
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "board.db"))
+    kb.init_db()
+    with closing(kbc.connect()) as conn:
         tid = kb.create_task(conn, title="owner gate", assignee="worker")
-        if subscribe:
-            kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
+        if platform:
+            kbn.add_notify_sub(conn, task_id=tid, platform=platform, chat_id="chat-1", notifier_profile="default")
         kb.complete_task(conn, tid, summary="done")
         return tid
-    finally:
-        conn.close()
 
 
 def test_zero_sub_board_is_never_opened_writable(tmp_path, monkeypatch):
     """A board with zero subscriptions must be skipped BEFORE `_kb.connect`."""
-    db_path = tmp_path / "zero-subs.db"
-    monkeypatch.setenv("HERMES_KANBAN_DB", str(db_path))
-    kb.init_db()
-    _create_completed_task(subscribe=False)
+    _create_completed_task(tmp_path, monkeypatch, platform=None)
 
     adapter = RecordingAdapter()
     runner = _make_runner(adapter)
 
     with patch.object(kbc, "connect", wraps=kbc.connect) as spy_connect:
-        asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+        asyncio.run(_tick(runner, gc_due=True))
+        asyncio.run(_tick(runner))
 
     spy_connect.assert_not_called()
     assert adapter.sent == []
+
+
+def test_retained_sub_opens_only_for_gc_or_new_terminal_event(tmp_path, monkeypatch):
+    tid = _create_completed_task(tmp_path, monkeypatch)
+    adapter = RecordingAdapter()
+    runner = _make_runner(adapter)
+    asyncio.run(_tick(runner))
+    assert len(adapter.sent) == 1
+
+    with closing(kbc.connect()) as conn:
+        kb.add_comment(conn, tid, "reviewer", "Please revise")
+    with patch.object(kbc, "connect", wraps=kbc.connect) as spy_connect:
+        asyncio.run(_tick(runner))
+        spy_connect.assert_not_called()
+        asyncio.run(_tick(runner, gc_due=True))
+        spy_connect.assert_called_once()
+    assert len(adapter.sent) == 1
+
+    with closing(kbc.connect()) as conn:
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (tid,))
+        assert kb.complete_task(conn, tid, summary="corrected completion")
+    with patch.object(kbc, "connect", wraps=kbc.connect) as spy_connect:
+        asyncio.run(_tick(runner))
+        spy_connect.assert_called()
+    assert len(adapter.sent) == 2
+    assert "corrected completion" in adapter.sent[-1]["text"]
+
+
+def test_unconnected_platform_skips_writable_open(tmp_path, monkeypatch):
+    _create_completed_task(tmp_path, monkeypatch, platform="discord")
+    with patch.object(kbc, "connect", wraps=kbc.connect) as spy_connect:
+        asyncio.run(_tick(_make_runner(RecordingAdapter())))
+    spy_connect.assert_not_called()
+
+
+def test_event_probe_error_falls_back_to_delivery(tmp_path, monkeypatch):
+    _create_completed_task(tmp_path, monkeypatch)
+    adapter = RecordingAdapter()
+    with (
+        patch.object(kbn, "has_unseen_notify_events", side_effect=sqlite3.OperationalError("busy")),
+        patch.object(kbc, "connect", wraps=kbc.connect) as spy_connect,
+    ):
+        asyncio.run(_tick(_make_runner(adapter)))
+    spy_connect.assert_called()
+    assert [message["chat_id"] for message in adapter.sent] == ["chat-1"]
 
 

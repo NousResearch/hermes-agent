@@ -243,6 +243,47 @@ def count_notify_subs(
     query = "SELECT COUNT(*) FROM kanban_notify_subs"
     if clauses:
         query += " WHERE " + " AND ".join(clauses)
+    return _read_notify_scalar(path, query, params)
+
+
+def has_unseen_notify_events(
+    db_path: Optional[Path] = None,
+    *,
+    board: Optional[str] = None,
+    notifier_profiles: Optional[Iterable[str]] = None,
+    include_unowned: bool = False,
+    platforms: Optional[Iterable[str]] = None,
+    kinds: Optional[Iterable[str]] = None,
+) -> bool:
+    """Probe for work without claiming it, with the read-only contract of count_notify_subs."""
+    path = db_path if db_path is not None else _kb.kanban_db_path(board=board)
+    if not path.exists():
+        return False
+    owner_where, params = _notify_profile_filter(
+        notifier_profiles, include_unowned=include_unowned,
+    )
+    clauses = [f"({owner_where})"] if owner_where else []
+    if platforms is not None:
+        names = [name.lower() for name in platforms]
+        if not names:
+            return False
+        clauses.append(f"LOWER(platform) IN ({','.join('?' * len(names))})")
+        params.extend(names)
+
+    events = (
+        "SELECT 1 FROM task_events e WHERE e.task_id = kanban_notify_subs.task_id "
+        "AND e.id > kanban_notify_subs.last_event_id"
+    )
+    kind_list = list(kinds) if kinds is not None else []
+    if kind_list:
+        events += f" AND e.kind IN ({','.join('?' * len(kind_list))})"
+        params.extend(kind_list)
+    clauses.append(f"EXISTS ({events})")
+    query = "SELECT 1 FROM kanban_notify_subs WHERE " + " AND ".join(clauses) + " LIMIT 1"
+    return bool(_read_notify_scalar(path, query, params))
+
+
+def _read_notify_scalar(path: Path, query: str, params: list[Any]) -> int:
     conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         try:

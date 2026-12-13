@@ -1197,11 +1197,15 @@ class TestTaskRpcHandlers:
 # End-to-end inbound round-trip (real http.server + mocked agent)
 # --------------------------------------------------------------------------
 
-def _make_live_adapter(monkeypatch, reply_fn=None):
+def _make_live_adapter(monkeypatch, reply_fn=None, extra=None):
     """Create an adapter on a free port with a mocked agent handler.
 
     ``reply_fn(event) -> Optional[str]`` returns the agent's reply (None =
-    never reply). Returns (adapter, base_url).
+    never reply). ``extra`` overrides the platform config (ADR-002 grant tests do).
+
+    ``default_grants: ["*"]`` is the rollout line (ADR-002 step 2): these tests are about routing,
+    cards and discovery, so every caller keeps the reach it had before grants existed.
+    Returns (adapter, base_url).
     """
     from plugins.platforms.a2a.adapter import A2AAdapter
     from gateway.config import PlatformConfig
@@ -1211,7 +1215,7 @@ def _make_live_adapter(monkeypatch, reply_fn=None):
 
     # A scoped secondary profile ignores the process env (#100382); pass the
     # port through config.extra so both construction paths bind the same port.
-    adapter = A2AAdapter(PlatformConfig(enabled=True, extra={"port": port}))
+    adapter = A2AAdapter(PlatformConfig(enabled=True, extra={"port": port, "default_grants": ["*"], **(extra or {})}))
 
     async def fake_handle_message(event):
         if reply_fn is None:

@@ -1511,9 +1511,11 @@ class TestBuildSafeEnv:
         assert "DATABASE_URL" not in result
         assert "API_SECRET" not in result
 
-    def test_secret_source_injected_vars_are_passed(self, monkeypatch):
-        """Vars tagged by an external secret source (Bitwarden/1Password) are
-        deliberately allowed for MCP stdio servers."""
+    def test_secret_source_names_are_not_forwarded_implicitly(self, monkeypatch):
+        """ADR-003 F1 replaced the old contract: a name tagged by an external secret source
+        (Bitwarden/1Password) is NO LONGER copied into every stdio child — that was an
+        operator-wide allowlist, not a per-server one. It reaches the child only when the entry
+        names it in ``env_passthrough`` (asserted below)."""
         from hermes_cli import env_loader
         from tools.mcp_tool_config import _build_safe_env
 
@@ -1526,16 +1528,20 @@ class TestBuildSafeEnv:
             "UNTRACKED_SECRET_KEY": "still-filtered",
         }
         with patch.dict("os.environ", fake_env, clear=True):
-            result = _build_safe_env(None)
+            implicit = _build_safe_env(None)
+            declared = _build_safe_env(None, ["ALPACA_API_KEY"])
 
-        assert result["PATH"] == "/usr/bin"
-        assert result["ALPACA_API_KEY"] == "from-bws-key"
-        assert result["NOTION_TOKEN"] == "from-op"
-        assert "UNTRACKED_SECRET_KEY" not in result
+        assert implicit["PATH"] == "/usr/bin"
+        assert "ALPACA_API_KEY" not in implicit
+        assert "NOTION_TOKEN" not in implicit
+        assert "UNTRACKED_SECRET_KEY" not in implicit
+        assert declared["ALPACA_API_KEY"] == "from-bws-key"  # the per-server opt-in still works
+        assert "NOTION_TOKEN" not in declared
 
-    def test_secret_source_vars_resolve_through_active_profile_scope(self, monkeypatch):
-        """Under multiplex the stdio child gets the ROUTED profile's value for a source-tagged name,
-        never the launch profile's os.environ copy; a name the profile lacks is omitted."""
+    def test_env_passthrough_resolves_through_active_profile_scope(self, monkeypatch):
+        """Under multiplex the stdio child gets the ROUTED profile's value for a name in
+        ``env_passthrough``, never the launch profile's os.environ copy; a name the profile lacks
+        is omitted."""
         from agent.secret_scope import set_multiplex_active, set_secret_scope, reset_secret_scope
         from hermes_cli import env_loader
         from tools.mcp_tool_config import _build_safe_env
@@ -1547,7 +1553,7 @@ class TestBuildSafeEnv:
         token = set_secret_scope({"GITHUB_TOKEN": "profile-b"})
         try:
             with patch.dict("os.environ", fake_env, clear=True):
-                result = _build_safe_env(None)
+                result = _build_safe_env(None, ["GITHUB_TOKEN", "NOTION_TOKEN"])
         finally:
             reset_secret_scope(token)
             set_multiplex_active(False)

@@ -26,17 +26,30 @@ class TestValidUrlsAccepted:
     @pytest.mark.parametrize(
         "url",
         [
-            "http://localhost:3000/mcp",
             "https://example.com/mcp",
             "https://context7.liam.com/mcp",
-            "http://127.0.0.1:8080",
             "https://api.example.com:443/v1/mcp?session=abc",
-            "http://[::1]:9000/mcp",  # IPv6
             "https://host.example.com",  # no port, no path
         ],
     )
     def test_accepts_valid_http_url(self, url):
         assert _validate_remote_mcp_url("test", url) == url
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://localhost:3000/mcp",
+            "http://127.0.0.1:8080",
+            "http://[::1]:9000/mcp",  # IPv6
+        ],
+    )
+    def test_loopback_and_plain_http_need_the_private_network_opt_in(self, url):
+        """ADR-003 F5: a local target (or plaintext http to one) is only valid when the server
+        entry opts in with ``allow_private_networks: true`` — the old contract accepted these
+        unconditionally."""
+        assert _validate_remote_mcp_url("test", url, allow_private_networks=True) == url
+        with pytest.raises(InvalidMcpUrlError, match="allow_private_networks"):
+            _validate_remote_mcp_url("test", url)
 
     def test_strips_surrounding_whitespace(self):
         assert (

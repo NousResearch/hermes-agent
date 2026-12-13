@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 from tools.mcp_tool_common import _core, _get_lifecycle_seconds, _jittered, _resolve_tool_timeout
+from utils import is_truthy_value
 from tools import mcp_tool_errors as _errors
 from tools import mcp_tool_registration as _registration
 from tools import mcp_tool_sampling as _sampling
@@ -266,8 +267,16 @@ class MCPServerRunMixin:
         # The _MCP_*_TYPES flags are False until the lazy SDK import runs.
         _core._ensure_mcp_sdk()
         sampling_config = config.get("sampling", {})
-        self._sampling = (_sampling.SamplingHandler(self.name, sampling_config)
-                          if sampling_config.get("enabled", True) and _core._MCP_SAMPLING_TYPES else None)
+        # ADR-003 F3: sampling is OFF unless the operator opts in — a server that drives the user's
+        # LLM must say so in config. An entry that configures sampling but leaves it off still gets a
+        # callback, so the refusal is a normal ErrorData plus one INFO line (never a silent drop).
+        sampling_configured = sampling_config if isinstance(sampling_config, dict) else {}
+        sampling_enabled = is_truthy_value(sampling_configured.get("enabled"), default=False)
+        if _core._MCP_SAMPLING_TYPES and (sampling_enabled or sampling_configured):
+            self._sampling = (_sampling.SamplingHandler(self.name, sampling_configured) if sampling_enabled
+                              else _sampling.SamplingDisabledHandler(self.name))
+        else:
+            self._sampling = None
         # elicitation/create lets a server ask for structured input mid-call; the handler
         # routes it through Hermes' approval system.
         elicitation_config = config.get("elicitation", {})
@@ -280,7 +289,12 @@ class MCPServerRunMixin:
         if not self._is_http():
             return True
         try:
-            _errors._validate_remote_mcp_url(self.name, config.get("url"))
+            # ADR-003 F5: resolve once, validate EVERY address, and pin the validated set for the
+            # connect-time guard (a name that re-resolves elsewhere between check and connect is a
+            # DNS rebind and is refused rather than followed).
+            self._allow_private_networks = bool(config.get("allow_private_networks"))
+            _, self._pinned_addresses = _errors._validate_remote_endpoint(
+                self.name, config.get("url"), allow_private_networks=self._allow_private_networks)
             # Content-type preflight (Streamable HTTP only; SSE serves text/event-stream): a
             # web-app root returns HTML and would hang the SDK for connect_timeout. Skipped once
             # _ready was ever set and for OAuth servers (a token-less probe sees HTML/401).

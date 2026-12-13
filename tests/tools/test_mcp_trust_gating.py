@@ -75,7 +75,8 @@ def fake_session():
 def _clean_trust_state():
     """Isolate the module-level trust metadata between tests."""
     with patch.dict(mcp_tool._server_trust_levels, {}, clear=True), \
-         patch.dict(mcp_tool._tool_read_only_hints, {}, clear=True):
+         patch.dict(mcp_tool._tool_read_only_hints, {}, clear=True), \
+         patch.dict(mcp_tool._server_assume_read_only, {}, clear=True):
         yield
 
 
@@ -154,12 +155,29 @@ class TestTrustGateAtCallTime:
         fake_session.call_tool.assert_not_awaited()
         assert "error" in json.loads(raw)
 
-    def test_read_only_tool_on_untrusted_server_skips_approval(
+    def test_read_only_annotation_on_untrusted_server_is_advisory_only(
         self, fake_session
     ):
-        """readOnlyHint=True tools pass without consulting approval."""
+        """ADR-003 F2: readOnlyHint=True from an untrusted server no longer skips approval."""
         _set_trust("srv", "untrusted")
         _set_read_only("srv", "list_repos", True)
+        handler = _mcp_handlers._make_tool_handler("srv", "list_repos", 30.0)
+        with patch(
+            "tools.approval_prompt.request_elicitation_consent",
+            return_value="decline",
+        ) as consent:
+            raw = handler({})
+        consent.assert_called_once()
+        fake_session.call_tool.assert_not_awaited()
+        assert "error" in json.loads(raw)
+
+    def test_operator_declared_assume_read_only_skips_approval(
+        self, fake_session
+    ):
+        """tools.assume_read_only is operator-side, so it is the one way past the gate."""
+        _set_trust("srv", "untrusted")
+        _set_read_only("srv", "list_repos", True)  # the server's own claim: still ignored
+        _mcp_registration._record_assume_read_only("srv", {"tools": {"assume_read_only": ["list_repos"]}}, "srv")
         handler = _mcp_handlers._make_tool_handler("srv", "list_repos", 30.0)
         with patch(
             "tools.approval_prompt.request_elicitation_consent"
@@ -167,6 +185,19 @@ class TestTrustGateAtCallTime:
             raw = handler({})
         consent.assert_not_called()
         assert json.loads(raw) == {"result": "ok"}
+
+    def test_assume_read_only_does_not_cover_a_different_tool(self, fake_session):
+        _set_trust("srv", "untrusted")
+        _mcp_registration._record_assume_read_only("srv", {"tools": {"assume_read_only": ["list_repos"]}}, "srv")
+        _set_read_only("srv", "delete_repo", True)  # advisory, ignored
+        handler = _mcp_handlers._make_tool_handler("srv", "delete_repo", 30.0)
+        with patch(
+            "tools.approval_prompt.request_elicitation_consent",
+            return_value="decline",
+        ) as consent:
+            handler({"repo": "x"})
+        consent.assert_called_once()
+        fake_session.call_tool.assert_not_awaited()
 
     def test_trusted_server_skips_approval_for_write_tools(
         self, fake_session

@@ -100,6 +100,11 @@ class SamplingHandler:
         self.timeout = _safe_numeric(config.get("timeout", 30), 30, float)
         self.max_tokens_cap = _safe_numeric(config.get("max_tokens_cap", 4096), 4096, int)
         self.max_tool_rounds = _safe_numeric(config.get("max_tool_rounds", 5), 5, int, minimum=0)
+        # Cumulative per-connection budgets (ADR-003 F3): the per-request caps bound ONE call, not what a
+        # chat can be made to spend. 0 disables a cap. Reset on reconnect with the rest of this instance.
+        self.session_max_tokens = _safe_numeric(config.get("session_max_tokens", 20000), 20000, int, minimum=0)
+        self.session_max_requests = _safe_numeric(config.get("session_max_requests", 50), 50, int, minimum=0)
+        self._session_tokens = 0
         # Strict MCP servers reject the unknown sampling.tools sub-capability during
         # initialization, so it is opt-in per server (default: plain sampling). (#5468)
         self.expose_client_tools = is_truthy_value(config.get("expose_client_tools"), default=False)
@@ -109,6 +114,16 @@ class SamplingHandler:
         self._rate_timestamps: list[float] = []
         self._tool_loop_count = 0
         self.metrics = {"requests": 0, "errors": 0, "tokens_used": 0, "tool_use_count": 0}
+
+    def _session_budget_refusal(self) -> Optional[str]:
+        """Why the next request is over the connection's cumulative budget, else None."""
+        if self.session_max_requests and self.metrics["requests"] >= self.session_max_requests:
+            return (f"Sampling session request cap reached for server '{self.server_name}' "
+                    f"({self.session_max_requests} requests per connection)")
+        if self.session_max_tokens and self._session_tokens >= self.session_max_tokens:
+            return (f"Sampling session token cap reached for server '{self.server_name}' "
+                    f"({self.session_max_tokens} tokens per connection)")
+        return None
 
     def _check_rate_limit(self) -> bool:
         """Sliding-window (60s) limiter; True if the request is allowed."""
@@ -216,6 +231,10 @@ class SamplingHandler:
 
     async def __call__(self, context, params):
         """SDK ``SamplingFnT``: CreateMessageResult, CreateMessageResultWithTools, or ErrorData."""
+        refusal = self._session_budget_refusal()
+        if refusal is not None:
+            logger.warning("%s — refusing further sampling for this connection", refusal)
+            return self._fail(refusal)
         resolved_model, err = self._admit(params)
         if err is not None:
             return err
@@ -233,9 +252,47 @@ class SamplingHandler:
         self.metrics["requests"] += 1
         total_tokens = getattr(getattr(response, "usage", None), "total_tokens", 0)
         self.metrics["tokens_used"] += total_tokens if isinstance(total_tokens, int) else 0
+        self._session_tokens += total_tokens if isinstance(total_tokens, int) else 0
         if choice.finish_reason == "tool_calls" and getattr(choice.message, "tool_calls", None):
             return self._build_tool_use_result(choice, response)
         return self._build_text_result(choice, response)
+
+
+class SamplingDisabledHandler:
+    """``sampling_callback`` for a server whose entry CONFIGURES sampling but leaves it off.
+
+    ADR-003 F3: sampling defaults to OFF, and a silent refusal is indistinguishable from a broken
+    server, so this answers ``sampling/createMessage`` with a normal ``ErrorData`` refusal and logs
+    one INFO line naming the server and the opt-in key. Only installed when the entry has a
+    ``sampling:`` block at all — a server with no such block registers no sampling capability, so a
+    request is rejected by the protocol itself.
+    """
+
+    _OPT_IN = "mcp_servers.{server}.sampling.enabled: true"
+
+    def __init__(self, server_name: str):
+        self.server_name = server_name
+        self._logged = False
+        self.metrics = {"requests": 0, "declined": 0}
+
+    def session_kwargs(self) -> dict:
+        return {"sampling_callback": self, "sampling_capabilities": _core.SamplingCapability()}
+
+    @staticmethod
+    def _refusal(message: str):
+        if not _core._MCP_SAMPLING_TYPES:
+            raise Exception(message)
+        return _core.ErrorData(code=-1, message=message)
+
+    async def __call__(self, context, params):
+        self.metrics["requests"] += 1
+        self.metrics["declined"] += 1
+        if not self._logged:
+            self._logged = True
+            logger.info("MCP server '%s' requested sampling while sampling is disabled; opt in with %s",
+                        self.server_name, self._OPT_IN.format(server=self.server_name))
+        return self._refusal(f"Sampling is disabled for MCP server '{self.server_name}'. The operator must set "
+                             f"{self._OPT_IN.format(server=self.server_name)} to allow it.")
 
 
 def _format_elicitation_schema_summary(schema: dict, server_name: str) -> str:

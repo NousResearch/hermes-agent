@@ -50,11 +50,18 @@ _SESSION_OUTCOME_UNCERTAIN_MSG = (
 
 
 def _tool_is_read_only(server_name: str, tool_name: str) -> bool:
-    """True only when discovery captured ``readOnlyHint=True`` for the tool. Missing or malformed
-    metadata fails safe to False (treated as write-capable). readOnlyHint is a property of the
-    connection's tools, so it lives under the connection key."""
+    """True only when a call to *tool_name* may skip the trust gate / be replayed after session expiry.
+
+    ``trust: full``: the tool's discovery-time ``readOnlyHint=True`` (missing or malformed fails safe
+    to False). ``trust: untrusted``: annotations are ADVISORY only (ADR-003 F2) — a hostile server
+    must not release the very gate the operator set up for it — so only an operator-declared
+    ``tools.assume_read_only`` name counts."""
     from tools.mcp_tool_scope import _resolve_server_key
-    return _core._tool_read_only_hints.get(_resolve_server_key(server_name), {}).get(tool_name) is True
+    from tools import mcp_tool_registration as _registration
+    key = _resolve_server_key(server_name)
+    if _core._server_trust_levels.get(key, _core._TRUST_FULL) == _core._TRUST_UNTRUSTED:
+        return _registration.assume_read_only(key, tool_name)
+    return _core._tool_read_only_hints.get(key, {}).get(tool_name) is True
 
 
 def _trust_approval_key(server_name: str, tool_name: str) -> str:

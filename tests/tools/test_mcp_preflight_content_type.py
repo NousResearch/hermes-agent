@@ -34,10 +34,17 @@ from tools.mcp_tool_errors import NonMcpEndpointError
 
 
 def _make_task(name: str = "probe_srv") -> MCPServerTask:
-    """Minimal MCPServerTask without running the heavy __init__."""
+    """Minimal MCPServerTask without running the heavy __init__.
+
+    The stub servers below live on 127.0.0.1, which ADR-003 F5 only permits with the per-server
+    ``allow_private_networks: true`` opt-in; ``_prepare_run`` normally reads that from config, so the
+    hand-built task sets it here. ``_pinned_addresses`` stays None (nothing to pin).
+    """
     task = MCPServerTask.__new__(MCPServerTask)
     task.name = name
     task._http_rejection = {}  # sink the transport client's rejection-recorder hook writes into
+    task._allow_private_networks = True
+    task._pinned_addresses = None
     return task
 
 
@@ -216,8 +223,8 @@ def test_run_skips_preflight_for_oauth(monkeypatch):
             # verify the gate, not exercise the real transport.
             raise asyncio.CancelledError()
 
-        # Bypass URL validation so the test doesn't need a live network.
-        monkeypatch.setattr(_mcp_errors, "_validate_remote_mcp_url", lambda n, u: None)
+        # Bypass endpoint validation so the test doesn't need a live network.
+        monkeypatch.setattr(_mcp_errors, "_validate_remote_endpoint", lambda n, u, **kw: (u, None))
         monkeypatch.setattr(_mcp.MCPServerTask, "_preflight_content_type", _fake_preflight)
         monkeypatch.setattr(_mcp.MCPServerTask, "_run_http", _fake_run_http)
 
@@ -252,7 +259,7 @@ def test_run_skips_preflight_when_skip_preflight_set(monkeypatch):
         async def _fake_run_http(self, config):
             raise asyncio.CancelledError()
 
-        monkeypatch.setattr(_mcp_errors, "_validate_remote_mcp_url", lambda n, u: None)
+        monkeypatch.setattr(_mcp_errors, "_validate_remote_endpoint", lambda n, u, **kw: (u, None))
         monkeypatch.setattr(_mcp.MCPServerTask, "_preflight_content_type", _fake_preflight)
         monkeypatch.setattr(_mcp.MCPServerTask, "_run_http", _fake_run_http)
 
@@ -334,7 +341,7 @@ def test_run_strict_redirect_headers_reaches_preflight_boundary(monkeypatch):
     async def _fake_run_http(self, config):
         raise asyncio.CancelledError()
 
-    monkeypatch.setattr(_mcp_errors, "_validate_remote_mcp_url", lambda n, u: None)  # loopback URL
+    monkeypatch.setattr(_mcp_errors, "_validate_remote_endpoint", lambda n, u, **kw: (u, None))  # loopback URL
     monkeypatch.setattr(_mcp.MCPServerTask, "_run_http", _fake_run_http)
 
     with _serve(_recording_mcp_handler(seen)) as target, \
@@ -345,6 +352,8 @@ def test_run_strict_redirect_headers_reaches_preflight_boundary(monkeypatch):
                 "url": f"{origin}/mcp",
                 "headers": {"Authorization": "Bearer s3cr3t", "X-API-Key": "k3y"},
                 "strict_redirect_headers": True,
+                # ADR-003 F5: the redirect pair below is loopback, so the probe needs the opt-in.
+                "allow_private_networks": True,
             }))
     assert seen, "the redirect target was never probed"
     assert "authorization" not in seen and "x-api-key" not in seen

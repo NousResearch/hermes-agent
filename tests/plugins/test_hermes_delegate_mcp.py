@@ -125,6 +125,16 @@ class FakeGateway:
         self.session_methods = True                     # False = a pre-contract gateway
         self.poll_failures: list[int] = []               # one HTTP status per GetTask call
         self.poll_fail_forever = 0                       # every GetTask answers with this status
+        self.memory_results: list[dict] = [              # what hermes.memory.search returns
+            {"agent": "default", "source": "memory_md", "document": "MEMORY.md",
+             "title": "Gateway facts", "snippet": "gateway runs on 3040", "score": 4.5},
+            {"agent": "research", "source": "clawmem", "document": "kanban.md",
+             "title": "Kanban", "snippet": "one card per work package", "score": 0.71},
+        ]
+        self.memory_calls: list[dict] = []               # params of every memory search received
+        self.memory_method = True                        # False = a build without the memory RPC
+        self.ungranted_paths: set[str] = set()           # routes that answer -32601 (not granted)
+        self.no_grants = False                           # authenticated GET / with no served_agents
         self.lock = threading.Lock()
 
     # ---------------------------------------------------------------- sessions
@@ -219,6 +229,7 @@ class FakeGateway:
             "hermes.session.open": self._session_open,
             "hermes.session.close": self._session_close,
             "hermes.session.list": self._session_list,
+            "hermes.memory.search": self._memory_search,
         }.get(method)
         if handler is None:
             return {"error": {"code": -32601, "message": f"method not found: {method}"}}
@@ -299,10 +310,22 @@ class FakeGateway:
     def _session_list(self, params: dict) -> dict:
         return {"sessions": [dict(s) for s in self.sessions.values() if s["state"] == "open"]}
 
+    def _memory_search(self, params: dict) -> dict:
+        """``hermes.memory.search`` (ADR-002 §3): the frozen result, scoped by ``params.agents``."""
+        self.memory_calls.append(dict(params))
+        if not self.memory_method:
+            return {"error": {"code": -32601, "message": "method not found: hermes.memory.search"}}
+        scoped = [str(slug) for slug in (params.get("agents") or ["default", "research"])]
+        results = [dict(hit) for hit in self.memory_results if hit["agent"] in scoped]
+        return {"query": params.get("query"), "results": results, "agents_searched": scoped,
+                "count": len(results), "truncated": False}
+
     # ---------------------------------------------------------------- discovery
 
     def served_agents(self) -> list[dict]:
         """``adapter._served_agent_summary()``: the authenticated root route's agent list."""
+        if self.no_grants:
+            return []
         return [{"slug": a["slug"], "name": a["name"],
                  "url": self.agent_url_override or f"{self.url}{a['path']}",
                  "tenant": a["tenant"], "profile": a["profile"], "local": a["local"],
@@ -374,6 +397,13 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return self._json(400, {"jsonrpc": "2.0", "id": None,
                                     "error": {"code": -32700, "message": "parse error"}})
+        path = self.path.split("?")[0].rstrip("/") or "/"
+        if path in fake.ungranted_paths:
+            # A route this credential is not granted: the server answers "method not found" before
+            # it ever dispatches (that is what makes ``-32601`` ambiguous — ADR-002 §4).
+            return self._json(200, {"jsonrpc": "2.0", "id": request.get("id"),
+                                    "error": {"code": -32601,
+                                              "message": f"method not found: {request.get('method')}"}})
         result = fake.rpc(str(request.get("method") or ""), request.get("params") or {})
         status = int(result.pop("_status", 200)) if isinstance(result, dict) else 200
         envelope = {"jsonrpc": "2.0", "id": request.get("id")}
@@ -1043,3 +1073,80 @@ async def _stdio_ping_during_delegate(gateway, ClientSession, StdioServerParamet
             payload = json.loads("".join(getattr(part, "text", "") for part in called.content))
             return {"long_seconds": long_seconds, "ping_seconds": ping_seconds,
                     "state": payload["state"]}
+
+
+# ---------------------------------------------------------------------------- memory (ADR-002)
+
+
+def test_memory_search_returns_the_frozen_payload(tools, gateway):
+    """``hermes_memory_search``: results/count/agents/truncated, and the params that were sent."""
+    payload = _payload(_run(tools.hermes_memory_search("gateway")))
+    assert [hit["agent"] for hit in payload["results"]] == ["default", "research"]
+    assert payload["count"] == 2
+    assert payload["agents"] == ["default", "research"]
+    assert payload["truncated"] is False
+    assert set(payload["results"][0]) == {"agent", "source", "document", "title", "snippet"}
+    assert gateway.memory_calls == [{"query": "gateway", "limit": 5}]
+
+
+def test_memory_search_sends_a_comma_separated_scope_as_a_list(tools, gateway):
+    _payload(_run(tools.hermes_memory_search("kanban", agents="research, default", limit=3)))
+    assert gateway.memory_calls == [{"query": "kanban", "limit": 3,
+                                     "agents": ["research", "default"]}]
+
+
+def test_memory_search_hits_the_root_route_because_the_route_does_not_scope(tools, gateway):
+    """The scope lives in ``params.agents``: the call goes to the resolved route, nothing else."""
+    _payload(_run(tools.hermes_memory_search("gateway")))
+    methods = [method for method, _ in gateway.calls]
+    assert "hermes.memory.search" in methods
+
+
+def test_memory_search_rejects_an_empty_query(tools, gateway):
+    with pytest.raises(DelegateError) as excinfo:
+        _run(tools.hermes_memory_search("   "))
+    assert "query" in str(excinfo.value)
+    assert gateway.memory_calls == []  # nothing was sent
+
+
+def test_memory_search_is_registered_read_only():
+    """It starts no task and no session, so MCP clients may auto-approve it."""
+    spec = [entry for entry in TOOL_SPECS if entry[0] == "hermes_memory_search"]
+    assert len(spec) == 1
+    _name, method, description, read_only = spec[0]
+    assert method == "hermes_memory_search"
+    assert read_only is True
+    assert "read-only" in description.lower()
+    assert hasattr(DelegateTools, method)
+
+
+def test_memory_search_on_a_build_without_the_rpc_names_the_method(tools, gateway):
+    gateway.memory_method = False
+    with pytest.raises(DelegateError) as excinfo:
+        _run(tools.hermes_memory_search("gateway"))
+    message = str(excinfo.value)
+    assert "hermes.memory.search" in message
+    assert "-32601" in message
+
+
+def test_contract_probe_uses_a_granted_route_when_the_root_is_not_granted(gateway):
+    """ADR-002 §4: probing ``/`` on a root-less credential reported a current build as pre-contract."""
+    gateway.agents = [dict(AGENTS[1])]          # only /research/ is served
+    gateway.ungranted_paths = {"/"}             # and "/" answers -32601 (not granted, not missing)
+    client = A2AClient(base_url=gateway.url, token=TOKEN, timeout=5)
+    listed = _payload(_run(DelegateTools(client).hermes_agents()))
+    assert [a["slug"] for a in listed["agents"]] == ["research"]
+    probed = [params for method, params in gateway.calls if method == "hermes.session.list"]
+    assert len(probed) == 1                     # the probe happened, and it reached a real route
+
+
+def test_served_agents_being_empty_names_grants_and_not_the_token(gateway):
+    """An authenticated GET / with no list is "no grants", not "wrong secret" (ADR-002 §4)."""
+    gateway.no_grants = True
+    client = A2AClient(base_url=gateway.url, token=TOKEN, timeout=5)
+    with pytest.raises(DelegateError) as excinfo:
+        _run(DelegateTools(client).hermes_agents())
+    message = str(excinfo.value)
+    assert "no agent grants" in message
+    assert "HERMES_DELEGATE_TOKEN" not in message
+    assert TOKEN not in message

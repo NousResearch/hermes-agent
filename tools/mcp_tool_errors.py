@@ -6,15 +6,25 @@ import asyncio
 import contextlib
 import errno
 import importlib
+import ipaddress
 import logging
 import os
 import re
+import socket
 from typing import Any, List, Optional
 from urllib.parse import urlparse
 from tools.mcp_tool_common import _exc_str, _sanitize_error, _core
 from tools.mcp_tool_node_abi import NodeAbiMismatchError
 
 logger = logging.getLogger("tools.mcp_tool")
+
+# Remote-endpoint policy (ADR-003 F5). Cloud metadata endpoints are denied unconditionally — an MCP
+# URL is operator/server-supplied input, and one request to these hands out instance credentials.
+_METADATA_HOSTNAMES = frozenset({"metadata.google.internal", "metadata.goog"})
+_METADATA_IPS = frozenset({ipaddress.ip_address("169.254.169.254"),   # AWS/GCP/Azure/OpenStack IMDS
+                           ipaddress.ip_address("169.254.170.2"),     # ECS task metadata
+                           ipaddress.ip_address("fd00:ec2::254")})    # AWS IMDS over IPv6
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
 # Stateless (2026-07-28) servers reject a legacy ``initialize`` with this or plain method-not-found.
 _JSONRPC_UNSUPPORTED_PROTOCOL_VERSION = -32022
@@ -187,9 +197,16 @@ def _classify_mcp_failure(exc: BaseException) -> str:
     return "permanent" if permanent else "transient"
 
 
-def _validate_remote_mcp_url(server_name: str, url: Any) -> str:
-    """The stripped URL if valid http(s); else InvalidMcpUrlError naming the server (non-string, other scheme —
-    stdio servers use ``command`` — or empty host)."""
+def _validate_remote_mcp_url(server_name: str, url: Any, *, allow_private_networks: bool = False,
+                             resolve: bool = False) -> str:
+    """The stripped URL if it satisfies the remote-endpoint policy; else ``InvalidMcpUrlError``.
+
+    Policy (ADR-003 F5): http(s) scheme, a host, no cloud-metadata endpoint (always, whatever
+    ``allow_private_networks`` says), no private/loopback/link-local address unless the per-server
+    ``allow_private_networks: true`` opt-in is set, and no plaintext ``http://`` to a non-loopback
+    host (the bearer token would travel in the clear). With *resolve*, the hostname is resolved and
+    EVERY returned address must pass — the same check the connect-time guard re-applies.
+    """
     def _bad(detail: str) -> InvalidMcpUrlError:
         return InvalidMcpUrlError(f"Invalid MCP URL for '{server_name}': {detail}")
     if not isinstance(url, str):
@@ -207,7 +224,140 @@ def _validate_remote_mcp_url(server_name: str, url: Any) -> str:
         raise _bad(f"missing host ({stripped!r})")
     if not parsed.hostname:  # ``urlparse`` accepts ``http://:8080`` (empty host, explicit port)
         raise _bad(f"missing hostname ({stripped!r})")
+    host = parsed.hostname.rstrip(".").lower()
+    if host in _METADATA_HOSTNAMES:
+        raise _bad(f"{host!r} is a cloud metadata endpoint, which is never allowed")
+    literal = _parse_ip(host)
+    if literal is not None:
+        reason = _address_policy_violation(literal, allow_private_networks=allow_private_networks)
+        if reason is not None:
+            raise _bad(f"{host!r} is not an allowed target: {reason}")
+        loopback = _canonical_ip(literal).is_loopback
+    else:
+        loopback = host == "localhost" or host.endswith(".localhost")
+        if loopback and not allow_private_networks:
+            # Same rule as the address policy gives 127.0.0.1 / ::1: the name is the loopback
+            # address, so it may not slip through the check the literal has to pass.
+            raise _bad(f"{host!r} is a loopback name — set allow_private_networks: true on this server "
+                       "to permit it")
+        if resolve:
+            for address in _resolve_host_addresses(server_name, host):
+                reason = _address_policy_violation(address, allow_private_networks=allow_private_networks)
+                if reason is not None:
+                    raise _bad(f"{host!r} resolves to {address} ({reason})")
+    # A bearer-token plaintext channel: https is required unless the target is this machine.
+    if parsed.scheme.lower() == "http" and not loopback:
+        raise _bad(f"https is required for {host!r} (plaintext http would carry the bearer token in the clear); "
+                   "use http only for a loopback address")
     return stripped
+
+
+def _validate_remote_endpoint(server_name: str, url: Any, *, allow_private_networks: bool = False) -> tuple[str, frozenset]:
+    """``(url, pinned_addresses)`` for a remote entry; raises ``InvalidMcpUrlError`` when it may not connect.
+
+    Resolution happens HERE, once: the returned addresses are the only ones the connect-time guard
+    accepts, so a name that re-resolves to a different host between check and connect (DNS rebinding)
+    is refused instead of silently followed.
+    """
+    stripped = _validate_remote_mcp_url(server_name, url, allow_private_networks=allow_private_networks)
+    host = urlparse(stripped).hostname.rstrip(".").lower()  # type: ignore[union-attr]
+    literal = _parse_ip(host)
+    if literal is not None:
+        return stripped, frozenset({_canonical_ip(literal)})
+    addresses = _resolve_host_addresses(server_name, host)
+    return stripped, frozenset(_canonical_ip(address) for address in addresses)
+
+
+def _parse_ip(host: str):
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return None
+
+
+def _canonical_ip(address):
+    """An IPv4-mapped IPv6 address as its IPv4 self, so ``::ffff:127.0.0.1`` is judged as loopback."""
+    mapped = getattr(address, "ipv4_mapped", None)
+    return mapped if mapped is not None else address
+
+
+def _address_policy_violation(address, *, allow_private_networks: bool) -> Optional[str]:
+    """Why *address* may not be connected to, else None (ADR-003 F5)."""
+    address = _canonical_ip(address)
+    if address in _METADATA_IPS:
+        return "cloud metadata endpoint (always denied)"
+    if address.is_loopback:
+        kind = "loopback address"
+    elif address.is_link_local:
+        kind = "link-local address"
+    elif address.is_unspecified:
+        kind = "unspecified address"
+    elif address.is_private or address in _CGNAT_NETWORK:
+        kind = "private address"
+    else:
+        return None
+    if allow_private_networks:
+        return None
+    return f"{kind} — set allow_private_networks: true on this server to permit it"
+
+
+def _resolve_host_addresses(server_name: str, host: str) -> list:
+    """Every A/AAAA address *host* resolves to; an unresolvable name fails closed."""
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except OSError as exc:
+        raise InvalidMcpUrlError(
+            f"Invalid MCP URL for '{server_name}': cannot resolve {host!r} ({exc}); the remote endpoint "
+            "cannot be validated, so it is not contacted") from exc
+    addresses = [ipaddress.ip_address(info[4][0]) for info in infos]
+    if not addresses:
+        raise InvalidMcpUrlError(f"Invalid MCP URL for '{server_name}': {host!r} resolved to no address")
+    return addresses
+
+
+def _make_address_guard_transport(httpx_mod, inner_transport, *, server_name: str,
+                                  pinned_addresses: Optional[frozenset] = None,
+                                  allow_private_networks: bool = False,
+                                  server_host: Optional[str] = None):
+    """Wrap a transport so every request's target is re-checked against the address policy.
+
+    ADR-003 F5 resolve-then-connect: *pinned_addresses* is the set validated at connect time; a name
+    that now resolves outside it is a DNS rebind and is refused. The policy is applied first, so a
+    redirect (or an SDK-refreshed URL) aimed at a metadata IP never leaves the machine.
+
+    The pin only applies to *server_host* — the entry's own host. An OAuth flow legitimately sends
+    token/registration requests to a *different* origin (the authorization server), and those must be
+    judged by the address policy without being compared against this server's addresses.
+    """
+    own_host = (server_host or "").rstrip(".").lower() or None
+
+    def _check(url) -> None:
+        host = (url.host or "").rstrip(".").lower()
+        if host in _METADATA_HOSTNAMES:
+            raise InvalidMcpUrlError(f"MCP server '{server_name}': refusing to connect to {host!r} "
+                                     "(cloud metadata endpoint)")
+        literal = _parse_ip(host)
+        addresses = [literal] if literal is not None else _resolve_host_addresses(server_name, host)
+        pinned = pinned_addresses if (pinned_addresses is not None and (own_host is None or host == own_host)) else None
+        for address in addresses:
+            reason = _address_policy_violation(address, allow_private_networks=allow_private_networks)
+            if reason is not None:
+                raise InvalidMcpUrlError(f"MCP server '{server_name}': refusing to connect to {host!r} "
+                                         f"({address}: {reason})")
+            if pinned is not None and _canonical_ip(address) not in pinned:
+                raise InvalidMcpUrlError(
+                    f"MCP server '{server_name}': {host!r} now resolves to {address}, which was not among the "
+                    "addresses validated when this server started (possible DNS rebinding) — refusing to connect")
+
+    class _AddressGuardTransport(httpx_mod.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            _check(request.url)
+            return await inner_transport.handle_async_request(request)
+
+        async def aclose(self):
+            await inner_transport.aclose()
+
+    return _AddressGuardTransport()
 
 
 def _resolve_client_cert(server_name: str, config: dict):
@@ -284,11 +434,15 @@ def _apply_identity_header(server_name: str, config: dict, headers: dict) -> dic
 
 
 def _make_redirect_header_stripper(httpx_mod, original_url, *, strict: bool = False,
-                                   configured_header_names: set[str] | frozenset[str] = frozenset()):
-    """Client factory enforcing the redirect credential boundary: on a cross-origin redirect
-    follow-up it strips ``Authorization``; with *strict* (Agent Plugins v1 ``strict_redirect_headers``)
-    every configured header (lowercase names in *configured_header_names*) is stripped too — v1 forbids
-    forwarding them cross-origin.
+                                   configured_header_names: set[str] | frozenset[str] = frozenset(),
+                                   url_policy=None):
+    """Client factory enforcing the redirect credential boundary and re-validating every redirect.
+
+    On a cross-origin redirect follow-up it strips ``Authorization``; with *strict* (Agent Plugins v1
+    ``strict_redirect_headers``) every configured header (lowercase names in *configured_header_names*)
+    is stripped too — v1 forbids forwarding them cross-origin. *url_policy* (ADR-003 F5), when given,
+    is called with the redirect target URL and must raise to refuse it: a 302 to a metadata/private
+    address is never followed, whatever the entry's own URL was.
 
     The factory builds ``httpx_mod.AsyncClient(**kwargs)`` — resolved at call time, so the proxy
     ``mounts=`` / ``transport=`` the caller passes reach the SDK's real client class (and anything a
@@ -307,6 +461,8 @@ def _make_redirect_header_stripper(httpx_mod, original_url, *, strict: bool = Fa
         def _build_redirect_request(request, response):
             next_request = base_build(client, request, response)
             target = next_request.url
+            if url_policy is not None:  # ADR-003 F5: redirects are re-validated, always
+                url_policy(target)
             if (target.scheme, target.host, target.port) != origin:
                 headers = next_request.headers
                 headers.pop("authorization", None)

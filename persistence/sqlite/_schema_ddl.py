@@ -121,7 +121,7 @@ def _first_segments_not_marked_with_their_parent(cursor: sqlite3.Cursor) -> list
 # v33: data-only — re-tag delegate subagent rows that lost ``_delegate_from`` (see _run_data_migrations).
 # v34: data-only — adopt markerless subagent rows a user asked to hand off (same place).
 # v35: data-only — re-bind a continued subagent's ``_delegate_from`` to the row's own parent (same place).
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 
 # FTS storage-layout version, tracked INDEPENDENTLY of SCHEMA_VERSION in the
 # state_meta key ``fts_storage_version``. The main schema version advances
@@ -876,7 +876,8 @@ END;
 # (children spawned under a gateway turn inherit the gateway's source).
 # Compression/branch continuations of interactive sessions also carry
 # ``parent_session_id`` but NOT the marker, so they stay trigram-indexed.
-FTS_TRIGRAM_EXCLUDED_SOURCES = ("cron", "subagent")
+# Kanban worker transcripts also stay in the word index, without trigram postings.
+FTS_TRIGRAM_EXCLUDED_SOURCES = ("cron", "subagent", "kanban")
 
 def fts_trigram_session_sql(alias: str = "") -> str:
     """Predicate over a ``sessions`` row selecting sessions whose rows belong in

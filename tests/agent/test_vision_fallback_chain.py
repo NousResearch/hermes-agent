@@ -48,16 +48,30 @@ def test_vision_auto_route_consults_task_fallback_chain_when_main_is_text_only()
     )
 
 
-def test_vision_auto_route_falls_through_to_main_fallback_chain():
+def test_vision_auto_route_falls_through_to_main_fallback_chain_and_filters_non_vision():
     fake_main_fb_client = MagicMock(name="main_fb_vision_client")
+    main_chain = [
+        {"provider": "deepseek", "model": "deepseek-chat"},
+        {"provider": "custom:text-only", "model": "text-only-model"},
+        {"provider": "openai", "model": "gpt-4o"},
+    ]
     with (
         patch.object(aux, "_vision_main_provider_client", return_value=(None, None)),
         patch.object(aux, "_try_configured_fallback_chain", return_value=(None, None, "")),
+        patch("hermes_cli.config.load_config_readonly", return_value={}),
+        patch("hermes_cli.fallback_config.get_fallback_chain", return_value=main_chain),
         patch.object(
             aux,
-            "_try_main_fallback_chain",
-            return_value=(fake_main_fb_client, "gpt-4o", "openai"),
-        ) as mock_main_fb,
+            "_main_model_supports_vision",
+            side_effect=lambda provider, model: model == "gpt-4o",
+        ),
+        patch.object(aux, "_is_provider_unhealthy", return_value=False),
+        patch.object(aux, "_context_too_small", return_value=None),
+        patch.object(
+            aux,
+            "_resolve_fallback_entry",
+            return_value=(fake_main_fb_client, "gpt-4o"),
+        ) as mock_resolve,
     ):
         provider, client, model = aux._vision_auto_route(
             {"provider": "custom:main", "model": "glm-text"},
@@ -69,4 +83,7 @@ def test_vision_auto_route_falls_through_to_main_fallback_chain():
     assert provider == "openai"
     assert client is fake_main_fb_client
     assert model == "gpt-4o"
-    mock_main_fb.assert_called_once()
+    mock_resolve.assert_called_once_with(
+        {"provider": "openai", "model": "gpt-4o"},
+        is_vision=True,
+    )

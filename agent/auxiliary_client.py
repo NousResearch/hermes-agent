@@ -4166,7 +4166,10 @@ def _try_configured_fallback_chain(
             tried.append(f"{label} (no vision)")
             continue
         try:
-            fb_client, resolved_model = _resolve_fallback_entry(entry, is_vision=(task == "vision"))
+            if task == "vision":
+                fb_client, resolved_model = _resolve_fallback_entry(entry, is_vision=True)
+            else:
+                fb_client, resolved_model = _resolve_fallback_entry(entry)
         except Exception:
             fb_client, resolved_model = None, None
         if fb_client is not None and _fallback_lane(fb_client, resolved_model or fb_model, label) not in skip_lanes:
@@ -4208,12 +4211,15 @@ def _resolve_fallback_entry(entry: dict[str, Any], *, is_vision: bool = False) -
     model = str(entry.get("model") or "").strip() or None
     if not provider or not model:
         return None, None
-    client, resolved_model = resolve_provider_client(
-        provider, model=model, explicit_base_url=str(entry.get("base_url") or "").strip() or None,
-        explicit_api_key=_fallback_entry_api_key(entry),
-        api_mode=str(entry.get("api_mode") or entry.get("transport") or "").strip() or None,
-        is_vision=is_vision,
-    )
+    resolve_kwargs: dict[str, Any] = {
+        "model": model,
+        "explicit_base_url": str(entry.get("base_url") or "").strip() or None,
+        "explicit_api_key": _fallback_entry_api_key(entry),
+        "api_mode": str(entry.get("api_mode") or entry.get("transport") or "").strip() or None,
+    }
+    if is_vision:
+        resolve_kwargs["is_vision"] = True
+    client, resolved_model = resolve_provider_client(provider, **resolve_kwargs)
     if client is not None:
         with contextlib.suppress(Exception):
             client._hermes_fallback_destination = _fallback_destination_from_entry(entry, client, resolved_model)
@@ -4264,7 +4270,10 @@ def _try_main_fallback_chain(
             tried.append(f"{label} (no vision)")
             continue
         try:
-            fb_client, resolved_model = _resolve_fallback_entry(entry, is_vision=(task == "vision"))
+            if task == "vision":
+                fb_client, resolved_model = _resolve_fallback_entry(entry, is_vision=True)
+            else:
+                fb_client, resolved_model = _resolve_fallback_entry(entry)
         except Exception as exc:
             logger.debug("Auxiliary %s: main fallback %s failed to resolve: %s", task or "call", label, exc)
             fb_client, resolved_model = None, None
@@ -5397,7 +5406,7 @@ def _vision_auto_route(
     runtime: dict[str, Any], resolved_model: Optional[str], resolved_api_mode: Optional[str],
     async_mode: bool,
 ) -> tuple[Optional[str], Optional[Any], Optional[str]]:
-    """Auto-detect order: 1. main provider + model, 2. OpenRouter, 3. Nous Portal, 4. DeepInfra, 5. stop."""
+    """Auto-detect order: 1. main provider + model, 2. auxiliary.vision.fallback_chain, 3. main fallback_providers, 4. OpenRouter, 5. Nous Portal, 6. DeepInfra, 7. stop."""
     main_provider = str(runtime.get("provider") or _read_main_provider())
     main_model = str(runtime.get("model") or _read_main_model())
     if main_provider.strip().lower() == "moa":

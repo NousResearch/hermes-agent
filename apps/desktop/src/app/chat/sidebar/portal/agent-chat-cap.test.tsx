@@ -73,23 +73,25 @@ function AgentChats({
   const [showAll, setShowAll] = useState(false)
 
   return (
-    <MemoryRouter><StableNavigateProvider>
-      <RootTooltipProvider>
-        <SimplifiedSessionList
-          activeSessionId={activeSessionId}
-          ambiguousIds={new Set()}
-          cap={{ limit: AGENT_CHAT_CAP, onToggle: () => setShowAll(!showAll), showAll }}
-          onArchiveSession={noop}
-          onBranchSession={noop}
-          onDeleteSession={noop}
-          onResumeSession={noop}
-          onUpdate={noop}
-          pinnedIds={new Set()}
-          searching={searching}
-          sessions={sessions}
-        />
-      </RootTooltipProvider>
-    </StableNavigateProvider></MemoryRouter>
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <SimplifiedSessionList
+            activeSessionId={activeSessionId}
+            ambiguousIds={new Set()}
+            cap={{ limit: AGENT_CHAT_CAP, onToggle: () => setShowAll(!showAll), showAll }}
+            onArchiveSession={noop}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onResumeSession={noop}
+            onUpdate={noop}
+            pinnedIds={new Set()}
+            searching={searching}
+            sessions={sessions}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
   )
 }
 
@@ -465,7 +467,7 @@ describe('agentChatCount', () => {
     expect(agentChatCount(134, false)).toEqual({ value: 134, more: false })
   })
 
-  it('states the profile\'s own count when the backend sends one, the chats past the page included', () => {
+  it("states the profile's own count when the backend sends one, the chats past the page included", () => {
     expect(agentChatCount(134, true, 1873)).toEqual({ value: 1873, more: false })
     // A chat listed before the count catches up is still counted.
     expect(agentChatCount(4, false, 3)).toEqual({ value: 4, more: false })

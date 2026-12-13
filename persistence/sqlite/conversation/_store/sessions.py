@@ -1454,8 +1454,9 @@ def list_sessions_rich(
             pinned_clauses.append("s.hidden = 0")
         if heads:
             exclude_superseded_segments(holder, pinned_clauses, pinned_params)
-        pinned_clauses.append("s.pinned = 1")
-        pinned_where = _where_sql(pinned_clauses)
+        # Pins first, as an id set: the listing filter (JSON markers, parent lookups) then runs on the
+        # few pinned rows instead of every session the started_at index walk would visit.
+        pinned_where = _where_sql(["s.id IN (SELECT id FROM sessions WHERE pinned = 1)", *pinned_clauses])
         pinned_query = f"""
                 {select_head}{_sql_session_last_active("s")} AS last_active
                 {from_sessions}

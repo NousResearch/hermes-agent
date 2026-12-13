@@ -1,0 +1,65 @@
+{
+  "name": "@hermes/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "dev": "vite --host ${HERMES_WEB_HOST:-127.0.0.1} --port ${HERMES_WEB_PORT:-5173}",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check src vite.config.ts vitest.config.ts",
+    "format": "biome check --write src vite.config.ts vitest.config.ts",
+    "test": "vitest run",
+    "test:a11y": "vitest run -t a11y"
+  },
+  "dependencies": {
+    "@madronis/hooks": "file:./vendor/madronis-hooks-0.1.0.tgz",
+    "@madronis/icons": "file:./vendor/madronis-icons-0.1.0.tgz",
+    "@madronis/motion": "file:./vendor/madronis-motion-0.1.0.tgz",
+    "@madronis/primitives": "file:./vendor/madronis-primitives-0.1.0.tgz",
+    "@madronis/react": "file:./vendor/madronis-react-0.1.0.tgz",
+    "@madronis/themes": "file:./vendor/madronis-themes-0.1.0.tgz",
+    "@madronis/tokens": "file:./vendor/madronis-tokens-0.1.0.tgz",
+    "@madronis/utilities": "file:./vendor/madronis-utilities-0.1.0.tgz",
+    "lucide-react": "1.77.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@babel/core": "8.1.2",
+    "@biomejs/biome": "2.6.7",
+    "@rolldown/plugin-babel": "0.3.1",
+    "@tailwindcss/vite": "4.3.5",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.13",
+    "@types/node": "^22.12.0",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "axe-core": "4.14.1",
+    "babel-plugin-react-compiler": "1.0.0",
+    "jsdom": "31.0.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "^5.8.3",
+    "vite": "8.3.8",
+    "vitest": "5.1.2"
+  },
+  "overrides": {
+    "react": "$react",
+    "react-dom": "$react-dom",
+    "@madronis/hooks": "$@madronis/hooks",
+    "@madronis/icons": "$@madronis/icons",
+    "@madronis/motion": "$@madronis/motion",
+    "@madronis/primitives": "$@madronis/primitives",
+    "@madronis/react": "$@madronis/react",
+    "@madronis/themes": "$@madronis/themes",
+    "@madronis/tokens": "$@madronis/tokens",
+    "@madronis/utilities": "$@madronis/utilities"
+  }
+}

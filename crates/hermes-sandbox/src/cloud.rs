@@ -1,0 +1,1960 @@
+//! SSRF-guarded cloud sandbox terminal backends.
+//!
+//! Three production-hardened [`hermes_terminal::TerminalBackend`]
+//! implementations — [`ModalTerminal`], [`DaytonaTerminal`], and
+//! [`VercelSandboxTerminal`] — run commands inside remote sandbox services.
+//! Every backend:
+//!
+//! - validates its API base URL against the fail-closed
+//!   [`hermes_security::SsrfPolicy`] at construction and re-resolves and
+//!   pins each request URL, refusing redirects entirely
+//!   (`reqwest::redirect::Policy::none()`);
+//! - never exposes credentials through `Debug`, which renders every token
+//!   as `[REDACTED]`;
+//! - bounds response bodies to [`MAX_CLOUD_BODY_BYTES`] with per-stream
+//!   head-and-tail capture and secret redaction; and
+//! - tracks an explicit sandbox lifecycle through
+//!   [`CloudSandboxBackend::create_sandbox`] and
+//!   [`CloudSandboxBackend::destroy_sandbox`].
+//!
+//! The default SSRF posture refuses loopback, private, and metadata
+//! destinations. [`ModalTerminal::with_allow_loopback_for_tests`] (and its
+//! siblings) relaxes the address checks so local Axum mock servers can
+//! exercise the full request/response lifecycle; it must never be enabled
+//! against untrusted input.
+
+use std::fmt::{self, Formatter};
+use std::net::SocketAddr;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use hermes_core::{HermesError, HermesResult, TerminalBackendKind};
+use hermes_security::{Redactor, SsrfPolicy};
+use hermes_terminal::{ExecOutput, ExecRequest, TerminalBackend, capture_bounded};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Client, Method, Response, redirect};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use url::Url;
+
+/// Maximum bytes read from a single cloud sandbox HTTP response body.
+///
+/// The envelope bound is deliberately larger than the per-stream default so a
+/// response carrying two near-limit streams still parses.
+pub const MAX_CLOUD_BODY_BYTES: usize = 1024 * 1024;
+
+/// Default per-stream output capture bound for cloud executions, used when an
+/// [`ExecRequest`] carries no explicit `max_output_bytes`.
+pub const DEFAULT_CLOUD_OUTPUT_BYTES: usize = 256 * 1024;
+
+/// Default request timeout in seconds for cloud sandbox calls.
+pub const DEFAULT_CLOUD_TIMEOUT_SECS: u64 = 60;
+
+/// Placeholder rendered for every credential field in `Debug` output.
+const REDACTED: &str = "[REDACTED]";
+
+/// Lifecycle and execution surface shared by every cloud sandbox backend.
+///
+/// Backends additionally implement [`hermes_terminal::TerminalBackend`], so
+/// they can be wired anywhere a terminal is accepted; [`CloudSandboxBackend`]
+/// adds the cloud-specific lifecycle (named execution, health probes, and
+/// sandbox creation or destruction) on top.
+#[async_trait]
+pub trait CloudSandboxBackend: TerminalBackend {
+    /// Stable backend label used in diagnostics, errors, and structured
+    /// output.
+    fn name(&self) -> &str;
+
+    /// Execute `req` on the backend and return bounded, redacted output.
+    ///
+    /// Request `timeout_secs` and `max_output_bytes` overrides are honored;
+    /// the working directory field is ignored because cloud sandboxes do not
+    /// share local paths. The ambient environment of the sandbox service
+    /// applies; only `req.env` is forwarded.
+    async fn exec(&self, req: ExecRequest) -> HermesResult<ExecOutput>;
+
+    /// Probe the backend health endpoint.
+    ///
+    /// Fails with an error when the endpoint is unreachable or answers with a
+    /// non-success status.
+    async fn health_check(&self) -> HermesResult<()>;
+
+    /// Create a fresh server-side sandbox and start tracking it.
+    ///
+    /// Refuses to run while a sandbox created earlier is still active or
+    /// being created; destroy it first.
+    async fn create_sandbox(&self) -> HermesResult<String>;
+
+    /// Destroy the tracked sandbox, returning whether one existed.
+    ///
+    /// When the destroy request fails, the sandbox stays tracked so the
+    /// caller can retry.
+    async fn destroy_sandbox(&self) -> HermesResult<bool>;
+
+    /// Identifier of the sandbox created by
+    /// [`CloudSandboxBackend::create_sandbox`], if one is active.
+    fn sandbox_id(&self) -> Option<String>;
+}
+
+/// Wire contract for execution responses shared by all backends.
+///
+/// Accepts snake-case (`stdout`, `exit_code`) as well as camel-case
+/// (`exitCode`) envelopes, and `output`/`result` as aliases for the standard
+/// output stream. `exit_code` is required; missing streams default to empty.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudExecResponse {
+    #[serde(default, alias = "output", alias = "result")]
+    stdout: String,
+    #[serde(default)]
+    stderr: String,
+    #[serde(alias = "exit_code")]
+    exit_code: i32,
+}
+
+/// Wire contract for sandbox creation responses.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateSandboxResponse {
+    #[serde(alias = "id", alias = "sandbox_id")]
+    sandbox_id: String,
+}
+
+/// Body bytes retained from one cloud HTTP response.
+struct BoundedBody {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+/// Server-side sandbox tracked across create/destroy lifecycle calls.
+///
+/// State transitions are reserved atomically so concurrent `create_sandbox`
+/// calls cannot race: `Idle -> Creating -> Active(id)`, with a rollback to
+/// `Idle` when creation fails and a restore of `Active` when destruction
+/// fails.
+#[derive(Default)]
+struct SandboxSlot {
+    state: Mutex<SandboxState>,
+}
+
+#[derive(Default)]
+enum SandboxState {
+    #[default]
+    Idle,
+    Creating,
+    Active(String),
+}
+
+impl SandboxSlot {
+    /// Reserve the slot for creation, refusing when one is already active.
+    fn reserve(&self) -> HermesResult<()> {
+        let mut state = self.lock()?;
+        if matches!(*state, SandboxState::Idle) {
+            *state = SandboxState::Creating;
+            Ok(())
+        } else {
+            Err(HermesError::Validation(
+                "a cloud sandbox is already active or being created; call destroy_sandbox first"
+                    .to_owned(),
+            ))
+        }
+    }
+
+    /// Promote a reserved slot to `Active` with the created identifier.
+    fn commit(&self, sandbox_id: String) {
+        if let Ok(mut state) = self.state.lock()
+            && matches!(*state, SandboxState::Creating)
+        {
+            *state = SandboxState::Active(sandbox_id);
+        }
+    }
+
+    /// Return a failed creation attempt to `Idle`.
+    fn rollback(&self) {
+        if let Ok(mut state) = self.state.lock()
+            && matches!(*state, SandboxState::Creating)
+        {
+            *state = SandboxState::Idle;
+        }
+    }
+
+    /// Identifier of the active sandbox, if any.
+    fn active_id(&self) -> Option<String> {
+        let Ok(state) = self.state.lock() else {
+            return None;
+        };
+        match &*state {
+            SandboxState::Active(id) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Take the active sandbox for destruction, leaving the slot `Idle`.
+    ///
+    /// Returns `None` (without touching the state) when no sandbox is
+    /// active.
+    fn take_active(&self) -> Option<String> {
+        let mut state = self.lock().ok()?;
+        match std::mem::replace(&mut *state, SandboxState::Idle) {
+            SandboxState::Active(id) => Some(id),
+            other => {
+                *state = other;
+                None
+            }
+        }
+    }
+
+    /// Restore a sandbox whose destruction request failed.
+    fn restore(&self, sandbox_id: String) {
+        if let Ok(mut state) = self.state.lock() {
+            *state = SandboxState::Active(sandbox_id);
+        }
+    }
+
+    fn lock(&self) -> HermesResult<std::sync::MutexGuard<'_, SandboxState>> {
+        self.state
+            .lock()
+            .map_err(|_| HermesError::Tool("cloud sandbox state lock poisoned".to_owned()))
+    }
+}
+
+/// Connection settings for the Modal serverless sandbox backend.
+#[derive(Clone)]
+pub struct ModalConfig {
+    /// Modal REST API base URL, for example `https://api.modal.com`.
+    pub api_base_url: String,
+    /// Modal workspace name used in run paths.
+    pub workspace: String,
+    /// Modal app name used in run paths.
+    pub app_name: String,
+    /// Container image requested for created sandboxes.
+    pub image: String,
+    /// Request timeout in seconds.
+    pub timeout_secs: u64,
+    /// Modal key id sent as the `modal-key-id` header.
+    pub token_id: Option<String>,
+    /// Modal key secret sent as the `modal-key-secret` header.
+    pub token_secret: Option<String>,
+    /// Bearer token used when the key id/secret pair is absent.
+    pub bearer_token: Option<String>,
+}
+
+impl ModalConfig {
+    /// Create a config with the default image, timeout, and no credentials.
+    pub fn new(
+        api_base_url: impl Into<String>,
+        workspace: impl Into<String>,
+        app_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            api_base_url: api_base_url.into(),
+            workspace: workspace.into(),
+            app_name: app_name.into(),
+            image: "python:3.12".to_owned(),
+            timeout_secs: DEFAULT_CLOUD_TIMEOUT_SECS,
+            token_id: None,
+            token_secret: None,
+            bearer_token: None,
+        }
+    }
+
+    /// Set the container image for created sandboxes.
+    #[must_use]
+    pub fn with_image(mut self, image: impl Into<String>) -> Self {
+        self.image = image.into();
+        self
+    }
+
+    /// Set the request timeout in seconds.
+    #[must_use]
+    pub fn with_timeout_secs(mut self, timeout_secs: u64) -> Self {
+        self.timeout_secs = timeout_secs;
+        self
+    }
+
+    /// Authenticate with a Modal key id/secret pair.
+    #[must_use]
+    pub fn with_modal_keys(
+        mut self,
+        token_id: impl Into<String>,
+        token_secret: impl Into<String>,
+    ) -> Self {
+        self.token_id = Some(token_id.into());
+        self.token_secret = Some(token_secret.into());
+        self
+    }
+
+    /// Authenticate with a bearer token instead of a key pair.
+    #[must_use]
+    pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
+        self.bearer_token = Some(token.into());
+        self
+    }
+
+    /// API base URL without a trailing slash.
+    fn base_prefix(&self) -> &str {
+        self.api_base_url.trim_end_matches('/')
+    }
+
+    /// Validate the config against the SSRF policy and path rules.
+    fn validate(&self, allow_private: bool) -> HermesResult<()> {
+        SsrfPolicy::validate_url(&self.api_base_url, allow_private)?;
+        validate_path_segment("modal", "workspace", &self.workspace)?;
+        validate_path_segment("modal", "app name", &self.app_name)?;
+        validate_label("modal", "image", &self.image)?;
+        validate_timeout("modal", self.timeout_secs)
+    }
+
+    /// Build the authentication headers, refusing configurations without
+    /// credentials.
+    fn auth_headers(&self) -> HermesResult<HeaderMap> {
+        if let (Some(token_id), Some(token_secret)) = (&self.token_id, &self.token_secret) {
+            let mut headers = HeaderMap::new();
+            insert_header(&mut headers, "modal-key-id", token_id)?;
+            insert_header(&mut headers, "modal-key-secret", token_secret)?;
+            Ok(headers)
+        } else if self.token_id.is_some() || self.token_secret.is_some() {
+            Err(HermesError::Validation(
+                "modal backend requires both a token id and a token secret".to_owned(),
+            ))
+        } else if let Some(token) = &self.bearer_token {
+            bearer_headers(token)
+        } else {
+            Err(HermesError::Validation(
+                "modal backend requires credentials: configure a token id/secret pair or a bearer token"
+                    .to_owned(),
+            ))
+        }
+    }
+}
+
+impl fmt::Debug for ModalConfig {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModalConfig")
+            .field("api_base_url", &self.api_base_url)
+            .field("workspace", &self.workspace)
+            .field("app_name", &self.app_name)
+            .field("image", &self.image)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("token_id", &RedactedDebug(&self.token_id))
+            .field("token_secret", &RedactedDebug(&self.token_secret))
+            .field("bearer_token", &RedactedDebug(&self.bearer_token))
+            .finish()
+    }
+}
+
+/// Modal serverless sandbox backend.
+///
+/// Execution posts to `/v1/run/{workspace}/{app_name}`; sandbox lifecycle
+/// calls use `/v1/sandboxes` and health probes use `/v1/health`.
+pub struct ModalTerminal {
+    config: ModalConfig,
+    allow_private: bool,
+    sandbox: SandboxSlot,
+}
+
+impl ModalTerminal {
+    /// Construct a Modal backend with the fail-closed SSRF policy.
+    ///
+    /// Refuses loopback, private, and metadata API base URLs.
+    pub fn new(config: ModalConfig) -> HermesResult<Self> {
+        Self::build(config, false)
+    }
+
+    /// Construct a Modal backend allowing loopback and private targets.
+    ///
+    /// Intended exclusively for local mock-server tests; scheme and embedded
+    /// credential checks still apply.
+    pub fn with_allow_loopback_for_tests(
+        config: ModalConfig,
+        allow_loopback: bool,
+    ) -> HermesResult<Self> {
+        Self::build(config, allow_loopback)
+    }
+
+    fn build(config: ModalConfig, allow_private: bool) -> HermesResult<Self> {
+        config.validate(allow_private)?;
+        Ok(Self {
+            config,
+            allow_private,
+            sandbox: SandboxSlot::default(),
+        })
+    }
+
+    /// Configuration backing this terminal (credentials redacted in `Debug`).
+    #[must_use]
+    pub fn config(&self) -> &ModalConfig {
+        &self.config
+    }
+}
+
+impl fmt::Debug for ModalTerminal {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModalTerminal")
+            .field("config", &self.config)
+            .field("allow_private", &self.allow_private)
+            .field("sandbox_id", &self.sandbox.active_id())
+            .finish()
+    }
+}
+
+#[async_trait]
+impl TerminalBackend for ModalTerminal {
+    fn kind(&self) -> TerminalBackendKind {
+        TerminalBackendKind::Modal
+    }
+
+    async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput> {
+        self.exec(req.clone()).await
+    }
+}
+
+#[async_trait]
+impl CloudSandboxBackend for ModalTerminal {
+    fn name(&self) -> &str {
+        "modal"
+    }
+
+    async fn exec(&self, req: ExecRequest) -> HermesResult<ExecOutput> {
+        let headers = self.config.auth_headers()?;
+        let timeout_secs = req.timeout_secs.unwrap_or(self.config.timeout_secs).max(1);
+        let bound = req.max_output_bytes.unwrap_or(DEFAULT_CLOUD_OUTPUT_BYTES);
+        let mut body = json!({
+            "command": req.command,
+            "env": req.env,
+            "timeout_secs": timeout_secs,
+        });
+        if let Some(sandbox_id) = self.sandbox.active_id() {
+            body["sandbox_id"] = json!(sandbox_id);
+        }
+        let url = format!(
+            "{}/v1/run/{}/{}",
+            self.config.base_prefix(),
+            self.config.workspace,
+            self.config.app_name
+        );
+        exec_via_cloud(
+            "modal",
+            url,
+            self.allow_private,
+            headers,
+            body,
+            timeout_secs,
+            bound,
+        )
+        .await
+    }
+
+    async fn health_check(&self) -> HermesResult<()> {
+        let url = format!("{}/v1/health", self.config.base_prefix());
+        send_json_request(
+            "modal",
+            &url,
+            self.allow_private,
+            Method::GET,
+            HeaderMap::new(),
+            None,
+            self.config.timeout_secs,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn create_sandbox(&self) -> HermesResult<String> {
+        create_sandbox_on_cloud(
+            "modal",
+            &self.sandbox,
+            format!("{}/v1/sandboxes", self.config.base_prefix()),
+            self.allow_private,
+            self.config.auth_headers()?,
+            json!({
+                "workspace": self.config.workspace,
+                "app_name": self.config.app_name,
+                "image": self.config.image,
+            }),
+            self.config.timeout_secs,
+        )
+        .await
+    }
+
+    async fn destroy_sandbox(&self) -> HermesResult<bool> {
+        destroy_sandbox_on_cloud(
+            "modal",
+            &self.sandbox,
+            self.config.base_prefix(),
+            self.allow_private,
+            self.config.auth_headers()?,
+            self.config.timeout_secs,
+        )
+        .await
+    }
+
+    fn sandbox_id(&self) -> Option<String> {
+        self.sandbox.active_id()
+    }
+}
+
+/// Connection settings for the Daytona workspace sandbox backend.
+#[derive(Clone)]
+pub struct DaytonaConfig {
+    /// Daytona REST API base URL.
+    pub api_base_url: String,
+    /// Default sandbox (or target) identifier commands are routed to.
+    pub sandbox_id: String,
+    /// Request timeout in seconds.
+    pub timeout_secs: u64,
+    /// Bearer token sent as the `Authorization` header.
+    pub bearer_token: Option<String>,
+}
+
+impl DaytonaConfig {
+    /// Create a config with the default timeout and no credentials.
+    pub fn new(api_base_url: impl Into<String>, sandbox_id: impl Into<String>) -> Self {
+        Self {
+            api_base_url: api_base_url.into(),
+            sandbox_id: sandbox_id.into(),
+            timeout_secs: DEFAULT_CLOUD_TIMEOUT_SECS,
+            bearer_token: None,
+        }
+    }
+
+    /// Set the request timeout in seconds.
+    #[must_use]
+    pub fn with_timeout_secs(mut self, timeout_secs: u64) -> Self {
+        self.timeout_secs = timeout_secs;
+        self
+    }
+
+    /// Authenticate with a bearer token.
+    #[must_use]
+    pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
+        self.bearer_token = Some(token.into());
+        self
+    }
+
+    /// API base URL without a trailing slash.
+    fn base_prefix(&self) -> &str {
+        self.api_base_url.trim_end_matches('/')
+    }
+
+    /// Validate the config against the SSRF policy and path rules.
+    fn validate(&self, allow_private: bool) -> HermesResult<()> {
+        SsrfPolicy::validate_url(&self.api_base_url, allow_private)?;
+        validate_path_segment("daytona", "sandbox id", &self.sandbox_id)?;
+        validate_timeout("daytona", self.timeout_secs)
+    }
+
+    /// Build the authentication headers, refusing configurations without a
+    /// token.
+    fn auth_headers(&self) -> HermesResult<HeaderMap> {
+        let Some(token) = &self.bearer_token else {
+            return Err(HermesError::Validation(
+                "daytona backend requires a bearer token".to_owned(),
+            ));
+        };
+        bearer_headers(token)
+    }
+}
+
+impl fmt::Debug for DaytonaConfig {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DaytonaConfig")
+            .field("api_base_url", &self.api_base_url)
+            .field("sandbox_id", &self.sandbox_id)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("bearer_token", &RedactedDebug(&self.bearer_token))
+            .finish()
+    }
+}
+
+/// Daytona workspace sandbox backend.
+///
+/// Execution posts to `/v1/sandboxes/{sandbox_id}/execute`, preferring a
+/// sandbox created through [`CloudSandboxBackend::create_sandbox`] over the
+/// configured target; lifecycle calls use `/v1/sandboxes` and health probes
+/// use `/health`.
+pub struct DaytonaTerminal {
+    config: DaytonaConfig,
+    allow_private: bool,
+    sandbox: SandboxSlot,
+}
+
+impl DaytonaTerminal {
+    /// Construct a Daytona backend with the fail-closed SSRF policy.
+    ///
+    /// Refuses loopback, private, and metadata API base URLs.
+    pub fn new(config: DaytonaConfig) -> HermesResult<Self> {
+        Self::build(config, false)
+    }
+
+    /// Construct a Daytona backend allowing loopback and private targets.
+    ///
+    /// Intended exclusively for local mock-server tests; scheme and embedded
+    /// credential checks still apply.
+    pub fn with_allow_loopback_for_tests(
+        config: DaytonaConfig,
+        allow_loopback: bool,
+    ) -> HermesResult<Self> {
+        Self::build(config, allow_loopback)
+    }
+
+    fn build(config: DaytonaConfig, allow_private: bool) -> HermesResult<Self> {
+        config.validate(allow_private)?;
+        Ok(Self {
+            config,
+            allow_private,
+            sandbox: SandboxSlot::default(),
+        })
+    }
+
+    /// Configuration backing this terminal (credentials redacted in `Debug`).
+    #[must_use]
+    pub fn config(&self) -> &DaytonaConfig {
+        &self.config
+    }
+}
+
+impl fmt::Debug for DaytonaTerminal {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DaytonaTerminal")
+            .field("config", &self.config)
+            .field("allow_private", &self.allow_private)
+            .field("sandbox_id", &self.sandbox.active_id())
+            .finish()
+    }
+}
+
+#[async_trait]
+impl TerminalBackend for DaytonaTerminal {
+    fn kind(&self) -> TerminalBackendKind {
+        TerminalBackendKind::Daytona
+    }
+
+    async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput> {
+        self.exec(req.clone()).await
+    }
+}
+
+#[async_trait]
+impl CloudSandboxBackend for DaytonaTerminal {
+    fn name(&self) -> &str {
+        "daytona"
+    }
+
+    async fn exec(&self, req: ExecRequest) -> HermesResult<ExecOutput> {
+        let headers = self.config.auth_headers()?;
+        let timeout_secs = req.timeout_secs.unwrap_or(self.config.timeout_secs).max(1);
+        let bound = req.max_output_bytes.unwrap_or(DEFAULT_CLOUD_OUTPUT_BYTES);
+        let target = self
+            .sandbox
+            .active_id()
+            .unwrap_or_else(|| self.config.sandbox_id.clone());
+        let url = format!(
+            "{}/v1/sandboxes/{target}/execute",
+            self.config.base_prefix()
+        );
+        let body = json!({
+            "command": req.command,
+            "env": req.env,
+            "timeout_secs": timeout_secs,
+        });
+        exec_via_cloud(
+            "daytona",
+            url,
+            self.allow_private,
+            headers,
+            body,
+            timeout_secs,
+            bound,
+        )
+        .await
+    }
+
+    async fn health_check(&self) -> HermesResult<()> {
+        let url = format!("{}/health", self.config.base_prefix());
+        send_json_request(
+            "daytona",
+            &url,
+            self.allow_private,
+            Method::GET,
+            HeaderMap::new(),
+            None,
+            self.config.timeout_secs,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn create_sandbox(&self) -> HermesResult<String> {
+        create_sandbox_on_cloud(
+            "daytona",
+            &self.sandbox,
+            format!("{}/v1/sandboxes", self.config.base_prefix()),
+            self.allow_private,
+            self.config.auth_headers()?,
+            json!({"target": self.config.sandbox_id}),
+            self.config.timeout_secs,
+        )
+        .await
+    }
+
+    async fn destroy_sandbox(&self) -> HermesResult<bool> {
+        destroy_sandbox_on_cloud(
+            "daytona",
+            &self.sandbox,
+            self.config.base_prefix(),
+            self.allow_private,
+            self.config.auth_headers()?,
+            self.config.timeout_secs,
+        )
+        .await
+    }
+
+    fn sandbox_id(&self) -> Option<String> {
+        self.sandbox.active_id()
+    }
+}
+
+/// Connection settings for the Vercel Sandbox backend.
+#[derive(Clone)]
+pub struct VercelSandboxConfig {
+    /// Vercel Sandbox REST API base URL.
+    pub api_base_url: String,
+    /// Project identifier sent as the `x-vercel-project-id` header and used
+    /// in execution paths.
+    pub project_id: String,
+    /// Team identifier sent as the `x-vercel-team-id` header.
+    pub team_id: String,
+    /// Runtime requested for executions, for example `node` or `python`.
+    pub runtime: String,
+    /// Request timeout in seconds.
+    pub timeout_secs: u64,
+    /// Bearer token sent as the `Authorization` header.
+    pub bearer_token: Option<String>,
+}
+
+impl VercelSandboxConfig {
+    /// Create a config with the default runtime, timeout, and no credentials.
+    pub fn new(
+        api_base_url: impl Into<String>,
+        project_id: impl Into<String>,
+        team_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            api_base_url: api_base_url.into(),
+            project_id: project_id.into(),
+            team_id: team_id.into(),
+            runtime: "node".to_owned(),
+            timeout_secs: DEFAULT_CLOUD_TIMEOUT_SECS,
+            bearer_token: None,
+        }
+    }
+
+    /// Set the runtime requested for executions.
+    #[must_use]
+    pub fn with_runtime(mut self, runtime: impl Into<String>) -> Self {
+        self.runtime = runtime.into();
+        self
+    }
+
+    /// Set the request timeout in seconds.
+    #[must_use]
+    pub fn with_timeout_secs(mut self, timeout_secs: u64) -> Self {
+        self.timeout_secs = timeout_secs;
+        self
+    }
+
+    /// Authenticate with a bearer token.
+    #[must_use]
+    pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
+        self.bearer_token = Some(token.into());
+        self
+    }
+
+    /// API base URL without a trailing slash.
+    fn base_prefix(&self) -> &str {
+        self.api_base_url.trim_end_matches('/')
+    }
+
+    /// Validate the config against the SSRF policy and path rules.
+    fn validate(&self, allow_private: bool) -> HermesResult<()> {
+        SsrfPolicy::validate_url(&self.api_base_url, allow_private)?;
+        validate_path_segment("vercel sandbox", "project id", &self.project_id)?;
+        validate_label("vercel sandbox", "team id", &self.team_id)?;
+        validate_label("vercel sandbox", "runtime", &self.runtime)?;
+        validate_timeout("vercel sandbox", self.timeout_secs)
+    }
+
+    /// Build the authentication headers, refusing configurations without a
+    /// token.
+    fn auth_headers(&self) -> HermesResult<HeaderMap> {
+        let Some(token) = &self.bearer_token else {
+            return Err(HermesError::Validation(
+                "vercel sandbox backend requires a bearer token".to_owned(),
+            ));
+        };
+        bearer_headers(token)
+    }
+}
+
+impl fmt::Debug for VercelSandboxConfig {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VercelSandboxConfig")
+            .field("api_base_url", &self.api_base_url)
+            .field("project_id", &self.project_id)
+            .field("team_id", &self.team_id)
+            .field("runtime", &self.runtime)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("bearer_token", &RedactedDebug(&self.bearer_token))
+            .finish()
+    }
+}
+
+/// Vercel Sandbox backend.
+///
+/// Execution posts to `/v1/sandboxes/{project_id}/execute` with
+/// `x-vercel-project-id` and `x-vercel-team-id` headers; lifecycle calls use
+/// `/v1/sandboxes` and health probes use `/v1/health`.
+pub struct VercelSandboxTerminal {
+    config: VercelSandboxConfig,
+    allow_private: bool,
+    sandbox: SandboxSlot,
+}
+
+impl VercelSandboxTerminal {
+    /// Construct a Vercel Sandbox backend with the fail-closed SSRF policy.
+    ///
+    /// Refuses loopback, private, and metadata API base URLs.
+    pub fn new(config: VercelSandboxConfig) -> HermesResult<Self> {
+        Self::build(config, false)
+    }
+
+    /// Construct a Vercel Sandbox backend allowing loopback and private
+    /// targets.
+    ///
+    /// Intended exclusively for local mock-server tests; scheme and embedded
+    /// credential checks still apply.
+    pub fn with_allow_loopback_for_tests(
+        config: VercelSandboxConfig,
+        allow_loopback: bool,
+    ) -> HermesResult<Self> {
+        Self::build(config, allow_loopback)
+    }
+
+    fn build(config: VercelSandboxConfig, allow_private: bool) -> HermesResult<Self> {
+        config.validate(allow_private)?;
+        Ok(Self {
+            config,
+            allow_private,
+            sandbox: SandboxSlot::default(),
+        })
+    }
+
+    /// Configuration backing this terminal (credentials redacted in `Debug`).
+    #[must_use]
+    pub fn config(&self) -> &VercelSandboxConfig {
+        &self.config
+    }
+}
+
+impl fmt::Debug for VercelSandboxTerminal {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VercelSandboxTerminal")
+            .field("config", &self.config)
+            .field("allow_private", &self.allow_private)
+            .field("sandbox_id", &self.sandbox.active_id())
+            .finish()
+    }
+}
+
+#[async_trait]
+impl TerminalBackend for VercelSandboxTerminal {
+    fn kind(&self) -> TerminalBackendKind {
+        TerminalBackendKind::Vercel
+    }
+
+    async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput> {
+        self.exec(req.clone()).await
+    }
+}
+
+#[async_trait]
+impl CloudSandboxBackend for VercelSandboxTerminal {
+    fn name(&self) -> &str {
+        "vercel-sandbox"
+    }
+
+    async fn exec(&self, req: ExecRequest) -> HermesResult<ExecOutput> {
+        let mut headers = self.config.auth_headers()?;
+        insert_header(&mut headers, "x-vercel-project-id", &self.config.project_id)?;
+        insert_header(&mut headers, "x-vercel-team-id", &self.config.team_id)?;
+        let timeout_secs = req.timeout_secs.unwrap_or(self.config.timeout_secs).max(1);
+        let bound = req.max_output_bytes.unwrap_or(DEFAULT_CLOUD_OUTPUT_BYTES);
+        let mut body = json!({
+            "command": req.command,
+            "env": req.env,
+            "timeout_secs": timeout_secs,
+        });
+        if let Some(sandbox_id) = self.sandbox.active_id() {
+            body["sandbox_id"] = json!(sandbox_id);
+        }
+        let url = format!(
+            "{}/v1/sandboxes/{}/execute",
+            self.config.base_prefix(),
+            self.config.project_id
+        );
+        exec_via_cloud(
+            "vercel sandbox",
+            url,
+            self.allow_private,
+            headers,
+            body,
+            timeout_secs,
+            bound,
+        )
+        .await
+    }
+
+    async fn health_check(&self) -> HermesResult<()> {
+        let url = format!("{}/v1/health", self.config.base_prefix());
+        send_json_request(
+            "vercel sandbox",
+            &url,
+            self.allow_private,
+            Method::GET,
+            HeaderMap::new(),
+            None,
+            self.config.timeout_secs,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn create_sandbox(&self) -> HermesResult<String> {
+        create_sandbox_on_cloud(
+            "vercel sandbox",
+            &self.sandbox,
+            format!("{}/v1/sandboxes", self.config.base_prefix()),
+            self.allow_private,
+            {
+                let mut headers = self.config.auth_headers()?;
+                insert_header(&mut headers, "x-vercel-project-id", &self.config.project_id)?;
+                insert_header(&mut headers, "x-vercel-team-id", &self.config.team_id)?;
+                headers
+            },
+            json!({
+                "project_id": self.config.project_id,
+                "team_id": self.config.team_id,
+                "runtime": self.config.runtime,
+            }),
+            self.config.timeout_secs,
+        )
+        .await
+    }
+
+    async fn destroy_sandbox(&self) -> HermesResult<bool> {
+        destroy_sandbox_on_cloud(
+            "vercel sandbox",
+            &self.sandbox,
+            self.config.base_prefix(),
+            self.allow_private,
+            self.config.auth_headers()?,
+            self.config.timeout_secs,
+        )
+        .await
+    }
+
+    fn sandbox_id(&self) -> Option<String> {
+        self.sandbox.active_id()
+    }
+}
+
+/// Execute one command against a cloud sandbox and map the response.
+async fn exec_via_cloud(
+    backend: &str,
+    raw_url: String,
+    allow_private: bool,
+    headers: HeaderMap,
+    body: Value,
+    timeout_secs: u64,
+    max_output_bytes: usize,
+) -> HermesResult<ExecOutput> {
+    let started = Instant::now();
+    let response = send_json_request(
+        backend,
+        &raw_url,
+        allow_private,
+        Method::POST,
+        headers,
+        Some(&body),
+        timeout_secs,
+    )
+    .await?;
+    let parsed: CloudExecResponse = serde_json::from_slice(&response.bytes).map_err(|error| {
+        HermesError::Protocol(format!(
+            "{backend} execution response was not valid JSON (the body bound may have been exceeded): {error}"
+        ))
+    })?;
+    let bound = max_output_bytes.max(1);
+    let (stdout, stdout_truncated) = stream_text(&parsed.stdout, bound);
+    let (stderr, stderr_truncated) = stream_text(&parsed.stderr, bound);
+    Ok(ExecOutput {
+        exit_code: parsed.exit_code,
+        stdout,
+        stderr,
+        truncated: response.truncated || stdout_truncated || stderr_truncated,
+        timed_out: false,
+        duration_ms: duration_millis(started.elapsed()),
+    })
+}
+
+/// Create a sandbox server-side and commit it into the tracked slot.
+async fn create_sandbox_on_cloud(
+    backend: &str,
+    slot: &SandboxSlot,
+    raw_url: String,
+    allow_private: bool,
+    headers: HeaderMap,
+    body: Value,
+    timeout_secs: u64,
+) -> HermesResult<String> {
+    slot.reserve()?;
+    let created = async {
+        let response = send_json_request(
+            backend,
+            &raw_url,
+            allow_private,
+            Method::POST,
+            headers,
+            Some(&body),
+            timeout_secs,
+        )
+        .await?;
+        let parsed: CreateSandboxResponse =
+            serde_json::from_slice(&response.bytes).map_err(|error| {
+                HermesError::Protocol(format!(
+                    "{backend} sandbox creation response was not valid JSON: {error}"
+                ))
+            })?;
+        Ok(parsed.sandbox_id)
+    };
+    match created.await {
+        Ok(sandbox_id) => {
+            slot.commit(sandbox_id.clone());
+            Ok(sandbox_id)
+        }
+        Err(error) => {
+            slot.rollback();
+            Err(error)
+        }
+    }
+}
+
+/// Destroy the tracked sandbox, restoring it when the request fails.
+async fn destroy_sandbox_on_cloud(
+    backend: &str,
+    slot: &SandboxSlot,
+    base_prefix: &str,
+    allow_private: bool,
+    headers: HeaderMap,
+    timeout_secs: u64,
+) -> HermesResult<bool> {
+    let Some(sandbox_id) = slot.take_active() else {
+        return Ok(false);
+    };
+    let url = format!("{base_prefix}/v1/sandboxes/{sandbox_id}");
+    if let Err(error) = send_json_request(
+        backend,
+        &url,
+        allow_private,
+        Method::DELETE,
+        headers,
+        None,
+        timeout_secs,
+    )
+    .await
+    {
+        slot.restore(sandbox_id);
+        return Err(error);
+    }
+    Ok(true)
+}
+
+/// Resolve and validate `raw_url` off the async executor.
+///
+/// Combines [`SsrfPolicy::resolve_and_validate_url`] with a task hop so the
+/// potentially blocking DNS lookup never stalls the runtime.
+async fn resolve_url(
+    backend: &str,
+    raw_url: &str,
+    allow_private: bool,
+) -> HermesResult<(Url, Vec<SocketAddr>)> {
+    let raw_url = raw_url.to_owned();
+    tokio::task::spawn_blocking(move || {
+        SsrfPolicy::resolve_and_validate_url(&raw_url, allow_private)
+    })
+    .await
+    .map_err(|error| HermesError::Tool(format!("{backend} URL resolution task failed: {error}")))?
+}
+
+/// Build a redirect-refusing client pinned to the resolved addresses.
+fn pinned_client(url: &Url, addrs: &[SocketAddr], timeout_secs: u64) -> HermesResult<Client> {
+    let mut builder = Client::builder()
+        .redirect(redirect::Policy::none())
+        .timeout(Duration::from_secs(timeout_secs.max(1)))
+        .user_agent(concat!("hermes-sandbox/", env!("CARGO_PKG_VERSION")));
+    if let Some(url::Host::Domain(domain)) = url.host() {
+        builder = builder.resolve_to_addrs(domain, addrs);
+    }
+    builder
+        .build()
+        .map_err(|error| HermesError::Tool(format!("failed to build cloud HTTP client: {error}")))
+}
+
+/// Send one JSON request and return its bounded response body.
+///
+/// Non-success statuses fail with a redacted body preview; redirects are
+/// never followed and each URL is re-resolved through the SSRF policy.
+async fn send_json_request(
+    backend: &str,
+    raw_url: &str,
+    allow_private: bool,
+    method: Method,
+    headers: HeaderMap,
+    body: Option<&Value>,
+    timeout_secs: u64,
+) -> HermesResult<BoundedBody> {
+    let (url, addrs) = resolve_url(backend, raw_url, allow_private).await?;
+    let client = pinned_client(&url, &addrs, timeout_secs)?;
+    let mut request = client.request(method, url).headers(headers);
+    if let Some(payload) = body {
+        request = request.json(payload);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| transport_error(backend, timeout_secs, &error))?;
+    let status = response.status();
+    let bounded = read_bounded_response(response).await?;
+    if !status.is_success() {
+        let decoded = String::from_utf8_lossy(&bounded.bytes);
+        let preview = char_preview(&Redactor::redact_text(&decoded, None), 256);
+        return Err(HermesError::Tool(format!(
+            "{backend} sandbox request failed with HTTP status {status}: {preview}"
+        )));
+    }
+    Ok(bounded)
+}
+
+/// Read at most [`MAX_CLOUD_BODY_BYTES`] from `response`.
+async fn read_bounded_response(mut response: Response) -> HermesResult<BoundedBody> {
+    let mut bytes = Vec::new();
+    let mut truncated = response
+        .content_length()
+        .is_some_and(|length| length > MAX_CLOUD_BODY_BYTES as u64);
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| HermesError::Tool(format!("cloud response body read failed: {error}")))?
+    {
+        let remaining = MAX_CLOUD_BODY_BYTES.saturating_sub(bytes.len());
+        if chunk.len() > remaining {
+            bytes.extend_from_slice(&chunk[..remaining]);
+            truncated = true;
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() == MAX_CLOUD_BODY_BYTES {
+            truncated = truncated
+                || response
+                    .content_length()
+                    .is_none_or(|length| length > bytes.len() as u64);
+            if truncated {
+                break;
+            }
+        }
+    }
+    Ok(BoundedBody { bytes, truncated })
+}
+
+/// Classify a transport failure, mapping request timeouts to the timeout
+/// error category.
+fn transport_error(backend: &str, timeout_secs: u64, error: &reqwest::Error) -> HermesError {
+    if error.is_timeout() {
+        HermesError::Timeout(format!(
+            "{backend} sandbox request timed out after {}s",
+            timeout_secs.max(1)
+        ))
+    } else {
+        HermesError::Tool(format!("{backend} sandbox request failed: {error}"))
+    }
+}
+
+/// Apply bounded head-and-tail capture plus secret redaction to one stream.
+fn stream_text(value: &str, max_bytes: usize) -> (String, bool) {
+    let (captured, truncated) = capture_bounded(value.as_bytes(), max_bytes);
+    (Redactor::redact_text(&captured, None), truncated)
+}
+
+/// Build a bearer `Authorization` header map.
+fn bearer_headers(token: &str) -> HermesResult<HeaderMap> {
+    let mut headers = HeaderMap::new();
+    let value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
+        HermesError::Validation("bearer token contains invalid header characters".to_owned())
+    })?;
+    headers.insert(AUTHORIZATION, value);
+    Ok(headers)
+}
+
+/// Insert one static-named header with a validated value.
+fn insert_header(headers: &mut HeaderMap, name: &'static str, value: &str) -> HermesResult<()> {
+    let header_name = HeaderName::from_static(name);
+    let header_value = HeaderValue::from_str(value).map_err(|_| {
+        HermesError::Validation(format!("{name} contains invalid header characters"))
+    })?;
+    headers.insert(header_name, header_value);
+    Ok(())
+}
+
+/// Reject URL path segments that could escape or rewrite the request target.
+fn validate_path_segment(backend: &str, label: &str, value: &str) -> HermesResult<()> {
+    let invalid = value.is_empty()
+        || value.len() > 128
+        || value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | '?' | '#' | '%'));
+    if invalid {
+        return Err(HermesError::Validation(format!(
+            "{backend} {label} must be 1-128 characters without separators, percent signs, or control characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Reject free-form labels (used in request bodies) that are empty or carry
+/// control characters.
+fn validate_label(backend: &str, label: &str, value: &str) -> HermesResult<()> {
+    let invalid =
+        value.trim().is_empty() || value.len() > 256 || value.chars().any(char::is_control);
+    if invalid {
+        return Err(HermesError::Validation(format!(
+            "{backend} {label} must be 1-256 characters without control characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Reject zero timeouts, which would produce busy-failing requests.
+fn validate_timeout(backend: &str, timeout_secs: u64) -> HermesResult<()> {
+    if timeout_secs == 0 {
+        return Err(HermesError::Validation(format!(
+            "{backend} timeout must be at least one second"
+        )));
+    }
+    Ok(())
+}
+
+/// Render an optional credential as `Some("[REDACTED]")` or `None` in Debug
+/// output.
+struct RedactedDebug<'a>(&'a Option<String>);
+
+impl fmt::Debug for RedactedDebug<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(_) => write!(f, "Some(\"{REDACTED}\")"),
+            None => f.write_str("None"),
+        }
+    }
+}
+
+/// Retain at most `max_chars` Unicode scalar values from a string.
+fn char_preview(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
+/// Convert a duration to milliseconds without wrapping on 32-bit targets.
+fn duration_millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::needless_pass_by_value
+)]
+mod tests {
+    use super::*;
+    use axum::Router;
+    use axum::extract::{Request, State};
+    use axum::http::StatusCode;
+    use axum::response::Json;
+    use axum::routing::{delete, get, post};
+    use hermes_terminal::TRUNCATION_MARKER;
+    use std::sync::Arc;
+
+    type SharedRequests = Arc<Mutex<Vec<RecordedRequest>>>;
+
+    #[derive(Debug, Clone)]
+    struct RecordedRequest {
+        method: String,
+        path: String,
+        headers: Vec<(String, String)>,
+        body: Value,
+    }
+
+    impl RecordedRequest {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+        }
+    }
+
+    fn exec_request(command: &str) -> ExecRequest {
+        ExecRequest {
+            command: command.to_owned(),
+            ..ExecRequest::default()
+        }
+    }
+
+    async fn serve(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{address}")
+    }
+
+    async fn record(state: &SharedRequests, request: Request) {
+        let method = request.method().to_string();
+        let path = request.uri().path().to_string();
+        let headers = request
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_string())))
+            .collect();
+        let bytes = axum::body::to_bytes(request.into_body(), MAX_CLOUD_BODY_BYTES + 4096)
+            .await
+            .unwrap_or_default();
+        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        state.lock().unwrap().push(RecordedRequest {
+            method,
+            path,
+            headers,
+            body,
+        });
+    }
+
+    async fn modal_run(State(state): State<SharedRequests>, request: Request) -> Json<Value> {
+        record(&state, request).await;
+        Json(json!({"stdout": "modal-out", "stderr": "modal-err", "exit_code": 0}))
+    }
+
+    async fn modal_create(State(state): State<SharedRequests>, request: Request) -> Json<Value> {
+        record(&state, request).await;
+        Json(json!({"sandbox_id": "sb-modal-1"}))
+    }
+
+    async fn modal_delete(State(state): State<SharedRequests>, request: Request) -> StatusCode {
+        record(&state, request).await;
+        StatusCode::OK
+    }
+
+    async fn modal_broken(
+        State(state): State<SharedRequests>,
+        request: Request,
+    ) -> (StatusCode, &'static str) {
+        record(&state, request).await;
+        (StatusCode::INTERNAL_SERVER_ERROR, "backend exploded")
+    }
+
+    async fn modal_secret(State(state): State<SharedRequests>, request: Request) -> Json<Value> {
+        record(&state, request).await;
+        Json(json!({"stdout": "token=leaked-secret-value-987", "stderr": "", "exit_code": 0}))
+    }
+
+    async fn modal_large(State(state): State<SharedRequests>, request: Request) -> Json<Value> {
+        record(&state, request).await;
+        Json(json!({"stdout": "x".repeat(512 * 1024), "stderr": "", "exit_code": 0}))
+    }
+
+    async fn modal_huge(State(state): State<SharedRequests>, request: Request) -> String {
+        record(&state, request).await;
+        "y".repeat(MAX_CLOUD_BODY_BYTES + 8192)
+    }
+
+    async fn ok_health(State(state): State<SharedRequests>, request: Request) -> StatusCode {
+        record(&state, request).await;
+        StatusCode::OK
+    }
+
+    async fn daytona_execute(State(state): State<SharedRequests>, request: Request) -> Json<Value> {
+        record(&state, request).await;
+        Json(json!({"result": "daytona-out", "stderr": "daytona-err", "exit_code": 4}))
+    }
+
+    async fn daytona_create(State(state): State<SharedRequests>, request: Request) -> Json<Value> {
+        record(&state, request).await;
+        Json(json!({"id": "sbx-daytona-7"}))
+    }
+
+    async fn vercel_execute(State(state): State<SharedRequests>, request: Request) -> Json<Value> {
+        record(&state, request).await;
+        Json(json!({"output": "vercel-out", "exitCode": 2}))
+    }
+
+    async fn vercel_create(State(state): State<SharedRequests>, request: Request) -> Json<Value> {
+        record(&state, request).await;
+        Json(json!({"sandboxId": "sb-vercel-9"}))
+    }
+
+    fn modal_terminal(endpoint: &str) -> ModalTerminal {
+        ModalTerminal::with_allow_loopback_for_tests(
+            ModalConfig::new(endpoint, "ws-demo", "app-demo")
+                .with_modal_keys("modal-id-123", "modal-secret-456"),
+            true,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn modal_exec_roundtrip_against_mock_server() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::clone(&requests);
+        let app = Router::new()
+            .route("/v1/run/{workspace}/{app}", post(modal_run))
+            .with_state(state);
+        let endpoint = serve(app).await;
+
+        let terminal = modal_terminal(&endpoint);
+        assert_eq!(terminal.name(), "modal");
+
+        let output = terminal.exec(exec_request("echo modal")).await.unwrap();
+        assert_eq!(output.exit_code, 0);
+        assert_eq!(output.stdout, "modal-out");
+        assert_eq!(output.stderr, "modal-err");
+        assert!(!output.truncated);
+        assert!(!output.timed_out);
+
+        // The TerminalBackend trait object routes through the same path.
+        let backend: &dyn TerminalBackend = &terminal;
+        assert_eq!(backend.kind(), TerminalBackendKind::Modal);
+        let output = backend.execute(&exec_request("echo modal")).await.unwrap();
+        assert_eq!(output.stdout, "modal-out");
+
+        let recorded = requests.lock().unwrap();
+        let run = recorded
+            .iter()
+            .find(|entry| entry.path.starts_with("/v1/run/"))
+            .unwrap();
+        assert_eq!(run.method, "POST");
+        assert_eq!(run.path, "/v1/run/ws-demo/app-demo");
+        assert_eq!(run.header("modal-key-id"), Some("modal-id-123"));
+        assert_eq!(run.header("modal-key-secret"), Some("modal-secret-456"));
+        assert_eq!(run.header("authorization"), None);
+        assert_eq!(run.body["command"], "echo modal");
+        assert_eq!(run.body["env"], serde_json::json!({}));
+        assert_eq!(run.body["timeout_secs"], DEFAULT_CLOUD_TIMEOUT_SECS);
+    }
+
+    #[tokio::test]
+    async fn modal_create_and_destroy_sandbox_lifecycle() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::clone(&requests);
+        let app = Router::new()
+            .route("/v1/run/{workspace}/{app}", post(modal_run))
+            .route("/v1/sandboxes", post(modal_create))
+            .route("/v1/sandboxes/{id}", delete(modal_delete))
+            .with_state(state);
+        let endpoint = serve(app).await;
+
+        let terminal = ModalTerminal::with_allow_loopback_for_tests(
+            ModalConfig::new(endpoint, "ws-demo", "app-demo").with_bearer_token("modal-bearer-789"),
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(terminal.sandbox_id(), None);
+        assert!(!terminal.destroy_sandbox().await.unwrap());
+
+        let sandbox_id = terminal.create_sandbox().await.unwrap();
+        assert_eq!(sandbox_id, "sb-modal-1");
+        assert_eq!(terminal.sandbox_id(), Some("sb-modal-1".to_owned()));
+
+        // A second create is refused without a second HTTP call.
+        let before = requests.lock().unwrap().len();
+        assert!(terminal.create_sandbox().await.is_err());
+        assert_eq!(requests.lock().unwrap().len(), before);
+
+        // Exec carries the active sandbox id and bearer credentials.
+        terminal.exec(exec_request("echo hi")).await.unwrap();
+        {
+            let recorded = requests.lock().unwrap();
+            let run = recorded
+                .iter()
+                .find(|entry| entry.path.starts_with("/v1/run/"))
+                .unwrap();
+            assert_eq!(run.body["sandbox_id"], "sb-modal-1");
+            assert_eq!(run.header("authorization"), Some("Bearer modal-bearer-789"));
+        }
+
+        assert!(terminal.destroy_sandbox().await.unwrap());
+        assert_eq!(terminal.sandbox_id(), None);
+        {
+            let recorded = requests.lock().unwrap();
+            let delete = recorded
+                .iter()
+                .find(|entry| entry.method == "DELETE")
+                .unwrap();
+            assert_eq!(delete.path, "/v1/sandboxes/sb-modal-1");
+        }
+        assert!(!terminal.destroy_sandbox().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn modal_health_check_reports_status() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::clone(&requests);
+        let app = Router::new()
+            .route("/v1/health", get(ok_health))
+            .with_state(state);
+        let endpoint = serve(app).await;
+
+        let terminal = modal_terminal(&endpoint);
+        terminal.health_check().await.unwrap();
+        {
+            let recorded = requests.lock().unwrap();
+            assert_eq!(recorded[0].method, "GET");
+            assert_eq!(recorded[0].path, "/v1/health");
+            assert!(recorded[0].header("authorization").is_none());
+        }
+
+        let bare = serve(Router::new()).await;
+        let failing = modal_terminal(&bare);
+        assert!(failing.health_check().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn modal_exec_maps_http_failure_to_error() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::clone(&requests);
+        let app = Router::new()
+            .route("/v1/run/{workspace}/{app}", post(modal_broken))
+            .with_state(state);
+        let endpoint = serve(app).await;
+
+        let terminal = modal_terminal(&endpoint);
+        let error = terminal.exec(exec_request("echo modal")).await.unwrap_err();
+        assert!(error.to_string().contains("500"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn modal_exec_truncates_large_streams() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::clone(&requests);
+        let app = Router::new()
+            .route("/v1/run/{workspace}/{app}", post(modal_large))
+            .with_state(state);
+        let endpoint = serve(app).await;
+
+        let terminal = modal_terminal(&endpoint);
+        let output = terminal.exec(exec_request("yes")).await.unwrap();
+        assert!(output.truncated);
+        assert!(output.stdout.contains(TRUNCATION_MARKER));
+        assert!(output.stdout.starts_with("xxxx"));
+        assert!(output.stdout.len() < 512 * 1024);
+    }
+
+    #[tokio::test]
+    async fn modal_exec_fails_closed_when_body_bound_is_exceeded() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::clone(&requests);
+        let app = Router::new()
+            .route("/v1/run/{workspace}/{app}", post(modal_huge))
+            .with_state(state);
+        let endpoint = serve(app).await;
+
+        let terminal = modal_terminal(&endpoint);
+        let error = terminal.exec(exec_request("yes")).await.unwrap_err();
+        assert!(error.to_string().contains("modal"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn modal_exec_redacts_secret_shapes_from_streams() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::clone(&requests);
+        let app = Router::new()
+            .route("/v1/run/{workspace}/{app}", post(modal_secret))
+            .with_state(state);
+        let endpoint = serve(app).await;
+
+        let terminal = modal_terminal(&endpoint);
+        let output = terminal.exec(exec_request("env")).await.unwrap();
+        assert_eq!(output.stdout.trim(), "token=[REDACTED]");
+        assert!(!output.stdout.contains("leaked-secret-value-987"));
+    }
+
+    #[tokio::test]
+    async fn daytona_exec_roundtrip_against_mock_server() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::clone(&requests);
+        let app = Router::new()
+            .route("/v1/sandboxes/{id}/execute", post(daytona_execute))
+            .with_state(state);
+        let endpoint = serve(app).await;
+
+        let terminal = DaytonaTerminal::with_allow_loopback_for_tests(
+            DaytonaConfig::new(endpoint, "sbx-demo").with_bearer_token("daytona-bearer-42"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(terminal.name(), "daytona");
+
+        let output = terminal.exec(exec_request("echo daytona")).await.unwrap();
+        assert_eq!(output.exit_code, 4);
+        assert_eq!(output.stdout, "daytona-out");
+        assert_eq!(output.stderr, "daytona-err");
+        assert!(!output.truncated);
+
+        let backend: &dyn TerminalBackend = &terminal;
+        assert_eq!(backend.kind(), TerminalBackendKind::Daytona);
+        let output = backend
+            .execute(&exec_request("echo daytona"))
+            .await
+            .unwrap();
+        assert_eq!(output.stdout, "daytona-out");
+
+        let recorded = requests.lock().unwrap();
+        let run = recorded
+            .iter()
+            .find(|entry| entry.path.ends_with("/execute"))
+            .unwrap();
+        assert_eq!(run.path, "/v1/sandboxes/sbx-demo/execute");
+        assert_eq!(
+            run.header("authorization"),
+            Some("Bearer daytona-bearer-42")
+        );
+        assert_eq!(run.body["command"], "echo daytona");
+    }
+
+    #[tokio::test]
+    async fn daytona_create_destroy_and_routing_lifecycle() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::clone(&requests);
+        let app = Router::new()
+            .route("/v1/sandboxes/{id}/execute", post(daytona_execute))
+            .route("/v1/sandboxes", post(daytona_create))
+            .route("/v1/sandboxes/{id}", delete(modal_delete))
+            .with_state(state);
+        let endpoint = serve(app).await;
+
+        let terminal = DaytonaTerminal::with_allow_loopback_for_tests(
+            DaytonaConfig::new(endpoint, "sbx-demo").with_bearer_token("daytona-bearer-42"),
+            true,
+        )
+        .unwrap();
+
+        // Before creation, exec targets the configured sandbox id.
+        terminal.exec(exec_request("echo one")).await.unwrap();
+        assert_eq!(
+            requests.lock().unwrap()[0].path,
+            "/v1/sandboxes/sbx-demo/execute"
+        );
+
+        let sandbox_id = terminal.create_sandbox().await.unwrap();
+        assert_eq!(sandbox_id, "sbx-daytona-7");
+
+        // After creation, exec is routed to the created sandbox.
+        terminal.exec(exec_request("echo two")).await.unwrap();
+        assert_eq!(
+            requests.lock().unwrap().last().unwrap().path,
+            "/v1/sandboxes/sbx-daytona-7/execute"
+        );
+
+        assert!(terminal.destroy_sandbox().await.unwrap());
+        {
+            let recorded = requests.lock().unwrap();
+            let delete = recorded
+                .iter()
+                .find(|entry| entry.method == "DELETE")
+                .unwrap();
+            assert_eq!(delete.path, "/v1/sandboxes/sbx-daytona-7");
+        }
+        assert_eq!(terminal.sandbox_id(), None);
+
+        // The create request body carries the configured target.
+        let recorded = requests.lock().unwrap();
+        let create = recorded
+            .iter()
+            .find(|entry| entry.method == "POST" && entry.path == "/v1/sandboxes")
+            .unwrap();
+        assert_eq!(create.body["target"], "sbx-demo");
+    }
+
+    #[tokio::test]
+    async fn daytona_health_check_reports_status() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::clone(&requests);
+        let app = Router::new()
+            .route("/health", get(ok_health))
+            .with_state(state);
+        let endpoint = serve(app).await;
+
+        let terminal = DaytonaTerminal::with_allow_loopback_for_tests(
+            DaytonaConfig::new(endpoint, "sbx-demo").with_bearer_token("t"),
+            true,
+        )
+        .unwrap();
+        terminal.health_check().await.unwrap();
+        assert_eq!(requests.lock().unwrap()[0].path, "/health");
+
+        let bare = serve(Router::new()).await;
+        let failing = DaytonaTerminal::with_allow_loopback_for_tests(
+            DaytonaConfig::new(bare, "sbx-demo").with_bearer_token("t"),
+            true,
+        )
+        .unwrap();
+        assert!(failing.health_check().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn vercel_exec_roundtrip_against_mock_server() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::clone(&requests);
+        let app = Router::new()
+            .route("/v1/sandboxes/{project}/execute", post(vercel_execute))
+            .with_state(state);
+        let endpoint = serve(app).await;
+
+        let terminal = VercelSandboxTerminal::with_allow_loopback_for_tests(
+            VercelSandboxConfig::new(endpoint, "proj-demo", "team-demo")
+                .with_bearer_token("vercel-bearer-77"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(terminal.name(), "vercel-sandbox");
+
+        let output = terminal.exec(exec_request("echo vercel")).await.unwrap();
+        assert_eq!(output.exit_code, 2);
+        assert_eq!(output.stdout, "vercel-out");
+        assert!(!output.truncated);
+
+        let backend: &dyn TerminalBackend = &terminal;
+        assert_eq!(backend.kind(), TerminalBackendKind::Vercel);
+        let output = backend.execute(&exec_request("echo vercel")).await.unwrap();
+        assert_eq!(output.stdout, "vercel-out");
+
+        let recorded = requests.lock().unwrap();
+        let run = recorded
+            .iter()
+            .find(|entry| entry.path.ends_with("/execute"))
+            .unwrap();
+        assert_eq!(run.path, "/v1/sandboxes/proj-demo/execute");
+        assert_eq!(run.header("authorization"), Some("Bearer vercel-bearer-77"));
+        assert_eq!(run.header("x-vercel-project-id"), Some("proj-demo"));
+        assert_eq!(run.header("x-vercel-team-id"), Some("team-demo"));
+        assert_eq!(run.body["command"], "echo vercel");
+    }
+
+    #[tokio::test]
+    async fn vercel_create_and_destroy_lifecycle() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::clone(&requests);
+        let app = Router::new()
+            .route("/v1/sandboxes/{project}/execute", post(vercel_execute))
+            .route("/v1/sandboxes", post(vercel_create))
+            .route("/v1/sandboxes/{id}", delete(modal_delete))
+            .with_state(state);
+        let endpoint = serve(app).await;
+
+        let terminal = VercelSandboxTerminal::with_allow_loopback_for_tests(
+            VercelSandboxConfig::new(endpoint, "proj-demo", "team-demo")
+                .with_bearer_token("vercel-bearer-77"),
+            true,
+        )
+        .unwrap();
+
+        let sandbox_id = terminal.create_sandbox().await.unwrap();
+        assert_eq!(sandbox_id, "sb-vercel-9");
+        assert_eq!(terminal.sandbox_id(), Some("sb-vercel-9".to_owned()));
+
+        terminal.exec(exec_request("echo hi")).await.unwrap();
+        {
+            let recorded = requests.lock().unwrap();
+            let run = recorded
+                .iter()
+                .find(|entry| entry.path.ends_with("/execute"))
+                .unwrap();
+            assert_eq!(run.body["sandbox_id"], "sb-vercel-9");
+            assert_eq!(run.header("x-vercel-project-id"), Some("proj-demo"));
+        }
+
+        assert!(terminal.destroy_sandbox().await.unwrap());
+        assert_eq!(terminal.sandbox_id(), None);
+
+        let recorded = requests.lock().unwrap();
+        let create = recorded
+            .iter()
+            .find(|entry| entry.method == "POST" && entry.path == "/v1/sandboxes")
+            .unwrap();
+        assert_eq!(create.body["project_id"], "proj-demo");
+        assert_eq!(create.body["team_id"], "team-demo");
+        assert_eq!(create.body["runtime"], "node");
+    }
+
+    #[tokio::test]
+    async fn vercel_health_check_reports_status() {
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::clone(&requests);
+        let app = Router::new()
+            .route("/v1/health", get(ok_health))
+            .with_state(state);
+        let endpoint = serve(app).await;
+
+        let terminal = VercelSandboxTerminal::with_allow_loopback_for_tests(
+            VercelSandboxConfig::new(endpoint, "proj-demo", "team-demo")
+                .with_bearer_token("vercel-bearer-77"),
+            true,
+        )
+        .unwrap();
+        terminal.health_check().await.unwrap();
+        assert_eq!(requests.lock().unwrap()[0].path, "/v1/health");
+
+        let bare = serve(Router::new()).await;
+        let failing = VercelSandboxTerminal::with_allow_loopback_for_tests(
+            VercelSandboxConfig::new(bare, "proj-demo", "team-demo")
+                .with_bearer_token("vercel-bearer-77"),
+            true,
+        )
+        .unwrap();
+        assert!(failing.health_check().await.is_err());
+    }
+
+    #[test]
+    fn debug_impls_redact_all_credentials() {
+        let modal = ModalConfig::new("https://api.modal.com", "ws-demo", "app-demo")
+            .with_modal_keys("modal-id-123", "modal-secret-456")
+            .with_bearer_token("modal-bearer-789");
+        for text in [format!("{modal:?}"), format!("{:?}", modal.clone())] {
+            assert!(text.contains("[REDACTED]"), "{text}");
+            assert!(!text.contains("modal-id-123"), "{text}");
+            assert!(!text.contains("modal-secret-456"), "{text}");
+            assert!(!text.contains("modal-bearer-789"), "{text}");
+            assert!(text.contains("ws-demo"), "{text}");
+        }
+
+        let terminal = ModalTerminal::new(modal).unwrap();
+        let text = format!("{terminal:?}");
+        assert!(!text.contains("modal-secret-456"), "{text}");
+        assert!(text.contains("ModalTerminal"), "{text}");
+
+        let daytona = DaytonaConfig::new("https://api.daytona.example", "sbx-demo")
+            .with_bearer_token("daytona-bearer-42");
+        assert!(!format!("{daytona:?}").contains("daytona-bearer-42"));
+        let daytona_terminal = DaytonaTerminal::new(daytona).unwrap();
+        assert!(!format!("{daytona_terminal:?}").contains("daytona-bearer-42"));
+
+        let vercel = VercelSandboxConfig::new("https://api.vercel.example", "p", "t")
+            .with_bearer_token("vercel-bearer-77");
+        assert!(!format!("{vercel:?}").contains("vercel-bearer-77"));
+        let vercel_terminal = VercelSandboxTerminal::new(vercel).unwrap();
+        assert!(!format!("{vercel_terminal:?}").contains("vercel-bearer-77"));
+    }
+
+    #[test]
+    fn ssrf_refuses_private_and_metadata_targets() {
+        for base in [
+            "http://127.0.0.1:9911",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5:8080",
+            "http://192.168.1.10/",
+            "http://[::1]:1/",
+            "http://localhost:9911",
+        ] {
+            assert!(
+                ModalTerminal::new(ModalConfig::new(base, "ws", "app").with_bearer_token("t"))
+                    .is_err(),
+                "modal accepted {base}"
+            );
+            assert!(
+                DaytonaTerminal::new(DaytonaConfig::new(base, "sbx").with_bearer_token("t"))
+                    .is_err(),
+                "daytona accepted {base}"
+            );
+            assert!(
+                VercelSandboxTerminal::new(
+                    VercelSandboxConfig::new(base, "p", "t").with_bearer_token("t")
+                )
+                .is_err(),
+                "vercel accepted {base}"
+            );
+        }
+
+        // Scheme and embedded-credential rules still apply when loopback is
+        // explicitly allowed for tests.
+        assert!(
+            ModalTerminal::with_allow_loopback_for_tests(
+                ModalConfig::new("http://user:pass@127.0.0.1:1", "ws", "app"),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            ModalTerminal::with_allow_loopback_for_tests(
+                ModalConfig::new("ftp://127.0.0.1:1", "ws", "app"),
+                true
+            )
+            .is_err()
+        );
+
+        // Path injection through config fields is refused.
+        assert!(
+            ModalTerminal::new(ModalConfig::new(
+                "https://api.modal.com",
+                "bad/workspace",
+                "app"
+            ))
+            .is_err()
+        );
+        assert!(
+            DaytonaTerminal::new(DaytonaConfig::new("https://api.daytona.example", "a/b")).is_err()
+        );
+        assert!(
+            DaytonaTerminal::new(DaytonaConfig::new(
+                "https://api.daytona.example",
+                "bad?query=1"
+            ))
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_or_partial_credentials_fail_at_request_setup() {
+        // Construction stays credential-agnostic so health probes work
+        // without secrets; execution demands complete credentials.
+        let bare =
+            ModalTerminal::new(ModalConfig::new("https://api.modal.com", "ws", "app")).unwrap();
+        assert!(bare.exec(exec_request("echo hi")).await.is_err());
+
+        let mut partial = ModalConfig::new("https://api.modal.com", "ws", "app");
+        partial.token_id = Some("only-id".to_owned());
+        let terminal = ModalTerminal::new(partial).unwrap();
+        assert!(terminal.exec(exec_request("echo hi")).await.is_err());
+
+        let daytona =
+            DaytonaTerminal::new(DaytonaConfig::new("https://api.daytona.example", "sbx")).unwrap();
+        assert!(daytona.exec(exec_request("echo hi")).await.is_err());
+
+        let vercel = VercelSandboxTerminal::new(VercelSandboxConfig::new(
+            "https://api.vercel.example",
+            "proj",
+            "team",
+        ))
+        .unwrap();
+        assert!(vercel.exec(exec_request("echo hi")).await.is_err());
+    }
+}

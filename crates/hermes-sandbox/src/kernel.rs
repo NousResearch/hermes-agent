@@ -1,0 +1,1078 @@
+//! Bounded multi-language code-execution kernel.
+//!
+//! [`CodeExecutionKernel`] executes untrusted snippets written in any
+//! [`CodeLanguage`] inside an ephemeral session directory confined to a
+//! workspace root. Every execution:
+//!
+//! - writes the snippet to a fresh per-session directory and invokes the
+//!   language interpreter through argv only, never through `sh -c` string
+//!   concatenation;
+//! - rebuilds the child environment with
+//!   [`hermes_terminal::build_clean_env`], additionally stripping caller
+//!   supplied `PATH` overrides so environment entries cannot hijack
+//!   interpreter or loader resolution;
+//! - enforces a hard deadline, killing the interpreter on expiry;
+//! - captures output through [`hermes_terminal::capture_bounded`] with a
+//!   head-and-tail split and a strict raw-byte ceiling; and
+//! - redacts secrets from both returned streams with
+//!   [`hermes_security::Redactor`].
+//!
+//! Network isolation is declarative: [`KernelLimits::allow_network`] is
+//! surfaced to operators and orchestration layers, while the kernel itself
+//! never injects proxy or credential variables. Actual egress isolation must be
+//! provided by the host sandbox runtime (container or namespace) executing
+//! the kernel.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::str::FromStr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hermes_core::{HermesError, HermesResult};
+use hermes_security::Redactor;
+use hermes_terminal::{build_clean_env, capture_bounded};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::{ChildStdin, Command};
+use uuid::Uuid;
+
+/// Maximum accepted snippet source size in bytes.
+pub const MAX_CODE_BYTES: usize = 256 * 1024;
+
+/// Default per-stream output capture bound in bytes.
+pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
+
+/// Default execution deadline in seconds.
+pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
+
+/// Absolute ceiling on raw bytes retained per output stream before bounded
+/// capture; bytes past the ceiling are drained but discarded so a snippet can
+/// never wedge the kernel in an unbounded read loop.
+const RAW_CAPTURE_CEILING: usize = 8 * 1024 * 1024;
+
+/// Directory created under the workspace root to hold per-session scratch
+/// directories.
+const SCRATCH_DIR_NAME: &str = "hermes-kernel-sessions";
+
+/// Grace period for draining stream readers after a child reaches a terminal
+/// state; readers still live afterwards (for example when the snippet left a
+/// grandchild holding the pipe) are aborted.
+const READER_DRAIN_GRACE: Duration = Duration::from_secs(1);
+
+/// Languages the kernel can execute.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeLanguage {
+    /// Python 3 snippets executed with `python3`.
+    #[default]
+    Python,
+    /// JavaScript snippets executed with `node`.
+    #[serde(rename = "javascript")]
+    JavaScript,
+    /// Bash snippets executed with `bash`.
+    Bash,
+    /// POSIX shell snippets executed with `sh`.
+    Sh,
+    /// Single-file Rust snippets executed with `rust-script`.
+    RustScript,
+}
+
+impl CodeLanguage {
+    /// Every language supported by the kernel, in declaration order.
+    pub const ALL: [CodeLanguage; 5] = [
+        CodeLanguage::Python,
+        CodeLanguage::JavaScript,
+        CodeLanguage::Bash,
+        CodeLanguage::Sh,
+        CodeLanguage::RustScript,
+    ];
+
+    /// Interpreter executable used to run snippets of this language.
+    #[must_use]
+    pub const fn interpreter(self) -> &'static str {
+        match self {
+            CodeLanguage::Python => "python3",
+            CodeLanguage::JavaScript => "node",
+            CodeLanguage::Bash => "bash",
+            CodeLanguage::Sh => "sh",
+            CodeLanguage::RustScript => "rust-script",
+        }
+    }
+
+    /// Snippet file extension (without leading dot) written into the session
+    /// directory.
+    #[must_use]
+    pub const fn file_extension(self) -> &'static str {
+        match self {
+            CodeLanguage::Python => "py",
+            CodeLanguage::JavaScript => "js",
+            CodeLanguage::Bash | CodeLanguage::Sh => "sh",
+            CodeLanguage::RustScript => "rs",
+        }
+    }
+
+    /// Stable snake-case identifier matching the serde representation and the
+    /// tool schema enum.
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            CodeLanguage::Python => "python",
+            CodeLanguage::JavaScript => "javascript",
+            CodeLanguage::Bash => "bash",
+            CodeLanguage::Sh => "sh",
+            CodeLanguage::RustScript => "rust_script",
+        }
+    }
+
+    /// Whether the interpreter for this language is present on the ambient
+    /// `PATH`.
+    #[must_use]
+    pub fn is_available(self) -> bool {
+        interpreter_available(self.interpreter())
+    }
+}
+
+impl fmt::Display for CodeLanguage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.slug())
+    }
+}
+
+impl FromStr for CodeLanguage {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let trimmed = value.trim();
+        for language in Self::ALL {
+            if trimmed.eq_ignore_ascii_case(language.slug()) {
+                return Ok(language);
+            }
+        }
+        let expected: Vec<&str> = Self::ALL.iter().map(|language| language.slug()).collect();
+        Err(format!(
+            "unknown code language '{trimmed}'; expected one of {}",
+            expected.join(", ")
+        ))
+    }
+}
+
+/// Resource and safety limits applied to every kernel execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KernelLimits {
+    /// Execution deadline in seconds; per-request values may override it.
+    pub timeout_secs: u64,
+    /// Maximum captured bytes per output stream before head-and-tail
+    /// truncation.
+    pub max_output_bytes: usize,
+    /// Maximum accepted snippet size in bytes.
+    pub max_code_bytes: usize,
+    /// Whether snippets may reach the network. Declarative: egress isolation
+    /// is enforced by the host sandbox runtime, not by the kernel process.
+    pub allow_network: bool,
+}
+
+impl Default for KernelLimits {
+    fn default() -> Self {
+        Self {
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            max_code_bytes: MAX_CODE_BYTES,
+            allow_network: false,
+        }
+    }
+}
+
+/// One snippet execution submitted to [`CodeExecutionKernel`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeExecutionRequest {
+    /// Language the snippet is written in.
+    pub language: CodeLanguage,
+    /// Snippet source code written into the ephemeral session directory.
+    pub code: String,
+    /// Optional standard input delivered to the interpreter.
+    pub stdin: Option<String>,
+    /// Optional per-request deadline override in seconds.
+    pub timeout_secs: Option<u64>,
+    /// Optional per-request capture bound override in bytes.
+    pub max_output_bytes: Option<usize>,
+    /// Additional environment variables for the child. Loader hooks, shell
+    /// startup hooks, and `PATH` overrides are always stripped.
+    pub env: BTreeMap<String, String>,
+}
+
+/// Captured result of one kernel execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeExecutionOutput {
+    /// Captured standard output after bounded head-and-tail capture and
+    /// secret redaction.
+    pub stdout: String,
+    /// Captured standard error after bounded capture and redaction; timeout
+    /// and termination markers are appended here.
+    pub stderr: String,
+    /// Interpreter exit code, or `-1` when the process was killed or timed
+    /// out.
+    pub exit_code: i32,
+    /// Wall-clock execution duration in milliseconds.
+    pub duration_ms: u64,
+    /// Whether either output stream exceeded the configured capture bound.
+    pub truncated: bool,
+    /// Language the snippet was executed as.
+    pub language: CodeLanguage,
+}
+
+/// Ephemeral multi-language code-execution kernel.
+///
+/// Sessions are created inside `<workspace_root>/hermes-kernel-sessions` and
+/// removed as soon as the execution returns; [`CodeExecutionKernel::shutdown`]
+/// sweeps any directories left behind by interrupted runs.
+pub struct CodeExecutionKernel {
+    workspace_root: PathBuf,
+    scratch_root: PathBuf,
+    limits: KernelLimits,
+    active_sessions: Arc<Mutex<BTreeSet<PathBuf>>>,
+}
+
+impl CodeExecutionKernel {
+    /// Create a kernel operating inside `workspace_root`.
+    ///
+    /// The session scratch directory is created eagerly so a misconfigured
+    /// root fails at construction time instead of during the first snippet.
+    pub fn new(workspace_root: impl Into<PathBuf>, limits: KernelLimits) -> HermesResult<Self> {
+        let workspace_root = workspace_root.into();
+        if workspace_root.as_os_str().is_empty() {
+            return Err(HermesError::Validation(
+                "kernel workspace root must not be an empty path".to_owned(),
+            ));
+        }
+        let scratch_root = workspace_root.join(SCRATCH_DIR_NAME);
+        std::fs::create_dir_all(&scratch_root)?;
+        Ok(Self {
+            workspace_root,
+            scratch_root,
+            limits,
+            active_sessions: Arc::new(Mutex::new(BTreeSet::new())),
+        })
+    }
+
+    /// Workspace root confining all session directories.
+    #[must_use]
+    pub fn workspace_root(&self) -> &Path {
+        &self.workspace_root
+    }
+
+    /// Limits applied to executions that do not carry per-request overrides.
+    #[must_use]
+    pub fn limits(&self) -> &KernelLimits {
+        &self.limits
+    }
+
+    /// Number of session directories currently registered as active.
+    #[must_use]
+    pub fn active_session_count(&self) -> usize {
+        self.active_sessions
+            .lock()
+            .map_or(0, |sessions| sessions.len())
+    }
+
+    /// Validate and execute `request`, returning bounded, redacted output.
+    ///
+    /// The snippet runs as `interpreter snippet.<ext>` inside a fresh session
+    /// directory with a rebuilt environment and a hard deadline. On timeout
+    /// the interpreter is killed, `exit_code` is `-1`, and a marker line is
+    /// appended to `stderr`.
+    pub async fn execute(
+        &self,
+        request: CodeExecutionRequest,
+    ) -> HermesResult<CodeExecutionOutput> {
+        let language = request.language;
+        let (timeout_secs, max_output_bytes) = self.resolve_limits(&request)?;
+        let (session_dir, _session) = self.create_session()?;
+
+        let file_name = format!("snippet.{}", language.file_extension());
+        std::fs::write(session_dir.join(&file_name), request.code.as_bytes())?;
+
+        let stdin_bytes = match request.stdin.as_deref() {
+            Some(text) => text.as_bytes().to_vec(),
+            None => Vec::new(),
+        };
+        let mut command = Command::new(language.interpreter());
+        command
+            .arg(&file_name)
+            .current_dir(&session_dir)
+            .env_clear()
+            .envs(build_clean_env(&kernel_env(&request.env)))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdin(if stdin_bytes.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
+            .kill_on_drop(true);
+
+        tracing::debug!(
+            interpreter = language.interpreter(),
+            timeout_secs,
+            code_bytes = request.code.len(),
+            allow_network = self.limits.allow_network,
+            "starting code execution"
+        );
+
+        let started = Instant::now();
+        let mut child = command.spawn().map_err(|error| {
+            tracing::warn!(
+                interpreter = language.interpreter(),
+                error = %error,
+                "failed to spawn code execution interpreter"
+            );
+            HermesError::Io(std::io::Error::other(format!(
+                "failed to spawn interpreter '{}' for {} snippets: {error}",
+                language.interpreter(),
+                language.slug()
+            )))
+        })?;
+
+        let stdout_pipe = child
+            .stdout
+            .take()
+            .ok_or_else(|| HermesError::Tool("child stdout pipe was not available".to_owned()))?;
+        let stderr_pipe = child
+            .stderr
+            .take()
+            .ok_or_else(|| HermesError::Tool("child stderr pipe was not available".to_owned()))?;
+        let stdout_sink = Arc::new(Mutex::new(CapturedStream::default()));
+        let stderr_sink = Arc::new(Mutex::new(CapturedStream::default()));
+        let stdout_task = tokio::spawn(read_capped(
+            stdout_pipe,
+            RAW_CAPTURE_CEILING,
+            Arc::clone(&stdout_sink),
+        ));
+        let stderr_task = tokio::spawn(read_capped(
+            stderr_pipe,
+            RAW_CAPTURE_CEILING,
+            Arc::clone(&stderr_sink),
+        ));
+        let stdin_task = child
+            .stdin
+            .take()
+            .map(|pipe| tokio::spawn(write_stdin(pipe, stdin_bytes)));
+
+        let (exit_status, timed_out) =
+            match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await {
+                Ok(Ok(status)) => (Some(status), false),
+                Ok(Err(error)) => {
+                    stdout_task.abort();
+                    stderr_task.abort();
+                    if let Some(task) = stdin_task.as_ref() {
+                        task.abort();
+                    }
+                    tracing::warn!(error = %error, "failed while waiting for code execution child");
+                    return Err(HermesError::Io(error));
+                }
+                Err(_deadline_elapsed) => {
+                    tracing::warn!(
+                        interpreter = language.interpreter(),
+                        timeout_secs,
+                        "code execution exceeded its deadline and is being killed"
+                    );
+                    if let Err(error) = child.start_kill() {
+                        tracing::debug!(error = %error, "failed to kill timed-out interpreter");
+                    }
+                    let _ = child.wait().await;
+                    (None, true)
+                }
+            };
+
+        let duration_ms = duration_millis(started.elapsed());
+        drain_readers(stdout_task, stderr_task, stdin_task).await;
+
+        let (stdout, stdout_truncated) = finish_stream(&stdout_sink, max_output_bytes);
+        let (stderr_text, stderr_truncated) = finish_stream(&stderr_sink, max_output_bytes);
+        let mut stderr = stderr_text;
+        if timed_out {
+            let marker = format!(
+                "[code execution timed out after {timeout_secs}s and the interpreter was killed]"
+            );
+            if !stderr.is_empty() && !stderr.ends_with('\n') {
+                stderr.push('\n');
+            }
+            stderr.push_str(&marker);
+        }
+        let exit_code = exit_status
+            .as_ref()
+            .and_then(std::process::ExitStatus::code)
+            .unwrap_or(-1);
+
+        tracing::debug!(
+            interpreter = language.interpreter(),
+            exit_code,
+            timed_out,
+            duration_ms,
+            truncated = stdout_truncated || stderr_truncated,
+            "code execution finished"
+        );
+
+        Ok(CodeExecutionOutput {
+            stdout,
+            stderr,
+            exit_code,
+            duration_ms,
+            truncated: stdout_truncated || stderr_truncated,
+            language,
+        })
+    }
+
+    /// Validate the request and resolve its effective `(timeout, output bound)`.
+    fn resolve_limits(&self, request: &CodeExecutionRequest) -> HermesResult<(u64, usize)> {
+        if request.code.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "code execution 'code' must not be empty".to_owned(),
+            ));
+        }
+        if request.code.len() > self.limits.max_code_bytes {
+            return Err(HermesError::Validation(format!(
+                "code execution 'code' is {} bytes, exceeding the {} byte limit",
+                request.code.len(),
+                self.limits.max_code_bytes
+            )));
+        }
+        let timeout_secs = request
+            .timeout_secs
+            .unwrap_or(self.limits.timeout_secs)
+            .max(1);
+        let max_output_bytes = request
+            .max_output_bytes
+            .unwrap_or(self.limits.max_output_bytes);
+        if max_output_bytes == 0 {
+            return Err(HermesError::Validation(
+                "code execution output bound must be greater than zero".to_owned(),
+            ));
+        }
+        Ok((timeout_secs, max_output_bytes))
+    }
+
+    /// Create and register a fresh ephemeral session directory.
+    fn create_session(&self) -> HermesResult<(PathBuf, ScratchGuard)> {
+        let session_dir = self.scratch_root.join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&session_dir)?;
+        if let Ok(mut sessions) = self.active_sessions.lock() {
+            sessions.insert(session_dir.clone());
+        }
+        let guard = ScratchGuard {
+            path: session_dir.clone(),
+            sessions: Arc::clone(&self.active_sessions),
+        };
+        Ok((session_dir, guard))
+    }
+
+    /// Remove every leftover session directory and the scratch root itself.
+    ///
+    /// Intended for a quiesced kernel (no executions in flight); returns the
+    /// number of leftover session directories removed.
+    pub fn shutdown(&self) -> HermesResult<usize> {
+        let mut removed = 0_usize;
+        let mut failure: Option<std::io::Error> = None;
+        if let Ok(mut sessions) = self.active_sessions.lock() {
+            for path in &*sessions {
+                match std::fs::remove_dir_all(path) {
+                    Ok(()) => removed += 1,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => removed += 1,
+                    Err(error) => {
+                        tracing::warn!(
+                            path = %path.display(),
+                            error = %error,
+                            "failed to remove kernel session directory during shutdown"
+                        );
+                        failure = failure.or(Some(error));
+                    }
+                }
+            }
+            sessions.clear();
+        }
+        match std::fs::remove_dir_all(&self.scratch_root) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(
+                    path = %self.scratch_root.display(),
+                    error = %error,
+                    "failed to remove kernel scratch root during shutdown"
+                );
+                failure = failure.or(Some(error));
+            }
+        }
+        match failure {
+            Some(error) => Err(HermesError::Io(error)),
+            None => Ok(removed),
+        }
+    }
+}
+
+/// Removes the session directory and unregisters it when an execution scope
+/// ends, whether it returned, errored, or was aborted.
+struct ScratchGuard {
+    path: PathBuf,
+    sessions: Arc<Mutex<BTreeSet<PathBuf>>>,
+}
+
+impl Drop for ScratchGuard {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.path) {
+            tracing::debug!(
+                path = %self.path.display(),
+                error = %error,
+                "failed to remove kernel session directory"
+            );
+        }
+        if let Ok(mut sessions) = self.sessions.lock() {
+            sessions.remove(&self.path);
+        }
+    }
+}
+
+/// Raw bytes retained from one output stream plus an overflow flag.
+#[derive(Default)]
+struct CapturedStream {
+    retained: Vec<u8>,
+    overflow: bool,
+}
+
+/// Read `reader` into `sink`, retaining at most `cap` bytes and draining the
+/// rest so the child can never block on a full pipe.
+async fn read_capped<R>(
+    mut reader: R,
+    cap: usize,
+    sink: Arc<Mutex<CapturedStream>>,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    let mut buffer = [0_u8; 8192];
+    loop {
+        match reader.read(&mut buffer).await {
+            Ok(0) => return Ok(()),
+            Ok(read) => {
+                let mut capture = sink.lock().map_err(poisoned)?;
+                let remaining = cap.saturating_sub(capture.retained.len());
+                if read > remaining {
+                    capture.retained.extend_from_slice(&buffer[..remaining]);
+                    capture.overflow = true;
+                } else {
+                    capture.retained.extend_from_slice(&buffer[..read]);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Deliver `bytes` to the interpreter's stdin and close the pipe for EOF.
+async fn write_stdin(mut pipe: ChildStdin, bytes: Vec<u8>) -> std::io::Result<()> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    pipe.write_all(&bytes).await?;
+    pipe.shutdown().await?;
+    Ok(())
+}
+
+/// Drain reader and writer tasks for a bounded grace period, aborting any
+/// stragglers so a snippet leaving a live grandchild cannot stall the kernel.
+async fn drain_readers(
+    stdout_task: tokio::task::JoinHandle<std::io::Result<()>>,
+    stderr_task: tokio::task::JoinHandle<std::io::Result<()>>,
+    stdin_task: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
+) {
+    let stdout_abort = stdout_task.abort_handle();
+    let stderr_abort = stderr_task.abort_handle();
+    let stdin_abort = stdin_task
+        .as_ref()
+        .map(tokio::task::JoinHandle::abort_handle);
+    let drained = tokio::time::timeout(READER_DRAIN_GRACE, async {
+        if let Some(task) = stdin_task {
+            let _ = task.await;
+        }
+        let _ = stdout_task.await;
+        let _ = stderr_task.await;
+    })
+    .await
+    .is_ok();
+    if !drained {
+        if let Some(handle) = stdin_abort {
+            handle.abort();
+        }
+        stdout_abort.abort();
+        stderr_abort.abort();
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Apply bounded head-and-tail capture plus secret redaction to one stream.
+fn finish_stream(sink: &Mutex<CapturedStream>, max_output_bytes: usize) -> (String, bool) {
+    let Ok(capture) = sink.lock() else {
+        return (String::new(), false);
+    };
+    let (captured, truncated) = capture_bounded(&capture.retained, max_output_bytes);
+    (
+        Redactor::redact_text(&captured, None),
+        truncated || capture.overflow,
+    )
+}
+
+/// Filter caller-supplied environment entries before they reach
+/// [`build_clean_env`], which additionally drops loader and shell-hook keys.
+///
+/// `PATH` overrides are stripped here because the clean-env allowlist honors
+/// explicit `PATH` values, and a caller-controlled `PATH` could redirect
+/// interpreter resolution.
+fn kernel_env(extra: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut filtered = BTreeMap::new();
+    for (key, value) in extra {
+        if is_forbidden_env_key(key) {
+            tracing::debug!(
+                key,
+                "dropping forbidden environment variable from code execution request"
+            );
+            continue;
+        }
+        filtered.insert(key.clone(), value.clone());
+    }
+    filtered
+}
+
+/// Whether an environment key can alter process loading, command execution, or
+/// interpreter resolution, and must never reach a snippet.
+fn is_forbidden_env_key(key: &str) -> bool {
+    let normalized = key.to_ascii_uppercase();
+    normalized.starts_with("DYLD_")
+        || matches!(
+            normalized.as_str(),
+            "PATH"
+                | "LD_PRELOAD"
+                | "LD_LIBRARY_PATH"
+                | "LD_AUDIT"
+                | "BASH_ENV"
+                | "ENV"
+                | "IFS"
+                | "PROMPT_COMMAND"
+                | "GIT_EXTERNAL_DIFF"
+                | "GIT_SSH_COMMAND"
+                | "GIT_EXEC_PATH"
+                | "NODE_OPTIONS"
+                | "PYTHONPATH"
+                | "PERL5OPT"
+                | "RUBYOPT"
+        )
+}
+
+/// Whether `program` exists as an executable file on the ambient `PATH`.
+fn interpreter_available(program: &str) -> bool {
+    let Some(path_value) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_value).any(|directory| {
+        let candidate = directory.join(program);
+        match std::fs::metadata(&candidate) {
+            Ok(metadata) => metadata.is_file() && is_executable(&metadata),
+            Err(_) => false,
+        }
+    })
+}
+
+#[cfg(unix)]
+fn is_executable(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(metadata: &std::fs::Metadata) -> bool {
+    metadata.is_file()
+}
+
+/// Translate a lock-poisoning error into a standard I/O error.
+fn poisoned<T>(_: std::sync::PoisonError<T>) -> std::io::Error {
+    std::io::Error::other("output capture lock poisoned")
+}
+
+/// Convert a duration to milliseconds without wrapping on 32-bit targets.
+fn duration_millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::needless_pass_by_value
+)]
+mod tests {
+    use super::*;
+    use hermes_terminal::TRUNCATION_MARKER;
+    use tempfile::{TempDir, tempdir};
+
+    fn kernel(directory: &TempDir) -> CodeExecutionKernel {
+        CodeExecutionKernel::new(directory.path(), KernelLimits::default()).unwrap()
+    }
+
+    fn request(language: CodeLanguage, code: &str) -> CodeExecutionRequest {
+        CodeExecutionRequest {
+            language,
+            code: code.to_owned(),
+            stdin: None,
+            timeout_secs: None,
+            max_output_bytes: None,
+            env: BTreeMap::new(),
+        }
+    }
+
+    fn scratch_root(directory: &TempDir) -> PathBuf {
+        directory.path().join(SCRATCH_DIR_NAME)
+    }
+
+    #[test]
+    fn kernel_limits_default_to_hardened_values() {
+        let limits = KernelLimits::default();
+        assert_eq!(limits.timeout_secs, DEFAULT_TIMEOUT_SECS);
+        assert_eq!(limits.max_output_bytes, DEFAULT_MAX_OUTPUT_BYTES);
+        assert_eq!(limits.max_code_bytes, MAX_CODE_BYTES);
+        assert_eq!(limits.max_code_bytes, 256 * 1024);
+        assert!(!limits.allow_network);
+    }
+
+    #[test]
+    fn code_language_slugs_parse_and_serialize_consistently() {
+        for language in CodeLanguage::ALL {
+            assert_eq!(language.to_string(), language.slug());
+            assert_eq!(language.slug().parse::<CodeLanguage>().unwrap(), language);
+            assert_eq!(
+                serde_json::to_value(language).unwrap(),
+                serde_json::json!(language.slug())
+            );
+        }
+        assert!("fortran".parse::<CodeLanguage>().is_err());
+        assert_eq!(
+            "PYTHON".parse::<CodeLanguage>().unwrap(),
+            CodeLanguage::Python
+        );
+    }
+
+    #[test]
+    fn code_language_interpreters_are_probeable() {
+        assert!(CodeLanguage::Sh.is_available());
+        assert_eq!(CodeLanguage::Python.interpreter(), "python3");
+        assert_eq!(CodeLanguage::RustScript.file_extension(), "rs");
+        assert_eq!(CodeLanguage::Bash.file_extension(), "sh");
+    }
+
+    #[test]
+    fn request_and_output_roundtrip_through_serde_json() {
+        let mut request = request(CodeLanguage::Bash, "echo hi");
+        request.stdin = Some("payload".to_owned());
+        request.timeout_secs = Some(9);
+        request.max_output_bytes = Some(4096);
+        request
+            .env
+            .insert("HERMES_VALUE".to_owned(), "ok".to_owned());
+        let encoded = serde_json::to_string(&request).unwrap();
+        let decoded: CodeExecutionRequest = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, request);
+
+        let output = CodeExecutionOutput {
+            stdout: "out".to_owned(),
+            stderr: "err".to_owned(),
+            exit_code: 3,
+            duration_ms: 12,
+            truncated: true,
+            language: CodeLanguage::RustScript,
+        };
+        let encoded = serde_json::to_string(&output).unwrap();
+        let decoded: CodeExecutionOutput = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, output);
+        assert_eq!(
+            serde_json::to_value(CodeLanguage::RustScript).unwrap(),
+            serde_json::json!("rust_script")
+        );
+    }
+
+    #[tokio::test]
+    async fn kernel_executes_bash_snippet() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let output = kernel
+            .execute(request(
+                CodeLanguage::Bash,
+                "arr=(one two); printf '%s' \"${arr[1]}\"",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(output.exit_code, 0);
+        assert_eq!(output.stdout, "two");
+        assert_eq!(output.stderr, "");
+        assert_eq!(output.language, CodeLanguage::Bash);
+        assert!(!output.truncated);
+    }
+
+    #[tokio::test]
+    async fn kernel_executes_sh_snippet() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let output = kernel
+            .execute(request(CodeLanguage::Sh, "printf 'sh-%s' ok"))
+            .await
+            .unwrap();
+        assert_eq!(output.exit_code, 0);
+        assert_eq!(output.stdout, "sh-ok");
+    }
+
+    #[tokio::test]
+    async fn kernel_executes_python_snippet_when_available() {
+        if !CodeLanguage::Python.is_available() {
+            return;
+        }
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let output = kernel
+            .execute(request(CodeLanguage::Python, "print(f'py-{6 * 7}')"))
+            .await
+            .unwrap();
+        assert_eq!(output.exit_code, 0);
+        assert_eq!(output.stdout.trim(), "py-42");
+    }
+
+    #[tokio::test]
+    async fn kernel_executes_javascript_snippet_when_available() {
+        if !CodeLanguage::JavaScript.is_available() {
+            return;
+        }
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let output = kernel
+            .execute(request(
+                CodeLanguage::JavaScript,
+                "console.log(`js-${40 + 2}`);",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(output.exit_code, 0);
+        assert_eq!(output.stdout.trim(), "js-42");
+    }
+
+    #[tokio::test]
+    async fn kernel_runs_rust_script_or_reports_missing_interpreter() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        if CodeLanguage::RustScript.is_available() {
+            let output = kernel
+                .execute(request(
+                    CodeLanguage::RustScript,
+                    "fn main() { println!(\"rs-ok\"); }",
+                ))
+                .await
+                .unwrap();
+            assert_eq!(output.exit_code, 0);
+            assert_eq!(output.stdout.trim(), "rs-ok");
+        } else {
+            let error = kernel
+                .execute(request(CodeLanguage::RustScript, "fn main() {}"))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("failed to spawn interpreter"));
+            assert_eq!(kernel.active_session_count(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn kernel_timeout_kills_interpreter_and_cleans_session() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let mut req = request(CodeLanguage::Sh, "sleep 30; echo never");
+        req.timeout_secs = Some(1);
+        let output = tokio::time::timeout(Duration::from_secs(10), kernel.execute(req))
+            .await
+            .expect("kernel timeout test hung")
+            .unwrap();
+        assert_eq!(output.exit_code, -1);
+        assert!(output.stderr.contains("timed out after 1s"));
+        assert!(!output.stdout.contains("never"));
+        assert!(output.duration_ms >= 900);
+        assert_eq!(kernel.active_session_count(), 0);
+        assert!(
+            std::fs::read_dir(scratch_root(&directory))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn kernel_output_truncation_keeps_head_and_tail() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let mut req = request(
+            CodeLanguage::Sh,
+            "printf 'HEAD-abcdefghijklmnopqrstuvwxyz-TAIL'",
+        );
+        req.max_output_bytes = Some(16);
+        let output = kernel.execute(req).await.unwrap();
+        assert!(output.truncated);
+        assert!(output.stdout.starts_with("HEAD"));
+        assert!(output.stdout.ends_with("TAIL"));
+        assert!(output.stdout.contains(TRUNCATION_MARKER));
+        assert!(!output.stdout.contains("mnop"));
+    }
+
+    #[tokio::test]
+    async fn kernel_strips_env_hijack_variables_and_path_overrides() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let mut req = request(CodeLanguage::Sh, "env");
+        for (key, value) in [
+            ("LD_PRELOAD", "/tmp/evil.so"),
+            ("PYTHONPATH", "/tmp/evil-py"),
+            ("NODE_OPTIONS", "--require /tmp/hook.js"),
+            ("BASH_ENV", "/tmp/bash-env-hook"),
+            ("PATH", "/attacker/bin"),
+        ] {
+            req.env.insert(key.to_owned(), value.to_owned());
+        }
+        req.env
+            .insert("HERMES_KERNEL_TEST_VALUE".to_owned(), "kept".to_owned());
+        let output = kernel.execute(req).await.unwrap();
+        assert!(output.stdout.contains("HERMES_KERNEL_TEST_VALUE=kept"));
+        assert!(!output.stdout.contains("attacker"));
+        assert!(!output.stdout.contains("evil.so"));
+        assert!(!output.stdout.contains("evil-py"));
+        assert!(!output.stdout.contains("hook.js"));
+        assert!(!output.stdout.contains("bash-env-hook"));
+    }
+
+    #[tokio::test]
+    async fn kernel_rejects_oversized_and_empty_code() {
+        let directory = tempdir().unwrap();
+        let limits = KernelLimits {
+            max_code_bytes: 32,
+            ..KernelLimits::default()
+        };
+        let kernel = CodeExecutionKernel::new(directory.path(), limits).unwrap();
+        let error = kernel
+            .execute(request(CodeLanguage::Sh, &"a".repeat(33)))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)));
+
+        let empty = kernel
+            .execute(request(CodeLanguage::Sh, "   \n "))
+            .await
+            .unwrap_err();
+        assert!(matches!(empty, HermesError::Validation(_)));
+    }
+
+    #[tokio::test]
+    async fn kernel_rejects_zero_output_bound() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let mut req = request(CodeLanguage::Sh, "true");
+        req.max_output_bytes = Some(0);
+        let error = kernel.execute(req).await.unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)));
+    }
+
+    #[tokio::test]
+    async fn kernel_passes_stdin_to_snippet() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let mut req = request(CodeLanguage::Sh, "cat");
+        req.stdin = Some("stdin-payload".to_owned());
+        let output = kernel.execute(req).await.unwrap();
+        assert_eq!(output.exit_code, 0);
+        assert_eq!(output.stdout, "stdin-payload");
+    }
+
+    #[tokio::test]
+    async fn kernel_captures_stderr_and_exit_code() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let output = kernel
+            .execute(request(CodeLanguage::Sh, "printf 'boom' >&2; exit 7"))
+            .await
+            .unwrap();
+        assert_eq!(output.exit_code, 7);
+        assert_eq!(output.stderr, "boom");
+    }
+
+    #[tokio::test]
+    async fn kernel_redacts_secret_shapes_from_output() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let output = kernel
+            .execute(request(
+                CodeLanguage::Sh,
+                "printf 'token=supersecretvalue123\\n'",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(output.stdout.trim(), "token=[REDACTED]");
+        assert!(!output.stdout.contains("supersecretvalue123"));
+    }
+
+    #[tokio::test]
+    async fn kernel_runs_inside_ephemeral_confined_directory() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let output = kernel
+            .execute(request(CodeLanguage::Sh, "pwd"))
+            .await
+            .unwrap();
+        // `pwd` reports the resolved session directory; the scratch root is
+        // canonicalized the same way, and the session itself is already gone.
+        let cwd = PathBuf::from(output.stdout.trim());
+        let expected_root = std::fs::canonicalize(scratch_root(&directory)).unwrap();
+        assert!(
+            cwd.starts_with(&expected_root),
+            "{cwd:?} vs {expected_root:?}"
+        );
+        assert!(!cwd.exists());
+        assert_eq!(kernel.workspace_root(), directory.path());
+    }
+
+    #[tokio::test]
+    async fn kernel_removes_session_directory_after_completion() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        kernel
+            .execute(request(CodeLanguage::Sh, "printf 'done'"))
+            .await
+            .unwrap();
+        assert_eq!(kernel.active_session_count(), 0);
+        assert!(
+            std::fs::read_dir(scratch_root(&directory))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn kernel_shutdown_sweeps_leftover_sessions() {
+        let directory = tempdir().unwrap();
+        let kernel = kernel(&directory);
+        let leftover = scratch_root(&directory).join("00000000-0000-4000-8000-000000000000");
+        std::fs::create_dir_all(&leftover).unwrap();
+        std::fs::write(leftover.join("snippet.sh"), "x").unwrap();
+        kernel
+            .active_sessions
+            .lock()
+            .unwrap()
+            .insert(leftover.clone());
+
+        assert_eq!(kernel.shutdown().unwrap(), 1);
+        assert!(!leftover.exists());
+        assert!(!scratch_root(&directory).exists());
+        assert_eq!(kernel.shutdown().unwrap(), 0);
+    }
+}

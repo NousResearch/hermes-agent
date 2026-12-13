@@ -31,6 +31,8 @@ export const esDelegationRouting: DelegationRoutingTranslations = {
   enableFailed: 'No se pudo activar Advanced Delegation',
   modeFailed: 'No se pudo cambiar el enrutamiento de subagentes',
   loadFailed: 'No se pudo cargar el enrutamiento de subagentes',
+  endpointUnavailable:
+    'Esta versión de Hermes es demasiado antigua para editar el enrutamiento de subagentes. Actualiza Hermes para usar esta página.',
   blockedPill: 'No funciona',
   blockedDetail:
     'Este modo está guardado, así que Hermes rechaza cada subagente en lugar de usar Predeterminado sin avisar.',

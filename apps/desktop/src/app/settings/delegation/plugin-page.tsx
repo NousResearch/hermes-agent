@@ -30,7 +30,7 @@ export function AdvancedDelegationSettingsPage() {
   return (
     <>
       <SettingsProfileScope className="mb-5" />
-      <DelegationRoutingSection scope={scope} settingsHeading={false} />
+      <DelegationRoutingSection explainUnavailable scope={scope} settingsHeading={false} />
       <SettingsFooter>
         <Button asChild className="gap-1" size="inline" variant="textStrong">
           <a data-slot="delegation-subagent-defaults-link" href={`#${subagentsHref}`}>

@@ -29,6 +29,8 @@ export const frDelegationRouting: DelegationRoutingTranslations = {
   enableFailed: "Impossible d'activer Advanced Delegation",
   modeFailed: 'Impossible de modifier le routage des sous-agents',
   loadFailed: 'Impossible de charger le routage des sous-agents',
+  endpointUnavailable:
+    'Cette version de Hermes est trop ancienne pour modifier le routage des sous-agents. Mettez Hermes à jour pour utiliser cette page.',
   blockedPill: 'Inactif',
   blockedDetail:
     'Ce mode est enregistré : Hermes refuse donc chaque sous-agent au lieu de passer discrètement à Par défaut.',

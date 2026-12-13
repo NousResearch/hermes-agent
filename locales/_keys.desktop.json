@@ -5660,6 +5660,7 @@
     "settings.model.subagents.routing.effortLabel",
     "settings.model.subagents.routing.enableFailed",
     "settings.model.subagents.routing.enablePlugin",
+    "settings.model.subagents.routing.endpointUnavailable",
     "settings.model.subagents.routing.errors.duplicate",
     "settings.model.subagents.routing.errors.required",
     "settings.model.subagents.routing.errors.spaces",

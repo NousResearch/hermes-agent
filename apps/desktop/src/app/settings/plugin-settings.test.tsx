@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createPluginContext } from '@/contrib/plugin'
@@ -8,10 +8,15 @@ import { type PluginSettingsRoute, resolvePluginSettingsTarget } from '@/contrib
 import type { HermesApiRequest } from '@/global'
 import { queryClient } from '@/lib/query-client'
 import { $agentPlugins, $agentPluginsStatus, type AgentPluginRow } from '@/store/agent-plugins'
+import { $settingsScopeOverride } from '@/store/settings-scope'
 
+import { agentSettingsSubpageHref } from '../agent-settings/settings-routes'
 import { OverlayNav } from '../overlays/overlay-split-layout'
 
+import { AdvancedDelegationSettingsPage } from './delegation/plugin-page'
+import { DelegationRoutingSection } from './delegation/routing-section'
 import { pluginSettingsNavChildren, PluginSettingsPane, usePluginSettingsEntries } from './plugin-settings'
+import { SettingsOwnerContext } from './profile-scope'
 
 const notesRow: AgentPluginRow = {
   description: 'Daily notes',
@@ -155,17 +160,19 @@ describe('Settings ▸ Plugins', () => {
     await waitFor(() => expect(railItem('plugins:desktop:weather:main')).toBeNull())
   })
 
-  it('gives an installed Advanced Delegation its own page: the Subagents routing editor, with the turn-on hint', async () => {
-    const delegationRow: AgentPluginRow = {
-      description: 'Two extra delegation modes',
-      key: 'advanced-delegation',
-      name: 'advanced-delegation',
-      source: 'user',
-      status: 'disabled',
-      version: '1.2.1'
-    }
+  const delegationRow: AgentPluginRow = {
+    description: 'Two extra delegation modes',
+    key: 'advanced-delegation',
+    name: 'advanced-delegation',
+    source: 'user',
+    status: 'disabled',
+    version: '1.2.1'
+  }
 
-    const routingReads: HermesApiRequest[] = []
+  /** The plugin listed beside notes, and a routing API whose reads / writes the test inspects.
+   *  `routing: false` = a backend older than the endpoint (404); `modelRoutes` makes that mode pickable. */
+  function mountDelegation({ modelRoutes = false, routing = true }: { modelRoutes?: boolean; routing?: boolean } = {}) {
+    const routingCalls: HermesApiRequest[] = []
 
     requestGateway.mockImplementation(async (method, params) =>
       method === 'plugins.manage' && params?.action === 'list' ? { plugins: [notesRow, delegationRow] } : {}
@@ -174,18 +181,37 @@ describe('Settings ▸ Plugins', () => {
     const bridge = window.hermesDesktop
     disposers.push(() => {
       window.hermesDesktop = bridge
+      $settingsScopeOverride.set(null)
       queryClient.clear()
     })
     window.hermesDesktop = {
       ...window.hermesDesktop,
       api: async (request: HermesApiRequest) => {
-        if (request.path === '/api/delegation/routing') {
-          routingReads.push(request)
+        if (routing && request.path === '/api/delegation/backend') {
+          routingCalls.push(request)
+
+          return { backend: 'model_map', ok: true }
+        }
+
+        if (routing && request.path === '/api/delegation/routing') {
+          routingCalls.push(request)
 
           // A turned-off plugin registers no route backends: only Default can run.
           return {
             backends: [
-              { available: true, builtin: true, description: '', label: 'default', name: 'default', reason: '' }
+              { available: true, builtin: true, description: '', label: 'default', name: 'default', reason: '' },
+              ...(modelRoutes
+                ? [
+                    {
+                      available: true,
+                      builtin: false,
+                      description: '',
+                      label: 'Model routes',
+                      name: 'model_map',
+                      reason: ''
+                    }
+                  ]
+                : [])
             ],
             blocked_reason: null,
             configured: 'default',
@@ -203,11 +229,16 @@ describe('Settings ▸ Plugins', () => {
       }
     } as typeof window.hermesDesktop
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <Harness />
-      </QueryClientProvider>
-    )
+    return routingCalls
+  }
+
+  const renderWithQuery = (ui: ReactNode) =>
+    render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>)
+
+  it('gives an installed Advanced Delegation its own page: the Subagents routing editor, with the turn-on hint', async () => {
+    const routingReads = mountDelegation()
+
+    renderWithQuery(<Harness />)
 
     // Listed with no config_schema, under its product name, beside the schema page.
     await waitFor(() => expect(railItem('plugins:agent:advanced-delegation')?.textContent).toBe('Advanced Delegation'))
@@ -230,6 +261,66 @@ describe('Settings ▸ Plugins', () => {
     // Read for the profile the Settings selector edits (the active one here), like the schema pages.
     expect(routingReads.length).toBeGreaterThan(0)
     expect(routingReads.every(read => read.profile === 'default')).toBe(true)
+  })
+
+  it('reads and writes the Advanced Delegation page for the profile the Settings selector picked', async () => {
+    const routingCalls = mountDelegation({ modelRoutes: true })
+
+    $settingsScopeOverride.set('workbot')
+    renderWithQuery(<Harness />)
+
+    await waitFor(() => expect(railItem('plugins:agent:advanced-delegation')).toBeTruthy())
+    fireEvent.click(railItem('plugins:agent:advanced-delegation')!)
+    fireEvent.click(await screen.findByRole('radio', { name: /^Model routes/ }))
+
+    // Reads and the mode write both target the selected profile.
+    await waitFor(() => expect(routingCalls.some(call => call.method === 'PUT')).toBe(true))
+    expect(routingCalls.every(call => call.profile === 'workbot')).toBe(true)
+    // App Settings keeps its selected profile across pages, so the defaults link carries none.
+    expect(screen.getByRole('link', { name: /Subagent defaults/ }).getAttribute('href')).toBe(
+      '#/settings?tab=config:model&page=delegation'
+    )
+  })
+
+  it('pins an embedded agent editor’s Advanced Delegation page to that agent', async () => {
+    const routingCalls = mountDelegation({ modelRoutes: true })
+    const owner = { profile: 'workbot' }
+
+    // The app Settings selector points elsewhere: the pinned owner still wins.
+    $settingsScopeOverride.set('other')
+    renderWithQuery(
+      <SettingsOwnerContext.Provider value={owner}>
+        <AdvancedDelegationSettingsPage />
+      </SettingsOwnerContext.Provider>
+    )
+
+    fireEvent.click(await screen.findByRole('radio', { name: /^Model routes/ }))
+    await waitFor(() => expect(routingCalls.some(call => call.method === 'PUT')).toBe(true))
+    expect(routingCalls.every(call => call.profile === 'workbot')).toBe(true)
+    // The defaults link opens that agent's own Model › Subagents, not app Settings.
+    expect(screen.getByRole('link', { name: /Subagent defaults/ }).getAttribute('href')).toBe(
+      `#${agentSettingsSubpageHref(owner, 'model', 'delegation')}`
+    )
+  })
+
+  it('says the Advanced Delegation page needs a newer Hermes when the routing endpoint is missing', async () => {
+    mountDelegation({ routing: false })
+
+    renderWithQuery(
+      <>
+        <AdvancedDelegationSettingsPage />
+        <div data-testid="model-subagents">
+          <DelegationRoutingSection scope="default" />
+        </div>
+      </>
+    )
+
+    expect(
+      await screen.findByText('This Hermes is too old to edit subagent routing. Update Hermes to use this page.')
+    ).toBeTruthy()
+    expect(screen.queryByRole('radiogroup', { name: 'Routing' })).toBeNull()
+    // Model › Subagents keeps its pre-routing shape: no notice, nothing at all.
+    expect(screen.getByTestId('model-subagents').textContent).toBe('')
   })
 
   it('shows an overview with an empty state when no plugin has settings', async () => {

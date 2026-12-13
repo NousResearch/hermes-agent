@@ -58,11 +58,14 @@ export function DelegationRoutingSlot({ sectionId, subpage, writeScope, readScop
 
 /** Settings › Model › Subagents: how each subagent gets its model, and the routes of the chosen mode.
  *  `settingsHeading` (default on) closes the section with the "Subagent defaults" heading the Model page's
- *  fields sit under; a page that shows only this editor (Settings › Plugins › Advanced Delegation) turns it off. */
+ *  fields sit under; a page that shows only this editor (Settings › Plugins › Advanced Delegation) turns it off,
+ *  and sets `explainUnavailable` so a backend without the routing endpoint says so instead of rendering nothing. */
 export function DelegationRoutingSection({
+  explainUnavailable = false,
   scope,
   settingsHeading = true
 }: {
+  explainUnavailable?: boolean
   scope: ProfileScope
   settingsHeading?: boolean
 }) {
@@ -73,7 +76,11 @@ export function DelegationRoutingSection({
   const routing = query.data
 
   if (routing === null) {
-    return null
+    return explainUnavailable ? (
+      <p className="text-xs text-muted-foreground" role="status">
+        {r.endpointUnavailable}
+      </p>
+    ) : null
   }
 
   const body = routing ? (

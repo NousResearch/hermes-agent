@@ -64,7 +64,7 @@ export const enGatewayHost: GatewayHostTranslations = {
     section: 'This computer',
     title: 'Remote execution',
     description:
-      'Let remote and Cloud agents run commands, edit files, and use apps on this computer. Command approvals still apply.',
+      'Let remote and Cloud agents run commands, edit files, and use apps on this computer, through the same command approvals as anywhere else.',
     overviewDescription: 'Run commands, edit files and use apps on this computer',
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:

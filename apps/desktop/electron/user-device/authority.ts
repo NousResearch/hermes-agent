@@ -161,7 +161,7 @@ export class UserDeviceAuthority {
     return deviceId !== this.deps.deviceId
   }
 
-  /** Off: denied. On: a session grant now (the backend's command approvals already ran). */
+  /** Off: denied. On: a session grant now; the backend's command approvals still gate each command. */
   authorize(params: DeviceAuthorizeRequestParams, agent: UserDeviceAgent): UserDeviceAuthorizeAnswer {
     if (this.foreign(params.device_id)) {
       return notThis()

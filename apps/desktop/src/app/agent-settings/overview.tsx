@@ -533,7 +533,11 @@ function ThisComputerRow({ owner }: { owner: AgentRouteOwner }) {
   const device = useAgentUserDevice(owner)
 
   return device ? (
-    <OverviewRow control={<UserDeviceSwitch device={device} />} description={copy.overviewDescription} title={copy.section} />
+    <OverviewRow
+      control={<UserDeviceSwitch device={device} label={copy.section} />}
+      description={copy.overviewDescription}
+      title={copy.section}
+    />
   ) : null
 }
 

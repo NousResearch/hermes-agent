@@ -119,12 +119,17 @@ export function useAgentUserDevice(owner: AgentRouteOwner) {
   }
 }
 
-export function UserDeviceSwitch({ device }: { device: NonNullable<ReturnType<typeof useAgentUserDevice>> }) {
-  const { t } = useI18n()
-
+export function UserDeviceSwitch({
+  device,
+  label
+}: {
+  device: NonNullable<ReturnType<typeof useAgentUserDevice>>
+  /** The title of the row it sits on: its accessible name. */
+  label: string
+}) {
   return (
     <Switch
-      aria-label={t.settings.gateway.userDevice.title}
+      aria-label={label}
       checked={device.on}
       data-slot="user-device-mode"
       disabled={device.pending}
@@ -153,7 +158,7 @@ export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
     <SettingsGroup title={copy.section}>
       <SettingsCard>
         <ListRow
-          action={<UserDeviceSwitch device={device} />}
+          action={<UserDeviceSwitch device={device} label={copy.title} />}
           below={<UserDeviceStatus state={device.state} />}
           description={copy.description}
           title={copy.title}

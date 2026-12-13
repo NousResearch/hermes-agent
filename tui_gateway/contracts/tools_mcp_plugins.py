@@ -666,7 +666,8 @@ class PluginsManageParams(ProfileParams):
     with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto
     the host that serves this client; ``remove_desktop``: ``name``
     (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin
-    that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose
+    after confirming the ``delta``; to prepare new Python dependencies also echo the full ``sha`` as
+    ``inspected_sha`` and the exact ``delta`` as ``approved_delta``; + ``force`` to apply an update whose
     security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);
     ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);
     ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;
@@ -684,6 +685,7 @@ class PluginsManageParams(ProfileParams):
     inspected_sha: str | None = None
     capability_consent: PluginCapabilityConsent | None = None
     accept_capabilities: bool | None = None
+    approved_delta: dict[str, list[str]] | None = None
     values: dict[str, JsonValue] | None = None
     names: list[str] | None = None
 

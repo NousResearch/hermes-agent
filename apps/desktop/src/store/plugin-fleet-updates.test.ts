@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopAgentRoster } from '@/global'
@@ -203,7 +204,7 @@ describe('updateFleetInstall', () => {
 
     await expect(updateFleetInstall(install)).resolves.toEqual({
       kind: 'consent',
-      sha: 'cccccccc',
+      sha: 'c'.repeat(40),
       deltaLines: ['+ tool x']
     })
 

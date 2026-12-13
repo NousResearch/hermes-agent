@@ -1,5 +1,10 @@
 import type { Translations } from '@/i18n/types'
-import type { AgentPluginScanFinding } from '@/store/agent-plugins'
+import {
+  type AgentPluginConsent,
+  type AgentPluginScanFinding,
+  type AgentPluginUpdateOptions,
+  approvedUpdate
+} from '@/store/agent-plugin-update'
 import { confirm } from '@/store/confirm'
 import { type FleetInstall, fleetInstallKey, updateFleetInstall } from '@/store/plugin-fleet-updates'
 
@@ -9,14 +14,9 @@ type PluginsCopy = Translations['skills']['plugins']
 
 export type FleetRowState = 'pending' | 'running' | 'done' | 'failed' | 'declined'
 
-interface FleetOptions {
-  acceptCapabilities?: boolean
-  force?: boolean
-}
-
 interface FleetJob {
   install: FleetInstall
-  options: FleetOptions
+  options: AgentPluginUpdateOptions
 }
 
 interface Gated<T> {
@@ -57,7 +57,7 @@ export async function runFleetBatch(
   let pending: FleetJob[] = installs.map(install => ({ install, options: {} }))
 
   while (pending.length > 0) {
-    const consent: Gated<string[]>[] = []
+    const consent: Gated<AgentPluginConsent>[] = []
     const scan: Gated<AgentPluginScanFinding[]>[] = []
 
     await drain(pending, async job => {
@@ -66,7 +66,7 @@ export async function runFleetBatch(
       const outcome = await updateFleetInstall(install, options)
 
       if (outcome.kind === 'consent' && !options.acceptCapabilities) {
-        consent.push({ job, detail: outcome.deltaLines })
+        consent.push({ job, detail: outcome })
         setState(install, 'pending')
       } else if (outcome.kind === 'scan' && outcome.verdict === 'caution' && !options.force) {
         scan.push({ job, detail: outcome.findings })
@@ -89,12 +89,15 @@ export async function runFleetBatch(
         confirmLabel: p.updateConsentConfirm,
         description: [
           p.fleet.consentBody(names(consent), consent.length),
-          ...new Set(consent.flatMap(e => e.detail))
+          ...consent.flatMap(({ job: { install }, detail }) => [
+            `${install.target.connectionLabel} · ${install.target.profile} · ${install.row.name} (${detail.sha.slice(0, 8)})`,
+            ...detail.deltaLines
+          ])
         ].join('\n'),
         title: p.updateConsentTitle(names(consent))
       })
 
-      pending.push(...retry(consent, ok, { acceptCapabilities: true }, setState))
+      pending.push(...retry(consent, ok, approvedUpdate, setState))
     }
 
     if (scan.length > 0) {
@@ -115,7 +118,7 @@ export async function runFleetBatch(
         title: p.updateScanTitle(names(scan))
       })
 
-      pending.push(...retry(scan, ok, { force: true }, setState))
+      pending.push(...retry(scan, ok, () => ({ force: true }), setState))
     }
   }
 
@@ -123,10 +126,10 @@ export async function runFleetBatch(
 }
 
 /** The approved rows go round again with the new override; a declined question marks them. */
-function retry(
-  gated: Gated<unknown>[],
+function retry<T>(
+  gated: Gated<T>[],
   ok: boolean,
-  grant: FleetOptions,
+  grant: (detail: T) => AgentPluginUpdateOptions,
   setState: (install: FleetInstall, state: FleetRowState) => void
 ): FleetJob[] {
   if (!ok) {
@@ -135,5 +138,5 @@ function retry(
     return []
   }
 
-  return gated.map(entry => ({ install: entry.job.install, options: { ...entry.job.options, ...grant } }))
+  return gated.map(({ job, detail }) => ({ install: job.install, options: { ...job.options, ...grant(detail) } }))
 }

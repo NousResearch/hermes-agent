@@ -28,7 +28,7 @@ export const enPluginsTab: PluginsTabCopy = {
     summary: (installs: number, gateways: number) =>
       `${installs === 1 ? '1 profile' : `${installs} profiles`} on ${gateways === 1 ? '1 gateway' : `${gateways} gateways`} run an older version.`,
     summaryDone: (installs: number) =>
-      `Updated ${installs === 1 ? '1 profile' : `${installs} profiles`}. Restart those gateways to load the new version.`,
+      `Updated ${installs === 1 ? '1 profile' : `${installs} profiles`}. Restart the affected ${installs === 1 ? 'gateway' : 'gateways'} if needed.`,
     summaryFailed: (ok: number, failed: number) => `${ok} updated, ${failed} failed. Hover a failure for the reason.`,
     summaryDeclined: (ok: number, declined: number) =>
       `${ok} updated. ${declined} not applied because the new permissions were declined.`,
@@ -43,8 +43,8 @@ export const enPluginsTab: PluginsTabCopy = {
     updating: 'Updating…',
     done: 'Done',
     consentBody: (names: string, installs: number) =>
-      `The new catalog pin of ${names} adds surfaces the installed version does not have. Approving applies it to ${installs === 1 ? '1 profile' : `${installs} profiles`}:`,
+      `Review what ${names} adds before updating ${installs === 1 ? '1 profile' : `${installs} profiles`}:`,
     finished: (installs: number) =>
-      `Updated ${installs === 1 ? '1 profile' : `${installs} profiles`}. Restart those gateways to apply.`
+      `Updated ${installs === 1 ? '1 profile' : `${installs} profiles`}. Restart the affected ${installs === 1 ? 'gateway' : 'gateways'} if needed.`
   }
 }

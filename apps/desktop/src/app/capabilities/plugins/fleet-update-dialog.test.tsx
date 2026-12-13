@@ -79,6 +79,35 @@ describe('FleetUpdateDialog', () => {
     expect(screen.getAllByText('Not applied')).toHaveLength(2)
   })
 
+  it('asks once but keeps each approved dependency change with its own install', async () => {
+    updateMock.mockImplementation(async ({ target }: FleetInstall, options) => {
+      if (options.acceptCapabilities || target.profile === 'coder') {
+        return { kind: 'applied' }
+      }
+
+      const spec = target.profile === 'work' ? 'sdk<2' : 'sdk<3'
+
+      return {
+        kind: 'consent',
+        sha: target.profile === 'work' ? 'b'.repeat(40) : 'a'.repeat(40),
+        delta: { python_dependencies: [spec] },
+        deltaLines: [`Python dependencies: ${spec}`]
+      }
+    })
+    confirmMock.mockResolvedValue(true)
+    await runDialog()
+
+    expect(confirmMock).toHaveBeenCalledTimes(1)
+    expect(confirmMock.mock.calls[0][0].description).toContain('Box · work')
+    expect(confirmMock.mock.calls[0][0].description).toContain('sdk<3')
+    expect(updateMock).toHaveBeenCalledTimes(5)
+    expect(updateMock).toHaveBeenCalledWith(installs[2], {
+      acceptCapabilities: true,
+      inspectedSha: 'b'.repeat(40),
+      approvedDelta: { python_dependencies: ['sdk<2'] }
+    })
+  })
+
   it('asks once to override a caution scan for the batch, and retries only those rows with force', async () => {
     const finding = { category: 'execution', description: 'eval', file: 'helper.py', line: 1, severity: 'high' }
 

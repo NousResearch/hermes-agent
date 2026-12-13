@@ -345,6 +345,7 @@ def cmd_check_updates(args: Any | None = None) -> None:
 
 @refresh_catalog_once()
 def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False, force: bool = False,
+                                 inspected_sha: str | None = None, approved_delta: dict[str, list[str]] | None = None,
                                  unattended: bool = False) -> dict[str, Any]:
     """The one non-interactive update for the dashboard and Desktop: ``git pull`` inside
     ``~/.hermes/plugins/<name>``; catalog installs re-pin instead. Nothing changes on a refusal:
@@ -365,13 +366,15 @@ def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False
                 gate = unattended_gate(name, target) if unattended else None
             except HeldWithRef as exc:
                 return {"ok": False, "held": True, "error": str(exc), "name": name}
-            return _dashboard_update_locked(name, target, accept_capabilities=accept_capabilities, force=force,
-                                            surface_gate=gate)
+            return _dashboard_update_locked(
+                name, target, accept_capabilities=accept_capabilities and not unattended, force=force,
+                surface_gate=gate, inspected_sha=inspected_sha, approved_delta=approved_delta)
     except _pc().PluginOperationError as exc:  # the lock is busy: another updater owns this plugin
         return {"ok": False, "error": str(exc)}
 
 
 def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bool, force: bool,
+                             inspected_sha: str | None, approved_delta: dict[str, list[str]] | None,
                              surface_gate=None) -> dict[str, Any]:
     from hermes_cli import plugins_cmd_catalog as catalog
     from hermes_cli.plugins_activation import activate_plugin_now
@@ -380,13 +383,16 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
     try:
         if sidecar:
             result = catalog.repin_catalog_plugin(
-                target, sidecar, consent_cb=(lambda _delta: True) if accept_capabilities else None)
+                target, sidecar, consent_cb=(lambda _delta: True) if accept_capabilities else None,
+                inspected_sha=inspected_sha, approved_delta=approved_delta if accept_capabilities else None)
             warnings = list(result.warnings)
             new_target = target.parent / result.installed_name
             deps = _pc()._python_dependency_summary(new_target, warnings) if result.changed else []
             activated = activate_plugin_now(result.installed_name) if result.changed else {}
             return {"ok": True, "name": result.installed_name, "sha": result.sha, "unchanged": not result.changed,
                     "python_dependencies": deps, "warnings": warnings, **activated}
+        if approved_delta is not None or inspected_sha is not None:
+            raise _pc().PluginOperationError("The reviewed catalog install changed. Check for updates again.")
         msg = _pull_plugin_update(
             target,
             lambda rec: (

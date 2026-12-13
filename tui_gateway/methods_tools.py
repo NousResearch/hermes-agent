@@ -1790,18 +1790,14 @@ def _plugins_remove_desktop(rid, params):
 
 
 def _plugins_update(rid, params):
-    """The same update as the dashboard and ``hermes plugins update``: a catalog install re-pins to the
-    current catalog SHA, a git install pulls. Every update is scanned. A refusal changes nothing and
-    answers ``ok: false`` with what the client must show before retrying: ``consent_required`` +
-    ``delta``/``delta_lines`` for a re-pin that widens the plugin (retry with ``accept_capabilities``), or
-    ``scan_blocked`` + ``scan_verdict``/``scan_findings`` for a scan block (retry a caution verdict with
-    ``force``)."""
+    """Forward per-install approval separately from the scan override. Refusals publish nothing."""
     name = (params.get("name") or "").strip()
     if not name:
         return _err(rid, 4019, "plugins.update requires a 'name'")
     _ensure_plugin_activation_listener()
     result = _tools_mod("hermes_cli.plugins_cmd").dashboard_update_user_plugin(
-        name, accept_capabilities=bool(params.get("accept_capabilities")), force=bool(params.get("force")))
+        name, accept_capabilities=params.get("accept_capabilities") is True, force=bool(params.get("force")),
+        inspected_sha=params.get("inspected_sha"), approved_delta=params.get("approved_delta"))
     if result.get("consent_required") or result.get("scan_blocked"):
         keys = ("ok", "name", "sha", "error", "consent_required", "delta", "delta_lines",
                 "scan_blocked", "scan_verdict", "scan_findings")

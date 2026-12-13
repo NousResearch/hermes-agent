@@ -700,6 +700,65 @@ def test_repin_that_widens_the_plugin_requires_consent_on_every_surface(world, m
     assert _head(target) == wide
 
 
+def test_desktop_repin_only_prepares_the_reviewed_dependencies_for_that_pin(world, monkeypatch):
+    from tui_gateway import server
+
+    entry = pc_cat.get_live_catalog_entry("cat-plugin")
+    assert entry is not None
+    target, _, _ = cat.install_catalog_entry(entry, force=False)
+    monkeypatch.setattr("pm.workspace.staged_plugin_active", lambda *_: True)
+    repo = world["repo"]
+    spec = "example-sdk>=0.5,<0.8"
+    (repo / "plugin.yaml").write_text(
+        f'name: cat-plugin\nversion: 3.0.0\ndescription: d\npython_dependencies: ["{spec}"]\n')
+    world["state"]["pin"] = pin = _commit(repo, "new SDK range")
+
+    def update(**options):
+        params = {"action": "update", "name": "cat-plugin", **options}
+        # The dispatch functions are bound onto server at import time.
+        return vars(server)["handle_request"]({"id": "1", "method": "plugins.manage", "params": params})
+
+    review = update()["result"]
+    assert review["consent_required"] and review["delta"] == {"python_dependencies": [spec]}
+    assert spec in review["delta_lines"][0]
+    assert not pc.dashboard_update_user_plugin("cat-plugin", unattended=True)["ok"]
+    assert "new Python dependencies" in update(accept_capabilities=True, force=True)["error"]["message"]
+    approval = {"inspected_sha": review["sha"], "approved_delta": review["delta"]}
+    assert update(**approval)["result"]["consent_required"]
+    assert not pc.dashboard_update_user_plugin(
+        "cat-plugin", unattended=True, accept_capabilities=True, **approval)["ok"]
+    for mismatch in ({"inspected_sha": world["sha1"]}, {"approved_delta": {"tools": ["other"]}}):
+        refused = update(accept_capabilities=True, **{**approval, **mismatch})
+        assert not refused.get("result", {}).get("ok"), refused
+        assert _head(target) == world["sha1"]
+    reply = update(accept_capabilities=True, **approval)
+    assert reply.get("result", {}).get("ok"), reply
+    assert _head(target) == pin
+
+
+@pytest.mark.parametrize("packaging", ["alias", "project"])
+def test_approved_manifest_delta_cannot_admit_undisclosed_requirements(world, monkeypatch, packaging):
+    entry = pc_cat.get_live_catalog_entry("cat-plugin")
+    assert entry is not None
+    target, _, _ = cat.install_catalog_entry(entry, force=False)
+    monkeypatch.setattr("pm.workspace.staged_plugin_active", lambda *_: True)
+    repo = world["repo"]
+    manifest = "name: cat-plugin\nversion: 3.0.0\ndescription: d\npython_dependencies: [shown-sdk]\n"
+    if packaging == "alias":
+        manifest += "pip_dependencies: [other-sdk]\n"
+    else:
+        (repo / "pyproject.toml").write_text(
+            '[project]\nname="cat-plugin"\nversion="3.0.0"\ndependencies=["other-sdk"]\n')
+    (repo / "plugin.yaml").write_text(manifest)
+    world["state"]["pin"] = _commit(repo, "additional requirements")
+    review = pc.dashboard_update_user_plugin("cat-plugin")
+    assert review["delta"] == {"python_dependencies": ["shown-sdk"]}
+    result = pc.dashboard_update_user_plugin(
+        "cat-plugin", accept_capabilities=True, inspected_sha=review["sha"], approved_delta=review["delta"])
+    assert not result["ok"] and "other-sdk" in result["error"]
+    assert _head(target) == world["sha1"]
+
+
 def test_catalog_rows_maps_resolves_the_live_catalog_once(monkeypatch):
     """``_plugin_rows`` needs pins, versions and titles together; taking them via the three single-map
     helpers pays the whole ``load_catalog_live()`` pass — git probe, ~300 catalog YAMLs, prefer-in-tree

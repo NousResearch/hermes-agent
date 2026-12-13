@@ -1,3 +1,4 @@
+import type { PluginsManageResult } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { getProfiles } from '@/api/profiles'
@@ -10,14 +11,12 @@ import {
 } from '@/store/gateway'
 
 import {
-  type AgentPluginRow,
+  type AgentPluginUpdateOptions,
   agentPluginUpdateParams,
-  type AgentPluginUpdateReply,
   type AgentPluginUpdateReplyOutcome,
-  isDesktopRelevantPlugin,
-  normalizeAgentPluginRow,
   readAgentPluginUpdateReply
-} from './agent-plugins'
+} from './agent-plugin-update'
+import { type AgentPluginRow, isDesktopRelevantPlugin, normalizeAgentPluginRow } from './agent-plugins'
 
 /**
  * Fleet view of agent-plugin updates: every profile on every registered
@@ -82,7 +81,7 @@ export const fleetPluginKey = (row: Pick<AgentPluginRow, 'catalog_name' | 'name'
   row.catalog_name || row.name
 
 export const fleetInstallKey = (install: FleetInstall): string =>
-  `${install.target.connectionId ?? 'local'}::${install.target.profile}::${install.row.name}`
+  `${install.target.connectionId ?? 'local'}::${install.target.profile}::${install.row.key ?? install.row.name}`
 
 /** Outdated installs grouped by plugin key, in scan order. */
 export const $pluginFleetByPlugin = computed($pluginFleet, scan => {
@@ -356,14 +355,14 @@ export type FleetUpdateOutcome = AgentPluginUpdateReplyOutcome | { kind: 'failed
  *  overrides the user approved for the batch: a widened pin, a caution scan verdict. */
 export async function updateFleetInstall(
   install: FleetInstall,
-  options: { acceptCapabilities?: boolean; force?: boolean } = {}
+  options: AgentPluginUpdateOptions = {}
 ): Promise<FleetUpdateOutcome> {
   const { target, row } = install
 
   try {
-    const result = await fleetRequest<AgentPluginUpdateReply>(
+    const result = await fleetRequest<PluginsManageResult>(
       target,
-      { ...agentPluginUpdateParams(row.name, options) },
+      { ...agentPluginUpdateParams(row.key ?? row.name, options) },
       UPDATE_TIMEOUT_MS,
       'foreground'
     )

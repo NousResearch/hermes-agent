@@ -370,9 +370,21 @@ reads **Version unknown** until you open it, or until **Update all** or its
 **Update** asks it directly. This device's row follows the app's own updater,
 which is what updates it.
 
-**Settings → About & Updates** keeps the machine this window is on in its
-Version card (with its own **Check for updates**) and lists every other saved
-machine below, each with its version and status. When an update waits on any saved machine — not only the one the
+**Settings → About & Updates** lists every saved machine once, in the same
+order as Settings → Machines, whichever machine the window is on: each row
+shows the machine's name, its version and its status (**Up to date**,
+**Update available (v1.0.2 → v1.0.3)**, **Version unknown** or **Updated by
+Hermes Cloud**), and its own **Update** button when it is behind. The machine
+this window is on wears a **This window** tag; switching windows moves the
+tag, never the row. **This device** is the desktop app and the Hermes agent it
+runs: its version is the app's, and its **Update** is the app's own update,
+which brings the local agent current too (a packaged app ships the agent
+inside it; a source checkout's update runs `hermes update` on the tree the app
+is built from). Its row also keeps **What's new**. Above the list,
+**Check for updates** asks every machine again, and **Update all** updates
+every machine that is behind (the same plan as Settings → Machines). The
+update channel and background-download rows sit under **Updates** below the
+list. When an update waits on any saved machine — not only the one the
 window is on — the **Update available** row at the bottom of the left rail
 appears (hover it to see which machine) and opens Settings → Machines. When the
 window is on the machine that is behind, the updates window names it: *Cloud

@@ -19,6 +19,7 @@ import {
   normalizeGatewayUrl,
   sshCompositeKey
 } from './connections-registry'
+import { machineVersionCopy } from './machine-version-copy'
 import { SettingsPageHeaderActionsHost, SettingsPageHeaderSlot } from './page-header-slot'
 
 // Each machine's own update check: Homelab is behind, This device is current.
@@ -766,12 +767,12 @@ describe('saved connection status in the redesign', () => {
     await waitFor(() => expect(statusTextFor('This device')).toBe(en.shell.gatewayMenu.offline))
     expect(statusTextFor('Homelab')).toBe(en.shell.gatewayMenu.connected)
 
-    // The state is the dot's, and the name keeps only its one "Current" tag.
+    // The state is the dot's, and the name keeps only its one "This window" tag.
     expect(statusIn('This device')!.dataset.tone).toBe('destructive')
     expect(statusIn('Homelab')!.dataset.tone).toBe('success')
     expect(statusIn('Homelab')!.querySelector('.gateway-connection-status-dot')).toBeTruthy()
     const title = screen.getByText('Homelab').closest('[data-slot="connection-title"]') as HTMLElement
-    expect(within(title).getByText(en.settings.connections.currentPill)).toBeTruthy()
+    expect(within(title).getByText(machineVersionCopy('en').thisWindow)).toBeTruthy()
     expect(within(title).queryByText(en.shell.gatewayMenu.connected)).toBeNull()
 
     // An unreachable connection's agent count is not known, so none is claimed.

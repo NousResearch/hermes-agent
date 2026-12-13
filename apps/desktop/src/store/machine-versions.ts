@@ -39,6 +39,8 @@ export type MachineVersion =
       target: null | string
       /** Its backend can update itself from the app (`can_apply`). */
       updatable: boolean
+      /** This device's answer came from the app's own updater, so its update is the app's. */
+      viaApp?: true
     }
 
 export type KnownMachineVersion = Extract<MachineVersion, { state: 'known' }>
@@ -71,19 +73,21 @@ export function machineVersionFrom(status: DesktopUpdateStatus, cloud: boolean):
   }
 }
 
-/** This device's row updates through the app's own updater (main's Update all runs it for a `local`
- *  row, never its backend's self-update: a bundled backend reports it cannot update itself), so once
- *  that updater answers, whether the row is behind and updatable is its answer; the version the row
- *  names stays its backend's. An app with no working updater keeps the backend's own answer. */
+/** This device is the desktop app and the agent it runs: one update brings both current (a bundled
+ *  runtime ships inside the app; a checkout's hand-off runs `hermes update` on the tree the app is
+ *  built from), and main's Update all runs the app's updater for a `local` row, never its backend's
+ *  self-update. So once that updater answers, the row is the app's: its version, whether it is
+ *  behind and the release an update installs. An app with no working updater (a commit build, a
+ *  steward-owned install) keeps the backend's own answer. */
 export function withClientUpdater(version: MachineVersion, client: DesktopUpdateStatus | null): MachineVersion {
-  if (version.state !== 'known' || !client || client.supported === false) {
+  if (!client || client.supported === false || version.state === 'checking') {
     return version
   }
 
   const updater = machineVersionFrom(client, false)
+  const backend = version.state === 'known' ? version.current : null
 
-  // The updater names the app's release, not the agent version this row shows.
-  return { ...version, behind: updater.behind, checked: updater.checked, target: null, updatable: true }
+  return { ...updater, current: updater.current ?? backend, updatable: true, viaApp: true }
 }
 
 export const PROBE_ATTEMPTS = 3
@@ -241,7 +245,7 @@ function followClientUpdater(client: DesktopUpdateStatus | null): void {
   for (const row of $connectionsRegistry.get()?.connections ?? []) {
     const version = $machineVersions.get()[row.id]
 
-    if (row.kind === 'local' && version?.state === 'known') {
+    if (row.kind === 'local' && version && version.state !== 'checking') {
       $machineVersions.setKey(row.id, withClientUpdater(version, client))
     }
   }

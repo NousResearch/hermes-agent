@@ -7,6 +7,7 @@ import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $machineVersions, startMachineVersionWatch, stopMachineVersionWatch } from '@/store/machine-versions'
 import { notifyError } from '@/store/notifications'
 import type * as SessionStore from '@/store/session'
 import { $connection } from '@/store/session'
@@ -29,7 +30,16 @@ import {
 } from '@/store/updates'
 
 import { AboutSettings } from './about-settings'
+import { machineVersionCopy } from './machine-version-copy'
 import { settingsPagesCopy } from './settings-pages-copy'
+
+const machineCopy = machineVersionCopy('en')
+const checkHermesUpdate = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<unknown>>())
+
+vi.mock('@/api/system', async (importOriginal): Promise<Record<string, unknown>> => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  checkHermesUpdate
+}))
 
 vi.mock('@/store/notifications', () => ({
   notifyError: vi.fn()
@@ -95,6 +105,7 @@ describe('AboutSettings', (): void => {
     // The classic page; the redesign's Version rows are covered below.
     $shellChoice.set(false)
     vi.clearAllMocks()
+    checkHermesUpdate.mockReset().mockResolvedValue({ behind: 0, can_apply: true, current_version: '1.0.3' })
     $connection.set(connection('local'))
     $desktopVersion.set({
       appVersion: '1.2.3',
@@ -166,8 +177,8 @@ describe('AboutSettings', (): void => {
     expect(screen.getByText(en.updates.versionDetailsVersion)).toBeTruthy()
     expect(screen.getByText(en.updates.versionDetailsClient)).toBeTruthy()
     expect(screen.getByText(en.updates.versionDetailsBackend)).toBeTruthy()
-    // The redesign's participant labels never leak into Classic.
-    expect(screen.queryByText(settingsPagesCopy('en').about.app)).toBeNull()
+    // The redesign's machine list never leaks into Classic.
+    expect(screen.queryByRole('heading', { name: 'Machines' })).toBeNull()
   })
 
   it('lets a source checkout pick its channel and confirms the move to stable releases', async (): Promise<void> => {
@@ -378,167 +389,97 @@ describe('AboutSettings', (): void => {
       $shellChoice.set(null)
     })
 
-    it('folds each target into a Version row: the app opens What’s new, the gateway checks itself', async () => {
-      $connection.set(connection('remote'))
-      render(<AboutSettings />)
+    const registry = (connections: object[]) =>
+      $connectionsRegistry.set({ connections, primary: 'local', version: 2 } as never)
 
-      expect(screen.getByRole('heading', { name: pages.version })).toBeTruthy()
-      fireEvent.click(screen.getByRole('button', { name: pages.about.whatsNew }))
-      expect(openUpdateOverlayFor).toHaveBeenCalledWith('client')
+    const FLEET = [
+      { id: 'studio', kind: 'remote', label: 'Studio box', tokenPreview: null, tokenSet: true, url: 'http://studio:9119' },
+      { id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false },
+      { id: 'lab', kind: 'cloud', label: 'Cloud box', tokenPreview: null, tokenSet: true, url: 'https://lab.agents.nousresearch.com' }
+    ]
 
-      // A remote gateway carries the only re-check; the app row leaves it to that row.
-      const checks = screen.getAllByRole('button', { name: pages.about.checkForUpdates })
-      expect(checks).toHaveLength(1)
-      fireEvent.click(checks[0])
-      await waitFor((): void => {
-        expect(checkBackendUpdates).toHaveBeenCalledWith({ force: true })
-      })
-      expect(checkUpdates).not.toHaveBeenCalled()
-    })
+    const rowTitles = (container: HTMLElement) =>
+      [...container.querySelectorAll<HTMLElement>('[data-slot=machine-title]')].map(title => ({
+        name: title.querySelector('.truncate')?.textContent,
+        thisWindow: within(title).queryByText(machineCopy.thisWindow) !== null
+      }))
 
-    it('keeps the window’s own machine on its live row (with its own check) beside the other saved machines', () => {
-      $connection.set({ ...connection('remote'), connectionId: 'homelab' })
-      $connectionsRegistry.set({
-        connections: [
-          { id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false },
-          { id: 'homelab', kind: 'remote', label: 'Homelab', tokenPreview: null, tokenSet: true, url: 'http://homelab:9119' }
-        ],
-        primary: 'local',
-        version: 2
-      } as never)
-      render(<AboutSettings />)
-
-      expect(screen.getAllByRole('button', { name: pages.about.checkForUpdates })).toHaveLength(1)
-      const others = screen.getByRole('heading', { name: 'Machines' }).closest('section')!
-      expect(within(others).getByText('This device')).toBeTruthy()
-      expect(within(others).queryByText('Homelab')).toBeNull()
-      // The window's own row says which machine it is.
-      expect(screen.getByText('Homelab')).toBeTruthy()
-      expect(screen.queryByText(pages.about.connectedMachine)).toBeNull()
+    afterEach((): void => {
+      stopMachineVersionWatch()
       $connectionsRegistry.set(null)
+      $machineVersions.set({})
     })
 
-    it('keeps a Hermes Cloud window’s own machine in the Machines list, since no Version row stands for it', () => {
+    it('lists every saved machine once, in Settings ▸ Machines’ order, whichever machine the window is on', () => {
+      registry(FLEET)
+      const { container, rerender } = render(<AboutSettings />)
+
+      // One list, never a separate app row or window-machine card above it.
+      expect(screen.queryByText('Desktop app')).toBeNull()
+      expect(rowTitles(container)).toEqual([
+        { name: 'This device', thisWindow: true },
+        { name: 'Cloud box', thisWindow: false },
+        { name: 'Studio box', thisWindow: false }
+      ])
+
+      // The window moves to another machine: the list keeps its order, only the tag moves.
       $connection.set({
         ...connection('remote'),
         baseUrl: 'https://lab.agents.nousresearch.com',
         connectionId: 'lab',
         remoteKind: 'cloud'
       })
-      $connectionsRegistry.set({
-        connections: [
-          { id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false },
-          { id: 'lab', kind: 'cloud', label: 'Lab', tokenPreview: null, tokenSet: true, url: 'https://lab.agents.nousresearch.com' }
-        ],
-        primary: 'local',
-        version: 2
+      rerender(<AboutSettings />)
+      expect(rowTitles(container)).toEqual([
+        { name: 'This device', thisWindow: false },
+        { name: 'Cloud box', thisWindow: true },
+        { name: 'Studio box', thisWindow: false }
+      ])
+
+      $connection.set({ ...connection('remote'), connectionId: 'studio' })
+      rerender(<AboutSettings />)
+      expect(rowTitles(container).map(row => row.name)).toEqual(['This device', 'Cloud box', 'Studio box'])
+      expect(rowTitles(container).find(row => row.thisWindow)?.name).toBe('Studio box')
+    })
+
+    it('updates This device through the app’s own update, from whichever machine the window is on', async () => {
+      const updateAll = vi.fn()
+      vi.stubGlobal('hermesDesktop', { connections: { updateAll } })
+      // A bundled runtime cannot update itself; the app's updater has the release waiting.
+      checkHermesUpdate.mockResolvedValue({
+        behind: 0,
+        can_apply: false,
+        current_version: '1.0.2',
+        install_method: 'bundled',
+        message: null,
+        update_available: false,
+        update_command: null
       } as never)
-      render(<AboutSettings />)
+      $updateStatus.set({ supported: true, updateAvailable: true, currentVersion: '1.0.2', latestTag: 'v1.0.3' })
+      startMachineVersionWatch({ backendStatus: $backendUpdateStatus, clientStatus: $updateStatus })
+      $connection.set({ ...connection('remote'), connectionId: 'studio' })
+      registry(FLEET)
 
-      const machines = screen.getByRole('heading', { name: 'Machines' }).closest('section')!
-      expect(within(machines).getByText('Lab')).toBeTruthy()
-      $connectionsRegistry.set(null)
-    })
+      try {
+        render(<AboutSettings />)
 
-    it('surfaces backend version and track in the redesign Machine row without misreporting target release as installed version', (): void => {
-      $connection.set(connection('remote'))
-      $backendUpdateStatus.set({
-        supported: true,
-        behind: 0,
-        currentVersion: '0.23.6+5.gabcdef12',
-        channel: 'stable',
-        sourceVersion: '0.23.6',
-        aheadOfRelease: true
-      })
-      const { rerender } = render(<AboutSettings />)
+        const thisDevice = (await screen.findByText(machineCopy.updateAvailableMove('1.0.2', '1.0.3'))).closest(
+          '[data-slot=settings-row]'
+        ) as HTMLElement
+        expect(within(thisDevice).getByText('This device')).toBeTruthy()
+        // It keeps the app's release notes.
+        fireEvent.click(within(thisDevice).getByRole('button', { name: pages.about.whatsNew }))
+        expect(openUpdateOverlayFor).toHaveBeenCalledWith('client')
 
-      expect(
-        screen.getByText(
-          'v0.23.6+5 · The backend is ahead of the latest release (Stable v0.23.6) · Last checked never'
-        )
-      ).toBeTruthy()
-
-      $backendUpdateStatus.set({
-        supported: true,
-        behind: 0,
-        currentVersion: '0.24.0',
-        channel: 'canary',
-        sourceVersion: '0.24.0',
-        aheadOfRelease: false
-      })
-      rerender(<AboutSettings />)
-      expect(
-        screen.getByText(
-          'v0.24.0 · The backend is running the latest version (Canary v0.24.0) · Last checked never'
-        )
-      ).toBeTruthy()
-
-      $backendUpdateStatus.set({ supported: true, behind: 0 })
-      rerender(<AboutSettings />)
-      expect(screen.getByText('The backend is running the latest version · Last checked never')).toBeTruthy()
-    })
-
-    it('names the desktop app and does not repeat the local agent’s identical release', (): void => {
-      $desktopVersion.set({
-        ...$desktopVersion.get()!,
-        appVersion: '0.22.0',
-        backendVersion: '0.22.0+19.gabcdef12',
-        clientVersion: '0.22.0+19.gabcdef12',
-        commit: 'abcdef1234567890'
-      })
-      render(<AboutSettings />)
-
-      expect(screen.getByText(pages.about.app)).toBeTruthy()
-      expect(screen.queryByText(pages.about.agentThisComputer)).toBeNull()
-      expect(screen.queryByText(pages.about.connectedMachine)).toBeNull()
-      // One labelled release, not the same number repeated as Version / This device / Connected backend.
-      expect(screen.getAllByText(/^Version 0\.22\.0/)).toHaveLength(1)
-      expect(screen.queryByText('v0.22.0')).toBeNull()
-
-      // Build provenance stays under Advanced without a second copy of the version.
-      const details = screen.getByText(en.updates.versionDetailsCommit).closest('dl')!
-      expect(within(details).queryByText(en.updates.versionDetailsVersion)).toBeNull()
-      expect(within(details).queryByText(en.updates.versionDetailsClient)).toBeNull()
-      expect(within(details).queryByText(en.updates.versionDetailsBackend)).toBeNull()
-    })
-
-    it('names this computer’s Hermes agent when it runs a different build from the app', (): void => {
-      $desktopVersion.set({ ...$desktopVersion.get()!, appVersion: '0.22.0', backendVersion: '0.25.0' })
-      render(<AboutSettings />)
-
-      expect(screen.getByText(pages.about.app)).toBeTruthy()
-      expect(screen.getByText(pages.about.agentThisComputer)).toBeTruthy()
-      expect(screen.getByText(en.updates.version('0.25.0'))).toBeTruthy()
-      expect(screen.getByText(/^Version 0\.22\.0/)).toBeTruthy()
-      expect(screen.queryByText(pages.about.connectedMachine)).toBeNull()
-    })
-
-    it('names the connected machine instead of a local agent when the gateway is remote', (): void => {
-      $connection.set(connection('remote'))
-      $desktopVersion.set({ ...$desktopVersion.get()!, appVersion: '0.22.0', backendVersion: '0.25.0' })
-      $backendUpdateStatus.set({ supported: true, behind: 0, currentVersion: '0.70.0' })
-      render(<AboutSettings />)
-
-      expect(screen.getByText(pages.about.app)).toBeTruthy()
-      expect(screen.getByText(pages.about.connectedMachine)).toBeTruthy()
-      expect(screen.queryByText(pages.about.agentThisComputer)).toBeNull()
-      expect(screen.getByText(/^Version 0\.22\.0/)).toBeTruthy()
-      expect(screen.getByText(/^v0\.70\.0/)).toBeTruthy()
-    })
-
-    it('does not label a Cloud-owned remote backend as this computer', (): void => {
-      $connection.set({
-        ...connection('remote'),
-        baseUrl: 'https://lab.agents.nousresearch.com',
-        remoteKind: 'cloud'
-      })
-      $desktopVersion.set({ ...$desktopVersion.get()!, appVersion: '0.22.0', backendVersion: '0.70.0' })
-      render(<AboutSettings />)
-
-      expect(screen.getByText(pages.about.app)).toBeTruthy()
-      expect(screen.queryByText(pages.about.agentThisComputer)).toBeNull()
-      expect(screen.queryByText(pages.about.connectedMachine)).toBeNull()
-      expect(screen.queryByText(/^Version 0\.70\.0/)).toBeNull()
+        fireEvent.click(within(thisDevice).getByRole('button', { name: machineCopy.update }))
+        await waitFor((): void => {
+          expect(startActiveUpdate).toHaveBeenCalledWith('client')
+        })
+        expect(updateAll).not.toHaveBeenCalled()
+        expect($confirmRequest.get()).toBeNull()
+      } finally {
+        vi.unstubAllGlobals()
+      }
     })
 
     it('hides the Advanced disclosure when the description would have no build rows', (): void => {
@@ -567,65 +508,23 @@ describe('AboutSettings', (): void => {
       expect(screen.getByText(en.settings.about.channel.detailsLabel)).toBeTruthy()
     })
 
-    it('skips the unknown backend sentinel and names the local agent from the client version', (): void => {
-      $desktopVersion.set({
-        ...$desktopVersion.get()!,
-        appVersion: '0.22.0',
-        backendVersion: 'unknown',
-        clientVersion: '0.25.0'
-      })
-      const { rerender } = render(<AboutSettings />)
-
-      expect(screen.getByText(pages.about.agentThisComputer)).toBeTruthy()
-      expect(screen.getByText(en.updates.version('0.25.0'))).toBeTruthy()
-      expect(screen.queryByText(en.updates.version('unknown'))).toBeNull()
-
-      // Neither side answered: no row rather than a "Version unknown" row.
-      $desktopVersion.set({ ...$desktopVersion.get()!, clientVersion: 'unknown' })
-      rerender(<AboutSettings />)
-      expect(screen.queryByText(pages.about.agentThisComputer)).toBeNull()
-    })
-
-    it('falls back to the reported backend version when the update check has none', (): void => {
-      $connection.set(connection('remote'))
-      $desktopVersion.set({ ...$desktopVersion.get()!, appVersion: '0.22.0', backendVersion: '0.25.0+4.gabcdef12' })
-      // The check wins while it names a version…
-      $backendUpdateStatus.set({ supported: true, behind: 0, currentVersion: '0.23.6+5.gabcdef12' })
-      const { rerender } = render(<AboutSettings />)
-
-      expect(screen.getByText(/^v0\.23\.6\+5/)).toBeTruthy()
-
-      // …and a failed or older backend check still names the version the install reported.
-      $backendUpdateStatus.set({ supported: true, behind: 0 })
-      rerender(<AboutSettings />)
-      expect(screen.getByText(/^v0\.25\.0\+4/)).toBeTruthy()
-
-      $backendUpdateStatus.set(null)
-      rerender(<AboutSettings />)
-      expect(screen.getByText(/^v0\.25\.0\+4/)).toBeTruthy()
-    })
-
-    it('offers Update now on the row whose target has one waiting', (): void => {
-      $updateStatus.set({ supported: true, behind: 2 })
-      render(<AboutSettings />)
-
-      fireEvent.click(screen.getByRole('button', { name: en.updates.updateNow }))
-      expect(startActiveUpdate).toHaveBeenCalledWith('client')
-    })
-
-    it('flips the action to Restart to update when pre-staged and shows the background-prepare toggle when supported', (): void => {
+    it('shows Restart to update on This device when the release is staged, beside the background-prepare toggle', async () => {
+      checkHermesUpdate.mockResolvedValue({ behind: 0, can_apply: false, current_version: '0.23.0' } as never)
       $prestageUpdates.set({ enabled: true, supported: true })
       $updateStatus.set({
         supported: true,
         updateAvailable: true,
+        currentVersion: '0.23.0',
         preparedVersion: '0.24.0',
         prestageStatus: 'ready',
         prestageSupported: true
       })
+      startMachineVersionWatch({ backendStatus: $backendUpdateStatus, clientStatus: $updateStatus })
+      registry([FLEET[1]])
       render(<AboutSettings />)
 
       expect(refreshPrestagePreference).toHaveBeenCalled()
-      fireEvent.click(screen.getByRole('button', { name: en.updates.restartToUpdate }))
+      fireEvent.click(await screen.findByRole('button', { name: en.updates.restartToUpdate }))
       expect(startActiveUpdate).toHaveBeenCalledWith('client')
 
       const toggle = screen.getByRole('switch', { name: en.settings.about.prestageTitle })

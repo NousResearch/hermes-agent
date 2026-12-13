@@ -24,6 +24,10 @@ export interface MachineVersionCopy {
   /** The rail's update row when updates wait on several machines. */
   machinesAvailable: (count: number) => string
   machinesTitle: string
+  /** The tag on the machine this window is on (the list never moves it). */
+  thisWindow: string
+  /** The list's one button that updates every machine that is out of date. */
+  updateAll: string
   updateAllTitle: string
   /** Update all's confirm button, counting the machines it updates. */
   updateAllConfirm: (count: number) => string
@@ -51,6 +55,8 @@ const en: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Currently on v${from}. Updating installs v${to}.`,
   machinesAvailable: count => `Updates for ${count} machines`,
   machinesTitle: 'Machines',
+  thisWindow: 'This window',
+  updateAll: 'Update all',
   updateAllTitle: 'Update the machines that are out of date?',
   updateAllConfirm: count => (count === 1 ? 'Update 1 machine' : `Update ${count} machines`),
   updateAllDesc:
@@ -78,6 +84,8 @@ const de: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Läuft mit v${from}. Das Update installiert v${to}.`,
   machinesAvailable: count => `Updates für ${count} Rechner`,
   machinesTitle: 'Rechner',
+  thisWindow: 'Dieses Fenster',
+  updateAll: 'Alle aktualisieren',
   updateAllTitle: 'Veraltete Rechner aktualisieren?',
   updateAllConfirm: count => (count === 1 ? '1 Rechner aktualisieren' : `${count} Rechner aktualisieren`),
   updateAllDesc:
@@ -105,6 +113,8 @@ const es: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Ejecuta v${from}. Al actualizar se instala v${to}.`,
   machinesAvailable: count => `Actualizaciones para ${count} máquinas`,
   machinesTitle: 'Máquinas',
+  thisWindow: 'Esta ventana',
+  updateAll: 'Actualizar todo',
   updateAllTitle: '¿Actualizar las máquinas desactualizadas?',
   updateAllConfirm: count => (count === 1 ? 'Actualizar 1 máquina' : `Actualizar ${count} máquinas`),
   updateAllDesc:
@@ -132,6 +142,8 @@ const fr: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Elle exécute v${from}. La mise à jour installe v${to}.`,
   machinesAvailable: count => `Mises à jour pour ${count} machines`,
   machinesTitle: 'Machines',
+  thisWindow: 'Cette fenêtre',
+  updateAll: 'Tout mettre à jour',
   updateAllTitle: 'Mettre à jour les machines en retard ?',
   updateAllConfirm: count => (count === 1 ? 'Mettre à jour 1 machine' : `Mettre à jour ${count} machines`),
   updateAllDesc:
@@ -158,6 +170,8 @@ const ja: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `現在 v${from}。アップデートで v${to} をインストールします。`,
   machinesAvailable: count => `${count} 台のマシンにアップデートあり`,
   machinesTitle: 'マシン',
+  thisWindow: 'このウィンドウ',
+  updateAll: 'すべてアップデート',
   updateAllTitle: '古いマシンをアップデートしますか？',
   updateAllConfirm: count => `${count} 台をアップデート`,
   updateAllDesc: '最新でないマシンの Hermes を更新して再起動します。実行中のチャットは再開まで止まります。',
@@ -183,6 +197,8 @@ const zh: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `当前运行 v${from}。更新将安装 v${to}。`,
   machinesAvailable: count => `${count} 台机器有可用更新`,
   machinesTitle: '机器',
+  thisWindow: '此窗口',
+  updateAll: '全部更新',
   updateAllTitle: '更新版本落后的机器？',
   updateAllConfirm: count => `更新 ${count} 台机器`,
   updateAllDesc: 'Hermes 会更新并重启版本落后的机器。其上正在运行的对话会暂停，直到它们恢复。',
@@ -208,6 +224,8 @@ const zhHant: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `目前執行 v${from}。更新將安裝 v${to}。`,
   machinesAvailable: count => `${count} 台機器有可用更新`,
   machinesTitle: '機器',
+  thisWindow: '此視窗',
+  updateAll: '全部更新',
   updateAllTitle: '更新版本落後的機器？',
   updateAllConfirm: count => `更新 ${count} 台機器`,
   updateAllDesc: 'Hermes 會更新並重新啟動版本落後的機器。其上正在執行的對話會暫停，直到它們恢復。',
@@ -234,6 +252,8 @@ const ru: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Сейчас v${from}. Обновление установит v${to}.`,
   machinesAvailable: count => `Обновления для машин: ${count}`,
   machinesTitle: 'Машины',
+  thisWindow: 'Это окно',
+  updateAll: 'Обновить все',
   updateAllTitle: 'Обновить устаревшие машины?',
   updateAllConfirm: count => `Обновить машины: ${count}`,
   updateAllDesc:
@@ -260,6 +280,8 @@ const ar: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `يعمل بالإصدار v${from}. يثبّت التحديث الإصدار v${to}.`,
   machinesAvailable: count => `تحديثات لـ ${count} أجهزة`,
   machinesTitle: 'الأجهزة',
+  thisWindow: 'هذه النافذة',
+  updateAll: 'تحديث الكل',
   updateAllTitle: 'تحديث الأجهزة المتأخرة؟',
   updateAllConfirm: count => (count === 1 ? 'تحديث جهاز واحد' : `تحديث ${count} أجهزة`),
   updateAllDesc: 'يحدّث Hermes الأجهزة المتأخرة ويعيد تشغيلها. تتوقف المحادثات الجارية عليها حتى تعود.',

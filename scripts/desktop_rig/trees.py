@@ -16,6 +16,8 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from scripts.desktop_rig import paths
@@ -61,6 +63,25 @@ def checkout(slot: str, spec: str) -> tuple[Path, str]:
     return tree, sha
 
 
+class SlotBusy(Exception):
+    """Another process holds the slot's claim."""
+
+
+@contextmanager
+def claim(slot: str) -> Iterator[None]:
+    """Hold slot *slot* exclusively (an flock the kernel drops if the holder dies)."""
+    import fcntl  # windows-footgun: ok - Linux-only tool (/proc); lazy so imports stay portable
+
+    root = paths.trees_root()
+    root.mkdir(parents=True, exist_ok=True)
+    with open(root / f"{slot}.lock", "a", encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SlotBusy(f"slot {slot} is claimed by another desktop-rig process") from None
+        yield
+
+
 def mark_used(tree: Path) -> None:
     stamp = tree.with_name(tree.name + ".used")
     if tree.parent == paths.trees_root():
@@ -79,13 +100,12 @@ def own_env_python() -> str:
     return str(Path(site).parents[2] / "bin" / "python")
 
 
-def activate(tree: Path) -> str:
+def activate(tree: Path, env: dict) -> str:
     """Run the tree's own activation (it syncs the tree's PM env and stages
     ``<tree>/.hermes/bin/hermes``, the launcher Desktop's About reads the version from) and
     return that env's venv python."""
     done = subprocess.run([str(tree / "scripts" / "hermes-python"), "-c", _VENV_PROBE], cwd=tree,
-                          env=clean_env(), check=True, capture_output=True, text=True, encoding="utf-8",
-                          timeout=1800)
+                          env=env, check=True, capture_output=True, text=True, encoding="utf-8", timeout=1800)
     site = Path(done.stdout.strip().splitlines()[-1])
     return str(site.parents[2] / "bin" / "python")
 
@@ -94,18 +114,29 @@ def node_env() -> dict:
     """PATH with PM's pinned node and pnpm in front (the lockfile refuses any other pnpm)."""
     from pm import ensure
 
-    dirs = ensure("pnpm").env["PATH"] + ensure("node").env["PATH"]
-    env = clean_env()
-    env["PATH"] = os.pathsep.join([*dict.fromkeys(dirs), env.get("PATH", "")])
+    ensure("node")
+    # PM composes pnpm's env over the caller's (node first, as pnpm's dependency).
+    env = dict(ensure("pnpm", base_env=clean_env()).env)
     env["npm_config_prefer_offline"] = "true"
     return env
 
 
+# Everything the main-process bundle reads: its sources, configs, build scripts and the
+# dependency manifests. The renderer (``apps/desktop/src``) is served live by Vite.
+_BUILD_INPUTS = ("apps/desktop", "apps/shared", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+                 ":(exclude)apps/desktop/src")
+
+
 def _build_key(tree: Path) -> str:
-    diff = subprocess.run(["git", "-C", str(tree), "diff", "HEAD", "--", "apps/desktop/electron", "apps/shared"],
-                          check=True, capture_output=True, timeout=60).stdout
-    head = git("rev-parse", "HEAD", cwd=tree)
-    return hashlib.sha256(head.encode() + diff).hexdigest()
+    """HEAD plus every tracked edit and untracked file (by content) among the build inputs,
+    so a dirty ``--leg head=.`` rebuilds whenever anything the bundle reads changed."""
+    digest = hashlib.sha256(git("rev-parse", "HEAD", cwd=tree).encode())
+    digest.update(subprocess.run(["git", "-C", str(tree), "diff", "HEAD", "--binary", "--", *_BUILD_INPUTS],
+                                 check=True, capture_output=True, timeout=60).stdout)
+    untracked = git("ls-files", "--others", "--exclude-standard", "-z", "--", *_BUILD_INPUTS, cwd=tree)
+    for name in sorted(filter(None, untracked.split("\0"))):
+        digest.update(name.encode() + b"\0" + (tree / name).read_bytes())
+    return digest.hexdigest()
 
 
 def _run(argv: list[str], cwd: Path, env: dict, log: Path) -> None:

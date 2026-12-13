@@ -783,21 +783,21 @@ def atomic_roundtrip_yaml_patch(
     *,
     set_keys: Mapping[str, Any] | None = None,
     unset_keys: Iterable[str] = (),
-) -> bool:
+) -> None:
     """Apply a batch of dotted-key sets and unsets in ONE comment-preserving atomic YAML write.
 
     Unlike :func:`atomic_roundtrip_yaml_update`, ``None`` in *set_keys* writes an explicit YAML
-    ``null``; keys in *unset_keys* are deleted. Returns ``True`` when the file was written and
-    ``False`` on a no-op (empty patch, all target values already equal, or delete-only patch
-    against a missing file — avoiding unnecessary inode/mtime churn and file-watcher reloads).
+    ``null``; keys in *unset_keys* are deleted. No-op batches (empty, all target values already
+    equal, or delete-only against a missing file) skip rewriting the file so inode/mtime stay
+    untouched and file watchers are not woken needlessly.
     """
     sets = dict(set_keys) if set_keys else {}
     unsets = tuple(unset_keys)
     if not sets and not unsets:
-        return False
+        return
     path = Path(path)
     if not sets and not path.exists():
-        return False
+        return
     from hermes_constants import mkdir_under_hermes_home
 
     mkdir_under_hermes_home(path.parent)
@@ -808,9 +808,8 @@ def atomic_roundtrip_yaml_patch(
     for key_path in unsets:
         changed = _apply_roundtrip_key_op(config, key_path, delete=True) or changed
     if not changed and path.exists():
-        return False
+        return
     _roundtrip_dump(path, yaml_rt, config)
-    return True
 
 
 def atomic_roundtrip_yaml_update(path: str | Path, key_path: str, value: Any) -> None:

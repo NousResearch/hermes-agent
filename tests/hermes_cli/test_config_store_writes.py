@@ -291,7 +291,7 @@ def test_patch_keys_noop_skips_disk_rewrite(isolated_home, monkeypatch):
 def test_patch_keys_expected_version_cas(isolated_home):
     """Optimistic CAS via expected_version refuses stale writes without modifying disk."""
     store = ConfigStore.active()
-    assert store.version_or_none() is None
+    assert store.cas_version() is None
 
     # Creating from absent succeeds when expected_version=None, fails on non-None.
     with pytest.raises(ConfigVersionConflictError) as exc_info:
@@ -300,7 +300,7 @@ def test_patch_keys_expected_version_cas(isolated_home):
     assert not (isolated_home / "config.yaml").exists()
 
     store.patch_keys(set_keys={"display.skin": "noir"}, expected_version=None)
-    v1 = store.version()
+    v1 = store.cas_version()
     assert v1 is not None
 
     # Concurrent update advances the version; stale caller using v1 is refused cleanly.
@@ -311,7 +311,7 @@ def test_patch_keys_expected_version_cas(isolated_home):
     assert data["display"] == {"skin": "noir", "theme": "dark"}
 
     # Fresh version succeeds.
-    store.patch_keys(set_keys={"display.skin": "light"}, expected_version=store.version())
+    store.patch_keys(set_keys={"display.skin": "light"}, expected_version=store.cas_version())
     assert yaml.safe_load((isolated_home / "config.yaml").read_text(encoding="utf-8"))["display"]["skin"] == "light"
 
 

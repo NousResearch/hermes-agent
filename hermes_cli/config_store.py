@@ -14,10 +14,8 @@ across the codebase keep working unchanged while new code (and post-move cleanup
 from __future__ import annotations
 
 import copy
-import os
-import threading
 from collections.abc import Iterable, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from enum import Enum
 from functools import partial
 from pathlib import Path
@@ -26,9 +24,6 @@ from typing import Any, Callable, Optional
 from hermes_cli.config_backend import PathLike
 
 _UNSET: Any = object()
-_CONFIG_FILE_LOCK_HOLDERS: dict[str, threading.local] = {}
-_CONFIG_FILE_LOCK_HOLDERS_GUARD = threading.Lock()
-_CONFIG_FILE_LOCK_TIMEOUT_S = 15.0
 
 
 class ConfigLayer(str, Enum):
@@ -174,43 +169,6 @@ def _validate_patch_keys(
                 )
 
 
-def _config_file_lock_target(config_path: Path) -> Path:
-    """Canonical file path whose sibling ``.lock`` guards cross-process writes to *config_path*.
-
-    Follows symlinks (like ``utils.files.mkstemp_beside``) so two processes writing the same
-    dotfile through different symlinks serialize on the same lock; falls back to *config_path*
-    when the symlink target's directory is not writable.
-    """
-    if config_path.is_symlink():
-        resolved = Path(os.path.realpath(config_path))
-        if os.access(resolved.parent, os.W_OK):
-            return resolved
-    return config_path
-
-
-@contextmanager
-def _config_file_lock(config_path: Path):
-    """Cross-process advisory lock around a file-backend ``config.yaml`` patch cycle.
-
-    Reuses ``hermes_cli.auth._file_lock`` (``fcntl.flock`` on POSIX, ``msvcrt.locking`` on Windows,
-    reentrant per thread). Lock order is always ``CONFIG_MUTATION_LOCK`` → ``_config_file_lock``
-    → ``_CONFIG_LOCK`` (cache eviction), preventing cycles.
-    """
-    from hermes_cli.auth import _file_lock
-
-    target = _config_file_lock_target(config_path)
-    key = str(target)
-    with _CONFIG_FILE_LOCK_HOLDERS_GUARD:
-        holder = _CONFIG_FILE_LOCK_HOLDERS.setdefault(key, threading.local())
-    with _file_lock(
-        target.with_name(target.name + ".lock"),
-        holder,
-        _CONFIG_FILE_LOCK_TIMEOUT_S,
-        f"Timed out waiting for the config file lock ({target})",
-    ):
-        yield
-
-
 def managed_key_refusal(key: str, action: str = "set") -> Optional[str]:
     """Return the canonical administrator-managed refusal message for *key*, or ``None``."""
     from hermes_cli import config as _config
@@ -341,6 +299,17 @@ class ConfigStore:
 
         return config_cache_version_or_none(self.config_path)
 
+    def cas_version(self) -> Optional[tuple[Any, ...]]:
+        """Stable version token for optimistic CAS via ``patch_keys(..., expected_version=...)``.
+
+        Uses ``config_version_or_none`` (stat signature on local files, etag on remote) rather
+        than ``version_or_none()`` so the 2-second ``racy_content_digest`` settle window never
+        triggers a false :class:`ConfigVersionConflictError`. Returns ``None`` when absent.
+        """
+        from hermes_cli.config_backend import config_version_or_none
+
+        return config_version_or_none(self.config_path)
+
     def read(
         self,
         layer: ConfigLayer | str = ConfigLayer.MERGED,
@@ -460,12 +429,12 @@ class ConfigStore:
             check_key_write_locks(target_home, sets.keys(), unsets)
             file_tooling = supports_file_tooling()
             if file_tooling and not sets and not target_path.exists():
-                if expected_version is not _UNSET and expected_version is not None:
+                if expected_version is not _UNSET and self.cas_version() != expected_version:
                     raise ConfigVersionConflictError()
                 return
-            file_lock = _config_file_lock(target_path) if file_tooling else nullcontext()
+            file_lock = _config._path_write_lock(target_path, "config") if file_tooling else nullcontext()
             with file_lock:
-                if expected_version is not _UNSET and self.version_or_none() != expected_version:
+                if expected_version is not _UNSET and self.cas_version() != expected_version:
                     raise ConfigVersionConflictError()
                 if file_tooling:
                     keeping_read_base(lambda: require_readable_strict_config(target_path))

@@ -13,6 +13,7 @@ import urllib.error
 
 import pytest
 
+from hermes_constants import get_hermes_home
 from speech.voice import elevenlabs_live, gemini_live, grok_live, live, live_engines, live_policy
 from speech.voice.live_engines import LiveSessionRequest, create_live_session, resolve_voice_live_status
 from speech.voice import live_auth
@@ -294,6 +295,24 @@ def test_elevenlabs_mint_keeps_the_key_on_this_host_and_the_renderer_gets_a_sock
     assert update["type"] == "session.update" and "model" not in update["session"]
     assert {k: v for k, v in body["session"].items() if k != "model"} == update["session"]
     assert _KEYS["elevenlabs-live"] not in json.dumps(result)
+
+
+@pytest.mark.parametrize("config_yaml, expected", [
+    ("voice:\n  elevenlabs_live:\n    language: fr\nstt:\n  language: de\n", "fr"),
+    ("stt:\n  language: fr\n", "fr"),
+    ("stt:\n  language: ''\n", None),
+])
+def test_elevenlabs_session_carries_the_profiles_conversation_language(keys, vendor, config_yaml, expected):
+    """ElevenLabs Realtime transcribes, speaks and replies in English unless the session names a
+    language: the engine's own key wins, else the profile's ``stt.language``, else none is sent.
+    Read from the profile's real ``config.yaml`` through the loader the session endpoint uses."""
+    (get_hermes_home() / "config.yaml").write_text(config_yaml, encoding="utf-8")
+    keys.available = {"elevenlabs-live"}
+    result = create_live_session(LiveSessionRequest(engine="elevenlabs-live"))
+    minted = vendor["elevenlabs-live"]["session"]["audio"]["input"]
+    updated = result["session_update"]["session"]["audio"]["input"]
+    for audio_input in (minted, updated):
+        assert audio_input.get("transcription", {}).get("language") == expected
 
 
 # Each vendor's real answer to a bad key (ElevenLabs' body as captured from a live 401).

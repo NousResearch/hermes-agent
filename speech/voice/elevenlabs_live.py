@@ -75,6 +75,24 @@ def _voice(section: dict[str, Any]) -> str:
     return str(section.get("voice") or DEFAULT_ELEVENLABS_LIVE_VOICE)
 
 
+def _language(section: dict[str, Any]) -> str:
+    """The conversation language: ``voice.elevenlabs_live.language``, else the profile's spoken
+    language ``stt.language``, else "" (nothing sent).
+
+    ElevenLabs Realtime uses this one code for transcription, speech and the model's replies, and
+    falls back to English when the session carries none, so a profile that speaks another
+    language must send it. ``stt.<provider>`` hints are not consulted: they are tuned for that
+    provider's own codes (ElevenLabs Scribe takes ISO-639-3).
+    """
+    own = str(section.get("language") or "").strip()
+    if own:
+        return own
+    from speech.transcription.transcriber import _load_stt_config  # lazy: the STT stack is heavy
+
+    spoken = _load_stt_config().get("language")
+    return spoken.strip() if isinstance(spoken, str) else ""
+
+
 def elevenlabs_live_status(voice: dict[str, Any]) -> dict[str, Any]:
     """Non-secret readiness of the ElevenLabs engine for this profile. Never returns the key."""
     section = _section(voice)
@@ -94,17 +112,22 @@ def elevenlabs_live_status(voice: dict[str, Any]) -> dict[str, Any]:
 
 def build_session(section: dict[str, Any], history: Optional[list[Any]] = None) -> dict[str, Any]:
     """The OpenAI-Realtime session config: minted into the secret and re-sent as ``session.update``."""
+    audio_input: dict[str, Any] = {
+        "format": {"type": "audio/pcm", "rate": SAMPLE_RATE},
+        # Semantic VAD waits out a mid-sentence pause instead of answering into it.
+        "turn_detection": {"type": "semantic_vad", "eagerness": "medium"},
+    }
+    language = _language(section)
+    if language:
+        # Despite its place, this sets the language of the whole conversation, not only transcription.
+        audio_input["transcription"] = {"language": language}
     return {
         "type": "realtime",
         "model": _model(section),
         "instructions": realtime_instructions(section, _RESULT_DELIVERY, history),
         "output_modalities": ["audio"],
         "audio": {
-            "input": {
-                "format": {"type": "audio/pcm", "rate": SAMPLE_RATE},
-                # Semantic VAD waits out a mid-sentence pause instead of answering into it.
-                "turn_detection": {"type": "semantic_vad", "eagerness": "medium"},
-            },
+            "input": audio_input,
             "output": {"format": {"type": "audio/pcm"}, "voice": _voice(section)},
         },
         "tools": openai_function_tools(),

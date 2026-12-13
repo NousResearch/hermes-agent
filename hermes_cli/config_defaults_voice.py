@@ -77,6 +77,9 @@ VOICE_DEFAULTS = {
         "voice": "brian",  # an ElevenLabs Realtime voice name
         # Extra sentences appended to the ElevenLabs voice persona (tone, pacing, language).
         "instructions": "",
+        # Language the call is heard, spoken and answered in ("fr", "es", ...). Blank = stt.language;
+        # when that is blank too none is sent and ElevenLabs uses English.
+        "language": "",
         # optional "api_key" overrides ELEVENLABS_API_KEY for this mode only
     },
     "record_key": "ctrl+b",

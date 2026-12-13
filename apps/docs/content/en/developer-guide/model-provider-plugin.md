@@ -668,7 +668,20 @@ a distinct `manual:` source, and the canonical OAuth inference base URL.
   revocation after the local transaction. Detaching cannot remove API keys or another source's grants.
 - `browser_login_available()` allows the CLI to choose a device flow when browser sign-in is unavailable.
 
-Do not open or modify `auth.json` directly from the plugin.
+For a profile with one-use refresh tokens, opt in with `single_use_refresh_token=True` and
+`strict_refresh_fence=True`. Hermes records a refresh attempt before calling `refresh_credential`,
+then stores the new token pair on success. If the hook cannot tell whether the issuer consumed a
+grant, Hermes requires a fresh sign-in instead of submitting it again. Raise `UnspentRefreshToken`
+with a delay in seconds only when the hook knows the grant was not consumed. Hermes retries no
+earlier than that delay and can keep using the current bearer until it expires. Profiles that do not
+opt in keep the existing refresh behavior.
+
+For an API-key provider that also supports OAuth, set `oauth_base_url` to the canonical
+Chat Completions endpoint for OAuth. Explicit API keys and the existing API-key route remain
+available. Implement `create_client()` to enforce the bearer endpoint and optionally
+`is_stale_oauth_bearer(token)` to recognize rotated-out provider bearers without accepting them.
+Implement `disconnect_account()` and dispatch remove and logout from `auth_handler` to detach
+only OAuth grants. Do not open or modify `auth.json` directly from the plugin.
 
 ### Declarative OAuth (PKCE) for plugins
 

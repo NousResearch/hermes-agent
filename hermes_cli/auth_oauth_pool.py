@@ -76,7 +76,10 @@ class ProfileOAuthStore:
         """Save a completed sign-in, checking profile ownership again under the write lock."""
         from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, _next_priority
         from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store, _store_section
+        from providers import get_provider_profile
 
+        profile = get_provider_profile(self.provider)
+        extra = {REFRESH_FENCE: {"state": "ready", "generation": 0}} if profile and profile.strict_refresh_fence else {}
         with _auth_store_lock():
             self.require_owned()
             store = _load_auth_store()
@@ -86,8 +89,7 @@ class ProfileOAuthStore:
             entry = PooledCredential(
                 provider=self.provider, id=uuid.uuid4().hex[:12], label=label, auth_type=AUTH_TYPE_OAUTH,
                 priority=_next_priority(old), source=self.source, base_url=self.base_url, access_token=access_token,
-                refresh_token=refresh_token, expires_at_ms=expires_at_ms,
-                extra={REFRESH_FENCE: {"state": "ready", "generation": 0}},
+                refresh_token=refresh_token, expires_at_ms=expires_at_ms, extra=extra,
             )
             if priority is None:
                 pool[self.provider] = [*rows, entry.to_dict()]

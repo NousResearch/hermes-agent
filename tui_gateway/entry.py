@@ -405,7 +405,8 @@ def _serve():
                 "parse-error-response write failed (broken stdout pipe)")
             perf_telemetry.emit_error(proto="stdio", surface="tui_gateway.rpc",
                                       op="<parse-error>", conn=f"pid{os.getpid()}",
-                                      ms=None if _t_perf is None else (time.monotonic() - _t_perf) * 1000.0)
+                                      ms=None if _t_perf is None else (time.monotonic() - _t_perf) * 1000.0,
+                                      err_code=-32700)
             continue
 
         method = req.get("method") if isinstance(req, dict) else None

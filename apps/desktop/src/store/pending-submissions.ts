@@ -187,6 +187,18 @@ export function trackPendingSubmission(storedId: string, entry: PendingSubmissio
     adoptedLineages.add(lineage)
   }
 
+  // The ACK names the admission's status; every frame this page had already received was published
+  // before that ACK, so its absence there says nothing. Record where the numbering stood, and only a
+  // later frame may prove the admission left the FIFO (one ordered socket: frames received after the
+  // ACK were published after it, hence after the admission committed).
+  const floor = entry.status ? latestFences.get(key) : undefined
+
+  if (floor) {
+    ackFloors.set(floorKey(key, entry.id), floor)
+  } else {
+    ackFloors.delete(floorKey(key, entry.id))
+  }
+
   const held = readPendingSubmission(key, entry.id)
   window.localStorage.setItem(entryKey(key, entry.id), JSON.stringify(mergeReceipt(held, entry)))
 }
@@ -246,7 +258,8 @@ function projectQueue(
   current: QueuedPromptEntry[],
   receipts: Map<string, PendingSubmission>,
   admissionByInput: Map<string, string>,
-  stillPending: Set<string>
+  stillPending: Set<string>,
+  retired: Set<string>
 ): QueuedPromptEntry[] {
   // The owner lists its admissions in FIFO order: a card it lists is shown in that order, so an
   // admission back in its queue place (a steer that never reached the turn) is not shown last.
@@ -255,7 +268,8 @@ function projectQueue(
 
   for (const entry of current) {
     const submissionId = queuedSubmissionId(entry)
-    const receipt = receipts.get(admissionByInput.get(submissionId) ?? submissionId)
+    const admissionId = admissionByInput.get(submissionId) ?? submissionId
+    const receipt = receipts.get(admissionId)
 
     if (receipt) {
       if (receipt.status !== 'started') {
@@ -263,7 +277,10 @@ function projectQueue(
       }
 
       receipts.delete(receipt.id)
-    } else if (!entry.serverStatus || stillPending.has(entry.id)) {
+    } else if (entry.serverStatus ? stillPending.has(entry.id) : !retired.has(admissionId)) {
+      // A card the owner never listed still carries a tracked admission (its send was acknowledged
+      // `queued`): the snapshot that proves that admission left the FIFO retires the card too, or a
+      // message the agent already ran and settled stays "Queued" forever.
       next.push(entry)
     }
   }
@@ -298,12 +315,19 @@ function inOwnerOrder(entries: QueuedPromptEntry[], order: Map<string, number>):
   return next
 }
 
-function updateKnownReceipts(known: Record<string, PendingSubmission>, value: RawReceipts, fence?: PendingSnapshotFence): void {
+function updateKnownReceipts(
+  known: Record<string, PendingSubmission>,
+  value: RawReceipts,
+  fence: PendingSnapshotFence | undefined,
+  floorOf: (id: string) => PendingSnapshotFence | undefined
+): void {
   // Only observed server records may be retired by their later absence. The retirement is kept
   // (text dropped) so a stale snapshot that still lists the admission cannot resurrect its card.
   for (const [id, entry] of Object.entries(known)) {
+    const floor = floorOf(id)
+
     if (entry.status && entry.status !== 'retired' && !value.some(raw => raw?.admission_id === id) &&
-        !predates(fence, entry.seen)) {
+        !predates(fence, entry.seen) && (floor === undefined || laterThan(fence, floor))) {
       known[id] = { id, text: '', status: 'retired' }
     }
   }
@@ -328,6 +352,32 @@ function updateKnownReceipts(known: Record<string, PendingSubmission>, value: Ra
         ...(fence && !predates(fence, previous?.seen) ? { seen: fence } : {})
       }
     }
+  }
+}
+
+// The newest snapshot fence each queue was observed at. A send's ACK arrives after every frame
+// published before it (one ordered socket), so the fence current at that moment is the floor a
+// later absence must clear before it may retire a card the owner never listed.
+const latestFences = new Map<string, PendingSnapshotFence>()
+// Per (queue, admission): where the numbering stood when its ACK named its status. Lives only in
+// this page — it exists to order two facts this page itself received, and a reload starts over.
+const ackFloors = new Map<string, PendingSnapshotFence>()
+
+const floorKey = (key: string, id: string) => JSON.stringify([key, id])
+
+// Strictly after *floor* in the same numbering (a re-delivered frame at the same seq is not), or a
+// different epoch — a later numbering, as `predates` reads one.
+const laterThan = (fence: PendingSnapshotFence | undefined, floor: PendingSnapshotFence | undefined): boolean => {
+  if (!fence || !floor) {
+    return false
+  }
+
+  return fence.epoch !== floor.epoch || fence.sequence > floor.sequence
+}
+
+const recordFence = (key: string, fence?: PendingSnapshotFence): void => {
+  if (fence && !predates(fence, latestFences.get(key))) {
+    latestFences.set(key, fence)
   }
 }
 
@@ -358,16 +408,34 @@ export function reconcilePendingSubmissions(
     entry.status && entry.status !== 'retired' && predates(fence, entry.seen) &&
     !value.some(raw => raw?.admission_id === entry.id)).map(entry => entry.id))
 
-  const current = getQueuedPrompts(key)
-  const next = projectQueue(current, receipts, admissionByInput, stillPending)
+  // The admissions THIS snapshot proves left the owner's FIFO: a tracked card whose send was
+  // acknowledged `queued` may never have been listed (it ran and settled between two snapshots), so
+  // its only retirement signal is this frame's current absence. The fence rule is the journal's own
+  // (stale snapshots retire nothing), plus the ACK floor: a frame at or before that ACK was published
+  // before it, so its absence proves nothing.
+  const floorOf = (id: string) => ackFloors.get(floorKey(key, id))
+  const retired = new Set(Object.values(known).filter(entry => {
+    const floor = floorOf(entry.id)
 
-  updateKnownReceipts(known, value, fence)
+    return entry.status && entry.status !== 'retired' && !value.some(raw => raw?.admission_id === entry.id) &&
+      !predates(fence, entry.seen) && (floor === undefined || laterThan(fence, floor))
+  }).map(entry => entry.id))
+
+  const current = getQueuedPrompts(key)
+  const next = projectQueue(current, receipts, admissionByInput, stillPending, retired)
+
+  updateKnownReceipts(known, value, fence, floorOf)
   writeEntries(key, before, known)
+
+  for (const id of retired) {
+    ackFloors.delete(floorKey(key, id))
+  }
 
   if (JSON.stringify(current) !== JSON.stringify(next)) {
     writeSessionQueue(key, next)
   }
 
+  recordFence(key, fence)
   reconcileQueueHold(key, held, fence)
 }
 

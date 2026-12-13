@@ -69,6 +69,15 @@ def held_markers(job: dict[str, Any]) -> dict[str, Any]:
     return {key: job[key] for key in _MARKERS if key in job} if queued(job) else {}
 
 
+def clear(job: dict[str, Any]) -> None:
+    """Consume a run-now intent: all three markers gone, so no later fire can replay the
+    ``manual_run_prompt`` (the scheduler's injection gate matches any fire that finds them).
+    Callers: pause discards an UNCLAIMED run-now; a scheduled claim consumes the residue of a
+    manual fire that was claimed and never completed (crash) or invalidated (edit/resume)."""
+    for key in _MARKERS:
+        job.pop(key, None)
+
+
 def reschedule(job: dict[str, Any], at: str) -> None:
     """Move ``next_run_at`` from a failure-path planner (the quota hold). A queued
     run-now's marker moves with it: the run-now is delayed, not turned into a scheduled fire that

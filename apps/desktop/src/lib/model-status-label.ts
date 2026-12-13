@@ -60,6 +60,15 @@ export function modelBaseId(model: string): string {
   return slash >= 0 ? trimmed.slice(slash + 1) : trimmed
 }
 
+/** The route/project namespace carried before a model id's final path segment
+ *  (`team-a/deepseek-v4-pro` → `team-a`); empty for an unqualified id. */
+export function modelSourceLabel(model: string): string {
+  const trimmed = model.trim()
+  const slash = trimmed.lastIndexOf('/')
+
+  return slash > 0 ? trimmed.slice(0, slash).trim() : ''
+}
+
 // Trailing model-id variants that should render as a grayed tag beside the
 // name (e.g. "Opus 4.8" + "Fast") rather than collapsing two distinct ids to
 // the same display name. `-flash` splits look-alike pairs the same way

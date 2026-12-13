@@ -218,8 +218,10 @@ function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, read
     subscription: c.voiceAccessSubscriptionOnly
   }
 
-  // `nous` is offered only where the Nous tool gateway serves the engine.
-  const authModes = LIVE_AUTH_MODES.filter(value => value !== 'nous' || signIn?.nous)
+  // `nous` is offered only where the Nous tool gateway serves the engine AND the backend knows it
+  // (it reports `credentials.nous`): an older backend would read a saved `nous` as `auto`.
+  const nousRoute = Boolean(signIn?.nous) && typeof held.nous === 'boolean'
+  const authModes = LIVE_AUTH_MODES.filter(value => value !== 'nous' || nousRoute)
 
   return (
     <div className="grid gap-1 rounded-md border px-3 py-2 text-sm" data-engine={mode}>
@@ -271,7 +273,7 @@ function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, read
           </Button>
         )}
       </div>
-      {signIn?.nous ? (
+      {nousRoute ? (
         <span className="text-muted-foreground" data-testid="voice-engine-nous">
           {c.voiceAccessNous(held.nous === true)}
         </span>

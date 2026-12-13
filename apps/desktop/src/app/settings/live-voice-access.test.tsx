@@ -272,6 +272,15 @@ describe('LiveVoiceAccess: GPT-Live on Nous credits', () => {
     expect(onAuthChange).toHaveBeenCalledWith('voice.gpt_live.auth', 'nous')
   })
 
+  it('offers no Nous choice against a backend that does not report Nous credits', async () => {
+    renderPanel({})
+    const gpt = await row('gpt-live')
+
+    expect(gpt.queryByText(/Nous credits/)).toBeNull()
+    fireEvent.click(gpt.getByRole('combobox', { name: 'GPT-Live runs on' }))
+    expect(screen.queryByRole('option', { name: 'Nous credits only' })).toBeNull()
+  })
+
   it('offers Nous credits only to the engine the Nous gateway serves', async () => {
     vi.mocked(fetchVoiceLiveStatus).mockResolvedValue(nousOnly)
     renderPanel({})

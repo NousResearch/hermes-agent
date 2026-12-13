@@ -31,6 +31,7 @@ from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
+from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.conversation_compression_deadline import resolve_context_compression_timeouts
 from agent.conversation_compression_scaffolding import (
     _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
@@ -3039,7 +3040,6 @@ def _salvage_or_refuse_grown_transcript(
     (caller releases the lease)."""
     # Anti-growth guard at the COMMIT SITE (in-place commits run before the gateway guard).
     # Exempt newly attached native checkpoints: plaintext stays locally, while eligible replay shrinks the wire.
-    from agent.native_manual_compaction import has_new_native_compaction_checkpoint
     if has_new_native_compaction_checkpoint(original_messages, compressed):
         return compressed, None
     _rough_in = estimate_messages_tokens_rough(original_messages)
@@ -3724,9 +3724,8 @@ def _run_summary_phase(
         for _name, _value in zip(_ATTEMPT_TELEMETRY_FIELDS, (None, None, dict(attempt.seed))):
             with contextlib.suppress(Exception):
                 setattr(agent.context_compressor, _name, _value)
-        from agent.native_manual_compaction import wrap_compress_with_native_manual
         compressed = _run_summary_dispatch(
-            agent, messages, wrap_compress_with_native_manual(agent, compress_fn, system_message=system_message, force=force, focus_topic=focus_topic),
+            agent, messages, wrap_compress_with_native_manual(agent, compress_fn, system_message=system_message, force=force, focus_topic=focus_topic, check_stale=_raise_if_stale_attempt),
             compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event)
     except AuxiliaryExplicitCancellation:
         try:

@@ -1,0 +1,25 @@
+name: kruncher
+title: Kruncher
+repo: https://github.com/kruncherai/kruncher-integrations
+sha: "bbe65a2b47226c28ebb42221d90349fa13b0c704"
+subdir: hermes-plugin
+version: "1.0.0"
+description: "Private-markets research through Kruncher's hosted MCP server (Streamable HTTP at https://mcp.kruncher.ai/mcp, OAuth 2.1 with PKCE and dynamic client registration, no keys in config): search a firm's pipeline, read company reports, scores and investment memos, follow investors, funds, people and relationships, read fund analyses, move companies between stages, add notes, start company analyses and person research, and generate documents from the firm's templates. Agent Plugins v1 package (plugin.json + mcp.json + three skills: kruncher, pipeline-digest, company-brief), configuration only, no code. Disclosure: every tool call goes to mcp.kruncher.ai, which calls api.kruncher.ai and acts on the user's Kruncher workspace with their own role; the tool set is served by that server at runtime and is not covered by the pinned sha. Write tools create companies, change stages, add notes and investments and change workspace settings such as stage automations; each returns a dry-run preview unless called with confirm: true. A full company analysis, person research, adding a person and some data-source lookups spend Kruncher credits; the package declares those per-tool costs with a 20-credit spend limit per chat."
+maintainer: Kruncher
+tier: community
+category: tools
+requires_hermes: ">=0.22.3"
+docs_url: https://github.com/kruncherai/kruncher-integrations/blob/bbe65a2b47226c28ebb42221d90349fa13b0c704/hermes-plugin/README.md
+image: https://raw.githubusercontent.com/kruncherai/kruncher-integrations/bbe65a2b47226c28ebb42221d90349fa13b0c704/hermes-plugin/assets/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/kruncherai/kruncher-integrations/bbe65a2b47226c28ebb42221d90349fa13b0c704/hermes-plugin/assets/screenshots/1-board-view.png
+  - https://raw.githubusercontent.com/kruncherai/kruncher-integrations/bbe65a2b47226c28ebb42221d90349fa13b0c704/hermes-plugin/assets/screenshots/2-investment-memo.png
+  - https://raw.githubusercontent.com/kruncherai/kruncher-integrations/bbe65a2b47226c28ebb42221d90349fa13b0c704/hermes-plugin/assets/screenshots/3-portfolio-monitoring.png
+  - https://raw.githubusercontent.com/kruncherai/kruncher-integrations/bbe65a2b47226c28ebb42221d90349fa13b0c704/hermes-plugin/assets/screenshots/4-chat-with-data.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

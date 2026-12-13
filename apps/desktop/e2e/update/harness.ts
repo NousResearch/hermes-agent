@@ -511,7 +511,7 @@ export async function clickUpdateNowAndExpectHandoff(launched: LaunchedApp, fact
     quit = true
   })
   await launched.page
-    .getByRole('button', { name: /^update now$/i })
+    .getByRole('button', { name: /^update( now)?$/i })
     .first()
     .click()
   await waitFor(

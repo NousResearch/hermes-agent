@@ -71,6 +71,9 @@ vi.mock('@/store/updates', async (): Promise<Record<string, unknown>> => {
     $backendUpdateApply: atom<UpdateApplyState>(idle),
     $backendUpdateChecking: atom<boolean>(false),
     $backendUpdateStatus: atom<DesktopUpdateStatus | null>(null),
+    // The live answer is for the window's machine unless a test re-points it.
+    $backendUpdateStatusScope: atom<string | null>('window'),
+    backendStatusScopeKey: () => 'window',
     $updateApply: atom<UpdateApplyState>(idle),
     $updateChecking: atom<boolean>(false),
     $updateStatus: atom<DesktopUpdateStatus | null>(null),

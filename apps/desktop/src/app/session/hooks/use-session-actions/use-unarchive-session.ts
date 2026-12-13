@@ -1,0 +1,56 @@
+import { useCallback } from 'react'
+
+import { type SessionInfo, setSessionArchived } from '@/hermes'
+import { useI18n } from '@/i18n'
+import { pinSession } from '@/store/layout'
+import { clearNotifications, notify, notifyError } from '@/store/notifications'
+import { untombstoneSessions } from '@/store/session-removal'
+import { sessionOwnerRouteFromRow, type SessionOwnerScope } from '@/store/session-request-router'
+import { $archivedSessions } from '@/store/sidebar-archive'
+
+import { resolveSessionProfile, restoreListedSession, sessionMatchesStoredId } from './utils'
+
+interface ArchiveUndo {
+  owner: SessionOwnerScope
+  pinId: string
+  pinIndex: number
+}
+
+/** Undo and the Archived view share the same restore. Undo knows the exact route even
+ *  if the archived list is cold or another chat has taken focus since the write. */
+export function useUnarchiveSession() {
+  const { t } = useI18n()
+  const copy = t.desktop
+
+  return useCallback(
+    async (storedSessionId: string, ownerRow?: SessionInfo, undo?: ArchiveUndo) => {
+      clearNotifications()
+      const archived = ownerRow ?? $archivedSessions.get().find(s => sessionMatchesStoredId(s, storedSessionId))
+      const owner = undo
+        ? undo.owner
+        : (sessionOwnerRouteFromRow(archived) ??
+          (archived?.profile?.trim() || (await resolveSessionProfile(storedSessionId))))
+      const profile = typeof owner === 'string' ? owner : owner?.profile
+
+      try {
+        await setSessionArchived(storedSessionId, false, owner)
+        $archivedSessions.set(
+          $archivedSessions.get().filter(session => !sessionMatchesStoredId(session, storedSessionId))
+        )
+        untombstoneSessions([storedSessionId, archived?.id, archived?._lineage_root_id])
+        if (archived) {
+          // The slice router puts messaging and cron rows back in their own lists.
+          restoreListedSession({ ...archived, archived: false, ...(profile ? { profile } : {}) })
+        }
+        if (undo && undo.pinIndex >= 0) {
+          pinSession(undo.pinId, undo.pinIndex)
+        }
+
+        notify({ durationMs: 2_000, kind: 'success', message: copy.restored })
+      } catch (err) {
+        notifyError(err, copy.unarchiveFailed)
+      }
+    },
+    [copy]
+  )
+}

@@ -10,7 +10,6 @@ import { DAY, SECOND } from '@/lib/time'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import {
   $hiddenSidebarAgents,
-  $portalActiveRecentOnly,
   $portalAttentionSections,
   $portalOwnerFilter,
   $sidebarAgentExpanded,
@@ -59,7 +58,7 @@ import { $sidebarEffectiveHideMessaging, $sidebarMessagingEligible } from '@/sto
 
 import { fullWindowConnections, messagingPageOwners } from './portal/agent-paging'
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
-import { effectiveDotState, filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
+import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, sharedChatRoutes, simplifiedPins } from './simplified-session-model'
@@ -561,36 +560,38 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     )
   }, [gateway, hiddenAgents, inScope, isSearching, matches, owner, pinnedBase, query, search.reportedActivity])
 
-  const recentOnly = useStore($portalActiveRecentOnly)
   const [lastExpiry, setLastExpiry] = useState(0)
   const attention = useMemo(() => {
     const active: SessionInfo[] = []
+    const earlier: SessionInfo[] = []
     const working: SessionInfo[] = []
     const now = Math.max(Date.now(), lastExpiry)
     let nextExpiry = Infinity
     const listedAbove = attentionRows.length ? new Set(pinnedIds) : pinnedIds
 
     for (const { row, copies } of sharedChatRoutes(attentionRows, gateway, owner)) {
-      const state = effectiveDotState(row, dotStates) ?? 'idle'
-      if (recentOnly && !hasLiveTurn(state)) {
+      // Match the row spinner: is_active can stay true for five minutes after a turn ends.
+      const state = dotStates[row.id] ?? 'idle'
+      // Earlier is still in the queue. Keep every route out of the agent lists.
+      listedAbove.add(sessionRowKey(row))
+      copies?.forEach(copy => listedAbove.add(sessionRowKey(copy)))
+      if (!hasLiveTurn(state)) {
         const expires = (row.last_active || row.started_at) * SECOND + 3 * DAY
         if (expires <= now) {
+          earlier.push(row)
           continue
         }
 
         nextExpiry = Math.min(nextExpiry, expires)
       }
 
-      // Don't leave the other route under its agent if only one copy has fresh activity.
-      listedAbove.add(sessionRowKey(row))
-      copies?.forEach(copy => listedAbove.add(sessionRowKey(copy)))
       const section = showsRunningArc(state) ? working : active
       section.push(row)
     }
 
-    return { active, working, listedAbove, nextExpiry, enabled: attentionSections }
-  }, [attentionRows, attentionSections, dotStates, gateway, lastExpiry, owner, pinnedIds, recentOnly])
-  // A quiet window only needs a wakeup when the next idle chat ages out.
+    return { active, earlier, working, listedAbove, nextExpiry, enabled: attentionSections }
+  }, [attentionRows, attentionSections, dotStates, gateway, lastExpiry, owner, pinnedIds])
+  // A quiet window only needs a wakeup when the next idle chat moves to Earlier.
   useEffect(() => {
     const deadline = attention.nextExpiry
     if (!Number.isFinite(deadline)) {

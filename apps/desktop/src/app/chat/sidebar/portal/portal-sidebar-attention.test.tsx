@@ -9,15 +9,10 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { DAY, SECOND } from '@/lib/time'
-import {
-  $portalActiveRecentOnly,
-  $portalAttentionSections,
-  $portalOwnerFilter,
-  agentSidebarKey
-} from '@/store/agent-sidebar-preferences'
+import { $portalAttentionSections, $portalOwnerFilter, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
-import { $sessions } from '@/store/session'
+import { $sessions, $sessionsLoading, setSelectedStoredSessionId } from '@/store/session'
 import { $sessionStates, clearAllSessionStates } from '@/store/session-states'
 import { $hoveredSessionRow } from '@/store/sidebar-archive'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -33,8 +28,10 @@ import { PortalSidebar } from './portal-sidebar'
 
 const noop = () => undefined
 const onArchiveSession = vi.fn()
+const onResumeSession = vi.fn()
 
 beforeEach(() => {
+  vi.clearAllMocks()
   stubMenuDomApis()
   $profiles.set([{ is_default: true, name: 'default' }] as typeof $profiles.value)
   $sessions.set([
@@ -55,10 +52,11 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   clearAllSessionStates()
+  setSelectedStoredSessionId(null)
   $fleetRoster.set(null)
   $sessions.set([])
+  $sessionsLoading.set(true)
   $portalAttentionSections.set(false)
-  $portalActiveRecentOnly.set(true)
   $portalOwnerFilter.set([])
 })
 
@@ -79,7 +77,7 @@ function renderSidebar() {
                 onNavigate={noop}
                 onNewSessionInWorkspace={noop}
                 onNewSessionSplit={noop}
-                onResumeSession={noop}
+                onResumeSession={onResumeSession}
                 onRetrySessions={noop}
                 onTriggerCronJob={async () => undefined}
               />
@@ -97,17 +95,17 @@ const titlesIn = (name: string) =>
 it('stays off by default', () => {
   renderSidebar()
 
-  expect(screen.queryByRole('region', { name: 'Active' })).toBeNull()
+  expect(screen.queryByRole('region', { name: 'Your turn' })).toBeNull()
   expect(screen.queryByRole('region', { name: 'Working' })).toBeNull()
 })
 
-// A chat waiting on an answer needs you, so it is Active, never Working; a pinned one keeps its
+// A chat waiting on an answer needs you, so it is Your turn, never Working; a pinned one keeps its
 // place while it runs; a chat you did not start yourself stays under its agent.
-it('moves your chats to Active, or to Working while a turn runs, and out of their agent', () => {
+it('moves your chats to Your turn, or to Working while a turn runs, and out of their agent', () => {
   $portalAttentionSections.set(true)
   renderSidebar()
 
-  expect(titlesIn('Active').sort()).toEqual(['Asking plan', 'Idle plan'])
+  expect(titlesIn('Your turn').sort()).toEqual(['Asking plan', 'Idle plan'])
   expect(titlesIn('Working')).toEqual(['Busy plan'])
   expect(titlesIn('Pinned')).toEqual(['Pinned plan'])
 
@@ -127,12 +125,27 @@ it('moves your chats to Active, or to Working while a turn runs, and out of thei
     })
   })
   expect($hoveredSessionRow.get()).toBeNull()
-  expect(titlesIn('Active')).toContain('Busy plan')
+  expect(titlesIn('Your turn')).toContain('Busy plan')
   expect(screen.queryByRole('region', { name: 'Working' })).toBeNull()
   expect(screen.getAllByText('Busy plan')).toHaveLength(1)
 })
 
-it('keeps old chats under Agents without burying live work, and lets the user show all ages', async () => {
+it('returns the focused chat to Your turn immediately despite recent activity', () => {
+  $portalAttentionSections.set(true)
+  const recent = { is_active: true, last_active: Date.now() / SECOND, message_count: 2 }
+  $sessions.set($sessions.get().map(row => (row.id === 'busy' ? { ...row, ...recent } : row)))
+  setSelectedStoredSessionId('busy')
+  renderSidebar()
+  expect(titlesIn('Working')).toEqual(['Busy plan'])
+
+  act(() => {
+    $sessionStates.set({ ...$sessionStates.get(), b: createClientSessionState('busy') })
+  })
+  expect(titlesIn('Your turn')).toContain('Busy plan')
+  expect(screen.queryByRole('region', { name: 'Working' })).toBeNull()
+})
+
+it('folds older chats inside Your turn without burying requests for input', () => {
   $portalAttentionSections.set(true)
   const old = (Date.now() - 100 * DAY) / SECOND
   $sessions.set([
@@ -140,15 +153,11 @@ it('keeps old chats under Agents without burying live work, and lets the user sh
     makeSessionInfo({ id: 'past', source: 'cli', last_active: old, title: 'Old task' })
   ])
   renderSidebar()
-  expect(titlesIn('Active').sort()).toEqual(['Asking plan', 'Idle plan'])
+  expect(titlesIn('Your turn').sort()).toEqual(['Asking plan', 'Idle plan'])
   expect(titlesIn('Working')).toEqual(['Busy plan'])
-  expect(titlesIn('Agents')).toContain('Old task')
-  fireEvent.pointerDown(screen.getByRole('button', { name: 'Filters' }), { button: 0, ctrlKey: false })
-  const recent = await screen.findByRole('menuitemcheckbox', { name: 'Limit Active to the last 3 days' })
-  fireEvent.click(recent)
-  fireEvent.keyDown(recent, { key: 'Escape' })
-  await screen.findByRole('region', { name: 'Active' })
-  expect(titlesIn('Active')).toContain('Old task')
+  expect(screen.queryByText('Old task')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Earlier', expanded: false }))
+  expect(titlesIn('Your turn')).toContain('Old task')
   expect(screen.getAllByText('Old task')).toHaveLength(1)
 })
 
@@ -203,19 +212,21 @@ it('keeps search scoped to the exact device and profile until the filter is rese
   expect(screen.getByText('Remote plan')).toBeTruthy()
 })
 
-it('returns a quiet chat to its agent when its three-day window expires without a refresh', () => {
+it('folds a quiet chat into Earlier when its three-day window expires without a refresh', () => {
   vi.useFakeTimers()
   try {
     $portalAttentionSections.set(true)
     const last_active = (Date.now() - 3 * DAY + SECOND) / SECOND
     $sessions.set([...$sessions.get(), makeSessionInfo({ id: 'aging', source: 'cli', last_active, title: 'Aging' })])
     renderSidebar()
-    expect(titlesIn('Active')).toContain('Aging')
+    expect(titlesIn('Your turn')).toContain('Aging')
     act(() => {
       vi.advanceTimersByTime(SECOND)
     })
-    expect(titlesIn('Active')).not.toContain('Aging')
-    expect(titlesIn('Agents')).toContain('Aging')
+    expect(titlesIn('Your turn')).not.toContain('Aging')
+    expect(screen.queryByText('Aging')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Earlier' }))
+    expect(titlesIn('Your turn')).toContain('Aging')
   } finally {
     vi.useRealTimers()
   }
@@ -224,18 +235,18 @@ it('returns a quiet chat to its agent when its three-day window expires without 
 it('resizes Pinned independently and removes the divider when either section folds', () => {
   $portalAttentionSections.set(true)
   renderSidebar()
-  const divider = () => screen.queryByRole('separator', { name: 'Pinned / Active' })
+  const divider = () => screen.queryByRole('separator', { name: 'Pinned / Your turn' })
   const start = Number(divider()!.getAttribute('aria-valuenow'))
   fireEvent.keyDown(divider()!, { key: 'ArrowDown' })
-  fireEvent.click(screen.getByRole('button', { name: 'Active' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Your turn' }))
   expect(divider()).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Active' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Your turn' }))
   expect(Number(divider()!.getAttribute('aria-valuenow'))).toBeGreaterThan(start)
   fireEvent.doubleClick(divider()!)
   expect(Number(divider()!.getAttribute('aria-valuenow'))).toBe(start)
 })
 
-it('keeps one reachable copy in Active and neither copy under the agents', () => {
+it('keeps one reachable copy in Your turn and neither copy under the agents', () => {
   $portalAttentionSections.set(true)
   const routes = ['direct', 'ssh']
   $fleetRoster.set({
@@ -261,14 +272,14 @@ it('keeps one reachable copy in Active and neither copy under the agents', () =>
   )
   renderSidebar()
 
-  expect(titlesIn('Active')).toEqual(['Plan via ssh'])
+  expect(titlesIn('Your turn')).toEqual(['Plan via ssh'])
   expect(screen.getAllByText(/^Plan via /)).toHaveLength(1)
 })
 
 it('lets the Archive shortcut reach the hovered row without opening it', () => {
   $portalAttentionSections.set(true)
   renderSidebar()
-  const row = within(screen.getByRole('region', { name: 'Active' }))
+  const row = within(screen.getByRole('region', { name: 'Your turn' }))
     .getByText('Idle plan')
     .closest<HTMLElement>('.portal-session-row')!
 
@@ -280,4 +291,28 @@ it('lets the Archive shortcut reach the hovered row without opening it', () => {
   fireEvent.mouseLeave(row)
 
   expect($hoveredSessionRow.get()).toBeNull()
+})
+
+it('marks a waiting chat done without opening it or offering the checkmark on pinned or working rows', () => {
+  $portalAttentionSections.set(true)
+  renderSidebar()
+  const done = screen.getByRole('button', { name: 'Mark done (archive): Idle plan' })
+  expect(screen.getAllByRole('button', { name: /^Mark done/ })).toHaveLength(2)
+  fireEvent.mouseEnter(done)
+  expect($hoveredSessionRow.get()?.el).toBe(screen.getByText('Idle plan').closest('.portal-session-row'))
+  fireEvent.click(done)
+  expect(onArchiveSession).toHaveBeenCalledExactlyOnceWith('idle', expect.objectContaining({ id: 'idle' }))
+  expect(onResumeSession).not.toHaveBeenCalled()
+})
+
+it('only reports caught up when even Earlier is empty', () => {
+  $portalAttentionSections.set(true)
+  $sessions.set([makeSessionInfo({ id: 'past', source: 'cli', started_at: 1, last_active: 1 })])
+  renderSidebar()
+  expect(screen.getByRole('button', { name: 'Earlier' })).toBeTruthy()
+  expect(screen.queryByText('You’re all caught up')).toBeNull()
+  act(() => $sessions.set([]))
+  expect(screen.queryByText('You’re all caught up')).toBeNull()
+  act(() => $sessionsLoading.set(false))
+  expect(screen.getByText('You’re all caught up')).toBeTruthy()
 })

@@ -18,13 +18,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function mountKeybinds() {
+async function mountKeybinds(archiveSelectedSession = vi.fn()) {
   const { useKeybinds } = await import('./use-keybinds')
 
   renderHook(
     () =>
       useKeybinds({
-        archiveSelectedSession: vi.fn(),
+        archiveSelectedSession,
         openNewSessionTab: vi.fn(),
         requestGateway: vi.fn(),
         startFreshSession: vi.fn(),
@@ -35,13 +35,14 @@ async function mountKeybinds() {
   )
 
   // ⌘⇧S / Ctrl+Shift+S: the statusbar toggle's default chord.
-  return () => {
+  return (key = 'S', repeat = false) => {
     const event = new KeyboardEvent('keydown', {
       bubbles: true,
       cancelable: true,
-      code: 'KeyS',
+      code: `Key${key}`,
       ctrlKey: true,
-      key: 'S',
+      key,
+      repeat,
       shiftKey: true
     })
 
@@ -70,4 +71,12 @@ it('dispatches the statusbar chord to the active shell without mutating the othe
 
   expect(pressToggle().defaultPrevented).toBe(true)
   expect($statusbarVisible.get()).toBe(false)
+})
+
+it('archives once per press even when the shortcut is held', async () => {
+  const archive = vi.fn()
+  const press = await mountKeybinds(archive)
+  expect(press('E').defaultPrevented).toBe(true)
+  expect(press('E', true).defaultPrevented).toBe(true)
+  expect(archive).toHaveBeenCalledTimes(1)
 })

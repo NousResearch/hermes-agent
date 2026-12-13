@@ -146,6 +146,18 @@ import {
   SETTINGS_ROUTE
 } from '../routes'
 
+// A bare word-erase chord belongs to an interactive shell. Mirrors and browser tabs still
+// get close-tab, and the main process may already have claimed the default accelerator.
+function terminalOwnsWordErase(event: KeyboardEvent): boolean {
+  return (
+    event.key.toLowerCase() === 'w' &&
+    hasWordEraseModifier(event) &&
+    !event.altKey &&
+    !event.shiftKey &&
+    isFocusWithin('[data-interactive-terminal]')
+  )
+}
+
 function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolean {
   if ($findInPage.get().active && findBarClaimsCombo(combo)) {
     return true
@@ -731,6 +743,13 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
           return
         }
 
+        // Holding the chord must not archive the next chat under the pointer.
+        if (actionId === 'session.archive' && event.repeat) {
+          event.preventDefault()
+
+          return
+        }
+
         // Soft `/` / Enter: gated so dialogs/buttons/terminal keep those keys.
         // Rebound chords fall through to the normal handler.
         if (actionId === 'composer.focus' && isComposerFocusSoftCombo(combo)) {
@@ -745,23 +764,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
           return
         }
 
-        // The close-tab chord over a focused user terminal is the shell's word
-        // erase (readline ^W). Main already claimed the default chord on
-        // every platform (window-accelerator) and routes it through the IPC
-        // rung above, so this guards the DEFAULT binding when it reaches the
-        // dispatcher anyway, plus a chord rebound onto another key with the
-        // same bare shape. Returning without preventDefault hands the key to
-        // xterm, whose data handler writes the ^W byte to the PTY. Read-only
-        // agent mirrors carry only [data-terminal], so they keep close. A
-        // browser tab's ⌃⌘W is the close chord itself, not ^W.
-        if (
-          actionId === 'view.closeTab' &&
-          event.key.toLowerCase() === 'w' &&
-          hasWordEraseModifier(event) &&
-          !event.altKey &&
-          !event.shiftKey &&
-          isFocusWithin('[data-interactive-terminal]')
-        ) {
+        if (actionId === 'view.closeTab' && terminalOwnsWordErase(event)) {
           return
         }
 

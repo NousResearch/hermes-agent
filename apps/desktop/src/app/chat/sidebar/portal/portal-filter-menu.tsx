@@ -21,12 +21,7 @@ import {
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
-import {
-  $portalActiveRecentOnly,
-  $portalAttentionSections,
-  $portalOwnerFilter,
-  sidebarDeviceKey
-} from '@/store/agent-sidebar-preferences'
+import { $portalAttentionSections, $portalOwnerFilter, sidebarDeviceKey } from '@/store/agent-sidebar-preferences'
 import { type DesktopActionVia } from '@/store/desktop-metrics'
 import {
   $sidebarOrdering,
@@ -192,7 +187,6 @@ export function PortalFilterMenu({ agents }: FilterProps) {
   const hasCost = useStore($sessionsHaveCost)
   const customized = usePortalFilterCustomized()
   const attentionSections = useStore($portalAttentionSections)
-  const recentOnly = useStore($portalActiveRecentOnly)
   const attentionCopy = usePortalAttentionCopy()
 
   const orderings: FilterOption<SidebarOrdering>[] = [
@@ -287,18 +281,6 @@ export function PortalFilterMenu({ agents }: FilterProps) {
             <Codicon aria-hidden className="text-muted-foreground" name="inbox" size="0.8125rem" />
             {attentionCopy.toggle}
           </DropdownMenuCheckboxItem>
-          {attentionSections && (
-            <DropdownMenuCheckboxItem
-              checked={recentOnly}
-              onSelect={event => {
-                keepOpen(event)
-                $portalActiveRecentOnly.set(!recentOnly)
-              }}
-            >
-              <Codicon aria-hidden className="text-muted-foreground" name="clock" size="0.8125rem" />
-              {attentionCopy.recent}
-            </DropdownMenuCheckboxItem>
-          )}
         </DropdownMenuGroup>
 
         {messagingEligible ? (

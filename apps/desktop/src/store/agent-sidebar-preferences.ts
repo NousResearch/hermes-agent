@@ -49,7 +49,7 @@ export const $portalPinnedSectionOpen = persistentAtom(
 )
 
 /** The attention-first sidebar (off by default): your own unpinned chats leave their agents for
- *  Active, or for Working while a turn runs, so the chats that wait on you stand apart. */
+ *  Your turn, or for Working while a turn runs, so the chats that wait on you stand apart. */
 export const $portalAttentionSections = persistentAtom(
   'hermes.desktop.portalSidebar.attentionSections.global.v1',
   false,
@@ -72,12 +72,6 @@ export const $portalOwnerFilter = persistentAtom(
 export function sidebarDeviceKey(connectionId: string | null): string {
   return `device:${machineOrderKey(connectionId)}`
 }
-
-export const $portalActiveRecentOnly = persistentAtom(
-  'hermes.desktop.portalSidebar.activeRecentOnly.global.v1',
-  true,
-  Codecs.bool
-)
 
 export const $portalPinnedPercent = persistentAtom(
   'hermes.desktop.portalSidebar.pinnedPercent.global.v1',

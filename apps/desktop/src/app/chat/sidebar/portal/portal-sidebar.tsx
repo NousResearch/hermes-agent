@@ -504,7 +504,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const attentionCopy = usePortalAttentionCopy()
   const { listedAbove } = attention
   const canReorderPins = ordering === 'updated' || ordering === 'manual'
-  const resizable = pinned.length > 0 && attention.active.length > 0
+  const queueCount = attention.active.length + attention.earlier.length
+  const resizable = pinned.length > 0 && queueCount > 0
 
   const searchBox = usePortalSidebarSearch(setQuery)
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
@@ -709,6 +710,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   // Nothing in flight: a settled list may show its empty notes.
   const quiet = !loading && !search.pending && !search.failed
   const settled = quiet && rows.length === 0
+  const caughtUp =
+    attention.enabled && quiet && ![queueCount, error, loadingMore, snapshotRefreshing, filtering].some(Boolean)
   const needle = query.trim().toLowerCase()
 
   // A search answers from every section: chats (pinned or under an agent), agents by name, and
@@ -770,6 +773,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           >
             <SimplifiedSessionSection
               {...shared}
+              doneLabel={attentionCopy.done}
+              earlier={attention.earlier}
+              emptyLabel={caughtUp ? attentionCopy.empty : undefined}
               identity={identity}
               label={attentionCopy.active}
               open={$portalActiveSectionOpen}
@@ -1003,7 +1009,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         )}
         {botModeLoaded ? <BotModeGroupChats query={query}>{sections}</BotModeGroupChats> : sections()}
         <PortalSidebarListStates
-          empty={!searching && settled}
+          empty={!searching && settled && !caughtUp}
           error={Boolean(error)}
           filtering={filtering}
           onRetry={() => void props.onRetrySessions()}

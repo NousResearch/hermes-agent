@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { type SessionInfo, setSessionArchived } from '@/hermes'
 import { $sidebarShowArchived } from '@/store/layout'
-import { setSessions } from '@/store/session'
+import { $notifications } from '@/store/notifications'
+import { $sessions, setSessions } from '@/store/session'
 
 import type { ClientSessionState } from '../../../types'
 
@@ -107,6 +108,7 @@ describe('archiveSession with the Archived view open', () => {
 
   afterEach(() => {
     cleanup()
+    $notifications.set([])
     setSessions([])
     $sidebarShowArchived.set(false)
   })
@@ -119,6 +121,25 @@ describe('archiveSession with the Archived view open', () => {
 
     expect(vi.mocked(setSessionArchived)).toHaveBeenCalledWith('live-1', true, 'default')
     expect(listArchived).toHaveBeenCalledWith(500, 0, 'only', 'recent', 'all', {}, 0)
+  })
+
+  it('undoes the archive on the same device and profile without requiring an archived view', async () => {
+    const row = liveSession({ connection_id: 'remote', profile: 'sage' })
+    setSessions([row])
+    const handle = await mountHarness()
+    await act(() => handle.archiveSession(row.id, row))
+    expect($sessions.get()).toHaveLength(0)
+    const undo = $notifications.get()[0]?.action
+    expect(undo?.label).toBe('Undo')
+    await act(async () => {
+      undo!.onClick()
+    })
+    const owner = { connectionId: 'remote', profile: 'sage' }
+    expect(vi.mocked(setSessionArchived).mock.calls).toEqual([
+      [row.id, true, owner],
+      [row.id, false, owner]
+    ])
+    expect($sessions.get()).toContainEqual(expect.objectContaining({ id: row.id, archived: false }))
   })
 
   it('reads nothing when the Archived view is closed', async () => {

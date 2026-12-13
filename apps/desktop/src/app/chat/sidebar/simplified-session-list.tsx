@@ -2,6 +2,7 @@ import { PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
 import {
+  type ComponentProps,
   type CSSProperties,
   Fragment,
   type HTMLAttributes,
@@ -32,6 +33,7 @@ import {
   isKeyboardFocusVisible,
   OverflowTip,
   Tip,
+  TipKeybindLabel,
   Tooltip,
   TooltipContent,
   TooltipTrigger
@@ -40,7 +42,7 @@ import type { SessionInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
-import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
+import { Check, CornerDownRight, MoreHorizontal } from '@/lib/icons'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
@@ -245,6 +247,7 @@ interface SimplifiedSessionListProps {
   searching?: boolean
   /** Full non-archived session list used to recover parent context when only a branch matches search. */
   contextSessions?: readonly SessionInfo[]
+  doneLabel?: string
   showAgent?: boolean
   /** A shared section's project and agent, drawn on a second line under the title. */
   identity?: (row: SessionInfo) => PinnedRowIdentity
@@ -660,6 +663,81 @@ function handEscapeToListDrag() {
   window.addEventListener('blur', off, { once: true })
 }
 
+function useSessionRowAnchor() {
+  const rowRef = useRef<HTMLDivElement | null>(null)
+  // The row element can be replaced while this row stays mounted (a twin drops its context-menu
+  // wrapper), so the release follows the element, not the component.
+  const attachRow = useCallback((rowEl: HTMLDivElement | null) => {
+    rowRef.current = rowEl
+
+    return () => {
+      rowRef.current = null
+
+      if (rowEl) {
+        releaseSubagentPopoverAnchor(rowEl)
+
+        if ($hoveredSessionRow.get()?.el === rowEl) {
+          $hoveredSessionRow.set(null)
+        }
+      }
+    }
+  }, [])
+
+  return { attachRow, rowRef }
+}
+
+function hoverSession(el: HTMLElement | null, archive: (() => void) | undefined) {
+  // A twin with no safe archive target must not fall through to the selected chat.
+  $hoveredSessionRow.set(el ? { archive: archive ?? ignoreArchive, el } : null)
+}
+
+const ignoreArchive = () => undefined
+
+interface StoredRowActionsProps {
+  actions: Omit<ComponentProps<typeof SessionActionsMenu>, 'children'>
+  doneLabel?: string
+}
+
+function StoredRowActions({ actions, doneLabel }: StoredRowActionsProps) {
+  const { t } = useI18n()
+  const menu = useRowMenuPlacement()
+  const { title } = actions
+
+  return (
+    <>
+      {doneLabel && actions.sessionId && (
+        <Tip label={<TipKeybindLabel actionId="session.archive" text={doneLabel} />} placement="row">
+          <Button
+            aria-label={`${doneLabel}: ${title}`}
+            className="portal-row-action portal-row-done"
+            onClick={actions.onArchive}
+            size="icon-xs"
+            variant="ghost"
+          >
+            <Check aria-hidden />
+          </Button>
+        </Tip>
+      )}
+      <Tooltip>
+        <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
+          <TooltipTrigger asChild>
+            <Button
+              aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
+              className="portal-row-action"
+              ref={menu.triggerRef}
+              size="icon-xs"
+              variant="ghost"
+            >
+              <MoreHorizontal aria-hidden />
+            </Button>
+          </TooltipTrigger>
+        </SessionActionsMenu>
+        <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
+      </Tooltip>
+    </>
+  )
+}
+
 function StoredSessionRow({
   row,
   selected,
@@ -675,7 +753,7 @@ function StoredSessionRow({
   const { t } = useI18n()
   const branchCopy = usePortalBranchCopy()
   const navigate = useStableNavigate()
-  const rowRef = useRef<HTMLDivElement | null>(null)
+  const { attachRow, rowRef } = useSessionRowAnchor()
   const liveBranchMessage = useStoreSelector($messages, messages =>
     branchParent && selected && !row.first_branch_message ? firstNewUserMessageText(row, messages) : null
   )
@@ -696,24 +774,6 @@ function StoredSessionRow({
   const [branchTipOpen, setBranchTipOpen] = useState(false)
   const rowAccessibleName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
 
-  // The row element can be replaced while this row stays mounted (a twin drops its context-menu
-  // wrapper), so the release follows the element, not the component.
-  const attachRow = useCallback((rowEl: HTMLDivElement | null) => {
-    rowRef.current = rowEl
-
-    return () => {
-      rowRef.current = null
-
-      if (rowEl) {
-        releaseSubagentPopoverAnchor(rowEl)
-
-        if ($hoveredSessionRow.get()?.el === rowEl) {
-          $hoveredSessionRow.set(null)
-        }
-      }
-    }
-  }, [])
-
   const pinned = props.pinnedIds.has(sessionRowKey(row))
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
@@ -722,7 +782,6 @@ function StoredSessionRow({
   // `ProvisionalSessionRow` instead: it has no stored chat to drag, pin or label until the first
   // send promotes it, so its menus offer Delete alone.
   const carryable = !ambiguous && Boolean(row.id)
-  const menu = useRowMenuPlacement()
 
   const pin = storedRowPinActions(props.pinPending?.(row), via => {
     recordIaAction(PIN_METRIC[surface], via)
@@ -743,6 +802,8 @@ function StoredSessionRow({
     title,
     unread: row.unread === true
   }
+
+  const mutations = storedRowClickMutations(ambiguous, actions.onArchive, pin.click)
 
   // The row is the click target for the classic sidebar shortcuts, its title the one
   // focusable button, as in the classic sidebar: plugin decorations (`sessionRow.*`) sit in the row
@@ -768,7 +829,7 @@ function StoredSessionRow({
         activateSessionRow({
           event,
           navigate,
-          ...storedRowClickMutations(ambiguous, actions.onArchive, pin.click),
+          ...mutations,
           onResumeSession: props.onResumeSession,
           row,
           surface
@@ -789,15 +850,13 @@ function StoredSessionRow({
       }
       onMouseEnter={event => {
         noteSubagentPopoverPointer(event.currentTarget)
-        $hoveredSessionRow.set(carryable ? { archive: actions.onArchive, el: event.currentTarget } : null)
 
         if (popoverEligible) {
           scheduleSubagentPopoverOpen({ anchorEl: event.currentTarget, popoverId, sessionId: row.id }, false)
         }
       }}
-      onMouseLeave={event => {
+      onMouseLeave={() => {
         noteSubagentPopoverPointer(null)
-        $hoveredSessionRow.set(null)
 
         if (popoverEligible) {
           scheduleSubagentPopoverHide()
@@ -904,28 +963,13 @@ function StoredSessionRow({
       data-dragging={sortable?.dragging || undefined}
       data-search-context-parent={searchContextParent ? 'true' : undefined}
       data-session-key={sessionRowKey(row)}
+      onMouseEnter={() => hoverSession(rowRef.current, mutations.onArchive)}
+      onMouseLeave={() => $hoveredSessionRow.set(null)}
       ref={sortable?.ref}
       style={sortable?.style}
     >
       {button}
-      {!ambiguous && (
-        <Tooltip>
-          <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
-            <TooltipTrigger asChild>
-              <Button
-                aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
-                className="portal-row-action"
-                ref={menu.triggerRef}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <MoreHorizontal aria-hidden />
-              </Button>
-            </TooltipTrigger>
-          </SessionActionsMenu>
-          <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
-        </Tooltip>
-      )}
+      {!ambiguous && <StoredRowActions actions={actions} doneLabel={props.doneLabel} />}
     </div>
   )
 

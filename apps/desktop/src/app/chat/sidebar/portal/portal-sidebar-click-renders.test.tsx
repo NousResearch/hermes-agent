@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -8,6 +8,7 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { $portalAttentionSections } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -19,7 +20,7 @@ import {
   $sessions,
   setSelectedStoredSessionId
 } from '@/store/session'
-import { recordSessionEventScope } from '@/store/session-states'
+import { $sessionStates, clearAllSessionStates, recordSessionEventScope } from '@/store/session-states'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type * as RowIndicator from './portal-row-indicator'
@@ -147,6 +148,7 @@ describe('PortalSidebar session click', () => {
 
   afterEach(() => {
     cleanup()
+    clearAllSessionStates()
     $portalAttentionSections.set(false)
     $fleetRoster.set(null)
     $sessions.set([])
@@ -155,18 +157,28 @@ describe('PortalSidebar session click', () => {
     $gatewayState.set('idle')
   })
 
-  it.each(['agent', 'active', 'working'])('limits cross-agent click and resume renders in %s lists', section => {
+  it.each(['agent', 'active', 'working', 'earlier'])('bounds click and resume renders in %s', section => {
     $portalAttentionSections.set(section !== 'agent')
     if (section === 'working') {
-      $sessions.set(SESSIONS.map(row => ({ ...row, is_active: true })))
+      $sessionStates.set(
+        Object.fromEntries(SESSIONS.map(({ id }) => [id, { ...createClientSessionState(id), busy: true }]))
+      )
     }
 
+    if (section === 'earlier') {
+      $sessions.set(SESSIONS.map(row => ({ ...row, last_active: 1 })))
+    }
     const { container } = mount()
+    if (section === 'earlier') {
+      expect(container.querySelectorAll('.portal-session-row')).toHaveLength(0)
+      fireEvent.click(screen.getByRole('button', { name: 'Earlier' }))
+    }
     const from = SESSIONS[0].id
     const to = SESSIONS[SESSIONS.length - 1].id
 
     expect(container.querySelectorAll('.portal-session-row')).toHaveLength(SESSIONS.length)
-    expect(rowOf(container, from)?.closest(`[data-slot="${section}-section"]`)).toBeTruthy()
+    const slot = section === 'earlier' ? 'active' : section
+    expect(rowOf(container, from)?.closest(`[data-slot="${slot}-section"]`)).toBeTruthy()
     act(() => {
       fireEvent.click(rowOf(container, from)!)
     })

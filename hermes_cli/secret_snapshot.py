@@ -112,7 +112,8 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
     """The snapshot of the profile this code runs for: the active secret scope's home, else ``get_hermes_home()``.
     Empty in a frozen-policy worker, whose installed scope is its only source. Under multiplexing with no scope
     bound, only that home's own ``.env`` as written, as the readers read it before: no profile is named, so no
-    source or managed value is lent. Cached per home until a layer, or what its templates resolve against,
+    source or managed value is lent. For a home not the process's own, no process-global name (the process's,
+    read from its env). Cached per home until a layer, or what its templates resolve against,
     changes; a build whose inputs moved while it ran is returned but not cached."""
     from agent.safe_worker_policy import worker_config_snapshot
     from agent.secret_scope import current_secret_scope, current_secret_scope_home, is_multiplex_active
@@ -131,6 +132,9 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
     if cached is not None and cached[0] == inputs:
         return cached[1]
     snapshot = _walk(home, layers, process_home=None, template_env=None)
+    if not inputs[0]:  # a process-global name is the process's, never a routed profile's file's
+        values = {k: v for k, v in snapshot.values.items() if not profile_env.is_global_env(k)}
+        snapshot = ProfileSecretSnapshot(home, values, {k: snapshot.provenance[k] for k in values})
     if _current_inputs(home)[1] == inputs:
         with _CURRENT_LOCK:
             _CURRENT[key] = (inputs, snapshot)
@@ -138,10 +142,11 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
 
 
 def _current_inputs(home: Path) -> tuple[dict[Layer, dict[str, str]], tuple]:
-    """*home*'s layers and everything the walk reads: the layers, and when one holds a template, both whole files
-    (the layers drop some names) and the env the templates resolve against."""
+    """*home*'s layers and everything the walk reads: whether *home* is the process's own, the layers, and when
+    one holds a template, both whole files (the layers drop some names) and the env the templates resolve
+    against."""
     layers = _layers(home, process_home=None, launch_env=None)
-    inputs: tuple = tuple(tuple(layers[layer].items()) for layer in PROFILE_SECRET_PRECEDENCE)
+    inputs: tuple = (_owns(home, None), *(tuple(layers[layer].items()) for layer in PROFILE_SECRET_PRECEDENCE))
     if any("${" in value for layer in layers.values() for value in layer.values()):
         from hermes_cli.env_loader import dotenv_template_lookup
         from hermes_cli.managed_scope import load_managed_env
@@ -153,12 +158,13 @@ def _current_inputs(home: Path) -> tuple[dict[Layer, dict[str, str]], tuple]:
 
 def prefer_profile_value(name: str, values: Mapping[str, str],
                          fallback: Callable[[str], Optional[str]]) -> Optional[str]:
-    """*name* from a profile's snapshot *values*, else *fallback* (the scope-aware environ read). An unresolved
-    ``op://`` reference yields to a set fallback (``op run`` resolves only into the process env)."""
+    """*name* from a profile's snapshot *values*, else *fallback* (the scope-aware environ read); a blank value
+    counts as unset. An unresolved ``op://`` reference yields to a set fallback (``op run`` resolves only into
+    the process env)."""
     value = values.get(name) or ""
     if value.lstrip().startswith("op://"):
         return fallback(name) or value
-    return value or fallback(name)
+    return value if value.strip() else fallback(name)
 
 
 def _layers(home: Path, *, process_home: Optional[bool],
@@ -174,7 +180,8 @@ def _layers(home: Path, *, process_home: Optional[bool],
     managed = {k: v for k, v in load_managed_env().items() if not profile_env.is_global_env(k)}
     try:
         from hermes_cli.env_loader import get_secret_source_overrides, get_secret_source_values
-        sources, overrides = get_secret_source_values(home), get_secret_source_overrides(home)
+        sources = get_secret_source_values(home)
+        overrides = get_secret_source_overrides(home, sources)
     except Exception:  # health: allow BLE001 -- moved as is from build_profile_secret_scope: a scope builds without sources
         sources, overrides = {}, frozenset()
     sources = {k: v for k, v in sources.items() if not profile_env.is_global_env(k)}

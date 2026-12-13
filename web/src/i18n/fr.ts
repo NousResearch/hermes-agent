@@ -378,6 +378,14 @@ export const fr: Translations = {
     autoUpdate: "Mise à jour automatique",
     autoUpdateDesc: (hours: number) =>
       `Appliquer automatiquement les mises à jour des plugins lors des vérifications de la passerelle (toutes les ${hours} h). Le code mis à jour se charge dans les nouvelles sessions.`,
+    updateConsentBody: (name: string, sha: string) =>
+      `La nouvelle épingle de catalogue de ${name} (${sha}) ajoute des surfaces que la version installée n'a pas. Ne l'appliquez que si vous leur faites confiance :`,
+    updateScanBody: (name: string, count: number) =>
+      `L'analyse de sécurité a relevé ${count} constat${count === 1 ? "" : "s"} dans le nouveau code de ${name}. Ne mettez à jour que si vous faites confiance à la source :`,
+    updateScanBlocked: (name: string) =>
+      `L'analyse de sécurité a jugé dangereux le nouveau code de ${name}. La mise à jour n'a pas été appliquée.`,
+    updateConfirmTitle: "Confirmer cette mise à jour de plugin",
+    updateNotApplied: "Mise à jour non appliquée :",
     versionBadge: "Version",
     showInSidebar: "Afficher dans la barre latérale",
     hideFromSidebar: "Masquer de la barre latérale",

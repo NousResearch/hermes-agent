@@ -426,6 +426,10 @@ export interface Translations {
     updateScanBody?: (name: string, count: number) => string;
     /** Optional, English fallback: the scan rated an update dangerous; never overridable. */
     updateScanBlocked?: (name: string) => string;
+    /** Optional, English fallback: title of the in-page dialog that asks before a widening update. */
+    updateConfirmTitle?: string;
+    /** Optional, English fallback: the error toast a declined update must show — a click never goes silent. */
+    updateNotApplied?: string;
     versionBadge: string;
     showInSidebar: string;
     hideFromSidebar: string;

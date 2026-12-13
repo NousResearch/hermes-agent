@@ -36,15 +36,33 @@ def _rand(rng, depth=0):
     return seq if rng.random() < 0.7 else tuple(seq)
 
 
+def test_miss_pins_original_even_if_content_changes_after_estimation(monkeypatch):
+    original = "x" * 2048
+    row = {"role": "user", "content": [original]}
+    key = mm._msg_fingerprint(row)
+    count = mm._count_image_tokens
+
+    def replace_after_count(msg, cost):
+        result = count(msg, cost)
+        msg["content"][0] = "replacement"
+        return result
+
+    monkeypatch.setattr(mm, "_count_image_tokens", replace_after_count)
+    mm._estimate_message_tokens_cached(row, 1)
+    entry = mm.lookup_message_tokens(key)
+    assert entry is not None and any(pin is original for pin in entry[0])
+
+
 def test_flat_key_equality_matches_reference_and_pins_match():
     rng = random.Random(7)
     values = [_rand(rng) for _ in range(3000)]
     flat, ref = [], []
     for v in values:
-        flat.append(mm._msg_fingerprint(v))
+        actual = mm.MemoPins()
+        flat.append(mm._msg_fingerprint(v, actual))
         pins = []
         ref.append(_reference_fp(v, pins))
-        assert mm._msg_pins(v, mm.MemoPins()) == pins  # same strings, same order
+        assert actual == pins  # same strings, same order
     by_flat, by_ref = {}, {}
     for i, (f, r) in enumerate(zip(flat, ref)):
         by_flat.setdefault(f, set()).add(i)

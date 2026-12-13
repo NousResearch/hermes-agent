@@ -156,35 +156,38 @@ def scoped_fields(resolve) -> frozenset[str]:
     return fields
 
 
-def _msg_fingerprint(value: Any) -> tuple:
+def _msg_fingerprint(value: Any, pins: MemoPins | None = None) -> tuple:
     """Flat, prefix-free encoding of ``value`` in one tuple (no nested tuple per node: building and hashing
     those through generators dominated the warm long-session walk). Each node starts at a position the
     decoder knows with a marker that is pairwise unequal to every other marker: a str leaf is its bare
     ``id()`` (an int, never 0 or 1, so never equal to False/True), None/True/False are themselves, other
     nodes are a one-char tag ("i", "f", "d", "l", "t") followed by the value or the container length.
-    Equal keys therefore decode to equal structures over identical string objects. Ids are sound while
-    the caller holds ``value`` (its strings are alive); entries pin their strings via ``_msg_pins``."""
+    Equal keys therefore decode to equal structures over identical string objects. Pin strings as we emit their ids; a second
+    walk could observe replacements and leave the original ids unprotected."""
     out: list = []
-    _fp_into(value, out.append)
+    _fp_into(value, out.append, (pins if pins is not None else MemoPins()).append)
     return tuple(out)
 
 
-def _fp_into(value: Any, put: Any) -> None:
+def _fp_into(value: Any, put: Any, pin: Any) -> None:
     t = type(value)
     if t is str:
+        pin(value)
         put(id(value))
     elif t is dict:
         put("d")
         put(len(value))
         for k, v in value.items():
             if type(k) is str:
+                pin(k)
                 put(id(k))
             else:
-                _fp_into(k, put)
+                _fp_into(k, put, pin)
             if type(v) is str:
+                pin(v)
                 put(id(v))
             else:
-                _fp_into(v, put)
+                _fp_into(v, put, pin)
     elif value is None or value is True or value is False:
         put(value)
     elif t is int:
@@ -198,26 +201,9 @@ def _fp_into(value: Any, put: Any) -> None:
         put(len(value))
         for v in value:
             if type(v) is str:
+                pin(v)
                 put(id(v))
             else:
-                _fp_into(v, put)
+                _fp_into(v, put, pin)
     else:
         raise ValueError("unfingerprintable message value")
-
-
-def _msg_pins(value: Any, pins: MemoPins) -> MemoPins:
-    """Every string ``_msg_fingerprint`` keyed by id, in key order (only walked on a memo miss: a hit's
-    entry already pins the very objects the key names)."""
-    stack = [value]
-    while stack:
-        v = stack.pop()
-        t = type(v)
-        if t is str:
-            pins.append(v)
-        elif t is dict:
-            for k, x in reversed(v.items()):
-                stack.append(x)
-                stack.append(k)
-        elif t is list or t is tuple:
-            stack.extend(reversed(v))
-    return pins

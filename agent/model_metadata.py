@@ -32,7 +32,7 @@ from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and benches read it here
-    _msg_fingerprint, _msg_pins, unpriced_scope, scoped_fields,
+    _msg_fingerprint, unpriced_scope, scoped_fields,
     _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, remember_message_tokens,
 )
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -2385,8 +2385,8 @@ def _estimate_message_tokens_cached(msg: Any, image_cost: int) -> int:
     try:
         # Persistence-only fields (identity, timestamps, display metadata) never reach the estimate: keep them
         # out of the key so stamping them neither costs a walk nor misses the memo.
-        keyed = without_persistence_fields(msg) if type(msg) is dict else msg
-        key = _msg_fingerprint(keyed)
+        pins = MemoPins()
+        key = _msg_fingerprint(without_persistence_fields(msg) if type(msg) is dict else msg, pins)
         cached = lookup_message_tokens(key)
     except Exception:
         text, images = _compute()
@@ -2394,7 +2394,7 @@ def _estimate_message_tokens_cached(msg: Any, image_cost: int) -> int:
     if cached is not None:
         return cached[1] + cached[2] * image_cost + replay
     text, images = _compute()
-    remember_message_tokens(key, (_msg_pins(keyed, MemoPins()), text, images))
+    remember_message_tokens(key, (pins, text, images))
     return text + images * image_cost + replay
 
 

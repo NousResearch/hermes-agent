@@ -184,6 +184,7 @@ def test_failed_reauth_rollback_preserves_newer_oauth_state(tmp_path, monkeypatc
     assert storage._tokens_path().read_text(encoding="utf-8") == "FRESH"
 
 
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 def test_preregistered_pinned_redirect_port_keeps_loopback_listener_under_dashboard_flow(tmp_path, monkeypatch):
     """A no-DCR entry (``client_id`` + ``redirect_port``, e.g. the shipped Asana manifest) registered
     ``http://localhost:<port>/callback`` with the vendor, which matches redirect URLs exactly. The

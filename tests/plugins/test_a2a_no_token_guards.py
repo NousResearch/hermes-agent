@@ -11,6 +11,14 @@ import pytest
 from plugins.platforms.a2a import security
 from tests.plugins.test_a2a_plugin import _get_json, _make_live_adapter, _post_json, _send_body
 
+#: Every A2A env var a live adapter reads, so a test that pins the security context is not steered
+#: by the developer's shell (a leaked A2A_TRUSTED_PEERS turns the shared-bearer POST into a 403).
+_LEAKY_ENV = (
+    "A2A_BEARER_TOKEN", "A2A_PEER_TOKENS", "A2A_TRUSTED_PEERS", "A2A_ALLOW_ALL_USERS",
+    "A2A_PEER_GRANTS", "A2A_DEFAULT_GRANTS", "A2A_PUBLIC_URL", "A2A_AGENT_NAME",
+    "A2A_AGENT_DESCRIPTION", "A2A_ADVERTISED_TOOLSETS", "A2A_RATE_LIMIT", "A2A_REPLY_TIMEOUT",
+)
+
 
 @pytest.mark.parametrize("value", ["", "[::1", "127.0.0.1:notaport", "user@127.0.0.1", "127.0.0.1, rebound.example"])
 def test_no_token_host_check_fails_closed_on_malformed_values(value):
@@ -25,7 +33,14 @@ def test_no_token_post_without_content_type_is_refused():
 
 
 def test_token_listener_keeps_serving_any_host(monkeypatch):
-    """The Host and browser guards apply only without a token; an authenticated listener is unchanged."""
+    """The Host and browser guards apply only without a token; an authenticated listener is unchanged.
+
+    Hermetic on purpose: a leaked ``A2A_TRUSTED_PEERS`` makes the shared-bearer identity
+    (``ip:127.0.0.1``) untrusted and the POST a 403, and a leaked grant or peer-token table changes
+    which route the token reaches. Nothing here may read the developer's shell.
+    """
+    for name in _LEAKY_ENV:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("A2A_BEARER_TOKEN", "topsecret")
     monkeypatch.setenv("A2A_HOST", "127.0.0.1")
     adapter, base = _make_live_adapter(monkeypatch)

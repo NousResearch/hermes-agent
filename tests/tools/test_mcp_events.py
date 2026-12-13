@@ -11,7 +11,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from mcp.shared.exceptions import MCPError
+try:
+    from mcp.shared.exceptions import MCPError
+except ImportError:  # mcp 1.x exports ``McpError`` with ``.error.code``/``.error.message`` instead
+    pytest.skip(
+        "requires the mcp 2.x SDK (``mcp.shared.exceptions.MCPError``); the [mcp] extra pins "
+        "mcp==2.3.0 — reinstall it with `pip install -e '.[mcp]'`",
+        allow_module_level=True,
+    )
 from tools import mcp_tool_events as events
 from tools.mcp_tool_registration import _select_utility_schemas
 from tests.waiting import async_wait_until

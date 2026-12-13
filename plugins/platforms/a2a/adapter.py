@@ -60,6 +60,9 @@ _SSE_KEEPALIVE = 5  # seconds between SSE keepalive comments
 # the gap between the two statements.
 _CLAIM_WAIT = 2.0
 _DEFAULT_DESCRIPTION = "Hermes Agent — a general-purpose agent reachable over A2A."
+# The root Agent Card is public discovery (ADR-002 Discovery amendment): both spellings, matched on
+# the raw path before routing, so an unauthenticated A2A client can read `securitySchemes` first.
+_ROOT_CARD_PATHS = frozenset({"/.well-known/agent-card.json", "/.well-known/agent.json"})
 # hermes.session.list page cap: an unbounded list would let one peer ask the server to serialize
 # every session it ever opened into a single JSON-RPC response.
 _SESSION_LIST_PAGE = 100
@@ -396,13 +399,24 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
                 return self._text(200, protocol.prometheus_exposition(protocol.metrics.snapshot()))
             return self._json(200, protocol.metrics.snapshot())
         public_url = self._request_public_url() or None
+        # ADR-002 Discovery amendment: the ROOT Agent Card (``/.well-known/agent-card.json`` and its
+        # legacy spelling ``/.well-known/agent.json``) is public discovery and is served to every
+        # caller, an unauthenticated one included. A2A clients read ``securitySchemes`` from it
+        # *before* they hold a credential, so scope-gating it makes a grant-scoped server
+        # undiscoverable (a 404 the client cannot tell from "no such endpoint"). It describes only
+        # the root agent — no served-agent list, no other profile's name — so it discloses nothing a
+        # caller could not already infer from the port being open. Per-agent cards
+        # (``/<slug>/.well-known/...``) and every RPC stay grant-scoped, below.
+        if raw_path.rstrip("/") in _ROOT_CARD_PATHS:
+            return self._json(200, adapter._build_card(public_url))
         route = adapter._route_for_path(self.path, identity)
         agent = route["agent"]
         subpath = route["subpath"].rstrip("/") or "/"
         if agent is None:
             # The status/discovery front door is answered for every caller (like /metrics): it is
             # not an agent route and discloses only the caller's own granted view. Every *agent*
-            # route — the root card, root RPCs — answers not found (ADR-002 §c).
+            # route the caller is not granted — a per-agent card, a root RPC — answers not found
+            # (ADR-002 §c). The root card itself never reaches this branch (served above).
             if subpath in ("/", "/health"):
                 return self._json(200, self._status_payload(identity, None, public_url))
             # A route this credential is not granted is a route this server does not serve on this

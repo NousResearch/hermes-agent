@@ -360,6 +360,48 @@ def _make_address_guard_transport(httpx_mod, inner_transport, *, server_name: st
     return _AddressGuardTransport()
 
 
+def _validate_oauth_endpoint_url(server_name: str, url: Any, *, allow_private_networks: bool = False) -> str:
+    """The stripped URL of a discovered OAuth endpoint, or ``InvalidMcpUrlError`` (ADR-003 F5.4).
+
+    A ``/.well-known/oauth-*`` document decides where Hermes sends a client secret and a token, so
+    every endpoint it advertises is server-controlled input and goes through the same address policy
+    as the server URL itself — with one OAuth-only narrowing: **link-local is denied outright**,
+    ``allow_private_networks`` or not. No authorization server lives on 169.254/16, and that range
+    belongs to the metadata service (169.254.169.254 / 169.254.170.2 / fd00:ec2::254 are already
+    always-denied above).
+
+    Cross-origin is deliberately *not* checked: an authorization server legitimately lives on a
+    different host from the MCP server (BetterStack, Google, every split-origin provider), so only
+    the address policy applies here, never an origin comparison.
+    """
+    stripped = _validate_remote_mcp_url(server_name, url, allow_private_networks=allow_private_networks)
+    host = (urlparse(stripped).hostname or "").rstrip(".").lower()
+    literal = _parse_ip(host)
+    if literal is not None and _canonical_ip(literal).is_link_local:
+        raise InvalidMcpUrlError(
+            f"Invalid MCP URL for '{server_name}': OAuth endpoint {stripped!r} is a link-local address, "
+            "which is never an authorization server")
+    return stripped
+
+
+def _make_oauth_client(httpx_mod, *, server_name: str, allow_private_networks: bool = False,
+                       timeout: float = 10.0, follow_redirects: bool = False, inner_transport=None):
+    """``AsyncClient`` for OAuth metadata/registration/token requests, behind the address policy.
+
+    ADR-003 F5.4: these clients are built by Hermes (``mcp_oauth_manager`` / ``mcp_oauth_device``)
+    rather than by the MCP transport, so they need the same guard the transports install. It sits on
+    the transport, which every request AND every redirect follow-up travels through — so a 3xx to a
+    metadata or private address is refused before it is followed, with no redirect hook to forget.
+    *Allow_private_networks* is the server entry's own opt-in; *inner_transport* exists so tests can
+    supply a ``MockTransport`` and still exercise the guard.
+    """
+    inner = inner_transport if inner_transport is not None else httpx_mod.AsyncHTTPTransport()
+    return httpx_mod.AsyncClient(
+        timeout=timeout, follow_redirects=follow_redirects,
+        transport=_make_address_guard_transport(httpx_mod, inner, server_name=server_name,
+                                               allow_private_networks=allow_private_networks))
+
+
 def _resolve_client_cert(server_name: str, config: dict):
     """``client_cert`` / ``client_key`` in httpx's ``cert=`` shape: None, a combined-PEM path,
     ``(cert, key)`` or ``(cert, key, password)``. ``~`` is expanded; missing files raise a

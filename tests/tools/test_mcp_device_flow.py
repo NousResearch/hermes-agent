@@ -12,6 +12,7 @@ from evals.mcp_device_flow import DEVICE_GRANT, run_cli
 
 
 @pytest.mark.parametrize("mode", ["success", "preregistered", "multi_issuer"])
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 def test_device_login_registers_authorizes_and_persists(mode):
     result = run_cli(Path(__file__).resolve().parents[2], mode)
     assert result["token_persisted"], result

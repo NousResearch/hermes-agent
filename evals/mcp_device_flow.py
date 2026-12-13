@@ -120,7 +120,10 @@ def run_cli(repo, mode):
         oauth = {"flow": "device", "cimd": False, "scope": "fixture.read", "timeout": 15}
         if mode == "preregistered":
             oauth.update(client_id="fixture-client", client_secret="fixture-client-secret")
-        config = {"mcp_servers": {"fixture": {"url": base + "/mcp", "auth": "oauth", "oauth": oauth}}}
+        config = {"mcp_servers": {"fixture": {"url": base + "/mcp", "auth": "oauth", "oauth": oauth,
+                                              # The fixture authorization server is loopback HTTP:
+                                              # ADR-003 F5 needs the per-server opt-in for that.
+                                              "allow_private_networks": True}}}
         (home / "config.yaml").write_text(json.dumps(config))
         previous = {}
         if mode == "persistence":

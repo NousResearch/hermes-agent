@@ -112,6 +112,7 @@ async def _run_flow(tmp_path, monkeypatch, issuer_doc):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 async def test_origin_issued_document_of_path_scoped_server_completes_the_flow(tmp_path, monkeypatch):
     response, standin, seen, provider = await _run_flow(tmp_path, monkeypatch, {PATH_DOC: _asm(AS_ORIGIN)})
 
@@ -130,6 +131,7 @@ async def test_origin_issued_document_of_path_scoped_server_completes_the_flow(t
     pytest.param({"/.well-known/oauth-authorization-server": _asm(AS_ORIGIN)}, id="root-document-only"),
     pytest.param({PATH_DOC: _asm(f"{AS_ORIGIN}/other-path")}, id="different-path"),
 ])
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 async def test_other_issuer_shapes_are_still_rejected(tmp_path, monkeypatch, issuer_doc):
     from mcp.client.auth.exceptions import OAuthFlowError, OAuthRegistrationError
 

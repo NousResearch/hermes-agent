@@ -552,7 +552,8 @@ def _configure_http_auth(
         oauth_ok = False
         try:
             from tools.mcp_oauth_manager import get_manager
-            if get_manager().get_or_build_provider(name, url, server_config.get("oauth")):
+            if get_manager().get_or_build_provider(name, url, server_config.get("oauth"),
+                                                  allow_private_networks=bool(server_config.get("allow_private_networks"))):
                 server_config["auth"] = "oauth"
                 _success("OAuth configured (tokens will be acquired on first connection)")
                 oauth_ok = True
@@ -927,7 +928,8 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
 
         if selected_flow == "device":
             from tools.mcp_oauth_device import login_device
-            asyncio.run(login_device(name, url, oauth_cfg))
+            asyncio.run(login_device(name, url, oauth_cfg,
+                                     allow_private_networks=bool(server_config.get("allow_private_networks"))))
         probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
         with force_interactive_oauth():
             tools = _probe_single_server(

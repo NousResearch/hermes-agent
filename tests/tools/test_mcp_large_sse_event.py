@@ -85,12 +85,15 @@ def _mcp_test(capsys, entry: dict) -> tuple[int, str]:
     return code, capsys.readouterr().out
 
 
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 def test_streamable_http_tools_list_over_one_mib_connects(catalog_server, capsys):
     count, description_bytes = _JUST_OVER_ONE_MIB
     assert count * description_bytes > _SDK_DEFAULT_EVENT_LIMIT
     url = catalog_server("http", count, description_bytes)
 
-    code, out = _mcp_test(capsys, {"url": url})
+    # The fixture's catalog server is loopback, which the per-server address policy refuses unless
+    # the entry opts in (tools.mcp_tool_errors._address_policy_violation).
+    code, out = _mcp_test(capsys, {"url": url, "allow_private_networks": True})
 
     assert code == 0, out
     assert f"Tools discovered: {count}" in out

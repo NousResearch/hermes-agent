@@ -237,6 +237,7 @@ async def _noop_callback() -> tuple[str, str | None]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 async def test_fabricated_dcr_registration_rejected_before_network(tmp_path, monkeypatch):
     """The bridge must raise instead of sending the SDK's *fabricated* DCR POST.
 
@@ -444,6 +445,7 @@ async def test_advertised_registration_endpoint_passes_through(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 async def test_guard_ignores_non_fabricated_post_paths(tmp_path, monkeypatch):
     """A POST to a *different* path must never be blocked by the guard.
 

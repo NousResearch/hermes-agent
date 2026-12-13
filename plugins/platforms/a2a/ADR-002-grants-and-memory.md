@@ -168,7 +168,7 @@ second source of truth.
 | `grants.GrantTable.is_granted(identity, slug)` (new) | — | the single predicate behind `view()` |
 | `A2AAdapter._route_for_path()` | longest-prefix over `self._agents`, root fallback | longest-prefix over `self._grants.view(identity)`; when nothing matches and the root is not granted, returns `{"agent": None}` instead of falling back to root |
 | `A2AAdapter._route_for_request()` | tenant lookup over `self._agents` | tenant lookup over the granted view, so a tenant belonging to an ungranted agent is not a match (and is not disclosed as a mismatch) |
-| `RequestHandler.do_GET` | card at `/.well-known/*`, then `/metrics`/`/health`, then `served_agents` when authenticated | two exact-path checks move **ahead of routing**: raw `/metrics` and `/health` answer unscoped for every caller (they carry no agent topology), and `/.well-known/agent-card.json` of an ungranted route answers 404 like any other path on that route — never the root card. Everything below that line resolves against the granted view |
+| `RequestHandler.do_GET` | card at `/.well-known/*`, then `/metrics`/`/health`, then `served_agents` when authenticated | three exact-path checks move **ahead of routing**: raw `/metrics` and `/health` answer unscoped for every caller (they carry no agent topology), and the **root** `/.well-known/agent-card.json` / `agent.json` answers every caller (public discovery — see the Discovery amendment below). A per-agent `/.well-known/…` on a route that is not granted answers 404 like any other path on that route — never the root card. Everything below that line resolves against the granted view |
 | `RequestHandler.do_POST` | checks: params → version → route → rate → trust → method | adds one check **after** trust and before method dispatch: `agent is None` ⇒ HTTP 200 + `-32601 method not found: <method>` |
 | `A2AAdapter._served_agent_summary()` | every agent in `self._agents` | takes `identity`; emits only the granted view |
 | `A2AAdapter._prepare_task()` | resolves session/task for `(peer, agent)` | unchanged — the route is already gated; keeping the check here would be the second source of truth |
@@ -205,9 +205,37 @@ server already says when a method is not served at the path that was called.
 Two endpoints are deliberately outside the route gate and answer identically for every caller:
 `GET /metrics` and `GET /health`, matched on the **raw path** before routing (a snapshot of counters
 and a liveness string carry no agent topology). Their per-agent spellings — `/apollo/metrics` — are
-ordinary routes and are gated like everything else. An ungranted route's
+ordinary routes and are gated like everything else. An ungranted route's **per-agent**
 `/.well-known/agent-card.json` is a 404, never the root card: serving the root card there would
-advertise a route the caller cannot use and would make the prefix look served.
+advertise a route the caller cannot use and would make the prefix look served. (The **root** card is
+public — see the Discovery amendment below.)
+
+## Discovery amendment (2026-12-13): the root Agent Card is public
+
+ADR-002 as originally accepted also scope-gated the **root** `/.well-known/agent-card.json`. That
+was wrong, and it shipped: a grant-scoped server answered 404 for its own root card, so an A2A
+client that had not authenticated yet could not discover how to authenticate (`securitySchemes`) and
+saw "no such endpoint" instead. A2A discovery is credential-free by design — the card is what a
+client reads *before* it holds a token.
+
+The rule now, in one line each:
+
+- **The root card is public.** `GET /.well-known/agent-card.json` and the legacy
+  `/.well-known/agent.json`, matched on the raw path before routing, answer **200 to every caller,
+  unauthenticated included**, exactly as `GET /metrics` and `GET /health` already did.
+- **It describes only the root agent.** No `served_agents`/`agents` member, no tenant, no other
+  profile's name or URL. The only thing a stranger learns is what the port already tells them:
+  there is a Hermes A2A agent here and it wants a bearer token. A caller's granted list stays where
+  it belongs — `GET /` for an authenticated peer.
+- **Per-agent cards stay grant-scoped.** `/<slug>/.well-known/…` on a route that is not granted is
+  a 404, byte-identical to a slug that is not served; the public root card is never substituted for
+  it.
+- **Every RPC stays grant-gated**, including on the root route: the card is readable, the route is
+  not callable (`POST /` without a root grant is still `-32601 method not found`).
+
+Denial accounting is unchanged: an ungranted per-agent card read is a real denial (counter + audit
+line), the root card is discovery and is neither. Code: `_ROOT_CARD_PATHS` and the branch at the top
+of `A2ARequestHandler.do_GET`; tests live in `tests/plugins/test_a2a_grants.py::TestDiscovery`.
 
 ## Observability
 
@@ -549,8 +577,9 @@ Grants (`tests/plugins/test_a2a_grants.py`, plus additions to `test_a2a_plugin.p
 3. Defaults: no `peers`, no env ⇒ `default_grants`; no `default_grants` ⇒ empty; localhost-only ⇒
    gate not consulted.
 4. Route gate: granted prefix ⇒ 200; ungranted prefix on `POST` ⇒ HTTP 200 + `-32601`
-   `method not found: <method>`; ungranted `GET` ⇒ 404 `{"error":"not found"}`; ungranted
-   `/.well-known/agent-card.json` ⇒ 404 (not the root card); raw `/metrics` and `/health` ⇒ 200 for
+   `method not found: <method>`; ungranted `GET` ⇒ 404 `{"error":"not found"}`; an ungranted
+   **per-agent** `/.well-known/agent-card.json` ⇒ 404 (not the root card) while the root card
+   itself is 200 for every caller (Discovery amendment); raw `/metrics` and `/health` ⇒ 200 for
    an all-denied caller; identical bytes to the same request against a slug that does not exist in
    `extra.agents`.
 5. Discovery: `GET /` `served_agents` excludes ungranted slugs for that identity and includes them

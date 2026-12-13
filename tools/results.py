@@ -39,8 +39,10 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path, PurePath
 from typing import Any, Dict, NamedTuple
 
+import hermes_constants
 from agent.model_metadata import CHARS_PER_TOKEN
 from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import hermes_home_key
@@ -527,28 +529,33 @@ def _archive_backend() -> str | None:
     return backend if backend == "local" or backend in _ARCHIVE_PUBLISHING_BACKENDS else None
 
 
-def _backend_reads_host_files() -> bool:
-    """True only on the ``local`` backend (outside a hosted scope): the one place a host path is the model's."""
-    return _archive_backend() == "local"
+class _ArchiveScope(NamedTuple):
+    """Reuse the active backend and profile paths within one synchronous archive batch only."""
+    backend: str | None
+    home: Path
+    display: str
 
 
-def _archive_stub_path(host_path: str) -> str:
+def _archive_scope() -> _ArchiveScope:
+    home = hermes_constants.get_hermes_home()
+    return _ArchiveScope(_archive_backend(), home, PurePath(hermes_constants.display_hermes_home(home)).as_posix())
+
+
+def _archive_stub_path(host_path: str, scope: _ArchiveScope | None = None) -> str:
     """Where the model's ``read_file`` finds the archive at *host_path*: the ``~/``-relative display path on
     the local backend, else the mounted/synced path (``/root/.hermes/...`` or ``~/.hermes/...``). Always
     ``/``-separated, so the reference scan finds ``cache/pruned/<name>`` in either form."""
-    from pathlib import Path, PurePath
-
-    from hermes_constants import display_hermes_home, get_hermes_home
-
-    if _archive_backend() != "local":
+    scope = scope or _archive_scope()
+    if scope.backend != "local":
         from terminal_backends.credential_files import to_agent_visible_cache_path
 
         return to_agent_visible_cache_path(host_path)
-    rel = Path(host_path).relative_to(get_hermes_home())
-    return f"{PurePath(display_hermes_home()).as_posix()}/{rel.as_posix()}"
+    rel = Path(host_path).relative_to(scope.home)
+    return f"{scope.display}/{rel.as_posix()}"
 
 
-def write_pruned_original(content: str, session_id: str, tool_name: str, tool_call_id: str) -> tuple[str, str] | None:
+def write_pruned_original(content: str, session_id: str, tool_name: str, tool_call_id: str,
+                          scope: _ArchiveScope | None = None) -> tuple[str, str] | None:
     """Archive one tool result's full original before the proactive prune shortens it.
 
     Writes ``$HERMES_HOME/cache/pruned/<session>_<UTC stamp>_<tool>_<short id>.<json|txt>`` (``.json``
@@ -563,21 +570,21 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
         ext = "json"
     except ValueError:
         ext = "txt"
-    from hermes_constants import get_hermes_home
-    if _archive_backend() is None:
+    scope = scope or _archive_scope()
+    if scope.backend is None:
         return None
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     short_id = hashlib.sha256(str(tool_call_id or "").encode("utf-8")).hexdigest()[:8]
-    archive_dir = get_hermes_home() / PRUNED_SUBDIR
+    archive_dir = scope.home / PRUNED_SUBDIR
     # Resumed histories can repeat a tool_call_id: suffix until the name is free, then create exclusively.
     filename = next(
         name for n in range(1_000)
         if not (archive_dir / (name := _safe_result_filename(
             f"{session_id}_{stamp}_{tool_name}_{short_id}" + (f"_{n}" if n else ""), ext))).exists())
     host_path = str(archive_dir / filename)
-    if _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True) is None:
+    if _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True) != host_path:
         return None
-    return host_path, _archive_stub_path(host_path)
+    return host_path, _archive_stub_path(host_path, scope)
 
 
 # ── Archive-before-stub: compaction / proactive-prune originals under cache/pruned/ ──
@@ -607,7 +614,7 @@ def _with_pointer(content: Any, display_path: str) -> Any:
     return f"{head}{pointer}{sep}{rule}"
 
 
-def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
+def _readback_archive_path(tool_name: str, tool_args: str, scope: _ArchiveScope | None = None) -> str | None:
     """The stub path of the archive a ``read_file`` call read back, or None.
 
     Only when the call's ``path`` is absolute (after ``~``) and names an existing file directly inside
@@ -616,25 +623,25 @@ def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
     (a look-alike elsewhere, a missing file, a relative path, a sandboxed backend) takes the usual path."""
     if tool_name != "read_file":
         return None
-    from pathlib import Path, PurePath
-
     from agent.context_compressor import _json_dict
-    from hermes_constants import display_hermes_home, get_hermes_home
 
     path = _json_dict(tool_args).get("path")
-    if not isinstance(path, str) or not path or not _backend_reads_host_files():
+    if not isinstance(path, str) or not path:
+        return None
+    scope = scope or _archive_scope()
+    if scope.backend != "local":
         return None
     try:
         candidate = Path(os.path.expanduser(path))
         if not candidate.is_absolute():
             return None
         candidate = candidate.resolve()
-        if (candidate.parent != (get_hermes_home() / PRUNED_SUBDIR).resolve() or not candidate.is_file()
+        if (candidate.parent != (scope.home / PRUNED_SUBDIR).resolve() or not candidate.is_file()
                 or not _ARCHIVE_NAME_RE.fullmatch(candidate.name)):
             return None
     except (OSError, ValueError, RuntimeError):  # unreadable path, embedded NUL, symlink loop
         return None
-    return f"{PurePath(display_hermes_home()).as_posix()}/{PRUNED_SUBDIR}/{candidate.name}"
+    return f"{scope.display}/{PRUNED_SUBDIR}/{candidate.name}"
 
 
 def _calls_for_rows(messages: list[dict[str, Any]]) -> list[tuple[str, str]]:
@@ -665,6 +672,7 @@ def archive_pruned_originals(
     """
     call_at = _calls_for_rows(messages)
     rows, written, reverted = list(pruned), [], 0
+    scope: _ArchiveScope | None = None  # resolved on the first row that needs it
     for i, (original, replacement) in enumerate(zip(messages, pruned)):
         if (not isinstance(original, dict) or original.get("role") != "tool"
                 or not isinstance(replacement, dict) or replacement.get("content") == original.get("content")):
@@ -675,10 +683,11 @@ def archive_pruned_originals(
         text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
         call_id = str(original.get("tool_call_id") or "")
         tool_name, tool_args = call_at[i]
-        if (read_back := _readback_archive_path(tool_name, tool_args)) is not None:
+        scope = scope or _archive_scope()
+        if (read_back := _readback_archive_path(tool_name, tool_args, scope)) is not None:
             rows[i] = {**replacement, "content": _with_pointer(replacement.get("content"), read_back)}
             continue
-        archived = write_pruned_original(text, session_id or "session", tool_name, call_id)
+        archived = write_pruned_original(text, session_id or "session", tool_name, call_id, scope)
         if archived is None:
             rows[i], reverted = dict(original), reverted + 1
             continue
@@ -729,14 +738,12 @@ def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str
     deterministic list to append to the committed summary; ``""`` when none. The generated summary may drop
     a pointer: this list keeps the model's recovery path, and the reference the retention sweep reads,
     whatever the summarizer wrote."""
-    from hermes_constants import get_hermes_home
-
     missing = named - pruned_archive_refs(kept)
     if not missing:
         return ""
-    home = get_hermes_home()
+    scope = _archive_scope()
     return "\n\n" + ARCHIVE_LIST_HEADING + "".join(
-        f"\n- {_archive_stub_path(str(home / ref))}" for ref in sorted(missing))
+        f"\n- {_archive_stub_path(str(scope.home / ref), scope)}" for ref in sorted(missing))
 
 
 def discard_archives(paths: list[str]) -> None:

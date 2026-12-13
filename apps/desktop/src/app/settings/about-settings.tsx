@@ -326,12 +326,15 @@ function GatewayVersionRow({ version }: { version: DesktopVersionInfo | null }):
     (value): value is string => !!value && value !== 'unknown'
   )
   const lead = reported ? `v${shortVersion(reported)}` : ''
+  // Named like every machine row below it; a window with no saved row keeps the generic title.
+  const machineId = useWindowMachineId()
+  const label = useStore($connectionsRegistry)?.connections.find(row => row.id === machineId)?.label
 
   return (
     <ListRow
       action={<UpdateRowAction canCheck target="backend" />}
       description={statusDescription(lead, view, lastChecked)}
-      title={pages.about.connectedMachine}
+      title={label || pages.about.connectedMachine}
     />
   )
 }

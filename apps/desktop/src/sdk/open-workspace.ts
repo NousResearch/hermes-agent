@@ -8,11 +8,7 @@ import { registry } from '@/contrib/registry'
 import type { PluginWorkspaceOptions } from '@/contrib/types'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $portalShell } from '@/store/shell-variant'
-import {
-  prepareRegisteredToolPanel,
-  registerToolPanelPane,
-  unregisterToolPanelPane
-} from '@/store/tool-panel-panes'
+import { prepareRegisteredToolPanel, registerToolPanelPane, unregisterToolPanelPane } from '@/store/tool-panel-panes'
 
 /** Open (or re-front) a plugin-rendered workspace tile, or dock it into the redesign's right-hand
  *  tool panel when `surface === 'tool-panel'` (HADESK-194). */

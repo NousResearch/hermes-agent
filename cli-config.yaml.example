@@ -2107,6 +2107,14 @@ display:
   #   all:     Running output updates + final raw-output message
   background_process_notifications: concise
 
+  # Hold a background-completion wake turn (delegate_task result, finished
+  # background process) until this many seconds have passed since the last
+  # reply in the same chat, so the two turns do not land back-to-back and hide
+  # the earlier reply in Desktop (#166435). 0 = off (deliver immediately).
+  completion_settle_seconds: 0
+  # Longest one completion can be held while replies keep coming.
+  completion_settle_cap_seconds: 120
+
 
   # Play terminal bell when agent finishes a response.
   # Useful for long-running tasks — your terminal will ding when the agent is done.

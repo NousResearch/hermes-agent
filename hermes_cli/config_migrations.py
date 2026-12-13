@@ -11,6 +11,7 @@ import contextvars
 import copy
 import functools
 import logging
+import os
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -1165,6 +1166,40 @@ def migration_due(current_ver: int, latest_ver: int) -> bool:
     return migration_due_for_doc(_cfg().read_raw_config_readonly(), current_ver, latest_ver)
 
 
+def prepare_readonly_home_for_migration_lock(cfg_path: Any) -> bool:
+    """Return whether ``migrate_config`` can acquire ``_path_write_lock(cfg_path, "config")``.
+
+    When *cfg_path* lives inside a ``0o555`` home directory, probes read-only first: if the pass
+    will queue deferred effects (which ``finish_migration_effects`` would secure the directory for
+    anyway), secures the directory *now* so ``_path_write_lock`` can be held across the real
+    read -> migrate -> effects -> commit cycle with no race window. Leaves a ``0o555`` home with
+    no effects untouched so deliberately read-only write-failure paths still fail closed.
+    """
+    cfg = _cfg()
+    if not (cfg.supports_file_tooling() and cfg.config_exists(cfg_path) and cfg_path.parent.is_dir()):
+        return False
+    if os.access(cfg_path.parent, os.W_OK):
+        return True
+    probe_stamp, probe_latest = cfg.read_config_version_stamp(raise_on_parse_error=True)
+    probe_orig = cfg.read_raw_config()
+    if not isinstance(probe_orig, cfg.FailedConfigRead):
+        probe_effects: list[QueuedEffect] = []
+        _execute_migration_pass(
+            probe_orig,
+            0 if probe_stamp is None else probe_stamp,
+            probe_latest,
+            has_explicit_version=probe_stamp is not None,
+            unreadable=False,
+            read_error=None,
+            results={"env_added": [], "config_added": [], "warnings": []},
+            effects=probe_effects,
+            quiet=True,
+        )
+        if probe_effects:
+            cfg._secure_dir(cfg_path.parent)
+    return os.access(cfg_path.parent, os.W_OK)
+
+
 def compute_migration_stamp(
     current_ver: int,
     latest_ver: int,
@@ -1220,7 +1255,7 @@ def _execute_migration_pass(
                 results["failed_step"] = next((ver for ver, _ in MIGRATIONS if ver > current_ver), latest_ver)
                 results["failed_warning"] = refused_reason
         else:
-            config = _run_migrations_upto(
+            config = run_migrations(
                 current_ver,
                 results,
                 quiet,
@@ -1307,18 +1342,25 @@ def plan_migrations(
     )
 
 
-def _run_migrations_upto(
-    current_ver: int,
-    results: dict[str, Any],
-    quiet: bool,
-    *,
-    config: dict[str, Any],
-    effects: list[QueuedEffect],
-    unversioned: bool = False,
-    config_only: bool = False,
-    stop_at_failure: bool = True,
-    max_version: Optional[int] = None,
-) -> dict[str, Any]:
+def _bind_step_effects(step_effects: list[QueuedEffect], results: dict[str, Any]) -> list[QueuedEffect]:
+    return [
+        BoundMigrationEffect(eff, results) if isinstance(eff, MigrationEffect) else eff
+        for eff in step_effects
+    ]
+
+
+def run_migrations(
+    current_ver: int, results: dict[str, Any], quiet: bool, *, config: dict[str, Any],
+    effects: list[QueuedEffect], unversioned: bool = False,
+    config_only: bool = False, stop_at_failure: bool = True,
+    max_version: Optional[int] = None) -> dict[str, Any]:
+    """Transform private per-step copies of *config* (the caller's own copy, never mutated);
+    return the last successful document.
+
+    Effects are queued (bound to *results* so both ``finish_migration_effects(effects, results)``
+    and legacy ``for effect in effects: effect()`` loops update *results*) before the write.
+    The first failed version is recorded in results["failed_step"].
+    """
     working = config
     token = _CONFIG_ONLY.set(config_only)
     try:
@@ -1353,10 +1395,7 @@ def _run_migrations_upto(
                 if not quiet:
                     step_effects.clear()
                     _print(f"  ⚠ {warning}")
-                    effects.extend(
-                        BoundMigrationEffect(eff, results) if isinstance(eff, MigrationEffect) else eff
-                        for eff in step_effects
-                    )
+                    effects.extend(_bind_step_effects(step_effects, results))
                 if "failed_step" not in results:
                     results["failed_step"] = target_ver
                     results["failed_warning"] = warning
@@ -1364,36 +1403,10 @@ def _run_migrations_upto(
                     break
             else:
                 working = candidate
-                effects.extend(
-                    BoundMigrationEffect(eff, results) if isinstance(eff, MigrationEffect) else eff
-                    for eff in step_effects
-                )
+                effects.extend(_bind_step_effects(step_effects, results))
             finally:
                 _KEPT.reset(kept_token)
                 _EFFECTS.reset(effect_token)
         return working
     finally:
         _CONFIG_ONLY.reset(token)
-
-
-def run_migrations(
-    current_ver: int, results: dict[str, Any], quiet: bool, *, config: dict[str, Any],
-    effects: list[QueuedEffect], unversioned: bool = False,
-    config_only: bool = False, stop_at_failure: bool = True) -> dict[str, Any]:
-    """Transform private per-step copies of *config* (the caller's own copy, never mutated);
-    return the last successful document.
-
-    Effects are queued (bound to *results* so both ``finish_migration_effects(effects, results)``
-    and legacy ``for effect in effects: effect()`` loops update *results*) before the write.
-    The first failed version is recorded in results["failed_step"].
-    """
-    return _run_migrations_upto(
-        current_ver,
-        results,
-        quiet,
-        config=config,
-        effects=effects,
-        unversioned=unversioned,
-        config_only=config_only,
-        stop_at_failure=stop_at_failure,
-    )

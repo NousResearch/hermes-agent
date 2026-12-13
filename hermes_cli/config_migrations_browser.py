@@ -19,6 +19,16 @@ _AGENT_BROWSER_ENV_KEYS = (
 )
 
 
+def _normalize_agent_browser_env(values: dict[str, str]) -> dict[str, str]:
+    found = {}
+    for name, _key in _AGENT_BROWSER_ENV_KEYS:
+        raw = values.get(name)
+        value = "" if raw is None else str(raw).strip()
+        if value:
+            found[name] = value
+    return found
+
+
 def _agent_browser_env(home) -> dict[str, str]:
     """AGENT_BROWSER_* as *home* set them: its dotenv layers, then the process env for the launch home
     only (a served profile's env is the launch profile's, not its own)."""
@@ -27,12 +37,11 @@ def _agent_browser_env(home) -> dict[str, str]:
 
     dotenv = resolve_home_dotenv(home)
     launch = hermes_home_key(home) == hermes_home_key(get_routing_process_hermes_home())
-    found = {}
-    for name, _key in _AGENT_BROWSER_ENV_KEYS:
-        value = (dotenv.get(name) or (os.environ.get(name) if launch else None) or "").strip()
-        if value:
-            found[name] = value
-    return found
+    merged = {
+        name: (dotenv.get(name) or (os.environ.get(name) if launch else None) or "")
+        for name, _key in _AGENT_BROWSER_ENV_KEYS
+    }
+    return _normalize_agent_browser_env(merged)
 
 
 def _inside_pm_store(value: str) -> bool:
@@ -103,11 +112,7 @@ def move_agent_browser_env(home, browser: dict, *, env_values: dict[str, str] | 
     value that already won over them (:func:`_config_decided`). Returns the ``NAME → browser.key`` moves and
     the notes for a relative profile pinned to an absolute directory, which the user must read."""
     moved, pinned = [], []
-    source = _agent_browser_env(home) if env_values is None else {
-        name: str(env_values[name]).strip()
-        for name, _ in _AGENT_BROWSER_ENV_KEYS
-        if name in env_values and str(env_values[name]).strip()
-    }
+    source = _agent_browser_env(home) if env_values is None else _normalize_agent_browser_env(env_values)
     for name, value in source.items():
         key = dict(_AGENT_BROWSER_ENV_KEYS)[name]
         if _config_decided(key, browser.get(key)):

@@ -176,7 +176,7 @@ def _apply_remove_env_if_equals(effect: RemoveEnvIfEquals) -> None:
 
 def apply_migration_effect(effect: QueuedEffect, results: dict[str, Any]) -> None:
     """Execute one declarative :data:`MigrationEffect` (bound or plain) or legacy callable."""
-    target = effect.effect if isinstance(effect, BoundMigrationEffect) else effect
+    target = unwrap_migration_effect(effect)
     if isinstance(target, PrintNotice):
         builtins.print(target.message)
     elif isinstance(target, ClearEnv):

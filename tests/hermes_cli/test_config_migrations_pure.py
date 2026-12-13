@@ -283,3 +283,51 @@ def test_migrate_config_serializes_with_path_write_lock_and_skips_missing_config
     data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     assert data["_config_version"] == latest
     assert data["display"]["skin"] == "noir"
+
+
+def test_readonly_home_with_effects_acquires_config_lock_before_commit_read(tmp_path, monkeypatch):
+    """A 0555 home with deferred effects is secured and locked BEFORE reading the document to commit."""
+    import os
+
+    if os.name == "nt" or os.geteuid() == 0:
+        return
+    home = tmp_path / "ro-home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("_config_version: 30\n", encoding="utf-8")
+    (home / ".env").write_text("TERMINAL_VERCEL_RUNTIME=node24\n", encoding="utf-8")
+
+    config_lock_depth = 0
+    depth_at_commit_read: list[int] = []
+    real_lock = cfg._path_write_lock
+    real_commit = cfg.read_raw_config
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def spy_lock(target_path, label="environment"):
+        nonlocal config_lock_depth
+        with real_lock(target_path, label):
+            if label == "config":
+                config_lock_depth += 1
+            try:
+                yield
+            finally:
+                if label == "config":
+                    config_lock_depth -= 1
+
+    def spy_read_raw():
+        depth_at_commit_read.append(config_lock_depth)
+        return real_commit()
+
+    monkeypatch.setattr(cfg, "_path_write_lock", spy_lock)
+    monkeypatch.setattr(cfg, "read_raw_config", spy_read_raw)
+    os.chmod(home, 0o555)
+    try:
+        cfg.migrate_config(interactive=False, quiet=True)
+    finally:
+        os.chmod(home, 0o755)
+
+    # Probe read happened unlocked (0); the real commit read ran under the outer "config" lock (>= 1).
+    assert depth_at_commit_read[-1] >= 1
+    assert "TERMINAL_VERCEL_RUNTIME=node24" not in (home / ".env").read_text(encoding="utf-8")

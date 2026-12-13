@@ -14,7 +14,9 @@ import subprocess
 import sys
 import time
 
-from agent.managed_worker import ACTIVITY_FRAME, accept_result, activity_interval, encode_frame, read_frame
+from agent.managed_worker import (
+    ACTIVITY_FRAME, MCP_DISCOVERY_TIMEOUT, accept_result, activity_interval, encode_frame, read_frame,
+)
 from gateway.session_worker_reservation import owner_worker_subject, reserve_admission_worker
 from persistence.core.errors import AuthorityRefusal
 
@@ -746,8 +748,9 @@ async def execute_managed(authority, ref, row, policy):
             with authority.sessions[ref.session_id].event_stream.lock:
                 if _prompt_frame(authority, ref, row, worker, frame):
                     continue
-            if frame == {'type': 'error', 'reason': 'managed_worker_failed'}:
-                raise AuthorityRefusal('managed_worker_failed')
+            if frame in ({'type': 'error', 'reason': 'managed_worker_failed'},
+                         {'type': 'error', 'reason': MCP_DISCOVERY_TIMEOUT}):
+                raise AuthorityRefusal(frame['reason'])
             kind = frame.get('type')
             if kind == 'ready' and set(frame) == {'type', 'pid'} and frame['pid'] == scope['pid']:
                 continue

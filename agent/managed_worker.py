@@ -366,6 +366,13 @@ def outbox_dir(home, execution_id):
     return Path(home) / 'worker-outboxes' / name
 
 
+MCP_DISCOVERY_TIMEOUT = 'mcp_discovery_timeout'
+
+
+class _MCPDiscoveryTimeout(TimeoutError):
+    """MCP discovery timed out before a task could execute."""
+
+
 def discover_profile_mcp(policy):
     """The owner's MCP registry never crosses into this fresh interpreter; connect the profile's
     configured servers here, filtered to the frozen toolset selection, before tool discovery snapshots
@@ -373,7 +380,10 @@ def discover_profile_mcp(policy):
     from tools.mcp.auth import suppress_interactive_oauth
     from tools.mcp.manager import discover_mcp_tools
     with suppress_interactive_oauth():
-        discover_mcp_tools(allowed_mcp_names=list(policy.toolsets))
+        try:
+            discover_mcp_tools(allowed_mcp_names=list(policy.toolsets))
+        except TimeoutError as exc:
+            raise _MCPDiscoveryTimeout from exc
 
 
 def retire_agent(agent):
@@ -585,10 +595,11 @@ def main():
         controls_in = _claim_stdin_control()
         frame = validate_bootstrap(read_frame(controls_in))
         execute(frame, channel, controls_in)
-    except Exception:
+    except Exception as exc:
         # Runtime exceptions can contain credentials; the owner gets no raw traceback.
         logger.exception('managed worker failed')
-        channel.send('error', reason='managed_worker_failed')
+        reason = MCP_DISCOVERY_TIMEOUT if isinstance(exc, _MCPDiscoveryTimeout) else 'managed_worker_failed'
+        channel.send('error', reason=reason)
         return 1
     finally:
         channel.stream.close()

@@ -43,6 +43,8 @@ def test_a_run_owns_its_tree_and_slots_until_down(tmp_path: Path):
         with pytest.raises(SystemExit, match="run t0 is live"):
             rig.up([rig.Named("head", "HEAD")], [], None)
         assert (slot / "README.md").read_text(encoding="utf-8") == "the live run's edit"
+        # Refs that slug alike still get trees of their own.
+        assert rig._machine_slot(rig.Named("a", "feature/foo")) != rig._machine_slot(rig.Named("b", "feature-foo"))
 
         result = rig.down(run)
 

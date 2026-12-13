@@ -18,7 +18,9 @@ REDESIGN = ("document.documentElement.dataset.shell === 'portal' && "
             "!!document.querySelector('[data-slot=\"global-nav\"]')")
 CLICKABLE = "button,[role=button],a,[role=switch],[role=menuitem],[role=menuitemradio],[role=option],[role=tab],[role=link]"
 # First-run surfaces a fresh rig home can show over the shell, in the order they appear.
-FIRST_RUN_BUTTONS = ("I'll choose a provider later", "Make it yours", "Let's get to work", "No thanks")
+# Matched case- and apostrophe-insensitively (the app renders curly quotes: "Let’s get to work").
+FIRST_RUN_BUTTONS = ("I'll choose a provider later", "Make it yours", "Let's get to work", "Look around", "No thanks")
+_FOLD = ".trim().toLowerCase().replace(/[\u2018\u2019\u02bc]/g, \"'\")"
 
 
 class Leg:
@@ -118,15 +120,18 @@ class Leg:
         time.sleep(1.5)
 
     def dismiss_first_run(self, rounds: int = 4) -> None:
-        """Click through first-run cards a fresh home shows (onboarding, welcome, usage stats)."""
-        for _ in range(rounds):
-            labels = self.eval(f"""(() => {{ const want = {json.dumps([b.lower() for b in FIRST_RUN_BUTTONS])};
+        """Click through first-run cards a fresh home shows (onboarding, welcome, usage stats)
+        until none is left; fails rather than letting a scenario shoot a card over the page."""
+        want = json.dumps(FIRST_RUN_BUTTONS)
+        for _ in range(rounds + 1):
+            labels = self.eval(f"""(() => {{ const want = {want}.map(t => t{_FOLD});
                 return [...document.querySelectorAll('button')].filter(e => e.getBoundingClientRect().width > 0)
-                  .map(e => e.innerText.trim().toLowerCase()).filter(t => want.includes(t)) }})()""")
+                  .map(e => e.innerText.trim()).filter(t => want.includes(t{_FOLD})) }})()""")
             if not labels:
                 return
-            self.click(labels[0])
+            self.click(labels[0])  # the rendered text, so click()'s exact match finds it
             time.sleep(1.0)
+        raise RuntimeError(f"[{self.name}] first-run cards still open after {rounds} clicks: {labels}")
 
     def record(self, key: str, value: object) -> None:
         self.records[key] = value

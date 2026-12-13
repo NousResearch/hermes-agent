@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 import shutil
@@ -125,7 +126,10 @@ def _leg_slot(leg: Named) -> str:
 
 
 def _machine_slot(machine: Named) -> str:
-    return f"machine-{paths.slug(machine.spec)}"
+    """Readable ref plus a hash of the exact ref: ``feature/foo`` and ``feature-foo`` slug
+    alike, and two refs sharing a tree would run one ref under both machines' records."""
+    digest = hashlib.sha256(machine.spec.encode()).hexdigest()[:8]
+    return f"machine-{paths.slug(machine.spec)}-{digest}"
 
 
 def _claim_slots(stack: ExitStack, legs: list[Named], machines: list[Named]) -> None:
@@ -249,6 +253,9 @@ def _assign_ports(run: Run) -> None:
 
 
 def up(legs: list[Named], machines: list[Named], machine_python: str | None) -> Run:
+    names = [paths.slug(leg.label) for leg in legs]
+    if len(set(names)) != len(names):
+        raise SystemExit(f"leg labels must stay distinct once slugged (slot, shots): {names}")
     run_id = secrets.token_hex(3)
     run = Run(run_id, {"run": run_id, "created": time.time(), "procs": [], "legs": [], "machines": [], "ports": [],
                        "timings": {}})

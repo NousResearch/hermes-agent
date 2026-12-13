@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER, KANBAN_ENV_KEYS
 from hermes_cli._subprocess_compat import (
     _WINDOWS_GATEWAY_BREAKAWAY_ENV,
     windows_detach_popen_kwargs,
@@ -44,6 +45,12 @@ SUPERVISOR_MARKER_ENV = (
 )
 
 
+_KANBAN_PINS = (
+    *KANBAN_ENV_KEYS, "HERMES_KANBAN_WORKSPACE", "HERMES_KANBAN_BRANCH", "HERMES_KANBAN_CLAIM_TTL_SECONDS",
+    "HERMES_KANBAN_DB", "HERMES_KANBAN_WORKSPACES_ROOT", "HERMES_KANBAN_BOARD",
+)
+
+
 # One launch's policy and pins, never the shared daemon's: hook consent would become daemon-lifetime
 # auto-approval for messaging/cron, and a Kanban worker's or terminal's pins would retarget every later
 # session's board, cwd and source. The behaviour values main's CLI read per process (ephemeral prompt,
@@ -52,15 +59,20 @@ SUPERVISOR_MARKER_ENV = (
 DAEMON_STRIPPED_ENV = (
     "HERMES_PROFILE", "HERMES_YOLO_MODE", "HERMES_IGNORE_RULES", "HERMES_SAFE_MODE",
     "HERMES_IGNORE_USER_CONFIG", "HERMES_ACCEPT_HOOKS", "HERMES_SESSION_SOURCE", "TERMINAL_CWD",
-    "HERMES_KANBAN_TASK", "HERMES_KANBAN_WORKSPACE", "HERMES_KANBAN_BRANCH", "HERMES_KANBAN_RUN_ID",
-    "HERMES_KANBAN_CLAIM_LOCK", "HERMES_KANBAN_CLAIM_TTL_SECONDS", "HERMES_KANBAN_GOAL_MODE",
-    "HERMES_KANBAN_GOAL_MAX_TURNS", "HERMES_KANBAN_DB", "HERMES_KANBAN_WORKSPACES_ROOT",
-    "HERMES_KANBAN_BOARD", "HERMES_TENANT", "HERMES_SESSION_SOURCE_EXPLICIT", "HERMES_TURN_AUTHOR",
+    *_KANBAN_PINS, "HERMES_TENANT", "HERMES_SESSION_SOURCE_EXPLICIT", "HERMES_TURN_AUTHOR",
     # Human-presence/one-shot markers: inherited, every messaging/cron turn would read as attended or -q.
     "HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_SINGLE_QUERY_SESSION",
     "HERMES_EPHEMERAL_SYSTEM_PROMPT", "HERMES_PREFILL_MESSAGES_FILE", "HERMES_INFERENCE_PROVIDER",
     "HERMES_ENABLE_PROJECT_PLUGINS", "HERMES_TUI_CLIENT_ENV", "HERMES_SERVE_HEADLESS", *SUPERVISOR_MARKER_ENV,
 )
+
+
+def clear_gateway_worker_context() -> None:
+    """A detached gateway serves independent sessions after the launching worker exits."""
+    for key in (*_KANBAN_PINS, "HERMES_KANBAN_WORKTREE", DELEGATED_CHILD_ENV_MARKER):
+        os.environ.pop(key, None)
+    if os.environ.get("HERMES_SESSION_SOURCE") == "kanban":
+        del os.environ["HERMES_SESSION_SOURCE"]
 
 
 def strip_supervisor_markers(env: dict) -> dict:

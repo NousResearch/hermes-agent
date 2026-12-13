@@ -16,6 +16,71 @@ from hermes_cli import setup
 _BREAKAWAY_MARKER = "_HERMES_GATEWAY_BREAKAWAY"
 
 
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("detached", [True, False])
+@pytest.mark.parametrize("delegated", [True, False])
+def test_only_detached_gateway_drops_inherited_task(monkeypatch, tmp_path, detached, delegated):
+    """A logon, detached start or restart must not make the gateway own the caller's task."""
+    from agent.delegation_context import is_delegated_child_process_context, owned_kanban_task
+
+    class BootReached(Exception):
+        pass
+
+    def stop_before_start():
+        raise BootReached
+
+    monkeypatch.setattr(gateway.version_info, "prefetch_version_info", lambda: None)
+    monkeypatch.setattr("hermes_dir_acl.process_elevation", lambda: False)
+    monkeypatch.setattr(gateway, "_guard_official_docker_root_gateway", stop_before_start)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_GATEWAY_DETACHED", "1" if detached else "0")
+    monkeypatch.setenv("HERMES_SUPERVISED_CHILD", "1")
+    if delegated:
+        monkeypatch.setenv("HERMES_DELEGATED_CHILD_CONTEXT", str(tmp_path))
+    else:
+        monkeypatch.delenv("HERMES_DELEGATED_CHILD_CONTEXT", raising=False)
+    worker = {
+        "HERMES_KANBAN_TASK": "t_123", "HERMES_KANBAN_RUN_ID": "run-1", "HERMES_KANBAN_CLAIM_LOCK": "lock",
+        "HERMES_KANBAN_CLAIM_TTL_SECONDS": "60", "HERMES_KANBAN_GOAL_MODE": "1", "HERMES_KANBAN_GOAL_MAX_TURNS": "5",
+        "HERMES_KANBAN_BOARD": "one-board", "HERMES_KANBAN_DB": str(tmp_path / "board.db"),
+        "HERMES_KANBAN_WORKSPACES_ROOT": str(tmp_path), "HERMES_KANBAN_WORKSPACE": "project",
+        "HERMES_KANBAN_BRANCH": "work", "HERMES_KANBAN_WORKTREE": "worktree", "HERMES_SESSION_SOURCE": "kanban",
+    }
+    monkeypatch.setenv("HERMES_KANBAN_NOTE", "unrelated")
+    for key, value in worker.items():
+        monkeypatch.setenv(key, value)
+
+    with pytest.raises(BootReached):
+        gateway.run_gateway(replace=True)
+
+    assert is_delegated_child_process_context() == (delegated and not detached)
+    assert owned_kanban_task() == ("" if detached or delegated else "t_123")
+    assert {key: os.environ[key] for key in worker if key in os.environ} == ({} if detached else worker)
+    assert os.environ["HERMES_HOME"] == str(tmp_path)
+    assert os.environ["HERMES_SUPERVISED_CHILD"] == "1"
+    assert os.environ["HERMES_KANBAN_NOTE"] == "unrelated"
+
+
+@pytest.mark.platforms("windows")
+def test_restart_watcher_fallback_still_starts_a_detached_gateway(monkeypatch):
+    """Without interpreter normalization, the original argv must still boot a detached gateway."""
+    def unavailable(*args, **kwargs):
+        raise OSError("interpreter unavailable")
+
+    overlay = {}
+
+    def capture_watcher(pid, *, respawn_env_overlay, **kwargs):
+        overlay.update(respawn_env_overlay)
+        return "pass"
+
+    monkeypatch.setattr(gateway_windows, "windowless_gateway_restart_spec", unavailable)
+    monkeypatch.setattr(gateway, "watcher_source", capture_watcher)
+    monkeypatch.setattr(gateway.subprocess, "Popen", lambda *args, **kwargs: None)
+    argv = ["python.exe", "-m", "hermes_cli.main", "gateway", "run"]
+    assert gateway._spawn_gateway_restart_watcher(4242, argv, host=False)
+    assert overlay["HERMES_GATEWAY_DETACHED"] == "1"
+
+
 def test_exec_schtasks_decodes_ansi_output_under_utf8_mode(monkeypatch):
     """schtasks emits the ANSI code page even when Python runs in UTF-8 mode; a non-ASCII account
     path in the task XML must survive `_exec_schtasks` intact or `scheduled_task_drift` reports

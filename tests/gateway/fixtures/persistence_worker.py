@@ -7,6 +7,7 @@ import sys
 import psutil
 
 from hermes_cli.process_identity import worker_birth
+from tests.gateway.fixtures.wait_warnings import install as install_wait_warnings
 
 
 def writable_fds(home):
@@ -43,6 +44,7 @@ for line in sys.stdin:
         command = json.loads(line)
         if command['op'] == 'start':
             from agent import runtime_session_store as module
+            install_wait_warnings(command['warnings'])
             home = Path(command['home'])
             transport = module.WorkerRPC(home)
             scope = {'profile_id': str(home), 'session_id': command['session_id'],
@@ -84,6 +86,9 @@ for line in sys.stdin:
                 'writable_canonical_fds': writable_fds(home), 'canonical_opens': list(canonical_opens)}
         elif command['op'] == 'outage':
             store.retry_pending()  # clear the deliberate full-entry rejection
+            # The parent restarts the daemon inside our patience window (t_62260c49): announce
+            # that the next store call is about to block, so it spawns after we start waiting.
+            sys.stdout.write(json.dumps({'waiting': True}) + '\n'); sys.stdout.flush()
             failure = reason(lambda: store.record_auxiliary_usage(sid, 'compression', input_tokens=5, model='aux'))
             assert store.failure and store.journal['pending']
             output = {'pending': len(store.journal['pending']), 'failure': failure,

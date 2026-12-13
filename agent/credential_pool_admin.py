@@ -34,6 +34,17 @@ class CredentialPoolAdminMixin:
             self._replace_entry(entry, cleared)
             self._persist(status_cleared_ids=[cleared.id])
             return cleared
+    def set_extra(self, credential_id: str, **values: Any) -> Optional[PooledCredential]:
+        """Merge ``values`` into the target's ``extra`` and persist; None when no row has that id."""
+        with self._lock:
+            entry = self._find(lambda e: e.id == credential_id)
+            if entry is None:
+                return None
+            updated = replace(entry, extra={**entry.extra, **values})
+            self._replace_entry(entry, updated)
+            self._persist()
+            return updated
+
     def reset_statuses(self) -> int:
         """Clear exhaustion state on every entry. Returns how many were cleared.
 

@@ -58,7 +58,7 @@ def fallback_pool_api_key(provider_id: str, usable_secret: Callable[[str, Any, s
     from agent.credential_pool import load_pool
 
     source = f"credential_pool:{provider_id}"
-    try:
+    with contextlib.suppress(Exception):  # Pool discovery is best-effort; unreadable pools are not configured.
         pool = load_pool(provider_id)
         if pool and pool.has_credentials():
             entry = pool.peek()
@@ -71,8 +71,6 @@ def fallback_pool_api_key(provider_id: str, usable_secret: Callable[[str, Any, s
                 key = getattr(entry, "access_token", "") or getattr(entry, "runtime_api_key", "")
                 if value := usable_secret(provider_id, key, source):
                     return value, source
-    except Exception:  # Credential discovery is best-effort; unreadable pools are not configured.
-        pass
     return "", ""
 
 

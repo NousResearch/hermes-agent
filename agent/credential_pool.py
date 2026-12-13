@@ -1438,6 +1438,54 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     # ---- refresh -----------------------------------------------------------
 
+    def _codex_row_available(self, entry: PooledCredential) -> bool:
+        """A store-backed login must still exist with this generation and be usable."""
+        if self._store_seen is not None or entry.id in self._persisted_token_pairs:
+            rows = [r for r in read_credential_pool(self.provider) if r.get("id") == entry.id]
+            if len(rows) != 1:
+                return False
+            # As in _sync_entry_from_pool_store, an unchanged disk generation
+            # after a failed write-through must not displace our newer live pair.
+            pair = auth_mod._credential_token_pair(rows[0])
+            if pair != (entry.access_token, entry.refresh_token) and pair != self._persisted_token_pairs.get(entry.id):
+                return False
+            stored = PooledCredential.from_dict(self.provider, rows[0])
+            if stored.source != entry.source or stored.runtime_base_url != entry.runtime_base_url:
+                return False
+            if stored.last_status == STATUS_DEAD or (_exhausted_until(stored) or 0) > time.time():
+                return False
+        return entry.last_status != STATUS_DEAD and (_exhausted_until(entry) or 0) <= time.time()
+
+    def _recover_manual_codex(self, entry: PooledCredential, failed_key: Optional[str],
+                              allow_post: bool) -> Optional[PooledCredential]:
+        """Under the refresh lock, distinguish a peer rotation from a replacement login."""
+        original = failed_key or entry.access_token
+        owner = _codex_principal_identity(original)
+        synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
+        if synced.source != entry.source or synced.runtime_base_url != entry.runtime_base_url:
+            return None
+        if not self._codex_row_available(synced):
+            return None
+        changed = synced.access_token != original or synced.refresh_token != entry.refresh_token
+        if changed:
+            if owner is None:
+                return None
+            if synced.access_token:
+                if _codex_principal_identity(synced.access_token) != owner:
+                    return None
+                if synced.access_token != original and not self._entry_needs_refresh(synced):
+                    return synced
+        if not allow_post or not synced.refresh_token:
+            return None
+        result = self._refresh_entry_impl(synced, force=True, codex_owner=owner)
+        if result is None or not result.access_token or result.id != entry.id:
+            return None
+        if result.source != entry.source or result.runtime_base_url != entry.runtime_base_url:
+            return None
+        if not self._codex_row_available(result) or (owner and _codex_principal_identity(result.access_token) != owner):
+            return None
+        return result
+
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
                        allow_post: bool = True):
         if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token:
@@ -1457,6 +1505,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # on the rules below; an unchanged one lets a late 401 take the bearer a sibling already rotated in memory.
         with self._refresh_locked(self._single_use_refresh_lock_timeout()):
             if self.provider == "openai-codex":
+                if force and entry.source == "manual:device_code":
+                    return self._recover_manual_codex(entry, failed_key, allow_post)
                 synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
                 if synced is not entry and not force and not self._entry_needs_refresh(synced):
                     return synced
@@ -1620,7 +1670,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                            last_refresh=refreshed.get("last_refresh"))
         return self._post_outside_pool_lock(entry, post)
 
-    def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None):
+    def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
+                            codex_owner: Optional[tuple[str, str]] = None):
         if not self._store_can_save_rotation(entry):  # a spent single-use token must be saveable (#162931)
             return None
         # Single-use-token providers adopt fresher tokens from their store BEFORE spending the refresh_token; ``entry``
@@ -1631,6 +1682,11 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             elif self.provider in _TOKENS_SINGLETON_PROVIDERS:
                 entry = self._sync_entry_from_auth_store(entry)
                 updated = self._post_tokens_refresh(entry)
+                if codex_owner and _codex_principal_identity(updated.access_token) != codex_owner:
+                    # The grant has been spent. Do not publish the other principal's pair
+                    # or let a subsequent recovery exchange the consumed grant again.
+                    self._mark_dead_refresh_grant(entry, ValueError("Codex refresh changed principal"))
+                    return None
             elif (plugin_refresh := plugin_refresh_hook(self.provider)) is not None:
                 rotated = plugin_refresh(entry)
                 if not rotated:

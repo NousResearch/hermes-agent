@@ -663,6 +663,23 @@ class ClientLifecycleMixin:
     def _try_refresh_codex_client_credentials(self, *, force: bool = True) -> bool:
         if self.api_mode != "codex_responses" or self.provider not in {"openai-codex", "xai-oauth"}:
             return False
+        # A manual login belongs to the issuing row. Never ask the singleton
+        # resolver to choose (or force-refresh) an arbitrary pool fallback.
+        pool = getattr(self, "_credential_pool", None)
+        row_id = getattr(self, "_credential_pool_entry_id", None)
+        if (self.provider == "openai-codex" and row_id
+                and getattr(pool, "provider", None) == self.provider):
+            row = next((e for e in pool.entries() if e.id == row_id), None)
+            if row is None:
+                return False
+            if row.source == "manual:device_code":
+                # The normal 401 pool path owns the POST and its retry budget.
+                peer = pool.try_refresh_matching(
+                    credential_id=row_id, api_key_hint=self.api_key, allow_post=False)
+                if peer is None or (peer.runtime_base_url or self.base_url).rstrip("/") != self.base_url.rstrip("/"):
+                    return False
+                return self._adopt_openai_credentials(
+                    peer.access_token, self.base_url, reason="openai-codex_credential_refresh")
         # No silent account swap: a non-singleton credential (manual pool entry, explicit api_key=) must not be
         # replaced by the device_code singleton's tokens — the pool's reactive recovery owns that case.
         try:

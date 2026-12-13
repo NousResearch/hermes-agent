@@ -118,6 +118,35 @@ class TestQuerySessionListingOrder:
             db.close()
 
 
+class TestQuerySessionListingRichBranch:
+    """Without a persistence handle the listing goes through ``list_sessions_rich`` — the branch the
+    CLI browse (``_list_recent_sessions``, which passes the store positionally) actually takes. It
+    must rank by last activity too, not only the persistence path."""
+
+    class _RecordingStore:
+        def __init__(self, rows):
+            self.rows = rows
+            self.calls = []
+
+        def list_sessions_rich(self, **kwargs):
+            self.calls.append(kwargs)
+            return list(self.rows)
+
+    def test_browse_without_persistence_requests_last_active_order(self):
+        store = self._RecordingStore([{"id": "old_but_active", "title": "Continued today"}])
+        rows = query_session_listing(store, source="cli", include_unnamed=True)
+        assert [row["id"] for row in rows] == ["old_but_active"]
+        assert len(store.calls) == 1
+        assert store.calls[0]["order_by_last_active"] is True
+        assert store.calls[0]["source"] == "cli"
+
+    def test_explicit_order_by_last_active_false_is_ignored(self):
+        """Accepted for caller compatibility, but it no longer changes the order."""
+        store = self._RecordingStore([{"id": "sess", "title": "t"}])
+        query_session_listing(store, source="cli", include_unnamed=True, order_by_last_active=False)
+        assert store.calls[0]["order_by_last_active"] is True
+
+
 class TestFormatGatewaySessionListing:
 
 

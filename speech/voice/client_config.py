@@ -265,6 +265,13 @@ def resolve_client_voice_config(client_direct: bool = True) -> dict[str, Any]:
     # display-only live words (speech/transcription/preview.py).
     from speech.transcription.preview import preview_available
     from speech.transcription.streaming import streaming_available
+    # Whether this host can speak at all (the text_to_speech check_fn, passive): a Voice Chat call
+    # tells the user at call start instead of answering in text only, whatever the TTS wire.
+    from tools.tts_tool import check_tts_requirements
+    try:
+        out["tts"]["available"] = bool(check_tts_requirements())
+    except Exception:
+        logger.debug("TTS availability probe failed", exc_info=True)
     try:
         out["stt"]["streaming"] = streaming_available()
         out["stt"]["streaming_conversation"] = streaming_available(purpose="conversation")

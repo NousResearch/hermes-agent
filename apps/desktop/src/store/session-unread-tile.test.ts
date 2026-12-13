@@ -10,6 +10,7 @@ import { makeSessionInfo } from '../test/session-info'
 
 import * as session from './session'
 import * as states from './session-states'
+import * as unread from './session-unread'
 
 // The completed-unread dot is keyed on the FOCUSED session, not the selected
 // one. A tile is never $selectedStoredSessionId, so keying either half on the
@@ -101,6 +102,22 @@ describe('completed-unread dot follows the focused session', () => {
     tree.noteActiveTreeGroup('grp-main')
     session.setSessions([row(8)])
     expect(session.$unreadFinishedSessionIds.get()).toEqual(['tiled'])
+  })
+
+  it("leaves another profile's same-id chat unread while the focused tab belongs to its own owner", async () => {
+    const { session, tree } = await setup()
+    disposers.push(() => {
+      session.setSessions([])
+      states.$sessionTiles.set([])
+      unread.$sessionSeenCounts.set({})
+    })
+
+    states.$sessionTiles.set([{ id: 'tile-1', ownerProfile: 'beta', storedSessionId: 'tiled' } as never])
+    unread.$sessionSeenCounts.set({ alpha: { tiled: 3 } })
+    tree.noteActiveTreeGroup('grp-tile')
+    session.setSessions([makeSessionInfo({ id: 'tiled', message_count: 5, profile: 'alpha' })])
+
+    expect(unread.$sessionSeenCounts.get().alpha?.tiled).toBe(3)
   })
 
   it('marks the primary session when a tile has focus', async () => {

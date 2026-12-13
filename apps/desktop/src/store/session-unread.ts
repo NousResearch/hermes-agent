@@ -19,7 +19,9 @@ import {
   sessionMatchesStoredId,
   sessionPinId
 } from './session'
-import { $focusedStoredSessionId } from './session-focus'
+import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
+// Cycle (session-states imports this module): $sessionTiles is read only inside functions.
+import { $sessionTiles } from './session-states'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
 
 /**
@@ -169,6 +171,19 @@ const onScreenIds = (): string[] =>
   )
 
 const isOnScreen = (row: SessionInfo, ids: readonly string[]): boolean => ids.some(id => isSelected(row, id))
+
+/** The focused tab's own owner profile, when *id* is that tab and it names one: a same-id
+ *  session in another profile must not be acked in its place. */
+function focusedTileOwner(id: string): null | string {
+  if (!$focusedSessionIsTile.get() || $focusedStoredSessionId.get() !== id) {
+    return null
+  }
+
+  const tile = $sessionTiles.get().find(t => t.storedSessionId === id)
+  const owner = (tile?.ownerRoute?.targetProfile || tile?.ownerRoute?.profile || tile?.ownerProfile || '').trim()
+
+  return owner ? normalizeProfileKey(owner) : null
+}
 
 /** The persistence bucket a row belongs to — its OWN profile, never the live
  *  gateway's (the lists are routinely cross-profile). */
@@ -659,7 +674,7 @@ export function forgetSessionUnread(
 function ingestRows(rows: readonly SessionInfo[]): void {
   // Only the OWNING profile's row counts as on-screen: a same-id row in
   // another profile is a different session and keeps its unread gap.
-  const onScreen = onScreenIds().map(id => ({ id, profile: resolveSelectedOwnerProfile(id) }))
+  const onScreen = onScreenIds().map(id => ({ id, profile: focusedTileOwner(id) ?? resolveSelectedOwnerProfile(id) }))
   const seen = $sessionSeenCounts.get()
   let next: null | SeenCounts = null
 

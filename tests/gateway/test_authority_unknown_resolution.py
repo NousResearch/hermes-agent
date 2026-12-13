@@ -168,7 +168,7 @@ async def test_discard_and_its_transcript_boundary_commit_atomically_on_the_phys
 async def test_discarded_lost_turn_is_closed_and_never_merged_into_the_follower_request(tmp_path, monkeypatch):
     """Discard keeps the lost text visible for resending, but the next provider request must not
     glue it onto the follower (consecutive-user merge): it is closed like a failed turn."""
-    from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE
+    from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND
     from run_agent import AIAgent
     from tests.acp_adapter.test_failed_turn_closure import _LoopbackProvider
     monkeypatch.setenv('HERMES_DISABLE_PLUGINS', '1')
@@ -186,8 +186,9 @@ async def test_discarded_lost_turn_is_closed_and_never_merged_into_the_follower_
         assert reply['result']['outcome'] == 'interrupted', reply
         await authority.sessions['s'].task
         rows = [m for m in transcript_rows(db, 's') if m['role'] in ('user', 'assistant')]
-        assert [(m['role'], m['content']) for m in rows[:2]] == [
-            ('user', 'HEAD lost in restart'), ('assistant', PARTIAL_FAILED_TURN_NOTICE)]
+        assert [(m['role'], m['content']) for m in rows[:1]] == [('user', 'HEAD lost in restart')]
+        assert rows[1]["content"].startswith("This turn failed partway.")  # discarded turn: hedge
+        assert "Some actions may have already run" in rows[1]["content"]
         assert rows[1]['display_kind'] == FAILED_TURN_DISPLAY_KIND
         # The follower's real provider request, built from the live-replay transcript.
         history = [m for m in store.load_transcript('s') if m.get('content') != 'ACK_FOLLOWER'
@@ -200,7 +201,7 @@ async def test_discarded_lost_turn_is_closed_and_never_merged_into_the_follower_
         chat = [r for r in provider.requests if 'messages' in r]
         sent = [m for m in chat[0]['messages'] if m['role'] != 'system']
         assert [m['content'] for m in sent if m['role'] == 'user'] == ['HEAD lost in restart', 'FOLLOWER'], sent
-        assert sent[1] == {'role': 'assistant', 'content': PARTIAL_FAILED_TURN_NOTICE}
+        assert sent[1] == {'role': 'assistant', 'content': rows[1]['content']}  # boundary rides as written
     finally:
         provider.shutdown()
         await viewer.close()

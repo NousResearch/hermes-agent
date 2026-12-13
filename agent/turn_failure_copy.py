@@ -52,15 +52,32 @@ def stamp_failure(result: dict[str, Any], reason: str, retryable: bool) -> dict[
 
 # ---- failed-turn transcript boundary ----------------------------------------------------------
 # The Hermes-authored assistant row that closes a durable turn which ended without one. A
-# transcript boundary, NOT the model's answer: no provider/model error or refusal detail is
-# ever interpolated (that rides ``final_response``). Owned here so the core closer
-# (``agent/conversation_loop.py::run_conversation``) and the gateway's own writer
-# (``gateway/run_turn.py::_hmwa_close_failed_turn``) say the same thing.
+# transcript boundary, NOT the model's answer: it names what already ran and what actually
+# failed; raw provider error detail rides ``final_response`` and the boundary's
+# ``display_metadata``, never interpolated into the copy beyond the redacted ``Details:``
+# line. Owned here so the core closer (``agent/conversation_loop.py::run_conversation``) and
+# the gateway's own writer (``gateway/run_turn_persistence.py``) say the same thing.
+#
+# The two constants are TEMPLATES that emitters format at emission time — ``{scope}``,
+# ``{cause}``, ``{details}`` slots — read from this module's globals on every call (the
+# fleet's literal-reintroduction probe injects here). The pre-fix literals live under
+# LEGACY_* names for read-side matching of old boundary rows only and are never emitted:
+# a failed turn names its error and what ran, and a system-event turn's failure rides the
+# typed boundary row instead of a chat apology nobody can act on (kanban t_94caa26e).
 
 FAILED_TURN_NOTICE = (
-    "Your request was not processed. Send it again if you still want me to carry it out."
+    "This request failed before any action ran.{cause}{details}\n"
+    "Your message is preserved — send /retry to try it again."
 )
 PARTIAL_FAILED_TURN_NOTICE = (
+    "This turn failed partway.{scope}{cause}{details}"
+)
+# Pre-fix copy, kept only so ``untyped_failed_turn_display_kind`` can still recognize
+# boundary rows written before the fix. Never emitted (t_94caa26e).
+LEGACY_FAILED_TURN_NOTICE = (
+    "Your request was not processed. Send it again if you still want me to carry it out."
+)
+LEGACY_PARTIAL_FAILED_TURN_NOTICE = (
     "This turn did not complete. Some actions may already have run; verify their effects "
     "before resending."
 )
@@ -92,22 +109,105 @@ FAILED_TURN_DISPLAY_KIND = "failed_turn"
 
 def untyped_failed_turn_display_kind(role: Any, content: Any) -> Optional[str]:
     """``FAILED_TURN_DISPLAY_KIND`` for a boundary row persisted before the closers typed it
-    (exact notice text, so a real reply quoting it stays a reply); read-side only."""
+    (exact pre-fix notice text, so a real reply quoting it stays a reply); read-side only."""
     if role == "assistant" and isinstance(content, str) and content.strip() in (
-        FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE, AUTOMATION_INTERRUPTED_NOTICE,
+        LEGACY_FAILED_TURN_NOTICE, LEGACY_PARTIAL_FAILED_TURN_NOTICE, AUTOMATION_INTERRUPTED_NOTICE,
     ):
         return FAILED_TURN_DISPLAY_KIND
     return None
 
 
-def failed_turn_notice(turn_messages: Any) -> str:
-    """Boundary copy for a failed turn: never claim "not processed" when a tool may have run."""
+_BOUNDARY_DETAILS_MAX_CHARS = 300
+
+
+def failed_turn_boundary_copy(turn_messages: Any = None, result: Any = None, agent: Any = None,
+                              *, force_partial: bool = False) -> str:
+    """Boundary/reply copy for a failed turn: names what already ran and what actually failed.
+
+    The turn's own evidence picks the variant — a ``tool`` row (or an ``assistant`` tool_calls
+    row) in the turn slice means side effects may have committed, so the copy names the actions
+    that ran instead of inviting a blind resend. The classified ``failure_reason`` supplies the
+    cause clause and the result's error text a trailing force-redacted ``Details:`` line.
+    ``force_partial`` is the exception path's hedge: with no slice to inspect, tool state is
+    unknown, so the copy says so instead of guessing (and never claims "nothing ran").
+    """
+    result = result if isinstance(result, dict) else {}
+    tool_ran, action_names = _boundary_tool_evidence(turn_messages)
+    if force_partial or tool_ran:
+        template = PARTIAL_FAILED_TURN_NOTICE
+        scope = _boundary_scope(tool_ran, action_names)
+    else:
+        template = FAILED_TURN_NOTICE
+        scope = ""
+    try:
+        return template.format(scope=scope, cause=_boundary_cause(result, agent),
+                               details=_boundary_details(result))
+    except (KeyError, IndexError, ValueError):
+        # An injected or edited template with unexpected slots must not break the closer.
+        return template
+
+
+def _boundary_tool_evidence(turn_messages: Any) -> tuple[bool, list[str]]:
+    """``(a tool row / tool_calls row ran in this slice, the action names it can show)``."""
+    ran, names = False, []
     for row in turn_messages or ():
-        if isinstance(row, dict) and (
-            row.get("role") == "tool" or (row.get("role") == "assistant" and row.get("tool_calls"))
-        ):
-            return PARTIAL_FAILED_TURN_NOTICE
-    return FAILED_TURN_NOTICE
+        if not isinstance(row, dict):
+            continue
+        role = row.get("role")
+        if role == "tool":
+            ran = True
+        elif role == "assistant":
+            for call in row.get("tool_calls") or ():
+                ran = True
+                fn = call.get("function") if isinstance(call, dict) else None
+                name = fn.get("name") if isinstance(fn, dict) else None
+                if isinstance(name, str) and name.strip() and name not in names:
+                    names.append(name.strip())
+    return ran, names
+
+
+def _boundary_scope(tool_ran: bool, names: list[str]) -> str:
+    if not tool_ran:
+        # Exception path: no slice to inspect, so effects are unknown — say so, never "nothing ran".
+        return (" Some actions may have already run; their effects are unknown — check the "
+                "session history before resending.")
+    if not names:
+        return " Actions already ran — check their effects before resending."
+    shown = ", ".join(f"`{name}`" for name in names[:5])
+    return (f" Actions already ran: {shown}{' and others' if len(names) > 5 else ''}"
+            " — check their effects before resending.")
+
+
+def _boundary_cause(result: dict, agent: Any) -> str:
+    """`` The AI model service …`` sentence from the classified reason (+ label), else ``""``."""
+    reason = result.get("failure_reason")
+    gloss = failure_cause_gloss(reason) if reason else None
+    if not gloss:
+        return ""
+    provider = (getattr(agent, "provider", None) if agent is not None else None) or result.get("provider")
+    if provider:
+        try:
+            label = provider_label_for(provider)
+            if label:
+                gloss = f"{gloss} on {label}"
+        except Exception:
+            pass
+    return f" {gloss[0].upper()}{gloss[1:]}."
+
+
+def _boundary_details(result: dict) -> str:
+    """Trailing force-redacted ``Details:`` line from the turn's error text, else ``""``."""
+    error = str(result.get("error") or "").strip()
+    if not error:
+        return ""
+    from agent.redact import redact_sensitive_text
+    try:
+        error = redact_sensitive_text(error, force=True)
+    except Exception:
+        # Redaction failure must never leak the raw error into the boundary.
+        return ""
+    first = next((line.strip() for line in error.splitlines() if line.strip()), "")
+    return f"\nDetails: {first[:_BOUNDARY_DETAILS_MAX_CHARS]}" if first else ""
 
 
 def provider_label_for(provider: Any) -> str:

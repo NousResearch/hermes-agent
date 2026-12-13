@@ -265,17 +265,6 @@ def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:
     return steer_marker_text(sidecar)
 
 
-PARTIAL_FAILED_TURN_NOTICE = (
-    "This turn did not complete. Some actions may already have run; verify their effects "
-    "before resending."
-)
-
-
-# ``messages.display_kind`` of that row: display-only (stripped before every provider request),
-# so renderers show a Hermes notice and room pollers never read it as the model's reply.
-FAILED_TURN_DISPLAY_KIND = "failed_turn"
-
-
 TODO_INJECTION_HEADER = "[Your active task list was preserved across context compression]"
 
 

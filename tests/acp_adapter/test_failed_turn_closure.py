@@ -333,7 +333,6 @@ def test_failed_turn_boundary_is_idempotent_on_the_durable_tail_and_skips_contex
     from types import SimpleNamespace
 
     from agent.conversation_loop import _close_durable_failed_turn
-    from agent.turn_failure_copy import PARTIAL_FAILED_TURN_NOTICE
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     db = open_persistence(profile_scope(home=tmp_path))
@@ -364,7 +363,11 @@ def test_failed_turn_boundary_is_idempotent_on_the_durable_tail_and_skips_contex
     _close_durable_failed_turn(agent, failed)
     _close_durable_failed_turn(agent, failed)  # redelivery: tail is already assistant
     assert len(written) == 1
-    assert (messages[-1]["role"], messages[-1]["content"]) == ("assistant", PARTIAL_FAILED_TURN_NOTICE)  # a tool ran: hedge
+    content = messages[-1]["content"]
+    assert messages[-1]["role"] == "assistant"
+    assert content.startswith("This turn failed partway.")  # a tool ran: PARTIAL hedge variant
+    assert "Actions already ran" in content and "`terminal`" in content  # names the action that ran
+    assert "{scope}" not in content and "{cause}" not in content and "{details}" not in content
     assert db.messages.latest_conversation_role(sid) == "assistant"
     db.close()
 
@@ -437,7 +440,7 @@ def test_failed_turn_after_a_tool_row_is_closed_with_its_error_card(tmp_path, mo
     from types import SimpleNamespace
 
     from agent.conversation_loop import _close_durable_failed_turn
-    from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE
+    from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     db = open_persistence(profile_scope(home=tmp_path))
@@ -470,7 +473,11 @@ def test_failed_turn_after_a_tool_row_is_closed_with_its_error_card(tmp_path, mo
     stored = transcript_rows(db, sid)
     assert [row["role"] for row in stored] == ["user", "assistant", "tool", "assistant"]
     boundary = stored[-1]
-    assert (boundary["content"], boundary["display_kind"]) == (PARTIAL_FAILED_TURN_NOTICE, FAILED_TURN_DISPLAY_KIND)
+    content = boundary["content"]
+    assert content.startswith("This turn failed partway.")  # a tool ran: PARTIAL hedge variant
+    assert "`setup_beat`" in content and "429 Too Many Requests" in content  # action + redacted detail
+    assert "{scope}" not in content and "{cause}" not in content and "{details}" not in content
+    assert boundary["display_kind"] == FAILED_TURN_DISPLAY_KIND
     metadata = boundary["display_metadata"]
     assert (metadata if isinstance(metadata, dict) else json.loads(metadata))["error_surface"]["code"] == "rate_limit"
     db.close()

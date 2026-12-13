@@ -174,13 +174,13 @@ def close_discarded_turn(holder, conn, row, notice=None, *, replace_after=None, 
 
     ``replace_after`` (the claim's transcript mark, an owner-stop notice): when the tail is a
     failed-turn boundary written after that mark, it is THIS turn's own (the agent's core closer
-    wrote "Send it again" for the interrupted turn), so the notice replaces its copy instead of
-    stacking a second boundary (#134889 GW-21). An earlier turn's boundary stays.
+    wrote its failed-turn boundary for the interrupted turn), so the notice replaces its copy
+    instead of stacking a second boundary (#134889 GW-21). An earlier turn's boundary stays.
 
     ``display_metadata`` (``{error, error_surface}``) rides the boundary so a reopened chat redraws
     the turn's error card from history (``agent.conversation_loop._failed_turn_display_metadata``)."""
     import time
-    from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE
+    from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, failed_turn_boundary_copy
     from ..conversation._store.messages import _append_messages_in_transaction, _encode_display_metadata
     from ._admission_store import _canonical_chain
     from ._local import local_physical_target
@@ -195,7 +195,7 @@ def close_discarded_turn(holder, conn, row, notice=None, *, replace_after=None, 
     if notice is None and (tail is None or not (
             tail[0] == 'user' or (tail[0] == 'assistant' and tail[1] not in (None, '', '[]')))):
         return False
-    boundary = {'role': 'assistant', 'content': notice or PARTIAL_FAILED_TURN_NOTICE, 'timestamp': time.time(),
+    boundary = {'role': 'assistant', 'content': notice or failed_turn_boundary_copy(force_partial=True), 'timestamp': time.time(),
                 'display_kind': FAILED_TURN_DISPLAY_KIND}
     if display_metadata:
         boundary['display_metadata'] = display_metadata

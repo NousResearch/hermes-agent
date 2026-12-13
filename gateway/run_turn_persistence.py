@@ -12,9 +12,7 @@ import queue
 import threading
 import time
 from agent.i18n import t
-from agent.turn_failure_copy import (
-    FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, OPEN_TURN_TAIL_ROLES, PARTIAL_FAILED_TURN_NOTICE,
-)
+from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
@@ -333,20 +331,24 @@ class GatewayTurnPersistenceMixin:
         return f"{response}\n\n{notice}" if response else notice
 
     def _hmwa_failed_turn_notice(self, agent_result):
-        """Choose retry guidance without assuming completed tool effects can be repeated safely."""
+        """Boundary/reply copy for a failed turn: names what ran and what failed, never a canned
+        resend request (one owner: ``agent/turn_failure_copy.py::failed_turn_boundary_copy``)."""
+        from agent.turn_failure_copy import failed_turn_boundary_copy
         from gateway.media_repair import _current_turn_messages
         # Compression during the failed turn can move the slice boundary; the shared helper falls
         # back to the last user row so tool evidence is not silently dropped.
         turn_messages = _current_turn_messages(
             agent_result.get("messages", []) or [], agent_result.get("history_offset", 0),
         )
-        if any(
-            message.get("role") == "tool"
-            or (message.get("role") == "assistant" and message.get("tool_calls"))
-            for message in turn_messages
-        ):
-            return PARTIAL_FAILED_TURN_NOTICE
-        return FAILED_TURN_NOTICE
+        return failed_turn_boundary_copy(turn_messages, agent_result)
+
+    @staticmethod
+    def _hmwa_turn_is_system_event(event) -> bool:
+        """True when the turn's input is a gateway-internal event (an async wake such as BATCH
+        COMPLETE, a heartbeat tick, a self-injected notification), not a person's message. Such a
+        turn has nobody who can resend it: its failure rides the typed transcript boundary row and
+        the operator log, never a user-facing apology (kanban t_94caa26e scope item 2)."""
+        return bool(getattr(event, "internal", False) or getattr(event, "_heartbeat_session_id", None))
 
     async def _hmwa_close_failed_turn(self, session_id, notice):
         """Append the gateway-owned assistant boundary iff the durable tail is open (a user row, or the
@@ -902,8 +904,12 @@ class GatewayTurnPersistenceMixin:
                     await self.async_session_store.append_to_transcript(
                         session_entry.session_id, self._hmwa_user_transcript_entry(event, prepared, time.time()),
                     )
-                # Tool effects are unknown after an exception.
-                await self._hmwa_close_failed_turn(session_entry.session_id, PARTIAL_FAILED_TURN_NOTICE)
+                # Tool effects are unknown after an exception: the boundary hedges (names no
+                # action, claims nothing ran) — the structured record of this turn's failure.
+                from agent.turn_failure_copy import failed_turn_boundary_copy
+                await self._hmwa_close_failed_turn(
+                    session_entry.session_id, failed_turn_boundary_copy(force_partial=True),
+                )
         except Exception:
             logger.debug("Failed to persist inbound user message after agent exception", exc_info=True)
         # Never expose raw exception types/messages to end users (info-leakage risk).
@@ -931,6 +937,7 @@ class GatewayTurnPersistenceMixin:
                 status_hint = t("gateway.errors.hint_usage_limit")
         elif status_code == 400:
             status_hint = t("gateway.errors.hint_rejected")
+        from agent.turn_failure_copy import failed_turn_boundary_copy
         from gateway.session_results import record_unexecuted_failure
         if not automatic_notices_allowed(source):
             # The failure is recorded for the operator; the bot peer gets no apology to answer (#137027).
@@ -943,8 +950,17 @@ class GatewayTurnPersistenceMixin:
         # A local client (CLI, TUI, Desktop) is the operator at this host: its result carries the
         # real cause, so its details line is not the chat apology with the log pointer cut off.
         local_error = f"{error_type_name(e)}: {e}"[:500] if source.platform == Platform.LOCAL else None
+        if self._hmwa_turn_is_system_event(event):
+            # System wake (BATCH COMPLETE, heartbeat, self-injection): nobody can resend it, so the
+            # chat gets no apology — the boundary row written above + the recorded failure result
+            # are the structured record (kanban t_94caa26e scope item 2).
+            logger.warning(
+                "Internal turn failed with an exception; no user-facing notice (session=%s)", session_key,
+            )
+            return record_unexecuted_failure(None, error=str(e)[:500])
         return record_unexecuted_failure(self._hmwa_add_failed_turn_notice(
-            t("gateway.errors.generic_failed_with_hint", hint=status_hint), PARTIAL_FAILED_TURN_NOTICE,
+            t("gateway.errors.generic_failed_with_hint", hint=status_hint),
+            failed_turn_boundary_copy(force_partial=True),
         ), error=local_error)
 
     async def _hmwa_content_policy_error_reply(self, e, event, source, session_entry, session_key, prepared):

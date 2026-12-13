@@ -18,7 +18,6 @@ import threading
 import time
 from agent.i18n import t
 from agent.session_activity import format_iteration_progress
-from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.bot_peer_notices import automatic_notices_allowed
@@ -251,7 +250,17 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 self._hmwa_classify_turn_failure(agent_result, history, session_entry)
             )
             if agent_failed_early and not is_context_overflow_failure and automatic_notices_allowed(source):
-                response = self._hmwa_add_failed_turn_notice(response, self._hmwa_failed_turn_notice(agent_result))
+                if self._hmwa_turn_is_system_event(event):
+                    # A system wake (BATCH COMPLETE, heartbeat, self-injected) has no human who
+                    # can resend it: the typed boundary row written below + this log line are the
+                    # record; the chat never gets a canned apology (kanban t_94caa26e).
+                    logger.warning(
+                        "Internal turn failed without a user-facing notice (session=%s): %s",
+                        session_key,
+                        str(agent_result.get("error") or agent_result.get("failure_reason") or "?")[:300],
+                    )
+                else:
+                    response = self._hmwa_add_failed_turn_notice(response, self._hmwa_failed_turn_notice(agent_result))
             response, session_entry = await self._hmwa_compression_exhaustion_reset(
                 agent_result, response, session_entry, session_key, source, event=event,
             )

@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE
+from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND
 from persistence_assembly import close_stores_under, store_location
 from persistence.conversation.messages import ConversationRequest, TranscriptRead, TranscriptView
 from tests.fixtures.storage_read import conversation, transcript_rows
@@ -117,12 +117,13 @@ def test_failure_owner_follows_only_live_lineage_markers(tmp_path):
             # leaves an open user tail on the live route — never anything else.
             assert db.messages.count_all() == before + (not owned) + ((not owned) or open_tail), location
             assert store.has_input_owner(sid, owner), location
-            assert PARTIAL_FAILED_TURN_NOTICE in reply
+            assert "This turn failed partway." in reply  # exception path hedges
+            assert "Some actions may have already run" in reply
             live_messages = transcript_rows(db, child)
             assert not live_messages or live_messages[-1]["role"] != "user", location
             assert sum(m["role"] == "assistant" for m in live_messages) <= 1, location
             if not owned:
-                assert live_messages[-1]["content"] == PARTIAL_FAILED_TURN_NOTICE
+                assert live_messages[-1]["content"].startswith("This turn failed partway.")
                 persisted_user = live_messages[-2]
                 assert persisted_user["content"] == prepared.persist_user_message
                 assert persisted_user["display_metadata"]["gateway_input_owner"] == owner
@@ -297,7 +298,7 @@ def test_context_overflow_error_reply_carries_no_partial_effect_notice():
 
     from gateway.run import _context_overflow_reply
     assert reply == _context_overflow_reply()
-    assert PARTIAL_FAILED_TURN_NOTICE not in reply
+    assert "This turn failed partway." not in reply
 
 
 def test_fresh_session_agent_flushed_failed_turn_is_closed(tmp_path):
@@ -390,7 +391,9 @@ def test_failed_turn_whose_tail_is_a_tool_row_is_closed(tmp_path):
             )
         rows = [m for m in transcript_rows(db, sid) if m["role"] != "session_meta"]
         assert [m["role"] for m in rows] == ["user", "assistant", "tool", "assistant"]
-        assert (rows[-1]["content"], rows[-1]["display_kind"]) == (PARTIAL_FAILED_TURN_NOTICE, FAILED_TURN_DISPLAY_KIND)
+        assert rows[-1]["display_kind"] == FAILED_TURN_DISPLAY_KIND
+        assert rows[-1]["content"].startswith("This turn failed partway.")  # a tool ran: PARTIAL hedge variant names the action
+        assert "reset_password" in rows[-1]["content"]
         close_stores_under(db.scope.profile_dir)
 
     asyncio.run(check())

@@ -1,0 +1,32 @@
+name: entropy-shield
+title: Entropy Shield
+repo: https://github.com/1nc0gn30/hermes-entropy-shield
+sha: c421663b26570a638f4beb1fd3f7e9470749bbfc
+description: >-
+  Offline Shannon entropy secret/hotspot profiler, bounded multi-layer deobfuscator (URL,
+  Base64, hex, Unicode, HTML), RFC 7519 JWT security inspector, and passive/opt-in redacting
+  transform_tool_result auditor with /entropy slash command (4 tools, 1 hook, 1 skill;
+  stdlib-only, offline). Disclosure: local-only with zero network calls, subprocesses, or
+  background daemons; registers transform_tool_result inspecting the first 64 KiB of tool
+  results in passive audit mode by default (does not mutate outputs unless redact_detected_secrets
+  is opted in, using ctx.redact_text(force=True) and [ENTROPY_REDACTED]); stores only aggregate
+  non-sensitive counters (never raw secrets) in <HERMES_HOME>/plugin-data/entropy-shield/stats.json
+  (0600, bounded lock, symlink-refused).
+maintainer: 1nc0gn30
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/1nc0gn30/hermes-entropy-shield#readme
+version: "1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - entropy_analyze
+    - entropy_deobfuscate
+    - entropy_inspect_jwt
+    - entropy_shield_stats
+  provides_hooks:
+    - transform_tool_result
+  provides_middleware: []
+  requires_env: []

@@ -48,6 +48,20 @@ describe('ResponseTurns', () => {
     expect(io.say).toHaveBeenCalledWith('Lisbon will be warmest, Rome is at 16 degrees.')
   })
 
+  it("a replaced long answer's close waiting for the slot never asks the voice to sum it up", () => {
+    const io = { create: vi.fn(), say: vi.fn() }
+    const turns = new ResponseTurns(io)
+
+    turns.speak('First of three Paris picks.', true)
+    turns.responseCreated('say1')
+    turns.requestResponse('close')
+    turns.dropRelayed()
+    turns.responseDone('say1')
+    vi.advanceTimersByTime(5_000)
+
+    expect(io.create).not.toHaveBeenCalled()
+  })
+
   it("a long answer's close waiting behind the answer's last sentence still runs", () => {
     const io = { create: vi.fn(), say: vi.fn() }
     const turns = new ResponseTurns(io)

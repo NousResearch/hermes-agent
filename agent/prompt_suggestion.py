@@ -1,0 +1,131 @@
+"""Next-prompt suggestions: the message the user is most likely to type after a finished turn.
+
+After a person's turn ends with a text reply, the turn's request inputs are captured on the turn
+thread (:func:`capture_after_turn`). Once the session is idle, its owner spends that capture on ONE
+text-only request on the session's own model (:func:`predict`, through
+:func:`agent.side_question_request.ask_text_only`): the system prompt, ``tools[]``, reasoning
+settings and transcript are the turn's, byte for byte, plus one user message asking for the
+prediction, so the request reads the turn's warm prompt cache. Nothing is written to the
+transcript, the system prompt or the tool list, and tools in the reply are dropped, never run.
+The owner publishes the answer as a ``prompt.suggestion`` event that composers show as ghost text
+(``apps/shared/src/prompt-suggestion.ts``); accepting it only fills the draft.
+
+``display.prompt_suggestions`` (default on) turns the feature off.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
+
+TASK = "prompt_suggestion"
+_ATTR = "_prompt_suggestion_capture"
+# Platforms whose viewers have a composer to put the suggestion in (Desktop, TUI, classic CLI).
+_COMPOSER_PLATFORMS = frozenset({"local"})
+_TIMEOUT_SECONDS = 15.0
+_MAX_CHARS = 120
+_MAX_WORDS = 14
+# A reply longer than this is re-read uncached by the prediction request: not worth it.
+_MAX_UNCACHED_TAIL_TOKENS = 8000
+
+PROMPT = (
+    "[Composer prediction] Predict the next message the user will type into this chat, in their "
+    "own words and style. Reply with only that message: one short line of 2 to 12 words, no quotes, "
+    "no explanation. It must be something the user would say to you: an instruction, a pick from "
+    "options you offered, or a short answer to your question. Never write in your own voice, never "
+    "praise or thank, and never raise a topic the user did not. If the next step is not obvious, "
+    "reply with exactly NONE."
+)
+
+_LABEL = re.compile(r"^(?:suggestion|prediction|next|user|me)\s*:\s*", re.IGNORECASE)
+# The assistant talking, not the user: "I'll run it", "Let me check", "Here's the diff", "You can...".
+_ASSISTANT_VOICE = re.compile(r"^(?:i'll|i will|let me|here's|here is|you can|you could|you should)\b", re.IGNORECASE)
+_NO_ANSWER = frozenset({"none", "no suggestion", "nothing", "n/a"})
+
+
+def enabled() -> bool:
+    from hermes_cli.config import cfg_get, load_config_readonly
+    from utils import is_truthy_value
+
+    try:
+        return is_truthy_value(cfg_get(load_config_readonly(), "display", "prompt_suggestions", default=True))
+    except Exception:
+        logger.debug("prompt suggestions: config unreadable, off for this turn", exc_info=True)
+        return False
+
+
+def _message_text(message: dict[str, Any]) -> str:
+    from session_rules.turns import flatten_message_text
+
+    content = message.get("content")
+    return (content if isinstance(content, str) else flatten_message_text(content) or "").strip()
+
+
+def _worth_predicting(agent: Any, messages: list[dict[str, Any]]) -> bool:
+    """The turn ended on a text reply, the conversation has some history, and the provider
+    caches prompts (the request replays the whole transcript)."""
+    if not messages:
+        return False
+    last = messages[-1]
+    if not isinstance(last, dict) or last.get("role") != "assistant" or last.get("tool_calls"):
+        return False
+    if not _message_text(last):
+        return False
+    if sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "assistant") < 2:
+        return False
+    usage = getattr(agent, "_last_turn_usage", None) or {}
+    cached = int(usage.get("cache_read_tokens") or 0) + int(usage.get("cache_write_tokens") or 0)
+    return cached > 0 and int(usage.get("output_tokens") or 0) <= _MAX_UNCACHED_TAIL_TOKENS
+
+
+def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str) -> None:
+    """On the turn thread, after a text reply: keep this turn's request inputs for the owner's
+    idle prediction, or clear the previous turn's when this one does not qualify."""
+    from agent.side_question_lease import is_unattended_turn
+    from agent.side_question_request import capture_turn
+
+    setattr(agent, _ATTR, None)
+    if (is_unattended_turn(agent) or getattr(agent, "platform", None) not in _COMPOSER_PLATFORMS
+            or not _worth_predicting(agent, messages) or not enabled()):
+        return
+    setattr(agent, _ATTR, capture_turn(agent, messages, turn_id))
+
+
+def take_capture(agent: Any) -> Any:
+    """The capture of ``agent``'s latest turn, once; None when that turn did not qualify or a later
+    turn has started since."""
+    capture = getattr(agent, _ATTR, None)
+    if capture is None:
+        return None
+    setattr(agent, _ATTR, None)
+    return capture if capture.turn_id == getattr(agent, "_current_turn_id", None) else None
+
+
+def clean_suggestion(text: Optional[str], messages: list[dict[str, Any]]) -> Optional[str]:
+    """The model's reply as a composer suggestion, or None when it is not one: empty or NONE,
+    several lines, too long, markup, a label, the assistant's own voice, or the user's last
+    message again (accepting it would drop whatever that message carried, such as images)."""
+    if not text:
+        return None
+    candidate = _LABEL.sub("", text.strip()).strip().strip("\"'“”‘’`").strip()
+    if not candidate or "\n" in candidate or len(candidate) > _MAX_CHARS:
+        return None
+    if len(candidate.split()) > _MAX_WORDS or candidate.lower().rstrip(".!") in _NO_ANSWER:
+        return None
+    if candidate[0] in "[(<#*>-|" or "**" in candidate or _ASSISTANT_VOICE.match(candidate):
+        return None
+    last_user = next((m for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), None)
+    if last_user is not None and _message_text(last_user).lower() == candidate.lower():
+        return None
+    return candidate
+
+
+def predict(capture: Any) -> Optional[str]:
+    """Run the prediction request for ``capture``; the suggestion, or None. Call inside a copy of
+    ``capture.context`` so the request runs under the turn's profile."""
+    from agent.side_question_request import ask_text_only
+
+    return clean_suggestion(ask_text_only(capture, PROMPT, timeout=_TIMEOUT_SECONDS, task=TASK), capture.messages)

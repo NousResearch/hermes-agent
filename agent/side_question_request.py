@@ -15,10 +15,12 @@ keeps ``side_question``).
 from __future__ import annotations
 
 import contextvars
+import copy
 import logging
 import threading
 import time
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -58,9 +60,26 @@ def runtime_key(agent: Any) -> tuple:
     return tuple(getattr(agent, name, None) for name in ("model", "provider", "base_url", "api_mode", "reasoning_config"))
 
 
+def capture_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str) -> SideQuestionCapture:
+    """Freeze the finished turn's request inputs. Turn thread only: the captured context binds
+    that turn's profile and secret scope wherever the side request later runs."""
+    return SideQuestionCapture(
+        parent_ref=weakref.ref(agent),
+        messages=copy.deepcopy(messages),
+        system_prompt=agent._cached_system_prompt,
+        system_prompt_static=getattr(agent, "_cached_system_prompt_static", None),
+        tools=copy.deepcopy(agent.tools or []),
+        session_id=agent.session_id,
+        turn_id=turn_id,
+        runtime=runtime_key(agent),
+        context=contextvars.copy_context(),
+    )
+
+
 @dataclass
 class _Audit:
     plugin_id: str
+    task: str = PLUGIN_SIDE_QUESTION_TASK
     started: float = field(default_factory=time.monotonic)
     outcome: str = "error"
     usage: dict[str, Any] = field(default_factory=dict)
@@ -164,7 +183,7 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit) -
         audit.outcome = "refused:server_side_tools"
         return None
     hooks = start_aux_call_hooks(
-        aux_task=PLUGIN_SIDE_QUESTION_TASK, metadata={"api_request_id": api_request_id, "plugin_id": audit.plugin_id},
+        aux_task=audit.task, metadata={"api_request_id": api_request_id, "plugin_id": audit.plugin_id},
         client=fork.client,
         kwargs=built.api_kwargs, provider=str(fork.provider or ""), model=str(fork.model or ""),
         api_mode=str(fork.api_mode or ""), streaming=False,
@@ -215,8 +234,8 @@ def _answer_text(fork: Any, assistant_message: Any) -> Optional[str]:
 def _log_audit(audit: _Audit) -> None:
     usage = audit.usage
     logger.info(
-        "side_question plugin=%s outcome=%s calls=%d in=%d cache_read=%d cache_write=%d out=%d latency=%.1fs",
-        audit.plugin_id or "?", audit.outcome,
+        "%s plugin=%s outcome=%s calls=%d in=%d cache_read=%d cache_write=%d out=%d latency=%.1fs",
+        audit.task, audit.plugin_id or "?", audit.outcome,
         *(int(usage.get(key) or 0) for key in (
             "api_calls", "input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")),
         time.monotonic() - audit.started,
@@ -225,8 +244,11 @@ def _log_audit(audit: _Audit) -> None:
 
 def ask_text_only(
     capture: SideQuestionCapture, prompt: str, *, plugin_id: str = "", timeout: float = 15.0,
+    task: str = PLUGIN_SIDE_QUESTION_TASK,
 ) -> Optional[str]:
     """Ask the session's own agent ``prompt`` after the captured turn; its text answer or None.
+    ``task`` names the request in the auxiliary hooks, the audit line and the session's usage
+    (``<task>:<plugin_id>`` for a plugin).
 
     None on refusal (MoA, agent-as-provider, server-side tools in the final request), timeout,
     provider error or an empty / tool-call-only reply. The request parameters (tools, reasoning,
@@ -235,7 +257,7 @@ def ask_text_only(
     from agent.background_review import release_cache_parity_fork
     from agent.turn_facade import bind_detached_fork_origin
 
-    audit = _Audit(plugin_id)
+    audit = _Audit(plugin_id, task)
     parent = capture.parent_ref()
     refusal = "parent_gone" if parent is None else _agent_provider_refusal(parent)
     if refusal is not None:
@@ -287,6 +309,6 @@ def ask_text_only(
             # Billed to the session the token was issued for: the parent's id may have rotated
             # (``/compress``, a session reset) since the turn ended.
             audit.usage = release_cache_parity_fork(
-                parent, fork, task=f"{PLUGIN_SIDE_QUESTION_TASK}:{plugin_id or '?'}",
+                parent, fork, task=f"{task}:{plugin_id}" if plugin_id else task,
                 session_id=capture.session_id)
         _log_audit(audit)

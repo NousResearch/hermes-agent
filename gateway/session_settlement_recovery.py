@@ -417,6 +417,7 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             # a versioned viewer fence would discard them as late frames.
             with live.event_stream.lock:
                 live.event_stream.execution = {}
+                live.event_stream.settled_turn = live.event_stream.turn_segments if settled is not None and not discarded else None
                 live.event_stream.turn_segments = None
             authority.pending_stops.pop(ref.session_id, None)
             authority.pending_stop_causes.pop(ref.session_id, None)

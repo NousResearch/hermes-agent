@@ -1644,6 +1644,7 @@ class SessionAuthority:
                 from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
                 segments = TurnSegments()
                 live.event_stream.turn_segments = (row['generation'], segments)
+                live.event_stream.settled_turn = None  # a suggestion for the previous turn is stale now
                 start_payload = stamp_reply_frame(
                     segments, 'message.start', admission_display(row.get('payload') or {}))
                 live.event_stream.publish(ref.session_id, start_payload, event_type='message.start')
@@ -1833,6 +1834,8 @@ class SessionAuthority:
             live.pause_notified = False
             if row is None:
                 from gateway.session_acp_lifecycle import end_idle_acp_session
+                from gateway.session_prompt_suggestion import offer_after_idle
+                offer_after_idle(self, ref, live)  # the last turn's next-prompt suggestion, off-loop
                 # A write (idle check + stamp in one txn): off-loop. Input scheduled meanwhile set
                 # ``rescan`` on this still-live drain, which must claim it rather than exit.
                 from gateway.session_runtime_workers import tracked_write

@@ -91,7 +91,7 @@ export function sessionAgentKey(row: SessionInfo, owner: string | null): string 
   return agentSidebarKey({ connectionId: row.connection_id || owner, profile: row.profile || 'default' })
 }
 
-/** A pinned chat's profile label with its agent's machine, the `name · machine` form the agent
+/** A pinned chat's agent label (`agent.label`, the name the sidebar group shows) with its agent's machine, the `name · machine` form the agent
  *  menus and the New chat picker use, once the agents span several machines: the same profile on
  *  two machines otherwise reads the same. Null (the plain profile label) on one machine, or for a
  *  chat whose agent the roster does not list. */
@@ -102,7 +102,7 @@ export function sessionAgentLabeler(agents: readonly SimplifiedAgent[], owner: s
   return (row: SessionInfo): null | string => {
     const agent = machines > 1 ? byKey.get(sessionAgentKey(row, owner)) : undefined
 
-    return agent ? `${defaultAgentDisplayName(row.profile || 'default')} · ${agent.gateway}` : null
+    return agent ? `${agent.label} · ${agent.gateway}` : null
   }
 }
 

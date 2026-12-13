@@ -496,7 +496,10 @@ def _cgroup_limits_available(
         "--cap-drop", "ALL",
         *([] if snap_compat else list(_NO_NEW_PRIVILEGES_ARGS)),
         "--cpus", "0.5", "--memory", "64m", "--pids-limit", "32",
-        image, "sleep", "0",
+        # Override any image ENTRYPOINT (e.g. s6 /init) so --cap-drop ALL runs only
+        # `sleep 0` instead of booting an init chain that needs privdrop/chown caps.
+        "--entrypoint", "sleep",
+        image, "0",
     ]
     try:
         result = run_capture(probe_cmd, timeout=60)
@@ -874,6 +877,8 @@ class DockerEnvironment(BaseEnvironment):
         if shm and shm != "0" and not _extra_args_set_shm_size(extra_args):
             args.extend(["--shm-size", shm])
         if disk > 0 and sys.platform != "darwin":
+            # Guard against tests that monkeypatch _storage_opt_supported with a plain
+            # zero-arg callable (e.g. `lambda self: False`) instead of a staticmethod.
             probe_fn = type(self).__dict__.get("_storage_opt_supported")
             supported = (
                 self._storage_opt_supported(

@@ -404,6 +404,30 @@ def test_paged_snapshots_isolated_per_profile(monkeypatch, tmp_path):
         assert [s["id"] for r in c2["repos"] for g in r["groups"] for s in g["sessions"]] == coder_ids[25:]
 
 
+@pytest.mark.parametrize("rest", [False, True], ids=["rpc", "rest"])
+def test_overview_reads_only_returned_previews(monkeypatch, tmp_path, rest):
+    from hermes_cli.web_routers import profiles
+    from unittest.mock import patch
+
+    _bind_profiles(monkeypatch, tmp_path, {"default": tmp_path})
+    monkeypatch.setattr(profiles, "_profile_targets", lambda _: [("default", tmp_path)])
+    with _serve_home(tmp_path):
+        ids = _seed_chats(tmp_path, 4, cwd=str(tmp_path))
+        sessions = server._get_db().sessions
+        sessions.patch_model_config(ids[0], {"_branched_from": ids[1], "_fork_after_row_id": 0})
+        repo = type(sessions)
+        with patch.object(repo, "list_sessions", autospec=True, side_effect=repo.list_sessions) as listing, \
+                patch.object(repo, "previews_for", autospec=True, side_effect=repo.previews_for) as fetch:
+            for limit in (0, 1):
+                tree = (profiles.get_profiles_projects_tree(preview_limit=limit) if rest else
+                        _ok_rpc("projects.tree", {"preview_limit": limit}))
+                rows = [s for p in tree["projects"] for s in p["previewSessions"]]
+                assert listing.call_args.kwargs.get("include_preview", True) is False
+                assert [s["preview"] for s in rows] == [f"message body for {sid}" for sid in ids[:limit]]
+            assert rows[0]["first_branch_message"] == f"message body for {ids[0]}"
+            assert [call.args[1] for call in fetch.call_args_list] == [ids[:1]]
+
+
 def test_unpaged_legacy_calls_keep_full_shape_without_paging_keys(monkeypatch, tmp_path):
     home = tmp_path / "launch"
     home.mkdir()

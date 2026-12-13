@@ -5,6 +5,7 @@ native control ticket, or the owner signed in to the Webapp: gateway.owner_ident
 The historical ID becomes the stable logical owner without copying its messages.
 Compression and reset may later advance the physical target, never FIFO identity.
 """
+import asyncio
 from dataclasses import asdict, replace
 from datetime import datetime
 import json
@@ -45,9 +46,8 @@ def legacy_row(row):
             'origin_json': None if row.origin is None else json.dumps(row.origin), 'profile_name': row.profile_name}
 
 
-def resolve_local_target(authority, actor, sid):
-    """Resolve physical history IDs without silently adopting canonical corruption."""
-    store = authority_persistence(authority)
+def _local_target(store, sid):
+    """Read the physical row and verify its claim to the logical owner."""
     row = store.sessions.get(sid)
     if row is None:
         raise AuthorityRefusal('not_found')
@@ -56,6 +56,45 @@ def resolve_local_target(authority, actor, sid):
     # A copied chat_id is not evidence that this row belongs to the owner's lineage.
     if bound and row.chat_id and marks.lineage_owner != row.chat_id:
         raise AuthorityRefusal('storage_unavailable')
+    return row, bound
+
+
+async def resume_local_target(authority, actor, tip):
+    """Prepare a canonical resume off-loop. Never adopt, authorize or publish in a worker."""
+    from gateway.session_authorities import require_serving
+    from gateway.session_local_recovery import _CatchUpPending, prepare_local_session, publish_local_session
+    from gateway.session_policy_refresh import refresh_settled
+    store = authority_persistence(authority)
+    row, bound = await asyncio.to_thread(_local_target, store, tip)
+    if not bound or actor.profile_id != authority.profile_id or 'session:read' not in actor.capabilities:
+        return resolve_local_target(authority, actor, tip)
+    owner = row.chat_id
+    ref = SessionRef(authority.profile_id, owner)
+    await refresh_settled(authority, owner)
+    require_serving(authority)
+    live = authority.sessions.get(owner)
+    if live is not None:
+        authority.authorize(actor, ref, 'session:read')
+    fence = live.event_stream.durable_watermark() if live else None
+    retire_gen = getattr(authority, '_retirement_generation', 0)
+    try:
+        prepared = await asyncio.to_thread(prepare_local_session, authority, owner, catch_up=False)
+    except _CatchUpPending:
+        # The synchronous restore schedules a tracked write; a plain worker must never commit it.
+        return resolve_local_target(authority, actor, tip)
+    await refresh_settled(authority, owner)
+    require_serving(authority)
+    if (authority.sessions.get(owner) is not live or getattr(authority, '_retirement_generation', 0) != retire_gen
+            or (live and live.event_stream.durable_watermark() != fence)):
+        return resolve_local_target(authority, actor, tip)  # a delete, restore or turn overtook the read
+    publish_local_session(authority, owner, prepared)
+    authority.authorize(actor, ref, 'session:read')
+    return ref
+
+
+def resolve_local_target(authority, actor, sid):
+    """Resolve physical history IDs without silently adopting canonical corruption."""
+    row, bound = _local_target(authority_persistence(authority), sid)
     if bound or str(row.chat_id or '').startswith('local-'):
         ref = SessionRef(authority.profile_id, row.chat_id)
         authority.authorize(actor, ref, 'session:read')

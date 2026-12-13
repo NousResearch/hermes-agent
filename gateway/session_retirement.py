@@ -42,6 +42,12 @@ def _reviewing(live):
     return run is not None and not run.request_done.is_set()
 
 
+def pop_live_session(authority, session_id):
+    # A cold resume can see None both before and after a concurrent restore and retirement.
+    authority._retirement_generation = getattr(authority, '_retirement_generation', 0) + 1
+    return authority.sessions.pop(session_id, None)
+
+
 def retire_idle(authority, session_id, live, target):
     """Drop *live* when nothing pins it. Called with no await since the last check before it, and
     with none inside: the FIFO read below and the removal are one step on the loop. Input committed
@@ -53,7 +59,7 @@ def retire_idle(authority, session_id, live, target):
     from gateway.session_viewer_close import _busy
     if _busy(authority, session_id, target):
         return False
-    del authority.sessions[session_id]
+    pop_live_session(authority, session_id)
     authority.launch_sources.pop(session_id, None)  # a cache: re-read from the row on demand
     authority.retired_routes[session_id] = live.route
     if live.source.platform == Platform.LOCAL:

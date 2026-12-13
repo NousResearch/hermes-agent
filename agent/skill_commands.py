@@ -7,25 +7,17 @@ import re
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional
 
 from hermes_constants import display_hermes_home
 from agent.prompt_cache_boundary import register_stable_prefix
 from agent.skill_preprocessing import load_skills_config as _load_skills_config, preprocess_skill_content
 from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX
-from session_rules.turns import (
-    _AUTO_LOAD_HEADER_RE,
-    _AUTO_LOAD_PREFIX,
-    _AUTO_LOAD_SUFFIX_RE,
-    _BUNDLE_MARKER,
-    _SINGLE_SKILL_INSTRUCTION,
-    _SINGLE_SKILL_MARKER,
-    _SKILL_INVOCATION_PREFIX,
-    _SKILL_NAME_RE,
-    _SUPPORTING_FILES_END,
-)
-# Published here before the storage interface (#149567) moved it; the catalog's OpenViking and Honcho pins import it here.
-from session_rules.turns import extract_user_instruction_from_skill_message
+
+if TYPE_CHECKING:
+    from session_rules.turns import (
+        extract_user_instruction_from_skill_message,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -64,16 +56,39 @@ _SKILL_INVALID_CHARS = re.compile(r"[^\w-]")
 _SKILL_MULTI_HYPHEN = re.compile(r"-{2,}")
 
 
-# SQL LIKE pattern for listing queries that recognize scaffolding before the row
-# reaches Python (no LIKE wildcards in the prefix, so no ESCAPE clause needed).
-SKILL_SCAFFOLD_SQL_LIKE = _SKILL_INVOCATION_PREFIX + "%"
-# Gateway auto-load scaffold (see _AUTO_LOAD_PREFIX): recognized by listing queries so
-# long auto-load rows get the same head+tail excerpt window and describe shaping.
-AUTO_LOAD_SCAFFOLD_SQL_LIKE = _AUTO_LOAD_PREFIX + "%"
-
 # Marks where a preview query joined the head and tail of a long scaffolded
 # message; ``describe_skill_invocation`` cuts there rather than show the body.
 SKILL_EXCERPT_JOINT = "\x1e"
+
+_LAZY_TURN_ATTRS = frozenset({
+    "extract_user_instruction_from_skill_message",
+    "SKILL_SCAFFOLD_SQL_LIKE",
+    "AUTO_LOAD_SCAFFOLD_SQL_LIKE",
+    "_AUTO_LOAD_HEADER_RE",
+    "_AUTO_LOAD_PREFIX",
+    "_AUTO_LOAD_SUFFIX_RE",
+    "_BUNDLE_MARKER",
+    "_SINGLE_SKILL_INSTRUCTION",
+    "_SINGLE_SKILL_MARKER",
+    "_SKILL_INVOCATION_PREFIX",
+    "_SKILL_NAME_RE",
+    "_SUPPORTING_FILES_END",
+})
+
+
+def __getattr__(name: str) -> Any:
+    """Defer importing ``session_rules.turns`` (and ``persistence``) until a scaffold symbol is needed."""
+    if name not in _LAZY_TURN_ATTRS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from session_rules import turns as _turns  # health: allow PLC0415 -- lazy import avoids loading persistence on skills list
+    if name == "SKILL_SCAFFOLD_SQL_LIKE":
+        val: Any = _turns._SKILL_INVOCATION_PREFIX + "%"
+    elif name == "AUTO_LOAD_SCAFFOLD_SQL_LIKE":
+        val = _turns._AUTO_LOAD_PREFIX + "%"
+    else:
+        val = getattr(_turns, name)
+    globals()[name] = val
+    return val
 
 
 
@@ -103,6 +118,7 @@ def append_user_instruction(parts: list, instruction: str) -> str:
     registered prefix stays a byte-prefix of the built message — the invariant the request-time split
     depends on. See #81867.
     """
+    from session_rules.turns import _SINGLE_SKILL_INSTRUCTION  # health: allow PLC0415 -- defer persistence import until skill invocation
     stable_prefix = "\n".join(parts) + "\n" + _SINGLE_SKILL_INSTRUCTION
     parts.append(f"{_SINGLE_SKILL_INSTRUCTION}{instruction}")
     return stable_prefix
@@ -117,6 +133,14 @@ def skills_loaded_by_scaffold(content: Any) -> list[str]:
     (``[IMPORTANT: The "config" file is broken]``) is not mistaken for a skill load."""
     if not isinstance(content, str):
         return []
+    from session_rules.turns import (  # health: allow PLC0415 -- defer persistence import until scaffold inspection
+        _AUTO_LOAD_HEADER_RE,
+        _AUTO_LOAD_PREFIX,
+        _BUNDLE_MARKER,
+        _SINGLE_SKILL_MARKER,
+        _SKILL_INVOCATION_PREFIX,
+        _SKILL_NAME_RE,
+    )
     if content.startswith(_AUTO_LOAD_PREFIX):
         return [m.group(1) for m in _AUTO_LOAD_HEADER_RE.finditer(content)] if _AUTO_LOAD_HEADER_RE.match(content) else []
     if not content.startswith(_SKILL_INVOCATION_PREFIX):
@@ -304,6 +328,7 @@ def _build_skill_message(
             skill_view_target = str(loaded_skill.get("name") or skill_dir.name)
         parts += ["", "[This skill has supporting files (paths relative to the skill directory above):]"]
         parts += [f"- {sf}" for sf in supporting]
+        from session_rules.turns import _SUPPORTING_FILES_END  # health: allow PLC0415 -- defer persistence import until skill invocation
         parts.append(
             f'\nLoad any of these with skill_view(name="{skill_view_target}", '
             f'file_path="<path>"), or run scripts directly by absolute path '

@@ -103,10 +103,26 @@ def _stop_after_sleeps(monkeypatch, runner, count, *, minutes_apart=False):
     sleep_calls = 0
     clock = install_module_clock(monkeypatch, run_notifications) if minutes_apart else None
 
+    if minutes_apart:
+        # The watcher normally requeues the batch if the orphan sweep is still
+        # busy. These tests need two delivery attempts in exactly two ticks.
+        drain = runner._drain_watch_notifications
+
+        async def drain_after_sweep(pending):
+            await asyncio.wait_for(asyncio.shield(runner._orphan_sweep_task), timeout=10)
+            await drain(pending)
+
+        monkeypatch.setattr(runner, "_drain_watch_notifications", drain_after_sweep)
+
     async def _bounded_sleep(_delay):
         nonlocal sleep_calls
         sleep_calls += 1
         if clock is not None:
+            # A slow ledger can outlive the watcher tick. Advance the fake minute
+            # only after the refusal has scheduled its retry.
+            delivery = getattr(runner, "_async_delivery_task", None)
+            if delivery is not None:
+                await asyncio.wait_for(asyncio.shield(delivery), timeout=10)
             clock.now += 60
         if sleep_calls >= count:
             runner._running = False

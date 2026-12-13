@@ -317,16 +317,19 @@ def announce_api_call(
         agent._vprint(f"{agent.log_prefix}   📊 Request size: {len(api_messages)} messages, ~{approx_tokens:,} tokens (~{total_chars:,} chars)")
         agent._vprint(f"{agent.log_prefix}   🔧 Available tools: {len(agent.tools) if agent.tools else 0}")
     else:
-        # Animated thinking spinner in quiet mode
-        face = random.choice(KawaiiSpinner.get_thinking_faces())
-        verb = random.choice(KawaiiSpinner.get_thinking_verbs())
+        # Animated thinking spinner in quiet mode — resolve i18n thinking verbs only when a
+        # callback or TTY spinner will actually render them (avoids parsing en.yaml headless).
         if agent.thinking_callback:
             # CLI TUI mode: use prompt_toolkit widget instead of raw spinner
             # (works in both streaming and non-streaming modes)
+            face = random.choice(KawaiiSpinner.get_thinking_faces())
+            verb = random.choice(KawaiiSpinner.get_thinking_verbs())
             agent.thinking_callback(f"{face} {verb}...")
         elif not agent._has_stream_consumers() and agent._should_start_quiet_spinner():
             # Raw KawaiiSpinner only when no streaming consumers and the
             # spinner output has a safe sink.
+            face = random.choice(KawaiiSpinner.get_thinking_faces())
+            verb = random.choice(KawaiiSpinner.get_thinking_verbs())
             spinner_type = random.choice(['brain', 'sparkle', 'pulse', 'moon', 'star'])
             thinking_spinner = KawaiiSpinner(f"{face} {verb}...", spinner_type=spinner_type, print_fn=agent._print_fn)
             thinking_spinner.start()

@@ -740,19 +740,25 @@ UNLISTED_TOOLSETS = frozenset({"context_engine", "discord", "discord_admin"})
 def _xai_credentials_present() -> bool:
     """Cheap offline check for xAI credentials (auth store + env only); the runtime ``check_fn`` still gates
     schema registration if creds expire. Also used by ``provider_readiness_status`` for ``xai_grok`` rows."""
-    try:
-        from hermes_cli.auth import _read_xai_oauth_tokens
-        _read_xai_oauth_tokens()
-        return True
-    except Exception:
-        pass
     if str(get_env_value("XAI_API_KEY") or "").strip():
         return True
     try:
-        from agent.secret_scope import get_secret
+        from agent.secret_scope import get_secret  # health: allow PLC0415 -- defer secret_scope off toolsets import
     except ImportError:  # pragma: no cover — secret_scope is in-repo
         get_secret = os.environ.get
-    return bool(str(get_secret("XAI_API_KEY") or "").strip())
+    if str(get_secret("XAI_API_KEY") or "").strip():
+        return True
+    from tools.tool_backend_helpers import (  # health: allow PLC0415 -- avoid importing auth/credential_pool when no auth.json exists
+        _auth_store_readers_unpatched, _has_any_auth_store_file,
+    )
+    if not _has_any_auth_store_file() and _auth_store_readers_unpatched(check_xai=True):
+        return False
+    try:
+        from hermes_cli.auth import _read_xai_oauth_tokens  # health: allow PLC0415 -- defer auth_xai/credential_pool off toolsets import
+        _read_xai_oauth_tokens()
+        return True
+    except Exception:  # health: allow BLE001 -- missing/invalid xAI OAuth store reads as absent credentials
+        return False
 
 
 # A classic CLI on a gateway session reads plugin toolsets from the gateway instead of loading plugins

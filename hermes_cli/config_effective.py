@@ -28,8 +28,8 @@ from agent.safe_worker_policy import worker_config_snapshot
 from hermes_cli import config as _config
 from hermes_cli import managed_scope
 from hermes_cli.config_backend import (
-    config_cache_version_or_none, read_config_doc, user_config_ignored, versioned_cache_entry)
-from hermes_cli.config_env_refs import env_snapshot_current, one_override_scope_per_read
+    config_cache_version_or_none, read_config_doc, read_config_doc_readonly, user_config_ignored, versioned_cache_entry)
+from hermes_cli.config_env_refs import clone_config_data, env_ref_snapshot_matches, one_override_scope_per_read
 from hermes_cli.config_read_errors import FailedConfigRead, _warn_config_parse_failure, section_mapping
 
 # path -> raw user mapping from the last successful parse in this process; served (through the
@@ -48,8 +48,8 @@ def _record_parsed_user_raw(config_path: Path, path_key: str, user_sig: tuple[An
                             allow_backup: Optional[bool] = None) -> None:
     if not backup:
         return
-    _config._raw_config_cache_store(path_key, user_sig, copy.deepcopy(raw))
-    _LAST_GOOD_USER_RAW[path_key] = copy.deepcopy(raw)
+    _config._raw_config_cache_store(path_key, user_sig, clone_config_data(raw))
+    _LAST_GOOD_USER_RAW[path_key] = clone_config_data(raw)
     # Same copy load_config keeps: a fresh process recovers from it (see _recover_user_raw).
     # Only for the ACTIVE home — a read of another profile's file (doctor, TUI cwd lookup)
     # must not create backups/ inside that profile.
@@ -68,7 +68,7 @@ def _store_effective_cache(path_key: str, cache_sig: Optional[tuple[Any, ...]], 
     # ``fail_closed`` caller must still see the parse error, not a cache hit.
     if cache_sig is not None and not recovered:
         _EFFECTIVE_CACHE[path_key] = (
-            *cache_sig, copy.deepcopy(effective), env_snapshot, root_is_mapping,
+            *cache_sig, clone_config_data(effective), env_snapshot, root_is_mapping,
         )
     else:
         _EFFECTIVE_CACHE.pop(path_key, None)
@@ -80,13 +80,15 @@ def _effective_cache_hit(
     """``(effective, env_snapshot, root_is_mapping)`` cached for ``path_key`` while ``cache_sig``
     and every referenced env value still match, else ``None``. Never mutate ``effective``."""
     payload = versioned_cache_entry(_EFFECTIVE_CACHE, path_key, cache_sig)
-    if payload is None or not env_snapshot_current(payload[1]):
+    if payload is None or not env_ref_snapshot_matches(payload[1]):
         return None
     return payload[0], payload[1], payload[2]
 
 
-def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool) -> Optional[dict[str, Any]]:
-    """A copy of the cached effective config without taking ``_CONFIG_LOCK``, or ``None``.
+def _unlocked_effective_hit(
+    config_path: Path, path_key: str, fail_closed: bool, *, copy_result: bool = True,
+) -> Optional[dict[str, Any]]:
+    """Cached effective config (copied unless *copy_result* is False) without taking ``_CONFIG_LOCK``, or ``None``.
 
     Same publication contract as ``_load_config_impl``: entries are replaced as whole tuples, so a
     warm read never waits behind another profile's rebuild or a save (#142145). A strict read of a
@@ -96,7 +98,9 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool)
     if (hit := _effective_cache_hit(path_key, cache_sig)) is None:
         return None
     effective, _, root_is_mapping = hit
-    return None if fail_closed and root_is_mapping is not True else copy.deepcopy(effective)
+    if fail_closed and root_is_mapping is not True:
+        return None
+    return clone_config_data(effective) if copy_result else effective
 
 
 def _effective(raw: dict[str, Any]) -> dict[str, Any]:
@@ -132,7 +136,6 @@ def _recover_user_raw(
     return copy.deepcopy(raw) if want_deepcopy else raw
 
 
-@one_override_scope_per_read
 def load_user_config_effective(config_path: Optional[Path] = None, *, fail_closed: bool = False,
                                backup: bool = True, allow_backup: Optional[bool] = None) -> dict[str, Any]:
     """User ``config.yaml`` → ``${VAR}`` expansion → managed overlay → model-key canonicalization.
@@ -149,6 +152,30 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
 
     ``backup=False`` skips the last-good copy of the active home's file and leaves the shared
     caches untouched, so a caller that may only read never suppresses a later default read's backup."""
+    return _load_user_config_effective_impl(
+        config_path, fail_closed=fail_closed, backup=backup, allow_backup=allow_backup, copy_result=True,
+    )
+
+
+_ORIG_LOAD_USER_CONFIG_EFFECTIVE = load_user_config_effective
+
+
+def _load_user_config_effective_ro(config_path: Optional[Path] = None) -> dict[str, Any]:
+    """Read-only view of :func:`load_user_config_effective` (respects monkeypatches on the public symbol)."""
+    if load_user_config_effective is not _ORIG_LOAD_USER_CONFIG_EFFECTIVE:
+        return load_user_config_effective() if config_path is None else load_user_config_effective(config_path)
+    return _load_user_config_effective_impl(config_path, fail_closed=False, backup=True, copy_result=False)
+
+
+@one_override_scope_per_read
+def _load_user_config_effective_impl(
+    config_path: Optional[Path] = None,
+    *,
+    fail_closed: bool = False,
+    backup: bool = True,
+    allow_backup: Optional[bool] = None,
+    copy_result: bool = True,
+) -> dict[str, Any]:
     from agent.safe_worker_policy import worker_config_snapshot
 
     # A frozen-policy worker is detached from the profile's files: the owner-supplied
@@ -161,7 +188,7 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     if config_path is None:
         config_path = _config.get_config_path()
     path_key = str(config_path)
-    if (warm := _unlocked_effective_hit(config_path, path_key, fail_closed)) is not None:
+    if (warm := _unlocked_effective_hit(config_path, path_key, fail_closed, copy_result=copy_result)) is not None:
         return warm
     with _config._CONFIG_LOCK:
         user_sig, cache_sig = _config._load_config_cache_sig(config_path)
@@ -174,19 +201,19 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
                     raise TypeError("config.yaml root is not a mapping")
                 if backup:
                     _EFFECTIVE_CACHE[path_key] = (*cache_sig, effective, env_snapshot, True)
-            return copy.deepcopy(effective)
+            return clone_config_data(effective) if copy_result else effective
 
         raw: dict[str, Any] = {}
         recovered = False
         root_is_mapping: Optional[bool] = True if user_sig is None else None
         raw_hit = _config._raw_config_cache_hit(path_key, user_sig) if user_sig is not None else None
         if raw_hit is not None:
-            raw = copy.deepcopy(raw_hit)  # one parse per process, shared with read_raw_config()
+            raw = clone_config_data(raw_hit)  # one parse per process, shared with read_raw_config()
             if backup:
-                _LAST_GOOD_USER_RAW[path_key] = copy.deepcopy(raw)
+                _LAST_GOOD_USER_RAW[path_key] = clone_config_data(raw)
         elif user_sig is not None:
             try:
-                loaded = read_config_doc(config_path)
+                loaded = read_config_doc(config_path) if backup else read_config_doc_readonly(config_path)
             except Exception as exc:
                 if fail_closed:
                     raise

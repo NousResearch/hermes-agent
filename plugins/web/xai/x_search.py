@@ -16,13 +16,48 @@ import json
 import logging
 import time
 from datetime import date, datetime, timezone, UTC
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-import requests
+if TYPE_CHECKING:
+    import requests
+    from hermes_cli.auth_xai import resolve_xai_http_credentials
+    from hermes_cli.version_info import hermes_user_agent
+
+
+def _requests():
+    mod = globals().get("requests")
+    if mod is None:
+        import requests as mod  # health: allow PLC0415 -- defer requests off plugin discovery
+        globals()["requests"] = mod
+    return mod
+
+
+def _resolve_xai_http_credentials():
+    fn = globals().get("resolve_xai_http_credentials")
+    if fn is None:
+        from hermes_cli.auth_xai import resolve_xai_http_credentials as fn  # health: allow PLC0415 -- defer auth_xai off plugin discovery
+        globals()["resolve_xai_http_credentials"] = fn
+    return fn
+
+
+def _hermes_user_agent():
+    fn = globals().get("hermes_user_agent")
+    if fn is None:
+        from hermes_cli.version_info import hermes_user_agent as fn  # health: allow PLC0415 -- defer version_info off plugin discovery
+        globals()["hermes_user_agent"] = fn
+    return fn
+
+
+def __getattr__(name: str) -> Any:
+    if name == "requests":
+        return _requests()
+    if name == "resolve_xai_http_credentials":
+        return _resolve_xai_http_credentials()
+    if name == "hermes_user_agent":
+        return _hermes_user_agent()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 from tools.registry import tool_error
-from hermes_cli.auth_xai import resolve_xai_http_credentials
-from hermes_cli.version_info import hermes_user_agent
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +106,7 @@ def _resolve_xai_bearer() -> tuple[str, str, str]:
     that choice (``prefer_api_key=False``) so OAuth is tried first.
     """
     configured_provider = str(_load_x_search_config().get("provider") or "").strip().lower()
-    creds = resolve_xai_http_credentials(prefer_api_key=configured_provider != "xai-oauth")
+    creds = _resolve_xai_http_credentials()(prefer_api_key=configured_provider != "xai-oauth")
     api_key = str(creds.get("api_key") or "").strip()
     if not api_key:
         raise RuntimeError(
@@ -84,7 +119,7 @@ def _resolve_xai_bearer() -> tuple[str, str, str]:
 
 def check_x_search_requirements() -> bool:
     """True when xAI credentials resolve to a non-empty bearer (OAuth auto-refreshed)."""
-    return bool(str(resolve_xai_http_credentials().get("api_key") or "").strip())
+    return bool(str(_resolve_xai_http_credentials()().get("api_key") or "").strip())
 
 
 def _normalize_handles(handles: Optional[list[str]], field_name: str) -> list[str]:
@@ -172,17 +207,18 @@ def _post_with_retries(url: str, headers: dict[str, str], payload: dict[str, Any
     """POST with retries on 5xx / timeout / connection errors; re-raises the last failure."""
     timeout_seconds = _get_x_search_int("timeout_seconds", DEFAULT_X_SEARCH_TIMEOUT_SECONDS, 30)
     max_retries = _get_x_search_int("retries", DEFAULT_X_SEARCH_RETRIES, 0)
+    req = _requests()
     for attempt in range(max_retries + 1):
         try:
-            response = requests.post(url, headers=headers, json=payload, timeout=timeout_seconds)
+            response = req.post(url, headers=headers, json=payload, timeout=timeout_seconds)
             response.raise_for_status()
             return response
-        except requests.HTTPError as e:
+        except req.HTTPError as e:
             status_code = getattr(getattr(e, "response", None), "status_code", None)
             if status_code is None or status_code < 500 or attempt >= max_retries:
                 raise
             kind, detail = "upstream", _http_error_message(e)
-        except (requests.ReadTimeout, requests.ConnectionError) as e:
+        except (req.ReadTimeout, req.ConnectionError) as e:
             if attempt >= max_retries:
                 raise
             kind, detail = "transient", e
@@ -241,6 +277,7 @@ def x_search_tool(
     except ValueError as exc:
         return tool_error(str(exc))
 
+    req = _requests()
     try:
         payload = {
             "model": str(_load_x_search_config().get("model") or "").strip() or DEFAULT_X_SEARCH_MODEL,
@@ -252,7 +289,7 @@ def x_search_tool(
             payload["reasoning"] = {"effort": reasoning_effort}
         headers = {
             "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
-            "User-Agent": hermes_user_agent("Hermes-Agent"),
+            "User-Agent": _hermes_user_agent()("Hermes-Agent"),
         }
         data = _post_with_retries(f"{base_url}/responses", headers, payload).json()
         citations = list(data.get("citations") or [])
@@ -269,10 +306,10 @@ def x_search_tool(
             ),
         }
         return json.dumps(result, ensure_ascii=False)
-    except requests.HTTPError as e:
+    except req.HTTPError as e:
         logger.error("x_search failed: %s", e, exc_info=True)
         return _error_json(_http_error_message(e), e)
-    except requests.ReadTimeout as e:
+    except req.ReadTimeout as e:
         logger.error("x_search timed out: %s", e, exc_info=True)
         timeout = _get_x_search_int("timeout_seconds", DEFAULT_X_SEARCH_TIMEOUT_SECONDS, 30)
         return _error_json(f"xAI x_search timed out after {timeout} seconds", e)

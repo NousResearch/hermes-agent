@@ -636,12 +636,14 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # bundled key from another directory (resolve_manifest_winners); gate the winners, then
         # load survivors in requires_plugins order (see resolve_plugin_load_order).
         winners = resolve_manifest_winners(manifests)
-        to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, frozenset(winners))}
-        for lookup_key in resolve_plugin_load_order(to_load):
-            manifest = to_load[lookup_key]
-            self._warn_python_dependencies(manifest)
-            self._validate_plugin_config_schema(manifest)
-            self._load_plugin(manifest)
+        from hermes_cli.plugins_loader import _scoped_plugin_load_timeout
+        with _scoped_plugin_load_timeout():
+            to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, frozenset(winners))}
+            for lookup_key in resolve_plugin_load_order(to_load):
+                manifest = to_load[lookup_key]
+                self._warn_python_dependencies(manifest)
+                self._validate_plugin_config_schema(manifest)
+                self._load_plugin(manifest)
         if manifests:
             logger.info("Plugin discovery complete: %d found, %d enabled", len(self._plugins),
                         sum(1 for p in self._plugins.values() if p.enabled))

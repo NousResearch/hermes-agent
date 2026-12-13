@@ -729,3 +729,17 @@ class TestIdleKillConsoleHidden:
 
         assert runs, "taskkill was not invoked"
         assert runs[0].get("creationflags", 0) & 0x08000000, "CREATE_NO_WINDOW missing on taskkill"
+
+
+def test_resolve_output_base_loads_lazy_speech_imports_on_cold_module(tmp_path, monkeypatch):
+    import tools.tts_tool as tt
+
+    saved = {k: tt.__dict__.pop(k) for k in tt._SPEECH_LAZY_KEYS if k in tt.__dict__}
+    try:
+        monkeypatch.setattr(tt, "_default_output_dir", lambda: str(tmp_path))
+        out, err = tt._resolve_output_base(None, "mycmd", {"command": ["echo"], "output_format": "wav"}, False)
+        assert err is None
+        assert out is not None and out.suffix == ".wav"
+    finally:
+        for k, v in saved.items():
+            tt.__dict__.setdefault(k, v)

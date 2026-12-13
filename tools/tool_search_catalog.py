@@ -4,14 +4,13 @@ defs plus the budgeted, byte-stable catalog listing embedded in the bridge."""
 from __future__ import annotations
 
 import functools
+import importlib
 import math
 import re
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
-
-import snowballstemmer
 
 # Reserved bridge names: a user/plugin/MCP tool may not take them (registry override
 # protection rejects such registrations).
@@ -45,7 +44,7 @@ def _stem(token: str) -> str:
     mutable parsing state and bridge dispatch runs on parallel tool-call threads, so the
     stemmer is one-per-thread, created lazily."""
     if getattr(_thread_local, "stemmer", None) is None:
-        _thread_local.stemmer = snowballstemmer.stemmer("english")
+        _thread_local.stemmer = importlib.import_module("snowballstemmer").stemmer("english")
     return _thread_local.stemmer.stemWord(token)
 
 
@@ -239,14 +238,17 @@ def _listing_group_label(source_name: str) -> str:
 
 def hidden_declared_sources() -> list[dict[str, Any]]:
     """Return deterministic summaries for declared MCP servers hidden by their check."""
-    from hermes_platform import declaration
-    from tools.mcp.errors import unavailable_details
     from tools.registry import registry
 
     grouped: dict[str, list[Any]] = {}
     for entry in registry.get_all_entries():
         if entry.toolset.startswith("mcp-"):
             grouped.setdefault(entry.toolset[4:], []).append(entry)
+    if not grouped:
+        return []
+    from hermes_platform import declaration  # health: allow PLC0415 -- load declaration/MCP error metadata only when mcp-* tools exist
+    from tools.mcp.errors import unavailable_details  # health: allow PLC0415 -- load declaration/MCP error metadata only when mcp-* tools exist
+
     rows: list[dict[str, Any]] = []
     for server_name in sorted(grouped):
         if declaration.lookup(server_name) is None:

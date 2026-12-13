@@ -28,16 +28,17 @@ from hermes_cli import _early_recovery as _early_recovery_mod
 if _early_recovery_mod.restore_interrupted_pull():
     _early_recovery_mod.relaunch_after_restore()
 
-# Windows: neutralize CPython's ``platform._syscmd_ver`` before anything else
-# imports — it shells out ``cmd /c ver`` and flashes a console when this
-# process is windowless (pythonw gateway, kanban workers). No-op on POSIX.
-from hermes_cli._subprocess_compat import suppress_platform_ver_console
-
-suppress_platform_ver_console()
-
 import os
 import re
 import sys
+
+# Windows: neutralize CPython's ``platform._syscmd_ver`` before anything else
+# imports — it shells out ``cmd /c ver`` and flashes a console when this
+# process is windowless (pythonw gateway, kanban workers). No-op on POSIX.
+if sys.platform == "win32":
+    from hermes_cli._subprocess_compat import suppress_platform_ver_console  # health: allow PLC0415 -- Windows-only console suppression
+
+    suppress_platform_ver_console()
 
 # Inline path math so ``python hermes_cli/main.py`` (script mode: sys.path[0]
 # is hermes_cli/, not the repo root) can import hermes_cli._startup_fast.
@@ -246,83 +247,167 @@ _suppress_mouse_residue_early()
 
 _startup_fast.ensure_project_root_on_path()
 
-# ``hermes --version`` is answered before config/logging imports.
+# ``hermes --version``, ``hermes --help``, and local read-only queries
+# (``config get``, ``skills list``, ``tools list``) answer before config/dotenv imports when unambiguous.
 if _startup_fast.try_fast_version():
+    raise SystemExit(0)
+if _startup_fast.try_fast_help():
+    raise SystemExit(0)
+if _startup_fast.try_fast_config_get():
+    raise SystemExit(0)
+if _startup_fast.try_fast_skills_list():
+    raise SystemExit(0)
+if _startup_fast.try_fast_tools_list():
     raise SystemExit(0)
 
 import argparse
 import contextlib
+import importlib
 import json
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-from hermes_cli.main_ignored_config import run_command
-from hermes_cli.main_resume_args import apply_in_dir as _apply_in_dir
-from hermes_cli.subcommands.cron import build_cron_parser
-from hermes_cli.subcommands.gateway import build_gateway_parser
-from hermes_cli.subcommands.profile import build_profile_parser
-from hermes_cli.subcommands.model import build_model_parser
-from hermes_cli.subcommands.setup import build_setup_parser
-
-from hermes_cli.subcommands.whatsapp import build_whatsapp_parser, build_whatsapp_cloud_parser
-from hermes_cli.subcommands.slack import build_slack_parser
-from hermes_cli.subcommands.login import build_login_parser
-from hermes_cli.subcommands.logout import build_logout_parser
-from hermes_cli.subcommands.auth import build_auth_parser
-from hermes_cli.subcommands.status import build_status_parser
-from hermes_cli.subcommands.pause import build_pause_parser
-from hermes_cli.subcommands.webhook import build_webhook_parser
-from hermes_cli.subcommands.hooks import build_hooks_parser
-from hermes_cli.subcommands.doctor import build_doctor_parser
-from hermes_cli.subcommands.verify import build_verify_parser
-from hermes_cli.subcommands.security import build_security_parser
-from hermes_cli.subcommands.approvals import build_approvals_parser
-from hermes_cli.subcommands.dump import build_dump_parser
-from hermes_cli.subcommands.debug import build_debug_parser
-from hermes_cli.subcommands.backup import build_backup_parser
-from hermes_cli.subcommands.import_cmd import build_import_cmd_parser
-from hermes_cli.subcommands.cloud import build_cloud_parser
-from hermes_cli.subcommands.config import build_config_parser
-from hermes_cli.subcommands.skin import build_skin_parser
-from hermes_cli.subcommands.console import build_console_parser
-from hermes_cli.subcommands.update import build_update_parser
-from hermes_cli.subcommands.uninstall import build_uninstall_parser
-from hermes_cli.subcommands.dashboard import build_dashboard_parser, build_serve_parser
-from hermes_cli.subcommands.webapp import build_webapp_parser
-from hermes_cli.subcommands.gui import build_gui_parser
-from hermes_cli.subcommands.logs import build_logs_parser
-from hermes_cli.subcommands.prompt_size import build_prompt_size_parser
-from hermes_cli.subcommands.memory import build_memory_parser
-from hermes_cli.subcommands.acp import build_acp_parser
-from hermes_cli.subcommands.tools import build_tools_parser
-from hermes_cli.subcommands.insights import build_insights_parser
-from hermes_cli.subcommands.usage import build_usage_parser
-from hermes_cli.subcommands.monitoring import build_monitoring_parser
-from hermes_cli.subcommands.skills import build_skills_parser
-from hermes_cli.subcommands.pairing import build_pairing_parser
-from hermes_cli.subcommands.plugins import build_plugins_parser
-from hermes_cli.subcommands.mcp import build_mcp_parser
-from hermes_cli.subcommands.connectors import build_connectors_parser
-from hermes_cli.subcommands.vault import build_vault_parser
-from hermes_cli.subcommands.moa import build_moa_parser
-from hermes_cli.subcommands.fallback import build_fallback_parser
-from hermes_cli.subcommands.worktree import build_worktree_parser
-from hermes_cli.subcommands.browser import build_browser_parser
-from hermes_cli.subcommands.secrets import build_secrets_parser
-from hermes_cli.subcommands.codex_runtime import build_codex_runtime_parser
-from hermes_cli.subcommands.egress import build_egress_parser
-from hermes_cli.subcommands.migrate import build_migrate_parser
-from hermes_cli.subcommands.checkpoints import build_checkpoints_parser
-from hermes_cli.subcommands.bundles import build_bundles_parser
-from hermes_cli.subcommands.curator import build_curator_parser
-from hermes_cli.subcommands.pets import build_pets_parser
-from hermes_cli.subcommands.clipboard import build_clipboard_parser
-from hermes_cli.subcommands.journey import build_journey_parser
-from hermes_cli.subcommands.computer_use import build_computer_use_parser
-from hermes_cli.subcommands.sessions import build_sessions_parser, cmd_sessions_lazy
-from hermes_cli.subcommands.completion import build_completion_parser
+if TYPE_CHECKING:
+    from hermes_cli.main_agent_cmds import (
+        cmd_acp,
+        cmd_insights,
+        cmd_memory,
+        cmd_monitoring,
+        cmd_skills,
+        cmd_tools,
+    )
+    from hermes_cli.main_dashboard import (  # noqa: TC004 -- resolved lazily via __getattr__
+        _attach_to_host_backend,
+        _dashboard_validate_serve_args,
+        _finalize_update_output,
+        _find_stale_dashboard_pids,
+        _install_hangup_protection,
+        _is_electron_packaged_web_dist,
+        _maybe_setup_dashboard_auth_interactively,
+        _read_ssh_session_token_file,
+        _report_dashboard_status,
+        _resolve_dashboard_web_dist,
+        _respawn_dashboard_processes,
+        _route_named_profile_dashboard,
+        _start_dashboard_server,
+    )
+    from hermes_cli.main_desktop import (
+        _desktop_build_needed,
+        _desktop_dist_exists,
+        _desktop_macos_relaunchable_fixup,
+        _desktop_packaged_executable,
+        _install_rebuilt_desktop_app,
+        _installed_desktop_apps,
+        cmd_gui,
+    )
+    from hermes_cli.main_ignored_config import run_command
+    from hermes_cli.main_install_repair import (
+        _UPDATE_REEXEC_ENV,
+        _cleanup_quarantined_exes,
+        _clear_lazy_refresh_incomplete_marker,
+        _clear_marker_file,
+        _clear_update_incomplete_marker,
+        _is_termux_env,
+        _is_windows,
+        _is_windows_npm_path,
+        _lazy_refresh_marker_path,
+        _pytest_owns_live_checkout,
+        _recover_update_debts_on_startup,
+        _reexec_dependency_sync_off_windows_shim,
+        _resolve_node_runtime_npm,
+        _resolve_update_branch,
+        _update_marker_path,
+        _venv_scripts_dir,
+    )
+    from hermes_cli.main_platform_setup import (
+        cmd_slack,
+        cmd_whatsapp,
+        cmd_whatsapp_cloud,
+    )
+    from hermes_cli.main_provider_setup import (  # noqa: TC004 -- resolved lazily via __getattr__
+        _GENERIC_API_KEY_PROVIDERS,
+        _aux_config_menu,
+        _build_provider_picker_rows,
+        _clear_stale_openai_base_url,
+        _is_profile_api_key_provider,
+        _model_choice_save_count,
+        _named_custom_provider_map,
+        _offer_reasoning_after_pick,
+        _prompt_main_reasoning_effort,
+        _prompt_provider_choice,
+        _remove_custom_provider,
+    )
+    from hermes_cli.main_resume_args import apply_in_dir as _apply_in_dir
+    from hermes_cli.main_tui_launch import (
+        _bypass_chat_launch,
+        _launch_tui,
+        _pin_kanban_board_env,
+        _refuse_unforwarded_tui_flags,
+        _resolve_use_tui,
+        _sync_bundled_skills_quietly,
+    )
+    from hermes_cli.main_web_build import (
+        _build_web_ui,
+        _nixos_build_env,
+        _record_bytecode_fingerprint,
+        _run_npm_install_deterministic,
+        _sweep_stale_bytecode_if_checkout_changed,
+    )
+    from hermes_cli.model_setup_flows import (  # noqa: TC004 -- resolved lazily via __getattr__
+        _is_profile_plugin_flow_provider,
+        _model_flow_ai_gateway,
+        _model_flow_anthropic,
+        _model_flow_api_key_provider,
+        _model_flow_azure_foundry,
+        _model_flow_bedrock,
+        _model_flow_custom,
+        _model_flow_kimi,
+        _model_flow_minimax_oauth,
+        _model_flow_moa,
+        _model_flow_named_custom,
+        _model_flow_nous,
+        _model_flow_openai_codex,
+        _model_flow_openrouter,
+        _model_flow_plugin_provider,
+        _model_flow_qwen_oauth,
+        _model_flow_stepfun,
+        _model_flow_vertex,
+        _model_flow_xai_oauth,
+        _profile_model_setup_flow,
+    )
+    from hermes_cli.model_setup_flows_local import _model_flow_local
+    from hermes_cli.old_updater_main import (
+        ShimQuarantineError,
+        _BYTECODE_FINGERPRINT_FILE,
+        _desktop_stamp_path,
+        _detect_broken_lazy_refresh_imports,
+        _expected_windows_pe_machines,
+        _hermes_exe_shims,
+        _insert_python_pin,
+        _interpreter_scripts_dir,
+        _load_installable_optional_extras,
+        _parse_pe_machine,
+        _quarantine_running_hermes_exe,
+        _repair_broken_lazy_refresh_imports,
+        _resolve_install_target_python,
+        _restore_quarantined_exes,
+        _run_install_with_heartbeat,
+        _run_package_only_install,
+        _run_quarantined_install,
+        _run_with_idle_timeout,
+        _self,
+        _verify_console_scripts_installed,
+        _verify_core_dependencies_installed,
+        _web_ui_build_needed,
+        _windows_native_machine,
+        _windows_shim_in_process_chain,
+        _write_web_ui_build_stamp,
+    )
+    from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend  # noqa: TC004 -- resolved lazily via __getattr__
+    from hermes_cli.subcommands.dashboard import build_serve_parser
+    from hermes_cli.subcommands.sessions import cmd_sessions_lazy
 
 
 def _require_tty(command_name: str) -> None:
@@ -542,7 +627,7 @@ if sys.platform == "win32":
 
 # Load .env from ~/.hermes/.env first, then project root as dev fallback.
 # User-managed env files should override stale shell exports on restart.
-from hermes_cli.config import get_hermes_home
+from hermes_constants import get_hermes_home
 from hermes_cli.env_loader import load_hermes_dotenv
 
 # ``update`` must not resolve external secret sources (Windows self-lock via cryptography, slow
@@ -584,21 +669,31 @@ from hermes_cli.resource_limits import apply_malloc_arena_max, server_process_ar
 if server_process_argv(sys.argv[1:]):
     apply_malloc_arena_max()
 
-# Centralized file logging for every subcommand (agent.log + errors.log).
-# Dashboard entrypoints use GUI mode so gui.log captures pre-dispatch failures.
-try:
-    from hermes_logging import setup_logging as _setup_logging
+# Centralized file logging for subcommands (agent.log + errors.log).
+# Deferred until main() so importing hermes_cli.main or running strictly local
+# read-only queries avoids importing agent.redact (~21 ms).
+_CLI_LOGGING_CONFIGURED = False
 
-    _setup_logging(
-        mode=(
-            "gui"
-            if next((arg for arg in sys.argv[1:] if not arg.startswith("-")), "")
-            in {"dashboard", "serve", "gui", "desktop"}
-            else "cli"
+
+def _ensure_cli_logging() -> None:
+    global _CLI_LOGGING_CONFIGURED
+    if _CLI_LOGGING_CONFIGURED:
+        return
+    _CLI_LOGGING_CONFIGURED = True
+    try:
+        from hermes_logging import setup_logging as _setup_logging  # health: allow PLC0415 -- deferred file logging avoids eager agent.redact import
+
+        _setup_logging(
+            mode=(
+                "gui"
+                if next((arg for arg in sys.argv[1:] if not arg.startswith("-")), "")
+                in {"dashboard", "serve", "gui", "desktop"}
+                else "cli"
+            )
         )
-    )
-except Exception:
-    pass  # best-effort — don't crash the CLI if logging setup fails
+    except Exception:  # health: allow BLE001 S110 -- best-effort file logging setup must never block CLI launch
+        pass
+
 
 # Apply IPv4 preference before any HTTP client is created.
 if _FORCE_IPV4_EARLY:
@@ -613,148 +708,7 @@ import logging
 import threading
 from datetime import datetime
 
-from hermes_cli.model_setup_flows import (
-    _model_flow_openrouter,
-    _model_flow_nous,
-    _model_flow_openai_codex,
-    _model_flow_xai_oauth,
-    _model_flow_qwen_oauth,
-    _model_flow_minimax_oauth,
-    _model_flow_custom,
-    _model_flow_azure_foundry,
-    _model_flow_named_custom,
-    _model_flow_kimi,
-    _model_flow_stepfun,
-    _model_flow_bedrock,
-    _model_flow_vertex,
-    _model_flow_api_key_provider,
-    _model_flow_anthropic,
-    _model_flow_moa,
-    _model_flow_ai_gateway,
-    _model_flow_plugin_provider,
-    _is_profile_plugin_flow_provider,
-    _profile_model_setup_flow,
-)
-from hermes_cli.model_setup_flows_local import _model_flow_local
 logger = logging.getLogger(__name__)
-from hermes_cli.main_agent_cmds import (
-    cmd_acp,
-    cmd_insights,
-    cmd_memory,
-    cmd_monitoring,
-    cmd_skills,
-    cmd_tools,
-)
-from hermes_cli.main_platform_setup import (
-    cmd_slack,
-    cmd_whatsapp,
-    cmd_whatsapp_cloud,
-)
-from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend
-from hermes_cli.main_dashboard import (
-    _attach_to_host_backend,
-    _finalize_update_output,
-    _find_stale_dashboard_pids,
-    _install_hangup_protection,
-    _is_electron_packaged_web_dist,
-    _maybe_setup_dashboard_auth_interactively,
-    _start_dashboard_server,
-    _dashboard_validate_serve_args,
-    _read_ssh_session_token_file,
-    _report_dashboard_status,
-    _resolve_dashboard_web_dist,
-    _route_named_profile_dashboard,
-)
-from hermes_cli.main_dashboard import (  # frozen updater surface: update_cmd*.py resolve these via _m()
-    _respawn_dashboard_processes,
-)
-from hermes_cli.main_provider_setup import (
-    _GENERIC_API_KEY_PROVIDERS,
-    _aux_config_menu,
-    _build_provider_picker_rows,
-    _clear_stale_openai_base_url,
-    _is_profile_api_key_provider,
-    _model_choice_save_count,
-    _named_custom_provider_map,
-    _offer_reasoning_after_pick,
-    _prompt_main_reasoning_effort,
-    _prompt_provider_choice,
-    _remove_custom_provider,
-)
-# Frozen external updater API: old in-memory siblings still import these names
-# after a checkout swap. Keep their inert shims separate from live launch helpers.
-from hermes_cli.old_updater_main import (
-    ShimQuarantineError,
-    _BYTECODE_FINGERPRINT_FILE,
-    _desktop_stamp_path,
-    _detect_broken_lazy_refresh_imports,
-    _expected_windows_pe_machines,
-    _hermes_exe_shims,
-    _insert_python_pin,
-    _interpreter_scripts_dir,
-    _load_installable_optional_extras,
-    _parse_pe_machine,
-    _quarantine_running_hermes_exe,
-    _repair_broken_lazy_refresh_imports,
-    _resolve_install_target_python,
-    _restore_quarantined_exes,
-    _run_install_with_heartbeat,
-    _run_package_only_install,
-    _run_quarantined_install,
-    _run_with_idle_timeout,
-    _self,
-    _verify_console_scripts_installed,
-    _verify_core_dependencies_installed,
-    _web_ui_build_needed,
-    _windows_native_machine,
-    _windows_shim_in_process_chain,
-    _write_web_ui_build_stamp,
-)
-from hermes_cli.main_install_repair import _cleanup_quarantined_exes, _recover_update_debts_on_startup
-from hermes_cli.main_install_repair import (  # frozen updater surface: update_cmd*.py resolve these via _m()
-    _UPDATE_REEXEC_ENV,
-    _clear_lazy_refresh_incomplete_marker,
-    _clear_marker_file,
-    _clear_update_incomplete_marker,
-    _is_termux_env,
-    _is_windows,
-    _is_windows_npm_path,
-    _lazy_refresh_marker_path,
-    _pytest_owns_live_checkout,
-    _reexec_dependency_sync_off_windows_shim,
-    _resolve_node_runtime_npm,
-    _resolve_update_branch,
-    _update_marker_path,
-    _venv_scripts_dir,
-)
-from hermes_cli.main_desktop import (
-    cmd_gui,
-)
-from hermes_cli.main_desktop import (  # frozen updater surface: update_cmd*.py resolve these via _m()
-    _desktop_build_needed,
-    _desktop_dist_exists,
-    _desktop_macos_relaunchable_fixup,
-    _desktop_packaged_executable,
-    _install_rebuilt_desktop_app,
-    _installed_desktop_apps,
-)
-from hermes_cli.main_web_build import (
-    _sweep_stale_bytecode_if_checkout_changed,
-)
-from hermes_cli.main_web_build import (  # frozen updater surface: update_cmd*.py resolve these via _m()
-    _build_web_ui,
-    _nixos_build_env,
-    _record_bytecode_fingerprint,
-    _run_npm_install_deterministic,
-)
-from hermes_cli.main_tui_launch import (
-    _bypass_chat_launch,
-    _launch_tui,
-    _pin_kanban_board_env,
-    _refuse_unforwarded_tui_flags,
-    _resolve_use_tui,
-    _sync_bundled_skills_quietly,
-)
 
 
 def _is_termux_startup_environment(env: dict[str, str] | None = None) -> bool:
@@ -1313,7 +1267,7 @@ def _resolve_chat_session_args(args, use_tui: bool) -> None:
     cd back into a resumed session's recorded cwd (best-effort, opt-out via
     --no-restore-cwd, skipped under --worktree).
     """
-    _apply_in_dir(args)
+    _lazy("_apply_in_dir")(args)
 
     # --resume latest: same resolution as bare `-c`. The keyword wins over a
     # session literally titled "latest" (still reachable by ID or `-c latest`).
@@ -1461,15 +1415,15 @@ def cmd_chat(args):
     from hermes_cli.stream_json import stream_json_requested
     # stream-json and the --safe-mode / --ignore-user-config bypass keep the transport client; the
     # classic CLI (interactive, -q/-Q) is main's HermesCLI with a gateway-backed agent (gateway_agent.py).
-    if stream_json_requested(args) or _bypass_chat_launch(args):
+    if stream_json_requested(args) or _lazy("_bypass_chat_launch")(args):
         from hermes_cli.gateway_chat_startup import launch_gateway_chat
         sys.exit(launch_gateway_chat(args))
     _apply_safe_mode(args)
     _apply_user_config_bypass(args)
     _guard_noninteractive_user_config(args)
-    use_tui = _resolve_use_tui(args)
+    use_tui = _lazy("_resolve_use_tui")(args)
     if use_tui:
-        _refuse_unforwarded_tui_flags(args)
+        _lazy("_refuse_unforwarded_tui_flags")(args)
 
     _resolve_chat_session_args(args, use_tui)
 
@@ -1501,7 +1455,7 @@ def cmd_chat(args):
         # runs must keep it (see agent.session_source.session_source_for).
         os.environ["HERMES_SESSION_SOURCE_EXPLICIT"] = "1"
 
-    _pin_kanban_board_env()
+    _lazy("_pin_kanban_board_env")()
     from hermes_cli.observability.shared_metrics_consent import offer_consent_before_chat
 
     # Not before setup: a blank install meets "Setup Required" first. The offer stays
@@ -1512,7 +1466,7 @@ def cmd_chat(args):
 
     passthrough = {k: getattr(args, k, d) for k, d in _CHAT_PASSTHROUGH}
     if use_tui:
-        _launch_tui(
+        _lazy("_launch_tui")(
             passthrough.pop("resume"),
             tui_dev=getattr(args, "tui_dev", False),
             native_mode=getattr(args, "tui_native", False) or None,
@@ -1649,22 +1603,22 @@ def cmd_model(args):
 # ``custom:*``, remove-custom and the generic API-key set are the fallthrough
 # branches in select_provider_and_model.
 _PROVIDER_MODEL_FLOWS = {
-    "openrouter": lambda c, m, a: _model_flow_openrouter(c, m),
-    "moa": lambda c, m, a: _model_flow_moa(c, m),
-    "ai-gateway": lambda c, m, a: _model_flow_ai_gateway(c, m),
-    "nous": lambda c, m, a: _model_flow_nous(c, m, args=a),
-    "openai-codex": lambda c, m, a: _model_flow_openai_codex(c, m),
-    "xai-oauth": lambda c, m, a: _model_flow_xai_oauth(c, m, args=a),
-    "qwen-oauth": lambda c, m, a: _model_flow_qwen_oauth(c, m),
-    "minimax-oauth": lambda c, m, a: _model_flow_minimax_oauth(c, m, args=a),
-    "custom": lambda c, m, a: _model_flow_custom(c),
-    "llamacpp": lambda c, m, a: _model_flow_local(c, m),
-    "anthropic": lambda c, m, a: _model_flow_anthropic(c, m),
-    "kimi-coding": lambda c, m, a: _model_flow_kimi(c, m),
-    "stepfun": lambda c, m, a: _model_flow_stepfun(c, m),
-    "bedrock": lambda c, m, a: _model_flow_bedrock(c, m),
-    "vertex": lambda c, m, a: _model_flow_vertex(c, m),
-    "azure-foundry": lambda c, m, a: _model_flow_azure_foundry(c, m),
+    "openrouter": lambda c, m, a: _lazy("_model_flow_openrouter")(c, m),
+    "moa": lambda c, m, a: _lazy("_model_flow_moa")(c, m),
+    "ai-gateway": lambda c, m, a: _lazy("_model_flow_ai_gateway")(c, m),
+    "nous": lambda c, m, a: _lazy("_model_flow_nous")(c, m, args=a),
+    "openai-codex": lambda c, m, a: _lazy("_model_flow_openai_codex")(c, m),
+    "xai-oauth": lambda c, m, a: _lazy("_model_flow_xai_oauth")(c, m, args=a),
+    "qwen-oauth": lambda c, m, a: _lazy("_model_flow_qwen_oauth")(c, m),
+    "minimax-oauth": lambda c, m, a: _lazy("_model_flow_minimax_oauth")(c, m, args=a),
+    "custom": lambda c, m, a: _lazy("_model_flow_custom")(c),
+    "llamacpp": lambda c, m, a: _lazy("_model_flow_local")(c, m),
+    "anthropic": lambda c, m, a: _lazy("_model_flow_anthropic")(c, m),
+    "kimi-coding": lambda c, m, a: _lazy("_model_flow_kimi")(c, m),
+    "stepfun": lambda c, m, a: _lazy("_model_flow_stepfun")(c, m),
+    "bedrock": lambda c, m, a: _lazy("_model_flow_bedrock")(c, m),
+    "vertex": lambda c, m, a: _lazy("_model_flow_vertex")(c, m),
+    "azure-foundry": lambda c, m, a: _lazy("_model_flow_azure_foundry")(c, m),
 }
 
 
@@ -1733,6 +1687,7 @@ def _resolve_active_provider(config, model_cfg, effective_provider, custom_provi
 
 def _pick_provider(config, active, provider_labels, custom_provider_map):
     """Provider picker (+ group member sub-picker) -> concrete slug, or None on cancel."""
+    _ensure_lazy_keys(_PROVIDER_SETUP_LAZY_KEYS)
     # Group rows drill into a member sub-picker that resolves back to a
     # concrete slug, so the flow dispatch is unchanged.
     ordered, default_idx = _build_provider_picker_rows(
@@ -1765,6 +1720,7 @@ def select_provider_and_model(args=None):
     provider picker, credential prompting, model selection, and config
     persistence.
     """
+    _ensure_lazy_keys(_PROVIDER_SETUP_LAZY_KEYS)
     from hermes_cli.config import load_config
 
     config = load_config()
@@ -1899,15 +1855,61 @@ _FROZEN_ATTR_SOURCES: dict[str, str] = {
     attr: module for module, attrs in _FROZEN_UPDATER_SURFACE.items() for attr in attrs
 }
 
+# Lazy re-exports resolved via PEP 562 __getattr__ (tables live in main_subcommands
+# so main.py stays below its line-count ratchet).
+from hermes_cli.main_subcommands import (
+    MAIN_LAZY_ALIASES as _LAZY_ALIASES,
+    MAIN_LAZY_EXPORTS as _LAZY_EXPORTS,
+)
+_LAZY_ATTR_SOURCES: dict[str, tuple[str, str]] = {
+    **{attr: (module, attr) for attr, module in _FROZEN_ATTR_SOURCES.items()},
+    **{attr: (module, attr) for module, attrs in _LAZY_EXPORTS.items() for attr in attrs},
+    **_LAZY_ALIASES,
+}
+_PROVIDER_SETUP_LAZY_KEYS: frozenset[str] = frozenset(
+    _LAZY_EXPORTS["hermes_cli.model_setup_flows"]
+    + _LAZY_EXPORTS["hermes_cli.model_setup_flows_local"]
+    + _LAZY_EXPORTS["hermes_cli.main_provider_setup"]
+)
+_DASHBOARD_LAZY_KEYS: frozenset[str] = frozenset(
+    (*_LAZY_EXPORTS["hermes_cli.main_dashboard"], "_is_desktop_owned_backend")
+)
 
-def __getattr__(name):
-    """Resolve the frozen updater surface on first read (see _FROZEN_UPDATER_SURFACE)."""
-    module = _FROZEN_ATTR_SOURCES.get(name)
-    if module is None:
+
+def _lazy(name: str) -> Any:
+    """Resolve a lazy export while honouring test monkeypatches in module globals."""
+    g = globals()
+    if name in g:
+        return g[name]
+    return __getattr__(name)
+
+
+def _ensure_lazy_keys(keys: frozenset[str]) -> None:
+    """Populate a group of lazy globals once without clobbering test monkeypatches."""
+    g = globals()
+    if keys <= g.keys():
+        return
+    for name in keys:
+        if name not in g:
+            __getattr__(name)
+
+
+def __getattr__(name: str) -> Any:
+    """Resolve frozen updater exports and lazy helpers on first read."""
+    target = _LAZY_ATTR_SOURCES.get(name)
+    if target is None:
+        # Subcommand parser builders (build_<name>_parser) remain accessible on main.
+        if name.startswith("build_") and name.endswith("_parser"):
+            from hermes_cli.main_subcommands import SUBCOMMAND_SPECS  # health: allow PLC0415 -- lazy fallback for build_*_parser attributes
+
+            for spec in SUBCOMMAND_SPECS:
+                if spec.builder == name:
+                    target = (spec.module, spec.builder)
+                    break
+    if target is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    import importlib
-
-    value = getattr(importlib.import_module(module), name)
+    module_name, attr_name = target
+    value = getattr(importlib.import_module(module_name), attr_name)
     globals()[name] = value  # cache: later accesses skip __getattr__
     return value
 
@@ -2069,7 +2071,7 @@ def _update_preflight_handled(args) -> bool:
 
     if getattr(args, "check", False):
         # --check honors --branch so its answer matches what update would pull.
-        branch = _resolve_update_branch(args)
+        branch = _lazy("_resolve_update_branch")(args)
         from hermes_cli.update_cmd import _cmd_update_check
 
         _cmd_update_check(
@@ -2098,7 +2100,7 @@ def cmd_update(args):
         return
     gateway_mode = getattr(args, "gateway", False)
 
-    _update_io_state = _install_hangup_protection(gateway_mode=gateway_mode)
+    _update_io_state = _lazy("_install_hangup_protection")(gateway_mode=gateway_mode)
     # Cross-process mutual exclusion: dashboard Update button, Tauri updater
     # and this command all mutate one checkout; two at once strand it
     # half-updated. Shares the marker the Tauri/Electron updaters already use.
@@ -2111,7 +2113,7 @@ def cmd_update(args):
     _update_lock = UpdateLock(install_root=PROJECT_ROOT)
     if not _update_lock.acquire():
         print(describe_holder(_update_lock.holder))
-        _finalize_update_output(_update_io_state)
+        _lazy("_finalize_update_output")(_update_io_state)
         from hermes_cli.update_cmd_common import _record_stop
         _record_stop("lock_held", without_receipt="refused")  # no receipt: latest.json is the holder's
         sys.exit(UPDATE_EXIT_CONCURRENT)
@@ -2162,7 +2164,7 @@ def cmd_update(args):
 
     finally:
         _update_lock.release()
-        _finalize_update_output(_update_io_state)
+        _lazy("_finalize_update_output")(_update_io_state)
 
 
 
@@ -2209,6 +2211,7 @@ from hermes_cli.profile_cmd import cmd_profile
 
 def _dashboard_lifecycle_flags(args, token_file) -> None:
     """--status / --stop: report or kill running dashboards and exit (no deps needed)."""
+    _ensure_lazy_keys(_DASHBOARD_LAZY_KEYS)
     if token_file and (getattr(args, "status", False) or getattr(args, "stop", False)):
         raise SystemExit("--ssh-session-token-file cannot be used with --status or --stop")
     if getattr(args, "status", False):
@@ -2252,6 +2255,7 @@ def _dashboard_sanitize_desktop_env(headless_backend) -> None:
     HERMES_DASHBOARD_SESSION_TOKEN, which the terminal pane never receives and
     the terminal tool's env policy strips from agent children.
     """
+    _ensure_lazy_keys(_DASHBOARD_LAZY_KEYS)
     desktop_owned_child = _is_desktop_owned_backend()
     if (
         not headless_backend
@@ -2290,6 +2294,7 @@ def _dashboard_prepare_runtime(args, headless_backend) -> bool:
 
     Returns ``start_mcp_discovery_after_bind`` for start_server.
     """
+    _ensure_lazy_keys(_DASHBOARD_LAZY_KEYS)
     # Attach gui.log early so dashboard startup/build failures are captured in
     # the same logs directory as every other Hermes surface.
     try:
@@ -2302,7 +2307,7 @@ def _dashboard_prepare_runtime(args, headless_backend) -> bool:
 
     # Seed bundled skills on first dashboard launch so the desktop GUI's
     # skills picker / agent skill discovery sees the bundled library.
-    _sync_bundled_skills_quietly()
+    _lazy("_sync_bundled_skills_quietly")()
 
     # Bridge terminal.* config into TERMINAL_* env for THIS process, like the
     # CLI (cli_config_load) and gateway (gateway/run.py) do via hermes_cli.terminal_env. The
@@ -2368,6 +2373,7 @@ def _dashboard_prepare_runtime(args, headless_backend) -> bool:
 
 def cmd_dashboard(args):
     """Start the web UI server, or (with --stop/--status) manage running ones."""
+    _ensure_lazy_keys(_DASHBOARD_LAZY_KEYS)
     _token_file = getattr(args, "ssh_session_token_file", None)
     _dashboard_lifecycle_flags(args, _token_file)
 
@@ -2541,7 +2547,7 @@ _AGENT_SUBCOMMANDS = {"cron": ("cron_command", {"run", "tick"}), "gateway": ("ga
 
 
 def _is_tui_chat_launch(args) -> bool:
-    if _bypass_chat_launch(args):
+    if _lazy("_bypass_chat_launch")(args):
         return False
     if getattr(args, "tui", False) or os.environ.get("HERMES_TUI") == "1":
         return True
@@ -2555,7 +2561,7 @@ def _is_tui_chat_launch(args) -> bool:
     # their own discovery behavior untouched.
     if getattr(args, "command", None) not in {None, "chat"}:
         return False
-    return _resolve_use_tui(args)
+    return _lazy("_resolve_use_tui")(args)
 
 
 def _agent_subcommand_selected(args) -> bool:
@@ -2585,7 +2591,7 @@ def _prepare_agent_startup(args) -> None:
     # See #7994.
     if getattr(args, "yolo", False):
         os.environ["HERMES_YOLO_MODE"] = "1"
-    if args.command in {None, "chat"} and _bypass_chat_launch(args):
+    if args.command in {None, "chat"} and _lazy("_bypass_chat_launch")(args):
         # Bypass launches are frozen by the gateway owner and executed out of process. This
         # client is a transport: no env mutation (it would ride into an authority spawn),
         # no plugin/MCP/hook discovery, and no profile read of the config under suspicion.
@@ -2774,7 +2780,7 @@ def _try_fast_serve_launch() -> bool:
     except Exception:
         return False
 
-    parser = build_serve_parser(
+    parser = _lazy("build_serve_parser")(
         cmd_dashboard=cmd_dashboard,
         add_help=False,
         exit_on_error=False,
@@ -2926,7 +2932,7 @@ def _try_termux_fast_tui_launch() -> bool:
         return False
     if getattr(args, "command", None) not in {None, "chat"}:
         return False
-    if not _resolve_use_tui(args):
+    if not _lazy("_resolve_use_tui")(args):
         return False
 
     _enable_cpu_profile(args)
@@ -3001,109 +3007,63 @@ def _build_cli_parser():
     live in ``hermes_cli/subcommands/<group>.py`` with handlers injected so
     those modules never import main.
     """
-    from hermes_cli._parser import build_top_level_parser
+    from hermes_cli._parser import build_top_level_parser  # health: allow PLC0415 -- deferred parser construction
+    from hermes_cli.main_subcommands import register_all_subcommands  # health: allow PLC0415 -- single-source subcommand table
 
     parser, subparsers, chat_parser = build_top_level_parser()
     chat_parser.set_defaults(func=cmd_chat)
-
-    build_model_parser(subparsers, cmd_model=cmd_model)
-    build_moa_parser(subparsers)
-    build_fallback_parser(subparsers)
-    build_worktree_parser(subparsers)
-    build_browser_parser(subparsers)
-    build_secrets_parser(subparsers)
-    # OUTBOUND egress firewall; ``hermes proxy`` (gateway group) is the INBOUND one.
-    build_egress_parser(subparsers)
-    build_migrate_parser(subparsers)
-    build_codex_runtime_parser(subparsers)
-    build_gateway_parser(
-        subparsers, cmd_gateway=cmd_gateway, cmd_proxy=cmd_proxy, cmd_gateway_enroll=cmd_gateway_enroll
-    )
-
-    # LSP is optional — a registration failure must not break the CLI.
-    try:
-        from agent.lsp.cli import register_subparser as _lsp_register
-        _lsp_register(subparsers)
-    except Exception as _lsp_err:
-        logger.debug("LSP CLI registration failed: %s", _lsp_err)
-
-    build_setup_parser(subparsers, cmd_setup=cmd_setup)
-    build_whatsapp_parser(subparsers, cmd_whatsapp=cmd_whatsapp)
-    build_whatsapp_cloud_parser(subparsers, cmd_whatsapp_cloud=cmd_whatsapp_cloud)
-    build_slack_parser(subparsers, cmd_slack=cmd_slack)
-
-    from hermes_cli.send_cmd import register_send_subparser
-    register_send_subparser(subparsers)
-
-    build_login_parser(subparsers, cmd_login=cmd_login)
-    build_logout_parser(subparsers, cmd_logout=cmd_logout)
-    build_auth_parser(subparsers, cmd_auth=cmd_auth)
-    build_status_parser(subparsers, cmd_status=cmd_status)
-    build_pause_parser(subparsers)
-    build_cron_parser(subparsers, cmd_cron=cmd_cron)
-    build_webhook_parser(subparsers, cmd_webhook=cmd_webhook)
-
-    from hermes_cli.subcommands.peer import build_peer_parser
-    build_peer_parser(subparsers)
-
-    from hermes_cli.portal_cli import add_parser as _add_portal_parser
-    _add_portal_parser(subparsers)
-
-    from hermes_cli.kanban import build_parser as _build_kanban_parser
-    _build_kanban_parser(subparsers).set_defaults(func=cmd_kanban)
-
-    from hermes_cli.projects_cmd import build_parser as _build_project_parser
-    _build_project_parser(subparsers).set_defaults(func=cmd_project)
-
-    build_hooks_parser(subparsers, cmd_hooks=cmd_hooks)
-    build_doctor_parser(subparsers, cmd_doctor=cmd_doctor)
-    build_verify_parser(subparsers, cmd_verify=cmd_verify)
-    build_security_parser(subparsers, cmd_security=cmd_security)
-    build_approvals_parser(subparsers, cmd_approvals=cmd_approvals)
-    build_dump_parser(subparsers, cmd_dump=cmd_dump)
-    build_debug_parser(subparsers, cmd_debug=cmd_debug)
-    build_backup_parser(subparsers, cmd_backup=cmd_backup)
-    build_checkpoints_parser(subparsers)
-    build_import_cmd_parser(subparsers, cmd_import=cmd_import)
-    build_cloud_parser(subparsers)
-    build_config_parser(subparsers, cmd_config=cmd_config)
-    build_skin_parser(subparsers, cmd_skin=cmd_skin)
-    build_console_parser(subparsers, cmd_console=cmd_console)
-    build_pairing_parser(subparsers, cmd_pairing=cmd_pairing)
-    build_skills_parser(subparsers, cmd_skills=cmd_skills)
-    build_bundles_parser(subparsers)
-    build_plugins_parser(subparsers, cmd_plugins=cmd_plugins)
-
-    _register_plugin_cli_commands(subparsers)
-
-    build_curator_parser(subparsers)
-    build_pets_parser(subparsers)
-    build_clipboard_parser(subparsers)
-    build_journey_parser(subparsers)
-    build_memory_parser(subparsers, cmd_memory=cmd_memory)
-    build_tools_parser(subparsers, cmd_tools=cmd_tools)
-    build_computer_use_parser(subparsers)
-    build_mcp_parser(subparsers, cmd_mcp=cmd_mcp)
-    build_connectors_parser(subparsers)
-    build_sessions_parser(subparsers, cmd_sessions=cmd_sessions_lazy)
-    build_insights_parser(subparsers, cmd_insights=cmd_insights)
-    build_usage_parser(subparsers)
-    build_monitoring_parser(subparsers, cmd_monitoring=cmd_monitoring)
-    build_vault_parser(subparsers)
-    build_update_parser(subparsers, cmd_update=cmd_update)
-    build_uninstall_parser(subparsers, cmd_uninstall=cmd_uninstall)
-    build_acp_parser(subparsers, cmd_acp=cmd_acp)
-    build_profile_parser(subparsers, cmd_profile=cmd_profile)
-    build_completion_parser(subparsers, cmd_completion=cmd_completion, parser=parser)
-    build_dashboard_parser(
-        subparsers, cmd_dashboard=cmd_dashboard, cmd_dashboard_register=cmd_dashboard_register)
-    build_webapp_parser(subparsers, cmd_webapp=cmd_webapp)
-    # "desktop" is canonical (Hermes-Setup.exe tells users to run it, so it
-    # must be the name --help shows); "gui" is a deprecated alias.
-    build_gui_parser(subparsers, cmd_gui=cmd_gui)
-    build_logs_parser(subparsers, cmd_logs=cmd_logs)
-    build_prompt_size_parser(subparsers, cmd_prompt_size=cmd_prompt_size)
+    register_all_subcommands(parser, subparsers, sys.modules[__name__], _register_plugin_cli_commands)
     return parser, subparsers
+
+
+_DEFAULT_BUILD_CLI_PARSER = _build_cli_parser
+
+
+_OFFLINE_LOCAL_SUBCOMMANDS: frozenset[tuple[str, ...]] = frozenset(
+    {
+        ("config", "get"),
+        ("config", "path"),
+        ("config", "env-path"),
+        ("skills", "list"),
+        ("tools", "list"),
+    }
+)
+
+
+def _is_strictly_offline_local_command(argv: list[str]) -> bool:
+    """True when *argv* targets a strictly local read-only query on the local file backend.
+
+    Remote config backends (``HERMES_CONFIG_BACKEND``) still require ``install_truststore()``
+    and file logging; only unambiguous local read-only invocations skip them.
+    """
+    if os.environ.get("HERMES_CONFIG_BACKEND") or "--" in argv:
+        return False
+    from hermes_cli._parser import command_argv  # health: allow PLC0415 -- lightweight argv classifier
+
+    cmd = command_argv(argv)
+    if not cmd:
+        return argv in (["-h"], ["--help"])
+    return tuple(cmd[:2]) in _OFFLINE_LOCAL_SUBCOMMANDS
+
+
+def _single_subcommand_target(argv: list[str]) -> str | None:
+    """Return the built-in subcommand name when only its parser needs to be constructed."""
+    from hermes_cli._parser import command_argv  # health: allow PLC0415 -- lightweight argv classifier
+
+    cmd = command_argv(argv)
+    if not cmd:
+        return None
+    target = cmd[0]
+    try:
+        target_idx = argv.index(target)
+    except ValueError:
+        return None
+    prefix = argv[:target_idx]
+    # Top-level --help before the subcommand prints root help; -c/--continue before a word
+    # may treat that word as a session title rather than a subcommand.
+    if any(tok in ("-h", "--help", "-c", "--continue") for tok in prefix):
+        return None
+    return target
 
 
 def _parse_cli_args(parser, subparsers, argv):
@@ -3153,6 +3113,31 @@ def _default_to_chat(args) -> None:
     cmd_chat(args)
 
 
+def _run_boot_bootstrap_if_needed(offline_local: bool) -> None:
+    if _first_positional_argv() == "update":
+        return
+    from hermes_cli.main_subcommands import boot_bootstrap_already_settled  # health: allow PLC0415 -- cheap settled-revision guard for offline queries
+
+    if offline_local and boot_bootstrap_already_settled(PROJECT_ROOT):
+        return
+    from hermes_cli.boot_bootstrap import maybe_run_boot_bootstrap  # health: allow PLC0415 -- deferred until maintenance needed
+    from pm.paths import install_root  # health: allow PLC0415 -- deferred until maintenance needed
+
+    maybe_run_boot_bootstrap(install_root())
+
+
+def _build_parser_for_argv(argv: list[str]):
+    if _build_cli_parser is _DEFAULT_BUILD_CLI_PARSER:
+        target_cmd = _single_subcommand_target(argv)
+        if target_cmd is not None:
+            from hermes_cli.main_subcommands import build_single_subcommand_parser  # health: allow PLC0415 -- fast single-subcommand parser path
+
+            built = build_single_subcommand_parser(target_cmd, sys.modules[__name__])
+            if built is not None:
+                return built
+    return _build_cli_parser()
+
+
 def main():
     """Main entry point for hermes CLI."""
     _set_process_title()
@@ -3172,29 +3157,28 @@ def main():
         os.environ.setdefault("PYTHONUTF8", "1")
         os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 
-    # One TLS authority: trust the OS store before any outbound call resolves a
-    # CA bundle (agent/ssl_verify.py). Never raises; False just means OpenSSL's paths.
-    from agent.ssl_verify import install_truststore
+    offline_local = _is_strictly_offline_local_command(sys.argv[1:])
+    if not offline_local:
+        _ensure_cli_logging()
+        # One TLS authority: trust the OS store before any outbound call resolves a
+        # CA bundle (agent/ssl_verify.py). Never raises; False just means OpenSSL's paths.
+        from agent.ssl_verify import install_truststore  # health: allow PLC0415 -- skip ~27 ms OS truststore load on strictly local read-only queries
 
-    install_truststore()
+        install_truststore()
 
     # Sweep stale ``hermes.exe.old.*`` quarantine files from previous Windows
     # updates. No-op elsewhere.
     try:
-        _cleanup_quarantined_exes()
+        _lazy("_cleanup_quarantined_exes")()
     except Exception:
         pass
 
     # Checkout changed since last launch → sweep stale __pycache__ once so no
     # process resolves fresh source against old bytecode. Never raises.
-    _sweep_stale_bytecode_if_checkout_changed()
+    _lazy("_sweep_stale_bytecode_if_checkout_changed")()
 
-    _recover_update_debts_on_startup()  # owed fleet restarts, gateways a killed update paused
-
-    if _first_positional_argv() != "update":
-        from hermes_cli.boot_bootstrap import maybe_run_boot_bootstrap
-        from pm.paths import install_root
-        maybe_run_boot_bootstrap(install_root())
+    _lazy("_recover_update_debts_on_startup")()  # owed fleet restarts, gateways a killed update paused
+    _run_boot_bootstrap_if_needed(offline_local)
 
     # Every dispatch but bare/serve --help (a remote's 15 s probe) gets one passive PM verdict.
     try:
@@ -3221,16 +3205,15 @@ def main():
         exec_in_container(container_info, sys.argv[1:], explicit_profile=explicit_cli_profile())
         sys.exit(1)  # unreachable: execve replaces the process or raises
 
-    if _try_termux_fast_tui_launch():
-        return
-    if _try_termux_fast_cli_launch():
-        return
-    if _try_fast_serve_launch():
-        return
-    if _try_fast_chat_launch():
+    if (
+        _try_termux_fast_tui_launch()
+        or _try_termux_fast_cli_launch()
+        or _try_fast_serve_launch()
+        or _try_fast_chat_launch()
+    ):
         return
 
-    parser, subparsers = _build_cli_parser()
+    parser, subparsers = _build_parser_for_argv(sys.argv[1:])
 
     args = _parse_cli_args(parser, subparsers, sys.argv[1:])
     _enable_cpu_profile(args)
@@ -3261,7 +3244,7 @@ def main():
 
     # A handler's int return code becomes the exit code (None = success).
     if hasattr(args, "func"):
-        rc = run_command(args)
+        rc = _lazy("run_command")(args)
         if isinstance(rc, int) and rc != 0:
             sys.exit(rc)
     else:

@@ -11,6 +11,8 @@ siblings; import each name from its defining module.
 Used by hermes_cli/skills_hub.py for CLI commands and the /skills slash command.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import socket
@@ -20,19 +22,67 @@ from contextvars import ContextVar
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, Generator, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional
 from urllib.parse import urljoin
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
+    from utils.url_safety import is_safe_url, create_ssrf_safe_client
+    from tools.website_policy import check_website_access
 
 from hermes_constants import get_hermes_home
-from utils.url_safety import is_safe_url
-from utils.url_safety import create_ssrf_safe_client
-from tools.website_policy import check_website_access
 from tools.skills_hub_models import _normalize_lock_install_path, _validate_skill_name
 from utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
+
+
+def _httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod  # health: allow PLC0415 -- defer httpx (~34 ms) until Skills Hub makes HTTP requests
+        globals()["httpx"] = mod
+    return mod
+
+
+def _skills_hub_fetch_blocked_cls():
+    cls = globals().get("SkillsHubFetchBlocked")
+    if cls is None:
+        hx = _httpx()
+
+        class SkillsHubFetchBlocked(hx.TransportError):
+            """A hop was refused by URL safety, website policy, or the connect-time SSRF check.
+
+            A transport error, so every caller's existing ``httpx.HTTPError`` handling covers it. An
+            unresolvable host is not a refusal: it raises a retryable ``httpx.ConnectError``."""
+
+        cls = SkillsHubFetchBlocked
+        globals()["SkillsHubFetchBlocked"] = cls
+    return cls
+
+
+def _is_safe_url_fn():
+    fn = globals().get("is_safe_url")
+    if fn is None:
+        from utils.url_safety import is_safe_url as fn  # health: allow PLC0415 -- defer url_safety/asyncio off local HubLockFile import
+        globals()["is_safe_url"] = fn
+    return fn
+
+
+def _create_ssrf_safe_client_fn():
+    fn = globals().get("create_ssrf_safe_client")
+    if fn is None:
+        from utils.url_safety import create_ssrf_safe_client as fn  # health: allow PLC0415 -- defer url_safety/asyncio off local HubLockFile import
+        globals()["create_ssrf_safe_client"] = fn
+    return fn
+
+
+def _check_website_access_fn():
+    fn = globals().get("check_website_access")
+    if fn is None:
+        from tools.website_policy import check_website_access as fn  # health: allow PLC0415 -- defer website_policy off local HubLockFile import
+        globals()["check_website_access"] = fn
+    return fn
 
 
 # ---------------------------------------------------------------------------
@@ -78,6 +128,16 @@ def __getattr__(name: str):
     resolver = _DYNAMIC_PATH_RESOLVERS.get(name)
     if resolver is not None:
         return resolver()
+    if name == "httpx":
+        return _httpx()
+    if name == "SkillsHubFetchBlocked":
+        return _skills_hub_fetch_blocked_cls()
+    if name == "is_safe_url":
+        return _is_safe_url_fn()
+    if name == "create_ssrf_safe_client":
+        return _create_ssrf_safe_client_fn()
+    if name == "check_website_access":
+        return _check_website_access_fn()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -104,7 +164,7 @@ def skills_hub_http_session() -> Generator[None, None, None]:
     if _skills_hub_http_client.get() is not None:
         yield
         return
-    with create_ssrf_safe_client(timeout=_DEFAULT_HTTP_TIMEOUT, follow_redirects=False) as client:
+    with _create_ssrf_safe_client_fn()(timeout=_DEFAULT_HTTP_TIMEOUT, follow_redirects=False) as client:
         token = _skills_hub_http_client.set(client)
         try:
             yield
@@ -112,18 +172,12 @@ def skills_hub_http_session() -> Generator[None, None, None]:
             _skills_hub_http_client.reset(token)
 
 
-class SkillsHubFetchBlocked(httpx.TransportError):
-    """A hop was refused by URL safety, website policy, or the connect-time SSRF check.
-
-    A transport error, so every caller's existing ``httpx.HTTPError`` handling covers it. An
-    unresolvable host is not a refusal: it raises a retryable ``httpx.ConnectError``."""
-
-
 _CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
 
 
 def _same_origin(a: str, b: str) -> bool:
-    ua, ub = httpx.URL(a), httpx.URL(b)
+    hx = _httpx()
+    ua, ub = hx.URL(a), hx.URL(b)
     return (ua.scheme, ua.host, ua.port) == (ub.scheme, ub.host, ub.port)
 
 
@@ -153,17 +207,17 @@ def _unresolvable(url: str) -> bool:
 
 
 def _check_hop(url: str) -> None:
-    if not is_safe_url(url):
+    if not _is_safe_url_fn()(url):
         # A name that does not resolve is refused too, but it is transient: surface it as a
         # retryable ConnectError, not as a policy refusal callers stop on.
         if _unresolvable(url):
-            raise httpx.ConnectError(f"DNS resolution failed for {url}")
+            raise _httpx().ConnectError(f"DNS resolution failed for {url}")
         logger.warning("Blocked unsafe Skills Hub URL: %s", url)
-        raise SkillsHubFetchBlocked(f"unsafe URL: {url}")
-    blocked = check_website_access(url)
+        raise _skills_hub_fetch_blocked_cls()(f"unsafe URL: {url}")
+    blocked = _check_website_access_fn()(url)
     if blocked:
         logger.info("Blocked Skills Hub fetch for %s by rule %s", blocked["host"], blocked["rule"])
-        raise SkillsHubFetchBlocked(f"blocked by website policy: {url}")
+        raise _skills_hub_fetch_blocked_cls()(f"blocked by website policy: {url}")
 
 
 def _skills_hub_http_get(url: str, *, timeout: float = _DEFAULT_HTTP_TIMEOUT,
@@ -176,6 +230,8 @@ def _skills_hub_http_get(url: str, *, timeout: float = _DEFAULT_HTTP_TIMEOUT,
     Raises ``SkillsHubFetchBlocked`` for a refused hop and ``httpx.TooManyRedirects``
     past the hop limit; a 3xx without a Location is returned as is."""
     from utils.url_safety import SSRFConnectionBlocked
+    hx = _httpx()
+    blocked_cls = _skills_hub_fetch_blocked_cls()
 
     current_url = url
     with skills_hub_http_session():  # one client for the whole chain, not one per hop
@@ -186,20 +242,20 @@ def _skills_hub_http_get(url: str, *, timeout: float = _DEFAULT_HTTP_TIMEOUT,
                                            headers=_hop_headers(headers, url, current_url), params=params)
             except SSRFConnectionBlocked as exc:
                 if isinstance(exc.__cause__, socket.gaierror):
-                    raise httpx.ConnectError(str(exc)) from exc
-                raise SkillsHubFetchBlocked(str(exc)) from exc
-            except (httpx.InvalidURL, UnicodeError) as exc:  # httpx builds next_request from Location
-                raise SkillsHubFetchBlocked(f"malformed redirect target from {current_url}") from exc
+                    raise hx.ConnectError(str(exc)) from exc
+                raise blocked_cls(str(exc)) from exc
+            except (hx.InvalidURL, UnicodeError) as exc:  # httpx builds next_request from Location
+                raise blocked_cls(f"malformed redirect target from {current_url}") from exc
             location = resp.headers.get("location") if resp.status_code in _REDIRECT_STATUS_CODES else None
             if not location:
                 return resp
             try:
                 current_url = urljoin(current_url, location)
             except ValueError as exc:  # e.g. Location: http://[ — refuse, never escape as ValueError
-                raise SkillsHubFetchBlocked(f"malformed redirect target from {current_url}") from exc
+                raise blocked_cls(f"malformed redirect target from {current_url}") from exc
             params = None
     logger.warning("Skills Hub fetch exceeded redirect limit for %s", url)
-    raise httpx.TooManyRedirects(f"more than {_MAX_SKILL_FETCH_REDIRECTS} redirects from {url}")
+    raise hx.TooManyRedirects(f"more than {_MAX_SKILL_FETCH_REDIRECTS} redirects from {url}")
 
 
 def _ssrf_safe_http_get(url: str, *, timeout: float = _DEFAULT_HTTP_TIMEOUT,
@@ -217,7 +273,7 @@ def _guarded_http_get(url: str, *, timeout: float = _DEFAULT_HTTP_TIMEOUT,
     """``_skills_hub_http_get`` that answers None instead of raising on a refused hop or transport error."""
     try:
         return _skills_hub_http_get(url, timeout=timeout, headers=headers)
-    except httpx.HTTPError as exc:
+    except _httpx().HTTPError as exc:
         logger.debug("Skills Hub fetch failed for %s: %s", url, exc)
         return None
 
@@ -231,6 +287,7 @@ def _guarded_http_stream(
 ) -> Generator[Optional[httpx.Response], None, None]:
     """Stream one response with bounded, policy-checked redirects."""
     from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
+    hx = _httpx()
 
     current_url = url
     current_params = params
@@ -239,12 +296,12 @@ def _guarded_http_stream(
 
     try:
         for _ in range(_MAX_SKILL_FETCH_REDIRECTS + 1):
-            if not is_safe_url(current_url):
+            if not _is_safe_url_fn()(current_url):
                 logger.warning("Blocked unsafe Skills Hub URL: %s", current_url)
                 response = None
                 break
 
-            blocked = check_website_access(current_url)
+            blocked = _check_website_access_fn()(current_url)
             if blocked:
                 logger.info(
                     "Blocked Skills Hub fetch for %s by rule %s",
@@ -263,7 +320,7 @@ def _guarded_http_stream(
                 response = stack.enter_context(
                     client.stream("GET", current_url, params=current_params)
                 )
-            except (SSRFConnectionBlocked, httpx.HTTPError) as exc:
+            except (SSRFConnectionBlocked, hx.HTTPError) as exc:
                 logger.debug("Skills Hub stream failed for %s: %s", current_url, exc)
                 response = None
                 break

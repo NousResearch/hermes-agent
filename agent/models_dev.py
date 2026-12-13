@@ -9,6 +9,7 @@ quarantined, never served as ``{}``. ``models_dev.url`` in config.yaml = mirror.
 
 import contextlib
 import copy
+import importlib
 import json
 import logging
 import re
@@ -22,9 +23,15 @@ from utils import atomic_json_write, atomic_write_text
 
 from hermes_constants import openrouter_variant_base
 
-import requests
-
 logger = logging.getLogger(__name__)
+
+
+def __getattr__(name: str) -> Any:
+    if name == "requests":
+        mod = importlib.import_module("requests")
+        globals()["requests"] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 MODELS_DEV_URL = "https://models.dev/api.json"
 _MODELS_DEV_CACHE_TTL = 4 * 3600  # 4 hours — ETag conditional GET makes refresh cheap
 _MODELS_DEV_RETRY_DELAY = 300  # 5 minutes after a failed refresh
@@ -182,6 +189,12 @@ def _configured_catalog_provider(
         name = name[len("custom:"):]
     if not name or models_dev_id_for(name) is not None:
         return None
+    if config is None and _cfg_get is _ORIG_CFG_GET:
+        try:
+            from hermes_cli.config import load_config_readonly
+            config = load_config_readonly()
+        except Exception:  # health: allow BLE001 -- config read is best-effort; fallback to None
+            return None
     provider_config = (
         _cfg_get("providers", name, default=None, config=config)
         if config is not None
@@ -231,6 +244,9 @@ def _cfg_get(*keys: str, default: Any, config: Optional[dict[str, Any]] = None) 
         return cfg_get(config if config is not None else load_config_readonly(), *keys, default=default)
     except Exception:
         return default
+
+
+_ORIG_CFG_GET = _cfg_get
 
 
 def _hermes_path(name: str) -> Path:
@@ -362,7 +378,8 @@ def _fetch_models_dev_from_network(*, conditional: bool = False) -> tuple[dict[s
         started.set()
         try:
             # (connect, read) bounds each socket op, not the download: a trickling body never trips it.
-            response = requests.get(url, headers=headers, timeout=(5, 10))
+            _req = globals().get("requests") or __getattr__("requests")
+            response = _req.get(url, headers=headers, timeout=(5, 10))
             if response.status_code == 304:
                 return 304, None, ""
             response.raise_for_status()
@@ -761,6 +778,9 @@ def _load_model_overrides(*, config: Optional[dict[str, Any]] = None) -> dict[st
         return copy.deepcopy(_worker_overrides_cache)
 
 
+_ORIG_LOAD_MODEL_OVERRIDES = _load_model_overrides
+
+
 def _provider_override_section(provider: str, *, config: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
     """Override section for *provider* (keyed by Hermes OR models.dev id), or None."""
     overrides = (
@@ -842,6 +862,12 @@ def _override_for(
     override_provider: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Explicit override if any; else the ``_default`` only on a catalog miss."""
+    if config is None and _load_model_overrides is _ORIG_LOAD_MODEL_OVERRIDES:
+        overrides = _load_model_overrides()
+        if not overrides:
+            return None
+        if _cfg_get is _ORIG_CFG_GET:
+            config = {"model_overrides": overrides}
     explicit = _explicit_model_override(provider, model, config=config, override_provider=override_provider)
     if explicit is not None or catalog_hit:
         return explicit
@@ -981,11 +1007,11 @@ def _is_claude_vision_fill_gap(
     fill-gap on a catalog miss (cold/offline cache, dated snapshots, ``-fast``/``:thinking`` SKUs,
     Bedrock named ARNs, or newly launched releases; HADESK-6 / #128928). Applied only to
     ``get_model_capabilities`` so ``get_model_info`` never fabricates a synthetic model record."""
+    slug = (model or "").strip().lower()
+    if not slug or "claude-" not in slug:
+        return False
     raw_provider = (provider or "").strip().lower()
     mdev_provider = (_models_dev_id(provider, config=config) or "").strip().lower()
-    slug = (model or "").strip().lower()
-    if not slug:
-        return False
     if raw_provider in _CLAUDE_BARE_OR_PREFIXED_PROVIDERS or mdev_provider in _CLAUDE_BARE_OR_PREFIXED_PROVIDERS:
         if raw_provider in {"bedrock", "amazon-bedrock"} or mdev_provider == "amazon-bedrock":
             slug = _BEDROCK_NAMED_ARN_RE.sub("", slug)

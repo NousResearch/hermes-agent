@@ -11,6 +11,7 @@ per-call script ship, tool calls as request files polled via env.execute()
 scrubbing, interpreter/cwd), tools/code_execution_rpc.py (RPC servers).
 """
 
+import importlib
 import json
 import logging
 import os
@@ -23,17 +24,58 @@ import threading
 import time
 import uuid
 from collections.abc import Set as AbstractSet
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+if TYPE_CHECKING:
+    from tools.code_execution_env import (  # noqa: TC004 -- populated lazily via _ensure_runtime_imports()
+        _child_cwd_ladder, _resolve_child_cwd, _resolve_child_python,
+    )
+    from tools.code_execution_rpc import (  # noqa: TC004 -- populated lazily via _ensure_runtime_imports()
+        _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
+    )
 
 from tools.context import propagate_context_to_thread
 from tools.registry import registry, tool_error
 
 from hermes_time import get_timezone_name
-from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _resolve_child_python
-from tools.code_execution_rpc import (
-    _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
-)
 from tools.results import head_tail_split, truncation_notice
+
+# Heavy runtime helpers (terminal_backends.local_env_policy, tools.calls, connectors) stay
+# unloaded until execute_code actually runs or a test reads/patches one of these symbols.
+_LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "_child_cwd_ladder": ("tools.code_execution_env", "_child_cwd_ladder"),
+    "_resolve_child_cwd": ("tools.code_execution_env", "_resolve_child_cwd"),
+    "_resolve_child_python": ("tools.code_execution_env", "_resolve_child_python"),
+    "_execute_checked": ("tools.code_execution_rpc", "_execute_checked"),
+    "_private_dirs_cmd": ("tools.code_execution_rpc", "_private_dirs_cmd"),
+    "_remote_write": ("tools.code_execution_rpc", "_remote_write"),
+    "_rpc_poll_loop": ("tools.code_execution_rpc", "_rpc_poll_loop"),
+    "tool_errors_since": ("tools.code_execution_rpc", "tool_errors_since"),
+}
+_LAZY_KEYS = frozenset(_LAZY_IMPORTS)
+
+
+def _ensure_runtime_imports() -> None:
+    g = globals()
+    if _LAZY_KEYS <= g.keys():
+        return
+    mods: dict[str, Any] = {}
+    for sym, (mod_name, attr) in _LAZY_IMPORTS.items():
+        if sym not in g:
+            mod = mods.get(mod_name)
+            if mod is None:
+                mod = mods[mod_name] = importlib.import_module(mod_name)
+            g.setdefault(sym, getattr(mod, attr))
+
+
+def __getattr__(name: str) -> Any:
+    spec = _LAZY_IMPORTS.get(name)
+    if spec is not None:
+        mod_name, attr = spec
+        val = getattr(importlib.import_module(mod_name), attr)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 logger = logging.getLogger(__name__)
 
@@ -113,12 +155,18 @@ def check_sandbox_requirements() -> bool:
     """check_fn: available unless the vercel_sandbox backend fails its own checks."""
     try:
         from tools.terminal_tool import _get_env_config
-        from terminal_backends.backends import _check_vercel_sandbox_requirements
         config = _get_env_config()
     except Exception:
         logger.debug("Could not resolve terminal config for execute_code availability", exc_info=True)
         return False
-    return config.get("env_type") != "vercel_sandbox" or _check_vercel_sandbox_requirements(config)
+    if config.get("env_type") != "vercel_sandbox":
+        return True
+    try:
+        from terminal_backends.backends import _check_vercel_sandbox_requirements  # health: allow PLC0415 -- defer terminal_backends off code_execution_tool import
+    except Exception:
+        logger.debug("Could not import vercel_sandbox checker", exc_info=True)
+        return False
+    return _check_vercel_sandbox_requirements(config)
 
 
 # ---- hermes_tools.py code generator ----
@@ -481,6 +529,7 @@ def _ship_env_file_and_launch(env, remote_dir: str, env_name: str, launch: str, 
     deletes that dir, so every later file tool fails at ``cd``. The token also
     stays off the remote shell's argv, which co-tenant users can read via ps
     for the command's lifetime."""
+    _ensure_runtime_imports()
     env_map = {"HERMES_RPC_DIR": rpc_dir, "HERMES_RPC_TOKEN": rpc_token,
                "PYTHONDONTWRITEBYTECODE": "1", **extra_env}
     tz = get_timezone_name()  # routed profile's timezone, not the bridged default's
@@ -612,6 +661,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
                          turn_id: Optional[str] = None, conversation_id: Optional[str] = None) -> str:
     """Per-call script ship: stage hermes_tools.py + script.py in a fresh remote sandbox dir,
     serve file-RPC from a polling thread, run, clean up."""
+    _ensure_runtime_imports()
     sandbox_dir = f"{_env_temp_dir(env)}/hermes_exec_{uuid.uuid4().hex[:12]}"
     quoted_sandbox_dir = shlex.quote(sandbox_dir)
     tool_call_counter, tool_call_log, stop_event, rpc_thread = [0], [], threading.Event(), None
@@ -736,6 +786,7 @@ def execute_code(
     the security envelope (env scrubbing, tool whitelist + call budget, output redaction), not an
     isolation jail: default `project` mode runs in the session's cwd with the project venv.
     ``enabled_tools`` ∩ SANDBOX_ALLOWED_TOOLS; ``reset`` kills the existing kernel first."""
+    _ensure_runtime_imports()
     # Fail closed under a terminal-policy refusal scope: the routed profile's terminal
     # policy is unresolved, so refuse rather than inherit the launch process's ambient policy.
     try:

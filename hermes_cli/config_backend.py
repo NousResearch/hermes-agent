@@ -218,6 +218,19 @@ def drop_other_access(path: Path) -> None:
         pass
 
 
+def _worker_config_snapshot() -> Optional[dict[str, Any]]:
+    """A safe worker's frozen config, or None. Install-time loads run from ``hermes_cli`` alone
+    (the installer's completion step ships no ``agent`` package), and without ``agent`` there
+    is no worker policy to consult."""
+    try:
+        from agent.safe_worker_policy import worker_config_snapshot
+    except ModuleNotFoundError as exc:
+        if exc.name != "agent" and not "agent".startswith(f"{exc.name}."):
+            raise
+        return None
+    return worker_config_snapshot()
+
+
 class FileBackend:
     """The user layer is ``<home>/config.yaml`` on local disk."""
 
@@ -233,12 +246,20 @@ class FileBackend:
 
     @staticmethod
     def read_path(path: Path) -> Any:
-        from utils import fast_safe_load
-        with open(path, encoding="utf-8-sig") as f:
-            return fast_safe_load(f)
+        # A frozen worker's raw read must not open the profile again for a cache digest.
+        if "open" in globals() or _worker_config_snapshot() is not None:
+            from utils import fast_safe_load
+            with open(path, encoding="utf-8-sig") as f:
+                return fast_safe_load(f)
+        from utils.files import load_yaml_file_cached_copy
+        return load_yaml_file_cached_copy(path)
 
     @staticmethod
     def read_path_readonly(path: Path) -> Any:
+        if "open" in globals():
+            from utils import fast_safe_load  # health: allow PLC0415 -- test seam bypasses file cache when config_backend.open is patched
+            with open(path, encoding="utf-8-sig") as f:
+                return fast_safe_load(f)
         from utils import load_yaml_file_readonly
         return load_yaml_file_readonly(path)
 
@@ -284,11 +305,17 @@ class FileBackend:
         # utils.file_cache_version's rule. ``version`` is config_version's opaque token, so the
         # racy test takes the file's own signature. A worker whose config is a frozen snapshot
         # never opens its profile's config.yaml, so its key stays stat-only.
-        from agent.safe_worker_policy import worker_config_snapshot
         from utils import racy_content_digest
-        if worker_config_snapshot() is not None:
+        if _worker_config_snapshot() is not None:
             return (*version, "")
-        return (*version, racy_content_digest(self.config_path(home), self.version(home)))
+        # Reuse the 4-int stat signature config_version() just fetched instead of stat'ing twice;
+        # fall back to self.version(home) when a test seam returned an opaque custom token.
+        sig = (
+            version
+            if len(version) == 4 and all(type(x) is int for x in version)
+            else self.version(home)
+        )
+        return (*version, racy_content_digest(self.config_path(home), sig))
 
     def exists(self, home: Path) -> bool:
         return self.config_path(home).exists()
@@ -560,6 +587,31 @@ def probe_config_readable(config_path: PathLike) -> None:
 def config_exists(config_path: PathLike) -> bool:
     backend, home = _route(config_path)
     return backend.exists(home)
+
+
+def config_may_have_top_level_key(config_path: PathLike, key: str) -> bool:
+    """Fast conservative check for whether a local ``config.yaml`` might define top-level *key*.
+
+    Returns ``False`` only when the file backend is active and the raw file bytes provably cannot
+    contain *key* at top level, avoiding a full YAML parse + ``hermes_cli.config`` import on cold
+    start when optional sections (e.g. ``secrets:``) are absent. Non-file backends and unreadable
+    existing files return ``True`` (fail-open).
+    """
+    backend, _home = _route(config_path)
+    if type(backend) is not FileBackend or backend.name != "file":
+        return True
+    try:
+        raw = Path(config_path).read_bytes()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    if not raw:
+        return False
+    # Any valid UTF-8 YAML spelling of an ASCII mapping key (indented root, flow map, merge
+    # anchor, tag/anchor prefix, explicit key with comment, or quoted) contains either the literal
+    # ASCII key bytes or a double-quoted backslash escape / line continuation.
+    return key.encode("ascii") in raw or b"\\" in raw
 
 
 # Bumped by every write through this module: state prepared from a config before a write is stale

@@ -16,9 +16,24 @@ import secrets
 import threading
 import time
 import urllib.parse
-from typing import Any, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
+
+
+def _httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod
+        globals()["httpx"] = mod
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "httpx":
+        return _httpx()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 from hermes_cli.dashboard_auth import (
     DashboardAuthProvider, InvalidCodeError, LoginStart, ProviderError, RefreshExpiredError, Session,
@@ -46,14 +61,15 @@ def load_config_section(logger: logging.Logger, tag: str, *path: str) -> dict:
     """The ``config.yaml`` block at ``path`` as a dict, or ``{}`` — robust to load_config()
     raising (fresh install, malformed YAML), absent keys, or a non-dict value."""
     try:
-        from hermes_cli.config import cfg_get, load_config
+        from hermes_cli.config import _load_config_ro, cfg_get
+        from hermes_cli.config_env_refs import clone_config_data
 
-        cfg = load_config()
+        cfg = _load_config_ro()
     except Exception as exc:
         logger.debug("%s: load_config() raised %s; falling back to env-only configuration", tag, exc)
         return {}
     section = cfg_get(cfg, *path, default=None)
-    return section if isinstance(section, dict) else {}
+    return clone_config_data(section) if isinstance(section, dict) else {}
 
 
 def resolve_env_or_cfg(env_name: str, cfg_value: Any) -> str:
@@ -230,9 +246,10 @@ def exchange_token(
     ``token_key`` or non-bearer ``token_type`` raises ``ProviderError``. Redirects are
     deliberately NOT followed: the body carries an auth code / refresh token.
     """
+    hx = _httpx()
     try:
-        response = httpx.post(url, data=data, headers={**JSON_HEADERS, **(headers or {})}, timeout=TOKEN_ENDPOINT_TIMEOUT_SEC)
-    except httpx.RequestError as exc:
+        response = hx.post(url, data=data, headers={**JSON_HEADERS, **(headers or {})}, timeout=TOKEN_ENDPOINT_TIMEOUT_SEC)
+    except hx.RequestError as exc:
         raise ProviderError(f"{endpoint} unreachable: {exc}") from exc
     if response.status_code == 400:
         error_code = parse_json_body(response).get("error", "invalid_request")

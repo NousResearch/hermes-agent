@@ -7,11 +7,19 @@ appears together with ``browser_cdp``. Design: ``apps/docs/content/en/developer-
 
 from __future__ import annotations
 
+import importlib
 import json
 from typing import Any, Dict, Optional
 
-from browser.supervisor import SUPERVISOR_REGISTRY
 from tools.registry import registry
+
+
+def __getattr__(name: str) -> Any:
+    if name == "SUPERVISOR_REGISTRY":
+        val = importlib.import_module("browser.supervisor").SUPERVISOR_REGISTRY
+        globals()["SUPERVISOR_REGISTRY"] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 BROWSER_DIALOG_SCHEMA: dict[str, Any] = {
     "name": "browser_dialog",
@@ -71,7 +79,8 @@ def browser_dialog(
     task_id: Optional[str] = None,
 ) -> str:
     """Respond to a pending dialog on the active task's CDP supervisor."""
-    supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
+    sup_reg = globals().get("SUPERVISOR_REGISTRY") or __getattr__("SUPERVISOR_REGISTRY")
+    supervisor = sup_reg.get(task_id or "default")
     if supervisor is None:
         return json.dumps({
             "success": False,

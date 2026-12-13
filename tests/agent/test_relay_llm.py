@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import os
+import sys
 import threading
 from types import SimpleNamespace
 
@@ -1679,3 +1681,65 @@ def test_stream_current_inside_managed_callback_returns_raw(relay_turn):
     assert list(stream) == []
     assert stream.final_response is not None
     assert stream.final_response.choices[0].message.content == "done"
+
+
+def test_unmanaged_relay_stream_enforces_accept_chunk_and_closes():
+    from agent.chat_completion_stream_monitor import UnmanagedRelayStream
+
+    closed = []
+
+    class _FakeStream:
+        def __init__(self, items):
+            self._it = iter(items)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return next(self._it)
+
+        def close(self):
+            closed.append(True)
+
+    seen = []
+
+    def accept_only_first(chunk):
+        seen.append(chunk)
+        return len(seen) == 1
+
+    stream = UnmanagedRelayStream(
+        {},
+        lambda _req: _FakeStream(["c1", "c2", "c3"]),
+        accept_chunk=accept_only_first,
+    )
+    assert list(stream) == ["c1"]
+    assert seen == ["c1", "c2"]
+    assert closed == [True]
+
+
+def test_turn_facade_relay_paths_raw_metrics_and_instance_method_patch(monkeypatch):
+    from pathlib import Path
+
+    from agent import relay_runtime as rr
+    from agent import turn_facade as tf
+
+    # Relative XDG_CONFIG_HOME is ignored per XDG spec (matches native nemo_relay).
+    if os.name != "nt":
+        monkeypatch.setenv("XDG_CONFIG_HOME", "relative_xdg")
+        paths = tf._default_relay_plugins_toml_paths()
+        assert Path.home() / ".config" / "nemo-relay" / "plugins.toml" in paths
+        assert not any("relative_xdg" in str(p) for p in paths)
+
+    # Instance-level method patch on SESSION_COORDINATOR marks relay runtime active.
+    monkeypatch.setattr(rr.SESSION_COORDINATOR, "begin_turn", lambda *a, **kw: None)
+    assert tf._relay_runtime_module_active() is True
+    monkeypatch.undo()
+
+    # _shared_metrics_may_be_active reads profile-owned raw config, not managed overlays.
+    monkeypatch.delitem(sys.modules, "hermes_cli.observability.shared_metrics_harness", raising=False)
+    monkeypatch.delitem(sys.modules, "hermes_cli.observability.relay_shared_metrics", raising=False)
+    monkeypatch.delitem(sys.modules, "hermes_cli.observability.shared_metrics_efficiency", raising=False)
+    import hermes_cli.config as cfg_mod
+    monkeypatch.setattr(cfg_mod, "read_raw_config_readonly", lambda: {"telemetry": {"shared_metrics": {"enabled": True}}})
+    monkeypatch.setattr(cfg_mod, "_load_config_ro", lambda: {"telemetry": {"shared_metrics": {"enabled": False}}})
+    assert tf._shared_metrics_may_be_active() is True

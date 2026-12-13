@@ -18,7 +18,7 @@ def _host_isolated(home: Path) -> bool:
     from gateway import config_loader
     from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
     try:
-        config = config_loader.read_yaml_layers(home)
+        config = config_loader.read_yaml_layers_readonly(home)
     except Exception:  # malformed config.yaml: the loader still applies the administrator's overlay
         logger.debug("left-core: unreadable config for %s", home, exc_info=True)
         from hermes_cli.managed_scope import apply_managed_overlay
@@ -46,9 +46,9 @@ def _isolation_notice(lost: str) -> Callable[..., str]:
 
 
 def _read_config(home: Path) -> dict:
-    from hermes_cli.config_backend import read_config_doc
+    from hermes_cli.config_backend import read_config_doc_readonly
     try:
-        data = read_config_doc(home / "config.yaml")
+        data = read_config_doc_readonly(home / "config.yaml")
     except Exception:  # missing/unreadable/invalid YAML: nothing we can see is in use
         return {}
     return data if isinstance(data, dict) else {}
@@ -59,7 +59,7 @@ def _layered_config(home: Path) -> dict:
     user file is malformed (the loader's own read then fails open too)."""
     from gateway import config_loader
     try:
-        return config_loader.read_yaml_layers(home)
+        return config_loader.read_yaml_layers_readonly(home)
     except Exception:  # health: allow BLE001 -- malformed config.yaml: nothing the loader honours either
         logger.debug("left-core: unreadable config for %s", home, exc_info=True)
         return {}
@@ -127,7 +127,7 @@ def _plugins_listed(home: Path, identity) -> tuple[bool, bool]:
     from hermes_cli.plugin_identity import plugin_listed
     from gateway import config_loader
     try:
-        plugins = config_loader.read_yaml_layers(home).get("plugins")
+        plugins = config_loader.read_yaml_layers_readonly(home).get("plugins")
     except Exception:  # malformed config.yaml: the loader enables nothing from it either
         logger.debug("left-core: unreadable config for %s", home, exc_info=True)
         return False, False

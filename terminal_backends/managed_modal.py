@@ -10,10 +10,26 @@ from __future__ import annotations
 import json
 import logging
 import os
-import requests
 import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
+
+if TYPE_CHECKING:
+    import requests
+
+
+def _requests():
+    mod = globals().get("requests")
+    if mod is None:
+        import requests as mod  # health: allow PLC0415 -- defer requests (~40 ms) until Modal backend is invoked
+        globals()["requests"] = mod
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "requests":
+        return _requests()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 from terminal_backends.environment import BaseEnvironment, touch_activity_if_due
 from tools.context import is_interrupted
@@ -187,7 +203,7 @@ class ManagedModalEnvironment(BaseEnvironment):
                  extra_headers: dict[str, str] | None = None) -> requests.Response:
         headers = {"Authorization": f"Bearer {self._nous_user_token}", "Content-Type": "application/json",
                    **(extra_headers or {})}
-        return requests.request(method, f"{self._gateway_origin}{path}", headers=headers, json=json, timeout=timeout)
+        return _requests().request(method, f"{self._gateway_origin}{path}", headers=headers, json=json, timeout=timeout)
 
     @staticmethod
     def _format_error(prefix: str, response: requests.Response) -> str:

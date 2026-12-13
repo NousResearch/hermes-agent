@@ -13,7 +13,6 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
-from agent.redaction.url import url_carries_secret
 from tools.tool_backend_helpers import selection_error, selection_exists
 from utils.url_safety import normalize_url_for_request
 from tools.web_tools_rescue import _rescue_eligible, _rescue_extract
@@ -99,6 +98,7 @@ def _validate_extract_urls(urls: list[Any]):
             invalid_urls[index] = _result_entry("", _INVALID_ITEM_ERROR.format(index))
             continue
         normalized_url = normalize_url_for_request(_url)
+        from agent.redaction.url import url_carries_secret  # health: allow PLC0415 -- defer agent.redact (~18 ms) until web_extract runs
         if url_carries_secret(_url) or url_carries_secret(normalized_url):
             return _refuse_all(
                 "Blocked: URL contains what appears to be an API key or token. "

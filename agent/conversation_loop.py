@@ -37,7 +37,6 @@ from agent.surface_switch import (
     identity_line_value, note_inert_pinned_tools, runtime_host_value, stage_surface_switch_note,
 )
 from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context
-from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
 from agent.turn_retry_state import TurnRetryState
 from agent.turn_scripted_prelude import Prelude, play_prelude
@@ -864,6 +863,7 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
                 pass
             _refresh_bot_chat_tools(agent)
             agent._cached_system_prompt = agent._build_system_prompt(system_message)
+            from hermes_cli.observability.shared_metrics_efficiency import record_cache_break  # health: allow PLC0415 -- deferred to rare toolset-change rebuilds
             record_cache_break(agent, "toolset_change")
             stage_surface_switch_note(agent, agent._cached_system_prompt, conversation_history)
             # Persist so the NEXT turn restores the new bytes verbatim (cache break is
@@ -939,6 +939,7 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
     refresh_epoch = requested_epoch(agent)
     agent._cached_system_prompt = agent._build_system_prompt(system_message)
     if conversation_history:
+        from hermes_cli.observability.shared_metrics_efficiency import record_prompt_rebuild  # health: allow PLC0415 -- deferred to rare continuing-session rebuilds
         record_prompt_rebuild(agent, stored_prompt, stored_state, agent._cached_system_prompt)
 
     # The rebuilt prompt describes the CURRENT surface, but a surface note left in the
@@ -1842,7 +1843,6 @@ def run_conversation(
     """
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
-    from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
     from agent import turn_tool_tally
     from agent.voice_turn_route import end_voice_turn_route
     from tools.vision_tools_history_budget import native_turn_images
@@ -1876,7 +1876,9 @@ def run_conversation(
             end_voice_turn_route(agent)
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).
-            end_turn_prompt_cache_warming(agent)
+            if getattr(agent, "_prompt_cache_warmer", None) is not None:
+                from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming  # health: allow PLC0415 -- deferred until a warmer exists
+                end_turn_prompt_cache_warming(agent)
     fence_result_reply(result)
     # Joined before settle_held_final so a held transform sees the lead, unless a collapsed partial already ran it.
     from agent.primary_auth_fallback import lead_failed_turn_with_primary_auth

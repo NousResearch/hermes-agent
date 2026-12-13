@@ -369,3 +369,23 @@ class TestRegister:
             with pytest.raises(RefreshExpiredError):
                 provider.refresh_session(refresh_token=old.refresh_token)
             old = new
+
+
+def test_basic_provider_precomputes_dummy_hash_in_init_not_on_first_login(basic, monkeypatch):
+    monkeypatch.setattr(basic, "_DUMMY_HASH_CACHE", None)
+    basic.__dict__.pop("_DUMMY_HASH", None)
+    pw_hash = basic.hash_password("secret-pw")
+    calls = []
+    real_hash = basic.hash_password
+
+    def counting_hash(pw):
+        calls.append(pw)
+        return real_hash(pw)
+
+    monkeypatch.setattr(basic, "hash_password", counting_hash)
+    provider = basic.BasicAuthProvider(username="admin", password_hash=pw_hash, secret=b"x" * 32)
+    assert len(calls) == 1
+    with pytest.raises(InvalidCredentialsError):
+        provider.complete_password_login(username="wrong-user", password="wrong-password")
+    # First unknown-username login reuses the init-computed dummy hash instead of running an extra scrypt hash.
+    assert len(calls) == 1

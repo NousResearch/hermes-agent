@@ -21,6 +21,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import urllib.request
 from pathlib import Path
@@ -226,15 +227,28 @@ _FORM_HONEYPOT = (
     b"<button type='submit'>Sign in</button></form></body></html>")
 
 
+def _browser_workspace():
+    # The Chromium Snap cannot write under the runner's /var/tmp. Keep its profiles private and disposable.
+    parent = Path.home() / "snap" / "chromium" / "common" if _CHROME == "/snap/bin/chromium" else None
+    return tempfile.TemporaryDirectory(prefix="hermes-browser-", dir=parent)
+
+
 @pytest.fixture(scope="module")
-def _schema(tmp_path_factory):
+def _schema():
     if _CHROME is None:
         pytest.skip("no chrome")
-    return _login_data_schema(tmp_path_factory.mktemp("rpl-schema"))
+    with _browser_workspace() as folder:
+        return _login_data_schema(Path(folder))
 
 
 @pytest.fixture
-def live(tmp_path, _schema):
+def profile_dir():
+    with _browser_workspace() as folder:
+        yield Path(folder)
+
+
+@pytest.fixture
+def live(profile_dir, _schema):
     """Per-test harness: seed a profile, serve a page, launch Chrome, run the real resolver.
 
     Yields ``run(creds, html, handle_user, *, name)`` returning the resolver's verdict."""
@@ -245,7 +259,7 @@ def live(tmp_path, _schema):
 
         port = _free_port()
         origin = f"http://127.0.0.1:{port}"
-        root = _seed_profile(tmp_path, name, _schema, origin, creds)
+        root = _seed_profile(profile_dir, name, _schema, origin, creds)
         with _PageServer(port, html):
             proc, ws_url = _launch_chrome(root)
             procs.append(proc)
@@ -329,7 +343,7 @@ def test_late_rendered_form_resolves(live):
 # ── finding 6: a saved username with surrounding whitespace matches (no silent strip) ─────────────
 
 @_requires_chrome
-def test_whitespace_username_resolves_through_the_backend(tmp_path, _schema, monkeypatch):
+def test_whitespace_username_resolves_through_the_backend(profile_dir, _schema, monkeypatch):
     """A saved username ``' bob '`` (leading/trailing spaces), driven through the WHOLE backend path
     (``list_items`` → handle → ``resolve_password``) against real Chrome. The base ``list_items``
     stripped the username into the handle while ``resolve`` matched Chrome's raw autofill (``' bob '``)
@@ -340,7 +354,7 @@ def test_whitespace_username_resolves_through_the_backend(tmp_path, _schema, mon
 
     port = _free_port()
     origin = f"http://127.0.0.1:{port}"
-    root = _seed_profile(tmp_path, "ws-user", _schema, origin, [(" bob ", "BOB-PW", 10)])
+    root = _seed_profile(profile_dir, "ws-user", _schema, origin, [(" bob ", "BOB-PW", 10)])
 
     # Consent on; the snapshot copy dir IS the seeded Chrome profile (Default/Login Data present).
     monkeypatch.setattr("agent.vault_backends.base._browser_profile_enabled", lambda: True)
@@ -369,7 +383,7 @@ def test_whitespace_username_resolves_through_the_backend(tmp_path, _schema, mon
 # ── round-1 guard still holds: a redirect off the saved origin must not leak another site's pw ────
 
 @_requires_chrome
-def test_redirect_off_origin_still_refused_live(live, tmp_path, _schema):
+def test_redirect_off_origin_still_refused_live(live, profile_dir, _schema):
     """Round-1 origin guard, live: the saved URL 302s to a DIFFERENT origin that has its own saved
     login; Chrome autofills THAT site's password. The resolver must refuse because the final page's
     origin is not the handle's saved origin."""
@@ -381,7 +395,7 @@ def test_redirect_off_origin_still_refused_live(live, tmp_path, _schema):
     saved_origin = f"http://127.0.0.1:{saved_port}"
 
     # Seed the VICTIM origin with a saved login so Chrome autofills it after the redirect lands there.
-    victim_root = _seed_profile(tmp_path, "redir-victim", _schema, victim_origin,
+    victim_root = _seed_profile(profile_dir, "redir-victim", _schema, victim_origin,
                                 [("victim@example.com", "VICTIM-PW", 10)])
 
     victim_body = _FORM_STD

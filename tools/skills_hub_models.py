@@ -1,19 +1,46 @@
 """Skills Hub data models, path validators, and SKILL.md helpers. Leaf module (no imports from
 tools.skills_hub) so every source adapter module can import it at top level without cycles."""
 
+from __future__ import annotations
+
 import json
 import logging
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import Any, Callable, Dict, Iterable, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Union
 from urllib.parse import unquote, urlsplit
 
-import httpx
-import hermes_yaml as yaml
+if TYPE_CHECKING:
+    import httpx
+    import hermes_yaml as yaml
 
 logger = logging.getLogger("tools.skills_hub")
+
+
+def _httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod  # health: allow PLC0415 -- defer httpx off skills_hub_models import
+        globals()["httpx"] = mod
+    return mod
+
+
+def _yaml():
+    mod = globals().get("yaml")
+    if mod is None:
+        import hermes_yaml as mod  # health: allow PLC0415 -- defer ruamel/hermes_yaml off skills_hub_models import
+        globals()["yaml"] = mod
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "httpx":
+        return _httpx()
+    if name == "yaml":
+        return _yaml()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def hub():
@@ -79,7 +106,7 @@ def _get_json(url: str, *, timeout: int = 20, **kwargs) -> Optional[Any]:
     try:
         resp = hub()._skills_hub_http_get(url, timeout=timeout, **kwargs)
         return resp.json() if resp.status_code == 200 else None
-    except (httpx.HTTPError, json.JSONDecodeError):
+    except (_httpx().HTTPError, json.JSONDecodeError):
         return None
 
 
@@ -87,7 +114,7 @@ def _get_text(url: str, *, timeout: int = 20, **kwargs) -> Optional[str]:
     """Policy-checked GET; body text on 200, None on any other status or transport error."""
     try:
         resp = hub()._skills_hub_http_get(url, timeout=timeout, **kwargs)
-    except httpx.HTTPError:
+    except _httpx().HTTPError:
         return None
     return resp.text if resp.status_code == 200 else None
 
@@ -178,10 +205,11 @@ def _parse_frontmatter(content: str) -> dict:
     match = re.search(r'\n---\s*\n', content[3:]) if content.startswith("---") else None
     if not match:
         return {}
+    _y = _yaml()
     try:
-        parsed = yaml.safe_load(content[3:match.start() + 3])
+        parsed = _y.safe_load(content[3:match.start() + 3])
         return parsed if isinstance(parsed, dict) else {}
-    except yaml.YAMLError:
+    except _y.YAMLError:
         return {}
 
 

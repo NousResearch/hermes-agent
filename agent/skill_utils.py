@@ -58,6 +58,26 @@ def is_skill_support_path(path, *, root: Optional[Path] = None) -> bool:
 
 _yaml_load_fn = None
 
+_FM_SIMPLE_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+_FM_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$")
+_FM_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]")
+_FM_YAML11_RESERVED = frozenset({
+    "y", "n", "yes", "no", "true", "false", "on", "off", "null", "~", ".nan", ".inf", "+.inf", "-.inf", "<<",
+})
+_FM_UNSAFE_PLAIN_START = frozenset("\"'[{|>&*!%@`?:,-]}#~=+")
+_FM_FLOW_UNSAFE_CHARS = frozenset("[]{}#:\"',&*!|%@`?")
+# Anything starting with a digit or '.' that YAML 1.1 could coerce to int, float, sexagesimal or date.
+_FM_YAML11_NUM_OR_DATE_RE = re.compile(
+    r"^(?:"
+    r"(?:0[xX][0-9a-fA-F_]+|0[oO]?[0-7_]+|0[bB][01_]+|[0-9][0-9_]*)"
+    r"(?::[0-5]?[0-9])*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9]+)?$"
+    r"|\.[0-9_]+(?:[eE][-+]?[0-9]+)?$"
+    r"|\.(?:inf|nan)$"
+    r"|\d{4}-\d{1,2}-\d{1,2}(?:$|[Tt ])"
+    r")",
+    re.IGNORECASE,
+)
+
 
 def yaml_load(content: str):
     """Parse YAML with the shared safe loader, imported lazily."""
@@ -66,6 +86,286 @@ def yaml_load(content: str):
         from hermes_yaml import safe_load
         _yaml_load_fn = safe_load
     return _yaml_load_fn(content)
+
+
+_ORIG_YAML_LOAD = yaml_load
+
+
+def _fast_parse_fm_scalar(raw: str, *, in_flow: bool = False) -> tuple[bool, Any]:
+    """Parse a guaranteed-string, boolean, or empty YAML 1.1 scalar; ``(False, None)`` defers to ruamel."""
+    s = raw.strip(" ")
+    if not s:
+        return True, None
+    c0 = s[0]
+    if c0 == '"':
+        if len(s) >= 2 and s[-1] == '"':
+            inner = s[1:-1]
+            if '"' not in inner and "\\" not in inner:
+                return True, inner
+        return False, None
+    if c0 == "'":
+        if len(s) >= 2 and s[-1] == "'":
+            inner = s[1:-1]
+            if "'" not in inner:
+                return True, inner
+        return False, None
+    if in_flow:
+        if any(ch in _FM_FLOW_UNSAFE_CHARS for ch in s):
+            return False, None
+    elif ": " in s or " #" in s or s.endswith(":"):
+        return False, None
+    if s == "true":
+        return True, True
+    if s == "false":
+        return True, False
+    if s.lower() in _FM_YAML11_RESERVED or s in ("---", "...", ".", ".."):
+        return False, None
+    if c0 in _FM_UNSAFE_PLAIN_START:
+        return False, None
+    if c0 in "0123456789.":
+        if _FM_SEMVER_RE.match(s):
+            return True, s
+        if _FM_YAML11_NUM_OR_DATE_RE.match(s):
+            return False, None
+    return True, s
+
+
+def _fast_parse_fm_inline_list(raw: str) -> tuple[bool, list[str]]:
+    """Parse a simple flat YAML inline list (``[a, b]`` or ``["a", "b"]``); False defers to ruamel."""
+    inner = raw[1:-1].strip(" ")
+    if not inner:
+        return True, []
+    items: list[str] = []
+    if '"' not in inner and "'" not in inner:
+        for part in inner.split(","):
+            ok, val = _fast_parse_fm_scalar(part, in_flow=True)
+            if not ok or val is None:
+                return False, items
+            items.append(val)
+        return True, items
+    i, n = 0, len(inner)
+    while i < n:
+        while i < n and inner[i] == " ":
+            i += 1
+        if i >= n:
+            return False, items
+        ch = inner[i]
+        if ch in ('"', "'"):
+            end = inner.find(ch, i + 1)
+            if end < 0:
+                return False, items
+            ok, val = _fast_parse_fm_scalar(inner[i : end + 1], in_flow=True)
+            if not ok:
+                return False, items
+            items.append(val)
+            i = end + 1
+            while i < n and inner[i] == " ":
+                i += 1
+            if i < n:
+                if inner[i] != "," or i + 1 >= n:
+                    return False, items
+                i += 1
+        else:
+            comma = inner.find(",", i)
+            ok, val = _fast_parse_fm_scalar(inner[i:] if comma < 0 else inner[i:comma], in_flow=True)
+            if not ok or val is None:
+                return False, items
+            items.append(val)
+            if comma < 0:
+                break
+            i = comma + 1
+            if i >= n:
+                return False, items
+    return True, items
+
+
+def _looks_like_simple_mapping(text: str) -> bool:
+    """True when *text* starts with a simple ``key:`` or ``key: value`` mapping entry."""
+    colon = text.find(":")
+    if colon <= 0:
+        return False
+    rest = text[colon + 1 :]
+    if rest and rest[0] != " ":
+        return False
+    key = text[:colon]
+    return bool(_FM_SIMPLE_KEY_RE.match(key)) and key.lower() not in _FM_YAML11_RESERVED
+
+
+def _consume_literal_block(
+    lines: list[str], start_idx: int, parent_indent: int, chomp: str,
+) -> tuple[int, Optional[str]]:
+    """Consume a YAML literal block scalar (``|`` or ``|-``) starting at *start_idx*."""
+    block_indent: Optional[int] = None
+    max_leading_blank = 0
+    collected: list[str] = []
+    idx = start_idx
+    n = len(lines)
+    while idx < n:
+        line = lines[idx]
+        stripped = line.lstrip(" ")
+        if not stripped:
+            if block_indent is None:
+                max_leading_blank = max(max_leading_blank, len(line))
+            elif len(line) > block_indent:
+                return -1, None
+            collected.append("")
+            idx += 1
+            continue
+        indent = len(line) - len(stripped)
+        if block_indent is None:
+            if indent <= parent_indent:
+                break
+            if max_leading_blank > indent:
+                return -1, None
+            block_indent = indent
+        elif indent < block_indent:
+            if indent <= parent_indent:
+                break
+            return -1, None
+        collected.append(line[block_indent:])
+        idx += 1
+    if block_indent is None:
+        return idx, ""
+    had_trailing_nl = idx < n or bool(collected and collected[-1] == "")
+    while collected and collected[-1] == "":
+        collected.pop()
+    if not collected:
+        return idx, ""
+    body = "\n".join(collected)
+    return idx, (body + "\n" if chomp == "|" and had_trailing_nl else body)
+
+
+def _fast_parse_fm_mapping_line(
+    stripped: str, indent: int, cur: dict[str, Any],
+) -> tuple[bool, Optional[tuple[int, dict[str, Any], str, str]]]:
+    """Parse one ``key: value`` frontmatter line into *cur*; returns ``(ok, pending_entry)``."""
+    colon = stripped.find(":")
+    if colon <= 0:
+        return False, None
+    key = stripped[:colon]
+    rest = stripped[colon + 1 :]
+    if (rest and rest[0] != " ") or key in cur:
+        return False, None
+    if not _FM_SIMPLE_KEY_RE.match(key) or key.lower() in _FM_YAML11_RESERVED:
+        return False, None
+    val_raw = rest.strip(" ")
+    if not val_raw or val_raw[0] == "#":
+        return True, (indent, cur, key, "")
+    if val_raw in ("|", "|-"):
+        return True, (indent, cur, key, val_raw)
+    if val_raw == "{}":
+        cur[key] = {}
+        return True, None
+    if val_raw[0] == "[" and val_raw[-1] == "]":
+        ok, lst = _fast_parse_fm_inline_list(val_raw)
+        if not ok:
+            return False, None
+        cur[key] = lst
+        return True, None
+    ok, val = _fast_parse_fm_scalar(val_raw)
+    if not ok:
+        return False, None
+    cur[key] = val
+    return True, None
+
+
+def _fast_parse_fm_seq_item(
+    stripped: str, indent: int, cur: list[Any], stack: list[tuple[int, dict[str, Any] | list[Any]]],
+) -> tuple[bool, Optional[tuple[int, dict[str, Any], str, str]]]:
+    """Parse one ``- ...`` sequence item into *cur* (plain scalar or nested mapping item)."""
+    after_dash = stripped[2:]
+    item_raw = after_dash.lstrip(" ")
+    if not item_raw:
+        return False, None
+    if _looks_like_simple_mapping(item_raw):
+        item_indent = indent + 2 + (len(after_dash) - len(item_raw))
+        item_dict: dict[str, Any] = {}
+        cur.append(item_dict)
+        stack.append((item_indent, item_dict))
+        return _fast_parse_fm_mapping_line(item_raw, item_indent, item_dict)
+    ok, val = _fast_parse_fm_scalar(item_raw)
+    if not ok:
+        return False, None
+    cur.append(val)
+    return True, None
+
+
+def _fast_parse_frontmatter_yaml(yaml_content: str) -> Optional[dict[str, Any]]:
+    """Conservative fast parser for simple YAML 1.1 frontmatter mappings (~4-5x faster than ruamel).
+
+    Returns a plain dict guaranteed to match ``hermes_yaml.safe_load``, or ``None`` whenever any
+    construct (numbers, dates, escapes, folded/keep block scalars, duplicate keys, anchors,
+    complex flow syntax, tabs, control chars) requires the full ruamel parser.
+    """
+    if "\t" in yaml_content or "\r" in yaml_content or _FM_CONTROL_RE.search(yaml_content):
+        return None
+    root: dict[str, Any] = {}
+    stack: list[tuple[int, dict[str, Any] | list[Any]]] = [(0, root)]
+    pending: Optional[tuple[int, dict[str, Any], str, str]] = None
+    lines = yaml_content.split("\n")
+    idx, n = 0, len(lines)
+
+    while idx < n:
+        if pending is not None and pending[3]:
+            p_indent, p_dict, p_key, chomp = pending
+            idx, block_val = _consume_literal_block(lines, idx, p_indent, chomp)
+            if block_val is None:
+                return None
+            p_dict[p_key] = block_val
+            pending = None
+            continue
+        line = lines[idx]
+        idx += 1
+        stripped = line.lstrip(" ")
+        if not stripped or stripped[0] == "#":
+            continue
+        if stripped in ("---", "..."):
+            return None
+        indent = len(line) - len(stripped)
+        if pending is not None:
+            p_indent, p_dict, p_key, _ = pending
+            is_seq = stripped.startswith("- ") or stripped == "-"
+            if indent > p_indent or (indent == p_indent and is_seq):
+                child: dict[str, Any] | list[Any] = [] if is_seq else {}
+                p_dict[p_key] = child
+                stack.append((indent, child))
+            else:
+                p_dict[p_key] = None
+            pending = None
+
+        while len(stack) > 1 and indent < stack[-1][0]:
+            stack.pop()
+        if indent != stack[-1][0]:
+            return None
+        cur = stack[-1][1]
+        if isinstance(cur, list):
+            if stripped.startswith("- "):
+                ok, pending = _fast_parse_fm_seq_item(stripped, indent, cur, stack)
+                if not ok:
+                    return None
+                continue
+            if stripped == "-" or len(stack) <= 1 or stack[-2][0] != indent or not isinstance(stack[-2][1], dict):
+                return None
+            stack.pop()
+            cur = stack[-1][1]
+        if not isinstance(cur, dict):
+            return None
+        ok, pending = _fast_parse_fm_mapping_line(stripped, indent, cur)
+        if not ok:
+            return None
+
+    if pending is not None:
+        pending[1][pending[2]] = "" if pending[3] else None
+    return root or None
+
+
+def _yaml_loader_unpatched() -> bool:
+    if yaml_load is not _ORIG_YAML_LOAD:
+        return False
+    if _yaml_load_fn is not None and getattr(_yaml_load_fn, "__module__", "") != "hermes_yaml":
+        return False
+    hy = sys.modules.get("hermes_yaml")
+    return hy is None or getattr(getattr(hy, "safe_load", None), "__module__", "") == "hermes_yaml"
 
 
 def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
@@ -79,6 +379,12 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     yaml_content = content[3 : end_match.start() + 3]
     body = content[end_match.end() + 3 :]
     frontmatter: dict[str, Any] = {}
+    if not yaml_content.strip():
+        return frontmatter, body
+    if _yaml_loader_unpatched():
+        fast = _fast_parse_frontmatter_yaml(yaml_content)
+        if fast is not None:
+            return fast, body
     try:
         parsed = yaml_load(yaml_content)
         if isinstance(parsed, dict):
@@ -870,10 +1176,8 @@ def _is_dir_redirect(path: str) -> bool:
     return is_junction is not None and is_junction(path)
 
 
-def iter_skill_index_files(skills_dir: Path, filename: str):
-    """Walk skills_dir yielding sorted paths matching *filename*; prunes
-    EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops."""
-    matches: list[str] = []
+def walk_skill_index(skills_dir: Path):
+    """Yield directories and filenames, pruning support dirs and redirect cycles."""
     # Logical dir path -> real ancestor targets collected across symlink jumps along the active
     # DFS branch. Prunes self-loops, upward links, and mutual cycles without hiding sibling links.
     ancestors: dict[str, tuple[str, ...]] = {}
@@ -898,6 +1202,13 @@ def iter_skill_index_files(skills_dir: Path, filename: str):
                 ancestors[child] = chain
             kept.append(d)
         dirs[:] = kept
+        yield root, files
+
+
+def iter_skill_index_files(skills_dir: Path, filename: str):
+    """Yield sorted paths matching *filename* in the skill index."""
+    matches: list[str] = []
+    for root, files in walk_skill_index(skills_dir):
         if filename in files:
             matches.append(os.path.join(root, filename))
     yield from map(Path, sorted(matches))

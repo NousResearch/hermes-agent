@@ -506,6 +506,77 @@ def seed_core_bridge_extra(yaml_cfg: dict, platforms_data: dict, set_env: Callab
         set_env("SIGNAL_REQUIRE_MENTION", str(signal_cfg["require_mention"]).lower())
 
 
+_YAML_LAYERS_CACHE: dict[tuple[str, bool, bool, str], tuple[Any, Any, dict[str, Any], dict]] = {}
+
+
+def _read_yaml_layers_impl(
+    home: Path, *, strict_managed: bool = False, local_file: bool = False, copy_result: bool = True,
+) -> dict:
+    from hermes_cli import managed_scope
+    from hermes_cli.config import _env_ref_snapshot, _expand_env_vars
+    from hermes_cli.config_backend import (
+        config_cache_version_or_none, config_exists, local_file_layer, read_config_doc_readonly,
+    )
+    from hermes_cli.config_env_refs import clone_config_data, env_ref_snapshot_matches
+    from utils import file_cache_version
+
+    config_path = Path(home) / "config.yaml"
+    managed_dir = managed_scope.get_managed_dir()
+    managed_dir_str = str(managed_dir) if managed_dir else ""
+    can_cache = getattr(managed_scope.apply_managed_overlay, "__module__", "") == "hermes_cli.managed_scope"
+
+    user_sig: Any = None
+    managed_sig: Any = None
+    if can_cache:
+        if local_file:
+            backend, base = local_file_layer(config_path)
+            try:
+                user_sig = backend.version(base) if backend.exists(base) else None
+            except OSError:
+                user_sig = None
+        else:
+            user_sig = config_cache_version_or_none(config_path)
+        if managed_dir:
+            try:
+                managed_sig = file_cache_version(managed_dir / "config.yaml")
+            except OSError:
+                managed_sig = None
+        cache_key = (str(config_path), local_file, strict_managed, managed_dir_str)
+        cached = _YAML_LAYERS_CACHE.get(cache_key)
+        if cached is not None and cached[0] == user_sig and cached[1] == managed_sig and env_ref_snapshot_matches(cached[2]):
+            return clone_config_data(cached[3]) if copy_result else cached[3]
+
+    raw_yaml: dict = {}
+    if local_file:
+        backend, base = local_file_layer(config_path)
+        if backend.exists(base):
+            raw_yaml = backend.read_user_doc_readonly(base) or {}
+    elif config_exists(config_path):
+        raw_yaml = read_config_doc_readonly(config_path) or {}
+
+    # ${VAR} / ${env:VAR} expansion — the same primitive the CLI loader applies, so platform
+    # adapter settings (webhook secret, api_server key, teams credentials) arrive resolved
+    # instead of as literal refs. User layer first: the managed overlay is expanded by
+    # apply_managed_overlay itself and must not be re-resolved (config_effective._effective order).
+    yaml_cfg = _expand_env_vars(raw_yaml)
+
+    # Managed scope: overlay administrator-pinned values (this loader bypasses
+    # hermes_cli.config.load_config, so managed quick_commands / stt would otherwise be ignored).
+    result = managed_scope.apply_managed_overlay(yaml_cfg, strict=strict_managed)
+    if can_cache and isinstance(result, dict):
+        env_snapshot = _env_ref_snapshot(raw_yaml) if isinstance(raw_yaml, dict) else {}
+        if managed_sig is not None:
+            managed_raw = managed_scope.load_managed_config()
+            if isinstance(managed_raw, dict):
+                _env_ref_snapshot(managed_raw, env_snapshot)
+        if len(_YAML_LAYERS_CACHE) >= 32:
+            _YAML_LAYERS_CACHE.clear()
+        stored = clone_config_data(result) if copy_result else result
+        _YAML_LAYERS_CACHE[cache_key] = (user_sig, managed_sig, env_snapshot, stored)
+        return result if copy_result else stored
+    return result
+
+
 def read_yaml_layers(home: Path, *, strict_managed: bool = False, local_file: bool = False) -> dict:
     """User ``config.yaml`` with the managed overlay applied — the YAML the gateway loader sees.
 
@@ -517,29 +588,20 @@ def read_yaml_layers(home: Path, *, strict_managed: bool = False, local_file: bo
     dropping an unreadable or malformed managed layer. *local_file* reads the file on disk instead of
     the selected config backend, whose client may lock or refresh credentials in *home*.
     """
-    from hermes_cli.config_backend import config_exists, local_file_layer, read_config_doc
+    return _read_yaml_layers_impl(home, strict_managed=strict_managed, local_file=local_file, copy_result=True)
 
-    config_path = Path(home) / "config.yaml"
-    yaml_cfg: dict = {}
-    if local_file:
-        backend, base = local_file_layer(config_path)
-        if backend.exists(base):
-            yaml_cfg = backend.read_user_doc(base) or {}
-    elif config_exists(config_path):
-        yaml_cfg = read_config_doc(config_path) or {}
 
-    from hermes_cli.config import _expand_env_vars
+def read_yaml_layers_readonly(home: Path, *, strict_managed: bool = False, local_file: bool = False) -> dict:
+    """Read-only view of :func:`read_yaml_layers` (never mutate the returned dict).
 
-    # ${VAR} / ${env:VAR} expansion — the same primitive the CLI loader applies, so platform
-    # adapter settings (webhook secret, api_server key, teams credentials) arrive resolved
-    # instead of as literal refs. User layer first: the managed overlay is expanded by
-    # apply_managed_overlay itself and must not be re-resolved (config_effective._effective order).
-    yaml_cfg = _expand_env_vars(yaml_cfg)
+    Falls back to ``read_yaml_layers`` when tests monkeypatch it.
+    """
+    if read_yaml_layers is not _ORIG_READ_YAML_LAYERS:
+        return read_yaml_layers(home, strict_managed=strict_managed, local_file=local_file)
+    return _read_yaml_layers_impl(home, strict_managed=strict_managed, local_file=local_file, copy_result=False)
 
-    # Managed scope: overlay administrator-pinned values (this loader bypasses
-    # hermes_cli.config.load_config, so managed quick_commands / stt would otherwise be ignored).
-    from hermes_cli import managed_scope
-    return managed_scope.apply_managed_overlay(yaml_cfg, strict=strict_managed)
+
+_ORIG_READ_YAML_LAYERS = read_yaml_layers
 
 
 def with_yaml_fallback(home: Path, read: Callable[[], T], fallback: Callable[[], T], *, strict: bool = False) -> T:

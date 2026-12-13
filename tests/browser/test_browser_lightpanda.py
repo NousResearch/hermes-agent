@@ -319,6 +319,15 @@ class TestLightpandaSessionLifecycle:
             lifecycle.emergency_cleanup_all_sessions()
         stop_all.assert_called_once()
 
+    def test_cleanup_all_browsers_skips_importing_unloaded_lightpanda(self, monkeypatch):
+        import sys
+
+        monkeypatch.delitem(sys.modules, "browser.lightpanda", raising=False)
+        with patch("browser.launcher.stop_all_browsers"), \
+             patch("tools.browser_use_cli.stop_harness_daemons"):
+            lifecycle.cleanup_all_browsers()
+        assert "browser.lightpanda" not in sys.modules
+
     def test_orphan_reaper_sweeps_lightpanda_records(self):
         with patch("browser.lightpanda.reap_orphaned_lightpanda", return_value=0) as reap, \
              patch("browser.launcher.reap_orphaned_browsers", return_value=0):

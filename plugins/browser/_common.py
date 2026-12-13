@@ -7,12 +7,27 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any, Dict, List, Optional
-
-import requests
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.browser_provider import BrowserProvider
 from agent.ssl_verify import requests_verify
+
+if TYPE_CHECKING:
+    import requests
+
+
+def _requests():
+    mod = globals().get("requests")
+    if mod is None:
+        import requests as mod
+        globals()["requests"] = mod
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "requests":
+        return _requests()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _CLOSE_OK = {200, 201, 204}
 
@@ -77,7 +92,7 @@ class CloudBrowserProvider(BrowserProvider):
         if body is not None:
             kwargs["json"] = body
         url = f"{config['base_url']}{self.release_path.format(session_id=session_id)}"
-        return getattr(requests, self.release_method)(url, **kwargs)
+        return getattr(_requests(), self.release_method)(url, **kwargs)
 
     @staticmethod
     def _session_name(task_id: str) -> str:
@@ -88,9 +103,10 @@ class CloudBrowserProvider(BrowserProvider):
     ) -> requests.Response:
         """POST the create request; network failures → RuntimeError unless the managed gateway
         caller needs the raw exception to retry."""
+        req = _requests()
         try:
-            return requests.post(url, headers=headers, json=payload, timeout=30, verify=requests_verify())
-        except requests.RequestException as exc:
+            return req.post(url, headers=headers, json=payload, timeout=30, verify=requests_verify())
+        except req.RequestException as exc:
             if not wrap_errors:
                 raise
             raise RuntimeError(f"{self.label} API connection failed: {exc}") from exc

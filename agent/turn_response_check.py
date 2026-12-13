@@ -10,12 +10,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import sys
 import time
 from typing import Any, Dict, Optional
 
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
-from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
 from agent.turn_truncation import handle_content_policy_refusal, recover_from_truncation
@@ -44,6 +44,21 @@ class ResponseCheckVerdict:
     _last_preflight_pressure: Any
     api_duration: Any
     result: Optional[dict[str, Any]] = None
+
+
+def _may_arm_post_response_warming(agent: Any, api_kwargs: Any) -> bool:
+    """True when ``start_prompt_cache_warming`` could arm, cancel, or update a warmer."""
+    if getattr(agent, "_prompt_cache_warmer", None) is not None or "agent.prompt_cache_lifecycle.warmer" in sys.modules:
+        return True
+    if not isinstance(api_kwargs, dict):
+        return False
+    if getattr(agent, "_skip_prompt_cache_warming", False) or getattr(agent, "_cache_disabled", False):
+        return False
+    if getattr(agent, "api_mode", None) not in ("anthropic_messages", "chat_completions"):
+        return False
+    from agent.prompt_cache_clock import cache_certainly_warm, cache_window  # health: allow PLC0415 -- cheap check avoids importing warmer package
+    window = cache_window(agent)
+    return window is not None and cache_certainly_warm(window)
 
 
 def _codex_finish_reason(response: Any) -> str:
@@ -160,8 +175,10 @@ def check_api_response(
     from agent.turn_usage import note_response_reasoning_tokens
     note_response_reasoning_tokens(agent, response)
     finish_reason = _derive_finish_reason(agent, response, messages)
-    from hermes_cli.observability.shared_metrics_harness import record_reply_finish
-    record_reply_finish(agent, response, finish_reason)
+    from agent.turn_facade import _shared_metrics_may_be_active  # health: allow PLC0415 -- avoid importing shared_metrics when disabled
+    if _shared_metrics_may_be_active():
+        from hermes_cli.observability.shared_metrics_harness import record_reply_finish  # health: allow PLC0415 -- deferred when shared metrics disabled
+        record_reply_finish(agent, response, finish_reason)
 
     # HTTP-200 refusals are deterministic: one fallback try, else return the refusal.
     if finish_reason == "content_filter":
@@ -214,7 +231,9 @@ def check_api_response(
         _last_preflight_pressure = None
     # Arm a bounded replay (smallest output cap) of THIS request before the clock's guaranteed window
     # ends, so a tool round longer than the TTL does not turn the next request into a full-price cache write.
-    start_prompt_cache_warming(agent, api_kwargs, response)
+    if _may_arm_post_response_warming(agent, api_kwargs):
+        from agent.prompt_cache_lifecycle import start_prompt_cache_warming  # health: allow PLC0415 -- deferred unless warming can arm
+        start_prompt_cache_warming(agent, api_kwargs, response)
 
     _retry.has_retried_429 = False
     # Clearing Nous rate-limit state proves the limit reset so other sessions may resume.
@@ -225,9 +244,9 @@ def check_api_response(
             clear_nous_rate_limit(anonymous=is_anonymous_agent(agent))
         except Exception:
             pass
-    from agent import relay_llm
-
-    relay_llm.complete_logical_call(api_request_id, outcome="success")
+    if "agent.relay_llm" in sys.modules:
+        from agent import relay_llm  # health: allow PLC0415 -- deferred until relay_llm is loaded
+        relay_llm.complete_logical_call(api_request_id, outcome="success")
     agent._touch_activity(f"API call #{api_call_count} completed")
     return _verdict("break")
 

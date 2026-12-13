@@ -52,7 +52,7 @@ STOP_PATH_MODULES = (
     "agent.subagents.background", "browser.session_lifecycle", "terminal_backends.environment",
     "terminal_backends.local", "terminal_backends.process_registry", "terminal_backends.lifecycle",
     "agent.subagents.resumable", "persistence.sqlite.services", "browser.session",
-    "browser.session_cloud", "browser.launcher", "tui_gateway.launch_profile_policy",
+    "browser.session_cloud", "browser.launcher", "browser.lightpanda", "tui_gateway.launch_profile_policy",
     "hermes_cli.update_pause_record", "hermes_cli.plugins_session_env", "agent.terminal_env_registry",
 )
 

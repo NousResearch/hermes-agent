@@ -15,10 +15,6 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.context_engine import automatic_compaction_status_message
-from agent.conversation_compression import (
-    IDLE_COMPACTION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
-    compression_skipped_due_to_lock, conversation_history_after_compression,
-)
 
 logger = logging.getLogger("agent.turn_context")
 
@@ -240,6 +236,10 @@ def _idle_compaction(
         f"{admitted.last_compaction_tokens:,}" if admitted.last_compaction_tokens > 0 else "n/a",
         agent.session_id or "none",
     )
+    from agent.conversation_compression import (  # health: allow PLC0415 -- deferred until idle compaction runs
+        IDLE_COMPACTION_STATUS_TEMPLATE,
+        conversation_history_after_compression,
+    )
     _idle_status = automatic_compaction_status_message(
         _compressor,
         phase="idle",
@@ -416,6 +416,11 @@ def _run_preflight_passes(
         f"{_preflight_tokens:,}", f"{_compressor.threshold_tokens:,}", agent.model,
         f"{_compressor.context_length:,}",
     )
+    from agent.conversation_compression import (  # health: allow PLC0415 -- deferred until preflight compaction runs
+        PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
+        compression_skipped_due_to_lock,
+        conversation_history_after_compression,
+    )
     _preflight_status = automatic_compaction_status_message(
         _compressor,
         phase="preflight",
@@ -519,6 +524,9 @@ def _engine_preflight_maintenance(
     # ``_compress_context`` returns the INPUT list on every skip path and an engine
     # may no-op; re-baseline/re-anchor only after a REAL compaction.
     if out.messages is not _engine_input:
+        from agent.conversation_compression import (  # health: allow PLC0415 -- deferred until engine compaction commits
+            conversation_history_after_compression,
+        )
         out.compressed = True
         out.conversation_history = conversation_history_after_compression(
             agent, out.messages

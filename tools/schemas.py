@@ -343,7 +343,8 @@ def _compute_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disa
     # Selection is per schema, not per process/profile. Kanban's local checks
     # are uncached; the outer definitions cache already keys on this selection.
     from tools.kanban_toolset_context import scoped_kanban_toolset_selection
-    with scoped_kanban_toolset_selection(enabled_toolsets):
+    from tools.vision_tools import _scoped_native_vision_cache  # health: allow PLC0415 -- share one vision verdict across schema pass
+    with scoped_kanban_toolset_selection(enabled_toolsets), _scoped_native_vision_cache():
         filtered_tools = _apply_dynamic_schemas(registry.get_definitions(tools_to_include, quiet=quiet_mode))
     global _last_resolved_tool_names
     _last_resolved_tool_names = [t["function"]["name"] for t in filtered_tools]

@@ -11,19 +11,36 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import importlib
 import json
 import logging
 import mimetypes
 import uuid
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from agent.video_gen_provider import VideoGenProvider, error_response, success_response
 from hermes_cli.config import load_config
 from tools.registry import tool_error
+
+
+def _ensure_httpx():
+    g = globals()
+    mod = g.get("httpx")
+    if mod is None:
+        mod = importlib.import_module("httpx")
+        g["httpx"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "httpx":
+        return _ensure_httpx()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 logger = logging.getLogger(__name__)
 
@@ -280,12 +297,13 @@ async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, 
     if storage_options is not None:
         payload["storage_options"] = storage_options
     headers = _xai_headers(api_key)
-    async with httpx.AsyncClient() as client:
+    _httpx = _ensure_httpx()
+    async with _httpx.AsyncClient() as client:
         try:
             response = await client.post(f"{base_url}/videos/{endpoint}", headers={**headers, "x-idempotency-key": str(uuid.uuid4())},
                                          json=payload, timeout=60)
             response.raise_for_status()
-        except httpx.HTTPStatusError as exc:
+        except _httpx.HTTPStatusError as exc:
             try:
                 detail = exc.response.text[:500]
             except Exception:

@@ -19,14 +19,11 @@ import/patch target): ``terminal_tool_config`` (TERMINAL_* reads, ``_quiet``),
 ``terminal_tool_result`` (foreground result post-processing).
 """
 
-import json
-import logging
-import os
-import time
-import threading
-import atexit
+import atexit, importlib, json, logging, os, sys, threading, time
 from dataclasses import dataclass
-from typing import Optional, Dict, Any, List
+from typing import TYPE_CHECKING, Optional, Dict, Any, List
+if TYPE_CHECKING:
+    from terminal_backends.environment import EnvironmentConnectionError
 
 logger = logging.getLogger(__name__)
 
@@ -40,10 +37,6 @@ def _redact_terminal_error_text(value: Any) -> str:
 
 from agent.delegation_context import is_delegated_child_context
 from tools.registry import tool_error
-from terminal_backends.lifecycle import (
-    _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
-    _evict_environment_for_task, cleanup_all_environments, drain_teardown_workers, ensure_task_env,
-)
 from terminal_backends.config import (
     _is_container_backend, _is_host_cwd, _is_mounted_host_cwd, _is_unusable_container_cwd,
     _is_windows_drive_path, _parse_env_var, _plugin_env_flag, _quiet, _safe_getcwd, _tenv, _tenv_bool,
@@ -51,12 +44,34 @@ from terminal_backends.config import (
     translate_mounted_host_path,
 )
 from terminal_backends.docker_mount_guard import is_within_host_dir
-from terminal_backends.backends import (
-    _REQUIREMENT_CHECKERS, _VERCEL_SANDBOX_DEFAULT_CWD, _check_plugin_requirements,
-    _record_unavailable_reason, bound_env_type, task_env_type, terminal_backend_unavailable_reason,
-)
 # display_hermes_home imported lazily at call site (stale-module safety during hermes update)
 from tools.tool_backend_helpers import coerce_modal_mode, managed_nous_tools_enabled
+
+# Heavy runtime companions deferred via PEP 562 (approval.detection.patterns, backends, lifecycle).
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    **{n: ("terminal_backends.lifecycle", n) for n in (
+        "_call_in_flight", "_cleanup_inactive_envs", "_create_configured_env", "_evict_environment_for_task",
+        "cleanup_all_environments", "drain_teardown_workers", "ensure_task_env")},
+    **{n: ("terminal_backends.backends", n) for n in (
+        "_REQUIREMENT_CHECKERS", "_VERCEL_SANDBOX_DEFAULT_CWD", "_check_plugin_requirements",
+        "_record_unavailable_reason", "bound_env_type", "task_env_type", "terminal_backend_unavailable_reason")},
+    "_check_all_guards_impl": ("approval.gate", "check_all_command_guards"),
+    "_check_preconfirmed_guards": ("approval.gate", "check_preconfirmed_command_guards"),
+    "EnvironmentConnectionError": ("terminal_backends.environment", "EnvironmentConnectionError"),
+    "get_current_session_key": ("approval.context", "get_current_session_key"),
+}
+
+
+def _lazy(name: str) -> Any:
+    if (cached := globals().get(name)) is not None:
+        return cached
+    mod_name, attr_name = _LAZY_EXPORTS[name]
+    return globals().setdefault(name, getattr(importlib.import_module(mod_name), attr_name))
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_EXPORTS:
+        return _lazy(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _safe_parse_import_env(name: str, default: Any, converter, type_label: str):
@@ -138,13 +153,8 @@ def _container_profile() -> str:
     return session or home_profile_name()
 
 
-from approval.context import get_current_session_key
 from gateway.session_context import get_session_env
 from utils import is_truthy_value
-from approval.gate import (
-    check_all_command_guards as _check_all_guards_impl,
-    check_preconfirmed_command_guards as _check_preconfirmed_guards,
-)
 
 
 def _docker_volume_uses_host_path(volume_spec: str) -> bool:
@@ -172,12 +182,9 @@ def _docker_has_host_access(config: dict[str, Any]) -> bool:
 def _check_all_guards(command: str, env_type: str,
                       has_host_access: bool = False) -> dict:
     """Delegate to the consolidated command guard with the CLI callback."""
-    return _check_all_guards_impl(command, env_type,
-                                  approval_callback=_get_approval_callback(),
-                                  has_host_access=has_host_access)
-
-
-from terminal_backends.environment import EnvironmentConnectionError
+    return _lazy("_check_all_guards_impl")(command, env_type,
+                                           approval_callback=_get_approval_callback(),
+                                           has_host_access=has_host_access)
 
 
 # Tool description for LLM
@@ -291,11 +298,11 @@ def session_cwd_key(task_id: Optional[str]) -> str:
     session's record (a session move, a workspace unbind, a parent seeding its child) cannot
     reach the caller's.
     """
-    if task_id and bound_env_type(resolve_task_overrides(task_id)):
+    if task_id and _lazy("bound_env_type")(resolve_task_overrides(task_id)):
         # A task bound to another machine (``device``: the user's computer) keeps its own record: the
         # session key is the agent machine's, and a ``cd`` there must never move this machine's cwd.
         return task_id
-    session_key = get_current_session_key(default="")
+    session_key = _lazy("get_current_session_key")(default="")
     if is_delegated_child_context() or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
         return task_id or session_key
     return session_key or task_id or ""
@@ -325,13 +332,14 @@ def get_session_cwd(session_key: Optional[str]) -> Optional[str]:
     """Recorded cwd for *session_key*, or None. No fallback chain on purpose:
     callers decide what an absent record means. None/empty keys read ``"default"``."""
     with _session_cwd_lock:
-        return _session_cwd.get(_qualify_task_key(str(session_key or "default")))
+        return _session_cwd.get(_qualify_task_key(str(session_key or "default"))) if _session_cwd else None
 
 
 def clear_session_cwd(session_key: str) -> None:
     """Drop a session's cwd record (session teardown)."""
     with _session_cwd_lock:
-        _session_cwd.pop(_qualify_task_key(session_key), None)
+        if _session_cwd:
+            _session_cwd.pop(_qualify_task_key(session_key), None)
 
 
 def _sanitize_cwd_for_live_env(env: Any, new_cwd: str) -> Optional[str]:
@@ -737,7 +745,7 @@ def _task_backends(env_type: str, overrides: dict[str, Any]) -> frozenset[str]:
 def _planned_backends(task_id: Optional[str]) -> frozenset[str]:
     """:func:`_task_backends` for *task_id* under the terminal policy bound for this call."""
     overrides = resolve_task_overrides(task_id)
-    return _task_backends(task_env_type(_get_env_config(), overrides), overrides)
+    return _task_backends(_lazy("task_env_type")(_get_env_config(), overrides), overrides)
 
 
 def _cached_env_on_backend(key: Optional[str], backends: frozenset[str]) -> Any:
@@ -905,7 +913,7 @@ def _ensure_terminal_env_bridged() -> None:
 
 
 # Default cwd per backend; plugins may declare ``default_cwd``; anything else (container backends) is "/root".
-_DEFAULT_CWD_BY_BACKEND = {"ssh": "~", "vercel_sandbox": _VERCEL_SANDBOX_DEFAULT_CWD}
+_DEFAULT_CWD_BY_BACKEND = {"ssh": "~", "vercel_sandbox": "/vercel/sandbox"}
 
 
 def _backend_default_cwd(env_type: str) -> str:
@@ -1046,7 +1054,7 @@ def _cleanup_thread_worker():
     """Background thread worker that periodically cleans up inactive environments."""
     while _cleanup_running:
         with _quiet("Error in cleanup thread", level=logging.WARNING):
-            _cleanup_inactive_envs(_get_env_config()["lifetime_seconds"])
+            _lazy("_cleanup_inactive_envs")(_get_env_config()["lifetime_seconds"])
         for _ in range(60):
             if not _cleanup_running:
                 break
@@ -1085,13 +1093,14 @@ def _atexit_cleanup():
         # exits — otherwise daemon cleanup threads die mid-`docker stop` and
         # Exited containers pile up on the host.
         envs_to_wait = list(_active_environments.values())
-        cleanup_all_environments()
+        _lazy("cleanup_all_environments")()
         for env in envs_to_wait:
             wait_fn = getattr(env, "wait_for_cleanup", None)
             if wait_fn is not None:
                 with _quiet("wait_for_cleanup raised on exit"):  # never block shutdown on a bad backend
                     wait_fn(timeout=15.0)
-    drain_teardown_workers()
+    if "drain_teardown_workers" in globals() or any(m in sys.modules for m in ("terminal_backends.lifecycle", "terminal_backends.teardown_scope", "terminal_backends.docker")):
+        _lazy("drain_teardown_workers")()
 
 atexit.register(_atexit_cleanup)
 
@@ -1293,7 +1302,7 @@ def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *,
     gateway approval)."""
     has_host_access = _docker_has_host_access(config)
     if force:
-        approval = _check_preconfirmed_guards(command, env_type, has_host_access=has_host_access)
+        approval = _lazy("_check_preconfirmed_guards")(command, env_type, has_host_access=has_host_access)
         if approval["approved"]:
             return _ApprovalVerdict(approved_run=True)
     else:
@@ -1379,7 +1388,7 @@ def _plan_execution(
     # over the global env-var config; ``resolve_task_overrides`` reads the raw task id first, then
     # the collapsed container id.
     overrides = resolve_task_overrides(task_id)
-    env_type = "local" if _host_local else task_env_type(config, overrides)
+    env_type = "local" if _host_local else _lazy("task_env_type")(config, overrides)
 
     # Fail closed under a refusal scope: the routed profile's terminal
     # policy could not be resolved, so running with the launch process's
@@ -1500,7 +1509,7 @@ def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
 
         logger.info("Creating new %s environment for task %s...", env_type, eff[:8])
         try:
-            new_env = _create_configured_env(
+            new_env = _lazy("_create_configured_env")(
                 plan.config, env_type, image=plan.image, cwd=plan.cwd,
                 timeout=plan.effective_timeout, task_id=eff, host_cwd=plan.host_cwd,
             )
@@ -1653,7 +1662,7 @@ _PTY_DISABLED_REASON = (
 )
 
 
-def _degraded_result(e: EnvironmentConnectionError, task_id: Optional[str]) -> str:
+def _degraded_result(e: "EnvironmentConnectionError", task_id: Optional[str]) -> str:
     """Infrastructure failure (SSH host down, Docker daemon unreachable), distinct
     from a nonzero exit. ``terminal.degraded_mode``: warn (default) returns a
     structured degraded result with a retry hint; fail preserves the historical
@@ -1663,7 +1672,7 @@ def _degraded_result(e: EnvironmentConnectionError, task_id: Optional[str]) -> s
     logger.warning("terminal backend degraded: %s", e.reason)
     # Evict the possibly-broken backend so the next call re-creates it.
     with _quiet("degraded-env eviction failed"):
-        _evict_environment_for_task(task_id)
+        _lazy("_evict_environment_for_task")(task_id)
     return json.dumps({
         "output": "",
         "exit_code": -1,
@@ -1726,12 +1735,12 @@ def terminal_tool(
         env = _acquire_env(plan, task_id)
         # _lookup_active_env stamps whichever of the two keys holds the env.
         from terminal_backends.environment import shell_state_scope
-        with _call_in_flight(plan.effective_task_id, task_id), shell_state_scope(_shell_state_chain(task_id)):
+        with _lazy("_call_in_flight")(plan.effective_task_id, task_id), shell_state_scope(_shell_state_chain(task_id)):
             env_type, cwd, effective_task_id = plan.env_type, plan.cwd, plan.effective_task_id
 
             # The turn's session key (approvals, process ownership), else the raw task_id where
             # no session is bound.
-            session_key = get_current_session_key(default="") or (task_id or "")
+            session_key = _lazy("get_current_session_key")(default="") or (task_id or "")
             cwd_key = session_cwd_key(task_id)
 
             # The supervised-gateway identity probe ends in a kernel process query
@@ -1798,9 +1807,9 @@ def terminal_tool(
             ))
     except _Rejected as r:
         return r.result_json
-    except EnvironmentConnectionError as e:
-        return _metered(None if _host_local else plan, _degraded_result(e, task_id), error_class="tool_error")
-    except Exception as e:
+    except Exception as e:  # health: allow BLE001 -- top-level tool execution boundary returning structured JSON error
+        if "terminal_backends.environment" in sys.modules and isinstance(e, _lazy("EnvironmentConnectionError")):
+            return _metered(None if _host_local else plan, _degraded_result(e, task_id), error_class="tool_error")
         return _metered(None if _host_local else plan, _fatal_error_json(e), error_class="exception")
 
 
@@ -1809,11 +1818,13 @@ def check_terminal_requirements() -> bool:
     :func:`terminal_backend_unavailable_reason` (CLI startup notice / doctor)."""
     try:
         config = _get_env_config()
-        checker = _REQUIREMENT_CHECKERS.get(config["env_type"], _check_plugin_requirements)
+        if config.get("env_type") == "local" and "terminal_backends.backends" not in sys.modules:
+            return True
+        checker = _lazy("_REQUIREMENT_CHECKERS").get(config["env_type"], _lazy("_check_plugin_requirements"))
         return checker(config)
     except Exception as e:
         logger.error("Terminal requirements check failed: %s", e, exc_info=True)
-        _record_unavailable_reason(f"the requirements check failed: {e}")
+        _lazy("_record_unavailable_reason")(f"the requirements check failed: {e}")
         return False
 
 

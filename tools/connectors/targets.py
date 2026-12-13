@@ -1,14 +1,28 @@
 from __future__ import annotations
 
+import importlib
 import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 from urllib.parse import urlparse
 
-from hermes_cli.mcp_config import validate_mcp_server_entry
-
 logger = logging.getLogger(__name__)
+
+
+def _ensure_validate_mcp_server_entry():
+    g = globals()
+    fn = g.get("validate_mcp_server_entry")
+    if fn is None:
+        fn = importlib.import_module("hermes_cli.mcp_config").validate_mcp_server_entry
+        g["validate_mcp_server_entry"] = fn
+    return fn
+
+
+def __getattr__(name: str):
+    if name == "validate_mcp_server_entry":
+        return _ensure_validate_mcp_server_entry()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 CONNECTOR_ACTIONS = ("display", "status", "connect", "reconnect", "rename")
 MCP_ACTIONS = ("install", "enable", "disable", "remove", "authorize")
@@ -320,7 +334,7 @@ def _validate_mcp_install_target(target: McpTarget) -> Optional[str]:
             return err
     if err := _check_secret_hygiene(target):
         return err
-    issues = validate_mcp_server_entry(target.name, target.to_server_config())
+    issues = _ensure_validate_mcp_server_entry()(target.name, target.to_server_config())
     if issues:
         return f"MCP server '{target.name}' rejected: {'; '.join(issues)}"
     return None

@@ -23,7 +23,7 @@ from agent.cache_bounds import evict_oldest
 from agent.command_token_source import materialize_probe_api_key
 from agent.credential_persistence import fingerprint_secret_value
 from agent.model_metadata_memo_keys import endpoint_memo_key
-from hermes_cli.config import get_config_path, load_config
+from hermes_cli.config import _load_config_ro, get_config_path
 from hermes_cli.config_backend import ConfigBackendUnavailable, config_cache_version_or_none
 from hermes_cli.config_providers import get_custom_provider_extra_headers
 from hermes_cli.route_identity import normalize_route_base_url
@@ -67,7 +67,7 @@ def _resolve(base_url: str) -> tuple[str, dict[str, str]]:
         hit = _resolved.get(slot)
         if hit is not None and hit[1] == version and now - hit[0] < _TTL_SECONDS:
             return hit[2], hit[3]
-        cfg = load_config()
+        cfg = _load_config_ro()
         raw = cfg.get("model")
         model_cfg: dict[str, Any] = raw if isinstance(raw, dict) else {}
         key, headers = _configured_key(model_cfg, slot[1]).strip(), _configured_headers(cfg, model_cfg, slot[1])

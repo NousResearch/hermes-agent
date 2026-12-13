@@ -47,7 +47,7 @@ def teams_pipeline_selected(home: Path) -> Optional[bool]:
     gateway keeps its last good config."""
     from gateway import config_loader
     try:
-        config_loader.read_yaml_layers(home)
+        config_loader.read_yaml_layers_readonly(home)
     except Exception:  # whatever the reader raises on a bad file: this answer is "unknown", not "off"
         logger.debug("left-core: unreadable config for %s; keeping the last pipeline decision", home, exc_info=True)
         return None
@@ -73,7 +73,7 @@ def singularity_in_use(home: Path, *, process_env: bool = False) -> bool:
     profile's backend, not this one's."""
     from gateway import config_loader
     try:
-        terminal = config_loader.read_yaml_layers(home).get("terminal")
+        terminal = config_loader.read_yaml_layers_readonly(home).get("terminal")
     except Exception:  # malformed config.yaml: the bridge reads nothing from it either
         logger.debug("left-core: unreadable config for %s", home, exc_info=True)
         terminal = None

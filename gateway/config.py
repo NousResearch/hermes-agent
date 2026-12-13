@@ -20,7 +20,7 @@ from gateway.shutdown_watchdog import (
     DEFAULT_LOOP_WATCHDOG_MAX_STRIKES,
     DEFAULT_LOOP_WATCHDOG_TIMEOUT_S,
 )
-from utils import fast_safe_load, is_truthy_value
+from utils import is_truthy_value, load_yaml_file_readonly
 
 logger = logging.getLogger(__name__)
 
@@ -237,7 +237,7 @@ def _bundled_platform_manifest_name(plugin_dir: Path) -> Optional[str]:
             (plugin_dir / m for m in ("plugin.yaml", "plugin.yml") if (plugin_dir / m).exists()), None)
         if manifest_file is None:
             return None
-        data = fast_safe_load(manifest_file.read_text(encoding="utf-8-sig")) or {}
+        data = load_yaml_file_readonly(manifest_file) or {}
         name = data.get("name") if isinstance(data, dict) else None
         return str(name).strip().lower() or None
     except Exception:

@@ -61,7 +61,6 @@ import time
 from pathlib import Path, PurePosixPath
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
-from hermes_platform.resolver.git import resolve_usable_git
 from typing import Optional
 
 from utils import env_int
@@ -461,6 +460,7 @@ def _run_git(
     env = _git_env(store, str(normalized_working_dir), index_file=index_file)
     if extra_env:
         env.update(extra_env)
+    from hermes_platform.resolver.git import resolve_usable_git  # health: allow PLC0415 -- deferred until checkpoints run git
     git = resolve_usable_git(env)
     if git is None:
         return False, "", "git is not installed or not on PATH"
@@ -616,6 +616,7 @@ def _init_store(store: Path, working_dir: str) -> Optional[str]:
               "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
         init_env.pop(k, None)
     try:
+        from hermes_platform.resolver.git import resolve_usable_git  # health: allow PLC0415 -- deferred until checkpoints init store
         git = resolve_usable_git(init_env)
         if git is None:
             return "Shadow store init failed: git is not installed or not on PATH"

@@ -140,6 +140,23 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
+def _session_totals_lock(agent: Any) -> Any:
+    """Return the warmer lock if a prompt-cache warmer exists, else a no-op context manager."""
+    if getattr(agent, "_prompt_cache_warmer", None) is not None:
+        from agent.prompt_cache_lifecycle import session_totals_lock  # health: allow PLC0415 -- deferred unless a warmer exists
+        return session_totals_lock(agent)
+    from contextlib import nullcontext  # health: allow PLC0415 -- lightweight fallback when no warmer exists
+    return nullcontext()
+
+
+def _fold_cache_response(agent: Any, fold: Any) -> Any:
+    """Fold a cache response under the warmer's lock when a warmer exists, else directly."""
+    if getattr(agent, "_prompt_cache_warmer", None) is not None:
+        from agent.prompt_cache_lifecycle.warmer import fold_reply  # health: allow PLC0415 -- deferred unless a warmer exists
+        return fold_reply(agent, fold)
+    return fold()
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
@@ -248,9 +265,7 @@ def record_response_usage(
         compressor._context_probed = False
         compressor._context_probe_persistable = False
 
-    from agent.prompt_cache_lifecycle import session_totals_lock
-
-    with session_totals_lock(agent):  # a keep-alive reply landing now adds to these too
+    with _session_totals_lock(agent):  # a keep-alive reply landing now adds to these too
         add_session_usage(agent, canonical_usage, prompt_tokens=prompt_tokens,
                           completion_tokens=completion_tokens, total_tokens=total_tokens)
     # Rolling history for status-bar averages (last 10).
@@ -297,9 +312,8 @@ def record_response_usage(
         _agg_cost_provider = _agg_slot.get("provider") or agent.provider
         _agg_cost_base_url = _agg_slot.get("base_url") or agent.base_url
     from agent.prompt_cache_clock import record_cache_response, response_upstream
-    from agent.prompt_cache_lifecycle.warmer import fold_reply
     # Under the warmer's lock: a keep-alive of this request renews its attempt before, or folds after.
-    _cache_event = fold_reply(agent, lambda: record_cache_response(
+    _cache_event = _fold_cache_response(agent, lambda: record_cache_response(
         agent, aggregator_usage, model=agent.model, provider=agent.provider, base_url=agent.base_url,
         api_mode=agent.api_mode, upstream=response_upstream(response)))
     cost_result = estimate_usage_cost(
@@ -318,7 +332,7 @@ def record_response_usage(
         if _moa_cost is not None:
             _cost_delta = (_cost_delta or 0.0) + _moa_cost
     if _cost_delta is not None:
-        with session_totals_lock(agent):
+        with _session_totals_lock(agent):
             agent.session_estimated_cost_usd += _cost_delta
     agent.session_cost_status = cost_result.status
     agent.session_cost_source = cost_result.source

@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils import atomic_write_text
-from approval.threat_patterns import first_threat_message as _first_threat_message
 
 logger = logging.getLogger("tools.memory_tool")
 
@@ -28,6 +27,7 @@ ENTRY_DELIMITER = "\n§\n"
 def _scan_memory_content(content: str) -> Optional[str]:
     """Error string if *content* matches injection/exfil patterns. Strict scope:
     memory enters the system prompt, so a poisoned entry persists across sessions."""
+    from approval.threat_patterns import first_threat_message as _first_threat_message  # health: allow PLC0415 -- defer regex compilation (~3.7 ms) off cold import
     return _first_threat_message(content, scope="strict")
 
 

@@ -27,7 +27,6 @@ from utils.url_safety import (
     normalize_url_for_request,
 )
 from tools.website_policy import check_website_access
-from agent.redaction.url import url_carries_secret
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +108,7 @@ def hybrid_routes_locally(url: str) -> bool:
 def _secret_url_error(url: str) -> Optional[dict]:
     """Refuse URLs embedding an API key/token (raw and URL-decoded, catching ``%2D`` tricks): a prompt
     injection could otherwise exfiltrate secrets through the URL."""
+    from agent.redaction.url import url_carries_secret  # health: allow PLC0415 -- defer agent.redact off cold import
     if url_carries_secret(url):
         return _err("Blocked: URL contains what appears to be an API key or token. Secrets must not be sent in URLs.")
     return None

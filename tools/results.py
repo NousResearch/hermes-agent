@@ -41,7 +41,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
 
-from agent.model_metadata import CHARS_PER_TOKEN
+# Matches agent.model_metadata.CHARS_PER_TOKEN (verified by tests/agent/test_token_estimator_shared.py);
+# kept inline so cold import of tools.results does not pull in agent.model_metadata (~60 ms).
+CHARS_PER_TOKEN: int = 4
 from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text

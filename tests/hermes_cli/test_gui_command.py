@@ -21,7 +21,7 @@ from hermes_cli import main_web_build
 
 
 @pytest.fixture(autouse=True)
-def _prepared_build_environment(monkeypatch):
+def _prepared_build_environment(monkeypatch, no_running_desktop):
     from hermes_cli import source_build
     monkeypatch.setattr(source_build, "source_build_env", lambda env=None, **kw: {**os.environ, **(env or {})})
 

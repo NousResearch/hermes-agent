@@ -8,12 +8,21 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
-from typing import Any, Dict, Optional
-
-import requests
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from agent.secret_scope import get_secret
 from plugins.browser._common import CloudBrowserProvider
+
+if TYPE_CHECKING:
+    import requests
+
+
+def __getattr__(name: str) -> Any:
+    if name == "requests":
+        import requests as mod
+        globals()["requests"] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 logger = logging.getLogger(__name__)
 

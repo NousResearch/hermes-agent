@@ -377,3 +377,34 @@ class TestReaderGate:
             encoding="utf-8")
         with patch.object(guard, "ROOT", tmp_path):
             assert guard.scan_file(good) == []
+
+
+def test_config_may_have_top_level_key_fast_path_and_edge_cases(tmp_path):
+    cfg = tmp_path / "config.yaml"
+    assert cb.config_may_have_top_level_key(cfg, "secrets") is False
+
+    cfg.write_text("model:\n  default: gpt-4o\n", encoding="utf-8")
+    assert cb.config_may_have_top_level_key(cfg, "secrets") is False
+    assert cb.config_may_have_top_level_key(cfg, "model") is True
+
+    # Quoted, flow-root, indented, tagged, anchored, merged, explicit, and escaped keys must
+    # conservatively return True; unreadable existing files must fail-open to True.
+    for text in (
+        "secrets:\n  provider: env\n",
+        '"secrets":\n  provider: env\n',
+        "{secrets: {provider: env}}\n",
+        '"\\u0073ecrets":\n  provider: env\n',
+        "  model: gpt-4\n  secrets:\n    provider: op\n",
+        "--- {secrets: {provider: op}}\n",
+        "defaults: &d\n  secrets:\n    provider: op\n<<: *d\n",
+        "!!str secrets:\n  provider: op\n",
+        "&k secrets:\n  provider: op\n",
+        "? secrets # comment\n:\n  provider: op\n",
+    ):
+        cfg.write_text(text, encoding="utf-8")
+        assert cb.config_may_have_top_level_key(cfg, "secrets") is True
+
+    # Non-FileNotFoundError OSError (e.g. a directory at config_path) must fail open.
+    as_dir = tmp_path / "dir_config.yaml"
+    as_dir.mkdir()
+    assert cb.config_may_have_top_level_key(as_dir, "secrets") is True

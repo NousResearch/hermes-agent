@@ -265,6 +265,17 @@ class TestBuildSkillsSystemPrompt:
 
 
 
+    @pytest.mark.require_symlinks
+    def test_cold_prompt_prunes_skill_directory_cycle(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        skill = tmp_path / "skills" / "finance" / "forecast"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\ndescription: Forecast data\n---\n# Body\n")
+        (skill / "self").symlink_to(skill, target_is_directory=True)
+        result = build_skills_system_prompt(skills_dir_override=tmp_path / "skills")
+        assert "- forecast" in result
+        assert result.count("Forecast data") == 1
+
     def test_deduplicates_skills(self, monkeypatch, tmp_path):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         cat_dir = tmp_path / "skills" / "tools"
@@ -1149,3 +1160,53 @@ class TestContextFileReadTimeout:
 
         with pytest.raises(FileNotFoundError):
             _read_text_with_timeout(tmp_path / "missing.md", timeout=1.0)
+
+
+def test_skill_head_extraction_ignores_four_dashes_inside_frontmatter(tmp_path):
+    from agent.prompt_builder import _extract_skill_head_text, _parse_skill_file
+
+    content = (
+        "---\n"
+        "name: my-skill\n"
+        'description: "first line\\n----\\nsecond line"\n'
+        "platforms: [macos]\n"
+        "---\n"
+        "# Body\n"
+    )
+    multiline = (
+        "---\n"
+        "name: my-skill\n"
+        'description: "first line\n----\nsecond line"\n'
+        "platforms: [macos]\n"
+        "---\n"
+        "# Body\n"
+    )
+    for text in (content, multiline):
+        head = _extract_skill_head_text(text.encode("utf-8"))
+        assert head is not None and "platforms: [macos]" in head
+        skill_md = tmp_path / "SKILL.md"
+        skill_md.write_text(text, encoding="utf-8")
+        _, fm_head, _ = _parse_skill_file(skill_md, preloaded_head=head)
+        _, fm_direct, _ = _parse_skill_file(skill_md)
+        assert fm_head["name"] == "my-skill" and fm_head["platforms"] == ["macos"]
+        assert fm_direct["name"] == "my-skill" and fm_direct["platforms"] == ["macos"]
+
+    # 4096-char read boundary: closing ``\n---`` ending at char 4096 (``\n`` at 4097)
+    # and ``\n----`` split across char 4096 must both read the remainder cleanly.
+    prefix_exact = "---\nname: boundary-exact\ndescription: "
+    pad_exact = "x" * (4096 - len(prefix_exact) - len("\n---"))
+    exact_text = prefix_exact + pad_exact + "\n---\n# Body\n"
+    assert len(prefix_exact + pad_exact + "\n---") == 4096
+    exact_md = tmp_path / "exact_SKILL.md"
+    exact_md.write_text(exact_text, encoding="utf-8")
+    _, fm_exact, _ = _parse_skill_file(exact_md)
+    assert fm_exact["name"] == "boundary-exact"
+
+    prefix_split = '---\nname: boundary-split\ndescription: "'
+    pad_split = "y" * (4096 - len(prefix_split) - len("\n---"))
+    split_text = prefix_split + pad_split + '\n----\nrest"\nplatforms: [macos]\n---\n# Body\n'
+    assert split_text[4092:4097] == "\n----"
+    split_md = tmp_path / "split_SKILL.md"
+    split_md.write_text(split_text, encoding="utf-8")
+    _, fm_split, _ = _parse_skill_file(split_md)
+    assert fm_split["name"] == "boundary-split" and fm_split["platforms"] == ["macos"]

@@ -1134,3 +1134,82 @@ class TestTrustWarningSymlinkAware:
             self._log("sym", root / "sym" / "SKILL.md", [root], root)
 
         assert "outside the trusted" in caplog.text, caplog.text
+
+
+class TestSkillCatalogHeadReadFallback:
+    """Frontmatter or body-fallback descriptions past 4,000 chars must not be silently truncated."""
+
+    def test_large_frontmatter_preserves_declared_name_description_and_platform_gate(self, tmp_path, monkeypatch):
+        from tools import skills_tool as st
+
+        skills_dir = tmp_path / "skills"
+        skill_dir = skills_dir / "folder-name"
+        skill_dir.mkdir(parents=True)
+        other_os = "windows" if sys.platform != "win32" else "linux"
+        padding = "\n".join(f"  - item-{i}-" + ("x" * 60) for i in range(70))
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: declared-skill-name\ndescription: Real description past 4KB\ntags:\n{padding}\n"
+            f"platforms: [{other_os}]\n---\n# Heading\nBody text.\n",
+            encoding="utf-8",
+        )
+        # Matching platform skill with >4KB frontmatter must keep its declared name & description.
+        this_os = "macos" if sys.platform == "darwin" else ("windows" if sys.platform == "win32" else "linux")
+        ok_dir = skills_dir / "ok-folder"
+        ok_dir.mkdir(parents=True)
+        (ok_dir / "SKILL.md").write_text(
+            f"---\nname: declared-visible\ndescription: Real visible description\ntags:\n{padding}\n"
+            f"platforms: [{this_os}]\n---\n# Heading\nBody text.\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(st, "SKILLS_DIR", skills_dir)
+        monkeypatch.setattr("agent.skill_utils.get_external_skills_dirs", list)
+        st.clear_skills_cache()
+
+        catalog = st._skill_catalog(skip_disabled=True)
+        by_name = {row["name"]: row for row in catalog}
+        assert "folder-name" not in by_name
+        assert "declared-skill-name" not in by_name
+        assert by_name["declared-visible"]["description"] == "Real visible description"
+
+    def test_body_fallback_description_past_4kb_headings_is_preserved(self, tmp_path, monkeypatch):
+        from tools import skills_tool as st
+
+        skills_dir = tmp_path / "skills"
+        skill_dir = skills_dir / "long-headings"
+        skill_dir.mkdir(parents=True)
+        headings = "\n".join(f"# Heading {i} " + ("z" * 80) for i in range(55))
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: long-headings\n---\n{headings}\nActual body description past 4KB.\n",
+            encoding="utf-8",
+        )
+        # Also test a body fallback line that straddles the 4,000-char boundary mid-line.
+        straddle_dir = skills_dir / "straddle-line"
+        straddle_dir.mkdir(parents=True)
+        prefix = "---\nname: straddle-line\n---\n"
+        pad_len = 3985 - len(prefix)
+        heading_line = "# " + ("h" * (pad_len - 3)) + "\n"
+        (straddle_dir / "SKILL.md").write_text(
+            f"{prefix}{heading_line}Straddling description that crosses 4000 bytes cleanly.\n",
+            encoding="utf-8",
+        )
+        # Also test a body fallback line whose truncated prefix also appears in an earlier heading.
+        heading_match_dir = skills_dir / "heading-overlap"
+        heading_match_dir.mkdir(parents=True)
+        overlap_prefix = "---\nname: heading-overlap\n---\n# Widget Automation Guide\n"
+        overlap_pad = 3994 - len(overlap_prefix)
+        overlap_heading = "# " + ("w" * (overlap_pad - 3)) + "\n"
+        (heading_match_dir / "SKILL.md").write_text(
+            f"{overlap_prefix}{overlap_heading}Widget automates multi-cluster Kubernetes deployments cleanly.\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(st, "SKILLS_DIR", skills_dir)
+        monkeypatch.setattr("agent.skill_utils.get_external_skills_dirs", list)
+        st.clear_skills_cache()
+
+        catalog = st._skill_catalog(skip_disabled=True)
+        by_name = {row["name"]: row for row in catalog}
+        assert by_name["long-headings"]["description"] == "Actual body description past 4KB."
+        assert by_name["straddle-line"]["description"] == "Straddling description that crosses 4000 bytes cleanly."
+        assert by_name["heading-overlap"]["description"] == (
+            "Widget automates multi-cluster Kubernetes deployments cleanly."
+        )

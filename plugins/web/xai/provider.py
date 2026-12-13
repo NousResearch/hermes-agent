@@ -10,13 +10,49 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+if TYPE_CHECKING:
+    from hermes_cli.auth_xai import has_xai_credentials, resolve_xai_http_credentials
+    from hermes_cli.version_info import hermes_user_agent
 
 from plugins.web._common import BaseWebSearchProvider, search_fail as _fail, search_ok, setup_schema, title_hit as _row
-from hermes_cli.auth_xai import has_xai_credentials, resolve_xai_http_credentials
-from hermes_cli.version_info import hermes_user_agent
 
 logger = logging.getLogger(__name__)
+
+
+def _has_xai_credentials():
+    fn = globals().get("has_xai_credentials")
+    if fn is None:
+        from hermes_cli.auth_xai import has_xai_credentials as fn  # health: allow PLC0415 -- defer auth_xai off plugin discovery
+        globals()["has_xai_credentials"] = fn
+    return fn
+
+
+def _resolve_xai_http_credentials():
+    fn = globals().get("resolve_xai_http_credentials")
+    if fn is None:
+        from hermes_cli.auth_xai import resolve_xai_http_credentials as fn  # health: allow PLC0415 -- defer auth_xai off plugin discovery
+        globals()["resolve_xai_http_credentials"] = fn
+    return fn
+
+
+def _hermes_user_agent():
+    fn = globals().get("hermes_user_agent")
+    if fn is None:
+        from hermes_cli.version_info import hermes_user_agent as fn  # health: allow PLC0415 -- defer version_info off plugin discovery
+        globals()["hermes_user_agent"] = fn
+    return fn
+
+
+def __getattr__(name: str) -> Any:
+    if name == "has_xai_credentials":
+        return _has_xai_credentials()
+    if name == "resolve_xai_http_credentials":
+        return _resolve_xai_http_credentials()
+    if name == "hermes_user_agent":
+        return _hermes_user_agent()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 DEFAULT_MODEL = "grok-build-0.1"
 DEFAULT_TIMEOUT = 90
@@ -62,7 +98,7 @@ class XAIWebSearchProvider(BaseWebSearchProvider):
         """Cheap probe (env var OR auth-store tokens). Deliberately NOT
         ``resolve_xai_http_credentials``: must never refresh tokens or take the
         auth-store lock, since this runs on every ``hermes tools`` repaint."""
-        return has_xai_credentials()
+        return _has_xai_credentials()()
 
     def search(self, query: str, limit: int = 5) -> dict[str, Any]:
         try:
@@ -71,7 +107,7 @@ class XAIWebSearchProvider(BaseWebSearchProvider):
                 return _fail("Interrupted")
         except Exception:
             pass
-        creds = resolve_xai_http_credentials()
+        creds = _resolve_xai_http_credentials()()
         api_key = str(creds.get("api_key") or "").strip()
         base_url = str(creds.get("base_url") or "https://api.x.ai/v1").strip().rstrip("/")
         if not api_key:
@@ -126,11 +162,11 @@ class XAIWebSearchProvider(BaseWebSearchProvider):
         XAI_API_KEY creds can't be refreshed, so they skip the retry rather than burn quota.
         """
         import httpx
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "User-Agent": hermes_user_agent("Hermes-Agent")}
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "User-Agent": _hermes_user_agent()("Hermes-Agent")}
         def _refreshed_key() -> str:
             """New bearer after a 401, or "" when refresh fails / returns the same token (retry would be pointless)."""
             try:
-                key = str(resolve_xai_http_credentials(force_refresh=True, api_key_hint=api_key).get("api_key") or "").strip()
+                key = str(_resolve_xai_http_credentials()(force_refresh=True, api_key_hint=api_key).get("api_key") or "").strip()
                 return key if key != api_key else ""
             except Exception as refresh_exc:
                 logger.warning("xAI web search OAuth refresh after 401 failed: %s", refresh_exc)

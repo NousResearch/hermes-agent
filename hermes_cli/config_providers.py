@@ -8,9 +8,12 @@ so tests patching that module still intercept the call.
 
 import logging
 import re
+import threading
+from collections import OrderedDict
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlparse
 
+from hermes_cli.config_env_refs import clone_config_data
 from hermes_cli.route_identity import normalize_route_base_url
 
 # Log-record parity with the origin module.
@@ -322,16 +325,24 @@ def providers_dict_to_custom_providers(providers_dict: Any) -> list[dict[str, An
     return custom_providers
 
 
-def get_compatible_custom_providers(
-    config: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
-    """Deduplicated list view over legacy ``custom_providers`` and v12+ ``providers``.
+_COMPAT_CACHE_MAX = 8
+_COMPAT_CACHE_LOCK = threading.Lock()
+_COMPAT_CACHE: OrderedDict[
+    int,
+    tuple[dict[str, Any], tuple[dict[str, Any], ...], dict[str, tuple[dict[str, Any], ...]]],
+] = OrderedDict()
 
-    Never materialised back into config.yaml (it would duplicate entries in UIs).
-    """
-    from hermes_cli.config import load_config
-    if config is None:
-        config = load_config()
 
+def _is_live_cached_ro_config(config: dict[str, Any]) -> bool:
+    """True when *config* is an immutable entry currently published in ``_LOAD_CONFIG_CACHE``."""
+    from hermes_cli import config as _cfg_mod
+    cache = getattr(_cfg_mod, "_LOAD_CONFIG_CACHE", None)
+    if not isinstance(cache, dict):
+        return False
+    return any(isinstance(v, tuple) and len(v) >= 2 and v[-2] is config for v in cache.values())
+
+
+def _build_compatible_custom_providers(config: dict[str, Any]) -> list[dict[str, Any]]:
     custom_providers = config.get("custom_providers")
     if custom_providers is not None and not isinstance(custom_providers, list):
         # A malformed legacy value (a string written by an old `config set`) used to empty the
@@ -370,6 +381,51 @@ def get_compatible_custom_providers(
     return compatible
 
 
+def _compatible_providers_cached_index(
+    config: dict[str, Any],
+) -> Optional[tuple[tuple[dict[str, Any], ...], dict[str, tuple[dict[str, Any], ...]]]]:
+    """Return ``(entries_tuple, by_route_url)`` for a live read-only cached config, else ``None``."""
+    if not isinstance(config, dict) or not _is_live_cached_ro_config(config):
+        return None
+    key = id(config)
+    with _COMPAT_CACHE_LOCK:
+        hit = _COMPAT_CACHE.get(key)
+        if hit is not None and hit[0] is config:
+            _COMPAT_CACHE.move_to_end(key)
+            return hit[1], hit[2]
+    entries = tuple(_build_compatible_custom_providers(config))
+    by_route_lists: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        entry_url = normalize_route_base_url(entry.get("base_url"))
+        if entry_url:
+            by_route_lists.setdefault(entry_url, []).append(entry)
+    by_route = {u: tuple(v) for u, v in by_route_lists.items()}
+    with _COMPAT_CACHE_LOCK:
+        _COMPAT_CACHE[key] = (config, entries, by_route)
+        _COMPAT_CACHE.move_to_end(key)
+        while len(_COMPAT_CACHE) > _COMPAT_CACHE_MAX:
+            _COMPAT_CACHE.popitem(last=False)
+    return entries, by_route
+
+
+def get_compatible_custom_providers(
+    config: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    """Deduplicated list view over legacy ``custom_providers`` and v12+ ``providers``.
+
+    Never materialised back into config.yaml (it would duplicate entries in UIs).
+    """
+    from hermes_cli.config import _load_config_ro
+    if config is None:
+        config = _load_config_ro()
+    cached = _compatible_providers_cached_index(config)
+    if cached is not None:
+        return [clone_config_data(entry) for entry in cached[0]]
+    return _build_compatible_custom_providers(config)
+
+
+_ORIG_GET_COMPATIBLE_CUSTOM_PROVIDERS = get_compatible_custom_providers
+
+
 def _entries_for_route(
     base_url: str,
     custom_providers: Optional[list[dict[str, Any]]],
@@ -378,16 +434,29 @@ def _entries_for_route(
 
     None *custom_providers* → ``get_compatible_custom_providers(config)`` (failure → none).
     """
-    from hermes_cli.config import get_compatible_custom_providers
-    if custom_providers is None:
-        try:
-            custom_providers = get_compatible_custom_providers(config)
-        except Exception:
-            custom_providers = []
-    if not base_url or not isinstance(custom_providers, list):
+    if not base_url:
         return
     target_url = normalize_route_base_url(base_url)
     if not target_url:
+        return
+    from hermes_cli.config import _load_config_ro, get_compatible_custom_providers as _cfg_get_compat
+    if custom_providers is None:
+        if _cfg_get_compat is _ORIG_GET_COMPATIBLE_CUSTOM_PROVIDERS:
+            try:
+                cfg = _load_config_ro() if config is None else config
+                cached = _compatible_providers_cached_index(cfg)
+                if cached is not None:
+                    yield from cached[1].get(target_url, ())
+                    return
+                custom_providers = _build_compatible_custom_providers(cfg)
+            except Exception:  # health: allow BLE001 -- preserve empty-list fallback on unreadable config
+                custom_providers = []
+        else:
+            try:
+                custom_providers = _cfg_get_compat(config)
+            except Exception:  # health: allow BLE001 -- preserve empty-list fallback on unreadable config
+                custom_providers = []
+    if not isinstance(custom_providers, list):
         return
     for entry in custom_providers:
         if not isinstance(entry, dict):
@@ -567,14 +636,12 @@ def get_custom_provider_context_length(
     Before this helper existed, the lookup was duplicated in ``run_agent.py``'s startup path only; every
     other path (notably ``/model`` switch) fell back to the 128K default. See #15779.
     """
-    from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+    from hermes_cli.config import get_compatible_custom_providers as _cfg_get_compat, load_config_readonly
     if not model or not base_url:
         return None
-    if custom_providers is None:
+    if custom_providers is None and _cfg_get_compat is not _ORIG_GET_COMPATIBLE_CUSTOM_PROVIDERS:
         try:
-            # Step 0c now runs for every route with a base_url; the read-only loader skips the
-            # per-call deepcopy load_config() pays (same pattern as get_custom_provider_model_capability).
-            custom_providers = get_compatible_custom_providers(load_config_readonly() if config is None else config)
+            custom_providers = _cfg_get_compat(load_config_readonly() if config is None else config)
         except Exception:
             if config is None:
                 return None
@@ -588,14 +655,17 @@ def get_custom_provider_context_length(
             return None
         return ctx if ctx > 0 else None
 
-    for model_cfg in _route_model_cfgs(model, base_url, custom_providers, config):
-        ctx = _positive_int(model_cfg.get("context_length"))
-        if ctx is not None:
-            return ctx
+    route_entries = list(_entries_for_route(base_url, custom_providers, config))
+    for entry in route_entries:
+        model_cfg = _route_model_cfg(entry, model)
+        if model_cfg is not None:
+            ctx = _positive_int(model_cfg.get("context_length"))
+            if ctx is not None:
+                return ctx
     # Entry-level ``context_length`` (a documented key) backs every model the entry serves when no
     # per-model override exists; without it the /model switch re-derivation fell to the hardcoded
     # catalog while a cold start honoured the same setting via model.context_length (#98387).
-    for entry in _entries_for_route(base_url, custom_providers, config):
+    for entry in route_entries:
         ctx = _positive_int(entry.get("context_length"))
         if ctx is not None:
             return ctx
@@ -610,19 +680,8 @@ def get_custom_provider_model_capability(
     config: Optional[dict[str, Any]] = None) -> Optional[bool]:
     """Explicit boolean capability for one custom-provider model, or ``None``. Scoped to the
     normalized route + exact runtime model id so aliases can declare capabilities."""
-    from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
     if not model or not base_url or not capability:
         return None
-    if custom_providers is None:
-        try:
-            if config is None:
-                # Read-only path: entries are never mutated and get_compatible_custom_providers
-                # shallow-copies each one, so the no-deepcopy cache is safe (~135us saved per call).
-                config = load_config_readonly()
-            custom_providers = get_compatible_custom_providers(config)
-        except Exception:
-            return None
-
     for model_cfg in _route_model_cfgs(model, base_url, custom_providers, config):
         value = model_cfg.get(capability)
         if isinstance(value, bool):

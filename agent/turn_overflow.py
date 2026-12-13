@@ -15,11 +15,6 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.conversation_compression import (
-    COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
-    COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, compression_blocked_transiently,
-    compression_skipped_due_to_lock, context_compression_timed_out,
-)
 from agent.error_classifier import FailoverReason
 from agent.message_sanitization import serialized_messages_bytes
 from agent.model_metadata import (
@@ -173,6 +168,11 @@ class _Recovery(OverflowVerdict):
             task_id=self.effective_task_id, bypass_cooldown=True, trigger="overflow",
             overflow_reason=self.overflow_reason,
         )
+        from agent.conversation_compression import (  # health: allow PLC0415 -- deferred until overflow compression runs
+            compression_blocked_transiently,
+            compression_skipped_due_to_lock,
+            context_compression_timed_out,
+        )
         # Rotation may abort with an adopted (grown, fully durable) parent: only correlated 5xx telemetry defers it.
         same, deferred = self.messages is before, None
         if same and compression_skipped_due_to_lock(agent):
@@ -222,8 +222,10 @@ class _Recovery(OverflowVerdict):
         new_tokens = estimate_messages_tokens_rough(messages)
         shrank_tokens = new_tokens > 0 and new_tokens < original_tokens * 0.95
         if len(messages) < original_len:
+            from agent.conversation_compression import COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE  # health: allow PLC0415 -- deferred to overflow retry
             self.agent._buffer_diagnostic_status(COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE.format(before=original_len, after=len(messages)))
         elif shrank_tokens:
+            from agent.conversation_compression import COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE  # health: allow PLC0415 -- deferred to overflow retry
             self.agent._buffer_diagnostic_status(COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE.format(before=original_tokens, after=new_tokens))
         return None, len(messages) < original_len or shrank_tokens, new_tokens
 
@@ -271,6 +273,7 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState) -> Overflo
     new_bytes = serialized_messages_bytes(messages)
     if len(messages) < original_len or (new_bytes > 0 and new_bytes < original_bytes * 0.95):
         if len(messages) < original_len:
+            from agent.conversation_compression import COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE  # health: allow PLC0415 -- deferred to 413 retry
             agent._buffer_diagnostic_status(COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE.format(before=original_len, after=len(messages)))
         else:
             agent._buffer_diagnostic_status(
@@ -444,6 +447,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
     exhausted = st.count_attempt()
     if exhausted is not None:
         return exhausted
+    from agent.conversation_compression import COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE  # health: allow PLC0415 -- deferred to context-overflow retry
     agent._buffer_diagnostic_status(COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE.format(
         tokens=st.approx_tokens, attempt=st.compression_attempts, cap=st.max_compression_attempts,
     ))

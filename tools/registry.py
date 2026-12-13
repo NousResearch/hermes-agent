@@ -9,6 +9,7 @@ import importlib
 import inspect
 import json
 import logging
+import queue
 import sys
 import threading
 import time
@@ -321,6 +322,91 @@ _check_fn_inflight_lock = threading.Lock()
 _UNSET = object()
 
 
+class _ProbeWorkerHandle:
+    """Reusable daemon thread serving sequential ``check_fn`` probes inside one build pass.
+    A timed-out probe retires this handle so the wedged thread finishes and exits on its own while
+    subsequent probes get a fresh thread."""
+
+    __slots__ = ("_queue", "_thread", "retired")
+
+    def __init__(self) -> None:
+        self._queue: queue.SimpleQueue = queue.SimpleQueue()
+        self.retired = False
+        self._thread = _ProbeThread(target=self._loop, name="check-fn-probe", daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            ctx, fn = item
+
+            def _run_in_ctx() -> None:
+                token = _IN_PROBE_WORKER.set(True)
+                try:
+                    fn()
+                finally:
+                    _IN_PROBE_WORKER.reset(token)
+
+            ctx.run(_run_in_ctx)
+            if self.retired:
+                return
+
+    def submit(self, ctx, fn: Callable[[], None]) -> None:
+        self._queue.put((ctx, fn))
+
+    def retire(self) -> None:
+        self.retired = True
+        self._queue.put(None)
+
+
+class _ReusableProbeWorker:
+    """Per-build-pass owner of one lazy :class:`_ProbeWorkerHandle`."""
+
+    __slots__ = ("_handle",)
+
+    def __init__(self) -> None:
+        self._handle: Optional[_ProbeWorkerHandle] = None
+
+    def submit(self, ctx, fn: Callable[[], None]) -> _ProbeWorkerHandle:
+        handle = self._handle
+        if handle is None or handle.retired:
+            handle = self._handle = _ProbeWorkerHandle()
+        handle.submit(ctx, fn)
+        return handle
+
+    def detach(self, handle: _ProbeWorkerHandle) -> None:
+        handle.retire()
+        if self._handle is handle:
+            self._handle = None
+
+    def close(self) -> None:
+        handle, self._handle = self._handle, None
+        if handle is not None and not handle.retired:
+            handle.retire()
+
+
+_SCOPED_PROBE_WORKER: ContextVar[Optional[_ReusableProbeWorker]] = ContextVar(
+    "check_fn_scoped_probe_worker", default=None)
+_IN_PROBE_WORKER: ContextVar[bool] = ContextVar("check_fn_in_probe_worker", default=False)
+
+
+@contextmanager
+def _scoped_probe_worker():
+    """Reuse one daemon probe thread across sequential ``check_fn`` probes in a single pass."""
+    if _SCOPED_PROBE_WORKER.get() is not None or _IN_PROBE_WORKER.get():
+        yield
+        return
+    worker = _ReusableProbeWorker()
+    token = _SCOPED_PROBE_WORKER.set(worker)
+    try:
+        yield
+    finally:
+        _SCOPED_PROBE_WORKER.reset(token)
+        worker.close()
+
+
 class CheckFnTimeout(Exception):
     """A ``check_fn`` did not answer within ``_CHECK_FN_PROBE_TIMEOUT_SECONDS``."""
 
@@ -353,6 +439,8 @@ def _call_check_fn(fn: Callable, *, shared: bool = True) -> bool:
                 del _check_fn_inflight[key]
             probe.done.set()
 
+    pooled: Optional[_ReusableProbeWorker] = None
+    handle: Optional[_ProbeWorkerHandle] = None
     if start:
         def _probe() -> None:
             try:
@@ -363,12 +451,23 @@ def _call_check_fn(fn: Callable, *, shared: bool = True) -> bool:
                 _settle()
 
         try:
-            _ProbeThread(target=probe.ctx.run, args=(_probe,), name="check-fn-probe", daemon=True).start()
+            if (
+                _ProbeThread is threading.Thread
+                and getattr(threading.Thread, "__module__", None) == "threading"
+                and not _IN_PROBE_WORKER.get()
+            ):
+                pooled = _SCOPED_PROBE_WORKER.get()
+            if pooled is not None:
+                handle = pooled.submit(probe.ctx, _probe)
+            else:
+                _ProbeThread(target=probe.ctx.run, args=(_probe,), name="check-fn-probe", daemon=True).start()
         except BaseException as exc:  # health: allow BLE001 -- re-raised to every waiter, then here
             probe.outcome["error"] = exc
             _settle()
             raise
     if not probe.done.wait(_CHECK_FN_PROBE_TIMEOUT_SECONDS):
+        if pooled is not None and handle is not None:
+            pooled.detach(handle)
         with _check_fn_inflight_lock:
             probe.timed_out = True
             if not probe.done.is_set():
@@ -957,15 +1056,16 @@ class ToolRegistry:
         result = []
         check_results: dict[Callable, bool] = {}
         entries_by_name = {entry.name: entry for entry in self._snapshot_entries()}
-        for name in sorted(tool_names):
-            entry = entries_by_name.get(name)
-            if not entry:
-                continue
-            if entry.check_fn and not _memo_check(entry.check_fn, check_results):
-                if not quiet:
-                    logger.debug("Tool %s unavailable (check failed)", name)
-                continue
-            result.append(self._definition(entry))
+        with _scoped_probe_worker():
+            for name in sorted(tool_names):
+                entry = entries_by_name.get(name)
+                if not entry:
+                    continue
+                if entry.check_fn and not _memo_check(entry.check_fn, check_results):
+                    if not quiet:
+                        logger.debug("Tool %s unavailable (check failed)", name)
+                    continue
+                result.append(self._definition(entry))
         return result
 
     def definition_for(self, name: str) -> Optional[dict]:

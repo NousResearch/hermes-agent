@@ -157,36 +157,13 @@ class _Registry:
 
 _REGISTRY = _Registry()
 from agent.daemon_pool import DaemonThreadPoolExecutor as _DaemonExecutor  # daemon: a wedged child never blocks exit
+from agent.subagent_parent_context import (
+    _ACTIVE_PARENT_AGENT,
+    bind_subagent_parent,
+    get_active_subagent_parent,
+)
 _EXECUTOR = _DaemonExecutor(max_workers=8, thread_name_prefix="hermes-lifecycle")
 _SECRET = secrets.token_bytes(32)
-_ACTIVE_PARENT_AGENT: contextvars.ContextVar[Any] = contextvars.ContextVar("hermes_subagent_lifecycle_parent", default=None)
-
-
-@contextmanager
-def bind_subagent_parent(parent_agent: Any):
-    """Bind the host-owned parent for the current agent turn.
-
-    Stored as a weakref: every asyncio Handle/Future scheduled from the turn
-    (LSP reader loops, kernel pipes, ...) snapshots the Context, and those
-    snapshots outlive the turn. A strong ref there pinned finished delegate
-    children — each of which binds itself here for its own turn — in the
-    parent process heap for the life of the background loop.
-    """
-    try:
-        ref = weakref.ref(parent_agent)
-    except TypeError:
-        ref = lambda: parent_agent
-    token = _ACTIVE_PARENT_AGENT.set(ref)
-    try:
-        yield
-    finally:
-        _ACTIVE_PARENT_AGENT.reset(token)
-
-
-def get_active_subagent_parent() -> Any:
-    """Return the parent bound to this execution context, if any."""
-    ref = _ACTIVE_PARENT_AGENT.get()
-    return ref() if ref is not None else None
 
 
 def _opt_str(value: Any) -> bool:

@@ -159,3 +159,21 @@ def test_a_bounded_probe_keeps_scope_errors_and_contextvar_publication():
         reset_secret_scope(token)
     assert names == ["scoped"]
     assert _published.get() == "s3cret"
+
+
+def test_get_definitions_reuses_single_probe_thread_across_sequential_checks():
+    reg = ToolRegistry()
+    seen_tids: list[int] = []
+    for i in range(5):
+        def _make_check():
+            def _check():
+                seen_tids.append(threading.get_ident())
+                return True
+            return _check
+        _register(reg, f"tool_{i}", _make_check())
+
+    defs = reg.get_definitions({f"tool_{i}" for i in range(5)}, quiet=True)
+    assert len(defs) == 5
+    assert len(seen_tids) == 5
+    assert len(set(seen_tids)) == 1
+    assert seen_tids[0] != threading.get_ident()

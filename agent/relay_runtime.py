@@ -1244,6 +1244,7 @@ class RelaySessionCoordinator:
 
 
 SESSION_COORDINATOR = RelaySessionCoordinator()
+_ORIG_SESSION_COORDINATOR = SESSION_COORDINATOR
 
 
 def current_turn() -> RelayTurnContext | None:
@@ -1335,6 +1336,9 @@ def current_profile_key() -> str:
 def _load_nemo_relay() -> Any:
     """Load the binding only when a producer or consumer needs Relay."""
     return importlib.import_module("nemo_relay")
+
+
+_ORIG_LOAD_NEMO_RELAY = _load_nemo_relay
 
 
 def _configured_plugin_inputs() -> Path | None:

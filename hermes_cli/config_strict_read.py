@@ -12,11 +12,11 @@ or unparseable file is re-validated and refused on every call.
 
 from __future__ import annotations
 
-import copy
 from pathlib import Path
 from typing import Any, Optional
 
 from hermes_cli.config_backend import config_cache_version, read_config_doc, versioned_cache_value
+from hermes_cli.config_env_refs import clone_config_data
 from hermes_cli.config_read_errors import (
     _FIX_PERMS, _FIX_YAML, _backups_dir_display, _refuse_overwrite, _warn_config_parse_failure)
 
@@ -54,7 +54,7 @@ def require_readable_strict_config(config_path: Path) -> dict[str, Any]:
     path_key = str(config_path)
     hit = _strict_read_cache_hit(path_key, cache_key)
     if hit is not None:
-        return copy.deepcopy(hit)  # callers mutate the result before writing it back
+        return clone_config_data(hit)  # callers mutate the result before writing it back
 
     try:
         loaded = read_config_doc(config_path)
@@ -72,5 +72,5 @@ def require_readable_strict_config(config_path: Path) -> dict[str, Any]:
         raise _refuse_overwrite(
             config_path, f"must start with settings names, but its top level is a {type(loaded).__name__}",
             exc, _FIX_YAML.format(backups=_backups_dir_display())) from exc
-    _STRICT_READ_CACHE[path_key] = (*cache_key, copy.deepcopy(loaded))
+    _STRICT_READ_CACHE[path_key] = (*cache_key, clone_config_data(loaded))
     return loaded

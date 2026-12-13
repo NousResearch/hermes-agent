@@ -342,3 +342,9 @@ class TestDetection:
     def test_bare_dir_is_not_coding(self, tmp_path):
         cfg = {"agent": {"coding_context": "auto"}}
         assert cc.is_coding_context(platform="cli", cwd=tmp_path, config=cfg) is False
+
+    def test_fast_git_dirs_defers_when_git_env_override_set(self, tmp_path, monkeypatch):
+        (tmp_path / ".git").mkdir()
+        assert cc._fast_git_dirs(tmp_path) is not None
+        monkeypatch.setenv("GIT_DIR", str(tmp_path / "custom-git"))
+        assert cc._fast_git_dirs(tmp_path) is None

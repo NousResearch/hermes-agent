@@ -8,10 +8,13 @@ Sibling ``tts_tool_*`` modules hold backends/delivery/lifecycle; they read the s
 here (config, provider resolution, lazy SDK importers) through ``_origin()`` at call time.
 """
 
+from __future__ import annotations
+
 from pm import install_hint
 import asyncio
 import contextlib
 import datetime
+import importlib
 import importlib.util
 import json
 import logging
@@ -20,12 +23,37 @@ import re
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Callable, Dict, Any, List, Optional
+from typing import TYPE_CHECKING, Callable, Dict, Any, List, Optional
 
 import copy
 
 from agent.file_safety import get_write_denied_error, is_write_approval_required
-from hermes_constants import get_hermes_dir
+from hermes_constants import display_hermes_home, get_hermes_dir
+from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
+from utils import is_truthy_value
+
+if TYPE_CHECKING:
+    from speech.command_provider import (  # noqa: TC004 -- loaded lazily via _ensure_speech_imports()
+        BUILTIN_TTS_PROVIDERS, _configured_command_tts_output_path, _generate_command_tts,
+        _get_command_tts_output_format, _is_command_tts_voice_compatible, _resolve_command_provider_config,
+    )
+    from speech.synthesis.delivery import (  # noqa: TC004 -- loaded lazily via _ensure_speech_imports()
+        _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,
+        _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts,
+    )
+    from speech.synthesis.providers import (  # noqa: TC004 -- loaded lazily via _ensure_speech_imports()
+        _generate_edge_tts, _generate_elevenlabs, _generate_gemini_tts, _generate_minimax_tts,
+        _generate_mistral_tts, _generate_xai_tts, _resolve_minimax_tts_runtime,
+    )
+    from speech.synthesis.local import (
+        _generate_kittentts, _generate_neutts, _generate_piper_tts,
+    )
+    from speech.synthesis.plugins import (  # noqa: TC004 -- loaded lazily via _ensure_speech_imports()
+        _dispatch_to_plugin_provider, _plugin_provider_is_available, _plugin_provider_is_voice_compatible,
+    )
+    from speech.synthesis.openai_compatible import (  # noqa: TC004 -- loaded lazily via _ensure_speech_imports()
+        _generate_deepinfra_tts, _generate_openai_tts, _has_openai_audio_backend,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -36,22 +64,64 @@ def _resolve_provider_key(env_var: str, provider_id: str) -> str:
     return resolve_provider_secret(env_var, provider_id)
 
 
-from speech.command_provider import (
-    BUILTIN_TTS_PROVIDERS, _configured_command_tts_output_path, _generate_command_tts,
-    _get_command_tts_output_format, _is_command_tts_voice_compatible, _resolve_command_provider_config)
-from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
-from utils import is_truthy_value
-from speech.synthesis.delivery import (
-    _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,
-    _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts)
-from speech.synthesis.providers import (
-    _generate_edge_tts, _generate_elevenlabs, _generate_gemini_tts, _generate_minimax_tts,
-    _generate_mistral_tts, _generate_xai_tts, _resolve_minimax_tts_runtime)
-from speech.synthesis.local import _generate_kittentts, _generate_neutts, _generate_piper_tts
-from speech.synthesis.plugins import (
-    _dispatch_to_plugin_provider, _plugin_provider_is_available,
-    _plugin_provider_is_voice_compatible)
-from speech.synthesis.openai_compatible import _generate_deepinfra_tts, _generate_openai_tts, _has_openai_audio_backend
+_SPEECH_LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    **{n: ("speech.command_provider", n) for n in (
+        "BUILTIN_TTS_PROVIDERS", "_configured_command_tts_output_path", "_generate_command_tts",
+        "_get_command_tts_output_format", "_is_command_tts_voice_compatible", "_resolve_command_provider_config",
+    )},
+    **{n: ("speech.synthesis.delivery", n) for n in (
+        "_resolve_max_text_length", "_build_audio_delivery_files", "_convert_to_opus", "_remove_quietly",
+        "_repair_ogg_container", "_resolve_audio_delivery_profile", "_split_text_for_tts",
+    )},
+    **{n: ("speech.synthesis.providers", n) for n in (
+        "_generate_edge_tts", "_generate_elevenlabs", "_generate_gemini_tts", "_generate_minimax_tts",
+        "_generate_mistral_tts", "_generate_xai_tts", "_resolve_minimax_tts_runtime",
+    )},
+    **{n: ("speech.synthesis.local", n) for n in (
+        "_generate_kittentts", "_generate_neutts", "_generate_piper_tts",
+    )},
+    **{n: ("speech.synthesis.plugins", n) for n in (
+        "_dispatch_to_plugin_provider", "_plugin_provider_is_available", "_plugin_provider_is_voice_compatible",
+    )},
+    **{n: ("speech.synthesis.openai_compatible", n) for n in (
+        "_generate_deepinfra_tts", "_generate_openai_tts", "_has_openai_audio_backend",
+    )},
+}
+_SPEECH_LAZY_KEYS = frozenset(_SPEECH_LAZY_IMPORTS)
+
+
+def _ensure_speech_imports() -> None:
+    g = globals()
+    if _SPEECH_LAZY_KEYS <= g.keys():
+        return
+    mods: dict[str, Any] = {}
+    for sym, (mod_name, attr) in _SPEECH_LAZY_IMPORTS.items():
+        if sym not in g:
+            mod = mods.get(mod_name)
+            if mod is None:
+                mod = mods[mod_name] = importlib.import_module(mod_name)
+            g.setdefault(sym, getattr(mod, attr))
+
+
+def __getattr__(name: str) -> Any:
+    spec = _SPEECH_LAZY_IMPORTS.get(name)
+    if spec is not None:
+        mod_name, attr = spec
+        val = getattr(importlib.import_module(mod_name), attr)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _command_provider_config(provider: str, tts_config: dict[str, Any]) -> Optional[dict[str, Any]]:
+    fn = globals().get("_resolve_command_provider_config")
+    if fn is not None:
+        return fn(provider, tts_config)
+    providers = tts_config.get("providers")
+    if not isinstance(providers, dict) or not providers:
+        return None
+    _ensure_speech_imports()
+    return _resolve_command_provider_config(provider, tts_config)
 
 
 # Providers whose SDK pm installs on first use: provider -> (pm extra, the credential it needs
@@ -144,8 +214,10 @@ def _default_output_dir() -> str:
 def _load_tts_config() -> dict[str, Any]:
     """Return the ``tts`` config section ({} when unavailable)."""
     try:
-        from hermes_cli.config import load_config
-        return load_config().get("tts") or {}
+        from hermes_cli.config import _load_config_ro  # health: allow PLC0415 -- hermes_cli.config is optional for standalone tts_tool
+        from hermes_cli.config_env_refs import clone_config_data  # health: allow PLC0415 -- hermes_cli.config_env_refs is optional for standalone tts_tool
+        tts = _load_config_ro().get("tts")
+        return clone_config_data(tts) if tts else {}
     except ImportError:
         logger.debug("hermes_cli.config not available, using default TTS config")
     except Exception as e:
@@ -222,6 +294,7 @@ def _error_json(message: str) -> str:
 
 def _run_edge_tts(text: str, file_str: str, tts_config: dict[str, Any]) -> None:
     """Run the async Edge generator from sync code (worker thread; direct run if that fails)."""
+    _ensure_speech_imports()
     run = lambda: asyncio.run(_generate_edge_tts(text, file_str, tts_config))
     try:
         from concurrent.futures import ThreadPoolExecutor
@@ -251,6 +324,7 @@ def _select_builtin_engine(provider: str) -> tuple:
 
 def _synthesize_builtin(engine: str, text: str, file_str: str, tts_config: dict[str, Any], instructions: Optional[str]) -> None:
     """Run the already-selected built-in *engine*."""
+    _ensure_speech_imports()
     entry = _BUILTIN_DISPATCH.get(engine)
     logger.info("Generating speech with %s...", entry[1] if entry else "Edge TTS")
     if entry is None:
@@ -269,6 +343,7 @@ def _finalize_voice_delivery(
     Command/plugin providers are documents unless they opt in via ``voice_compatible``; native-Opus
     built-ins qualify when the platform wants Opus and they wrote .ogg; MP3/WAV built-ins are
     ffmpeg-converted only when the platform needs Opus."""
+    _ensure_speech_imports()
     if command_provider_config is not None:
         opted_in = _is_command_tts_voice_compatible(command_provider_config)
     elif provider not in BUILTIN_TTS_PROVIDERS:
@@ -309,7 +384,7 @@ def elevenlabs_voice_selection_active(tts_config: Optional[dict[str, Any]] = Non
     the ``voice_id`` and ``find_voices`` schema fields, so other providers see neither)."""
     tts_config = _load_tts_config() if tts_config is None else tts_config
     return (_get_provider(tts_config) == "elevenlabs"
-            and _resolve_command_provider_config("elevenlabs", tts_config) is None)
+            and _command_provider_config("elevenlabs", tts_config) is None)
 
 
 def _apply_voice_override(tts_config: dict[str, Any], provider: str, voice_id: Optional[str]):
@@ -360,6 +435,8 @@ def _resolve_output_base(
     A caller path is rejected on ``..`` traversal (bug or prompt-injection; absolute is fine) and
     on protected credential/system locations. Default ``<audio cache>/tts_<timestamp>.<ext>``: the
     command format, ``.ogg`` for native-Opus providers on Opus platforms, else ``.mp3``."""
+    if command_provider_config is not None:
+        _ensure_speech_imports()
     if output_path:
         from utils.path_safety import has_traversal_component, has_unsafe_path_chars
         if has_unsafe_path_chars(output_path):
@@ -419,6 +496,7 @@ def _text_to_speech_single(
     Command providers resolve BEFORE built-in dispatch, but built-in names short-circuit so
     ``tts.providers.openai.command`` can't shadow OpenAI. Plugins fire only for names that are
     neither; a None return falls through to built-in dispatch (unknown -> Edge default)."""
+    _ensure_speech_imports()
     try:
         if command_provider_config is not None:
             logger.info("Generating speech with command TTS provider '%s'...", provider)
@@ -518,6 +596,7 @@ def text_to_speech_tool(
         text = text.strip()
     if not text:
         return tool_error("Text is empty after TTS cleanup", success=False)
+    _ensure_speech_imports()
     tts_config, provider = _apply_call_overrides(_load_tts_config(), speed)
     tts_config, error = _apply_voice_override(tts_config, provider, voice_id)
     if error:
@@ -574,6 +653,7 @@ def text_to_speech_tool(
 
 # --- check_fn ---
 def _minimax_requirements() -> bool:
+    _ensure_speech_imports()
     try:
         _resolve_minimax_tts_runtime(_load_tts_config())
         return True
@@ -603,7 +683,7 @@ def _xai_requirements() -> bool:
 _BUILTIN_REQUIREMENTS: dict[str, Callable[[], bool]] = {
     "edge": lambda: _pm_extra_available(_SDK_ON_DEMAND["edge"][0]) or _check_neutts_available(),
     "elevenlabs": lambda: _pm_extra_available(_SDK_ON_DEMAND["elevenlabs"][0]) and bool(_resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")),
-    "openai": lambda: _package_installed("openai") and _has_openai_audio_backend(),
+    "openai": lambda: _package_installed("openai") and (_ensure_speech_imports() or True) and _has_openai_audio_backend(),
     "deepinfra": lambda: _package_installed("openai") and bool(_resolve_provider_key("DEEPINFRA_API_KEY", "deepinfra")),
     "minimax": _minimax_requirements,
     "xai": _xai_requirements,
@@ -651,11 +731,12 @@ def check_tts_requirements() -> bool:
     ``check_fn``, so it runs on every tool listing and must never install."""
     tts_config = _load_tts_config()
     provider = _get_provider(tts_config)
-    if _resolve_command_provider_config(provider, tts_config) is not None:
+    if _command_provider_config(provider, tts_config) is not None:
         return True
     check = _BUILTIN_REQUIREMENTS.get(provider)
     if check is not None:
         return bool(check()) or _ready_after_first_use_install(provider)
+    _ensure_speech_imports()
     return _plugin_provider_is_available(provider)
 
 

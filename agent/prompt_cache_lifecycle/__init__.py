@@ -44,76 +44,43 @@ Requests are replayed on the Anthropic Messages wire and on the Chat Completions
 OpenRouter and other gateways): Claude by its ``cache_control`` markers, every other model as an
 OpenAI-spec automatic cache the clock declares at 30 minutes, renewed by a read. A request whose
 thinking is budget-based is skipped because the replay's small output cap would change ``budget_tokens``.
+Re-exports resolve lazily via PEP 562 ``__getattr__`` to avoid importing ``warmer``/``edge``/
+``economics``/``replay`` (~8 ms) when ``AIAgent.__init__`` only imports ``prompt_cache_lifecycle.tier``.
 """
 
-from agent.prompt_cache_lifecycle.economics import (
-    MIN_CACHEABLE_PREFIX_TOKENS,
-    CacheWarmingDecision,
-    evaluate_economics,
-)
-from agent.prompt_cache_lifecycle.edge import (
-    CHECK_INTERVAL_SECONDS,
-    COMPACT_CONTEXT_FRACTION,
-    TRIGGER,
-    EdgeDecision,
-    human_paced,
-)
-from agent.prompt_cache_lifecycle.replay import (
-    WARMABLE_API_MODES,
-    bounded_chat_replay,
-    has_cache_markers,
-    is_replayable,
-    replay_cap_honoured,
-    replay_output_cap,
-)
-from agent.prompt_cache_lifecycle.warmer import (
-    WARM_BUDGET,
-    WARM_REQUEST_TIMEOUT_S,
-    WARMING_DISABLED,
-    PromptCacheWarmer,
-    cache_warming_delay_s,
-    cancel_prompt_cache_warming,
-    carry_missed_route,
-    end_turn_prompt_cache_warming,
-    get_prompt_cache_warmer,
-    guaranteed_window,
-    learned_window,
-    prompt_cache_warming_disabled,
-    reset_prompt_cache_session,
-    session_totals_lock,
-    start_in_flight_prompt_cache_warming,
-    start_prompt_cache_warming,
-)
+from importlib import import_module
+from typing import Any
 
-__all__ = [
-    "CHECK_INTERVAL_SECONDS",
-    "COMPACT_CONTEXT_FRACTION",
-    "MIN_CACHEABLE_PREFIX_TOKENS",
-    "TRIGGER",
-    "WARMABLE_API_MODES",
-    "WARMING_DISABLED",
-    "WARM_BUDGET",
-    "WARM_REQUEST_TIMEOUT_S",
-    "CacheWarmingDecision",
-    "EdgeDecision",
-    "PromptCacheWarmer",
-    "bounded_chat_replay",
-    "cache_warming_delay_s",
-    "cancel_prompt_cache_warming",
-    "carry_missed_route",
-    "end_turn_prompt_cache_warming",
-    "evaluate_economics",
-    "get_prompt_cache_warmer",
-    "guaranteed_window",
-    "has_cache_markers",
-    "human_paced",
-    "is_replayable",
-    "learned_window",
-    "prompt_cache_warming_disabled",
-    "replay_cap_honoured",
-    "replay_output_cap",
-    "reset_prompt_cache_session",
-    "session_totals_lock",
-    "start_in_flight_prompt_cache_warming",
-    "start_prompt_cache_warming",
-]
+_SUBMODULES = frozenset({"divergence", "economics", "edge", "in_flight", "replay", "tier", "warmer"})
+_EXPORTS: dict[str, tuple[str, ...]] = {
+    "economics": ("MIN_CACHEABLE_PREFIX_TOKENS", "CacheWarmingDecision", "evaluate_economics"),
+    "edge": ("CHECK_INTERVAL_SECONDS", "COMPACT_CONTEXT_FRACTION", "TRIGGER", "EdgeDecision", "human_paced"),
+    "replay": (
+        "WARMABLE_API_MODES", "bounded_chat_replay", "has_cache_markers",
+        "is_replayable", "replay_cap_honoured", "replay_output_cap",
+    ),
+    "warmer": (
+        "WARM_BUDGET", "WARM_REQUEST_TIMEOUT_S", "WARMING_DISABLED", "PromptCacheWarmer",
+        "cache_warming_delay_s", "cancel_prompt_cache_warming", "carry_missed_route",
+        "end_turn_prompt_cache_warming", "get_prompt_cache_warmer", "guaranteed_window",
+        "learned_window", "prompt_cache_warming_disabled", "reset_prompt_cache_session",
+        "session_totals_lock", "start_in_flight_prompt_cache_warming", "start_prompt_cache_warming",
+    ),
+}
+_SYMBOL_TO_MODULE = {sym: mod for mod, syms in _EXPORTS.items() for sym in syms}
+
+__all__ = [sym for syms in _EXPORTS.values() for sym in syms]
+
+
+def __getattr__(name: str) -> Any:
+    if name in _SUBMODULES:
+        mod = import_module(f"{__name__}.{name}")
+        globals()[name] = mod
+        return mod
+    mod_name = _SYMBOL_TO_MODULE.get(name)
+    if mod_name is not None:
+        mod = import_module(f"{__name__}.{mod_name}")
+        val = getattr(mod, name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

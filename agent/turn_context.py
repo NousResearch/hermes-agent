@@ -15,9 +15,8 @@ import time
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
@@ -26,7 +25,6 @@ from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
 from agent.prompt_refresh import refresh_warm_prompt
-from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
     PERSISTENCE_ONLY_MESSAGE_FIELDS, PRE_LLM_BLOCK_WITHHELD_PROMPT, append_message, stamp_message_timestamp,
     TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
@@ -48,6 +46,30 @@ logger = logging.getLogger(__name__)
 def _str_attr(agent: Any, name: str) -> str:
     """``getattr(agent, name, "") or ""`` — route facts read off partial agents/doubles."""
     return getattr(agent, name, "") or ""
+
+
+def recover_rotated_compression_session(agent: Any) -> Optional[list[dict[str, Any]]]:
+    """Fast-path wrapper around ``agent.conversation_compression.recover_rotated_compression_session``.
+
+    Keeps the module-level patch seam on ``agent.turn_context`` while avoiding importing
+    ``conversation_compression`` (and ``psutil``) on turns whose session was not rotated."""
+    session_db = getattr(agent, "_session_db", None)
+    session_id = getattr(agent, "session_id", None) or ""
+    if session_db is None or not session_id:
+        return None
+    from agent.agent_init_session import agent_interface  # health: allow PLC0415 -- deferred store lookup
+    from agent.conversation_compression_store import (  # health: allow PLC0415 -- lightweight check before full compression import
+        _session_was_rotated_by_compression,
+    )
+    try:
+        if not _session_was_rotated_by_compression(session_db, session_id, agent_interface(agent)):
+            return None
+    except Exception:
+        logger.debug("lightweight rotation check failed; falling back to full recovery", exc_info=True)
+    from agent.conversation_compression import (  # health: allow PLC0415 -- loaded only when rotation recovery runs
+        recover_rotated_compression_session as _recover_rotated,
+    )
+    return _recover_rotated(agent)
 
 
 def _preflight_request_tokens(
@@ -146,12 +168,6 @@ def substitute_api_content(api_msg: dict[str, Any]) -> Optional[str]:
     if isinstance(sidecar, str) and sidecar and api_msg.get("role") in ("user", "assistant"):
         api_msg["content"] = sidecar
     return sidecar
-
-
-def extract_api_content_sidecar(msg: Mapping[str, Any]) -> Optional[str]:
-    """Extract the ``api_content`` sidecar; ``None`` when absent/non-string."""
-    v = msg.get("api_content")
-    return v if isinstance(v, str) else None
 
 
 def _pop_turn_note(agent: Any, attr: str) -> str:
@@ -1035,7 +1051,11 @@ def _merge_gateway_notes(
     ephemeral system prompt stays byte-stable: the spoken-turn note, the gateway's staged notes, plugin go-live notices no
     tool result carried, then the surface-switch correction. Multimodal (list) content can't take the
     string sidecar — append a durable text part instead."""
-    forward_lsp_verdicts(agent)  # late LSP verdicts on last turn's edits ride the plugin-notice queue
+    if "agent.lsp.deferred" in sys.modules:
+        from agent.lsp.deferred import (  # health: allow PLC0415 -- deferred unless LSP module is loaded
+            forward_to_agent as forward_lsp_verdicts,
+        )
+        forward_lsp_verdicts(agent)  # late LSP verdicts on last turn's edits ride the plugin-notice queue
     _turn_notes = "\n\n".join(
         part for part in (spoken_note, consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
                           consume_surface_switch_note(agent),
@@ -1364,7 +1384,11 @@ def build_turn_context(
 
     agent._user_turn_count += 1
     # cache_ttl auto: a person's chat moves from 5m to 1h once this message finds its 5m entry expired.
-    maybe_upgrade_cache_tier(agent)
+    if getattr(agent, "_cache_ttl_adaptive", False) and getattr(agent, "_cache_ttl_auto", False):
+        from agent.prompt_cache_lifecycle.tier import (  # health: allow PLC0415 -- deferred unless adaptive cache tier is active
+            maybe_upgrade_cache_tier,
+        )
+        maybe_upgrade_cache_tier(agent)
     # Turn-initiator state for per-request provider headers: the first API call of this
     # user turn is user-initiated; tool-loop follow-ups are agent-initiated.
     agent._is_user_initiated_turn = True
@@ -1383,8 +1407,11 @@ def build_turn_context(
     # System prompt is cached per session for prefix caching. A warm agent (kept across turns)
     # first adopts any `hermes sessions refresh-prompts` request recorded since it set its prompt.
     refresh_warm_prompt(agent, system_message, conversation_history)
+    _prompt_build_seq_before = getattr(agent, "_prompt_build_seq", 0)
     if agent._cached_system_prompt is None:
         restore_or_build_system_prompt(agent, system_message, conversation_history)
+    _prompt_built_this_turn = getattr(agent, "_prompt_build_seq", 0) != _prompt_build_seq_before
+    _tools_at_prompt_build = frozenset(getattr(agent, "valid_tool_names", ()) or ()) if _prompt_built_this_turn else None
     active_system_prompt = agent._cached_system_prompt
     # `/delegation <backend> --now`: after the pin restore, so a fresh agent rebuilds too.
     from agent.delegation_backends import apply_requested_tool_rebuild
@@ -1436,7 +1463,14 @@ def build_turn_context(
     current_turn_user_idx = compaction.current_turn_user_idx
     # Every turn, not only on a prompt restore: a long-lived agent (CLI, TUI, Desktop) keeps its
     # prompt in memory for the whole conversation and would never re-check its skills index.
-    stage_skills_index_note(agent, active_system_prompt, messages)
+    # Skip only when the prompt was freshly built seconds ago in this exact turn with the same tools.
+    if not (
+        _prompt_built_this_turn
+        and not conversation_history
+        and compaction.active_system_prompt == active_system_prompt
+        and frozenset(getattr(agent, "valid_tool_names", ()) or ()) == _tools_at_prompt_build
+    ):
+        stage_skills_index_note(agent, active_system_prompt, messages)
     from agent.voice_turn_route import voice_turn_note
     spoken_reply_note = voice_turn_note(agent)
     plugin_user_context = _merge_gateway_notes(

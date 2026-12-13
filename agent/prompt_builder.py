@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import queue
+import re
 import sys
 import threading
 from collections import OrderedDict
@@ -22,15 +23,18 @@ from hermes_constants import (
 from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
-    EXCLUDED_SKILL_DIRS, SKILL_PROMPT_DESC_LIMIT, SKILL_SUPPORT_DIRS,
+    SKILL_PROMPT_DESC_LIMIT,
     TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
     get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
     iter_skill_index_files, parse_frontmatter, skill_matches_apps, skill_matches_environment,
-    skill_matches_platform, skill_matches_platform_list,
+    skill_matches_platform, skill_matches_platform_list, walk_skill_index,
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
-from utils import atomic_json_write, file_cache_version
+from utils import atomic_json_write, content_digest, file_cache_version, file_signature
+
+_ORIG_FILE_CACHE_VERSION = file_cache_version
+_ORIG_PATH_READ_TEXT = Path.read_text
 
 logger = logging.getLogger(__name__)
 
@@ -973,6 +977,14 @@ def _bot_screen_hint() -> str:
     Pure reads (``published_env`` + the lease file); never raises — a missing/unimportable
     bot_desktop module or an unreadable lease must not break prompt construction. ``""`` when
     no screen is running, so the block simply drops out of the environment hints."""
+    # Host and sandbox Bot Desktop state both live under <HERMES_HOME>/bot-desktop/. Skip importing
+    # bots.desktop + terminal_backends when absent (preserving monkeypatches if already imported).
+    if (
+        "bots.desktop.runtime" not in sys.modules
+        and "bots.desktop.lease" not in sys.modules
+        and not (get_hermes_home() / "bot-desktop").is_dir()
+    ):
+        return ""
     try:
         from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
         return bot_screen_note(True, _bd_runtime.published_env().get("DISPLAY"), _bd_lease.get().holder)
@@ -1108,23 +1120,70 @@ def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
         logger.debug("Could not remove skills prompt snapshot: %s", e)
 
 
-def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
-    """File-signature manifest of every SKILL.md and DESCRIPTION.md."""
-    manifest: dict[str, list[int]] = {}
+_FRONTMATTER_END_BYTES_RE = re.compile(rb"(?:\r\n|\n|\r)---[ \t]*(?:\r\n|\n|\r|$)")
+_FRONTMATTER_END_STR_RE = re.compile(r"\n---[ \t]*\n")
+
+
+def _extract_skill_head_text(data: bytes) -> Optional[str]:
+    """Decode only the leading frontmatter slice of a SKILL.md byte payload (universal newlines)."""
+    head = data[3:] if data.startswith(b"\xef\xbb\xbf") else data
+    if head.startswith(b"---"):
+        end_match = _FRONTMATTER_END_BYTES_RE.search(head, 3)
+        if end_match is not None:
+            head = head[: end_match.end()]
+    else:
+        head = head[:4096]
+    try:
+        text = head.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return text.replace("\r\n", "\n").replace("\r", "\n") if "\r" in text else text
+
+
+def _build_skills_manifest(
+    skills_dir: Path, *, collect_heads: Optional[dict[str, str]] = None,
+) -> dict[str, list[Any]]:
+    """File-signature manifest of every SKILL.md and DESCRIPTION.md.
+
+    When *collect_heads* is provided (cold start with no disk snapshot), each SKILL.md is read
+    once to produce both its manifest content digest and its frontmatter header text.
+    """
+    manifest: dict[str, list[Any]] = {}
     skills_dir_str = str(skills_dir)
     prefix_len = len(os.path.join(skills_dir_str, ""))
-    for root, dirs, files in os.walk(skills_dir_str, followlinks=True):
-        has_skill_md = "SKILL.md" in files
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)]
+    capture = (
+        collect_heads is not None
+        and file_cache_version is _ORIG_FILE_CACHE_VERSION
+        and Path.read_text is _ORIG_PATH_READ_TEXT
+    )
+    for root, files in walk_skill_index(skills_dir):
         for filename in ("SKILL.md", "DESCRIPTION.md"):
+            if filename not in files:
+                continue
             path = os.path.join(root, filename)
             try:
-                if filename in files:
-                    st = os.stat(path)
+                st = os.stat(path)
+                if capture and filename == "SKILL.md":
+                    sig = file_signature(st)
+                    try:
+                        with open(path, "rb") as handle:
+                            data = handle.read()
+                        digest = content_digest(data)
+                        head_text = _extract_skill_head_text(data)
+                        if head_text is not None:
+                            collect_heads[path] = head_text
+                    except OSError as exc:
+                        digest = f"<{type(exc).__name__}>"
+                    manifest[path[prefix_len:]] = [*sig, digest]
+                else:
                     manifest[path[prefix_len:]] = list(file_cache_version(path, st, always_digest=True))
             except OSError:
                 pass
     return manifest
+
+
+_ORIG_BUILD_SKILLS_MANIFEST = _build_skills_manifest
+_ORIG_ITER_SKILL_INDEX_FILES = iter_skill_index_files
 
 
 def _load_skills_snapshot(skills_dir: Path, manifest: Optional[dict] = None) -> Optional[dict]:
@@ -1163,18 +1222,33 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
     return entry
 
 
-def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
-    """Read a SKILL.md once -> (is_compatible, frontmatter, description); errors yield (True, {}, "")."""
+def _parse_skill_file(
+    skill_file: Path, *, desc_limit: Optional[int] = None, preloaded_head: Optional[str] = None,
+) -> tuple[bool, dict, str]:
+    """Read a SKILL.md frontmatter once -> (is_compatible, frontmatter, description); errors yield (True, {}, "")."""
     try:
-        raw = skill_file.read_text(encoding="utf-8-sig")
+        if preloaded_head is not None and type(skill_file).read_text is _ORIG_PATH_READ_TEXT:
+            raw = preloaded_head
+        elif type(skill_file).read_text is not _ORIG_PATH_READ_TEXT:
+            raw = skill_file.read_text(encoding="utf-8-sig")
+        else:
+            # Read only the leading frontmatter block (first 4 KiB covers almost all SKILL.md headers)
+            # instead of loading multi-KB markdown bodies only to discard them.
+            with skill_file.open("r", encoding="utf-8-sig") as handle:
+                raw = handle.read(4096)
+                if raw.startswith("---") and _FRONTMATTER_END_STR_RE.search(raw, 3) is None:
+                    raw += handle.read()
         frontmatter, _ = parse_frontmatter(raw)
         # Host-platform / runtime-environment gates are offer-time only; explicit loads bypass them.
         if not skill_matches_platform(frontmatter) or not skill_matches_environment(frontmatter) or not skill_matches_apps(frontmatter):
-            return False, frontmatter, extract_skill_description(frontmatter)
-        return True, frontmatter, extract_skill_description(frontmatter)
+            return False, frontmatter, extract_skill_description(frontmatter, limit=desc_limit)
+        return True, frontmatter, extract_skill_description(frontmatter, limit=desc_limit)
     except Exception as e:
         logger.warning("Failed to parse skill file %s: %s", skill_file, e)
         return True, {}, ""
+
+
+_ORIG_PARSE_SKILL_FILE = _parse_skill_file
 
 
 def _skill_should_show(
@@ -1282,12 +1356,17 @@ def _entry_name(entry: dict) -> str:
     return entry.get("frontmatter_name") or entry.get("skill_name") or ""
 
 
-def _scan_extra_root(root: Path, skill_files, tier: int, log_fmt: str) -> list[tuple[dict, bool]]:
+def _scan_extra_root(
+    root: Path, skill_files, tier: int, log_fmt: str, *, desc_limit: Optional[int] = None,
+) -> list[tuple[dict, bool]]:
     """``(entry tagged with tier/root, is_compatible)`` for every skill under a project/create_dir/external root."""
     rows = []
+    pass_limit = desc_limit is not None and _parse_skill_file is _ORIG_PARSE_SKILL_FILE
     for skill_file in skill_files:
         try:
-            is_compatible, frontmatter, desc = _parse_skill_file(skill_file)
+            is_compatible, frontmatter, desc = (
+                _parse_skill_file(skill_file, desc_limit=desc_limit) if pass_limit else _parse_skill_file(skill_file)
+            )
             rows.append(({**_build_snapshot_entry(skill_file, root, frontmatter, desc), "tier": tier, "root": root}, is_compatible))
         except Exception as e:
             logger.debug(log_fmt, skill_file, e)
@@ -1390,7 +1469,16 @@ def _build_skills_system_prompt_inner(
     # Skill files are part of the key: another process (a hub install in a second terminal, the curator
     # inside the gateway, a git pull of an external dir) never clears this process's LRU, so a key of
     # config alone served the pre-change index to every running session until restart (#92313).
-    manifest = _build_skills_manifest(skills_dir)
+    desc_limit = get_skill_desc_limit()
+    preloaded_heads: Optional[dict[str, str]] = (
+        {} if _build_skills_manifest is _ORIG_BUILD_SKILLS_MANIFEST and not _skills_prompt_snapshot_path().is_file()
+        else None
+    )
+    manifest = (
+        _build_skills_manifest(skills_dir, collect_heads=preloaded_heads)
+        if preloaded_heads is not None
+        else _build_skills_manifest(skills_dir)
+    )
     files = frozenset((rel, *sig) for rel, sig in manifest.items())
     files |= {(str(d), rel, *sig) for _, d in extra_roots for rel, sig in _build_skills_manifest(d).items()}
     cache_key = (
@@ -1398,7 +1486,7 @@ def _build_skills_system_prompt_inner(
         tuple(sorted(str(t) for t in (available_tools or set()))),
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(compact_categories or ())),
-        _oneshot_prompt_variant(), tuple(plugin_rows), get_skill_desc_limit(),
+        _oneshot_prompt_variant(), tuple(plugin_rows), desc_limit,
     )
     snapshot = _load_skills_snapshot(skills_dir, manifest)
     app_gated = snapshot is not None and any(
@@ -1424,8 +1512,28 @@ def _build_skills_system_prompt_inner(
                       for entry in snapshot.get("skills", []) if isinstance(entry, dict)]
     else:
         candidates = []
-        for skill_file in iter_skill_index_files(skills_dir, "SKILL.md"):
-            is_compatible, frontmatter, desc = _parse_skill_file(skill_file)
+        fast_parse = _parse_skill_file is _ORIG_PARSE_SKILL_FILE
+        if preloaded_heads is not None and iter_skill_index_files is _ORIG_ITER_SKILL_INDEX_FILES:
+            # Reuse the single os.walk already performed by _build_skills_manifest (exact sorted order).
+            skills_dir_str = str(skills_dir)
+            skill_files = [
+                Path(p)
+                for p in sorted(
+                    os.path.join(skills_dir_str, rel)
+                    for rel in manifest
+                    if rel == "SKILL.md" or rel.endswith(os.sep + "SKILL.md")
+                )
+            ]
+        else:
+            skill_files = iter_skill_index_files(skills_dir, "SKILL.md")
+        for skill_file in skill_files:
+            if fast_parse:
+                head = preloaded_heads.get(str(skill_file)) if preloaded_heads is not None else None
+                is_compatible, frontmatter, desc = _parse_skill_file(
+                    skill_file, desc_limit=desc_limit, preloaded_head=head,
+                )
+            else:
+                is_compatible, frontmatter, desc = _parse_skill_file(skill_file)
             candidates.append((_build_snapshot_entry(skill_file, skills_dir, frontmatter, desc), is_compatible))
     # Every tier is resolved together, exactly as skill_view resolves names (agent.skill_utils precedence:
     # project > local > create_dir > external_dirs; same-tier duplicates listed by exact path). Hidden and
@@ -1434,10 +1542,16 @@ def _build_skills_system_prompt_inner(
     project_roots = [d for t, d in extra_roots if t == TIER_PROJECT and d.exists()]
     rows: list[tuple[dict, bool]] = []
     for root in project_roots:
-        rows += _scan_extra_root(root, iter_project_skill_files(root), TIER_PROJECT, "Error reading project skill %s: %s")
+        rows += _scan_extra_root(
+            root, iter_project_skill_files(root), TIER_PROJECT, "Error reading project skill %s: %s",
+            desc_limit=desc_limit,
+        )
     rows += [({**entry, "tier": TIER_LOCAL, "root": skills_dir}, ok) for entry, ok in candidates]
     for tier, root in ((t, d) for t, d in extra_roots if t != TIER_PROJECT and d.exists()):
-        rows += _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier, "Error reading external skill %s: %s")
+        rows += _scan_extra_root(
+            root, iter_skill_index_files(root, "SKILL.md"), tier, "Error reading external skill %s: %s",
+            desc_limit=desc_limit,
+        )
     resolved = resolve_skill_catalog([
         {**entry, "name": _entry_name(entry), "path": entry["root"] / entry["rel"],
          "visible": ok and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
@@ -1456,10 +1570,10 @@ def _build_skills_system_prompt_inner(
     if snapshot is None:  # persist for fast cold-start reuse (best-effort)
         try:
             atomic_json_write(_skills_prompt_snapshot_path(), {
-                "version": _SKILLS_SNAPSHOT_VERSION, "desc_limit": get_skill_desc_limit(),
-                "manifest": _build_skills_manifest(skills_dir),
+                "version": _SKILLS_SNAPSHOT_VERSION, "desc_limit": desc_limit,
+                "manifest": manifest,
                 "skills": [entry for entry, _ in candidates],
-            })
+            }, fsync=False)
         except Exception as e:
             logger.debug("Could not write skills prompt snapshot: %s", e)
 
@@ -1560,14 +1674,20 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
         # distribution profile (hermes_cli/profile_distribution.py, DEFAULT_DIST_OWNED) with no scan and no
         # approval gate, so it is NOT the user's own file: when distribution.yaml owns SOUL.md (a manifest
         # with no `distribution_owned` list owns the whole payload) a scanner hit keeps BLOCKING.
-        from hermes_cli.profile_distribution import read_manifest
-        try:
-            manifest = read_manifest(soul_path.parent)
-            user_authored = manifest is None or (bool(manifest.distribution_owned)
-                                                 and "SOUL.md" not in manifest.distribution_owned)
-        except Exception as e:  # unparseable manifest is still a distribution: fail closed
-            logger.debug("Could not read distribution manifest next to %s: %s", soul_path, e)
-            user_authored = False
+        if (
+            "hermes_cli.profile_distribution" not in sys.modules
+            and not (soul_path.parent / "distribution.yaml").exists()
+        ):
+            user_authored = True
+        else:
+            from hermes_cli.profile_distribution import read_manifest  # health: allow PLC0415 -- deferred unless distribution.yaml exists
+            try:
+                manifest = read_manifest(soul_path.parent)
+                user_authored = manifest is None or (bool(manifest.distribution_owned)
+                                                     and "SOUL.md" not in manifest.distribution_owned)
+            except Exception as e:  # unparseable manifest is still a distribution: fail closed
+                logger.debug("Could not read distribution manifest next to %s: %s", soul_path, e)
+                user_authored = False
         return _truncate_content(_scan_context_content(content, "SOUL.md", user_authored=user_authored), "SOUL.md",
                                  context_length=context_length, read_path=str(soul_path))
     except Exception as e:

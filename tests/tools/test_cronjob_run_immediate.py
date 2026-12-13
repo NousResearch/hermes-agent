@@ -477,3 +477,21 @@ class TestManualRunReportsDeliveryFailure:
         assert res["claimed"] is True
         assert res["success"] is False
         assert "502" in res["error"]
+
+
+def test_cronjob_helpers_populate_lazy_imports_when_called_directly():
+    import tools.cronjob_tools as ct
+
+    saved = {k: ct.__dict__.pop(k) for k in ct._CRON_LAZY_KEYS if k in ct.__dict__}
+    try:
+        completion = ct._manual_run_completion({"success": True}, "missing-id", "nightly", "local", 0.0)
+        assert completion["status"] == "completed"
+        ct.__dict__.pop("claim_job_for_fire", None)
+        ct.__dict__.pop("get_job", None)
+        claimed, err = ct._claim_for_manual_run("missing-id", "test")
+        assert claimed is None and err is not None
+        assert "NameError" not in (err.get("error") or "")
+        assert err["claimed"] is False
+    finally:
+        for k, v in saved.items():
+            ct.__dict__.setdefault(k, v)

@@ -2,6 +2,7 @@
   "title": "Plugins",
   "pagesIndex": "index",
   "pages": [
+    "sdk",
     "../plugin-llm-access",
     "../observer-hooks",
     "../middleware",

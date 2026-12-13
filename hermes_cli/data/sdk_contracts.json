@@ -1,0 +1,1600 @@
+{
+  "hooks": {
+    "agent_loop_stopped": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.agent_loop_stopped)",
+      "description": "The gateway interrupts a running agent. This is not a guarantee that all background work has stopped.",
+      "dispatch": "inline",
+      "event_fields": ["session_key", "platform", "reason", "invalidation_reason"],
+      "event_type": "LoopStopped",
+      "id": "plugins.hooks.agent_loop_stopped",
+      "legacy": {
+        "name": "agent_loop_stopped",
+        "registration": "ctx.register_hook(\"agent_loop_stopped\", callback)"
+      },
+      "parameters": ["LoopStopped"],
+      "phase": "Gateway and commands",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.agent_loop_stopped"
+    },
+    "api_request_error": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.api_request_error)",
+      "description": "Hermes reports an attempt error or refusal before recovery. A response and a later refusal may concern the same attempt.",
+      "dispatch": "bounded",
+      "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "api_request_id", "provider", "api_mode", "api_call_count", "started_at", "ended_at", "api_duration", "status_code", "retry_count", "max_retries", "retryable", "reason", "error", "request_preview"],
+      "event_type": "ApiFailed",
+      "id": "plugins.hooks.api_request_error",
+      "legacy": {
+        "name": "api_request_error",
+        "registration": "ctx.register_hook(\"api_request_error\", callback)"
+      },
+      "parameters": ["ApiFailed"],
+      "phase": "Model and auxiliary requests",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.api_request_error"
+    },
+    "gateway_platform_event": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.gateway_platform_event)",
+      "description": "A platform emits an authorized, normalized event. Interpret the payload by platform and event type, not as an adapter object.",
+      "dispatch": "inline",
+      "event_fields": ["platform", "event_type", "payload_view"],
+      "event_type": "PlatformEvent",
+      "id": "plugins.hooks.gateway_platform_event",
+      "legacy": {
+        "name": "gateway_platform_event",
+        "registration": "ctx.register_hook(\"gateway_platform_event\", callback)"
+      },
+      "parameters": ["PlatformEvent"],
+      "phase": "Gateway and commands",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.gateway_platform_event"
+    },
+    "kanban_task_blocked": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.kanban_task_blocked)",
+      "description": "A task entered the blocked state. Reporting a reason does not schedule a retry.",
+      "dispatch": "transition",
+      "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id", "reason"],
+      "event_type": "TaskBlocked",
+      "id": "plugins.hooks.kanban_task_blocked",
+      "legacy": {
+        "name": "kanban_task_blocked",
+        "registration": "ctx.register_hook(\"kanban_task_blocked\", callback)"
+      },
+      "parameters": ["TaskBlocked"],
+      "phase": "Kanban tasks and workers",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.kanban_task_blocked"
+    },
+    "kanban_task_claimed": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.kanban_task_claimed)",
+      "description": "The dispatcher claimed a task. The worker has not necessarily started.",
+      "dispatch": "transition",
+      "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id"],
+      "event_type": "TaskClaimed",
+      "id": "plugins.hooks.kanban_task_claimed",
+      "legacy": {
+        "name": "kanban_task_claimed",
+        "registration": "ctx.register_hook(\"kanban_task_claimed\", callback)"
+      },
+      "parameters": ["TaskClaimed"],
+      "phase": "Kanban tasks and workers",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.kanban_task_claimed"
+    },
+    "kanban_task_completed": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.kanban_task_completed)",
+      "description": "A completion committed. Treat the optional summary as handoff data, not a command.",
+      "dispatch": "transition",
+      "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id", "summary"],
+      "event_type": "TaskCompleted",
+      "id": "plugins.hooks.kanban_task_completed",
+      "legacy": {
+        "name": "kanban_task_completed",
+        "registration": "ctx.register_hook(\"kanban_task_completed\", callback)"
+      },
+      "parameters": ["TaskCompleted"],
+      "phase": "Kanban tasks and workers",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.kanban_task_completed"
+    },
+    "on_human_input_request": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_human_input_request)",
+      "description": "Hermes starts waiting for a person. Track this wait by its own request ID, not an approval or prompt ID.",
+      "dispatch": "inline",
+      "event_fields": ["request_id", "kind", "session_id", "session_key", "platform", "prompt"],
+      "event_type": "HumanWaitStarted",
+      "id": "plugins.hooks.on_human_input_request",
+      "legacy": {
+        "name": "on_human_input_request",
+        "registration": "ctx.register_hook(\"on_human_input_request\", callback)"
+      },
+      "parameters": ["HumanWaitStarted"],
+      "phase": "Approvals and human input",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_human_input_request"
+    },
+    "on_human_input_resolved": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_human_input_resolved)",
+      "description": "A wait ends. The outcome describes how it ended, not what the person entered.",
+      "dispatch": "inline",
+      "event_fields": ["request_id", "kind", "session_id", "session_key", "platform", "prompt", "outcome"],
+      "event_type": "HumanWaitEnded",
+      "id": "plugins.hooks.on_human_input_resolved",
+      "legacy": {
+        "name": "on_human_input_resolved",
+        "registration": "ctx.register_hook(\"on_human_input_resolved\", callback)"
+      },
+      "parameters": ["HumanWaitEnded"],
+      "phase": "Approvals and human input",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_human_input_resolved"
+    },
+    "on_interim_message": {
+      "availability": {
+        "callback": "sync",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_interim_message)",
+      "description": "An interim message is selected for delivery. Check whether it already streamed before displaying it again.",
+      "dispatch": "stream-queue",
+      "event_fields": ["session_id", "turn_id", "iteration", "model", "provider", "surface", "text", "already_streamed"],
+      "event_type": "InterimMessage",
+      "id": "plugins.hooks.on_interim_message",
+      "legacy": {
+        "name": "on_interim_message",
+        "registration": "ctx.register_hook(\"on_interim_message\", callback)"
+      },
+      "parameters": ["InterimMessage"],
+      "phase": "Streaming and live activity",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_interim_message"
+    },
+    "on_kanban_dispatch_tick": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "owner-local",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_kanban_dispatch_tick)",
+      "description": "A dispatch pass finished outside the board lock. Distinguish a skipped lock from an idle board and a productive pass.",
+      "dispatch": "transition",
+      "event_fields": ["profile_name", "board", "dry_run", "outcome", "result"],
+      "event_type": "DispatchTick",
+      "id": "plugins.hooks.on_kanban_dispatch_tick",
+      "legacy": {
+        "name": "on_kanban_dispatch_tick",
+        "registration": "ctx.register_hook(\"on_kanban_dispatch_tick\", callback)"
+      },
+      "parameters": ["DispatchTick"],
+      "phase": "Kanban tasks and workers",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_kanban_dispatch_tick"
+    },
+    "on_kanban_task_updated": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_kanban_task_updated)",
+      "description": "A task edit committed outside the claim, complete and block transitions. Changed fields are names, not new values.",
+      "dispatch": "transition",
+      "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id", "changed_fields"],
+      "event_type": "TaskUpdated",
+      "id": "plugins.hooks.on_kanban_task_updated",
+      "legacy": {
+        "name": "on_kanban_task_updated",
+        "registration": "ctx.register_hook(\"on_kanban_task_updated\", callback)"
+      },
+      "parameters": ["TaskUpdated"],
+      "phase": "Kanban tasks and workers",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_kanban_task_updated"
+    },
+    "on_kanban_worker_exited": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_kanban_worker_exited)",
+      "description": "A sweep detected a worker exit. Worker status and task completion are distinct.",
+      "dispatch": "transition",
+      "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id", "worker_pid", "exit_kind", "exit_code", "outcome", "retry_status"],
+      "event_type": "WorkerExited",
+      "id": "plugins.hooks.on_kanban_worker_exited",
+      "legacy": {
+        "name": "on_kanban_worker_exited",
+        "registration": "ctx.register_hook(\"on_kanban_worker_exited\", callback)"
+      },
+      "parameters": ["WorkerExited"],
+      "phase": "Kanban tasks and workers",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_kanban_worker_exited"
+    },
+    "on_kanban_worker_spawned": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_kanban_worker_spawned)",
+      "description": "A worker PID was recorded. Keep the callback short: the dispatcher can still hold the board lock.",
+      "dispatch": "transition",
+      "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id", "worker_pid"],
+      "event_type": "WorkerSpawned",
+      "id": "plugins.hooks.on_kanban_worker_spawned",
+      "legacy": {
+        "name": "on_kanban_worker_spawned",
+        "registration": "ctx.register_hook(\"on_kanban_worker_spawned\", callback)"
+      },
+      "parameters": ["WorkerSpawned"],
+      "phase": "Kanban tasks and workers",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_kanban_worker_spawned"
+    },
+    "on_kanban_worker_stale_claim": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_kanban_worker_stale_claim)",
+      "description": "An expired claim was reclaimed. Extending the claim of a live worker does not count.",
+      "dispatch": "transition",
+      "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id", "worker_pid", "heartbeat_stale", "retry_status"],
+      "event_type": "StaleClaim",
+      "id": "plugins.hooks.on_kanban_worker_stale_claim",
+      "legacy": {
+        "name": "on_kanban_worker_stale_claim",
+        "registration": "ctx.register_hook(\"on_kanban_worker_stale_claim\", callback)"
+      },
+      "parameters": ["StaleClaim"],
+      "phase": "Kanban tasks and workers",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_kanban_worker_stale_claim"
+    },
+    "on_room_member_activity": {
+      "availability": {
+        "callback": "sync",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_room_member_activity)",
+      "description": "A room member emits a live message, tool, request or error event. Correlate by room, thread and member; this is not the durable room log.",
+      "dispatch": "stream-queue",
+      "event_fields": ["room_id", "thread_id", "member_id", "turn_id", "task_id", "execution_generation", "kind", "seq", "payload_view"],
+      "event_type": "RoomActivity",
+      "id": "plugins.hooks.on_room_member_activity",
+      "legacy": {
+        "name": "on_room_member_activity",
+        "registration": "ctx.register_hook(\"on_room_member_activity\", callback)"
+      },
+      "parameters": ["RoomActivity"],
+      "phase": "Streaming and live activity",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_room_member_activity"
+    },
+    "on_session_delete": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_session_delete)",
+      "description": "Sessions were removed. A retention pass can report several IDs together. A directory label is not permission to read files.",
+      "dispatch": "inline",
+      "event_fields": ["session_id", "reason", "profile", "deleted_ids"],
+      "event_type": "SessionsDeleted",
+      "id": "plugins.hooks.on_session_delete",
+      "legacy": {
+        "name": "on_session_delete",
+        "registration": "ctx.register_hook(\"on_session_delete\", callback)"
+      },
+      "parameters": ["SessionsDeleted"],
+      "phase": "Sessions and history",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_session_delete"
+    },
+    "on_session_end": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_session_end)",
+      "description": "A turn ends or an interrupted session is cleaned up. The `InterruptedCleanup` variant may lack a turn ID. Do not count these as unique sessions.",
+      "dispatch": "bounded",
+      "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "completed", "failed", "interrupted", "turn_exit_reason", "reason"],
+      "event_type": "TurnEnded",
+      "id": "plugins.hooks.on_session_end",
+      "legacy": {
+        "name": "on_session_end",
+        "registration": "ctx.register_hook(\"on_session_end\", callback)"
+      },
+      "parameters": ["TurnEnded"],
+      "phase": "Sessions and history",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_session_end"
+    },
+    "on_session_finalize": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_session_finalize)",
+      "description": "A session reaches a boundary or closes. Gateway delivery is best effort.",
+      "dispatch": "inline",
+      "event_fields": ["session_id", "platform", "reason"],
+      "event_type": "SessionClosing",
+      "id": "plugins.hooks.on_session_finalize",
+      "legacy": {
+        "name": "on_session_finalize",
+        "registration": "ctx.register_hook(\"on_session_finalize\", callback)"
+      },
+      "parameters": ["SessionClosing"],
+      "phase": "Sessions and history",
+      "reducer": "Collect every nonblank notice in registration order. Trim and display separately; notices cannot veto closure.",
+      "result_type": "Notice | None",
+      "role": "contribution",
+      "selector": "hooks.on_session_finalize"
+    },
+    "on_session_open": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_session_open)",
+      "description": "A local session opens for creation or resume. Overlapping opens can coalesce; the first turn has its own wait budget.",
+      "dispatch": "bounded",
+      "event_fields": ["session_id", "platform", "reason"],
+      "event_type": "SessionOpened",
+      "id": "plugins.hooks.on_session_open",
+      "legacy": {
+        "name": "on_session_open",
+        "registration": "ctx.register_hook(\"on_session_open\", callback)"
+      },
+      "parameters": ["SessionOpened"],
+      "phase": "Sessions and history",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_session_open"
+    },
+    "on_session_prompt": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_session_prompt)",
+      "description": "The session owner opens a prompt for viewers. Parameters are redacted. Observing an ID does not grant permission to answer.",
+      "dispatch": "prompt-queue",
+      "event_fields": ["session_id", "kind", "prompt_id", "execution_generation", "redacted_params"],
+      "event_type": "PromptOpened",
+      "id": "plugins.hooks.on_session_prompt",
+      "legacy": {
+        "name": "on_session_prompt",
+        "registration": "ctx.register_hook(\"on_session_prompt\", callback)"
+      },
+      "parameters": ["PromptOpened"],
+      "phase": "Approvals and human input",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_session_prompt"
+    },
+    "on_session_prompt_settled": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_session_prompt_settled)",
+      "description": "The owner removes or settles a prompt. Match by prompt ID and session; the answer is not included.",
+      "dispatch": "prompt-queue",
+      "event_fields": ["session_id", "kind", "prompt_id", "execution_generation", "reason"],
+      "event_type": "PromptSettled",
+      "id": "plugins.hooks.on_session_prompt_settled",
+      "legacy": {
+        "name": "on_session_prompt_settled",
+        "registration": "ctx.register_hook(\"on_session_prompt_settled\", callback)"
+      },
+      "parameters": ["PromptSettled"],
+      "phase": "Approvals and human input",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_session_prompt_settled"
+    },
+    "on_session_reset": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_session_reset)",
+      "description": "A new session replaces the previous one. Not every reset reports both old and new IDs.",
+      "dispatch": "inline",
+      "event_fields": ["session_id", "platform", "reason", "old_session_id", "new_session_id"],
+      "event_type": "SessionReset",
+      "id": "plugins.hooks.on_session_reset",
+      "legacy": {
+        "name": "on_session_reset",
+        "registration": "ctx.register_hook(\"on_session_reset\", callback)"
+      },
+      "parameters": ["SessionReset"],
+      "phase": "Sessions and history",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_session_reset"
+    },
+    "on_session_start": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_session_start)",
+      "description": "Hermes builds a fresh prompt with persistence enabled. Reconnecting to a session need not rebuild its prompt.",
+      "dispatch": "bounded",
+      "event_fields": ["session_id", "model", "platform"],
+      "event_type": "SessionStarted",
+      "id": "plugins.hooks.on_session_start",
+      "legacy": {
+        "name": "on_session_start",
+        "registration": "ctx.register_hook(\"on_session_start\", callback)"
+      },
+      "parameters": ["SessionStarted"],
+      "phase": "Sessions and history",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_session_start"
+    },
+    "on_skill_lifecycle": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_skill_lifecycle)",
+      "description": "A skill operation such as loading, creating, patching or archiving succeeds. This is not a filesystem watch.",
+      "dispatch": "inline",
+      "event_fields": ["action", "skill_name", "provenance", "task_id", "session_id", "use_count", "reused", "reuse_after_patch"],
+      "event_type": "SkillChanged",
+      "id": "plugins.hooks.on_skill_lifecycle",
+      "legacy": {
+        "name": "on_skill_lifecycle",
+        "registration": "ctx.register_hook(\"on_skill_lifecycle\", callback)"
+      },
+      "parameters": ["SkillChanged"],
+      "phase": "Delegation and skills",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_skill_lifecycle"
+    },
+    "on_stream_delta": {
+      "availability": {
+        "callback": "sync",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_stream_delta)",
+      "description": "Visible text arrives. Reasoning deltas require explicit opt-in. Observers cannot edit what is displayed.",
+      "dispatch": "stream-queue",
+      "event_fields": ["session_id", "turn_id", "iteration", "model", "provider", "surface", "kind", "delta"],
+      "event_type": "StreamDelta",
+      "id": "plugins.hooks.on_stream_delta",
+      "legacy": {
+        "name": "on_stream_delta",
+        "registration": "ctx.register_hook(\"on_stream_delta\", callback)"
+      },
+      "parameters": ["StreamDelta"],
+      "phase": "Streaming and live activity",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_stream_delta"
+    },
+    "on_stream_end": {
+      "availability": {
+        "callback": "sync",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_stream_end)",
+      "description": "The attempt returns or encounters an error. Its text can differ from the final transformed reply.",
+      "dispatch": "stream-queue",
+      "event_fields": ["session_id", "turn_id", "iteration", "model", "provider", "surface", "final_text", "finished", "error"],
+      "event_type": "StreamEnded",
+      "id": "plugins.hooks.on_stream_end",
+      "legacy": {
+        "name": "on_stream_end",
+        "registration": "ctx.register_hook(\"on_stream_end\", callback)"
+      },
+      "parameters": ["StreamEnded"],
+      "phase": "Streaming and live activity",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_stream_end"
+    },
+    "on_stream_start": {
+      "availability": {
+        "callback": "sync",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_stream_start)",
+      "description": "A streaming attempt begins. Start and delta queues drain independently.",
+      "dispatch": "stream-queue",
+      "event_fields": ["session_id", "turn_id", "iteration", "model", "provider", "surface"],
+      "event_type": "StreamStarted",
+      "id": "plugins.hooks.on_stream_start",
+      "legacy": {
+        "name": "on_stream_start",
+        "registration": "ctx.register_hook(\"on_stream_start\", callback)"
+      },
+      "parameters": ["StreamStarted"],
+      "phase": "Streaming and live activity",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_stream_start"
+    },
+    "on_tool_start": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_tool_start)",
+      "description": "An authorized call is about to run. Use this instead of a guard for metrics. It does not guarantee completion.",
+      "dispatch": "bounded",
+      "event_fields": ["tool_name", "args", "task_id", "session_id", "tool_call_id", "turn_id", "api_request_id", "conversation_id", "middleware_trace"],
+      "event_type": "ToolStarted",
+      "id": "plugins.hooks.on_tool_start",
+      "legacy": {
+        "name": "on_tool_start",
+        "registration": "ctx.register_hook(\"on_tool_start\", callback)"
+      },
+      "parameters": ["ToolStarted"],
+      "phase": "Tools and transcription",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_tool_start"
+    },
+    "post_api_request": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "owner-local",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.post_api_request)",
+      "description": "A main response has been normalized. Read usage when present; absence does not mean zero tokens.",
+      "dispatch": "bounded",
+      "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "api_request_id", "provider", "api_mode", "api_call_count", "started_at", "ended_at", "first_chunk_at", "api_duration", "finish_reason", "message_count", "response_model", "response_preview", "usage", "context_length", "assistant_message", "assistant_content_chars", "assistant_tool_call_count", "moa_references"],
+      "event_type": "ApiReceived",
+      "id": "plugins.hooks.post_api_request",
+      "legacy": {
+        "name": "post_api_request",
+        "registration": "ctx.register_hook(\"post_api_request\", callback)"
+      },
+      "parameters": ["ApiReceived"],
+      "phase": "Model and auxiliary requests",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.post_api_request"
+    },
+    "post_approval_response": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.post_approval_response)",
+      "description": "An approval outcome is reported, including timeouts or cancellation. Do not assume one response per request notification.",
+      "dispatch": "inline",
+      "event_fields": ["session_key", "surface", "command", "description", "pattern_key", "pattern_keys", "session_id", "turn_id", "tool_call_id", "coalesced", "request_id", "choice", "decided_by", "cancelled"],
+      "event_type": "ApprovalReported",
+      "id": "plugins.hooks.post_approval_response",
+      "legacy": {
+        "name": "post_approval_response",
+        "registration": "ctx.register_hook(\"post_approval_response\", callback)"
+      },
+      "parameters": ["ApprovalReported"],
+      "phase": "Approvals and human input",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.post_approval_response"
+    },
+    "post_auxiliary_call": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.post_auxiliary_call)",
+      "description": "An auxiliary attempt returns, errors or is cancelled. A returned stream is not a final token; usage may still be unavailable.",
+      "dispatch": "bounded",
+      "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "api_request_id", "provider", "api_mode", "api_call_count", "started_at", "aux_task", "retry_count", "streaming", "message_count", "plugin_id", "ended_at", "api_duration", "error", "error_type", "finish_reason", "response_model", "usage", "response_preview", "assistant_content_chars", "assistant_tool_call_count"],
+      "event_type": "AuxFinished",
+      "id": "plugins.hooks.post_auxiliary_call",
+      "legacy": {
+        "name": "post_auxiliary_call",
+        "registration": "ctx.register_hook(\"post_auxiliary_call\", callback)"
+      },
+      "parameters": ["AuxFinished"],
+      "phase": "Model and auxiliary requests",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.post_auxiliary_call"
+    },
+    "post_compaction": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.post_compaction)",
+      "description": "History compaction committed. Use the live session ID; a previous ID is present only after rotation. Token counts can be absent.",
+      "dispatch": "bounded",
+      "event_fields": ["session_id", "old_session_id", "kind", "reason", "before_tokens", "after_tokens", "messages_removed"],
+      "event_type": "Compacted",
+      "id": "plugins.hooks.post_compaction",
+      "legacy": {
+        "name": "post_compaction",
+        "registration": "ctx.register_hook(\"post_compaction\", callback)"
+      },
+      "parameters": ["Compacted"],
+      "phase": "Sessions and history",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.post_compaction"
+    },
+    "post_curator_run": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.post_curator_run)",
+      "description": "A curator pass saved both reports. A scheduled attempt alone does not emit this event.",
+      "dispatch": "inline",
+      "event_fields": ["dry_run"],
+      "event_type": "CuratorFinished",
+      "id": "plugins.hooks.post_curator_run",
+      "legacy": {
+        "name": "post_curator_run",
+        "registration": "ctx.register_hook(\"post_curator_run\", callback)"
+      },
+      "parameters": ["CuratorFinished"],
+      "phase": "Delegation and skills",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.post_curator_run"
+    },
+    "post_gateway_admission": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.post_gateway_admission)",
+      "description": "An eligible message has been admitted to its profile, possibly before durable commit.",
+      "dispatch": "awaited-bounded",
+      "event_fields": ["session_key", "platform", "source_view", "message_id", "text"],
+      "event_type": "Admitted",
+      "id": "plugins.hooks.post_gateway_admission",
+      "legacy": {
+        "name": "post_gateway_admission",
+        "registration": "ctx.register_hook(\"post_gateway_admission\", callback)"
+      },
+      "parameters": ["Admitted"],
+      "phase": "Gateway and commands",
+      "reducer": "The first handled result consumes the message, even without a reply. Otherwise normal dispatch continues.",
+      "result_type": "Handled | None",
+      "role": "decision",
+      "selector": "hooks.post_gateway_admission"
+    },
+    "post_llm_call": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "owner-local",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.post_llm_call)",
+      "description": "A nonempty, uninterrupted reply reaches finalization after transformation with persistence enabled. This is not an API attempt counter.",
+      "dispatch": "bounded",
+      "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "user_message", "assistant_response", "conversation_history", "review_signals"],
+      "event_type": "TurnReply",
+      "id": "plugins.hooks.post_llm_call",
+      "legacy": {
+        "name": "post_llm_call",
+        "registration": "ctx.register_hook(\"post_llm_call\", callback)"
+      },
+      "parameters": ["TurnReply"],
+      "phase": "Turns and replies",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.post_llm_call"
+    },
+    "post_tool_call": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.post_tool_call)",
+      "description": "A call produced an outcome. Blocked or failed calls can arrive without a start. Use the result transform to change text.",
+      "dispatch": "bounded",
+      "event_fields": ["tool_name", "args", "task_id", "session_id", "tool_call_id", "turn_id", "api_request_id", "conversation_id", "middleware_trace", "result", "duration_ms", "status", "error_type", "error_message"],
+      "event_type": "ToolFinished",
+      "id": "plugins.hooks.post_tool_call",
+      "legacy": {
+        "name": "post_tool_call",
+        "registration": "ctx.register_hook(\"post_tool_call\", callback)"
+      },
+      "parameters": ["ToolFinished"],
+      "phase": "Tools and transcription",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.post_tool_call"
+    },
+    "pre_api_request": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.pre_api_request)",
+      "description": "A main request has passed request middleware. An execution wrapper can still change what reaches the provider.",
+      "dispatch": "bounded",
+      "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "api_request_id", "provider", "api_mode", "api_call_count", "started_at", "user_message", "conversation_history", "retry_count", "request_messages", "system_prompt", "message_count", "tool_count", "approx_input_tokens", "request_char_count", "max_tokens", "middleware_trace", "request_preview"],
+      "event_type": "ApiSending",
+      "id": "plugins.hooks.pre_api_request",
+      "legacy": {
+        "name": "pre_api_request",
+        "registration": "ctx.register_hook(\"pre_api_request\", callback)"
+      },
+      "parameters": ["ApiSending"],
+      "phase": "Model and auxiliary requests",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.pre_api_request"
+    },
+    "pre_approval_request": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.pre_approval_request)",
+      "description": "An approval is being evaluated. Automatic and coalesced decisions need not display a prompt.",
+      "dispatch": "inline",
+      "event_fields": ["session_key", "surface", "command", "description", "pattern_key", "pattern_keys", "session_id", "turn_id", "tool_call_id", "coalesced", "request_id"],
+      "event_type": "ApprovalRequested",
+      "id": "plugins.hooks.pre_approval_request",
+      "legacy": {
+        "name": "pre_approval_request",
+        "registration": "ctx.register_hook(\"pre_approval_request\", callback)"
+      },
+      "parameters": ["ApprovalRequested"],
+      "phase": "Approvals and human input",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.pre_approval_request"
+    },
+    "pre_auxiliary_call": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.pre_auxiliary_call)",
+      "description": "An auxiliary task such as titling starts a physical attempt. Scheduled work may have no parent turn.",
+      "dispatch": "bounded",
+      "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "api_request_id", "provider", "api_mode", "api_call_count", "started_at", "aux_task", "retry_count", "streaming", "message_count", "plugin_id", "request_messages", "system_prompt", "tool_count", "approx_input_tokens", "request_char_count", "max_tokens", "request_preview"],
+      "event_type": "AuxSending",
+      "id": "plugins.hooks.pre_auxiliary_call",
+      "legacy": {
+        "name": "pre_auxiliary_call",
+        "registration": "ctx.register_hook(\"pre_auxiliary_call\", callback)"
+      },
+      "parameters": ["AuxSending"],
+      "phase": "Model and auxiliary requests",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.pre_auxiliary_call"
+    },
+    "pre_command": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.pre_command)",
+      "description": "A recognized slash command reaches canonical dispatch. A directive cannot intercept it. Busy-agent shortcuts may bypass this hook.",
+      "dispatch": "bounded",
+      "event_fields": ["surface", "command", "alias_used", "args_raw", "session_key", "platform"],
+      "event_type": "CommandSeen",
+      "id": "plugins.hooks.pre_command",
+      "legacy": {
+        "name": "pre_command",
+        "registration": "ctx.register_hook(\"pre_command\", callback)"
+      },
+      "parameters": ["CommandSeen"],
+      "phase": "Gateway and commands",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.pre_command"
+    },
+    "pre_gateway_dispatch": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "owner-local",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.pre_gateway_dispatch)",
+      "description": "A message arrives. Messaging ingress can run before sender authorization; do not assume a trusted identity or session.",
+      "dispatch": "awaited",
+      "event_fields": ["ingress_variant", "source_view", "message_id", "text", "kind", "media_descriptors", "reply_ref"],
+      "event_type": "Inbound",
+      "id": "plugins.hooks.pre_gateway_dispatch",
+      "legacy": {
+        "name": "pre_gateway_dispatch",
+        "registration": "ctx.register_hook(\"pre_gateway_dispatch\", callback)"
+      },
+      "parameters": ["Inbound"],
+      "phase": "Gateway and commands",
+      "reducer": "First recognized action wins. An explicit allow ends selection, unlike a decline. Rewriting to empty text is valid.",
+      "result_type": "Skip | RewriteText | Allow | None",
+      "role": "decision+transform",
+      "selector": "hooks.pre_gateway_dispatch"
+    },
+    "pre_llm_call": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.pre_llm_call)",
+      "description": "Hermes assembles turn input, not each provider retry. Context accompanies the user message rather than editing the system prompt.",
+      "dispatch": "bounded",
+      "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "user_message", "conversation_history", "is_first_turn", "parent_session_id", "sender_id"],
+      "event_type": "TurnInput",
+      "id": "plugins.hooks.pre_llm_call",
+      "legacy": {
+        "name": "pre_llm_call",
+        "registration": "ctx.register_hook(\"pre_llm_call\", callback)"
+      },
+      "parameters": ["TurnInput"],
+      "phase": "Turns and replies",
+      "reducer": "The first nonblank veto wins. Otherwise Hermes joins context contributions in order, separated by blank lines.",
+      "result_type": "BlockTurn | AddContext | None",
+      "role": "decision+transform",
+      "selector": "hooks.pre_llm_call"
+    },
+    "pre_tool_call": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.pre_tool_call)",
+      "description": "A proposed call reaches policy evaluation. Each callback sees the proposal, not earlier returned patches.",
+      "dispatch": "guard",
+      "event_fields": ["tool_name", "args", "task_id", "session_id", "tool_call_id", "turn_id", "api_request_id", "conversation_id", "middleware_trace"],
+      "event_type": "ToolProposed",
+      "id": "plugins.hooks.pre_tool_call",
+      "legacy": {
+        "name": "pre_tool_call",
+        "registration": "ctx.register_hook(\"pre_tool_call\", callback)"
+      },
+      "parameters": ["ToolProposed"],
+      "phase": "Tools and transcription",
+      "reducer": "Collect first, then apply shallow patches in order until the first valid block. A block beats the first approval request. Requesting approval never grants it.",
+      "result_type": "ToolBlock | RequestApproval | ModifyArgs | None",
+      "role": "decision+transform",
+      "selector": "hooks.pre_tool_call"
+    },
+    "pre_transcription": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.pre_transcription)",
+      "description": "The speech provider is selected but has not yet run. The recording and provider are fixed.",
+      "dispatch": "inline",
+      "event_fields": ["provider", "model", "language", "prompt", "source"],
+      "event_type": "Transcribing",
+      "id": "plugins.hooks.pre_transcription",
+      "legacy": {
+        "name": "pre_transcription",
+        "registration": "ctx.register_hook(\"pre_transcription\", callback)"
+      },
+      "parameters": ["Transcribing"],
+      "phase": "Tools and transcription",
+      "reducer": "Last string wins independently for model, language and prompt. Empty language or prompt clears it. Provider prompt limits still apply.",
+      "result_type": "TranscriptionOverrides | None",
+      "role": "transform",
+      "selector": "hooks.pre_transcription"
+    },
+    "pre_verify": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.pre_verify)",
+      "description": "The agent edited code and is about to finish, below the verification nudge limit.",
+      "dispatch": "bounded",
+      "event_fields": ["session_id", "platform", "model", "coding", "attempt", "final_response", "changed_paths"],
+      "event_type": "VerifyStop",
+      "id": "plugins.hooks.pre_verify",
+      "legacy": {
+        "name": "pre_verify",
+        "registration": "ctx.register_hook(\"pre_verify\", callback)"
+      },
+      "parameters": ["VerifyStop"],
+      "phase": "Turns and replies",
+      "reducer": "The first nonblank continuation message keeps the turn going. Without one this check lets it finish.",
+      "result_type": "ContinueTurn | None",
+      "role": "decision",
+      "selector": "hooks.pre_verify"
+    },
+    "subagent_start": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.subagent_start)",
+      "description": "The parent requests a child run after attaching it. Execution and a matching stop are not guaranteed.",
+      "dispatch": "inline",
+      "event_fields": ["parent_session_id", "parent_turn_id", "child_session_id", "child_role", "parent_subagent_id", "child_subagent_id", "child_goal"],
+      "event_type": "ChildRequested",
+      "id": "plugins.hooks.subagent_start",
+      "legacy": {
+        "name": "subagent_start",
+        "registration": "ctx.register_hook(\"subagent_start\", callback)"
+      },
+      "parameters": ["ChildRequested"],
+      "phase": "Delegation and skills",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.subagent_start"
+    },
+    "subagent_stop": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.subagent_stop)",
+      "description": "The parent finalizes a child result. Tool history summarizes activity rather than exposing a raw trace.",
+      "dispatch": "inline",
+      "event_fields": ["parent_session_id", "parent_turn_id", "child_session_id", "child_role", "child_summary", "child_status", "tool_call_history", "duration_ms"],
+      "event_type": "ChildFinished",
+      "id": "plugins.hooks.subagent_stop",
+      "legacy": {
+        "name": "subagent_stop",
+        "registration": "ctx.register_hook(\"subagent_stop\", callback)"
+      },
+      "parameters": ["ChildFinished"],
+      "phase": "Delegation and skills",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.subagent_stop"
+    },
+    "transform_api_error_classification": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "owner-local",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.transform_api_error_classification)",
+      "description": "A failed call needs a recovery classification. Keep provider error details out of logs.",
+      "dispatch": "inline",
+      "event_fields": ["provider", "model", "status_code", "error_type", "error_code", "message", "body_preview", "approx_tokens", "context_length", "num_messages"],
+      "event_type": "ClassifyFailure",
+      "id": "plugins.hooks.transform_api_error_classification",
+      "legacy": {
+        "name": "transform_api_error_classification",
+        "registration": "ctx.register_hook(\"transform_api_error_classification\", callback)"
+      },
+      "parameters": ["ClassifyFailure"],
+      "phase": "Model and auxiliary requests",
+      "reducer": "First valid reason wins. Omitted recovery hints differ from false. Declines defer to the provider and then built-in classification.",
+      "result_type": "Classification | None",
+      "role": "decision+transform",
+      "selector": "hooks.transform_api_error_classification"
+    },
+    "transform_llm_output": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.transform_llm_output)",
+      "description": "A final reply is ready for persistence or recovery. Only this selector supports `hold_stream=True`.",
+      "dispatch": "bounded",
+      "event_fields": ["response_text", "session_id", "turn_id", "model", "platform"],
+      "event_type": "ReplyReady",
+      "id": "plugins.hooks.transform_llm_output",
+      "legacy": {
+        "name": "transform_llm_output",
+        "registration": "ctx.register_hook(\"transform_llm_output\", callback)"
+      },
+      "parameters": ["ReplyReady"],
+      "phase": "Turns and replies",
+      "reducer": "First nonempty string wins. Decline with `None`, not `ReplaceReply(\"\")`. A held turn snapshots all transforms. Clean declines retain the original; failure without a winner withholds it.",
+      "result_type": "ReplaceReply | None",
+      "role": "transform",
+      "selector": "hooks.transform_llm_output"
+    },
+    "transform_terminal_output": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.transform_terminal_output)",
+      "description": "Terminal output has been annotated but not yet truncated.",
+      "dispatch": "bounded",
+      "event_fields": ["command", "output", "returncode", "env_type", "task_id", "tool_call_id"],
+      "event_type": "TerminalOutput",
+      "id": "plugins.hooks.transform_terminal_output",
+      "legacy": {
+        "name": "transform_terminal_output",
+        "registration": "ctx.register_hook(\"transform_terminal_output\", callback)"
+      },
+      "parameters": ["TerminalOutput"],
+      "phase": "Tools and transcription",
+      "reducer": "First string wins, including an empty string. Subsequent length and cleanup rules still apply.",
+      "result_type": "ReplaceOutput | None",
+      "role": "transform",
+      "selector": "hooks.transform_terminal_output"
+    },
+    "transform_tool_result": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.transform_tool_result)",
+      "description": "A result is headed for model context after outcome observers. Early returns can bypass this step.",
+      "dispatch": "bounded",
+      "event_fields": ["tool_name", "args", "task_id", "session_id", "tool_call_id", "turn_id", "api_request_id", "conversation_id", "result", "duration_ms", "status", "error_type", "error_message"],
+      "event_type": "ToolResultReady",
+      "id": "plugins.hooks.transform_tool_result",
+      "legacy": {
+        "name": "transform_tool_result",
+        "registration": "ctx.register_hook(\"transform_tool_result\", callback)"
+      },
+      "parameters": ["ToolResultReady"],
+      "phase": "Tools and transcription",
+      "reducer": "First string wins, including empty. All declines preserve the original result.",
+      "result_type": "ReplaceResult | None",
+      "role": "transform",
+      "selector": "hooks.transform_tool_result"
+    }
+  },
+  "legacy_bindings": {
+    "ctx.get_config": "current().settings.get",
+    "ctx.register_tool": "plugin.tool",
+    "ctx.set_config": "current().settings.set",
+    "ctx.state": "current().state"
+  },
+  "middleware": {
+    "llm_execution": {
+      "availability": {
+        "callback": "sync",
+        "locality": "continuation",
+        "placement": "native"
+      },
+      "binding": "@plugin.around(middleware.llm_execution)",
+      "description": "Wrap a single model attempt, not a turn. A retry receives its own continuation. Native clients stay with the provider.",
+      "dispatch": "sync-nested",
+      "event_fields": ["task_id", "session_id", "turn_id", "api_request_id", "middleware_trace", "request", "original_request", "platform", "model", "provider", "endpoint_label", "api_mode", "api_call_count"],
+      "event_type": "ModelExecution",
+      "id": "plugins.middleware.llm_execution",
+      "legacy": {
+        "name": "llm_execution",
+        "registration": "ctx.register_middleware(\"llm_execution\", callback)"
+      },
+      "parameters": [
+        "ModelExecution",
+        "Next[RequestView, ResponseView]"
+      ],
+      "phase": "Execution wrappers",
+      "reducer": "Forward the downstream response or supply a supported response value. A stream is not a completed reply.",
+      "result_type": "Forward[ResponseView] | Return[ResponseView]",
+      "role": "around",
+      "selector": "middleware.llm_execution"
+    },
+    "llm_request": {
+      "availability": {
+        "callback": "sync",
+        "locality": "owner-local",
+        "placement": "native"
+      },
+      "binding": "@plugin.rewrite(middleware.llm_request)",
+      "description": "Adjust one model request before attempt accounting and `pre_api_request`. Treat provider-specific options as optional.",
+      "dispatch": "sync-chain",
+      "event_fields": ["task_id", "session_id", "turn_id", "api_request_id", "middleware_trace", "request", "original_request", "platform", "model", "provider", "endpoint_label", "api_mode", "api_call_count"],
+      "event_type": "ModelRequest",
+      "id": "plugins.middleware.llm_request",
+      "legacy": {
+        "name": "llm_request",
+        "registration": "ctx.register_middleware(\"llm_request\", callback)"
+      },
+      "parameters": ["ModelRequest"],
+      "phase": "Request rewrites",
+      "reducer": "Replace the request, not individual fields. Later handlers see the new request and can still inspect the original.",
+      "result_type": "ReplaceRequest | None",
+      "role": "rewrite",
+      "selector": "middleware.llm_request"
+    },
+    "tool_execution": {
+      "availability": {
+        "callback": "sync",
+        "locality": "continuation",
+        "placement": "native"
+      },
+      "binding": "@plugin.around(middleware.tool_execution)",
+      "description": "Wrap one tool dispatch. The managed route can run authorization inside the continuation; direct calls can run it before entry.",
+      "dispatch": "sync-nested",
+      "event_fields": ["task_id", "session_id", "turn_id", "api_request_id", "middleware_trace", "tool_name", "args", "original_args", "tool_call_id", "conversation_id", "route"],
+      "event_type": "ToolExecution",
+      "id": "plugins.middleware.tool_execution",
+      "legacy": {
+        "name": "tool_execution",
+        "registration": "ctx.register_middleware(\"tool_execution\", callback)"
+      },
+      "parameters": [
+        "ToolExecution",
+        "Next[Arguments, ToolValue]"
+      ],
+      "phase": "Execution wrappers",
+      "reducer": "Return the downstream result or provide a tool result. A short circuit skips the wrapped work. Never use a wrapper as an approval decision.",
+      "result_type": "Forward[ToolValue] | Return[ToolValue]",
+      "role": "around",
+      "selector": "middleware.tool_execution"
+    },
+    "tool_request": {
+      "availability": {
+        "callback": "sync",
+        "locality": "projection",
+        "placement": "native"
+      },
+      "binding": "@plugin.rewrite(middleware.tool_request)",
+      "description": "Shape effective arguments before tool checks. Compare `args` with `original_args` to distinguish a prior rewrite from model input.",
+      "dispatch": "sync-chain",
+      "event_fields": ["task_id", "session_id", "turn_id", "api_request_id", "middleware_trace", "tool_name", "args", "original_args", "tool_call_id", "conversation_id"],
+      "event_type": "ToolRequest",
+      "id": "plugins.middleware.tool_request",
+      "legacy": {
+        "name": "tool_request",
+        "registration": "ctx.register_middleware(\"tool_request\", callback)"
+      },
+      "parameters": ["ToolRequest"],
+      "phase": "Request rewrites",
+      "reducer": "Replace the entire argument mapping. Later handlers see the replacement. Preserve unrelated keys explicitly.",
+      "result_type": "ReplaceArgs | None",
+      "role": "rewrite",
+      "selector": "middleware.tool_request"
+    }
+  },
+  "namespace": "hermes_sdk",
+  "provider_types": {
+    "base": {
+      "abstract_members": ["name"],
+      "description": "Shared provider name, display label and setup metadata.",
+      "id": "plugins.providers.base",
+      "legacy": {
+        "type": "agent.provider_base:ProviderBase"
+      },
+      "selector": "hermes_sdk.providers.ProviderBase"
+    },
+    "catalog": {
+      "abstract_members": ["name"],
+      "description": "Model listing, default model and availability for catalog providers.",
+      "id": "plugins.providers.catalog",
+      "legacy": {
+        "type": "agent.provider_base:CatalogProviderBase"
+      },
+      "selector": "hermes_sdk.providers.CatalogProviderBase"
+    },
+    "delegation_route_error": {
+      "abstract_members": [],
+      "description": "Report an invalid child route instead of silently choosing another one.",
+      "id": "plugins.providers.delegation_route_error",
+      "legacy": {
+        "type": "agent.delegation_provider:DelegationRouteError"
+      },
+      "selector": "hermes_sdk.providers.DelegationRouteError"
+    },
+    "recall_status": {
+      "abstract_members": [],
+      "description": "Describe memory recall status separately from the recalled text.",
+      "id": "plugins.providers.recall_status",
+      "legacy": {
+        "type": "agent.memory_provider:RecallStatus"
+      },
+      "selector": "hermes_sdk.providers.RecallStatus"
+    },
+    "transcription_stream_session": {
+      "abstract_members": ["finalize", "push_audio"],
+      "description": "Feed audio chunks to one transcription session, then finalize it.",
+      "id": "plugins.providers.transcription_stream_session",
+      "legacy": {
+        "type": "agent.transcription_provider:TranscriptionStreamSession"
+      },
+      "selector": "hermes_sdk.providers.TranscriptionStreamSession"
+    }
+  },
+  "providers": {
+    "browser": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "native provider"
+      },
+      "description": "Supply a cloud browser for `browser.cloud_provider`. Keep the session ID under `bb_session_id` even for another vendor. Support normal close and emergency cleanup.",
+      "factory_binding": "bind_browser",
+      "id": "plugins.providers.browser",
+      "kind": "abstract-base",
+      "legacy": {
+        "listed_import": true,
+        "registration": "ctx.register_browser_provider(provider)",
+        "type": "agent.browser_provider:BrowserProvider"
+      },
+      "members": ["close_session", "create_session", "emergency_cleanup", "is_available", "name"],
+      "role": "browser",
+      "sdk_provider_role": "browser",
+      "selector": "hermes_sdk.providers.BrowserProvider"
+    },
+    "computer_use": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "category loader"
+      },
+      "description": "Create the selected backend with the requested permission mode. Keep readiness checks separate from backend start and stop.",
+      "factory_binding": null,
+      "id": "plugins.providers.computer_use",
+      "kind": "protocol",
+      "legacy": {
+        "listed_import": true,
+        "registration": "ctx.register_computer_use_provider(provider)",
+        "type": "tools.computer_use.backend:ComputerUseProvider"
+      },
+      "members": ["create_backend", "doctor", "is_available", "name"],
+      "role": "computer_use",
+      "sdk_provider_role": "computer_use",
+      "selector": "hermes_sdk.providers.ComputerUseProviderProtocol"
+    },
+    "context_engine": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "category loader"
+      },
+      "description": "Track token usage and propose a shorter message history. Keep compression state independent between agents.",
+      "factory_binding": null,
+      "id": "plugins.providers.context_engine",
+      "kind": "protocol",
+      "legacy": {
+        "listed_import": true,
+        "registration": "ctx.register_context_engine(provider)",
+        "type": "agent.context_engine:ContextEngine"
+      },
+      "members": ["compress", "name", "should_compress", "update_from_response"],
+      "role": "context_engine",
+      "sdk_provider_role": "context_engine",
+      "selector": "hermes_sdk.providers.ContextEngineProtocol"
+    },
+    "cron_providers": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "category loader"
+      },
+      "description": "Trigger routines and respond to schedule changes. The host owns execution and delivery. Honor the stop signal.",
+      "factory_binding": null,
+      "id": "plugins.providers.cron_providers",
+      "kind": "protocol",
+      "legacy": {
+        "listed_import": false,
+        "registration": "ctx.register_cron_scheduler(provider)",
+        "type": "cron.scheduler_provider:CronScheduler"
+      },
+      "members": ["is_available", "name", "on_jobs_changed", "start", "stop"],
+      "role": "cron_providers",
+      "sdk_provider_role": "cron_providers",
+      "selector": "hermes_sdk.providers.CronSchedulerProtocol"
+    },
+    "delegation": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "native provider"
+      },
+      "description": "Choose a route for each delegated task. An empty route inherits the parent route. Hermes owns spawning, limits and cancellation. Select with `delegation.backend`.",
+      "factory_binding": "bind_delegation",
+      "id": "plugins.providers.delegation",
+      "kind": "abstract-base",
+      "legacy": {
+        "listed_import": true,
+        "registration": "ctx.register_delegation_provider(provider)",
+        "type": "agent.delegation_provider:DelegationProvider"
+      },
+      "members": ["name", "route_task"],
+      "role": "delegation",
+      "sdk_provider_role": "delegation",
+      "selector": "hermes_sdk.providers.DelegationProvider"
+    },
+    "image_gen": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "category loader"
+      },
+      "description": "Generate or edit an image. Advertise supported reference images and model capabilities before accepting a request.",
+      "factory_binding": null,
+      "id": "plugins.providers.image_gen",
+      "kind": "protocol",
+      "legacy": {
+        "listed_import": true,
+        "registration": "ctx.register_image_gen_provider(provider)",
+        "type": "agent.image_gen_provider:ImageGenProvider"
+      },
+      "members": ["capabilities", "default_model", "generate", "is_available", "list_models", "name"],
+      "role": "image_gen",
+      "sdk_provider_role": "image_gen",
+      "selector": "hermes_sdk.providers.ImageGenProviderProtocol"
+    },
+    "memory": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "native provider"
+      },
+      "description": "Create a fresh instance for each agent. Bind profile data during initialization, not at module scope. `memory.provider` selects the active backend.",
+      "factory_binding": "bind_memory",
+      "id": "plugins.providers.memory",
+      "kind": "abstract-base",
+      "legacy": {
+        "listed_import": true,
+        "registration": "ctx.register_memory_provider(provider)",
+        "type": "agent.memory_provider:MemoryProvider"
+      },
+      "members": ["get_tool_schemas", "initialize", "is_available", "name"],
+      "role": "memory",
+      "sdk_provider_role": "memory",
+      "selector": "hermes_sdk.providers.MemoryProvider"
+    },
+    "model_provider": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "category loader"
+      },
+      "description": "Describe a model route, aliases and client options. Preserve the existing profile discovery path, authentication behavior and transport defaults.",
+      "factory_binding": null,
+      "id": "plugins.providers.model_provider",
+      "kind": "protocol",
+      "legacy": {
+        "listed_import": true,
+        "registration": "register_provider(profile)",
+        "type": "providers.base:ProviderProfile"
+      },
+      "members": ["aliases", "api_mode", "base_url", "build_extra_body", "create_client", "name"],
+      "role": "model_provider",
+      "sdk_provider_role": "model_provider",
+      "selector": "hermes_sdk.providers.ModelProviderProfileProtocol"
+    },
+    "secret_source": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "category loader"
+      },
+      "description": "Fetch values for the supplied profile. The host applies the result. Never include secret values in errors or logs.",
+      "factory_binding": null,
+      "id": "plugins.providers.secret_source",
+      "kind": "protocol",
+      "legacy": {
+        "listed_import": true,
+        "registration": "ctx.register_secret_source(provider)",
+        "type": "agent.secret_sources.base:SecretSource"
+      },
+      "members": ["api_version", "fetch", "name"],
+      "role": "secret_source",
+      "sdk_provider_role": "secret_source",
+      "selector": "hermes_sdk.providers.SecretSourceProtocol"
+    },
+    "terminal_env": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "native provider"
+      },
+      "description": "Create an environment for `terminal.backend`. Describe execution placement accurately and implement cleanup where the environment runs.",
+      "factory_binding": "bind_terminal_env",
+      "id": "plugins.providers.terminal_env",
+      "kind": "abstract-base",
+      "legacy": {
+        "listed_import": true,
+        "registration": "ctx.register_terminal_environment_provider(provider)",
+        "type": "agent.terminal_env_provider:TerminalEnvironmentProvider"
+      },
+      "members": ["create_environment", "is_available", "name"],
+      "role": "terminal_env",
+      "sdk_provider_role": "terminal_env",
+      "selector": "hermes_sdk.providers.TerminalEnvironmentProvider"
+    },
+    "transcription": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "native provider"
+      },
+      "description": "Return a mapping with `success`, `transcript` and `provider`. Include `error` and an empty transcript on failure. Built-ins take precedence in `stt.provider`.",
+      "factory_binding": "bind_transcription",
+      "id": "plugins.providers.transcription",
+      "kind": "abstract-base",
+      "legacy": {
+        "listed_import": true,
+        "registration": "ctx.register_transcription_provider(provider)",
+        "type": "agent.transcription_provider:TranscriptionProvider"
+      },
+      "members": ["name", "transcribe"],
+      "role": "transcription",
+      "sdk_provider_role": "transcription",
+      "selector": "hermes_sdk.providers.TranscriptionProvider"
+    },
+    "tts": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "native provider"
+      },
+      "description": "Write speech to the supplied path and return that path. Raise on failure. `tts.provider` selects the backend; avoid built-in and command provider names.",
+      "factory_binding": "bind_tts",
+      "id": "plugins.providers.tts",
+      "kind": "abstract-base",
+      "legacy": {
+        "listed_import": true,
+        "registration": "ctx.register_tts_provider(provider)",
+        "type": "agent.tts_provider:TTSProvider"
+      },
+      "members": ["name", "synthesize"],
+      "role": "tts",
+      "sdk_provider_role": "tts",
+      "selector": "hermes_sdk.providers.TTSProvider"
+    },
+    "video_gen": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "category loader"
+      },
+      "description": "Generate video from a prompt and optional references. Report supported durations, aspect ratios and resolution options accurately.",
+      "factory_binding": null,
+      "id": "plugins.providers.video_gen",
+      "kind": "protocol",
+      "legacy": {
+        "listed_import": true,
+        "registration": "ctx.register_video_gen_provider(provider)",
+        "type": "agent.video_gen_provider:VideoGenProvider"
+      },
+      "members": ["capabilities", "default_model", "generate", "is_available", "list_models", "name"],
+      "role": "video_gen",
+      "sdk_provider_role": "video_gen",
+      "selector": "hermes_sdk.providers.VideoGenProviderProtocol"
+    },
+    "web_search": {
+      "availability": {
+        "activation": "host selection",
+        "placement": "category loader"
+      },
+      "description": "Advertise search and page extraction separately. A search-only backend should not claim extraction support.",
+      "factory_binding": null,
+      "id": "plugins.providers.web_search",
+      "kind": "protocol",
+      "legacy": {
+        "listed_import": true,
+        "registration": "ctx.register_web_search_provider(provider)",
+        "type": "agent.web_search_provider:WebSearchProvider"
+      },
+      "members": ["extract", "is_available", "name", "search", "supports_extract", "supports_search"],
+      "role": "web_search",
+      "sdk_provider_role": "web_search",
+      "selector": "hermes_sdk.providers.WebSearchProviderProtocol"
+    }
+  },
+  "schema_version": 1
+}

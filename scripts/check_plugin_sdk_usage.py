@@ -39,8 +39,14 @@ def _paths(root: Path, tree: str | None) -> list[Path]:
 
 
 def _plugins(paths: Iterable[Path]) -> set[Path]:
-    """Match native, portable and dashboard-only plugins, not discovery packages."""
+    """Match native, portable, dashboard, and manifest-less category plugins, not discovery packages."""
     dirs = set()
+    category_roots = {
+        "memory", "context_engine", "cron_providers", "computer_use",
+        "platforms", "image_gen", "video_gen", "web", "browser",
+        "tts", "transcription", "delegation", "secret_sources",
+        "terminal_env", "model-providers", "config_backends",
+    }
     for path in paths:
         if path.parts[0] != "plugins" or len(path.parts) < 3:
             continue
@@ -50,6 +56,13 @@ def _plugins(paths: Iterable[Path]) -> set[Path]:
             dirs.add(path.parent)
         elif path.match("plugins/*/dashboard/manifest.json"):
             dirs.add(path.parent.parent)
+        elif (
+            len(path.parts) == 4
+            and path.parts[1] in category_roots
+            and not path.parts[2].startswith("_")
+            and path.name == "__init__.py"
+        ):
+            dirs.add(path.parent)
     return dirs
 
 

@@ -218,6 +218,8 @@ def _matches(value: Any, spec: Schema) -> bool:
         )
     if type(value) is float and not math.isfinite(value):
         return False
+    if kind == "number" and type(value) is int:
+        return True
     return type(value) in _TYPES and kind in (None, _TYPES[type(value)])
 
 
@@ -296,6 +298,8 @@ def _tool(
                 raise ContractViolationError(
                     f"{name}.{key}: invalid argument type or value"
                 )
+            elif spec.get("type") == "number" and type(values[key]) is int:
+                values[key] = float(values[key])
         return fn(**values)
 
     def run(args: dict[str, Any], **_: Any) -> str:
@@ -331,13 +335,30 @@ def _adapt(d: Declaration) -> Handler:
     return d.handler
 
 
+_PROVIDER_REGISTRARS: dict[str, str] = {
+    "tts": "register_tts_provider",
+    "transcription": "register_transcription_provider",
+    "browser": "register_browser_provider",
+    "delegation": "register_delegation_provider",
+    "terminal_env": "register_terminal_environment_provider",
+    "memory": "register_memory_provider",
+    "image_gen": "register_image_gen_provider",
+    "video_gen": "register_video_gen_provider",
+    "web_search": "register_web_search_provider",
+    "context_engine": "register_context_engine",
+    "secret_source": "register_secret_source",
+}
+
+
 def _provider(ctx: Any, role: str, factory: Handler) -> Any:
+    method_name = _PROVIDER_REGISTRARS.get(role)
+    if method_name is None:
+        raise HostRefusedError(f"unsupported provider role: {role}")
     register = getattr(ctx, "register_provider", None)
     if register is not None:
         return register(role, factory)
     # The native context has instance registrars, not a generic factory registry.
-    native_role = "terminal_environment" if role == "terminal_env" else role
-    registrar = getattr(ctx, f"register_{native_role}_provider", None)
+    registrar = getattr(ctx, method_name, None)
     if registrar is None:
         raise HostRefusedError(f"unsupported provider role: {role}")
     handle = registrar(factory())

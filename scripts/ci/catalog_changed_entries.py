@@ -40,8 +40,8 @@ def changed_entries(*, added_only: bool = False) -> list[str]:
     # Added + modified + renamed + typechanged entry files only; deletions and removed.yaml have
     # nothing to clone. A rename or file->symlink change that slipped past this list would skip
     # the supply-chain gate.
-    selection = "--diff-filter=A" if added_only else "--diff-filter=AMRT"
-    changed = _git_lines("diff", "--name-only", selection, "HEAD^1", "HEAD",
+    selection = ["--no-renames", "--diff-filter=A"] if added_only else ["--diff-filter=AMRT"]
+    changed = _git_lines("diff", "--name-only", *selection, "HEAD^1", "HEAD",
                          "--", "plugin-catalog/*.yaml", "plugin-catalog/*.yml")
     return [path for path in changed if not _REMOVED_LIST.search(path)]
 

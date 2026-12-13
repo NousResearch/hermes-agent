@@ -929,7 +929,7 @@ def _entry_from_file(path: str) -> PluginCatalogEntry:
 
 
 def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
-                 catalog_entry: Optional[str] = None) -> None:
+                 catalog_entry: Optional[str] = None, require_sdk: bool = False) -> None:
     """Catalog-admission validation of a plugin directory (the CI gate); exits 0/1. *install_deps*
     installs the declared Python deps first so the capability probe imports what an install would.
     *catalog_entry* is the entry YAML being admitted (CI passes it): its maintainer-reviewed scanner
@@ -952,7 +952,7 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
                 probe = (venv_command(root, selected_venv(root)), activation_environment(root))
         except Exception as exc:  # validation still runs; the probe reports what is missing
             print(f"dependency preparation failed: {exc}", file=sys.stderr)
-    report = validate_plugin_dir(Path(path), probe, entry)
+    report = validate_plugin_dir(Path(path), probe, entry, require_sdk=require_sdk)
     if as_json:
         print(json.dumps(report.to_dict(), indent=2))
         sys.exit(report.exit_code)

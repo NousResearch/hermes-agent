@@ -9,7 +9,7 @@ from functools import cache
 from inspect import get_annotations
 from math import isfinite
 from types import MappingProxyType, UnionType
-from typing import Literal, NewType, TypeAlias, get_args, get_origin
+from typing import Literal, NewType, TypeAlias, Union, get_args, get_origin
 
 Json: TypeAlias = (
     bool | int | float | str | None | tuple["Json", ...] | Mapping[str, "Json"]
@@ -49,7 +49,7 @@ def _matches(t, value):
     if get_origin(t) is Mapping:
         return isinstance(value, Mapping)
     origin, args = get_origin(t), get_args(t)
-    if origin is UnionType:
+    if origin in (Union, UnionType):
         return any(_matches(item, value) for item in args)
     if origin is tuple:
         return type(value) is tuple and all(_matches(args[0], item) for item in value)

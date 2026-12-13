@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from importlib.util import resolve_name
@@ -10,14 +11,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from hermes_cli.plugin_validate_core_override import _is_test_file, _SKIP_DIRS
-from hermes_cli.plugin_validate_private_imports import _hermes_packages
+from hermes_cli.plugin_validate_private_imports import _hermes_packages, is_public_import
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_validate import ValidationReport
 
 
-_VENDOR = {"vendor", "vendored", "_vendor", "_vendored", "third_party", "third-party"}
 _GUIDANCE = "Import the public hermes_sdk API and use public ctx methods instead of Hermes internals."
+_VENDOR = frozenset({"vendor", "vendored", "_vendor", "third_party", "third-party"})
+_TRANSITIONAL_KINDS = frozenset({"platform", "model-provider"})
+_KIND_RE = re.compile(r"^\s*kind\s*:\s*['\"]?([A-Za-z0-9_-]+)['\"]?\s*(?:#.*)?$", re.MULTILINE)
 
 
 def runtime_python_file(rel: Path) -> bool:
@@ -31,12 +34,47 @@ def _aliases(tree: ast.AST) -> dict[str, str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.asname and alias.name in {"typing", "importlib", "builtins"}:
-                    aliases[alias.asname] = alias.name
-        elif isinstance(node, ast.ImportFrom) and node.module in {"typing", "importlib", "builtins"}:
+                if alias.name in {"typing", "typing_extensions", "importlib", "builtins"}:
+                    aliases[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module in {
+            "typing", "typing_extensions", "importlib", "builtins",
+        }:
             for alias in node.names:
                 aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
     return aliases
+
+
+def _assigned_names(nodes: Iterable[ast.AST]) -> set[str]:
+    """Names bound by assignment in the given AST nodes (excluding nested function bodies)."""
+    bound: set[str] = set()
+    stack = list(nodes)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                _collect_target_names(target, bound)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            _collect_target_names(node.target, bound)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            _collect_target_names(node.target, bound)
+            stack.extend(node.body)
+            stack.extend(node.orelse)
+            continue
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return bound
+
+
+def _collect_target_names(target: ast.AST, out: set[str]) -> None:
+    if isinstance(target, ast.Name):
+        out.add(target.id)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for item in target.elts:
+            _collect_target_names(item, out)
+    elif isinstance(target, ast.Starred):
+        _collect_target_names(target.value, out)
 
 
 def _name(expr: ast.expr, aliases: dict[str, str]) -> str:
@@ -77,15 +115,67 @@ def _dynamic(node: ast.Call, aliases: dict[str, str]) -> list[str]:
 
 
 def _type_only(tree: ast.AST, aliases: dict[str, str]) -> set[ast.AST]:
-    skipped = set()
+    """Skip ``if TYPE_CHECKING:`` only when genuinely imported from typing and never reassigned."""
+    reassigned = _assigned_names(getattr(tree, "body", ()))
+    valid_guard_targets = {"typing.TYPE_CHECKING", "typing_extensions.TYPE_CHECKING"}
+    skipped: set[ast.AST] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.If) and _name(node.test, aliases) in {"TYPE_CHECKING", "typing.TYPE_CHECKING"}:
-            skipped.update(child for stmt in node.body for child in ast.walk(stmt))
+        if not isinstance(node, ast.If):
+            continue
+        test = node.test
+        if isinstance(test, ast.Name):
+            if test.id in reassigned or aliases.get(test.id) not in valid_guard_targets:
+                continue
+        elif isinstance(test, ast.Attribute) and isinstance(test.value, ast.Name):
+            if test.value.id in reassigned or _name(test, aliases) not in valid_guard_targets:
+                continue
+        else:
+            continue
+        skipped.update(child for stmt in node.body for child in ast.walk(stmt))
     return skipped
 
 
+def _is_context_annotation(ann: ast.expr | None) -> bool:
+    if ann is None:
+        return False
+    text = ast.unparse(ann)
+    return any(tok in text for tok in ("PluginContext", "Services"))
+
+
+def _private_context_accesses(tree: ast.AST, skipped: set[ast.AST]) -> Iterator[tuple[int, str]]:
+    """Yield ``(line, target)`` for private attribute access on plugin context objects only."""
+    body = getattr(tree, "body", ())
+    top_assigned = _assigned_names(body)
+
+    def _walk_scope(nodes: Iterable[ast.AST], ctx_names: set[str]) -> Iterator[tuple[int, str]]:
+        stack = list(nodes)
+        while stack:
+            node = stack.pop()
+            if node in skipped:
+                continue
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                params = list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs)
+                local_bound = _assigned_names(node.body)
+                child_ctx = {name for name in ctx_names if name not in local_bound}
+                if node.name == "register" and params:
+                    child_ctx.add(params[0].arg)
+                for p in params:
+                    if p.arg == "ctx" or _is_context_annotation(p.annotation):
+                        child_ctx.add(p.arg)
+                child_ctx -= local_bound
+                yield from _walk_scope(node.body, child_ctx)
+                continue
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                if node.value.id in ctx_names and node.attr.startswith("_"):
+                    yield node.lineno, f"{node.value.id}.{node.attr}"
+            stack.extend(ast.iter_child_nodes(node))
+
+    root_ctx = set() if "ctx" in top_assigned else {"ctx"}
+    yield from _walk_scope(body, root_ctx)
+
+
 def references(tree: ast.AST, *, runtime_only: bool) -> Iterator[tuple[int, str, str]]:
-    """Yield (line, kind, target) for each imported name and private ctx access."""
+    """Yield (line, kind, target) for each imported name and private context access."""
     aliases = _aliases(tree)
     skipped = _type_only(tree, aliases) if runtime_only else set()
     for node in ast.walk(tree):
@@ -101,9 +191,8 @@ def references(tree: ast.AST, *, runtime_only: bool) -> Iterator[tuple[int, str,
         elif isinstance(node, ast.Call):
             for target in _dynamic(node, aliases):
                 yield node.lineno, "import", target
-        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            if node.value.id == "ctx" and node.attr.startswith("_"):
-                yield node.lineno, "attribute", f"ctx.{node.attr}"
+    for line, target in _private_context_accesses(tree, skipped):
+        yield line, "attribute", target
 
 
 def _package(plugin_dir: Path) -> str:
@@ -114,13 +203,51 @@ def _package(plugin_dir: Path) -> str:
     return f"plugins.{plugin_dir.name}"
 
 
+def _manifest_kind(plugin_dir: Path, read: Callable[[Path], str]) -> str:
+    for name in ("plugin.yaml", "plugin.yml"):
+        candidate = plugin_dir / name
+        try:
+            text = read(candidate)
+        except OSError:
+            continue
+        if match := _KIND_RE.search(text):
+            return match.group(1).strip().lower()
+        return "standalone"
+    return ""
+
+
+def _resolve_local_import(rel: Path, target: str, all_files: dict[Path, Path]) -> list[Path]:
+    """Resolve a relative or local module import to any skipped file inside ``plugin_dir``."""
+    candidates: list[Path] = []
+    if target.startswith("."):
+        dots = len(target) - len(target.lstrip("."))
+        tail = target[dots:]
+        base_parts = list(rel.parts[:-1])
+        if dots > len(base_parts) + 1:
+            return []
+        parent = Path(*base_parts[: len(base_parts) - (dots - 1)]) if dots > 1 else Path(*base_parts)
+        parts = [p for p in tail.split(".") if p]
+    else:
+        parent = Path()
+        parts = [p for p in target.split(".") if p]
+    for end in range(len(parts), 0, -1):
+        sub = parent.joinpath(*parts[:end])
+        for cand in (sub.with_suffix(".py"), sub / "__init__.py"):
+            if cand in all_files:
+                candidates.append(cand)
+    return candidates
+
+
 @dataclass
 class SDKScan:
     uses_sdk: bool = False
     private_sdk: list[str] = field(default_factory=list)
     violations: list[str] = field(default_factory=list)
 
-    def record(self, loc: str, kind: str, target: str, package: str, depth: int) -> None:
+    def record(
+        self, loc: str, kind: str, target: str, package: str, depth: int,
+        *, allow_transitional_public: bool = False,
+    ) -> None:
         top = target.partition(".")[0]
         if kind == "attribute":
             self.violations.append(f"{loc} private context access: {target}")
@@ -133,6 +260,11 @@ class SDKScan:
             if len(target) - len(target.lstrip(".")) > depth:
                 self.violations.append(f"{loc} import outside the plugin: {target}")
         elif top in _hermes_packages() and target != package and not target.startswith(package + "."):
+            mod, _, attr = target.rpartition(".") if "." in target else (target, "", "")
+            if allow_transitional_public and (
+                is_public_import(target, "") or (mod and is_public_import(mod, attr))
+            ):
+                return
             self.violations.append(f"{loc} Hermes core import: {target}")
 
 
@@ -144,22 +276,36 @@ def scan_plugin(plugin_dir: Path, *, paths: Iterable[Path] | None = None,
                 read: Callable[[Path], str] = read_python) -> SDKScan:
     """Check one plugin as a unit. A git-backed caller can supply paths and a blob reader."""
     package = _package(plugin_dir)
+    manifest_kind = _manifest_kind(plugin_dir, read)
+    transitional = manifest_kind in _TRANSITIONAL_KINDS
+    raw_paths = sorted(plugin_dir.rglob("*.py") if paths is None else paths)
+    all_files = {p.relative_to(plugin_dir): p for p in raw_paths}
+    queue = [rel for rel in sorted(all_files) if runtime_python_file(rel)]
+    root_entrypoints = [rel for rel in queue if len(rel.parts) == 1]
+    scanned: set[Path] = set()
     scan = SDKScan()
-    first = ""
-    for path in sorted(plugin_dir.rglob("*.py") if paths is None else paths):
-        rel = path.relative_to(plugin_dir)
-        if not runtime_python_file(rel):
+    while queue:
+        rel = queue.pop(0)
+        if rel in scanned:
             continue
-        first = first or rel.as_posix()
+        scanned.add(rel)
+        path = all_files[rel]
         try:
             tree = ast.parse(read(path))
             for line, kind, target in references(tree, runtime_only=True):
-                scan.record(f"{rel.as_posix()}:{line}", kind, target, package, len(rel.parts))
+                scan.record(
+                    f"{rel.as_posix()}:{line}", kind, target, package, len(rel.parts),
+                    allow_transitional_public=transitional,
+                )
+                if kind == "import":
+                    for linked in _resolve_local_import(rel, target, all_files):
+                        if linked not in scanned:
+                            queue.append(linked)
         except (OSError, SyntaxError, ValueError, RecursionError) as exc:
             line = getattr(exc, "lineno", None) or 1
             scan.violations.append(f"{rel.as_posix()}:{line} cannot inspect Python: {exc}")
-    if first and not scan.uses_sdk:
-        scan.violations.insert(0, f"{first}:1 no runtime import of hermes_sdk in this Python plugin")
+    if root_entrypoints and not scan.uses_sdk and not transitional:
+        scan.violations.insert(0, f"{root_entrypoints[0].as_posix()}:1 no runtime import of hermes_sdk in this Python plugin")
     scan.violations.extend(f"{site} is private" for site in scan.private_sdk)
     return scan
 
@@ -170,7 +316,8 @@ def check_sdk_compliance(report: ValidationReport, plugin_dir: Path, *, require_
     if require_sdk:
         for issue in scan.violations:
             report.add("Python SDK", False, f"{issue}. {_GUIDANCE}")
-        if scan.uses_sdk and not scan.violations:
-            report.add("Python SDK", True, "uses public hermes_sdk")
+        if not scan.violations:
+            detail = "uses public hermes_sdk" if scan.uses_sdk else "no Python plugin entrypoint requiring hermes_sdk"
+            report.add("Python SDK", True, detail)
     elif scan.violations:
         report.warn("Python SDK: " + "; ".join(scan.violations[:10]) + f". {_GUIDANCE}")

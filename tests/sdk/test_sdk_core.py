@@ -188,8 +188,10 @@ def test_nested_json_validation_and_defaults_are_isolated_per_call():
     run = row["handler"]
     assert row["schema"]["description"] == "Make a batch"
     args = {"weight": 1.5, "label": 1}
+    assert json.loads(run({**args, "weight": 1})) == [{"done": True}]
+    called.clear()
     for kw in (
-        {"weight": 1},
+        {"weight": True},
         {"weight": float("nan")},
         {"label": True},
         {"values": [{"v": 1}]},

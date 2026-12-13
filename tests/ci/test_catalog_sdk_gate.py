@@ -76,3 +76,41 @@ def test_older_cli_still_enforces_sdk_without_loading_plugin(tmp_path, monkeypat
     (tmp_path / "__init__.py").write_text("import hermes_sdk", encoding="utf-8")
     gate._validate_plugin(str(tmp_path), "new.yml", require_sdk=True)
     assert "--catalog-entry" in run.call_args.args[0] and "--require-sdk" not in run.call_args.args[0]
+
+
+def test_added_entry_with_excluded_requires_hermes_still_runs_sdk_gate(tmp_path, monkeypatch):
+    (tmp_path / "__init__.py").write_text("import run_agent\n", encoding="utf-8")
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=b'{"checks": []}'))
+    monkeypatch.setattr(gate, "_run", run)
+    with pytest.raises(gate.EntryRejected, match="hermes_sdk"):
+        gate._validate_without_load(str(tmp_path), "future.yaml", require_sdk=True)
+    assert run.call_count == 0
+
+
+def test_delete_plus_add_rename_pair_still_appears_in_added_files(tmp_path, monkeypatch):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, timeout=30)
+
+    monkeypatch.chdir(tmp_path)
+    git("init", "-qb", "main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.org")
+    catalog = tmp_path / "plugin-catalog"
+    catalog.mkdir()
+    body = "name: p\nrepo: https://github.com/org/repo\nsha: " + "a" * 40 + "\nlicense: MIT\n"
+    (catalog / "old.yaml").write_text(body, encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    git("checkout", "-qb", "swap")
+    (catalog / "old.yaml").unlink()
+    (catalog / "brand-new.yaml").write_text(body.replace("name: p", "name: q"), encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "swap")
+    git("checkout", "-q", "main")
+    git("merge", "--no-ff", "-qm", "merge", "swap")
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("INCLUDE_ADDED_FILES", "1")
+    assert changed.main([]) == 0
+    text = output.read_text(encoding="utf-8")
+    assert "added_files<<__EOF__\nplugin-catalog/brand-new.yaml\n__EOF__" in text

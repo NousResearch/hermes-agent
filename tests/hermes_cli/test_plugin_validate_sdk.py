@@ -6,6 +6,7 @@ import pytest
 
 from hermes_cli.agent_plugins import MCP_SCHEMA_V1, PLUGIN_SCHEMA_V1
 from hermes_cli.plugin_validate import ValidationReport, validate_plugin_dir
+from hermes_cli.plugin_validate_sdk import scan_plugin
 
 
 def _write(path, text):
@@ -153,3 +154,54 @@ def test_private_sdk_submodule_still_warns_and_fails_strict(tmp_path):
     report = validate_plugin_dir(tmp_path, require_sdk=True)
     assert not report.ok
     assert any("hermes_sdk._runner" in failure for failure in report.failures), report.failures
+
+
+def test_scanner_blocks_type_checking_and_vendor_test_import_bypasses(tmp_path):
+    # Local TYPE_CHECKING = True must not hide runtime core imports.
+    d1 = tmp_path / "b1"
+    _write(
+        d1 / "__init__.py",
+        "from hermes_sdk import Plugin\nTYPE_CHECKING = True\n"
+        "if TYPE_CHECKING:\n    import run_agent\n",
+    )
+    assert any("run_agent" in v for v in scan_plugin(d1).violations)
+
+    # Core imports placed in vendor/, tests/, or test_*.py reached via relative import must fail.
+    d2 = tmp_path / "b2"
+    _write(d2 / "__init__.py", "from hermes_sdk import Plugin\nfrom .vendor import shim\n")
+    _write(d2 / "vendor" / "shim.py", "import run_agent\n")
+    assert any("run_agent" in v for v in scan_plugin(d2).violations)
+
+    d3 = tmp_path / "b3"
+    _write(d3 / "__init__.py", "from hermes_sdk import Plugin\nfrom .tests import helper\n")
+    _write(d3 / "tests" / "helper.py", "import run_agent\n")
+    assert any("run_agent" in v for v in scan_plugin(d3).violations)
+
+    # Renamed register(c) parameter still blocks private context access.
+    d4 = tmp_path / "b4"
+    _write(d4 / "__init__.py", "from hermes_sdk import Plugin\ndef register(c): return c._manager\n")
+    assert any("c._manager" in v for v in scan_plugin(d4).violations)
+
+
+def test_scanner_avoids_ctx_local_and_non_entrypoint_false_positives(tmp_path):
+    # Local variable named ctx inside a helper function is not a PluginContext.
+    d1 = tmp_path / "f1"
+    _write(
+        d1 / "__init__.py",
+        "from hermes_sdk import Plugin\n"
+        "class Local: _cache = {}\n"
+        "def helper():\n    ctx = Local()\n    return ctx._cache\n",
+    )
+    assert scan_plugin(d1).violations == []
+
+    # Dashboard-only plugin without root __init__.py does not require hermes_sdk import.
+    d2 = tmp_path / "f2"
+    _write(d2 / "dashboard" / "manifest.json", '{"name": "dash"}')
+    _write(d2 / "dashboard" / "plugin_api.py", "def handle(): return {'ok': True}\n")
+    assert scan_plugin(d2).violations == []
+
+    # Manifest-only plugin with build helper script does not require hermes_sdk import.
+    d3 = tmp_path / "f3"
+    _write(d3 / "plugin.yaml", "name: helper\nversion: 1.0.0\ndescription: demo\n")
+    _write(d3 / "scripts" / "build_assets.py", "import pathlib\n")
+    assert scan_plugin(d3).violations == []

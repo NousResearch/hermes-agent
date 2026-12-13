@@ -102,12 +102,15 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         from hermes_cli.platform_actions import PlatformActions
         return PlatformActions(self.plugin_id)
 
-    def _wrong_type(self, obj: Any, base_class: type, label: str, article: str = "a") -> bool:
+    def _wrong_type(
+        self, obj: Any, base_class: type | tuple[type, ...], label: str, article: str = "a",
+    ) -> bool:
         """Warn-and-ignore gate shared by every registrar that requires a base class."""
         if isinstance(obj, base_class):
             return False
+        expected = base_class[0] if isinstance(base_class, tuple) else base_class
         _facade().logger.warning("Plugin '%s' tried to register %s %s that does not inherit from %s. Ignoring.",
-                                 self.manifest.name, article, label, base_class.__name__)
+                                 self.manifest.name, article, label, expected.__name__)
         return True
 
     def _refuse(self, what: str) -> ValueError:
@@ -152,7 +155,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return handle
 
     def _register_scoped_provider(
-        self, provider: Any, *, kind: str, base_class: type, registry: Any, label: str,
+        self, provider: Any, *, kind: str, base_class: type | tuple[type, ...], registry: Any, label: str,
         article: str = "a", normalize: Optional[Callable[[str], str]] = lambda n: n.strip(),
         register: Optional[Callable[..., Any]] = None, reject_message: Optional[str] = None,
     ) -> Optional[PluginRegistration]:
@@ -587,7 +590,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                                      self.manifest.name)
             return
         from agent.context_engine import ContextEngine
-        if self._wrong_type(engine, ContextEngine, "context engine"):
+        from hermes_sdk.providers import ContextEngineProtocol
+        if self._wrong_type(engine, (ContextEngine, ContextEngineProtocol), "context engine"):
             return
         previous = self._manager._context_engine  # always None here; kept for the restore contract
         self._manager._context_engine = engine

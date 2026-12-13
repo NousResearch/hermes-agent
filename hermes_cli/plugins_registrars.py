@@ -43,16 +43,18 @@ _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str,
     ("register_image_gen_provider", "image_gen_provider", "agent.image_gen_registry",
      "agent.image_gen_provider:ImageGenProvider", "image_gen provider",
      "Register an :class:`agent.image_gen_provider.ImageGenProvider`; "
-     "``provider.name`` is matched by ``image_gen.provider``.", {"article": "an"}),
+     "``provider.name`` is matched by ``image_gen.provider``.",
+     {"article": "an", "sdk_protocol": "hermes_sdk.providers:ImageGenProviderProtocol"}),
     ("register_video_gen_provider", "video_gen_provider", "agent.video_gen_registry",
      "agent.video_gen_provider:VideoGenProvider", "video_gen provider",
      "Register an :class:`agent.video_gen_provider.VideoGenProvider`; "
-     "``provider.name`` is matched by ``video_gen.provider``.", {}),
+     "``provider.name`` is matched by ``video_gen.provider``.",
+     {"sdk_protocol": "hermes_sdk.providers:VideoGenProviderProtocol"}),
     ("register_web_search_provider", "web_search_provider", "agent.web_search_registry",
      "agent.web_search_provider:WebSearchProvider", "web provider",
      "Register an :class:`agent.web_search_provider.WebSearchProvider`; "
      "``provider.name`` is matched by ``web.search_backend`` / ``web.extract_backend`` / ``web.backend``.",
-     {}),
+     {"sdk_protocol": "hermes_sdk.providers:WebSearchProviderProtocol"}),
     ("register_browser_provider", "browser_provider", "agent.browser_registry",
      "agent.browser_provider:BrowserProvider", "browser provider",
      "Register an :class:`agent.browser_provider.BrowserProvider`; "
@@ -72,7 +74,8 @@ _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str,
      "(after ``~/.hermes/.env``, before credentials are read) when ``secrets.<name>`` is enabled. The "
      "orchestrator owns ordering/precedence/provenance; the source only fetches. Since dotenv usually "
      "loads before discovery, the manager re-pulls enabled plugin sources afterwards.",
-     {"normalize": None, "register": "register_source", "param": "source"}),
+     {"normalize": None, "register": "register_source", "param": "source",
+      "sdk_protocol": "hermes_sdk.providers:SecretSourceProtocol"}),
     ("register_tts_provider", "tts_provider", "agent.tts_registry",
      "agent.tts_provider:TTSProvider", "TTS provider",
      "Register an :class:`agent.tts_provider.TTSProvider`; ``provider.name`` is matched by "
@@ -122,8 +125,11 @@ def _register_with_row(ctx, provider, kind, registry_mod, base_ref, label, optio
         except ValueError as exc:
             logger.warning(options["reject_message"], ctx.manifest.name, exc)
             return None
+    expected = _resolve(base_ref)
+    if sdk_proto_ref := options.get("sdk_protocol"):
+        expected = (expected, _resolve(sdk_proto_ref))
     return ctx._register_scoped_provider(
-        provider, kind=kind, base_class=_resolve(base_ref),
+        provider, kind=kind, base_class=expected,
         registry=registry, label=label, article=options.get("article", "a"), normalize=normalize_fn,
         register=getattr(registry, register_name) if register_name else None,
         reject_message=options.get("reject_message"),

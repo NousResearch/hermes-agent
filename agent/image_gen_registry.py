@@ -14,12 +14,14 @@ from typing import Optional
 
 from agent.image_gen_provider import ImageGenProvider
 from agent.provider_registry import ProviderRegistry, configured_provider_name, is_available_safe
+from hermes_sdk.providers import ImageGenProviderProtocol
 
 logger = logging.getLogger(__name__)
 
 
 _registry: ProviderRegistry[ImageGenProvider] = ProviderRegistry(
     label="Image gen", provider_cls=ImageGenProvider, logger=logger,
+    sdk_protocol=ImageGenProviderProtocol,
 )
 _registry.export(globals())
 

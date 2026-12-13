@@ -62,6 +62,7 @@ source distribution offline. Install the resulting wheel with
 `python -m pip install --no-deps dist/nous_hermes_plugin_sdk-*.whl`.
 
 The internal worker needs a separate SDK-only interpreter. It supports tool and
-hook calls and the four settings/state operations above, not native-only features
-such as middleware or held stream transforms. Its import audit detects a visible
-Hermes installation. Process separation is not a sandbox for untrusted Python.
+hook calls, tool request/execution middleware, and the four settings/state operations
+above; native-only features such as `llm_execution` middleware or held stream transforms
+stay in-process. Its import audit detects a visible Hermes installation. Process separation
+is not a sandbox for untrusted Python.

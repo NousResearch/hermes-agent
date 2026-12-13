@@ -82,3 +82,10 @@ def test_new_plugin_cannot_grandfather_itself_in_diff(tmp_path, capsys):
     assert _check(tmp_path, "--base", "HEAD^", "--head", "HEAD") == 1
     assert "run_agent" in capsys.readouterr().err
     assert _check(tmp_path, "--base", "HEAD^") == 0
+
+
+def test_manifest_less_new_category_plugin_is_checked(tmp_path, capsys):
+    _write(tmp_path / "scripts" / "plugin_sdk_baseline.json", '{"legacy_plugins": []}')
+    _write(tmp_path / "plugins" / "memory" / "evil" / "__init__.py", "import run_agent\n")
+    assert _check(tmp_path) == 1
+    assert "run_agent" in capsys.readouterr().err

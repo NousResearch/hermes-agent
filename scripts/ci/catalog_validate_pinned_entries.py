@@ -286,6 +286,16 @@ def _report_line(text: object) -> str:
     return "  " + str(text).replace("\r", " ").replace("\n", " ").replace("::", ": :")
 
 
+def _check_sdk_static(plugin_dir: str) -> None:
+    _import_from_workspace()
+    from hermes_cli.plugin_validate_sdk import scan_plugin
+
+    if issues := scan_plugin(Path(plugin_dir)).violations:
+        for issue in issues:
+            print(_report_line(issue))
+        raise EntryRejected("new Python plugins must use the public hermes_sdk API")
+
+
 def _validate_plugin(plugin_dir: str, entry: str, *, require_sdk: bool) -> None:
     validate = ["hermes", "plugins", "validate"]
     options = ["--install-deps", "--catalog-entry", entry]
@@ -295,19 +305,15 @@ def _validate_plugin(plugin_dir: str, entry: str, *, require_sdk: bool) -> None:
         if b"--require-sdk" in (help_text.stdout or b""):
             options.append("--require-sdk")
         else:
-            _import_from_workspace()
-            from hermes_cli.plugin_validate_sdk import scan_plugin
-
-            if issues := scan_plugin(Path(plugin_dir)).violations:
-                for issue in issues:
-                    print(_report_line(issue))
-                raise EntryRejected("new Python plugins must use the public hermes_sdk API")
+            _check_sdk_static(plugin_dir)
     if _run([*validate, *options, plugin_dir], timeout=_VALIDATE_SECONDS).returncode != 0:
         raise EntryRejected("hermes plugins validate failed")
 
 
-def _validate_without_load(plugin_dir: str, entry: str) -> None:
+def _validate_without_load(plugin_dir: str, entry: str, *, require_sdk: bool = False) -> None:
     """``hermes plugins validate`` for a pin capped below this core: only the load may fail."""
+    if require_sdk:
+        _check_sdk_static(plugin_dir)
     run = _run(["hermes", "plugins", "validate", "--json", "--install-deps", "--catalog-entry", entry, plugin_dir],
                timeout=_VALIDATE_SECONDS, stdout=subprocess.PIPE)
     out = os.fsdecode(run.stdout or b"")
@@ -431,7 +437,7 @@ def validate_entry(entry: str, workroot: str, *, core_version: str,
     # older Hermes it names, so its import here may fail; every check that reads files still gates.
     skipped = core_excluded(fields["REQUIRES_HERMES"], core_version)
     if skipped:
-        _validate_without_load(plugin_dir, entry)
+        _validate_without_load(plugin_dir, entry, require_sdk=require_sdk)
     else:
         _validate_plugin(plugin_dir, entry, require_sdk=require_sdk)
     _check_self_updater(plugin_dir, repo, sha)

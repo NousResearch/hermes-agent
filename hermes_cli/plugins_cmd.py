@@ -1191,7 +1191,8 @@ def _settings_cli():
 
 def _action_validate(args):
     as_json = getattr(args, "json", False)
-    if getattr(args, "require_sdk", False):
+    require_sdk = getattr(args, "require_sdk", False)
+    if require_sdk:
         # Reject incompatible sources before --install-deps or the registration probe.
         import json
         from hermes_cli.plugin_validate import ValidationReport
@@ -1206,7 +1207,7 @@ def _action_validate(args):
                 print("\n".join(report.failures), file=sys.stderr)
             raise SystemExit(report.exit_code)
     _catalog().cmd_validate(args.path, as_json=as_json, install_deps=getattr(args, "install_deps", False),
-                            catalog_entry=getattr(args, "catalog_entry", None))
+                            catalog_entry=getattr(args, "catalog_entry", None), require_sdk=require_sdk)
 
 
 def _action_update(args):

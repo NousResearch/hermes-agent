@@ -28,7 +28,7 @@ class RecordingContext:
         settings: Mapping[str, Any] | None = None,
         state: Mapping[str, Any] | None = None,
         profile_name: str = "default",
-        session_id: str = "test",
+        session_id: str = "",
     ):
         self.plugin_id = plugin_id
         self.settings = deepcopy(dict(settings or {}))
@@ -159,6 +159,11 @@ class RecordingContext:
         self.idle_tasks[name] = (fn, interval_seconds)
 
     def register_provider(self, role: str, factory: Handler) -> None:
+        from .plugin import _PROVIDER_REGISTRARS
+        from .types import HostRefusedError
+
+        if role not in _PROVIDER_REGISTRARS:
+            raise HostRefusedError(f"unsupported provider role: {role}")
         self.providers[role] = factory
 
     def register_skill(self, name: str, path: Path) -> None:

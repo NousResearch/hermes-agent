@@ -36,6 +36,7 @@ import {
 import { Tip, TipKeybindLabel, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ContribRender } from '@/contrib/react/boundary'
 import { useI18n } from '@/i18n'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick, openExternalLink } from '@/lib/external-link'
 import { Check } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { cn } from '@/lib/utils'
@@ -347,11 +348,26 @@ function StatusbarMenuRow({ item, navigate }: { item: StatusbarMenuItem; navigat
           void navigate(item.to)
         }
 
+        if (item.href && window.hermesDesktop?.openExternal) {
+          openExternalLink(item.href)
+        }
+
         item.onSelect?.()
       }}
     >
       {item.href ? (
-        <a className="inline-flex w-full items-center gap-2" href={item.href} rel="noreferrer" target="_blank">
+        <a
+          className="inline-flex w-full items-center gap-2"
+          href={item.href}
+          onAuxClick={event => handleExternalAnchorAuxClick(event, item.href)}
+          onClick={event => {
+            if (window.hermesDesktop?.openExternal) {
+              event.preventDefault()
+            }
+          }}
+          rel="noreferrer"
+          target="_blank"
+        >
           <StatusbarMenuRowContent item={item} />
         </a>
       ) : (
@@ -529,7 +545,14 @@ export const StatusbarItemView = memo(function StatusbarItemView({
   if (item.href || item.variant === 'link') {
     return (
       <Tip label={tooltipLabel}>
-        <a className={cn(STATUSBAR_ACTION_CLASS, item.className)} href={item.href} rel="noreferrer" target="_blank">
+        <a
+          className={cn(STATUSBAR_ACTION_CLASS, item.className)}
+          href={item.href}
+          onAuxClick={event => handleExternalAnchorAuxClick(event, item.href)}
+          onClick={event => handleExternalAnchorClick(event, item.href)}
+          rel="noreferrer"
+          target="_blank"
+        >
           {content}
         </a>
       </Tip>

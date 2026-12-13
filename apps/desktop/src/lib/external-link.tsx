@@ -224,6 +224,32 @@ export function openExternalLink(href: string): void {
   }
 }
 
+/** Click handler for `<a target="_blank">` anchors that must open in the OS browser in Electron
+ *  (where `setWindowOpenHandler` unconditionally denies popups for GHSA-9f4c-93c8-jc8g). Preserves
+ *  native `<a href>` navigation when no desktop bridge is installed, right-click Copy Link, and
+ *  keyboard Enter activation. */
+export function handleExternalAnchorClick(
+  event: { defaultPrevented?: boolean; preventDefault: () => void },
+  href: string | undefined
+): void {
+  if (event.defaultPrevented || !href || !window.hermesDesktop?.openExternal) {
+    return
+  }
+
+  event.preventDefault()
+  openExternalLink(href)
+}
+
+/** Middle-click (`auxclick`, button === 1) twin of `handleExternalAnchorClick`. */
+export function handleExternalAnchorAuxClick(
+  event: { button: number; defaultPrevented?: boolean; preventDefault: () => void },
+  href: string | undefined
+): void {
+  if (event.button === 1) {
+    handleExternalAnchorClick(event, href)
+  }
+}
+
 /**
  * True when a click asked for the SYSTEM browser — ⌘ on macOS, Ctrl elsewhere,
  * the modifier every app uses for "open this somewhere else". Middle-click

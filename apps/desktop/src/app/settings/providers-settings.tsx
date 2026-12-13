@@ -21,6 +21,7 @@ import { SearchField } from '@/components/ui/search-field'
 import { Tip } from '@/components/ui/tooltip'
 import { disconnectOAuthProvider, listOAuthProviders, type ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick, openExternalLink } from '@/lib/external-link'
 import { Check, ChevronDown, ChevronRight, KeyRound, Loader2, Terminal, Trash2 } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { normalize } from '@/lib/text'
@@ -534,6 +535,8 @@ function ProviderAccountFooter({
           className="underline underline-offset-2 hover:text-foreground"
           href={link.url}
           key={link.url}
+          onAuxClick={event => handleExternalAnchorAuxClick(event, link.url)}
+          onClick={event => handleExternalAnchorClick(event, link.url)}
           rel="noopener noreferrer"
           target="_blank"
         >
@@ -933,7 +936,10 @@ export function ProvidersSettings({
       action: connectionsUrl
         ? {
             label: provider.connections_label || copy.manageConnections,
-            onClick: () => window.open(connectionsUrl, '_blank', 'noopener,noreferrer')
+            onClick: () =>
+              window.hermesDesktop?.openExternal
+                ? openExternalLink(connectionsUrl)
+                : window.open(connectionsUrl, '_blank', 'noopener,noreferrer')
           }
         : undefined,
       detail: result.revoke_error || undefined,

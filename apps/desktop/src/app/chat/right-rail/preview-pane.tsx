@@ -13,6 +13,7 @@ import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
 import { browserUiScale } from '@/lib/browser-zoom'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-link'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
 import { hostHas } from '@/lib/host-capabilities'
 import { isLoopbackPreviewUrl, openPreviewTargetInBrowser } from '@/lib/local-preview'
@@ -1423,12 +1424,19 @@ export function PreviewPane({
                 <a
                   className="pointer-events-auto inline max-w-full truncate text-left text-xs font-medium text-foreground underline-offset-4 decoration-current/20 transition-colors hover:text-primary hover:underline"
                   href={isRemoteHtmlTarget ? undefined : currentUrl}
+                  onAuxClick={event => {
+                    if (!isRemoteHtmlTarget) {
+                      handleExternalAnchorAuxClick(event, currentUrl)
+                    }
+                  }}
                   onClick={event => {
                     if (isRemoteHtmlTarget) {
                       event.preventDefault()
                       void openPreviewTargetInBrowser(
                         remoteHtml.dataUrl ? { ...target, dataUrl: remoteHtml.dataUrl } : target
                       ).catch(error => notifyError(error, t.preview.unavailable))
+                    } else {
+                      handleExternalAnchorClick(event, currentUrl)
                     }
                   }}
                   rel="noreferrer"

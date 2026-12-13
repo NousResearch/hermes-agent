@@ -8,13 +8,15 @@ import {
   isRelayGatewayCloseCode,
   JsonRpcGatewayClient,
   type ServerRequest,
-  type ServerRequestHandler
+  type ServerRequestHandler,
+  type UserDeviceDeclaration
 } from '@hermes/shared'
 import { atom, map, type MapStore } from 'nanostores'
 
-import type { HermesApiRequest } from '@/global'
+import type { HermesApiRequest, HermesConnection } from '@/global'
 import { desktopClientIdentity } from '@/lib/client-identity'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
 
 import {
   CanonicalDesktopProtocol,
@@ -128,9 +130,18 @@ function requestDeadline(timeoutMs: number | undefined): number {
 
 export type GatewaySessionWire = 'canonical' | 'legacy'
 
+/** The resolved connection a dial is for: where its backend runs. */
+export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
+
+/** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
+ *  profile backend runs on this one. */
+export const reachesOtherMachine = (target: GatewayDialTarget) => target.mode === 'remote' && !target.launcher
+
 export class HermesGateway extends JsonRpcGatewayClient {
   private canonical = false
   private desktopLocal = false
+  /** The resolved connection this gateway dials (the window's, or a secondary's): read at declaration time. */
+  private readonly dialTarget: () => GatewayDialTarget | null
   private nativeDial = false
   private readonly readiness = new DialReadiness(() => super.connectionState === 'open')
   private readonly protocol = new CanonicalDesktopProtocol()
@@ -432,6 +443,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return desktopClientIdentity()
   }
 
+  /** Never to This device's own gateway: its tools already run here. Names that machine's agents set Off. */
+  protected override userDevice(): null | Promise<null | UserDeviceDeclaration> {
+    const target = this.dialTarget()
+
+    return target && reachesOtherMachine(target) ? deviceDeclaration(target.connectionId ?? null) : null
+  }
+
   /** The session wire this connection negotiated; null until its readiness settles. */
   get sessionWire(): GatewaySessionWire | null {
     return this.readiness.ready ? (this.canonical ? 'canonical' : 'legacy') : null
@@ -565,6 +583,16 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
       if (profile !== 'default') {
         params = { ...params, profile }
+      }
+    } else if (params.profile === undefined && typeof sid === 'string') {
+      // A shared remote socket is dialed for one profile, but a dashboard/OAuth grant binds it to
+      // the launch profile: an unpinned session RPC (a cold or first post-reconnect resume) would
+      // miss in the launch store with `not_found`, so name the profile this socket was dialed for.
+      const target = this.dialTarget()
+      const scope = target?.sharedRemote ? target.profile?.trim() : ''
+
+      if (scope) {
+        params = { ...params, profile: scope }
       }
     }
 
@@ -823,7 +851,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  constructor(options: Pick<GatewayClientOptions, 'workingSessionCount'> = {}) {
+  constructor({
+    dialTarget = () => null,
+    ...options
+  }: Pick<GatewayClientOptions, 'workingSessionCount'> & { dialTarget?: () => GatewayDialTarget | null } = {}) {
     super({
       ...options,
       closedErrorMessage: 'Hermes gateway connection closed',
@@ -868,6 +899,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
       this.readiness.trackTransport(state, detail)
     })
+    this.dialTarget = dialTarget
+    registerDeviceDeclarer(this)
     this.onEvent(event => {
       if (!this.canonical) {
         return
@@ -1347,7 +1380,7 @@ export function sessionFileOwnerScope(id: string): { connectionId?: string; prof
 
   const connectionId = String(owner.connectionId ?? '').trim()
 
-  return connectionId && connectionId !== (ambientOwnerConnectionId() ?? 'local')
+  return connectionId && connectionId !== ambientOwnerConnectionId()
     ? { connectionId, profile }
     : { profile }
 }

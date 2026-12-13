@@ -448,13 +448,13 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             return None
 
     def _scale_to_zero_should_arm(self) -> bool:
-        """Whether to start the idle watcher (D1/D11/§3.4(1))."""
+        """Whether to start the idle watcher (D1/D11/§3.4(1)). An unclaimed warm-pool slot stays awake."""
         from gateway.scale_to_zero import messaging_is_relay_only_or_absent, scale_to_zero_enabled, should_arm
+        from hermes_cli.pool_claim import is_pool_unclaimed
         return should_arm(
-            enabled=scale_to_zero_enabled(),
+            enabled=scale_to_zero_enabled() and not is_pool_unclaimed(),
             relay_only_or_absent=messaging_is_relay_only_or_absent(self._scale_to_zero_active_messaging_platforms()),
-            wake_url=self._relay_wake_url_or_none(),
-        )
+            wake_url=self._relay_wake_url_or_none())
 
     def _log_scale_to_zero_not_armed_reason(self) -> None:
         """One INFO line on why the idle watcher did NOT arm — only for an OPTED-IN instance."""
@@ -473,32 +473,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             logger.debug("scale-to-zero: not-armed reason logging failed", exc_info=True)
 
     def _scale_to_zero_is_idle(self) -> bool:
-        from gateway.scale_to_zero import is_idle
-        # FULL work aggregate with fail-AWAKE reads: the drain counters swallow errors to 0, which a
-        # suspend predicate would read as idle, so an unreadable source counts as work here.
+        from gateway.scale_to_zero import gateway_is_idle
 
-        def _read_or_awake(label: str, fn: Callable[[], Any], busy_sentinel: Any) -> Any:
-            try:
-                return fn()
-            except Exception:
-                logger.debug("scale-to-zero: %s unreadable — staying awake", label, exc_info=True)
-                return busy_sentinel
-
-        cron_count = _read_or_awake("cron work count", self._running_cron_job_count, 1)
-        api_count = _read_or_awake("api work count", lambda: self._api_server_hook("active_agent_work_count"), 1)
-        # An attached dashboard/desktop/TUI client (heartbeat mtime) is inbound activity — folded into
-        # the inbound clock, not a conjunct, so a lingering marker cannot pin the box.
-        last_inbound = self._last_inbound_at
-        from gateway.scale_to_zero import dashboard_client_last_seen
-        seen = _read_or_awake("dashboard heartbeat", dashboard_client_last_seen, time.time())
-        if seen is not None and seen > last_inbound:
-            last_inbound = seen
-        return is_idle(
-            active_work_count=self._running_agent_count() + cron_count + api_count,
-            seconds_since_last_inbound=time.time() - last_inbound,
-            idle_timeout_seconds=self._scale_to_zero_idle_timeout_seconds(),
-            has_live_background_work=self._scale_to_zero_has_live_background_work(),
-        )
+        return gateway_is_idle(self)
 
     def _scale_to_zero_note_real_inbound(self) -> None:
         """Stamp real inbound and flip status back to running after a dormant wake.
@@ -903,7 +880,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         # manager during the drain, the durable marker is already written so the next gateway boot can
         # recover in-flight sessions (#27856).
         for _sk, _agent in list(self._running_agents.items()):
-            if _agent is _AGENT_PENDING_SENTINEL:
+            if _agent is _AGENT_PENDING_SENTINEL or self._restart_resume_skipped(_sk):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 continue
             with _log_suppressed(logging.DEBUG, "%s failed for %s: %s", log_prefix, _sk):
                 await self.async_session_store.mark_resume_pending(_sk, reason)
@@ -1967,19 +1944,19 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         logger.info("Shutdown phase: executor quiesced at +%.2fs", ctx.elapsed())
         # Cron jobs (scheduler pool), API-server runs (their own unbounded executor, never joined at disconnect)
         # and deferred hygiene workers (the loop's default executor) never touch self._executor, so the join above
-        # cannot see them. A writer that outlived the drain is mid-write for the same #101093 reasons; the drain
-        # spent its budget, so no second wait — leave the handles open (#102198). The API count is the snapshot
+        # cannot see them. A writer that outlived the drain is mid-write for the same #101093 reasons; only ledger
+        # ops get a short wait from what is left — leave the handles open (#102198). The API count is the snapshot
         # taken before the adapters were released; a run whose handler task was cancelled at disconnect
         # has already left it, so that term under-counts — the live worker-scoped count below covers
         # the cancelled-handler case (#116535).
         _cron_live = self._active_cron_job_count()
         _api_live = ctx.api_live
         _api_worker_live = self._active_api_worker_count()
-        _deferred_live = ctx.deferred_count() + managed_turn_count(self)  # + authority turns/mutations
+        _deferred_live = ctx.deferred_count() + managed_turn_count(self) + GatewayRunner._delegation_ledger_ops_live(resolve_shutdown_watchdog_delay(timeout) - ctx.elapsed() - 1.0)  # + authority turns/mutations, ledger writes
         if _cron_live or _api_live or _api_worker_live or _deferred_live:
             logger.warning(
                 "Shutdown phase: %d cron job(s) / %d API-server run(s) / %d API-server worker(s) / "
-                "%d deferred/authority worker(s) still running after the executor quiesce — skipping the SessionDB "
+                "%d deferred/authority/ledger worker(s) still running after the executor quiesce — skipping the SessionDB "
                 "close/checkpoint, leaving state.db open for the live writer (#102198, #116535)",
                 _cron_live, _api_live, _api_worker_live, _deferred_live,
             )

@@ -291,6 +291,39 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
+/* ── Self-drawn window controls over right sheets (Windows/Linux/WSLg) ──────────────────────
+   The - □ × cluster paints above the sheet portal (app/shell/window-controls.tsx, z-index
+   --z-window-controls), so a right sheet keeps its FULL height behind it. Only its content starts
+   below the cluster (34px compact/classic; 6px + 48px = 54px in portal desktop), and its own ×
+   drops to that bottom edge + the 14px top-3.5 inset it already uses, so the two never collide.
+   The side attribute, not data-slot, identifies the sheet: callers replace data-slot with
+   connection-sheet / platform-sheet / catalog-sheet / sidebar. Custom flow headers keep their own
+   close button, so only a direct child × is offset; nested header buttons stay in their header. */
+:root[data-shell='portal'][data-window-controls-end]
+  [data-sheet-side='right']:not(.agent-sheet) {
+  padding-block-start: 2.125rem;
+}
+
+:root[data-shell='portal'][data-window-controls-end]
+  [data-sheet-side='right']:not(.agent-sheet)
+  > :is(.sheet-close-button, [data-slot='sheet-close']) {
+  top: calc(2.125rem + 0.875rem);
+}
+
+@media (min-width: 640px) {
+  /* Portal desktop: the cluster spans the card's 6px inset + 48px chat bar (54px). */
+  :root[data-shell='portal'][data-window-controls-end]
+    [data-sheet-side='right']:not(.agent-sheet) {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height));
+  }
+
+  :root[data-shell='portal'][data-window-controls-end]
+    [data-sheet-side='right']:not(.agent-sheet)
+    > :is(.sheet-close-button, [data-slot='sheet-close']) {
+    top: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height) + 0.875rem);
+  }
+}
+
 :root[data-shell='portal']:not(.dark) [data-slot='dialog-overlay'] {
   background-color: var(--portal-surface-scrim);
 }

@@ -15,6 +15,7 @@ later than it does today.
 """
 
 import time
+from dataclasses import replace
 from hermes_time import deadline_clock
 from unittest.mock import MagicMock, patch
 
@@ -193,6 +194,35 @@ class TestNextAvailableAt:
     def test_empty_pool_returns_none(self):
         pool = CredentialPool("openrouter", [])
         assert pool.next_available_at() is None
+
+    def test_endpoint_url_counts_only_the_entries_serving_it(self):
+        """Another endpoint's entries neither make the pool available nor bring its reset forward."""
+        now = time.time()
+        here, there = "https://api.example.com/v1", "https://other.example.com/v1"
+        pool = CredentialPool("deepseek", [
+            replace(_entry("deepseek", "a", STATUS_EXHAUSTED, reset_at=now + 3600, error_code=429), base_url=here),
+            replace(_entry("deepseek", "b", STATUS_OK), base_url=there),
+            replace(_entry("deepseek", "c", STATUS_EXHAUSTED, reset_at=now + 60, error_code=429), base_url=there),
+        ])
+        assert pool.next_available_at() is None
+        assert pool.next_available_at(endpoint_url=here) == now + 3600
+
+    def test_lift_renews_the_endpoints_cooling_entry_beside_another_endpoints_available_one(self):
+        """The probe needs the benched entry's expired token renewed first; an available entry for
+        another endpoint neither stands in for it nor counts as the endpoint's availability, and
+        another endpoint's cooling entry keeps its single-use grant."""
+        now = time.time()
+        here, there = "https://api.example.com/v1", "https://other.example.com/v1"
+        pool = CredentialPool("deepseek", [
+            replace(_entry("deepseek", "a", STATUS_EXHAUSTED, reset_at=now + 3600, error_code=429), base_url=here),
+            replace(_entry("deepseek", "b", STATUS_OK), base_url=there),
+            replace(_entry("deepseek", "c", STATUS_EXHAUSTED, reset_at=now + 3600, error_code=429), base_url=there),
+        ])
+        renewed = []
+        with patch.object(pool, "_codex_probe_needs_grant", lambda entry: entry.id in ("a", "c")), \
+                patch.object(pool, "_refresh_pending_entries", lambda pending: renewed.extend(e.id for e in pending)):
+            assert pool.lift_reopened_cooldowns(endpoint_url=here) is False
+        assert renewed == ["a"]
 
     def test_runs_under_the_pool_lock(self):
         """next_available_at must hold self._lock like every other

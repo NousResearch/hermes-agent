@@ -468,6 +468,100 @@ def test_add_comment(client):
     assert comments[0]["body"] == "how's progress?"
     assert comments[0]["author"] == "teknium"
 
+
+def _client_with_session(session):
+    """Bare harness plus a stand-in for the dashboard auth middleware: it stamps a
+    verified ``request.state.session`` on every request, exactly as gated mode does,
+    so attribution can be tested without an identity provider."""
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _fake_auth(request, call_next):
+        request.state.session = session
+        return await call_next(request)
+
+    app.include_router(_load_plugin_router(), prefix="/api/plugins/kanban")
+    return TestClient(app)
+
+
+@pytest.fixture
+def kanban_home_env(kanban_home):
+    return kanban_home
+
+
+def test_comment_author_is_verified_login_not_client_claim(kanban_home_env):
+    """A signed-in dashboard caller is attributed by their login, never by the
+    ``author`` string the client sends (the desktop bundle sends 'desktop')."""
+    from types import SimpleNamespace
+    client = _client_with_session(SimpleNamespace(
+        display_name="Mani", email="mani@example.com", user_id="u-1", provider="nous", issuer=""))
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    assert t["created_by"] == "Mani"
+    r = client.post(
+        f"/api/plugins/kanban/tasks/{t['id']}/comments",
+        json={"body": "how long?", "author": "desktop"},
+    )
+    assert r.status_code == 200
+    comments = client.get(f"/api/plugins/kanban/tasks/{t['id']}").json()["comments"]
+    assert comments[0]["author"] == "Mani"
+
+
+def test_deployment_token_session_keeps_the_client_name(kanban_home_env):
+    """The deployment session token is a shared credential, not a person: a caller on it
+    (Desktop's "Session token" connection, a script) keeps the name it sends, and a write
+    naming nobody falls to the host account, never the token's provider label."""
+    import getpass
+    from hermes_cli.dashboard_auth.base import Session
+    client = _client_with_session(Session(
+        user_id="deployment-token", email="", display_name="Deployment session token",
+        org_id="", provider="session-token", expires_at=0, access_token="t", refresh_token=""))
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    assert t["created_by"] == getpass.getuser()
+    client.post(f"/api/plugins/kanban/tasks/{t['id']}/comments", json={"body": "a", "author": "alice"})
+    client.post(f"/api/plugins/kanban/tasks/{t['id']}/comments", json={"body": "b"})
+    comments = client.get(f"/api/plugins/kanban/tasks/{t['id']}").json()["comments"]
+    assert [c["author"] for c in comments] == ["alice", getpass.getuser()]
+
+
+def test_login_without_display_name_never_puts_an_email_in_the_comment(kanban_home_env):
+    """Comments become worker task context sent to model providers, so a login with no
+    display name is named by its user id, never by its email address (self-hosted OIDC
+    falls back to the email for display_name, so that is reduced to its local part)."""
+    from types import SimpleNamespace
+    for display_name, user_id in (("", "mani"), ("mani@example.com", "sub-1")):
+        client = _client_with_session(SimpleNamespace(
+            display_name=display_name, email="mani@example.com", user_id=user_id,
+            provider="self-hosted", issuer=""))
+        t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+        client.post(f"/api/plugins/kanban/tasks/{t['id']}/comments", json={"body": "a"})
+        comments = client.get(f"/api/plugins/kanban/tasks/{t['id']}").json()["comments"]
+        assert (t["created_by"], comments[0]["author"]) == ("mani", "mani")
+
+
+def test_unnamed_loopback_comment_is_the_host_user_not_an_app_label(client):
+    """A loopback client that names nobody (the desktop app, the dashboard bundle) gets the
+    person signed in to the host, so a human's note never reads as ``dashboard``/``desktop``."""
+    import getpass
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    r = client.post(f"/api/plugins/kanban/tasks/{t['id']}/comments", json={"body": "note"})
+    assert r.status_code == 200
+    comments = client.get(f"/api/plugins/kanban/tasks/{t['id']}").json()["comments"]
+    assert comments[0]["author"] == getpass.getuser()
+
+
+def test_attachment_uploader_is_verified_login(kanban_home_env):
+    from types import SimpleNamespace
+    client = _client_with_session(SimpleNamespace(
+        display_name="Mani", email="mani@example.com", user_id="u-1", provider="nous", issuer=""))
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    r = client.post(
+        f"/api/plugins/kanban/tasks/{t['id']}/attachments",
+        files={"file": ("note.txt", b"hello", "text/plain")},
+        data={"uploaded_by": "desktop"},
+    )
+    assert r.status_code == 200
+    assert r.json()["attachment"]["uploaded_by"] == "Mani"
+
 # ---------------------------------------------------------------------------
 # Dispatch nudge
 # ---------------------------------------------------------------------------

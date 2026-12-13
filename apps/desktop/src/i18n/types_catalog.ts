@@ -57,6 +57,14 @@ export interface CatalogTranslations {
   tryAnother: string
   clearFilters: string
   filters: string
+  /** The point count on the toolbar's Filters control ("Filters (2 active)"). */
+  filtersActive: (count: number) => string
+  /** A removable chip labelling a non-default sort ("Sort: Name"). */
+  sortedBy: (label: string) => string
+  /** The Updates quick filter with its pending count ("Updates 3"). */
+  updatesFilter: (count: number) => string
+  /** The contextual updates bar's action ("Update all (3)"). */
+  updateAllCount: (count: number) => string
   loadFailed: string
   retry: string
   more: string

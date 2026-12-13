@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Iterable
 
@@ -18,7 +19,8 @@ from terminal_backends.environment_output import _popen_bash
 from terminal_backends.file_sync import (
     FileSyncManager, iter_sync_files, quoted_mkdir_command, quoted_rm_command, unique_parent_dirs)
 from terminal_backends.remote_common import (
-    bash_argv, client_env_with, load_hermes_env_vars, prepend_unset, resolve_passthrough_env, run_capture)
+    bash_argv, client_env_with, exec_group_kill_script, launch_remote_kill, load_hermes_env_vars, prepend_unset,
+    record_exec_group, resolve_passthrough_env, run_capture, wait_remote_kills)
 from utils.spill_safety import ensure_owned_private_dir
 
 logger = logging.getLogger(__name__)
@@ -107,12 +109,16 @@ class SSHEnvironment(BaseEnvironment):
 
     def __init__(self, host: str, user: str, cwd: str = "~",
                  timeout: int = 60, port: int = 22, key_path: str = "",
-                 probe_only: bool = False, sync_files: bool = True, persistent: bool = True):
+                 probe_only: bool = False, sync_files: bool = True, persistent: bool = True,
+                 passthrough_env: bool = True):
         from terminal_backends.config import coerce_ssh_remote_cwd
 
         # cwd may be a raw terminal.cwd naming a directory on the machine running Hermes; coercion is
         # idempotent, so callers that already coerced are unaffected.
         super().__init__(cwd=coerce_ssh_remote_cwd(cwd, "ssh"), timeout=timeout, persist_env=persistent)
+        self._passthrough_env = passthrough_env
+        if not passthrough_env:
+            self._profile_scoped_passthrough = False
         self.host, self.user, self.port, self.key_path = host, user, port, key_path
         self.control_dir, self._owns_control_dir = _open_control_dir()
         # Short, deterministic socket name: the path must stay under macOS's 104-byte sun_path
@@ -125,6 +131,7 @@ class SSHEnvironment(BaseEnvironment):
         _socket_id = hashlib.sha256(socket_key.encode()).hexdigest()[:16]
         self.control_socket = self.control_dir / f"{_socket_id}.sock"
         self._sync_manager = None  # cleanup() reads it; set before anything below can raise
+        self._pending_remote_kills: list[subprocess.Popen] = []  # cleanup() lets these land first
         try:
             _ensure_ssh_available()
             self._establish_connection()
@@ -343,10 +350,30 @@ class SSHEnvironment(BaseEnvironment):
         client's env carries the values, so secrets never enter the remote ``bash -c`` argv. The
         remote sshd must ``AcceptEnv`` them (#14091). Profile-scoped names missing from the active
         scope are unset remotely so a shared host cannot serve another profile's value."""
-        values, unset_names = resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
-        cmd = self._build_ssh_command(send_env=values) + bash_argv(shlex.quote(prepend_unset(cmd_string, unset_names)), login)
+        values, unset_names = (
+            resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
+            if getattr(self, "_passthrough_env", True) else ({}, set())
+        )
+        pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
+        script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
+        cmd = self._build_ssh_command(send_env=values) + bash_argv(shlex.quote(script), login)
         client_env = client_env_with(values)
-        return _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
+        proc = _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
+        proc._hermes_exec_pidfile = pidfile  # ty: ignore[missing-attribute]  # kill metadata, not a pipe
+        return proc
+
+    def _kill_process(self, proc):
+        """Kill ``proc``'s remote command over a separate ssh (the ControlMaster when one is up),
+        then the local client. Killing only the client closes the channel: sshd does not signal a
+        session without a pty, so the command kept running on the host. Never waits for the round
+        trip (``launch_remote_kill``); the base ``_force_kill_process`` (hard exit) lands here too."""
+        pidfile = getattr(proc, "_hermes_exec_pidfile", None)
+        if pidfile:
+            argv = self._build_ssh_command() + [shlex.join(bash_argv(exec_group_kill_script(pidfile)))]
+            killer = launch_remote_kill(argv, label="ssh-remote-kill")
+            if killer is not None:
+                self._pending_remote_kills = [*(p for p in self._pending_remote_kills if p.poll() is None), killer]
+        super()._kill_process(proc)
 
     def _finalizer_cleanup(self) -> None:
         # The fallback dir goes only after the LAST cleanup() (a poller still reconnects through a
@@ -362,6 +389,10 @@ class SSHEnvironment(BaseEnvironment):
         if self._sync_manager:
             logger.info("SSH: syncing files from sandbox...")
             self._sync_manager.sync_back()
+        # Kills still in flight may ride the ControlMaster ``-O exit`` closes below: let them land
+        # first (bounded once for all of them; they were launched concurrently).
+        wait_remote_kills(self._pending_remote_kills)
+        self._pending_remote_kills = []
         for socket in self._control_sockets():
             if not socket.exists():
                 continue

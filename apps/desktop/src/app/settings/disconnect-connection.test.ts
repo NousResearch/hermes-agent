@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $terminals } from '@/app/right-sidebar/terminal/terminals'
 import {
   $freshSessionRequest,
   $newChatConnectionId,
@@ -9,13 +10,26 @@ import {
   captureNewChatSource
 } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
-import { $activeSessionId, $selectedStoredSessionId, setActiveSessionId, setSelectedStoredSessionId } from '@/store/session'
+import {
+  $activeSessionId,
+  $selectedStoredSessionId,
+  setActiveSessionId,
+  setSelectedStoredSessionId
+} from '@/store/session'
 
 import { disconnectSavedConnection } from './disconnect-connection'
 
 const { selectConnection, setConnectionsRegistry } = vi.hoisted(() => ({
   selectConnection: vi.fn().mockResolvedValue(undefined),
   setConnectionsRegistry: vi.fn()
+}))
+
+const { remoteCloseSaved } = vi.hoisted(() => ({ remoteCloseSaved: vi.fn() }))
+
+vi.mock('@/app/right-sidebar/terminal/remote-terminal-api', () => ({
+  forgetRemoteTerminalApi: vi.fn(),
+  terminalApiFor: (gateway?: { connectionId: string }) =>
+    gateway?.connectionId === 'conn-b' ? { closeSaved: remoteCloseSaved } : undefined
 }))
 
 vi.mock('@/store/connections', () => ({
@@ -97,5 +111,31 @@ describe('disconnectSavedConnection', () => {
     expect(selectConnection).toHaveBeenCalledExactlyOnceWith('local', { preserveRoute: true })
     expect($newChatRoute.get()).toBeNull()
     expect($newChatConnectionId.get()).toBeNull()
+  })
+
+  it("removing a machine ends its terminals' shells there before its credential goes", async () => {
+    const order: string[] = []
+    remoteCloseSaved.mockImplementation(async (id: string) => (order.push(`close ${id}`), true))
+
+    const remove = vi.fn(async () => {
+      order.push('remove')
+
+      return {
+        ok: true,
+        registry: { connections: [], primary: 'local', secureTokenStorage: true, version: 2 as const }
+      }
+    })
+
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { connections: { remove } } })
+    $terminals.set([
+      { auto: true, connectionId: 'conn-b', cwd: '', id: 'beta-shell', kind: 'user', title: 'bash' },
+      { auto: true, connectionId: 'local', cwd: '', id: 'local-shell', kind: 'user', title: 'bash' }
+    ])
+
+    await disconnectSavedConnection('conn-b', { activeConnectionId: 'local' })
+
+    expect(order).toEqual(['close beta-shell', 'remove'])
+    expect($terminals.get().map(term => term.id)).toEqual(['local-shell'])
+    $terminals.set([])
   })
 })

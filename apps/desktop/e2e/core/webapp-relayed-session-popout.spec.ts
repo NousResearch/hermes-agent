@@ -200,7 +200,7 @@ test('popping out a relayed session in Webapp boots directly on the relayed gate
     // Once main holds a chat, the agent "+" stacks a new tab asynchronously (HADESK-437).
     const hubAgentGroup = page.getByRole('group', { name: 'Hermes · This device' })
     await hubAgentGroup.getByRole('button', { name: 'New chat with this agent: Hermes' }).click()
-    await expect(page.getByRole('tab', { name: 'Untitled session', selected: true })).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByRole('tab', { name: 'Untitled chat', selected: true })).toBeVisible({ timeout: 30_000 })
     hub.model.script(U(0), [{ text: [`${A(0)} `, 'answered ', 'on ', 'Hub'] }])
     await send(page, `${U(0)} stay on hub`, 'Enter', hubWs)
     await expect(page.getByText(`${A(0)} answered on Hub`).first()).toBeVisible({ timeout: 120_000 })

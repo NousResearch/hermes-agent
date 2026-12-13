@@ -5,7 +5,7 @@ import { SLASH_COMMAND_RE } from '@hermes/shared'
 import type { QuickModelOption } from '@/app/chat/composer/types'
 import type { ClientSessionState } from '@/app/types'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
-import { type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
+import { branchRowSessions, type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
 import { foldPersonalityName } from '@/lib/personalities'
 import type { ComposerAttachment } from '@/store/composer'
 import type { SessionInfo } from '@/types/hermes'
@@ -449,6 +449,42 @@ function failedTurnRetryMeta(
 // turn went on with keeps `interrupted` but is not drawn as stopped.
 const stoppedMark = (message: ChatMessage) => (message.interrupted && !message.continued ? { interrupted: true } : {})
 
+// Every stored row of the turn and its user rows (prompt, then steers), from its
+// completion receipt. The live copy of a turn binds stored ids to few of its
+// bubbles (a stopped turn to none), so this is what ties it to the stored copy a
+// newest-page re-read brings in its place (thread/row-keys.ts `receiptRows`).
+function turnRowsMeta(
+  message: ChatMessage
+): { turnRowIds: number[]; turnUserRowIds: number[] } | Record<string, never> {
+  const receipt = message.persistedTurn
+  const rowIds = (values: unknown[]) =>
+    values.filter((row): row is number => typeof row === 'number' && Number.isInteger(row))
+  const rows = rowIds(receipt?.row_ids ?? [])
+  const listed = rowIds(receipt?.user_row_ids ?? [])
+
+  return rows.length
+    ? { turnRowIds: rows, turnUserRowIds: listed.length ? listed : rowIds([receipt?.user_row_id]) }
+    : {}
+}
+
+/** What AssistantMessage's footer gates on: sealed interims drop the footer, and Branch reads the
+ *  sessions of the reply's active stored rows (branchableAt). */
+function footerGates(message: ChatMessage): { branchRowSessions?: string[]; interim?: true } {
+  const sessions = branchRowSessions(message)
+
+  return { ...(message.interim ? { interim: true as const } : {}), ...(sessions ? { branchRowSessions: sessions } : {}) }
+}
+
+// A prompt's send identity, which outlives its live → stored re-key (voice captions anchor on it),
+// and whether the row is words said to Voice Chat while a turn worked (captions said after it
+// follow it).
+function submissionMeta(message: ChatMessage): { submissionId?: string; voiceAside?: true } {
+  return {
+    ...(message.submissionId ? { submissionId: message.submissionId } : {}),
+    ...(message.voiceAside ? { voiceAside: true as const } : {})
+  }
+}
+
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const role =
     message.role === 'user' || message.role === 'assistant' || message.role === 'system' ? message.role : 'assistant'
@@ -474,7 +510,14 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       content: message.parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'),
       attachments: [],
       createdAt,
-      metadata: { custom: { attachmentRefs: message.attachmentRefs ?? [], ...reactionMeta, ...timelineMeta } }
+      metadata: {
+        custom: {
+          attachmentRefs: message.attachmentRefs ?? [],
+          ...reactionMeta,
+          ...timelineMeta,
+          ...submissionMeta(message)
+        }
+      }
     } as ThreadMessage
   }
 
@@ -514,15 +557,15 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       unstable_annotations: [],
       unstable_data: [],
       steps: [],
-      // Carries ChatMessage.interim to AssistantMessage's footer gate.
       custom: {
-        ...(message.interim ? { interim: true } : {}),
+        ...footerGates(message),
         ...stoppedMark(message),
         ...timelineMeta,
         ...(message.completedAt !== undefined ? { timelineCompletedAt: message.completedAt } : {}),
         ...(message.durationS !== undefined ? { durationS: message.durationS } : {}),
         // Structured failure layer for the error card (see lib/error-surface).
         ...(message.errorSurface ? { errorSurface: message.errorSurface } : {}),
+        ...turnRowsMeta(message),
         ...reactionMeta
       }
     }

@@ -12,6 +12,8 @@ from dataclasses import replace
 from datetime import datetime
 from gateway.config import Platform
 from gateway.session_lifecycle import CHAT_ADOPTED_MARKER, is_delegate_child_row
+from gateway.session_persistence import OWNER_HAND_BACK_RESET
+from gateway.session_routing_state import SessionStoreHost
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 if TYPE_CHECKING:
@@ -31,7 +33,7 @@ def _origin_json(source) -> Optional[str]:
         return None
 
 
-class SessionRecoveryMixin:
+class SessionRecoveryMixin(SessionStoreHost):
     """SessionStore durable-row recovery and the SQLite side of routing transitions."""
 
     def _poisoned_route_owner(self, session_key: str, session_id: str) -> Optional[str]:
@@ -88,9 +90,7 @@ class SessionRecoveryMixin:
         route's own settings (model override, /yolo, name, origin) and none of the child's turn state.
         The child's crash-left active-turn marker would resume the chat at startup, and a /stop
         suspension taken while the route named the child would end the chat's reopened row."""
-        from dataclasses import replace
-        return replace(entry, session_id=owner, active_turn_token=None, active_turn_started_at=None,
-                       resume_pending=False, resume_reason=None, last_resume_marked_at=None, suspended=False)
+        return replace(entry, session_id=owner, **OWNER_HAND_BACK_RESET)
 
     def _resolve_profile_for_key(self, source: Optional[SessionSource] = None) -> Optional[str]:
         """Profile namespace for session keys: None when multiplexing is off (legacy
@@ -430,8 +430,9 @@ class SessionRecoveryMixin:
         if not legacy_key:
             return
         migrated: Optional[SessionEntry] = None
+        save = None
+        self._ensure_loaded()
         with self._lock:
-            self._ensure_loaded_locked()
             legacy_entry = self._entries.get(legacy_key)
             if session_key not in self._entries and legacy_entry is not None:
                 origin_scope = getattr(legacy_entry.origin, "scope_id", None)
@@ -440,14 +441,17 @@ class SessionRecoveryMixin:
                 else:
                     adopt = source.chat_type == "dm"
                 if adopt and self._claim_legacy_slack_key(legacy_key):
-                    migrated = self._entries.pop(legacy_key)
+                    migrated = legacy_entry
+                    # Drops the legacy key's revision too: a fast save still running for it is superseded.
+                    self._state.drop_routes_locked([legacy_key])
                     migrated.session_key = session_key
                     migrated.origin = source
                     migrated.platform = source.platform
                     migrated.chat_type = source.chat_type
                     self._entries[session_key] = migrated
-        if migrated is not None:
-            self._save_entries()
+                    save = self._routing_save_locked(session_key)
+        if migrated is not None and save is not None:
+            self._persist_routing_data(*save)
             self._record_gateway_session_peer(
                 migrated.session_id, session_key, source, display_name=migrated.display_name)
 

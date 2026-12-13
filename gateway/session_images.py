@@ -20,8 +20,10 @@ async def attach_bytes(connection, ref, params):
     from gateway.session_ingress_media import _ATTACHMENT_LIMIT
     if queue_for_plain_submit and len(connection.staged_images.get(ref.session_id, ())) >= _ATTACHMENT_LIMIT:
         raise AuthorityRefusal('invalid_params')
-    # The owner, never the caller or ambient process profile, selects staging.
-    directory = Path(connection.authority.profile_id) / 'cache' / 'images'
+    # The owner, never the caller or ambient process profile, selects staging; the same
+    # legacy-aware resolver as admission's get_image_cache_dir(), so the two always agree.
+    from hermes_constants import get_hermes_dir
+    directory = get_hermes_dir('cache/images', 'image_cache', home=Path(connection.authority.profile_id))
     result = await asyncio.to_thread(_stage, directory, params)
     if ref.session_id not in connection.subscriptions:
         await asyncio.to_thread(_discard, result['path'])

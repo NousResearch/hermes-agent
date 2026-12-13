@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 const copy = {
@@ -49,8 +50,10 @@ const copy = {
   }
 } satisfies Record<BundledLocale, { newSessionIn: string; blank: string; blankHint: string }>
 
+export const newSessionCopy = redesignCopy('newSession', copy)
+
 export function useNewSessionCopy() {
   const { locale } = useI18n()
 
-  return isBundledLocale(locale) ? copy[locale] : copy.en
+  return newSessionCopy(locale)
 }

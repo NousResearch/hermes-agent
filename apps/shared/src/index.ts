@@ -140,7 +140,7 @@ export {
   type UsageTone,
   usageTone
 } from './plan-usage'
-export { pluginWsPath } from './plugin-ws-path'
+export { pluginSocketPathFor, pluginWsPath } from './plugin-ws-path'
 export { PORTAL_SHELL_RELEASE_ENABLED } from './portal-shell-flag'
 export {
   DEFAULT_REASONING_EFFORT,
@@ -232,6 +232,7 @@ export {
   usageFromTick,
   type UsageTickPayload
 } from './usage-tick'
+export * from './user-device'
 export {
   BROWSER_NATIVE_DIAL,
   buildHermesWebSocketUrl,

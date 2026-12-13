@@ -3361,10 +3361,7 @@ def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = 
     if normalized == "auto":
         normalized = _normalize_aux_provider(runtime.get("provider") or _read_main_provider())
         base_url, api_key = runtime.get("base_url") or base_url, runtime.get("api_key") or api_key
-    if normalized in {"", "auto", "custom"}:
-        return ""
-    pool = _load_pool_with_credentials(normalized, " (cache hint)")
-    if pool is None:
+    if normalized in {"", "auto", "custom"} or (pool := _load_pool_with_credentials(normalized, " (cache hint)")) is None:
         return ""
     hint, pool = aux_oauth.mixed_cache_hint(normalized, pool, base_url=base_url, api_key=api_key,
                                             from_main=provider == "auto", model=model)

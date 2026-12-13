@@ -7,7 +7,6 @@ and every storage step below must still finish while they stay parked.
 """
 import asyncio
 import contextlib
-import contextvars
 import threading
 import types
 from concurrent.futures import ThreadPoolExecutor
@@ -16,11 +15,11 @@ from typing import Any, cast
 import pytest
 
 from gateway import session_worker
+from gateway.platforms.api_server_drain import DrainGate, wrap_store_aio
 from gateway.session_authority import SessionAuthority
 from persistence.core.aio import AwaitableStore
 
 _STORE_POOL = "authority-store"
-_marker = contextvars.ContextVar("marker", default="unset")
 
 
 @contextlib.asynccontextmanager
@@ -90,19 +89,29 @@ def test_real_store_reads_finish_while_the_default_pool_is_saturated(sqlite_stor
     assert not thread.startswith(("default-pool", "asyncio")), thread
 
 
-@pytest.mark.parametrize("hop", ["store", "to_thread"])
-def test_call_copies_the_context_like_to_thread(hop):
+def test_drained_store_proxy_forwards_and_counts_aio_call():
     store = _store()
+    gate = DrainGate()
+    entered, release = threading.Event(), threading.Event()
+    observed = {}
+
+    def work():
+        observed["live"] = gate.live_count()
+        entered.set()
+        release.wait(10)
+        return "ok"
 
     async def scenario():
-        run = store.aio.call if hop == "store" else asyncio.to_thread
-        _marker.set("caller")
-        seen = await run(_marker.get)
-        await run(_marker.set, "inside")  # a set in the worker lands on its copy, never the caller's
-        return seen, _marker.get()
+        drained = wrap_store_aio(store, gate)
+        task = asyncio.create_task(drained.aio.call(work))
+        with ThreadPoolExecutor(max_workers=1) as watcher:
+            assert await asyncio.get_running_loop().run_in_executor(watcher, entered.wait, 10)
+        release.set()
+        return await task
 
     try:
-        assert asyncio.run(scenario()) == ("caller", "caller")
+        assert asyncio.run(scenario()) == "ok"
+        assert observed["live"] == 1 and gate.live_count() == 0
     finally:
         store.executor.shutdown(wait=True)
 

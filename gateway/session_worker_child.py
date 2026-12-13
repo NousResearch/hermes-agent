@@ -44,13 +44,14 @@ async def worker_child_request(connection, ref, params):
     from gateway.session_worker import _SCOPE, _claim, _verify
     if set(params) != _SCOPE | {'epoch', 'sequence', 'operation', 'payload'}:
         raise AuthorityRefusal('invalid_params')
-    claim = await authority_persistence(connection.authority).aio.call(_claim, connection, ref, params)
+    authority = connection.authority
+    store = authority_persistence(authority)
+    claim = await store.aio.call(_claim, connection, ref, params)
     if 'worker:adopt' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
-    await authority_persistence(connection.authority).aio.call(_verify, connection, ref, params, claim)
-    require_serving(connection.authority)
-    authority = connection.authority
-    workers = authority_persistence(authority).worker_executions
+    await store.aio.call(_verify, connection, ref, params, claim)
+    require_serving(authority)
+    workers = store.worker_executions
 
     def reserve():
         refused, limits = None, (0, 0)

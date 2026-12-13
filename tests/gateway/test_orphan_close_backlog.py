@@ -10,8 +10,9 @@ import threading
 
 import pytest
 
+from tests.gateway.fixtures.orphan_timers import capture_timers as _capture_timers
 from tests.gateway.test_local_session_orphan_end import (
-    _attach, _capture_timers, _create, _owner, _stale_rows, _stored_close,
+    _attach, _create, _owner, _stale_rows, _stored_close,
 )
 from tests.fixtures.storage_read import session_row
 from tests.waiting import async_wait_until

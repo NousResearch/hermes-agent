@@ -94,6 +94,7 @@ export interface ApprovalRequest extends KeyedPrompt {
   description: string
   /** What the card asks for; absent means a command (`ApprovalRequestParams.kind`). */
   kind?: ApprovalKind
+  lifetime?: 'dispatch'
   requestId?: string
   /** One short line under the folder or site. */
   risk?: string
@@ -144,7 +145,10 @@ export interface ApprovalNetworkTarget {
 
 export type ApprovalTarget = ApprovalAccessTarget | ApprovalNetworkTarget
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'effect' | 'kind' | 'risk' | 'runsOn' | 'target'>
+type ApprovalKindFields = Pick<
+  ApprovalRequest,
+  'boundary' | 'effect' | 'kind' | 'lifetime' | 'risk' | 'runsOn' | 'target'
+>
 
 /** How the backend knows a fact (approval/boundary.py): checked live, read from config, or not at all. */
 export type ApprovalFactSource = 'verified' | 'configured' | 'unknown'
@@ -297,7 +301,12 @@ export function approvalKindFields(raw: Record<string, unknown> | null | undefin
 
     const boundary = runsOn ? approvalBoundary(raw?.boundary) : undefined
 
-    return { ...(runsOn ? { runsOn } : {}), ...(boundary ? { boundary } : {}), ...(effect ? { effect } : {}) }
+    return {
+      ...(raw?.lifetime === 'dispatch' ? { lifetime: 'dispatch' } : {}),
+      ...(runsOn ? { runsOn } : {}),
+      ...(boundary ? { boundary } : {}),
+      ...(effect ? { effect } : {})
+    }
   }
 
   const risk = wireText(raw.risk)
@@ -318,6 +327,9 @@ export function approvalKindFields(raw: Record<string, unknown> | null | undefin
 
 export const isCommandApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean =>
   !request.kind || request.kind === 'command'
+
+export const isTurnOwnedApproval = (request: ApprovalKindFields): boolean =>
+  request.lifetime !== 'dispatch' && isCommandApproval(request)
 
 /** A folder or site request that names no folder or site. It is refused and never parked:
  *  its card would offer Allow for something the user cannot read. */
@@ -388,7 +400,7 @@ const $approvalQueues = atom<Record<string, ApprovalRequest[]>>({})
 $approvalQueues.listen(queues => {
   setSessionsWaitingOnCard(
     Object.entries(queues)
-      .filter(([sessionId, queue]) => sessionId && queue.some(request => !isCommandApproval(request)))
+      .filter(([sessionId, queue]) => sessionId && queue.some(request => !isTurnOwnedApproval(request)))
       .map(([sessionId]) => sessionId)
   )
 })
@@ -702,7 +714,7 @@ export const sessionApprovalRequest = (sessionId: string | null) =>
 /** True while the session holds a command approval. Folder and site cards are
  *  not about the turn's tool rows, so they never stand in for them. */
 export const sessionCommandApprovalPending = (sessionId: string | null) =>
-  computed($approvalQueues, all => (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(isCommandApproval))
+  computed($approvalQueues, all => (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(isTurnOwnedApproval))
 /** One key's sudo card. The sessionless one (a Bot Screen package install) renders in the app
  *  shell (`AppPromptOverlays`), which is mounted outside any chat. */
 export const sessionSudoRequest = (sessionId: string | null) =>
@@ -849,7 +861,7 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
     return
   }
 
-  approval.clear(sessionId, undefined, mode === 'turn-end' ? isCommandApproval : undefined)
+  approval.clear(sessionId, undefined, mode === 'turn-end' ? isTurnOwnedApproval : undefined)
   sudo.clear(sessionId)
   secret.clear(sessionId)
   vaultUnlock.clear(sessionId)

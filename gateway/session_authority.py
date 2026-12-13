@@ -1549,6 +1549,10 @@ class SessionAuthority:
                 raise AuthorityRefusal("permission_denied", **SUBSCRIPTION_REQUIRED)
             if type(generation) is not int:
                 raise AuthorityRefusal("stale_generation")
+            if isinstance(prompt_id, str):
+                dispatch = live.controls.respond_dispatch(ref.session_id, live.route, generation, prompt_id, response, kind)
+                if dispatch is not None:
+                    return dispatch
 
         def answer():
             if actor not in live.subscribers.values():

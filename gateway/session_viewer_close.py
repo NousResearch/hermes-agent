@@ -21,8 +21,10 @@ import time
 import uuid
 from functools import partial
 
+from approval.notify_lease import has_background_transport
 from gateway.session_history_mount import is_history_mount
 from gateway.session_persistence import authority_persistence
+from gateway.session_retirement import RESTORED_IDLE_S
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -232,7 +234,7 @@ def arm_orphan_close(authority, session_id, reason, grace):
         return
     cancel_orphan_close(authority, session_id)
     authority.orphan_closes[session_id] = _call_later(
-        asyncio.get_running_loop(), grace, partial(_fire_orphan_close, authority, session_id, reason))
+        asyncio.get_running_loop(), grace, partial(_fire_orphan_close, authority, session_id, reason, grace))
 
 
 async def arm_detached_orphan_close(authority, session_id):
@@ -271,10 +273,13 @@ def cancel_orphan_close(authority, session_id):
         handle.cancel()
 
 
-def _fire_orphan_close(authority, session_id, reason):
+def _fire_orphan_close(authority, session_id, reason, grace):
     authority.orphan_closes.pop(session_id, None)
     live = authority.sessions.get(session_id)
     if live is None or live.subscribers or session_id in authority.pending_closes or _retired(authority):
+        return
+    if has_background_transport(live.route):
+        arm_orphan_close(authority, session_id, reason, grace)
         return
     # The persisted pending close a viewer's own close uses: it completes once the turn settles, and
     # survives a restart. Never ``close_viewer_session``: that would interrupt the delegations.
@@ -360,6 +365,10 @@ async def settle_viewer_close(authority, session_id):
     # Claimed with no await since the check: exactly one settler stamps the row and runs the
     # lifecycle, and a close cancelled before its claim never wrote ``ended_at``.
     del authority.pending_closes[session_id]
+    if close.reason in ORPHAN_REASONS and has_background_transport(live.route):
+        # A child can acquire its transport while the close is being persisted.
+        arm_orphan_close(authority, session_id, close.reason, RESTORED_IDLE_S)
+        return
     from gateway.session_acp_lifecycle import end_idle_viewer_session, reopen_if_reattached
     from gateway.session_runtime_workers import tracked_write
     ended = await tracked_write(authority, partial(end_idle_viewer_session, authority, session_id, close.reason),

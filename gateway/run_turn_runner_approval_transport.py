@@ -3,13 +3,33 @@
 A background ``delegate_task`` child outlives the turn that dispatched it, and that turn's ``finally``
 unregisters the session's notifier (#133514). ``approval.notify_lease.acquire`` takes
 ``background_notify`` at dispatch, so the child's later approval still reaches the chat it came from:
-rendered through the adapter that answers that chat when the prompt is raised (the turn's own
-resolver), never through the finished turn's stream or typing state, and never projected onto its
-canonical execution generation, which has settled by then and would refuse it.
+a native card on messaging, or a canonical control on the original local session.
 """
 from typing import Any
 
+from approval.notify_lease import current
+from gateway.session_authorities import require_serving
+from gateway.session_finite import is_finite_turn
+from gateway.session_ingress import viewer_turn
+from gateway.session_prompt_hooks import control_opened
 from gateway.turn_context import TurnContext
+
+
+def _local_transport(owner, live, route):
+    authority, session_id, generation = owner
+
+    def notify(data):
+        with live.event_stream.lock:
+            require_serving(authority)
+            lease = current(route)
+            if (authority.sessions.get(session_id) is not live or live.route != route
+                    or lease is None or lease.callback is not notify):
+                raise RuntimeError('No approval channel for this background task')
+            live.controls.register(session_id, route, generation, data, dispatch=(lease, authority.epoch),
+                                   timeout_s=data.get('timeout_s'))
+            control_opened(authority, session_id, live.controls, data['request_id'])
+
+    return notify
 
 
 def approval_transport(turn):
@@ -40,10 +60,12 @@ def approval_transport(turn):
             raise RuntimeError("Approval notification unavailable: no chat can show this prompt")
         presenter._render_approval_sync(data, background=True)
 
-    # Only a chat platform can show a prompt once the turn is gone. API/webhook runs answer through
-    # their own run, and a local viewer's prompts ride the turn's canonical stream: publishing no
-    # transport there makes a later child request fail closed instead of parking where nobody looks.
     platform = getattr(getattr(ctx.source, "platform", None), "value", "")
-    if str(platform or "") not in NON_MESSAGING_SESSION_SURFACES and not local_viewer_turn(turn):
+    if platform == 'local' and turn._approval_owner is not None:
+        authority, session_id, _ = turn._approval_owner
+        live = viewer_turn.get()
+        if live is not None and authority.sessions.get(session_id) is live and not is_finite_turn():
+            notify.background_notify = _local_transport(turn._approval_owner, live, ctx.session_key)
+    elif str(platform or "") not in NON_MESSAGING_SESSION_SURFACES and not local_viewer_turn(turn):
         notify.background_notify = background_notify
     return notify

@@ -17,8 +17,9 @@ from hermes_cli.gateway_client import GatewayClient
 class Owner:
     """One gateway instance: answers the canonical RPCs ACP uses and records them."""
 
-    def __init__(self, profile_id, epoch, *, die_on_submit=None):
+    def __init__(self, profile_id, epoch, *, die_on_submit=None, retire_on_submit=False):
         self.profile_id, self.epoch, self.die_on_submit = profile_id, epoch, die_on_submit
+        self.retire_on_submit = retire_on_submit
         self.calls, self.configs = [], []
         self.server = None
 
@@ -32,6 +33,11 @@ class Owner:
             if method == "prompt.submit" and self.die_on_submit == "before_ack":
                 await ws.close()  # the owner dies with the submit in flight
                 return
+            if method == "prompt.submit" and self.retire_on_submit:
+                # Authority retired in place: refused before admission, socket stays open.
+                await ws.send(json.dumps({"jsonrpc": "2.0", "id": frame["id"], "error": {
+                    "code": 4001, "message": "runtime_retired", "data": {"reason": "runtime_retired"}}}))
+                continue
             result = {"profile_id": self.profile_id} if method == "runtime.describe" else {}
             if method == "session.resume":
                 result = {"session_id": params["session_id"], "messages": [], "pending": [], "prompts": [],
@@ -85,6 +91,44 @@ async def test_editor_reconnects_to_a_restarted_gateway_without_resending(monkey
         assert owners[1].calls == ["runtime.describe", "session.resume", "config.set", "prompt.submit"]
         assert owners[1].configs == [{"session_id": "s", "key": "show_reasoning", "value": "1"}]
         assert owners[0].calls.count("prompt.submit") == 1
+        assert agent._snapshots["s"]["replay_epoch"] == "second"
+        texts = [call.kwargs["update"].content.text for call in agent._conn.session_update.await_args_list
+                 if call.kwargs["update"].session_update == "agent_message_chunk"]
+        assert texts.count("AFTER-RESTART") == 1
+    finally:
+        await agent.aclose()
+        for owner in owners:
+            owner.server.close()
+
+
+@pytest.mark.asyncio
+async def test_prompt_reattaches_when_the_owner_retires_the_connection_in_place(monkeypatch):
+    """A profile reconcile retires the authority inside a living gateway: the socket stays
+    open, prompt.submit is refused ``runtime_retired`` before admission, and the prompt must
+    re-attach to the successor and submit once instead of bricking the session."""
+    agent = GatewayACPAgent()
+    agent._conn = AsyncMock()
+    home = str(agent._home)
+    owners = [Owner(home, "first", retire_on_submit=True), Owner(home, "second")]
+    for owner in owners:
+        owner.server = await serve(owner.handler, "127.0.0.1", 0)
+    order = iter(owners)
+
+    @asynccontextmanager
+    async def connect_gateway():
+        async with connect(next(order).url) as ws:
+            async with GatewayClient(ws) as client:
+                yield client
+
+    monkeypatch.setattr(server, "connect_gateway", connect_gateway)
+    try:
+        await agent.load_session(cwd="/", session_id="s")
+        response = await asyncio.wait_for(agent.prompt([acp.text_block("after retire")], "s"), 5)
+        assert response.stop_reason == "end_turn"
+        # Refused once on the retired connection (never admitted there), admitted once on
+        # the successor after a verified re-attach.
+        assert owners[0].calls.count("prompt.submit") == 1
+        assert owners[1].calls == ["runtime.describe", "session.resume", "config.set", "prompt.submit"]
         assert agent._snapshots["s"]["replay_epoch"] == "second"
         texts = [call.kwargs["update"].content.text for call in agent._conn.session_update.await_args_list
                  if call.kwargs["update"].session_update == "agent_message_chunk"]

@@ -9,6 +9,9 @@
  *    Failed to execute 'insertBefore' on 'Node': The node before which the
  *    new node is to be inserted is not a child of this node.
  */
+/* eslint-disable no-restricted-globals -- the guard's whole subject is the live
+   document: what the translator does to it, and what the framework does with
+   its anchors afterwards. A local variable would not be the thing under test. */
 import { act, cleanup, render } from '@testing-library/react'
 import { Component } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'

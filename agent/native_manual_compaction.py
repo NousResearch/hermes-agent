@@ -187,7 +187,9 @@ def try_native_manual_compaction(
                 guard.close_attempt_stream("cancelled native manual compaction stream close failed")
                 return
 
-    watcher = threading.Thread(target=_watch_cancel, daemon=True)
+    from agent.memory_provider import spawn_context_thread
+
+    watcher = spawn_context_thread(_watch_cancel, name="native-manual-compaction-cancel", daemon=True)
     watcher.start()
     try:
         guard.start()
@@ -236,6 +238,7 @@ def try_native_manual_compaction(
     compacted = _build_compacted_messages(messages, compaction_items)
     compressor = agent.context_compressor
     compressor._last_compression_made_progress = True
+    compressor._last_compress_native_checkpoint = True
     compressor._last_compress_aborted = False
     compressor._last_compress_refused_would_grow = False
     compressor._last_summary_fallback_used = False
@@ -263,6 +266,9 @@ def wrap_compress_with_native_manual(
         return compress_fn
 
     def _dispatch(msgs: list[dict[str, Any]], **kw: Any) -> Any:
+        compressor = getattr(agent, "context_compressor", None)
+        if compressor is not None:
+            compressor._last_compress_native_checkpoint = False
         compacted = try_native_manual_compaction(
             agent, msgs, system_message=system_message, force=force, focus_topic=focus_topic,
         )

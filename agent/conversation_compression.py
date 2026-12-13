@@ -3037,13 +3037,11 @@ def _salvage_or_refuse_grown_transcript(
     Compares like-for-like rough estimates; on growth tries one mechanical salvage pass, else treats the
     attempt as a refused no-op. Returns ``(compressed, None)`` to proceed or ``(None, prompt)`` when refused
     (caller releases the lease)."""
-    # Anti-growth guard at the COMMIT SITE: never persist a compression that makes the transcript larger
-    # (observed: 379K -> 687K when the generated summary plus retained reasoning exceeded what it replaced).
-    # Compare like-for-like (both rough estimates of the same message shape) so an "actual vs estimate"
-    # measurement mismatch cannot produce a false verdict. The gateway has a rotation-path-only guard
-    # (#83339), but in-place compaction commits inside this method via archive_and_compact — before the
-    # gateway can inspect the result — so the guard must live here to protect both paths. On growth, treat
-    # the attempt as a no-op: the original transcript stays untouched and durable.
+    # Anti-growth guard at the COMMIT SITE: never persist a local summary that makes the transcript larger.
+    # Native checkpoints keep plaintext locally and shrink the wire via prune_pre_checkpoint_items, so exempt them.
+    if getattr(getattr(agent, "context_compressor", None), "_last_compress_native_checkpoint", False) is True:
+        agent.context_compressor._last_compress_native_checkpoint = False
+        return compressed, None
     _rough_in = estimate_messages_tokens_rough(original_messages)
     _rough_out = estimate_messages_tokens_rough(compressed)
     if _rough_out > _rough_in:

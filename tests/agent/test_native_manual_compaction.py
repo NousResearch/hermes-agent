@@ -80,6 +80,9 @@ def _make_agent(
         _is_using_custom_context_engine=False,
         _ephemeral_system_prompt=None,
         _prompt_builder_snapshot=None,
+        commit_memory_session=lambda *_a, **_kw: None,
+        _db_message_count=0,
+        _last_flushed_message_count=0,
     )
 
 
@@ -332,3 +335,46 @@ def test_manual_native_compaction_respects_pre_cancelled_guard():
             try_native_manual_compaction(
                 agent, _sample_messages(), system_message="Sys", force=True, focus_topic=None,
             )
+
+
+def test_native_manual_compaction_commits_with_real_session_db_without_would_grow(tmp_path):
+    """With a real persistence store on a plain user/assistant chat (no tool results to trim), the
+    attached checkpoint increases the local rough token estimate; _salvage_or_refuse_grown_transcript
+    must exempt the native checkpoint commit instead of discarding it as would_grow."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        sid = "sess-real-db-native-manual"
+        seed_session(store, sid, "cli", model="gpt-6.3-astra")
+        msgs = _sample_messages()
+        seed_messages(store, sid, *msgs)
+
+        def fake_create(**_kwargs):
+            return SimpleNamespace(
+                status="completed",
+                output=[
+                    SimpleNamespace(
+                        type="compaction",
+                        id="cmp_real_db_1",
+                        encrypted_content="enc_blob_real_db_" + ("A" * 4000),
+                    ),
+                ],
+            )
+
+        agent = _make_agent(responses_create=fake_create)
+        agent.session_id = sid
+        agent._session_db = agent.persistence = store
+
+        after, _ = compress_context(agent, msgs, "System prompt", force=True, focus_topic=None)
+        assert getattr(agent.context_compressor, "_last_compress_refused_would_grow", False) is False
+        assert len(after) == len(msgs)
+        persisted = conversation(store, sid)
+        assert len(persisted) == len(msgs)
+        items = persisted[-1].get("codex_reasoning_items") or []
+        assert any(
+            i.get("type") == "compaction" and str(i.get("encrypted_content", "")).startswith("enc_blob_real_db_")
+            for i in items
+        )
+

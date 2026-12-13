@@ -20,6 +20,18 @@ _CODE_KEYWORDS = frozenset({"none", "null", "true", "false", "nil", "undefined"}
 _IDENTIFIER_PATH_RE = re.compile(r"[A-Za-z_$][\w$]*+(?:\.[A-Za-z_$][\w$]*+)*+")
 
 
+def may_have_assignment_key(text: str) -> bool:
+    """Necessary substrings for the equals-only passes in _redact_assignments.
+
+    API keys contain key, password/passwd contain pass. Keep the full regex
+    path for Unicode because re.IGNORECASE is not ASCII lowercasing.
+    """
+    if not text.isascii():
+        return True
+    low = text.lower()
+    return any(word in low for word in ("cookie", "key", "token", "secret", "pass", "pw", "credential", "auth"))
+
+
 @functools.cache
 def _patterns() -> tuple["re.Pattern[str]", ...]:
     from agent.redact import _LINE_NUMBER_GUTTER

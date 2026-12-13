@@ -1,12 +1,15 @@
 import type * as Fs from 'node:fs'
-import { fsyncSync, readFileSync, renameSync } from 'node:fs'
+import { fsyncSync, linkSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { expect, it, vi } from 'vitest'
 
+import { journalHomes } from '../app/queueSlash.js'
 import type { QueueItem } from '../hooks/useQueue.js'
 import {
+  directory,
   isPendingInputUnsaved,
+  journalLockTiming,
   loadPendingInputs,
   markPendingInputUnsaved,
   migratePendingInputs,
@@ -16,10 +19,13 @@ import {
 
 import {
   destination,
+  holdLock,
   journal,
+  lockFile,
   move,
   onDisk,
   otherClient,
+  otherMover,
   real,
   saved,
   setUpPendingInputHome
@@ -184,10 +190,10 @@ it('says the saved order was not restored when a saved record has no live sessio
   expect(move(items, '/queue move 3 1')).toMatch(/could not be restored$/)
 })
 
-it('removes again a row another client had removed before this move saved it', () => {
+it('a failed move leaves removed a row another client had removed before it', () => {
   const items = saved('A', 'B', 'C')
   removeElsewhere('B')
-  failNth('rename', [3]) // B and C saved, A fails
+  failNth('rename', [2]) // B not saved back, C saved, A fails
 
   expect(move(items, '/queue move 1 3')).toMatch(/— queue kept$/)
   expect(onDisk()).toEqual(['A', 'C'])
@@ -333,3 +339,96 @@ it('a move does not overwrite an edit another client saves after the move read t
   expect(onDisk()).toEqual(['A', 'B', 'C2'])
   expect(other?.finishedMeanwhile).toBe(false) // it waited for this client's lock
 }, 60_000)
+
+// Covers the restamp's skip: a row another client removed (/queue rm or a send) before this move
+// stays removed after the move succeeds. Bear H.'s finding 4 (review 6286623517).
+it('a successful move does not bring back a row another client removed before it', async () => {
+  const items = saved('A', 'B', 'C')
+  expect(await otherClient('remove', 'B').exited).toBe('ok')
+
+  expect(move(items, '/queue move 3 1')).toBe('Moved queue item 3 to 1.')
+  expect(onDisk()).toEqual(['C', 'A'])
+}, 60_000)
+
+// Covers the move-wide hold failing to start: nothing was saved, so the move says the queue was kept.
+it('keeps the queue when another client holds the journal lock for the whole wait', () => {
+  const items = saved('A', 'B', 'C')
+  journalLockTiming.wait = 50
+  holdLock({})
+
+  expect(move(items, '/queue move 3 1')).toMatch(/another TUI client is still writing .* — queue kept$/)
+  expect(items.map(item => item.text)).toEqual(['A', 'B', 'C'])
+  real.rmSync(lockFile())
+  expect(onDisk()).toEqual(['A', 'B', 'C'])
+})
+
+// Covers the skip's exception: a row kept in memory only has no record yet and is still saved.
+it('a successful move still saves a row kept in memory only', () => {
+  const [a, b] = saved('A', 'B')
+  const typed: QueueItem = { createdAt: 1002, destination, display: 'C', submissionId: crypto.randomUUID(), text: 'C' }
+  markPendingInputUnsaved(typed.submissionId)
+
+  expect(move([a!, b!, typed], '/queue move 3 1')).toBe('Moved queue item 3 to 1.')
+  expect(isPendingInputUnsaved(typed.submissionId)).toBe(false)
+  expect(onDisk()).toEqual(['C', 'A', 'B'])
+})
+
+// Covers the move-wide hold: two clients run the same move at once and both fail on D, and the
+// saved order stays as it was. Bear H.'s finding 3 (review 6286623517). The other client starts
+// once this one has saved C, A and B and holds no lock, or, when this one holds a lock across its
+// whole move, while it fails on D; it stops before its own D save and goes on after this one has
+// rolled back.
+it('two overlapping moves that both fail leave the saved order as it was', async () => {
+  const items = saved('A', 'B', 'C', 'D')
+  const other = otherMover('/queue move 3 1', 4, 3) // C, A, B saved, D fails; it waits before its 4th lock
+  let state: string | undefined
+
+  const startOther = (ms: number) => {
+    if (state === undefined) {
+      other.start()
+      state = other.waitFor(ms)
+    }
+  }
+
+  let locks = 0
+  vi.mocked(linkSync).mockImplementation(((from: string, to: string) => {
+    if (to === lockFile() && locks === 3) {
+      startOther(30_000) // between C, A and B's locks and D's
+    }
+
+    real.linkSync(from, to)
+
+    if (to === lockFile()) {
+      locks += 1
+    }
+  }) as never)
+  failNth('rename', [4], () => startOther(500))
+
+  expect(move(items, '/queue move 3 1')).toMatch(/— queue kept$/)
+  other.go()
+  expect(await other.exited).toMatch(/— queue kept$/)
+  expect(onDisk()).toEqual(['A', 'B', 'C', 'D'])
+}, 60_000)
+
+// Covers journalHomes: one lock per journal directory, taken in directory order.
+it('a move takes one journal lock per journal directory, in directory order', () => {
+  const home = destination.profileHome
+  const row = (profileHome?: string): QueueItem => ({
+    createdAt: 1,
+    destination: { ...destination, profileHome: profileHome as string },
+    display: 'A',
+    submissionId: crypto.randomUUID(),
+    text: 'A'
+  })
+
+  vi.stubEnv('HERMES_HOME', home)
+
+  try {
+    // The default home (no profileHome) and the same home spelled out are one lock.
+    expect(journalHomes([row(), row(home), row(`${home}/`)]).map(directory)).toEqual([directory(home)])
+    // `${home}z` sorts before undefined as a raw string, but its directory sorts after this home's.
+    expect(journalHomes([row(`${home}z`), row()]).map(directory)).toEqual([directory(home), directory(`${home}z`)])
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})

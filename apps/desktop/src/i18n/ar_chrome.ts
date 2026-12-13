@@ -258,6 +258,7 @@ export const arChrome = {
       noColor: 'بلا لون',
       menuAddFolder: 'إضافة مجلد',
       menuSetActive: 'تعيين كنشط',
+      menuClearActive: 'إلغاء التعيين كنشط',
       menuDelete: 'حذف',
       reveal: 'إظهار في المجلد',
       copyPath: 'نسخ المسار',
@@ -408,6 +409,10 @@ export const arChrome = {
           : `بلغ ${provider} حد الاستخدام. يمكنك اختيار نموذج لما بعد إعادة الضبط من الآن.`,
       modelResets: (time: string) => `يعود ${time}`,
       modelLimitedTip: (time: string) => `بلغ هذا النموذج حده الخاص ويعود في ${time}. النماذج الأخرى هنا ما زالت تعمل.`,
+      allowanceUsed: (percent: string) => `${percent}٪ مستخدم`,
+      allowanceRemaining: (percent: string) => `${percent}٪ متبقٍ`,
+      modelShares: 'نسبة الاستخدام حسب النموذج',
+      usageUnavailable: 'الاستخدام غير متاح مؤقتًا',
       usageLeft: (percent: number, time: null | string) =>
         time ? `متبقٍ ${percent}% · يُعاد الضبط ${time}` : `متبقٍ ${percent}%`,
       poolAccounts: (count: number) => `عدد الحسابات: ${count}`,
@@ -475,10 +480,13 @@ export const arChrome = {
     },
     approvalMode: {
       perProfile: 'حسب الملف الشخصي',
-      perProfileDescription: 'يُضبط وضع الموافقة لكل ملف شخصي على حدة. افتح بوتًا أو ملفًا شخصيًا لتغيير وضعه.'
+      perProfileDescription: 'يُضبط وضع الموافقة لكل ملف شخصي على حدة. افتح بوتًا أو ملفًا شخصيًا لتغيير وضعه.',
+      unread: 'غير معروف',
+      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.'
     },
     statusbar: {
       unknown: 'غير معروف',
+      moreProjects: 'مشاريع أخرى',
       restart: 'إعادة تشغيل',
       update: 'تحديث',
       updateInProgress: 'التحديث جار',

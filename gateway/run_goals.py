@@ -58,7 +58,7 @@ class GatewayGoalsMixin:
         init on the loop thread and freezes the loop. The executor hop keeps the profile home
         override alive under multiplex; a failed warm-up is a bounded stall, never a crash."""
         try:
-            from hermes_cli.goals import _get_session_db as _warm_goals_db
+            from hermes_cli.goals.manager import _get_session_db as _warm_goals_db
 
             await self._run_in_executor_with_context(_warm_goals_db)
         except Exception as exc:
@@ -357,7 +357,8 @@ class GatewayGoalsMixin:
             return lambda sid: GoalManager(session_id=sid, default_max_turns=max_turns)
 
         mgr = await self._post_turn_manager(session_entry, "goal continuation", "goals", _load)
-        if mgr is None or not mgr.is_active():
+        # A goal paused waiting on the user is judged too: this reply may clear its blocker.
+        if mgr is None or not mgr.judges_after_turn():
             return
         if turn_received_at is not None and turn_received_at < mgr.state.created_at:
             return
@@ -570,7 +571,7 @@ class GatewayGoalsMixin:
         """
         from gateway.session_authorities import active_authority
         from gateway.session_viewer_automation import viewer_driven
-        from hermes_cli.goals import _get_session_db
+        from hermes_cli.goals.manager import _get_session_db
         from persistence.core.identity import SessionId
 
         store = getattr(self, "session_store", None)

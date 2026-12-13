@@ -431,7 +431,7 @@ export const frRedesign: RedesignOverlay = {
       fileReadMaxChars: 'Nombre maximal de caractères que l’agent peut lire dans une demande de fichier.',
       'approvals.mode': 'Comment l’agent gère les commandes nécessitant une approbation explicite.',
       'voice.voiceChatMode':
-        'chained : reconnaissance vocale → agent → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1) écoute et parle, et confie chaque vraie demande à l’agent — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
+        'chained : reconnaissance vocale → agent → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1.1) écoute et parle, et confie chaque vraie demande à l’agent — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
       'voice.gptLive.instructions':
         'Phrases supplémentaires pour la personnalité vocale en direct (ton, rythme, langue). L’agent conserve ses propres instructions système.',
       'display.personality': 'Style par défaut de l’assistant pour les nouvelles discussions.',
@@ -743,6 +743,9 @@ export const frRedesign: RedesignOverlay = {
     placeholderReconnecting: 'Reconnexion à l’agent…',
     voiceEngineChained: 'Reconnaissance vocale + voix de l’agent',
     voiceEngineLive: 'GPT-Live (duplex intégral, délègue à l’agent)',
+    voiceEngineGeminiLive: 'Gemini Live (duplex intégral, délègue à l’agent)',
+    voiceEngineGrokLive: 'Grok Voice (duplex intégral, délègue à l’agent)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (duplex intégral, délègue à l’agent)',
     commandDescs: {
       '/export': 'Exporter un agent (configuration, skills, thème) dans une archive partageable',
       '/import': 'Importer une archive d’agent partagée comme nouvel agent',

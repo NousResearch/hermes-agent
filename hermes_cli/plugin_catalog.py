@@ -22,7 +22,11 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -44,6 +48,7 @@ LIVE_CATALOG_TTL_SECONDS = 6 * 60 * 60
 LIVE_CATALOG_MAX_STALE_SECONDS = 24 * 60 * 60
 LIVE_CATALOG_FAILURE_TTL_SECONDS = 60.0
 _REQUEST_TIMEOUT = 5.0
+# One wall-clock budget for all redirects, response headers and the streamed body.
 _TOTAL_DOWNLOAD_TIMEOUT = 15.0
 # The published doc passed 2 MiB on 2026-11-09 (2,109,306 bytes for 1,268 entries, about 1.7 KB each), and a
 # client that refuses it silently installs its own in-tree pins and misses newer removals. 16 MiB leaves
@@ -152,6 +157,9 @@ class PluginCatalogEntry:
     known_issues: list[str] = field(default_factory=list)  # #124058: informational; drivers come from plugin-catalog/*.yaml
     # Maintainer-set: scanner findings reviewed at ``sha`` that stop counting toward the scan verdict there.
     reviewed_scan_findings: tuple[ReviewedScanFinding, ...] = ()
+    # Lookup-time, not catalog data: True when the live catalog could not be read and this entry is the
+    # copy shipped with the checkout (see ``plugins_cmd_catalog.stale_catalog_pin``).
+    shipped_fallback: bool = field(default=False, compare=False)
 
     @property
     def install_identifier(self) -> str:
@@ -493,6 +501,7 @@ async def _download_live_catalog(httpx: Any) -> bytes:
     import asyncio
 
     url = LIVE_CATALOG_URL
+    deadline = time.monotonic() + _TOTAL_DOWNLOAD_TIMEOUT
     # HTTPX resets its read timeout on each socket read, even inside a single response header.
     async with asyncio.timeout(_TOTAL_DOWNLOAD_TIMEOUT), httpx.AsyncClient(
         headers={"Accept-Encoding": "gzip"}, timeout=_REQUEST_TIMEOUT, follow_redirects=False,
@@ -506,14 +515,15 @@ async def _download_live_catalog(httpx: Any) -> bytes:
                     url = str(target)
                     continue
                 resp.raise_for_status()
-                return await _read_capped(resp)
+                return await _read_capped(resp, deadline)
     raise ValueError("live catalog: too many redirects")
 
 
-async def _read_capped(resp: Any) -> bytes:
-    """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory.
+async def _read_capped(resp: Any, deadline: float) -> bytes:
+    """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory, and
+    give up once ``time.monotonic()`` passes *deadline*.
 
-    httpx's own decoder (``iter_bytes``) inflates each wire chunk whole and chains stacked
+    httpx's own decoder (``aiter_bytes``) inflates each wire chunk whole and chains stacked
     encodings, so a 64 KB gzip chunk could expand to 64 MiB before any size check. The raw bytes are
     inflated here with a ``max_length`` bound instead; only ``identity`` and one ``gzip`` layer (all
     we ask for) are accepted."""
@@ -534,6 +544,9 @@ async def _read_capped(resp: Any) -> bytes:
             chunk = inflate.unconsumed_tail
         if len(body) > _MAX_LIVE_BYTES or raw_len > _MAX_LIVE_BYTES:
             raise ValueError("live catalog payload too large")
+        # Buffered chunks can be consumed without yielding to the asyncio timeout.
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"live catalog download exceeded {_TOTAL_DOWNLOAD_TIMEOUT:g}s")
     if inflate is not None and not inflate.eof:
         raise ValueError("live catalog: truncated gzip body")
     return bytes(body)
@@ -703,12 +716,37 @@ def load_catalog_cached(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[l
     return entries_from_live_payload(data)
 
 
+# One snapshot for the kill list, pin checks and re-pins in a manual operation.
+# Resolve lazily: a check without catalog installs needs no network request.
+_update_catalog: ContextVar[Callable[[], Optional[dict[str, Any]]] | None] = ContextVar(
+    "plugin_update_catalog", default=None)
+
+
+@contextmanager
+def refresh_catalog_once() -> Iterator[None]:
+    """Nested updates share the batch's first fetch, including its offline fallback."""
+    if _update_catalog.get() is not None:
+        yield
+        return
+    token = _update_catalog.set(cache(lambda: fetch_live_catalog(force=True)))
+    try:
+        yield
+    finally:
+        _update_catalog.reset(token)
+
+
+def _catalog_payload() -> Optional[dict[str, Any]]:
+    return (_update_catalog.get() or fetch_live_catalog)()
+
+
 def load_catalog_live() -> list[PluginCatalogEntry]:
     """Entries from the live (or cached) catalog, else the in-tree catalog. When both name an entry at
     different pins the NEWER source supplies it — right after ``hermes update`` bumps an in-tree pin,
     a cache fetched before the bump must not re-install the old one (see :func:`_prefer_in_tree_entry`)."""
-    merged = entries_from_live_payload(fetch_live_catalog())
-    return merged if merged is not None else load_catalog()
+    merged = entries_from_live_payload(_catalog_payload())
+    if merged is not None:
+        return merged
+    return [dataclasses.replace(e, shipped_fallback=True) for e in load_catalog()]
 
 
 # Curated display fields a published doc older than the field does not carry. ``generated_at`` is the
@@ -726,7 +764,7 @@ def _with_curated_fields(live: PluginCatalogEntry, tree: Optional[PluginCatalogE
 
 
 def live_removed_list() -> list[RemovedEntry]:
-    data = fetch_live_catalog()
+    data = _catalog_payload()
     return _removed_from_list(data.get("removed")) if data else []
 
 

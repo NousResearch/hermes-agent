@@ -747,6 +747,9 @@ export const deRedesign: RedesignOverlay = {
     ],
     voiceEngineChained: 'Sprache-zu-Text + Agenten-Stimme',
     voiceEngineLive: 'GPT-Live (Vollduplex, delegiert an den Agenten)',
+    voiceEngineGeminiLive: 'Gemini Live (Vollduplex, delegiert an den Agenten)',
+    voiceEngineGrokLive: 'Grok Voice (Vollduplex, delegiert an den Agenten)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (Vollduplex, delegiert an den Agenten)',
     attachUrlDesc: 'Der Agent ruft die Seite ab und fügt sie als Kontext für diesen Turn hinzu.',
     queueDroppedBody:
       'Dieser Hintergrund-Eintrag wurde verworfen, da sein Chat nach wiederholten Versuchen nicht fortgesetzt werden konnte. Die übrige Warteschlange ist unverändert.',

@@ -88,7 +88,7 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
             "With auto-update on, the gateway's update check (every plugins.auto_update_check_hours) "
             "applies the catalog and tracked Git updates `hermes plugins update` would apply, through the "
             "same security scan. Updated code loads in new sessions; a widened catalog pin or new "
-            "capabilities are never accepted unattended. Off by default."))
+            "capabilities are never accepted unattended. On by default; `off` turns it off."))
     plugins_auto.add_argument("state", nargs="?", choices=["on", "off"], help="Omit to show the current setting")
 
     plugins_adopt = plugins_subparsers.add_parser(

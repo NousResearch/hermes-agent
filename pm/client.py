@@ -192,9 +192,20 @@ def _exchange(process, message, *, callbacks, pause_event):
 
     def send(data):
         with write_lock:
+            if writer.closed:
+                return
             cancelled = pause_event is not None and pause_event.is_set()
-            writer.write(json.dumps({"id": request_id, "cancel": cancelled, **data}) + "\n")
-            writer.flush()
+            try:
+                writer.write(json.dumps({"id": request_id, "cancel": cancelled, **data}) + "\n")
+                writer.flush()
+            except OSError:
+                # The worker is gone (it can die before reading its request): the read loop reports
+                # that as the transport failure, as when its death shows at the read. Close the pipe
+                # now so no later close re-flushes the stuck bytes into another BrokenPipeError.
+                try:
+                    writer.close()
+                except OSError:
+                    pass
 
     def watch_pause():
         assert pause_event is not None

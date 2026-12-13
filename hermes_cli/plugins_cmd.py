@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, NoReturn, Optional
 
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
+from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import _child_dict
 from hermes_cli.plugins_manifest import package_manifest_version
@@ -1025,7 +1026,11 @@ def _plugin_status(name: str, enabled: set, disabled: set, key: str = "", *, sou
 
 # memory.provider ("" = built-in) and context.engine config accessors.
 _get_current_memory_provider = functools.partial(_config_str, "memory", "provider", default="")
-_get_current_context_engine = functools.partial(_config_str, "context", "engine", default="compressor")
+def _get_current_context_engine() -> str:
+    """``context.engine`` as the loader takes it: the legacy ``default`` placeholder reads as the built-in."""
+    return normalize_engine_name(_config_str("context", "engine", default="compressor"))
+
+
 _save_memory_provider = functools.partial(_write_config_value, "memory", "provider")
 _save_context_engine = functools.partial(_write_config_value, "context", "engine")
 

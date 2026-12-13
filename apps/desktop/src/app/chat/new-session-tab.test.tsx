@@ -286,4 +286,18 @@ describe('an agent card "+" that stacks a tab', () => {
 
     expect(creates().map(call => call[1])).toEqual([NEW.profile, NEW.profile, OLD.profile])
   })
+
+  it('never latches a project "+": each click carries its own armed project claim', async () => {
+    holdCreates()
+    const openNewSessionTile = mountPlusActions()
+    const project = { claimPendingProject: true, profile: NEW.profile, route: NEW }
+
+    openNewSessionTabFor(openNewSessionTile, project)
+    await flush()
+    openNewSessionTabFor(openNewSessionTile, project)
+    await flush()
+
+    expect(creates()).toHaveLength(2)
+    expect($pendingNewSessionTabs.get().size).toBe(0)
+  })
 })

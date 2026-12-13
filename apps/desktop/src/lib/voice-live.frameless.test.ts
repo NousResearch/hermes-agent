@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { useVoiceLiveConversation } from '@/app/chat/composer/hooks/use-voice-live-conversation'
 
 import { type LiveTranscriptFragment, type VoiceLiveHandlers, VoiceLiveSession } from './voice-live'
 
@@ -33,7 +36,7 @@ const FRAMES = {
   }
 }
 
-async function connected(protocol: string | undefined, own: Partial<VoiceLiveHandlers> = {}) {
+function mockPeer(protocol: string | undefined) {
   const sent: Record<string, unknown>[] = []
   const listeners: Record<string, (event: { data: string }) => void> = {}
 
@@ -41,12 +44,14 @@ async function connected(protocol: string | undefined, own: Partial<VoiceLiveHan
     addEventListener: (type: string, listener: (event: { data: string }) => void) => {
       listeners[type] = listener
     },
+    close: vi.fn(),
     readyState: 'open' as const,
     send: (raw: string) => sent.push(JSON.parse(raw))
   }
 
   const PeerConnection = class {
     addEventListener = () => undefined
+    close = vi.fn()
     connectionState = 'new'
     createDataChannel = () => channel
     createOffer = async () => ({})
@@ -59,7 +64,7 @@ async function connected(protocol: string | undefined, own: Partial<VoiceLiveHan
   Object.defineProperty(globalThis, 'RTCPeerConnection', { configurable: true, value: PeerConnection })
   Object.defineProperty(window.navigator, 'mediaDevices', {
     configurable: true,
-    value: { getUserMedia: async () => ({ getAudioTracks: () => [] }) }
+    value: { getUserMedia: async () => ({ getAudioTracks: () => [], getTracks: () => [] }) }
   })
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
@@ -73,14 +78,22 @@ async function connected(protocol: string | undefined, own: Partial<VoiceLiveHan
     }
   })
 
+  const receive = (frame: unknown) => listeners.message({ data: JSON.stringify(frame) })
+
+  return { receive, sent }
+}
+
+async function connected(protocol: string | undefined, own: Partial<VoiceLiveHandlers> = {}) {
+  const { receive, sent } = mockPeer(protocol)
   const session = new VoiceLiveSession({ onClosed: () => undefined, onDelegation: () => undefined, onError: () => undefined, ...own })
   await session.start([])
-  const receive = (frame: unknown) => listeners.message({ data: JSON.stringify(frame) })
 
   return { receive, sent, session }
 }
 
 afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
   Reflect.deleteProperty(window, 'hermesDesktop')
   Reflect.deleteProperty(globalThis, 'RTCPeerConnection')
   Reflect.deleteProperty(window.navigator, 'mediaDevices')
@@ -98,6 +111,64 @@ describe('GPT-Live on the ChatGPT sign-in (frameless bidi)', () => {
       { speaker: 'user', startMs: 7400, text: ' Hey' },
       { speaker: 'assistant', startMs: 12200, text: ' Sure,' }
     ])
+  })
+
+  it.each(['missing', 'late'])('checks for a %s transcript tail before submitting to Hermes', async timing => {
+    vi.useFakeTimers()
+    const { receive, sent } = mockPeer('frameless_bidi')
+    const onSubmit = vi.fn()
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: false,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        mode: 'gpt-live',
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => []
+      })
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+
+    const first = 'Dime qué día es el 14 de diciembre.'
+    const last = ' Usa solo la fecha, no mi agenda.'
+    const say = (text: string) => receive({ ...FRAMES.user, item: { ...FRAMES.user.item, text } })
+    const handoff = (id: string, text: string) =>
+      receive({
+        ...FRAMES.delegation,
+        item: { ...FRAMES.delegation.item, id, content: [{ type: 'input_text', text }] }
+      })
+
+    await act(async () => {
+      say(first)
+      handoff('one', first + last)
+      if (timing === 'late') {
+        await vi.advanceTimersByTimeAsync(500)
+        say(last)
+      }
+      await vi.advanceTimersByTimeAsync(2500)
+    })
+
+    if (timing === 'missing') {
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(sent).toContainEqual(
+        expect.objectContaining({
+          channel: 'speakable',
+          content: [expect.objectContaining({ text: expect.stringMatching(/repeat/i) })],
+          delegation_item_id: 'one'
+        })
+      )
+      await act(async () => {
+        say(first + last)
+        handoff('two', 'Check the day of the week.') // A paraphrase must not replace or block user words.
+        await vi.advanceTimersByTimeAsync(2500)
+      })
+    }
+
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(onSubmit.mock.calls[0][0]).toBe(first + last)
   })
 
   it('answers a hand-off on its delegation item, and never sends a session.*.append', async () => {

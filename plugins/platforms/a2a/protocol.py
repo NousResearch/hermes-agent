@@ -317,7 +317,15 @@ class Metrics:
     _COUNTERS = ("inbound_total", "outbound_total", "streams_started", "push_sent", "push_failed",
                  "tasks_completed", "tasks_failed", "anti_loop_triggers", "rate_limit_triggers",
                  "a2a_sessions_expired_total", "a2a_sessions_purged_total",
-                 "a2a_sessions_orphaned_total")
+                 "a2a_sessions_orphaned_total",
+                 # ADR-002 (grants + memory): counted per peer here, detailed in ``per_peer``.
+                 "a2a_grants_denied_total", "a2a_memory_searches_total",
+                 "a2a_memory_search_errors_total", "a2a_memory_search_truncated_total")
+
+    #: Per-peer detail is JSON-only: peer names are not a fixed set, so a ``peer`` label would make
+    #: the Prometheus cardinality unbounded. Bounded to the 64 least-recently-evicted identities.
+    _PER_PEER_KEYS = ("searches", "hits", "denied", "errors")
+    _PER_PEER_MAX = 64
 
     def __init__(self) -> None:
         for name in self._COUNTERS:
@@ -331,6 +339,30 @@ class Metrics:
         self.forwards_active = 0
         self.forwards_queued = 0
         self.forwards_rejected = 0
+        # JSON-only per-peer detail (ADR-002): {identity: {searches, hits, denied, errors}}, bounded
+        # and least-recently-seen evicted. Never a Prometheus label.
+        self.per_peer: OrderedDict[str, dict[str, int]] = OrderedDict()
+        self._per_peer_lock = threading.Lock()
+
+    def per_peer_incr(self, identity: str, key: str, n: int = 1) -> None:
+        """Bump one per-peer field for *identity* (bounded, least-recently-seen evicted).
+
+        The identity is the authenticated peer, which for a shared ``A2A_BEARER_TOKEN`` is an
+        address — so this map is detail for an operator reading ``/metrics`` as JSON, and the
+        aggregate ``a2a_*_total`` counters are what a scrape graphs.
+        """
+        name = (str(identity or "").strip() or "-")[:200]
+        with self._per_peer_lock:
+            row = self.per_peer.pop(name, None)  # pop + re-insert keeps the map in MRU order
+            row = dict.fromkeys(self._PER_PEER_KEYS, 0) if row is None else row
+            row[key] = int(row.get(key, 0)) + int(n)
+            self.per_peer[name] = row
+            while len(self.per_peer) > self._PER_PEER_MAX:
+                self.per_peer.popitem(last=False)
+
+    def per_peer_snapshot(self) -> dict[str, dict[str, int]]:
+        with self._per_peer_lock:
+            return {name: dict(row) for name, row in self.per_peer.items()}
 
     def record_latency(self, seconds: float) -> None:
         self._latencies.append(seconds)
@@ -346,7 +378,9 @@ class Metrics:
                 "a2a_sessions_idle": self.sessions_idle,
                 "a2a_forwards_active": self.forwards_active,
                 "a2a_forwards_queued": self.forwards_queued,
-                "a2a_forwards_rejected": self.forwards_rejected}
+                "a2a_forwards_rejected": self.forwards_rejected,
+                # JSON-only detail (ADR-002): a mapping, so ``prometheus_exposition`` skips it.
+                "per_peer": self.per_peer_snapshot()}
 
 
 metrics = Metrics()
@@ -373,6 +407,11 @@ _METRIC_HELP = {
     "a2a_sessions_active_ephemeral": "Open ephemeral delegation sessions.",
     "a2a_sessions_active_continual": "Open continual delegation sessions.",
     "a2a_sessions_idle": "Open delegation sessions with no turn in flight.",
+    "a2a_grants_denied_total": "Requests that resolved to a route the peer identity is not granted.",
+    "a2a_memory_searches_total": "hermes.memory.search calls served.",
+    "a2a_memory_search_errors_total": "Memory-search backend timeouts/errors folded into a shorter result.",
+    "a2a_memory_search_truncated_total": "Memory searches whose result hit a cap.",
+    "per_peer": "JSON-only per-identity detail (searches, hits, denied, errors); not a metric.",
 }
 
 
@@ -401,9 +440,14 @@ def prometheus_exposition(snapshot: dict[str, Any], prefix: str = "a2a_") -> str
     publishing them as gauges would make every ``rate()``/``increase()`` rule lie. The name is
     ``a2a_`` + the snapshot key, except keys that already carry the prefix, so
     ``inbound_total`` becomes ``a2a_inbound_total`` and ``a2a_sessions_idle`` stays as it is.
+
+    Non-scalar snapshot values are skipped: ``per_peer`` is a per-identity map (JSON-only detail,
+    with unbounded cardinality if it were labelled), and a text line cannot carry it.
     """
     lines: list[str] = []
     for key, value in snapshot.items():
+        if isinstance(value, (dict, list, tuple, set, frozenset)):
+            continue
         name = key if key.startswith(prefix) else prefix + key
         kind = "counter" if (key in Metrics._COUNTERS or key.endswith("_total")) else "gauge"
         lines.append(f"# HELP {name} {_METRIC_HELP.get(key, 'A2A adapter metric.')}")

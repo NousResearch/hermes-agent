@@ -44,3 +44,35 @@ def test_token_listener_keeps_serving_any_host(monkeypatch):
     health, resp = asyncio.run(run())
     assert health["status"] == "ok"
     assert resp["result"]["status"]["state"] == "TASK_STATE_COMPLETED"
+
+
+def test_grants_are_not_evaluated_without_a_token(monkeypatch):
+    """ADR-002 load rule 5, through the real server: with no token the socket is the credential.
+
+    The config below grants this very identity NOTHING — ``default_grants: []`` plus an explicit
+    empty grant for ``ip:127.0.0.1`` — yet every route must stay reachable, because grants are not
+    consulted at all on a localhost-only listener.
+    """
+    monkeypatch.delenv("A2A_BEARER_TOKEN", raising=False)
+    monkeypatch.delenv("A2A_PEER_TOKENS", raising=False)
+    adapter, base = _make_live_adapter(monkeypatch, extra={
+        "agents": {"dev": {"profile": "default"}},
+        "default_grants": [],
+        "peers": {"ip:127.0.0.1": {"agents": []}},
+    })
+
+    async def run():
+        assert await adapter.connect() is True
+        try:
+            listed = await asyncio.to_thread(_get_json, base + "/", None)
+            card = await asyncio.to_thread(_get_json, base + "/dev/.well-known/agent-card.json", None)
+            resp = await asyncio.to_thread(_post_json, base + "/dev/", _send_body("hello"), None)
+            return listed, card, resp
+        finally:
+            await adapter.disconnect()
+
+    listed, card, resp = asyncio.run(run())
+    assert {agent["slug"] for agent in listed["served_agents"]} == {"default", "dev"}
+    assert card["name"]  # the route's own card, not a 404 and not the root card
+    assert resp["result"]["status"]["state"] == "TASK_STATE_COMPLETED"
+    assert adapter._grants.describe().endswith("localhost_only=True")

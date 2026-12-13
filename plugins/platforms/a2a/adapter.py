@@ -30,7 +30,7 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.config import Platform
 from gateway.platforms._shared import coerce_port as _to_int, get_scoped_secret as _get_scoped_secret
 
-from . import protocol, security, sessions
+from . import grants, protocol, security, sessions
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +84,8 @@ _METHOD_TABLE = (
     ("_rpc_session_open", "hermes.session.open"),
     ("_rpc_session_close", "hermes.session.close"),
     ("_rpc_session_list", "hermes.session.list"),
+    # Read-only cross-profile memory (ADR-002 §3); served on any granted route.
+    ("_rpc_memory_search", "hermes.memory.search"),
 )
 # JSON-RPC method -> (adapter handler name, is_v1)
 _METHODS: dict[str, tuple[str, bool]] = {
@@ -288,6 +290,32 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _is_agent_surface(self) -> bool:
+        """Does this path address a real agent surface (the root, ``/health``, ``/metrics``, a card)?
+
+        Resolved against the **full** served table, so the answer does not depend on what this
+        caller may see; it separates a denial (a surface that exists and is not granted) from a
+        plain 404 for a path nobody serves, which must not inflate the denial counter.
+        """
+        path = urllib.parse.urlsplit(self.path or "/").path or "/"
+        served = self.adapter._match_path(self.adapter._agents, path)
+        return served["subpath"].rstrip("/") in ("", "/health", "/metrics",
+                                                 "/.well-known/agent.json", "/.well-known/agent-card.json")
+
+    def _note_grant_denial(self, identity: str, method: str) -> None:
+        """Count and audit one request that resolved to a route this identity is not granted.
+
+        Two surfaces, one call: the ``a2a_grants_denied_total`` counter plus the JSON-only
+        per-peer map (``grants.record_denial``), and one ``grant`` line in
+        ``~/.hermes/a2a_audit.jsonl``. The audit line names the slug the caller *asked for*
+        (resolved against the full table, so an operator can see the real target); the peer only
+        ever sees ``method not found``.
+        """
+        agent = self.adapter._requested_slug(self.path)
+        grants.record_denial(identity)
+        security.audit("grant", identity or "anonymous", "",
+                       f"denied agent={agent} method={method} path={self.path}")
+
     def log_message(self, format, *args):
         logger.debug("A2A http: " + format, *args)  # silence the default stderr access log
 
@@ -353,27 +381,61 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         adapter = self.adapter
-        route = adapter._route_for_path(self.path)
-        agent = route["agent"]
-        subpath = route["subpath"].rstrip("/") or "/"
-        public_url = self._request_public_url() or None
-        if subpath in ("/.well-known/agent.json", "/.well-known/agent-card.json"):
-            return self._json(200, adapter._build_card(public_url, agent=agent))
-        if subpath == "/metrics":
+        # Identity comes from the credential (or the socket in localhost-only mode); grants are
+        # resolved against it for every route below (ADR-002).
+        identity = adapter._security_context.authenticate(self.headers.get("Authorization"), self._client_ip())
+        raw_path = urllib.parse.urlsplit(self.path or "/").path or "/"
+        # /metrics answers unscoped for every caller, matched on the RAW path before routing: a
+        # counter snapshot carries no agent topology. Its per-agent spelling (/apollo/metrics) is an
+        # ordinary route and is gated like everything else.
+        if raw_path == "/metrics":
             # A scraper cannot read JSON: serve Prometheus text when the client asks for it
             # (Accept: text/plain / application/openmetrics-text, or ?format=prometheus) and
             # the JSON snapshot otherwise, so nothing that reads this endpoint today changes.
             if self._wants_text_exposition():
                 return self._text(200, protocol.prometheus_exposition(protocol.metrics.snapshot()))
             return self._json(200, protocol.metrics.snapshot())
+        public_url = self._request_public_url() or None
+        route = adapter._route_for_path(self.path, identity)
+        agent = route["agent"]
+        subpath = route["subpath"].rstrip("/") or "/"
+        if agent is None:
+            # The status/discovery front door is answered for every caller (like /metrics): it is
+            # not an agent route and discloses only the caller's own granted view. Every *agent*
+            # route — the root card, root RPCs — answers not found (ADR-002 §c).
+            if subpath in ("/", "/health"):
+                return self._json(200, self._status_payload(identity, None, public_url))
+            # A route this credential is not granted is a route this server does not serve on this
+            # connection: byte-identical to a path that does not exist (ADR-002 §c). In particular
+            # an ungranted /.well-known/agent-card.json is a 404, never the root card.
+            # A card or metrics read on a route this peer is not granted is a real denial, counted
+            # and audited; a path that merely 404s is not (the counter must not become a bot-traffic
+            # meter). The front door above is discovery, so it is neither.
+            if self._is_agent_surface():
+                self._note_grant_denial(identity, "GET")
+            return self._json(404, {"error": "not found"})
+        if subpath in ("/.well-known/agent.json", "/.well-known/agent-card.json"):
+            return self._json(200, adapter._build_card(public_url, agent=agent))
+        if subpath == "/metrics":
+            # Per-agent spelling: served, so gated like any other route on this prefix.
+            if self._wants_text_exposition():
+                return self._text(200, protocol.prometheus_exposition(protocol.metrics.snapshot()))
+            return self._json(200, protocol.metrics.snapshot())
         if subpath not in ("/", "/health"):
             return self._json(404, {"error": "not found"})
-        payload = {"status": "ok", "agent": agent.get("name") or adapter.agent_name}
-        # Agent Cards are public; profile/tenant topology is not leaked on remote unauthenticated GETs.
-        sec = adapter._security_context
-        if sec.localhost_only() or sec.authenticate(self.headers.get("Authorization"), self._client_ip()) is not None:
-            payload["served_agents"] = adapter._served_agent_summary(public_url=public_url)
-        self._json(200, payload)
+        self._json(200, self._status_payload(identity, agent, public_url))
+
+    def _status_payload(self, identity: Optional[str], agent: Optional[dict], public_url: Optional[str]) -> dict:
+        """The ``GET /`` and ``GET /health`` body: liveness plus the caller's own served agents.
+
+        Agent Cards are public; profile/tenant topology is not leaked on remote unauthenticated
+        GETs, and with ADR-002 the list is the caller's granted view — never the whole table.
+        """
+        adapter = self.adapter
+        payload = {"status": "ok", "agent": (agent or {}).get("name") or adapter.agent_name}
+        if adapter._security_context.localhost_only() or identity is not None:
+            payload["served_agents"] = adapter._served_agent_summary(public_url=public_url, identity=identity or "")
+        return payload
 
     def do_POST(self):
         adapter = self.adapter
@@ -395,7 +457,7 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
         req_id, method = req.get("id"), str(req.get("method", ""))
         params = req["params"] if req.get("params") is not None else {}
         version = (self.headers.get("A2A-Version") or "").strip()
-        route = adapter._route_for_request(self.path, params) if isinstance(params, dict) else {}
+        route = adapter._route_for_request(self.path, params, identity) if isinstance(params, dict) else {}
         handler_name, is_v1 = _METHODS.get(method, ("", False))
         # Ordered, lazily-evaluated checks -> (http status, error code, message); first failure wins
         # (the rate limiter must not be consulted for requests rejected before it).
@@ -405,7 +467,6 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
             (lambda: route.get("error"), 400, protocol.ERR_INVALID_PARAMS, route.get("error")),
             (lambda: not adapter._rate_limiter.allow(identity), 429, protocol.ERR_RATE_LIMITED, "rate limit exceeded"),
             (lambda: not adapter._security_context.is_trusted_peer(identity), 403, protocol.ERR_UNTRUSTED_PEER, f"peer '{identity}' not trusted"),
-            (lambda: not handler_name, 200, protocol.ERR_METHOD_NOT_FOUND, f"method not found: {method}"),
         )
         for failed, http, code, msg in checks:
             if failed():
@@ -413,12 +474,24 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
                     protocol.metrics.rate_limit_triggers += 1
                 return self._error(http, req_id, code, msg)
         agent = route["agent"]
+        # ADR-002 grant gate: sits after trust and before method dispatch, so a granted route
+        # reaches every method it serves while an ungranted one reaches none — and answers exactly
+        # what a method this server does not serve answers at that path (-32601 at HTTP 200).
+        # Rate limiting stays ahead of it, so a denied peer spends budget like any other peer.
+        if agent is None:
+            self._note_grant_denial(identity, method)
+            return self._error(200, req_id, protocol.ERR_METHOD_NOT_FOUND, f"method not found: {method}")
+        if not handler_name:
+            return self._error(200, req_id, protocol.ERR_METHOD_NOT_FOUND, f"method not found: {method}")
         if handler_name == "_rpc_message_send":
             self._json(200, adapter._rpc_message_send(req_id, params, identity, agent=agent, v1_response=is_v1))
         elif handler_name == "_rpc_message_stream":
             adapter._rpc_message_stream(self, req_id, params, identity, agent=agent)
         elif handler_name == "_rpc_tasks_subscribe":
             adapter._rpc_tasks_subscribe(self, req_id, params, agent=agent, peer=identity)
+        elif handler_name == "_rpc_memory_search":
+            # Any granted route answers; the request's own `agents` scopes the search (ADR-002 §3).
+            self._json(200, adapter._rpc_memory_search(req_id, params, agent=agent, peer=identity))
         elif handler_name.startswith(("_rpc_tasks_", "_rpc_session_", "_rpc_push_config_")):
             # Task, session, and push-config reads are scoped to the authenticated peer — never to
             # the body. A push config is per (task, peer): a task id alone is not a capability.
@@ -438,7 +511,10 @@ class A2AAdapter(BasePlatformAdapter):
         # (advertised_toolsets has the same env-leak shape but is left unscoped here — see the "Scope note"
         # in this fix's PR description: open PR #98937 is actively rewriting this field's None-vs-empty-list
         # semantics.)
-        self._security_context = security.A2ASecurityContext.capture()
+        self._security_context = security.A2ASecurityContext.capture(extra=extra)
+        # ADR-002: the grant table is captured with the security context (once, at construction) —
+        # a peer's granted set IS its view of the served-agent table, so every surface reads this.
+        self._grants = self._security_context.grants
         _port_env = _get_scoped_secret("A2A_PORT")
         self.port = int(_port_env or extra.get("port", _DEFAULT_PORT))
         self.host = self._security_context.resolve_bind_host()
@@ -690,6 +766,8 @@ class A2AAdapter(BasePlatformAdapter):
         self._mark_connected()
         logger.info("A2A: serving Agent Card + JSON-RPC on http://%s:%s (%s) as %r; %d routed agent(s)", self.host, self.port,
                     "localhost-only" if self._security_context.localhost_only() else "REMOTE (bearer auth)", self.agent_name, len(self._agents))
+        # ADR-002: the grant mode is never a guess in a log review (one line, from the table itself).
+        logger.info("%s", self._grants.describe())
         sec = self._security_context
         if sec.dispatch_fails_closed():
             logger.error("A2A: exposed on non-loopback bind %s with no A2A_TRUSTED_PEERS; every dispatch will be refused (403). "
@@ -836,40 +914,71 @@ class A2AAdapter(BasePlatformAdapter):
         host = f"[{self.host}]" if ":" in self.host else self.host  # IPv6 literal
         return (public_url or "").strip() or f"http://{host}:{self.port}/"
 
-    def _served_agent_summary(self, public_url: Optional[str] = None) -> list[dict]:
+    def _served_agent_summary(self, public_url: Optional[str] = None, *, identity: Optional[str] = "") -> list[dict]:
         """Served agents as advertised on an authenticated GET / (ADR-001 / client dependency).
 
         ``description`` and ``capabilities`` are additive: the agent's own description and
         advertised toolsets, or the profile's description, or ``""``/``[]``. A peer needs them to
         pick a route without guessing from a slug.
+
+        ADR-002: this is the caller's **granted** view, never the whole table — a peer cannot
+        enumerate what it may not use, which is also what makes this the client's ``hermes_agents``.
         """
+        view = self._grants.view(identity or "", self._agents)
         base = self._base_url(public_url)
         return [{"slug": a["slug"] or "default", "name": a.get("name"), "url": _join_url(base, a.get("path", "")),
                  "tenant": a.get("tenant") or None, "profile": a.get("profile"), "local": bool(a.get("local")),
                  "description": str(a.get("description") or ""),
                  "capabilities": [str(c) for c in (a.get("advertised_toolsets") or [])]}
-                for a in self._agents.values()]
+                for a in view.values()]
 
-    def _route_for_path(self, raw_path: str) -> dict:
-        path = urllib.parse.urlsplit(raw_path or "/").path or "/"
-        # Longest prefix wins. Default/root agent is the fallback.
-        for agent in sorted(self._agents.values(), key=lambda a: len(a.get("path", "")), reverse=True):
+    @staticmethod
+    def _match_path(agents: dict[str, dict], path: str) -> dict:
+        """Longest served prefix wins; the root agent is the fallback (``None`` when it is absent).
+
+        ``agents`` is the *view* the caller may use, so "not granted" and "not served" resolve to
+        the same ``{"agent": None}`` — the caller cannot tell them apart.
+        """
+        for agent in sorted(agents.values(), key=lambda a: len(a.get("path", "")), reverse=True):
             if (prefix := agent.get("path", "") or "") and (path == prefix or path.startswith(prefix + "/")):
                 return {"agent": agent, "subpath": path[len(prefix):] or "/"}
-        return {"agent": self._agents[""], "subpath": path}
+        return {"agent": agents.get(""), "subpath": path}
 
-    def _route_for_request(self, raw_path: str, params: dict) -> dict:
-        route = self._route_for_path(raw_path)
+    def _route_for_path(self, raw_path: str, identity: Optional[str] = "") -> dict:
+        """Route a path against the caller's granted view (ADR-002 §b: one gate, at routing).
+
+        ``identity`` defaults to an anonymous caller, which in token mode is granted only
+        ``default_grants``; in localhost-only mode the view is the whole table, as before.
+        """
+        path = urllib.parse.urlsplit(raw_path or "/").path or "/"
+        return self._match_path(self._grants.view(identity or "", self._agents), path)
+
+    def _route_for_request(self, raw_path: str, params: dict, identity: Optional[str] = "") -> dict:
+        route = self._route_for_path(raw_path, identity)
         agent = route["agent"]
+        view = self._grants.view(identity or "", self._agents)
         tenant = str((params or {}).get("tenant") or "")
-        # If no URL prefix chose a non-default agent, allow v1.0 tenant routing.
-        if agent.get("slug") == "" and tenant and (matches := [a for a in self._agents.values() if a.get("tenant") == tenant]):
+        # If no URL prefix chose a non-default agent, allow v1.0 tenant routing — over the granted
+        # view only: a tenant belonging to an ungranted agent is not a match, and is not disclosed
+        # as a mismatch either.
+        if agent is not None and agent.get("slug") == "" and tenant and (
+                matches := [a for a in view.values() if a.get("tenant") == tenant]):
             agent = matches[0]
             route = {"agent": agent, "subpath": route["subpath"]}
-        expected = str(agent.get("tenant") or "")
+        expected = str((agent or {}).get("tenant") or "")
         if tenant and expected and tenant != expected:
             return {"error": f"tenant {tenant!r} does not match routed agent {agent.get('slug') or 'default'}"}
         return route
+
+    def _requested_slug(self, raw_path: str) -> str:
+        """The slug a gated path *named*, resolved against the full table — for the audit line only.
+
+        The peer is answered ``method not found``; the operator's ``a2a_audit.jsonl`` still learns
+        which route was attempted, or a denial would be unattributable.
+        """
+        path = urllib.parse.urlsplit(raw_path or "/").path or "/"
+        agent = self._match_path(self._agents, path)["agent"] or {}
+        return str(agent.get("slug") or "default")
 
     def _build_card(self, public_url: Optional[str] = None, agent: Optional[dict] = None) -> dict:
         # Per-request public URL beats the bind host so peers behind a reverse proxy can call back.
@@ -1165,6 +1274,12 @@ class A2AAdapter(BasePlatformAdapter):
         (agent, tenant, peer, contextId) identity, so two peers sharing a legacy id never meet
         there either. Only this process needs the owner-scoped spelling (see ``_prepare_task``).
         """
+        # ADR-002 belt and braces: the route is already gated, but this is the one function that
+        # crosses a profile boundary, so it re-checks the grant in its own refusal style.
+        if not self._grants.is_granted(peer, str(agent.get("slug") or "")):
+            logger.warning("A2A: refusing to forward to %r for %r — route not granted",
+                           agent.get("slug") or "default", peer)
+            return "[route unavailable]", protocol.STATE_FAILED
         from gateway.session_a2a import forward_to_owner
         profile = str(agent.get("profile") or agent.get("slug") or "").strip()
         home = _profile_home(profile)
@@ -1575,6 +1690,20 @@ class A2AAdapter(BasePlatformAdapter):
              "expiresAt": sessions.iso(r["expires_at"])}
             for r in rows], "nextPageToken": str(next_offset) if next_offset else "",
             "totalSize": total})
+
+    def _rpc_memory_search(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
+        """``hermes.memory.search``: read-only cross-profile memory (ADR-002 §3).
+
+        Served on **any granted route** — the route does not scope the search, the request's
+        ``agents`` does. ``memory_rpc`` owns the search itself; a grants-only build (no
+        ``memory_rpc`` module) answers exactly what this server answers for any method it does not
+        serve, so the surface never advertises what the build cannot do.
+        """
+        try:
+            from . import memory_rpc
+        except ImportError:  # grants-only build
+            return _err(req_id, protocol.ERR_METHOD_NOT_FOUND, "method not found: hermes.memory.search")
+        return memory_rpc.handle(self, req_id, params, peer=peer, agent=agent)
 
     def _register_inline_push(self, task_id: str, params: dict, agent: Optional[dict] = None,
                               peer: str = "") -> None:

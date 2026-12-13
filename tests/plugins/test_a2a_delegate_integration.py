@@ -29,6 +29,8 @@ import json
 import os
 import sys
 import threading
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -76,6 +78,8 @@ _ENV = (
     "A2A_SESSION_RETENTION_CONTINUAL", "A2A_SESSION_IDEMPOTENCY_WINDOW",
     "A2A_SESSION_REQUIRE_SERVER_HANDLES", "A2A_SESSION_SWEEP_INTERVAL", "A2A_REPLY_TIMEOUT",
     "A2A_MAX_PINGPONG_TURNS", "HERMES_DELEGATE_A2A_URL", "HERMES_DELEGATE_TOKEN",
+    # ADR-002 grants: an operator's emergency override must not decide what these tests see.
+    "A2A_PEER_GRANTS", "A2A_DEFAULT_GRANTS",
 )
 
 
@@ -86,6 +90,16 @@ def _run(coro: Any) -> Any:
         return await coro
 
     return asyncio.run(_await())
+
+
+def _raw(url: str, token: str) -> tuple[int, bytes]:
+    """One raw GET exactly as the bridge's client sends it (a byte comparison needs the body)."""
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
 
 
 def _task_body(text: str) -> str:
@@ -185,7 +199,13 @@ def serve(home, loop, monkeypatch):
             monkeypatch.setenv("A2A_BEARER_TOKEN", token)
         if peer_tokens:
             monkeypatch.setenv("A2A_PEER_TOKENS", peer_tokens)
-        adapter = A2AAdapter(PlatformConfig(enabled=True, extra={"port": 0, **(extra or {})}))
+        adapter = A2AAdapter(PlatformConfig(enabled=True, extra={
+            "port": 0,
+            # ADR-002 rollout line: these tests exercise delegation, not grants, so every peer
+            # keeps the reach it had before grants existed. The grant tests below override it.
+            "default_grants": ["*"],
+            **(extra or {}),
+        }))
         stub = StubAgent(adapter)
         adapter._message_handler = _ready
         adapter.handle_message = stub
@@ -222,6 +242,33 @@ def test_hermes_agents_lists_the_served_agents(serve):
     assert by_slug["default"]["capabilities"] == ["terminal", "web_search"]
     assert by_slug["dev"]["description"] == "Delegation target for coding work"
     assert by_slug["dev"]["capabilities"] == ["code", "review"]
+
+
+def test_an_ungranted_peer_sees_a_smaller_hermes_agents_list(serve):
+    """ADR-002 end-to-end: discovery is the caller's granted view, through the real bridge.
+
+    One server, two peer tokens. The peer granted ``*`` sees both served agents; the peer granted
+    only the root sees one, and the route it may not use answers exactly what a route that does not
+    exist answers — so the smaller list is not a special case the peer can probe around.
+    """
+    limited, full = "integration-limited-31c8", "integration-full-47de"
+    gateway = serve(
+        peer_tokens=f"full:{full},limited:{limited}",
+        extra={"agents": {"dev": {"profile": "default", "local": True}},
+               "default_grants": [],
+               "peers": {"full": {"agents": "*"}, "limited": {"agents": ["default"]}}},
+    )
+    full_agents = json.loads(_run(gateway.tools(token=full).hermes_agents()))
+    limited_agents = json.loads(_run(gateway.tools(token=limited).hermes_agents()))
+    assert {agent["slug"] for agent in full_agents["agents"]} == {"default", "dev"}
+    assert {agent["slug"] for agent in limited_agents["agents"]} == {"default"}
+
+    denied = _raw(gateway.url + "/dev/.well-known/agent-card.json", limited)
+    missing = _raw(gateway.url + "/not-a-served-agent/.well-known/agent-card.json", limited)
+    assert denied == missing == (404, b'{"error": "not found"}')
+    # The very same route is served to the peer that holds the grant, with its own card URL.
+    status, body = _raw(gateway.url + "/dev/.well-known/agent-card.json", full)
+    assert status == 200 and json.loads(body)["url"].endswith("/dev/")
 
 
 def test_session_list_is_scoped_to_the_agent_route(serve):

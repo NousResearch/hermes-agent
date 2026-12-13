@@ -14,10 +14,12 @@ import os
 import re
 import time
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 from agent.proxy_bypass import is_loopback_host
 from gateway.platforms._shared import profile_scoped as _profile_scoped
+
+from . import grants as _grants
 
 logger = logging.getLogger(__name__)
 
@@ -67,14 +69,18 @@ class A2ASecurityContext:
     allow_all_users: bool
     requested_host: str
     push_secret: str
+    #: Per-peer agent grants (ADR-002). Captured with the rest of the context, never read per
+    #: request: default (the last field) keeps every existing positional construction valid.
+    grants: _grants.GrantTable = field(default_factory=_grants.GrantTable)
 
     @classmethod
-    def capture(cls) -> A2ASecurityContext:
+    def capture(cls, extra: Optional[dict] = None) -> A2ASecurityContext:
         bearer_token = _startup_env("A2A_BEARER_TOKEN")
         return cls(bearer_token=bearer_token, peer_tokens=tuple(_parse_peer_tokens(_startup_env("A2A_PEER_TOKENS")).items()),
                    trusted_peers=_configured_trusted_peers(),
                    allow_all_users=_startup_env("A2A_ALLOW_ALL_USERS").lower() in {"1", "true", "yes"},
-                   requested_host=_unbracket(_startup_env("A2A_HOST")) or "127.0.0.1", push_secret=_startup_env("A2A_PUSH_SECRET") or bearer_token)
+                   requested_host=_unbracket(_startup_env("A2A_HOST")) or "127.0.0.1", push_secret=_startup_env("A2A_PUSH_SECRET") or bearer_token,
+                   grants=_grants.GrantTable.from_config(extra or {}, _startup_env))
 
     def localhost_only(self) -> bool:
         return not (self.bearer_token or self.peer_tokens)
@@ -248,7 +254,7 @@ def is_safe_callback_url(url: str, *, localhost_mode: Optional[bool] = None) -> 
 
 
 def audit(direction: str, peer: str, task_id: str, summary: str) -> None:
-    """Append an audit record (direction: inbound | outbound | push). Never raises."""
+    """Append an audit record (direction: inbound | outbound | push | grant). Never raises."""
     try:
         from hermes_constants import get_hermes_home
         rec = {"ts": time.time(), "direction": direction, "peer": peer, "task_id": task_id, "summary": (summary or "")[:500]}

@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest'
 
 import { resolveDesktopCommand } from '@/lib/desktop-slash-commands'
 import { applyReasoningSlashResult, reasoningSlashParams } from '@/lib/reasoning-slash'
-import { $showReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
+import {
+  $reasoningCollapsedByDefault,
+  $showReasoning,
+  setReasoningCollapsedByDefault,
+  setShowReasoningFromConfig
+} from '@/store/reasoning-disclosure'
 
 // `/reasoning hide` typed into the Desktop composer must gate Thinking blocks
 // in the transcript immediately (#111761, #49664): the renderer mirrors the
@@ -31,6 +36,17 @@ describe('/reasoning slash command', () => {
     applyReasoningSlashResult('high')
     expect($showReasoning.get()).toBe(false)
     applyReasoningSlashResult('show')
+    expect($showReasoning.get()).toBe(true)
+  })
+
+  it('toggles reasoning collapse preference on full and clamp without changing show_reasoning', () => {
+    setShowReasoningFromConfig(true)
+    setReasoningCollapsedByDefault(true)
+    applyReasoningSlashResult('full')
+    expect($reasoningCollapsedByDefault.get()).toBe(false)
+    expect($showReasoning.get()).toBe(true)
+    applyReasoningSlashResult('clamp')
+    expect($reasoningCollapsedByDefault.get()).toBe(true)
     expect($showReasoning.get()).toBe(true)
   })
 })

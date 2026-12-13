@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { LiveEngineMode, VoiceLiveStatus } from '@/lib/voice-live'
+import { type LiveEngineMode, parseVoiceLiveStatus, type VoiceLiveStatus } from '@/lib/voice-live'
 import { notifyError } from '@/store/notifications'
 import { autoFallbackMode } from '@/store/voice-live'
 
@@ -105,6 +105,18 @@ describe('useVoiceLiveConversation — Auto falls back when an engine refuses', 
     expect(live.onFatalError).not.toHaveBeenCalled()
     // Every engine with a credential refused: Auto ends on chained, never on a dead call.
     expect(autoFallbackMode(STATUS, ['grok-live', 'gemini-live'])).toBe('chained')
+  })
+
+  it('respects the backend Auto candidates even if another engine is available', () => {
+    const status = parseVoiceLiveStatus({ ...STATUS, auto_candidates: ['grok-live'] })
+
+    expect(autoFallbackMode(status, ['grok-live'])).toBe('chained')
+  })
+
+  it('keeps ElevenLabs opt-in with older gateways', () => {
+    const status = parseVoiceLiveStatus({ ...STATUS, engines: { ...STATUS.engines, 'elevenlabs-live': ready } })
+
+    expect(autoFallbackMode(status, ['grok-live', 'gemini-live'])).toBe('chained')
   })
 
   it('still fails loudly for an engine the user chose', async () => {

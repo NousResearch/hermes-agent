@@ -117,6 +117,13 @@ def test_auto_mounts_the_first_engine_with_a_key(keys, available, expected):
     assert not any(key in json.dumps(status) for key in _KEYS.values())
 
 
+def test_auto_retries_follow_the_same_order_as_the_initial_choice(keys):
+    keys.available = {"grok-live", "gemini-live", "elevenlabs-live"}
+    status = resolve_voice_live_status({"voice_chat_mode": "auto"})
+    assert status["auto_candidates"] == ["grok-live", "gemini-live"]
+    assert status["mode"] == status["auto_candidates"][0]
+
+
 def test_an_explicit_engine_is_kept_even_without_its_key(keys):
     """The renderer falls back to chained with a notice; the backend never silently re-picks."""
     keys.available = {"gemini-live"}

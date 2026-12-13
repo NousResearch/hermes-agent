@@ -955,6 +955,14 @@ _TRANSIENT_UPLOAD_MARKERS = (
     "temporarily unavailable")
 
 
+def _post_may_have_landed(exc: BaseException) -> bool:
+    """True when a Slack Web API call failed with no Slack answer and no proof the request never
+    left (a read timeout, a dropped connection after the write): the post may be in the channel."""
+    if getattr(exc, "response", None) is not None or request_never_left(exc):
+        return False
+    return isinstance(exc, (TimeoutError, ConnectionError)) or type(exc).__module__.startswith("aiohttp")
+
+
 _SLACK_PERMISSION_ERRORS = frozenset(
     {"access_denied", "file_access_denied", "no_permission", "not_allowed_token_type", "restricted_action"}
 )
@@ -2215,6 +2223,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             # tracked status for this channel, so a failed turn cannot leave "is thinking..." visible
             # (#24117).
             logger.error("[Slack] Send error: %s", e, exc_info=True)
+            if _post_may_have_landed(e):
+                # Lost ack: the post may already be in the channel. Never retryable (a retry would
+                # duplicate it); ``raw_response["ambiguous"]`` is the shared lost-ack marker.
+                return SendResult(success=False, error=str(e) or type(e).__name__,
+                                  raw_response={"ambiguous": True})
             _retryable = self._is_retryable_upload_error(e)
             return SendResult(
                 success=False, error=str(e), retryable=_retryable,

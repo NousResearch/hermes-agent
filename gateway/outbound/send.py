@@ -526,6 +526,13 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
             return result
         if result.success:
             return {"success": True, "message_id": result.message_id}
+        raw = getattr(result, "raw_response", None)
+        if isinstance(raw, dict) and raw.get("ambiguous"):
+            # Request sent, ack lost: the outcome is unknown, not a failure. A plain error here
+            # would read as "not delivered" and invite a duplicate re-send.
+            from gateway.platforms._shared import UNCERTAIN
+            return {"error": (f"Adapter send unconfirmed: {_bounded_send_error(result.error)}; it may "
+                              "already be in the chat, so do not resend it"), "delivery": UNCERTAIN}
         return {"error": f"Adapter send failed: {_bounded_send_error(result.error)}"}
     try:
         # Discover first: a fresh process (cron/CLI) has not registered plugin platforms yet.
@@ -550,12 +557,12 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
                       f"expected a dict with 'success' or 'error' keys, got {type(result).__name__}")}
 
 
-async def _send_chunks(chunks, send_one):
+async def _send_chunks(chunks, send_one, *, name_unconfirmed_chunk=False):
     """``send_one(chunk, is_last)`` in order; stop at the first error dict, else last result. An
     error after a chunk landed is a PARTIAL delivery (``gateway.platforms._shared`` contract): it
     loses ``retryable`` (replaying the whole payload would post the landed head twice) and carries
     the landed chunks' ids."""
-    from gateway.platforms._shared import DeliveryOutcome
+    from gateway.platforms._shared import UNCERTAIN, DeliveryOutcome
     outcome = DeliveryOutcome()
     result = None
     # --- Matrix: route ALL sends through the native adapter so text is encrypted in E2EE rooms too (issue:
@@ -565,8 +572,15 @@ async def _send_chunks(chunks, send_one):
     for i, chunk in enumerate(chunks):
         result = await send_one(chunk, i == len(chunks) - 1)
         if isinstance(result, dict) and result.get("error"):
+            unconfirmed = name_unconfirmed_chunk and len(chunks) > 1 and result.get("delivery") == UNCERTAIN
             if outcome.has_landed:
                 result = outcome.failure(result)
+            if unconfirmed:
+                # Name the chunk whose ack was lost, as unconfirmed media are named (``delivery_unconfirmed``).
+                rest = f"; chunks {i + 2}-{len(chunks)} were not sent" if i + 2 <= len(chunks) else ""
+                result["delivery_unconfirmed"] = (
+                    f"Delivery of chunk {i + 1} of {len(chunks)} is unconfirmed. "
+                    f"It may already be in the channel; do not resend it{rest}")
             break
         outcome.landed(result.get("message_id") if isinstance(result, dict) else None)
     if isinstance(result, dict) and not result.get("error"):
@@ -698,7 +712,8 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
     if route is not None and (media_files or not route[0]):
         _, empty_media, sender = route
         return await _send_chunks(chunks, lambda chunk, is_last: sender(
-            platform, pconfig, chat_id, chunk, media_files if is_last else empty_media, thread_id, force_document))
+            platform, pconfig, chat_id, chunk, media_files if is_last else empty_media, thread_id, force_document),
+            name_unconfirmed_chunk=platform_name == "slack")
 
     # Generic path: text only. Buzz delivers media natively via _send_via_adapter, so no warning.
     warning = None

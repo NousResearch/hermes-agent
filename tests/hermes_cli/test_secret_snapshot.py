@@ -6,7 +6,8 @@ import pytest
 
 from agent import secret_scope
 from hermes_cli import env_loader
-from hermes_cli.secret_snapshot import Layer, ProfileSecretSnapshot, build_profile_secret_snapshot
+from hermes_cli.secret_snapshot import (
+    Layer, ProfileSecretSnapshot, build_profile_secret_snapshot, current_profile_secret_snapshot, prefer_profile_value)
 from hermes_constants import hermes_home_key
 
 
@@ -154,3 +155,37 @@ def test_the_scope_is_the_snapshots_env(home, monkeypatch):
 
     assert secret_scope.build_profile_secret_scope(home, process_home=False) == \
         build_profile_secret_snapshot(home, process_home=False).as_env() == {"A": "1", "B": "12", "C": "3", "D": "4"}
+
+
+def test_a_snapshots_repr_names_no_secret(home):
+    snap = ProfileSecretSnapshot(home, {"K": "sk-secret"}, {"K": Layer.PROFILE_DOTENV})
+
+    assert "sk-secret" not in repr(snap)
+
+
+def test_prefer_profile_value_falls_back_and_lets_a_set_env_resolve_an_op_reference():
+    env = {"K": "from-env", "REF": "resolved"}.get
+
+    assert prefer_profile_value("K", {"K": "own"}, env) == "own"
+    assert prefer_profile_value("K", {"K": ""}, env) == "from-env"
+    assert prefer_profile_value("REF", {"REF": "op://Vault/Item/field"}, env) == "resolved"
+    assert prefer_profile_value("NONE", {"NONE": "op://Vault/Item/field"}, env) == "op://Vault/Item/field"
+
+
+def test_the_provider_key_readers_read_the_current_profiles_snapshot(home, monkeypatch):
+    from agent.credential_pool import get_env_prefer_dotenv
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("SHELLVAR", "sv")
+    monkeypatch.setenv("SHELL_ONLY", "shell")
+    (home / ".env").write_text("TPL=${SHELLVAR}-x\nMANAGED_WINS=user\nOVERRIDDEN=user\n")
+    (home.parent / "managed" / ".env").write_text("MANAGED_WINS=managed\n")
+    _sources(monkeypatch, home, {"OVERRIDDEN": "vault"})
+
+    for read in (get_env_value_prefer_dotenv, get_env_prefer_dotenv):
+        assert [read(k) for k in ("TPL", "MANAGED_WINS", "OVERRIDDEN", "SHELL_ONLY")] == \
+            ["sv-x", "managed", "vault", "shell"]
+    (home / ".env").write_text("TPL=${SHELLVAR}-edited\nMANAGED_WINS=user\nOVERRIDDEN=user\n")
+    monkeypatch.setenv("SHELLVAR", "sv2")
+    assert current_profile_secret_snapshot().values["TPL"] == "sv2-edited"

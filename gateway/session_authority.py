@@ -1834,8 +1834,6 @@ class SessionAuthority:
             live.pause_notified = False
             if row is None:
                 from gateway.session_acp_lifecycle import end_idle_acp_session
-                from gateway.session_prompt_suggestion import offer_after_idle
-                offer_after_idle(self, ref, live)  # the last turn's next-prompt suggestion, off-loop
                 # A write (idle check + stamp in one txn): off-loop. Input scheduled meanwhile set
                 # ``rescan`` on this still-live drain, which must claim it rather than exit.
                 from gateway.session_runtime_workers import tracked_write
@@ -1847,7 +1845,9 @@ class SessionAuthority:
                 if live.rescan:
                     continue
                 from gateway.session_retirement import retire_at_idle
-                retire_at_idle(self, ref, live)
+                if not retire_at_idle(self, ref, live) and live.closed_stamp is None:
+                    from gateway.session_prompt_suggestion import offer_after_idle
+                    offer_after_idle(self, ref, live)  # the last turn's next-prompt suggestion, off-loop
                 return
             admission_id = row['admission_id']
             from gateway.run_plugin_injection import admission_turn_scope

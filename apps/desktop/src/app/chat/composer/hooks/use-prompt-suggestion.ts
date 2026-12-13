@@ -7,20 +7,10 @@ import { dismissSessionPromptSuggestion, sessionPromptSuggestionTrack } from '@/
 
 import { liveComposerDraft } from '../composer-utils'
 
-/** What else may own the composer right now; any one of them keeps the ghost away. */
-export interface PromptSuggestionOwners {
-  awaitingInput: boolean
-  blockingPrompt: boolean
-  compacting: boolean
-  dictating: boolean
-  inputDisabled: boolean
-  queueEditing: boolean
-  sessionLoading: boolean
-  voiceConversation: boolean
-}
-
 interface UsePromptSuggestionOptions {
   attachmentCount: number
+  /** Any prompt, picker, dictation or disabled state that owns the composer right now. */
+  blocked: boolean
   busy: boolean
   draftRef: RefObject<string>
   editorRef: RefObject<HTMLDivElement | null>
@@ -28,7 +18,6 @@ interface UsePromptSuggestionOptions {
   insertText: (text: string) => void
   /** A completion menu owns Tab and the arrows. */
   menuOpen: boolean
-  owners: PromptSuggestionOwners
   recordUndoPoint: () => void
   sessionId: null | string | undefined
 }
@@ -49,19 +38,18 @@ const plainKey = (event: KeyboardEvent) =>
 /** The gateway's next-prompt suggestion for this composer's session, painted as its placeholder. */
 export function usePromptSuggestion({
   attachmentCount,
+  blocked,
   busy,
   draftRef,
   editorRef,
   insertText,
   menuOpen,
-  owners,
   recordUndoPoint,
   sessionId
 }: UsePromptSuggestionOptions): PromptSuggestion {
   const track = useStore(useMemo(() => sessionPromptSuggestionTrack(sessionId), [sessionId]))
   // Any character hides it, whitespace included: the ghost is for an empty composer only.
   const hasText = useAuiState(s => s.composer.text.length > 0)
-  const blocked = Object.values(owners).some(Boolean)
   const text = offeredPromptSuggestion(track, { blocked, busy, hasDraft: hasText || attachmentCount > 0 })
 
   // The store's text lags a fast keystroke by a frame; the live editor is the truth here.

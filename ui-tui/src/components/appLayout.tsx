@@ -1,7 +1,7 @@
 // Importing the apps barrel registers the reference widget apps at startup.
 import '../sdk/apps/index.js'
 
-import { AlternateScreen, Box, NoSelect, ScrollBox, Text } from '@hermes/ink'
+import { AlternateScreen, Box, NoSelect, ScrollBox, stringWidth, Text } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
 import { Fragment, memo, type MutableRefObject, useEffect, useMemo, useRef } from 'react'
 
@@ -27,7 +27,6 @@ import {
 import { PerfPane } from '../lib/perfPane.js'
 import { composerPromptText } from '../lib/prompt.js'
 import { sessionLabel } from '../lib/sessionLabel.js'
-import { compactPreview } from '../lib/text.js'
 import { ActiveWidgetSlot, AmbientDock, AmbientRail, useAmbientRailWidth } from '../sdk/host.js'
 
 import { AgentsOverlay } from './agentsOverlay.js'
@@ -53,6 +52,26 @@ import { type InputCursorSnapshot, TextInput, type TextInputMouseApi } from './t
 
 /** Key hint after a next-prompt ghost: Tab (or Right arrow) makes it the draft. */
 export const PROMPT_SUGGESTION_KEY_HINT = '  ⇥ Tab'
+const KEY_HINT_WIDTH = stringWidth(PROMPT_SUGGESTION_KEY_HINT)
+
+function clipSuggestionCells(text: string, maxCells: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  if (stringWidth(flat) <= maxCells) {
+    return flat
+  }
+  let out = ''
+  let used = 0
+  const budget = Math.max(0, maxCells - 1)
+  for (const ch of flat) {
+    const w = stringWidth(ch)
+    if (used + w > budget) {
+      break
+    }
+    out += ch
+    used += w
+  }
+  return `${out.trimEnd()}…`
+}
 
 /** Blank-input hint: live STT text while dictating (stt.streaming) always wins; then the gateway's
  *  next-prompt suggestion; else a rotating placeholder on a fresh transcript, or the busy hint. */
@@ -66,8 +85,7 @@ export const composerHint = (
   voicePartial ||
   // One row (the empty input is one row tall), so the key hint stays visible on a long ghost.
   (suggestion
-    ? compactPreview(suggestion, Math.max(1, columns - PROMPT_SUGGESTION_KEY_HINT.length - 1)) +
-      PROMPT_SUGGESTION_KEY_HINT
+    ? clipSuggestionCells(suggestion, Math.max(1, columns - KEY_HINT_WIDTH - 1)) + PROMPT_SUGGESTION_KEY_HINT
     : freshTranscript
       ? placeholder()
       : busyHint)

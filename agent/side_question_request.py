@@ -154,10 +154,10 @@ def _append_effort_update(fork: Any, api_kwargs: dict[str, Any], effort: str) ->
     ``configuration_update`` item, where the model takes one and the turn reasoned harder. False
     everywhere else; the request then keeps the turn's effort (the cache matters more)."""
     from agent.codex_responses_adapter import openai_reasoning_family
-    from utils import base_url_hostname
+    from agent.transports.codex import _is_openai_api_origin
 
     items, reasoning = api_kwargs.get("input"), api_kwargs.get("reasoning")
-    if (fork.api_mode != "codex_responses" or base_url_hostname(str(fork.base_url or "")).lower() != "api.openai.com"
+    if (fork.api_mode != "codex_responses" or not _is_openai_api_origin(fork.base_url)
             or openai_reasoning_family(api_kwargs.get("model")) not in _CONFIGURATION_UPDATE_FAMILIES
             or not isinstance(items, list) or not isinstance(reasoning, dict)
             or str(reasoning.get("effort") or "").lower() in _AT_MOST_LOW):

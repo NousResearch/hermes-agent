@@ -104,7 +104,7 @@ def _blocked(cli) -> bool:
 def painted_suggestion(cli, buffer=None) -> str | None:
     """The suggestion the empty composer shows now, or None. Tab and Right accept only this text."""
     state = _session_state(cli)
-    if state is None:
+    if state is None or state.prompt_suggestion.text is None or state.prompt_suggestion.dismissed:
         return None
     if buffer is None:
         area = getattr(cli, "_input_area", None)
@@ -121,14 +121,12 @@ def placeholder(cli, columns: int | None = None) -> str:
     text = painted_suggestion(cli)
     if not text:
         return ""
-    from prompt_toolkit.utils import get_cwidth
+    from hermes_cli.cli_render import _cells, _clip_cells
     line, tail = " ".join(text.split()), f"  {KEY_HINT}"
-    if columns is not None and get_cwidth(line + tail) > columns:
-        room = max(columns - get_cwidth(tail) - 1, 1)
-        line = line[:room]  # a char is at least one cell wide: wide ones are trimmed below
-        while line and get_cwidth(line) > room:
-            line = line[:-1]
-        line = line.rstrip() + "…"
+    if columns is not None and _cells(line + tail) > columns:
+        line = _clip_cells(line, max(columns - _cells(tail), 2))
+        if line.endswith("…"):
+            line = line[:-1].rstrip() + "…"
     return line + tail
 
 

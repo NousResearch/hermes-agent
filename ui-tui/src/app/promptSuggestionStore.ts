@@ -5,6 +5,7 @@ import {
   dismissPromptSuggestion,
   EMPTY_PROMPT_SUGGESTION,
   offeredPromptSuggestion,
+  PROMPT_SUGGESTION_FRAME_TYPES,
   type PromptSuggestionTrack,
   trackPromptSuggestion
 } from '@hermes/shared/prompt-suggestion'
@@ -23,11 +24,9 @@ export const $promptSuggestion = atom<PromptSuggestionState>(EMPTY)
 
 export const resetPromptSuggestion = () => $promptSuggestion.set(EMPTY)
 
-const TRACKED = new Set(['message.start', 'message.complete', 'prompt.suggestion'])
-
 /** Feed one session frame, in wire order; a frame for another session starts a fresh track. */
 export function notePromptSuggestionFrame(ev: AnyGatewayEvent, currentSid: null | string): void {
-  if (!TRACKED.has(ev.type)) {
+  if (!PROMPT_SUGGESTION_FRAME_TYPES.has(ev.type)) {
     return
   }
 

@@ -1,0 +1,34 @@
+name: summarization-calendar
+
+repo: https://github.com/Ithrial/Hermes-Summarization-Calendar
+
+sha: e15867457f20bdea4522c8961aad2533a13310f9
+
+description: "Calendar of Hermes chats and cron runs per day, with optional model-generated per-session summaries (single or batch), Super Sessions (a chat that Hermes split through context compression combined and summarised as one logical session, shown on every day it was active) and a daily roll-up, all with version history and restore. One package, two front ends (Web Dashboard and Desktop) over one backend and ledger. Disclosure — only when you click generate, the selected session transcript (every member session's raw transcript for a Super Session; saved summaries for a roll-up) is sent to the model configured for Hermes' auxiliary.compression task, which may be a remote provider; nothing runs automatically. Reads Hermes session and cron stores read-only and writes versioned artifacts under $HERMES_HOME/summarization-calendar/ (existing $HERMES_HOME/daily-ledger/ data is followed in place). Adds Python backend routes under /api/plugins/summarization-calendar/ that inherit Hermes' local-dashboard trust model. The backend imports the internal module agent.auxiliary_client.call_llm to reach the compression model, because dashboard routers do not receive ctx.llm; migrating to a public seam is planned."
+
+maintainer: Ithrial
+
+tier: community
+
+category: desktop
+
+requires_hermes: ">=0.21"
+
+version: "1.3.0"
+
+title: Summarization Calendar
+
+docs_url: https://github.com/Ithrial/Hermes-Summarization-Calendar#readme
+
+platforms: [linux]
+
+known_issues:
+  - "Needs a working auxiliary.compression route in your Hermes config; without it, summaries fail with a clear error."
+  - "Linux only (POSIX file locking in the ledger)."
+  - "Uses the internal agent.auxiliary_client.call_llm import (catalog rule 9 warning); it may need an update if that module changes."
+
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

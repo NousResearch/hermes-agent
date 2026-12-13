@@ -257,6 +257,13 @@ class HostRuntime:
         return self.channel.call("session_event", {"plugin": plugin, "load": load, "plugin_id": plugin_id,
                                                    "session_id": session_id, "event": event, "payload": payload})
 
+    def broadcast_event(self, plugin_id: str, event: str, payload: dict) -> None:
+        """``broadcast_plugin_event`` in the gateway process, which holds the live client transports,
+        sent as the plugin whose code is running (``plugin``). ``payload`` is already plain JSON."""
+        plugin, load = _EXECUTING_PLUGIN.get()
+        self.channel.call("broadcast_event", {"plugin": plugin, "load": load, "plugin_id": plugin_id,
+                                              "event": event, "payload": payload})
+
     def spawn(self, coro: Any, *, name: Optional[str] = None) -> Any:
         if not inspect.iscoroutine(coro):
             raise TypeError("spawn_task() requires a coroutine object")
@@ -268,8 +275,16 @@ class HostRuntime:
         if handler is None:
             raise ValueError(f"unknown plugin host request {method!r}")
         ref = params.get("ref")
-        plugin = str(params.get("plugin_key") or "") if ref is None else self.owners.get(int(ref), "")
-        token = _EXECUTING_PLUGIN.set((plugin, params["load"] if "load" in params else self.loads.get(plugin)))
+        if ref is not None:
+            plugin = self.owners.get(int(ref), "")
+            load = self.loads.get(plugin)
+        elif method in {"asgi", "asgi_load"}:
+            plugin = str(params.get("plugin") or "")
+            load = None
+        else:
+            plugin = str(params.get("plugin_key") or "")
+            load = params["load"] if "load" in params else self.loads.get(plugin)
+        token = _EXECUTING_PLUGIN.set((plugin, load))
         try:
             return handler(self, params)
         finally:
@@ -754,6 +769,7 @@ def main() -> int:
     runtime = HostRuntime(reader, writer)
     from hermes_cli import plugin_events
     plugin_events._session_event_forwarder = runtime.session_event
+    plugin_events._broadcast_event_forwarder = runtime.broadcast_event
     runtime.channel.start()
     runtime.stopped.wait()
     runtime.channel.close("host shutdown")

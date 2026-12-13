@@ -178,7 +178,7 @@ def check_sudo_stdin_guard(command: str) -> tuple:
     if not _may_request_sudo_stdin(command) or _sudo_password_configured():
         return (False, None)
     try:
-        with _parser_budget.parser_budget(command):
+        with _parser_budget.parser_budget(command, reuse_walks=True):
             return _scan(command)
     except (RecursionError, _parser_budget.ParserBudgetExceeded):
         if _SUDO_STDIN_FALLBACK_RE.search(command):

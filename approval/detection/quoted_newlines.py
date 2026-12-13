@@ -1,6 +1,6 @@
 """Quote-aware newline masking for :mod:`approval.detection.patterns` (detection-only, no approval state)."""
 
-from approval.detection.parser_budget import _scan_shell
+from approval.detection.parser_budget import _scan_shell, reuse_value
 
 
 def _mask_quoted_newlines(command: str) -> str:
@@ -13,7 +13,7 @@ def _mask_quoted_newlines(command: str) -> str:
     exactly as the shell would, so masking them cannot hide a runnable command."""
     if "\n" not in command and "\r" not in command:
         return command
-    return _mask_quoted_newlines_span(command, 0, len(command))
+    return reuse_value(_mask_quoted_newlines_span, command, 0, len(command))
 
 
 def _mask_quoted_newlines_span(command: str, start: int, end: int) -> str:

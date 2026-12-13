@@ -102,8 +102,10 @@ def dispatch(req: dict, transport: Optional[Transport] = None) -> dict | None:
                         t.write(resp)
                         # ADR-293: the perf record closes at the response WRITE, not at dispatch
                         # return — long handlers reply minutes later from this pool, and stamping
-                        # at dispatch would report ~0 ms for exactly the slowest methods.
-                        perf_telemetry.finish_pool(_t_submit, _method, t, resp)
+                        # at dispatch would report ~0 ms for exactly the slowest methods. The
+                        # normalized params ride so an error reply (no result) still names its
+                        # session (card t_e145383a: resume retry-burst attribution).
+                        perf_telemetry.finish_pool(_t_submit, _method, t, resp, normalized[2])
                 finally:
                     # run_ms includes the response write: that is what occupies a pool worker.
                     rpc_metrics.record(_method, "pool", _t_start - _t_submit, time.monotonic() - _t_start)

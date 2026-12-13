@@ -923,6 +923,7 @@ def _external_process_login_gate(profile, status) -> bool:
     # The profile's login may live outside the CLI's default place (its config directory): sign THAT one in.
     login_env = profile.login_env() if callable(getattr(profile, "login_env", None)) else {}
     from agent.turn_failure_copy import render_login_command
+    from terminal_backends.local import build_subprocess_env
     line = render_login_command(list(login), env=login_env) or shlex.join(login)
     _say(f"  {status['detail'].split('.')[0]}.", f"  Starting `{line}` (press Ctrl-C to cancel)...", "")
     retry = (f"  Sign-in didn't finish. Run `{line}` in a terminal, then pick "
@@ -930,7 +931,8 @@ def _external_process_login_gate(profile, status) -> bool:
     try:
         # An interactive sign-in owns the terminal until the user finishes or presses Ctrl-C (no timeout), and
         # `hermes model` runs in the profile's own CLI process, so os.environ is that profile's.
-        env = {**os.environ, **login_env} if login_env else None
+        env = (build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, extra=login_env)
+               if login_env else None)
         subprocess.run(login, check=False, env=env)  # health: allow HX006, PS-P05 -- interactive login, own profile
     except (KeyboardInterrupt, OSError):
         print(retry)

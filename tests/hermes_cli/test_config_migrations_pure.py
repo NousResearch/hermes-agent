@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import copy
+import os
 import threading
 
 import hermes_yaml as yaml
+import pytest
 
 from hermes_cli import config as cfg
 from hermes_cli.config_migration_effects import (
@@ -285,12 +288,11 @@ def test_migrate_config_serializes_with_path_write_lock_and_skips_missing_config
     assert data["display"]["skin"] == "noir"
 
 
-def test_readonly_home_with_effects_acquires_config_lock_before_commit_read(tmp_path, monkeypatch):
-    """A 0555 home with deferred effects is secured and locked BEFORE reading the document to commit."""
-    import os
-
-    if os.name == "nt" or os.geteuid() == 0:
-        return
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory modes")
+@pytest.mark.parametrize("quiet", [True, False])
+def test_readonly_home_with_effects_acquires_config_lock_before_commit_read(tmp_path, monkeypatch, quiet):
+    """A 0555 home with file-writing effects is secured and locked BEFORE reading the document to commit."""
     home = tmp_path / "ro-home"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -301,8 +303,6 @@ def test_readonly_home_with_effects_acquires_config_lock_before_commit_read(tmp_
     depth_at_commit_read: list[int] = []
     real_lock = cfg._path_write_lock
     real_commit = cfg.read_raw_config
-
-    from contextlib import contextmanager
 
     @contextmanager
     def spy_lock(target_path, label="environment"):
@@ -324,10 +324,30 @@ def test_readonly_home_with_effects_acquires_config_lock_before_commit_read(tmp_
     monkeypatch.setattr(cfg, "read_raw_config", spy_read_raw)
     os.chmod(home, 0o555)
     try:
-        cfg.migrate_config(interactive=False, quiet=True)
+        cfg.migrate_config(interactive=False, quiet=quiet)
     finally:
         os.chmod(home, 0o755)
 
     # Probe read happened unlocked (0); the real commit read ran under the outer "config" lock (>= 1).
     assert depth_at_commit_read[-1] >= 1
     assert "TERMINAL_VERCEL_RUNTIME=node24" not in (home / ".env").read_text(encoding="utf-8")
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory modes")
+def test_readonly_home_with_print_notice_only_stays_fail_closed(tmp_path, monkeypatch):
+    """Stdout-only PrintNotice effects (quiet=False) never chmod a deliberately 0555 home."""
+    home = tmp_path / "ro-notice-only"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    latest = MIGRATIONS[-1][0]
+    (home / "config.yaml").write_text(
+        f"_config_version: {latest}\nsecurity:\n  tirith_enabled: true\n",
+        encoding="utf-8",
+    )
+    os.chmod(home, 0o555)
+    try:
+        with pytest.raises(PermissionError):
+            cfg.migrate_config(interactive=False, quiet=False)
+    finally:
+        os.chmod(home, 0o755)

@@ -100,10 +100,15 @@ def _print(*args: Any, sep: str = " ") -> None:
     _defer(PrintNotice(sep.join(str(a) for a in args)))
 
 
+def _effects_need_writable_home(effects: Iterable[QueuedEffect]) -> bool:
+    """Whether any queued effect touches files under HERMES_HOME (``PrintNotice`` is stdout-only)."""
+    return any(not isinstance(unwrap_migration_effect(eff), PrintNotice) for eff in effects)
+
+
 def finish_migration_effects(effects: Iterable[QueuedEffect], results: dict[str, Any]) -> None:
     """Run the successful steps' effects in order; a failing one is a warning, not a failed step."""
     effect_list = list(effects)
-    if effect_list and _local_files_allowed():
+    if _effects_need_writable_home(effect_list) and _local_files_allowed():
         _cfg()._secure_dir(_cfg().get_config_path().parent)  # match main: make a 0555 home writable before file effects
     for effect in effect_list:
         try:
@@ -1169,11 +1174,11 @@ def migration_due(current_ver: int, latest_ver: int) -> bool:
 def prepare_readonly_home_for_migration_lock(cfg_path: Any) -> bool:
     """Return whether ``migrate_config`` can acquire ``_path_write_lock(cfg_path, "config")``.
 
-    When *cfg_path* lives inside a ``0o555`` home directory, probes read-only first: if the pass
-    will queue deferred effects (which ``finish_migration_effects`` would secure the directory for
-    anyway), secures the directory *now* so ``_path_write_lock`` can be held across the real
-    read -> migrate -> effects -> commit cycle with no race window. Leaves a ``0o555`` home with
-    no effects untouched so deliberately read-only write-failure paths still fail closed.
+    When *cfg_path* lives inside a ``0o555`` home directory, probes via :func:`plan_migrations`:
+    if the pass will queue file-writing effects (matching :func:`_effects_need_writable_home` in
+    :func:`finish_migration_effects`), secures the directory *now* so ``_path_write_lock`` can be
+    held across the real read -> migrate -> effects -> commit cycle with no race window. Leaves a
+    ``0o555`` home with no file-writing effects untouched so read-only write-failure paths fail closed.
     """
     cfg = _cfg()
     if not (cfg.supports_file_tooling() and cfg.config_exists(cfg_path) and cfg_path.parent.is_dir()):
@@ -1183,19 +1188,14 @@ def prepare_readonly_home_for_migration_lock(cfg_path: Any) -> bool:
     probe_stamp, probe_latest = cfg.read_config_version_stamp(raise_on_parse_error=True)
     probe_orig = cfg.read_raw_config()
     if not isinstance(probe_orig, cfg.FailedConfigRead):
-        probe_effects: list[QueuedEffect] = []
-        _execute_migration_pass(
+        plan = plan_migrations(
             probe_orig,
             0 if probe_stamp is None else probe_stamp,
-            probe_latest,
-            has_explicit_version=probe_stamp is not None,
-            unreadable=False,
-            read_error=None,
-            results={"env_added": [], "config_added": [], "warnings": []},
-            effects=probe_effects,
-            quiet=True,
+            target_ver=probe_latest,
+            unversioned=probe_stamp is None,
+            check_mcp=True,
         )
-        if probe_effects:
+        if _effects_need_writable_home(plan.effects):
             cfg._secure_dir(cfg_path.parent)
     return os.access(cfg_path.parent, os.W_OK)
 

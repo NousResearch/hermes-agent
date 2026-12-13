@@ -55,12 +55,15 @@ def _ensure_directory(path: Path, *, create: bool, secure: bool, home: Path) -> 
         ) from exc
 
 
+MANAGED_REQUIRED_SUBDIRS: tuple[str, ...] = ("cron", "sessions", "logs", "memories")
+
+
 def initialize_home(
     home: Path,
     subdirs: tuple[str, ...],
     ensured: set[str],
     *,
-    managed_subdirs: tuple[str, ...] = ("cron", "sessions", "logs", "memories"),
+    managed_subdirs: tuple[str, ...] = MANAGED_REQUIRED_SUBDIRS,
 ) -> None:
     from hermes_cli.config import _ensure_default_soul_md, is_managed
 

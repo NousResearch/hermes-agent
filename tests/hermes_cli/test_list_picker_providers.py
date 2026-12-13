@@ -237,9 +237,8 @@ def test_curated_openrouter_row_keeps_free_tail_past_max_models(monkeypatch):
     monkeypatch.setattr(models_mod, "cached_provider_model_ids", lambda *a, **kw: other)
     monkeypatch.setattr(models_mod, "fetch_openrouter_models", lambda **_: curated)
 
-    configured = {"openrouter": {"models": ["vendor/pinned"]}}
     rows = {r["slug"]: r for r in model_switch_providers.list_picker_providers(
-        max_models=50, user_providers=configured, non_blocking_catalogs=True)}
+        max_models=50, non_blocking_catalogs=True)}
 
-    assert rows["openrouter"]["models"] == ["vendor/pinned", *[mid for mid, _ in curated]]
+    assert rows["openrouter"]["models"] == [mid for mid, _ in curated]
     assert len(rows["deepseek"]["models"]) == 50

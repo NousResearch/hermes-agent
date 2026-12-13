@@ -63,7 +63,7 @@ import {
 } from '@/store/session'
 import { sessionNeedsInput } from '@/store/session-card-wait'
 import { isSessionRemovalPending } from '@/store/session-removal'
-import { requestForSessionProfile } from '@/store/session-request-router'
+import { requestForSessionProfile, type SessionOwnerRoute } from '@/store/session-request-router'
 import {
   $botChatScopes,
   $sessionStates,
@@ -879,13 +879,14 @@ export function stackSessionTilesIntoMain(): void {
   }
 }
 
-/** The three scalars the tab menu actually renders, derived from the stored
+/** The scalars the tab menu actually renders, derived from the stored
  *  row. Subscribing to `$sessions` + `$projectTree` wholesale re-rendered
  *  every tab's menu wrapper on ANY session-list or tree churn (polls, title
  *  updates in other sessions) — for a context menu that's almost never open.
  *  Same class as the TreeGroup fix (#72245): derive narrowly, bail out unless
  *  the derived values change. */
 function useTileMenuRow(storedSessionId: string): {
+  ownerRoute?: SessionOwnerRoute
   pinId: string
   profile?: string
   renameable: boolean
@@ -893,7 +894,7 @@ function useTileMenuRow(storedSessionId: string): {
 } {
   const cache = useRef<{
     key: string
-    value: { pinId: string; profile?: string; renameable: boolean; title: string }
+    value: { ownerRoute?: SessionOwnerRoute; pinId: string; profile?: string; renameable: boolean; title: string }
   } | null>(null)
 
   const subscribe = useCallback((onChange: () => void) => {
@@ -914,10 +915,23 @@ function useTileMenuRow(storedSessionId: string): {
     const title = tileTitle(storedSessionId)
     const profile = stored?.profile
     const renameable = workspaceSessionRenameable(tileWorkspaceScope(storedSessionId))
-    const key = `${pinId}\u0000${title}\u0000${profile ?? ''}\u0000${renameable}`
+    // The tab's owner, resolved the way the pane's own RPCs are: without it the
+    // menu's project submenu reads the ambient (local) connection's projects,
+    // which is empty for a session owned by a remote machine.
+    const ownerRoute = tileOwnerRoute($sessionTiles.get(), ownerLookupSessionRows(), storedSessionId)
+
+    const key = [
+      pinId,
+      title,
+      profile ?? '',
+      renameable,
+      ownerRoute?.connectionId ?? '',
+      ownerRoute?.profile ?? '',
+      ownerRoute?.targetProfile ?? ''
+    ].join('\u0000')
 
     if (cache.current?.key !== key) {
-      cache.current = { key, value: { pinId, profile, renameable, title } }
+      cache.current = { key, value: { ownerRoute, pinId, profile, renameable, title } }
     }
 
     return cache.current.value
@@ -939,8 +953,8 @@ interface SessionTabMenuTarget {
 /** The session verbs a TAB offers, wired to the tile delegate (whose verbs are
  *  generic over stored ids, primary included). One source for the right-click
  *  menu and the phone picker's button menu, so the two never drift. */
-function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneId }: SessionTabMenuTarget) {
-  const { pinId, profile, renameable, title } = useTileMenuRow(storedSessionId)
+export function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneId }: SessionTabMenuTarget) {
+  const { ownerRoute, pinId, profile, renameable, title } = useTileMenuRow(storedSessionId)
   const pinnedSessionIds = useStore($pinnedSessionIds)
   const pinned = pinnedSessionIds.includes(pinId)
 
@@ -951,6 +965,7 @@ function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneI
     onDelete: () => void sessionTileDelegate()?.deleteSession(storedSessionId),
     onHideTabBar,
     onPin: () => (pinned ? unpinSession(pinId) : pinSession(pinId)),
+    ownerRoute,
     pinned,
     profile,
     renameable,

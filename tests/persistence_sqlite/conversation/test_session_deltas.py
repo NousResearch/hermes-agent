@@ -38,6 +38,7 @@ from persistence.sqlite.conversation._store.sessions import (
     update_session_cwd,
 )
 from persistence.sqlite.conversation._store.titles import set_session_title
+from tui_gateway import session_list_cache as slc
 
 
 @pytest.fixture
@@ -370,3 +371,60 @@ def test_ghost_writer_handle_reopens_and_retaps(holder):
     ids, healthy = deltas.consume_deltas(holder.db_path)
     assert healthy and ids is not None  # not None: consumed cleanly
     assert sorted(ids) == ["ghosted", "keeper"]  # (consume scans rowid order)
+
+
+def test_gate_less_profile_still_caches_via_fallback_store(holder):
+    """Card t_f527aee3 do-3: a profile whose gate file is ABSENT and cannot be
+    recreated (read-only profile dir) must NOT lose caching — observe_gate
+    degrades that profile to the bounded state.db-signature fallback. The only
+    None a surface may see is 'no state.db at all'."""
+    slc.reset()
+    create_session(holder, "s1", "cli")  # settle a first-sight observation
+    first = slc.observe_gate(holder.db_path)
+    assert first is not None and first[0] != "fallback-store"
+    path = deltas.deltas_path_for(holder.db_path)
+    try:
+        deltas._reset_writer_connections_for_tests()  # this process: no cached handle
+        os.unlink(path)  # the gate is gone
+        holder.db_path.parent.chmod(0o500)  # and cannot be re-created
+        assert deltas.gate_signature(holder.db_path) is None
+        sig = slc.observe_gate(holder.db_path)
+        assert sig is not None  # NOT None: the profile stays cacheable
+        assert sig[0] == "fallback-store"  # bounded state.db signature
+    finally:
+        holder.db_path.parent.chmod(0o700)
+        slc.reset()
+        deltas._reset_writer_connections_for_tests()
+
+
+def test_first_sight_under_lock_never_unlinks_and_self_heals(holder):
+    """Card t_f527aee3 do-1/3 on the exact lock shape the RCA measured: a
+    first-sight observation racing a foreign EXCLUSIVE lock must DEFER — the
+    deltas file (here: the zero-byte file the lock-holder itself created) is
+    left PRESENT and untouched. The deployed pre-fix revision unlinked it
+    ("damage or lock-during-create: the file is disposable"), which is the
+    unlink half of the live churn. The locked poll may transiently return None
+    (consume-defer with no previous signature — retry-next-poll law), and the
+    very next poll rides the real gate: a profile is never permanently
+    gate-less while its profile dir is writable."""
+    slc.reset()
+    path = deltas.deltas_path_for(holder.db_path)
+    assert not path.exists()  # fresh profile: no gate yet
+    blocker = sqlite3.connect(str(path), isolation_level=None)
+    blocker.execute("BEGIN EXCLUSIVE")  # holder CREATES the file and locks it
+    try:
+        assert path.exists()
+        sig = slc.observe_gate(holder.db_path)  # truncate + consume DEFER
+        assert path.exists()  # the fix's tell: pre-fix this unlink-left-absent
+        assert sig is None or sig[0] != "fallback-store"  # transient, per law
+    finally:
+        try:
+            blocker.execute("COMMIT")  # may fail: holder created the file it locks
+        except Exception:  # health: allow BLE001 -- the lock drops at close regardless
+            pass
+        blocker.close()
+    sig2 = slc.observe_gate(holder.db_path)  # next poll rides the real gate
+    assert sig2 is not None and sig2[0] != "fallback-store"
+    assert path.exists()  # and the gate is still there, healthy
+    slc.reset()
+    deltas._reset_writer_connections_for_tests()

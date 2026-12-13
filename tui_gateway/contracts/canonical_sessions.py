@@ -200,6 +200,9 @@ class CanonicalListParams(ProfileParams):
     # ``query`` and ``include_hidden``.
     query: str | None = None
     cursor: str | None = None
+    # Stored scope only. False: no cron run is listed, and none counts toward ``limit``. A cursor is valid
+    # only with the ``include_cron`` of its page (omitted and true are the same listing).
+    include_cron: bool = True
 
 
 class CanonicalSessionListRow(Result):

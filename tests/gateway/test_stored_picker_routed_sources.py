@@ -76,6 +76,11 @@ async def test_the_stored_feed_lists_messaging_and_cron_sessions_and_hides_inter
     ids = {row['id'] for row in listed['result']['sessions']}
     assert {'tg-chat', cron_run} <= ids
     assert not ids & {'worker', 'integration', 'once', 'tg-other-profile'}
+    # ``include_cron: false`` drops only the cron runs; true is the listing an omitted key reads.
+    for include_cron, expected in ((False, ids - {cron_run}), (True, ids)):
+        chosen = await native.dispatch({'id': 3, 'method': 'session.list',
+                                        'params': {'scope': 'stored', 'include_cron': include_cron}})
+        assert {row['id'] for row in chosen['result']['sessions']} == expected, chosen
 
     resumed = await native.dispatch({'id': 2, 'method': 'session.resume', 'params': {'session_id': 'tg-chat'}})
     assert 'result' in resumed, resumed

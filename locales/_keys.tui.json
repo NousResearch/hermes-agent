@@ -741,6 +741,7 @@
   "pickers.session.hint.start",
   "pickers.session.hint.switch",
   "pickers.session.hint.typePrompt",
+  "pickers.session.includeCron",
   "pickers.session.liveSessionsOne",
   "pickers.session.liveSessionsOther",
   "pickers.session.loading",

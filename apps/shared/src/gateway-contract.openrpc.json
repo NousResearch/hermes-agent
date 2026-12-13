@@ -9671,6 +9671,11 @@
             ],
             "default": null,
             "title": "Cursor"
+          },
+          "include_cron": {
+            "default": true,
+            "title": "Include Cron",
+            "type": "boolean"
           }
         },
         "title": "CanonicalListParams",

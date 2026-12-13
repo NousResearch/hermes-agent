@@ -26,6 +26,7 @@ declare module '@hermes/ink' {
   }
 
   export type InputEvent = {
+    stopImmediatePropagation(): void
     readonly input: string
     /** `input` is a ctrl chord's binding name, not typed text (#115284). */
     readonly isControlChord: boolean

@@ -8,10 +8,10 @@ import pytest
 
 
 @asynccontextmanager
-async def _stored(tmp_path, monkeypatch, rows, cwd=None):
+async def _stored(tmp_path, monkeypatch, rows, cwd=None, source_of=lambda sid: 'cli'):
     """A native reader over old local rows *rows*: ``(id, title, offered)``, oldest first. A row that is not
     offered belongs to another profile, so the stored listing reads it from storage and skips it.
-    *cwd*: the folder the rows ran in (default: *tmp_path*)."""
+    *cwd*: the folder the rows ran in (default: *tmp_path*). *source_of*: a row's source label."""
     from gateway import run
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
@@ -24,7 +24,7 @@ async def _stored(tmp_path, monkeypatch, rows, cwd=None):
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     db = store.persistence
     for sid, title, offered in rows:
-        seed_session(db, sid, 'cli', title=title or None, model='m', cwd=cwd or str(tmp_path),
+        seed_session(db, sid, source_of(sid), title=title or None, model='m', cwd=cwd or str(tmp_path),
                      profile_name=None if offered else 'other')
         seed_messages(db, sid, {'role': 'user', 'content': f'{sid} question'})
         db.sessions.end(sid, 'cli_exit')
@@ -127,3 +127,47 @@ async def test_cursor_and_query_refusals(tmp_path, monkeypatch):
         for params in refused:
             reply = await listing(**params)
             assert reply['error']['data']['reason'] == 'invalid_params', (params, reply)
+
+
+def _cron_label(sid):
+    """Cron labels storage may hold: the canonical one, and a cased, padded one the storage filter does not
+    match (a routeless row under it is offered as a client app's chat)."""
+    return {'cron': 'cron', 'odd': ' Cron '}.get(sid[:-3], 'cli')
+
+
+@pytest.mark.asyncio
+async def test_a_cron_free_listing_pages_past_more_cron_runs_than_a_page_holds(tmp_path, monkeypatch):
+    # Oldest first: three chats, then 250 newer cron rows (more than one page and one storage batch).
+    rows = [(f'chat{n:03}', None, True) for n in range(3)]
+    rows += [(f'cron{n:03}', None, True) for n in range(20)] + [(f'odd{n:03}', None, True) for n in range(230)]
+    async with _stored(tmp_path, monkeypatch, rows, source_of=_cron_label) as listing:
+        chats = ['chat000', 'chat001', 'chat002']
+        omitted = (await listing(scope='stored'))['result']
+        assert len(omitted['sessions']) == 200 and not {row['id'] for row in omitted['sessions']} & set(chats)
+        assert (await listing(scope='stored', include_cron=True))['result'] == omitted
+        hidden = (await listing(scope='stored', include_cron=False))['result']
+        assert sorted(row['id'] for row in hidden['sessions']) == chats and hidden['next_cursor'] is None
+        pages = await _follow(listing, include_cron=False, limit=2)
+        assert [len(page) for page in pages] == [2, 1] and sorted(sid for page in pages for sid in page) == chats
+        # A cursor pages the listing it came from: the cron-free one is not the unfiltered one.
+        cursor = (await listing(scope='stored', include_cron=False, limit=2))['result']['next_cursor']
+        for other in ({}, {'include_cron': True}):
+            refused = await listing(scope='stored', limit=2, cursor=cursor, **other)
+            assert refused['error']['data']['reason'] == 'invalid_params', refused
+        unfiltered = (await listing(scope='stored', limit=2))['result']['next_cursor']
+        assert 'result' in await listing(scope='stored', limit=2, cursor=unfiltered, include_cron=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('params', [
+    {'scope': 'stored', 'include_cron': None}, {'scope': 'stored', 'include_cron': 0},
+    {'scope': 'stored', 'include_cron': 'false'}, {'include_cron': False},
+    {'scope': 'live', 'include_cron': True}, {'title': 'chat', 'include_cron': False},
+])
+async def test_include_cron_is_a_boolean_of_the_stored_scope_refused_before_any_read(tmp_path, monkeypatch, params):
+    from gateway import session_listing
+
+    async with _stored(tmp_path, monkeypatch, [('chat000', 'chat', True)]) as listing:
+        monkeypatch.setattr(session_listing, 'authority_persistence', lambda authority: pytest.fail('storage read'))
+        refused = await listing(**params)
+        assert refused['error']['data']['reason'] == 'invalid_params', refused

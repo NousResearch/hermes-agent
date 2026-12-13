@@ -412,6 +412,9 @@ describe('AboutSettings', (): void => {
       const others = screen.getByRole('heading', { name: 'Machines' }).closest('section')!
       expect(within(others).getByText('This device')).toBeTruthy()
       expect(within(others).queryByText('Homelab')).toBeNull()
+      // The window's own row says which machine it is.
+      expect(screen.getByText('Homelab')).toBeTruthy()
+      expect(screen.queryByText(pages.about.connectedMachine)).toBeNull()
       $connectionsRegistry.set(null)
     })
 

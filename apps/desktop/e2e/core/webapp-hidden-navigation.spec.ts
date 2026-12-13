@@ -49,7 +49,15 @@ test('navigation remains reachable with Chats and the status bar folded', async 
       .poll(async () => {
         const editor = await composer(page).boundingBox()
         const control = await trigger.boundingBox()
-        return Boolean(editor && control && editor.y + editor.height <= control.y)
+        const toggle = await status.boundingBox()
+        return Boolean(
+          editor &&
+          control &&
+          toggle &&
+          editor.y + editor.height <= control.y &&
+          control.y === toggle.y &&
+          control.height === toggle.height
+        )
       })
       .toBe(true)
 

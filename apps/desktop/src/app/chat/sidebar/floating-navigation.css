@@ -20,11 +20,10 @@
 .portal-quick-nav {
   display: flex;
   align-items: center;
-  gap: var(--portal-space-tight);
+  gap: var(--portal-status-bar-gap);
   padding: var(--portal-space-tight) var(--portal-sidebar-gutter);
   border-block-start: 1px solid var(--portal-stroke-hairline);
   --nav-unread-opacity: 1;
-  --quick-nav-size: 2rem;
 }
 
 /* Without a Chats footer, share the status bar's floor. Reserve space even
@@ -46,13 +45,12 @@
 .portal-quick-nav[data-floating] {
   position: fixed;
   z-index: var(--portal-layer-nav-resize);
-  inset-inline-start: var(--portal-space-compact);
-  inset-block-end: calc((var(--portal-status-bar-open-inset) - var(--quick-nav-size)) / 2);
+  inset-inline-start: calc(
+    var(--portal-workspace-inset-end) + var(--portal-page-scrollbar-gutter) + var(--portal-status-bar-corner)
+  );
+  inset-block-end: var(--portal-status-bar-floor);
   padding: 0;
   border: 0;
-  background: var(--portal-surface-elevated);
-  box-shadow: var(--portal-shadow-settings-link);
-  border-radius: var(--portal-radius-control);
 }
 
 :root[data-butterbar] .portal-quick-nav[data-floating] {
@@ -60,10 +58,8 @@
 }
 
 :root[data-shell='portal'] .portal-quick-nav .portal-nav-row {
-  width: var(--quick-nav-size);
-  height: var(--quick-nav-size);
-  justify-content: center;
   padding: 0;
+  gap: 0;
 }
 
 .portal-quick-nav :is(.portal-nav-row-label, .portal-nav-row-count) {
@@ -72,7 +68,13 @@
 
 .portal-quick-nav [data-slot='navigation-trigger'] {
   margin-inline-end: auto;
-  background-color: var(--portal-nav-fill-hover);
+}
+
+/* Keep the compact visual size while giving pointer users a full target. */
+.portal-quick-nav .portal-nav-row::before {
+  position: absolute;
+  content: '';
+  inset: min(0px, calc((var(--portal-status-bar-height) - var(--portal-target-min)) / 2 - 1px));
 }
 
 .portal-nav-popover {
@@ -88,16 +90,11 @@
 }
 
 @media (hover: none), (pointer: coarse) {
-  html[data-hermes-desktop-host='browser'] .portal-quick-nav {
-    --quick-nav-size: var(--portal-touch-target);
-  }
   html[data-hermes-desktop-host='browser'][data-navigation-at-floor] {
     --quick-nav-clearance: 18rem;
   }
 
-  html[data-hermes-desktop-host='browser'][data-shell='portal']
-    :is(.portal-quick-nav, .portal-nav-popover)
-    .portal-nav-row {
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-nav-popover .portal-nav-row {
     min-height: var(--portal-touch-target);
     min-width: var(--portal-touch-target);
   }
@@ -110,4 +107,15 @@ html[data-hermes-desktop-host='browser'][data-global-nav-hidden] [data-slot='lay
 html[data-hermes-desktop-host='browser'][data-global-nav-hidden][data-shell='portal']
   [data-slot='portal-status-bar'][data-open] {
   inset-inline-end: var(--portal-space-tight);
+}
+
+/* With a home indicator, size the shell from its safe insets. When WebKit
+   raises the keyboard the fitted root, not the layout viewport, owns the floor. */
+html[data-hermes-desktop-host='browser'][data-portal-safe-area][data-navigation-at-floor]
+  #root:not([data-browser-viewport]) {
+  height: auto;
+}
+
+#root[data-browser-viewport] .portal-quick-nav[data-floating] {
+  position: absolute;
 }

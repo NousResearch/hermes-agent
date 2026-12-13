@@ -35,6 +35,7 @@
    keyboard is in it, or while one of its menus is open. Its reach covers the floor around it, up to the frame,
    so the corner wakes it, not just a chip. A touch screen has no pointer to wake it: it stays full. */
 @media (hover: hover) {
+  :root[data-shell='portal'] .portal-quick-nav,
   :root[data-shell='portal'] [data-slot='portal-status-bar'] {
     opacity: var(--portal-status-bar-rest-opacity);
   }
@@ -47,6 +48,7 @@
     content: '';
   }
 
+  :root[data-shell='portal'] .portal-quick-nav:is(:hover, :focus-within, :has([aria-expanded='true'])),
   :root[data-shell='portal']
     [data-slot='portal-status-bar']:is(:hover, :focus-within, :has([data-state='open']), :has([aria-expanded='true'])) {
     opacity: 1;
@@ -55,6 +57,7 @@
 
 /* Hover enters instantly; only the return to rest eases. */
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  :root[data-shell='portal'] .portal-quick-nav:not(:hover, :focus-within),
   :root[data-shell='portal'] [data-slot='portal-status-bar']:not(:hover, :focus-within) {
     transition: opacity var(--portal-motion-slow) var(--portal-ease);
   }
@@ -145,6 +148,7 @@
 
 /* The toggle (Footer toggle / pixel 1265:8520): a 13px glyph at the open bar's end, on a chip like
    the readouts beside it. Figma draws it bare, in chrome ink: over the artwork nobody found it. */
+:root[data-shell='portal'] .portal-quick-nav .portal-nav-row,
 :root[data-shell='portal'] [data-slot='portal-status-bar-toggle'] {
   display: grid;
   flex: none;
@@ -164,7 +168,8 @@
   mask: url('../../assets/portal-status-bar-toggle.svg') center / contain no-repeat;
 }
 
-/* Collapsed, it is a chip of its own floating over the frame (1264:40699). */
+/* Both ends of the workspace use individual raised controls when stats are folded. */
+:root[data-shell='portal']:not([data-portal-status-bar]) .portal-quick-nav .portal-nav-row,
 :root[data-shell='portal'] [data-slot='portal-status-bar']:not([data-open]) [data-slot='portal-status-bar-toggle'] {
   border: 1px solid var(--ui-stroke-secondary);
   background: var(--portal-surface-elevated);

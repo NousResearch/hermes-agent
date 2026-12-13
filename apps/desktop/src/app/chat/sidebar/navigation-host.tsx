@@ -16,16 +16,24 @@ export function NavigationHost() {
       return
     }
 
+    // Moving the controls changes this element's height. Publish on the
+    // next frame, outside ResizeObserver delivery, and only for width changes.
+    let frame = 0
     const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.width > 0) {
-        $navigationHost.set(host)
-      } else if ($navigationHost.get() === host) {
-        $navigationHost.set(null)
+      cancelAnimationFrame(frame)
+      const hasWidth = entry.contentRect.width > 0
+      if (hasWidth === ($navigationHost.get() === host)) {
+        return
       }
+
+      frame = requestAnimationFrame(() => {
+        $navigationHost.set(hasWidth ? host : null)
+      })
     })
     observer.observe(host)
 
     return () => {
+      cancelAnimationFrame(frame)
       observer.disconnect()
       if ($navigationHost.get() === host) {
         $navigationHost.set(null)

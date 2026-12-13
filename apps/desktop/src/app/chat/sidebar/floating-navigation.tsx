@@ -8,6 +8,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { Pushpin } from '@/lib/icons'
 import { useRootAttribute } from '@/lib/root-attribute'
 import { openCommandPalette } from '@/store/command-palette'
 
@@ -51,7 +52,7 @@ export function FloatingNavigation({
               type="button"
             >
               <span aria-hidden className="portal-nav-row-icon">
-                <Codicon name="ellipsis" size="1.25rem" />
+                <Codicon name="ellipsis" />
                 {alert && <span data-slot="rail-alert" data-tone="news" />}
               </span>
             </button>
@@ -78,7 +79,7 @@ export function FloatingNavigation({
             {children}
           </nav>
           <button className="portal-nav-row" onClick={onPin} type="button">
-            <Codicon className="-scale-x-100 rtl:scale-x-100" name="layout-sidebar-right" /> {copy.pin}
+            <Pushpin aria-hidden size={16} /> {copy.pin}
           </button>
         </PopoverContent>
       </Popover>

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, Dict, List, NoReturn
+from typing import Any, Dict, List, NoReturn, Optional
 
 logger = logging.getLogger("run_agent")
 
@@ -51,13 +51,18 @@ class InitFallbackPick:
     client: Any = None
     bound: bool = False
     refused: tuple[tuple[str, str], ...] = ()
+    index: int = -1  # the picked rung's position in the walked entries
 
 
-def walk_init_fallback_chain(agent, fallback_model) -> InitFallbackPick:
-    """Put ``agent`` on the first fallback rung whose credentials resolve (the primary had none)."""
+def walk_init_fallback_chain(agent, fallback_model, *, primary: Optional[tuple[Any, Any]] = None) -> InitFallbackPick:
+    """Put ``agent`` on the first fallback rung whose credentials resolve (the primary had none, or could
+    not build its client). ``primary`` is the ``(provider, model)`` the user chose, for the notice; default
+    the agent's current route."""
     from agent.auxiliary_client import resolve_provider_client
+    from hermes_cli.fallback_config import pre_agent_fallback_notice
+    primary_provider, primary_model = primary or (agent.provider, agent.model)
     refused = []
-    for fb in _fallback_entries(fallback_model):
+    for index, fb in enumerate(_fallback_entries(fallback_model)):
         fb_provider = str(fb["provider"])
         try:
             from hermes_cli.fallback_config import resolve_entry_api_key
@@ -77,17 +82,20 @@ def walk_init_fallback_chain(agent, fallback_model) -> InitFallbackPick:
             refused.append((fb_provider, "no usable credentials"))
             continue
         agent._fallback_activated = True
+        # Shown at turn start ("⚠️ Provider fallback: X unavailable; using Y"): the user must see which provider
+        # answers. The gateway and TUI replace it with their own when they switched before building the agent.
+        agent._pending_fallback_notice = pre_agent_fallback_notice(primary_provider, primary_model, fb_provider, fb["model"])
         if fb_provider.strip().lower() == "moa":
             # The chokepoint handed back the preset's aggregator client, which only proves the
             # preset resolves and its aggregator has credentials. A MoA entry means the preset
             # itself (same as ``provider: moa`` in config), so bind the facade, not the aggregator.
             from agent.moa_loop import bind_moa_runtime
             bind_moa_runtime(agent, fb["model"])
-            return InitFallbackPick(bound=True)
+            return InitFallbackPick(bound=True, index=index)
         agent.provider = agent.requested_provider = fb["provider"]
         agent.model = fb_model or fb["model"]
         recompute_init_fallback_api_mode(agent, fb_client, fb)
-        return InitFallbackPick(client=fb_client)
+        return InitFallbackPick(client=fb_client, index=index)
     return InitFallbackPick(refused=tuple(refused))
 
 

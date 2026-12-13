@@ -110,11 +110,32 @@ def test_a_primary_whose_client_cannot_be_built_answers_from_the_fallback(
         "api_key": "fb-key", "api_mode": api_mode}])
     assert (agent.provider, agent.model, agent.api_mode, agent._fallback_activated) == (
         "custom", "fallback-model", api_mode, True)
+    notes = []
+    agent.status_callback = lambda *event: notes.append(event)
 
     result = agent.run_conversation("hello", conversation_history=[], task_id="t")
 
     assert result["final_response"] == _ANSWER
     assert _Fallback.turns == [(path, "fallback-model")]
+    # The user sees which provider answered, before it does.
+    assert any("directsdk-test/primary-model unavailable; using custom/fallback-model" in str(n) for n in notes), notes
+
+
+def test_a_rung_that_resolves_but_cannot_build_is_skipped_for_the_next(
+        broken_process_provider, fallback_url, monkeypatch):
+    """An Anthropic-wire rung whose SDK is missing resolves, then fails building its native client: the
+    next rung answers instead of the whole startup failing."""
+    import agent.anthropic_adapter as adapter
+
+    monkeypatch.setattr(adapter, "_anthropic_sdk", None)  # the SDK is not installed
+    agent = _agent(broken_process_provider, [
+        {"provider": "custom", "model": "anthropic-rung", "base_url": fallback_url + "/anthropic",
+         "api_key": "fb-key", "api_mode": "anthropic_messages"},
+        {"provider": "custom", "model": "fallback-model", "base_url": fallback_url + "/v1",
+         "api_key": "fb-key", "api_mode": "chat_completions"}])
+
+    assert agent.run_conversation("hello", conversation_history=[], task_id="t")["final_response"] == _ANSWER
+    assert _Fallback.turns == [("completions", "fallback-model")]
 
 
 def test_without_a_usable_fallback_the_primary_client_error_still_surfaces(broken_process_provider):

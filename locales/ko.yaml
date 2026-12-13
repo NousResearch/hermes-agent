@@ -2344,11 +2344,13 @@ cli:
     bell_context: "승인"
     label: "승인"
     timeout_denying: "⏱ 시간 초과 — 명령을 거부해요"
+    answered_elsewhere: "다른 세션에서 승인이 처리되었어요"
     timed_out_no_response: "시간 초과 (응답 없음)"
     outcome_once: "한 번 허용됨"
     outcome_session: "세션 동안 허용됨"
     outcome_always: "허용 목록에 추가됨"
     outcome_deny: "거부됨"
+    outcome_answered_elsewhere: "다른 세션에서 처리됨"
   clarify:
     bell_context: "명확화"
     label: "명확화"

@@ -123,8 +123,10 @@ class SessionState:
         # Called (loop thread) with each ``session.usage`` payload; GatewayAgent maps it onto main's
         # agent attributes, so a frame landing between turns is never dropped with the turn queue.
         self.usage_listeners: list = []
-        # Called (loop thread) with each ``request.cancel`` payload: the agent thread may be parked in a
-        # modal answering that very request (another viewer settled it), so it cannot read the queue.
+        # Called (loop thread) with each ``request.cancel`` payload (it carries the request ``id``) and with
+        # each ``approval.settled`` / ``clarify.settled`` as ``{"settled": kind, "prompt_id": ...}`` (no ``id``
+        # key): the agent thread may be parked in a modal answering that very request or prompt (another
+        # viewer settled it), so it cannot read the queue.
         self.request_listeners: list = []
         # A gateway-admitted notification turn the idle CLI queued a header for (gateway_tools_notify).
         self.admitted_turn: dict | None = None
@@ -216,6 +218,12 @@ class SessionState:
         elif kind == "request.cancel" and isinstance(payload, dict):
             for listener in list(self.request_listeners):
                 listener(payload)
+        elif kind in ("approval.settled", "clarify.settled") and isinstance(payload, dict):
+            # Notify on the connection thread: the turn pump may be blocked in the modal.
+            # No ``id`` key: this is not a server-request cancellation.
+            settled = {"settled": kind.split(".")[0], "prompt_id": payload.get("prompt_id")}
+            for listener in list(self.request_listeners):
+                listener(settled)
         elif kind == "session.replay_gap":
             self.gaps += 1
 

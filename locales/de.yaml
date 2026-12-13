@@ -2344,11 +2344,13 @@ cli:
     bell_context: "Genehmigung"
     label: "Genehmigung"
     timeout_denying: "⏱ Zeitüberschreitung — Befehl wird abgelehnt"
+    answered_elsewhere: "Genehmigung in einer anderen Sitzung beantwortet"
     timed_out_no_response: "Zeitüberschreitung (keine Antwort)"
     outcome_once: "einmalig erlaubt"
     outcome_session: "für diese Sitzung erlaubt"
     outcome_always: "zur Erlaubnisliste hinzugefügt"
     outcome_deny: "abgelehnt"
+    outcome_answered_elsewhere: "in anderer Sitzung beantwortet"
   clarify:
     bell_context: "Rückfrage"
     label: "Rückfrage"

@@ -2344,11 +2344,13 @@ cli:
     bell_context: "cead"
     label: "Cead"
     timeout_denying: "⏱ Teorainn ama — ag diúltú don ordú"
+    answered_elsewhere: "Freagraíodh an cead i seisiún eile"
     timed_out_no_response: "imithe thar am (gan freagra)"
     outcome_once: "ceadaithe uair amháin"
     outcome_session: "ceadaithe don seisiún"
     outcome_always: "curtha leis an liosta ceadaithe"
     outcome_deny: "diúltaithe"
+    outcome_answered_elsewhere: "freagraithe i seisiún eile"
   clarify:
     bell_context: "soiléiriú"
     label: "Soiléirigh"

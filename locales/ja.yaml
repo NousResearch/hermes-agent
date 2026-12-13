@@ -2344,11 +2344,13 @@ cli:
     bell_context: "承認"
     label: "承認"
     timeout_denying: "⏱ タイムアウト — コマンドを拒否します"
+    answered_elsewhere: "承認は別のセッションで回答済みです"
     timed_out_no_response: "タイムアウト（応答なし）"
     outcome_once: "今回のみ許可"
     outcome_session: "セッション中は許可"
     outcome_always: "許可リストに追加"
     outcome_deny: "拒否"
+    outcome_answered_elsewhere: "別のセッションで回答済み"
   clarify:
     bell_context: "確認"
     label: "確認"

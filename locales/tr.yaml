@@ -2344,11 +2344,13 @@ cli:
     bell_context: "onay"
     label: "Onay"
     timeout_denying: "⏱ Zaman aşımı — komut reddediliyor"
+    answered_elsewhere: "Onay başka bir oturumda yanıtlandı"
     timed_out_no_response: "zaman aşımı (yanıt yok)"
     outcome_once: "bir kez izin verildi"
     outcome_session: "oturum için izin verildi"
     outcome_always: "izin listesine eklendi"
     outcome_deny: "reddedildi"
+    outcome_answered_elsewhere: "başka bir oturumda yanıtlandı"
   clarify:
     bell_context: "netleştirme"
     label: "Netleştirme"

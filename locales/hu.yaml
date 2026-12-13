@@ -2361,11 +2361,13 @@ cli:
     bell_context: "jóváhagyás"
     label: "Jóváhagyás"
     timeout_denying: "⏱ Időtúllépés — a parancs elutasítva"
+    answered_elsewhere: "A jóváhagyásra egy másik munkamenetben válaszoltak"
     timed_out_no_response: "időtúllépés (nem jött válasz)"
     outcome_once: "egyszer engedélyezve"
     outcome_session: "a munkamenetre engedélyezve"
     outcome_always: "engedélyezőlistára téve"
     outcome_deny: "elutasítva"
+    outcome_answered_elsewhere: "másik munkamenetben megválaszolva"
   clarify:
     bell_context: "pontosítás"
     label: "Pontosítás"

@@ -2344,11 +2344,13 @@ cli:
     bell_context: "goedkeuring"
     label: "Goedkeuring"
     timeout_denying: "⏱ Tyd verstreke — opdrag word geweier"
+    answered_elsewhere: "Goedkeuring in 'n ander sessie beantwoord"
     timed_out_no_response: "tyd verstreke (geen antwoord)"
     outcome_once: "eenmalig toegelaat"
     outcome_session: "vir sessie toegelaat"
     outcome_always: "by toelaatlys gevoeg"
     outcome_deny: "geweier"
+    outcome_answered_elsewhere: "in 'n ander sessie beantwoord"
   clarify:
     bell_context: "verduideliking"
     label: "Verduidelik"

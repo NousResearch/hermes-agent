@@ -2344,11 +2344,13 @@ cli:
     bell_context: "الموافقة"
     label: "الموافقة"
     timeout_denying: "⏱ انتهت المهلة — رفض الأمر"
+    answered_elsewhere: "تمت الإجابة على طلب الموافقة في جلسة أخرى"
     timed_out_no_response: "انتهت المهلة (لا استجابة)"
     outcome_once: "مسموح مرة واحدة"
     outcome_session: "مسموح لهذه الجلسة"
     outcome_always: "أُضيف إلى قائمة السماح"
     outcome_deny: "مرفوض"
+    outcome_answered_elsewhere: "تمت الإجابة في جلسة أخرى"
   clarify:
     bell_context: "استيضاح"
     label: "استيضاح"

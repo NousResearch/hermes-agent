@@ -2440,11 +2440,13 @@ cli:
     bell_context: "approval"
     label: "Approval"
     timeout_denying: "⏱ Timeout — denying command"
+    answered_elsewhere: "Approval answered in another session"
     timed_out_no_response: "timed out (no response)"
     outcome_once: "allowed once"
     outcome_session: "allowed for session"
     outcome_always: "added to allowlist"
     outcome_deny: "denied"
+    outcome_answered_elsewhere: "answered in another session"
   clarify:
     bell_context: "clarify"
     label: "Clarify"

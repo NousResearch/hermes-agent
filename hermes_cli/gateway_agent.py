@@ -17,6 +17,7 @@ import queue
 import threading
 import time
 import uuid
+from collections import deque
 from contextlib import suppress
 
 from agent.notice_clear import deliver_notice_clear
@@ -160,6 +161,10 @@ class GatewayAgent:
         # (``request.cancel``: another viewer answered, the turn ended); called off the agent thread.
         self.modal_withdraw_callback = modal_withdraw_callback
         self._open_request = None  # (request id, method, asking thread) of the server request a modal is answering
+        # The turn pump opens the prompt; the connection thread records its settlement.
+        self._prompt_lock = threading.Lock()
+        self._open_prompt = None  # ((prompt id, kind), asking thread)
+        self._settled_prompts = deque(maxlen=64)
         # Set by the CLI after construction: a ``session.control.update`` mid-turn (a tool moved the goal
         # or loop) marks its mirrored managers stale; the dock re-reads them off this thread.
         self.control_update_callback = None
@@ -1184,18 +1189,49 @@ class GatewayAgent:
             return
         (self._print_fn or print)(text)
 
+    def _begin_prompt(self, key) -> bool:
+        """Open a prompt unless its settlement already reached the connection thread."""
+        with self._prompt_lock:
+            if key in self._settled_prompts:
+                return False
+            self._open_prompt = (key, threading.get_ident())
+            return True
+
+    def _end_prompt(self, key) -> bool:
+        """Close the prompt and report whether the gateway settled it while it was open."""
+        with self._prompt_lock:
+            self._open_prompt = None
+            # A settle may have landed after the modal cleared its state. Do not carry it forward.
+            self._notify_prompt_modal(key[1] + ".ended", threading.get_ident())
+            return key in self._settled_prompts
+
+    def _notify_prompt_modal(self, method, owner) -> None:
+        if self.modal_withdraw_callback is not None:
+            try:
+                self.modal_withdraw_callback(method, owner=owner)
+            except Exception:  # health: allow BLE001 -- a broken teardown must not stop either pump
+                logger.debug("modal withdraw for %s failed", method, exc_info=True)
+
     def _on_approval(self, payload, stream_callback, starts):
         from tools.terminal_tool import _get_approval_callback
         callback = _get_approval_callback()
         choices = list(payload.get("choices") or [])
         choice = "deny"
-        if callback is not None:
-            try:
-                choice = callback(payload.get("command") or "", payload.get("description") or "",
-                                  allow_permanent="always" in choices, allow_session="session" in choices,
-                                  smart_denied=False)
-            except TypeError:
-                choice = callback(payload.get("command") or "", payload.get("description") or "")
+        key = (payload.get("prompt_id"), "approval")
+        if not self._begin_prompt(key):
+            return
+        try:
+            if callback is not None:
+                try:
+                    choice = callback(payload.get("command") or "", payload.get("description") or "",
+                                      allow_permanent="always" in choices, allow_session="session" in choices,
+                                      smart_denied=False)
+                except TypeError:
+                    choice = callback(payload.get("command") or "", payload.get("description") or "")
+        finally:
+            settled = self._end_prompt(key)
+        if settled:
+            return
         if choice not in choices:
             choice = "deny"
         self.connection.call("approval.respond", session_id=self.session_id,
@@ -1204,16 +1240,24 @@ class GatewayAgent:
 
     def _on_clarify(self, payload, stream_callback, starts):
         answer = ""
-        if self.clarify_callback is not None:
-            qid = payload.get("prompt_id") or "q0"
-            reply = self.clarify_callback([{"qid": qid, "question": payload.get("question") or "",
-                                            "choices": list(payload.get("choices") or []),
-                                            "multi_select": bool(payload.get("multi_select"))}])
-            if isinstance(reply, dict):
-                value = (reply.get("answers") or {}).get(qid)
-                answer = ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else (value or "")
-            elif isinstance(reply, str):
-                answer = reply
+        key = (payload.get("prompt_id"), "clarify")
+        if not self._begin_prompt(key):
+            return
+        try:
+            if self.clarify_callback is not None:
+                qid = payload.get("prompt_id") or "q0"
+                reply = self.clarify_callback([{"qid": qid, "question": payload.get("question") or "",
+                                                "choices": list(payload.get("choices") or []),
+                                                "multi_select": bool(payload.get("multi_select"))}])
+                if isinstance(reply, dict):
+                    value = (reply.get("answers") or {}).get(qid)
+                    answer = ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else (value or "")
+                elif isinstance(reply, str):
+                    answer = reply
+        finally:
+            settled = self._end_prompt(key)
+        if settled:
+            return
         self.connection.call("clarify.respond", session_id=self.session_id,
                              execution_generation=payload.get("execution_generation", self._generation),
                              prompt_id=payload.get("prompt_id"), answer=str(answer))
@@ -1275,7 +1319,23 @@ class GatewayAgent:
         """``request.cancel`` (connection loop thread): the gateway settled or withdrew a request. When
         this agent thread is parked in the modal answering it (another viewer completed the form, the
         turn timed out or was interrupted), release that modal so the pump reads the turn's remaining
-        frames; its late reply to the already-settled request is dropped by the gateway."""
+        frames; its late reply to the already-settled request is dropped by the gateway.
+
+        The same listener list also receives ``approval.settled`` / ``clarify.settled`` payloads
+        (``{"settled": kind, "prompt_id": ...}``): they carry no ``id`` key and tell the open prompt of
+        that kind and ``prompt_id`` that another viewer answered it."""
+        if "id" not in payload and payload.get("settled"):
+            # The prompt request may not have reached the pump, or the modal may not have a queue yet.
+            key = (payload.get("prompt_id"), payload["settled"])
+            if key[0] is None:
+                return
+            with self._prompt_lock:
+                self._settled_prompts.append(key)
+                current = self._open_prompt
+                if current is not None and current[0] == key:
+                    self._notify_prompt_modal(key[1] + ".settled", current[1])
+            return
+        # For request.cancel, a late reply to the already-settled server request is dropped.
         current = self._open_request
         if current is None or payload.get("id") != current[0] or self.modal_withdraw_callback is None:
             return

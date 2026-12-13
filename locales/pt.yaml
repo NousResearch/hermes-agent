@@ -2344,11 +2344,13 @@ cli:
     bell_context: "aprovação"
     label: "Aprovação"
     timeout_denying: "⏱ Tempo limite — negando o comando"
+    answered_elsewhere: "Aprovação respondida em outra sessão"
     timed_out_no_response: "tempo limite esgotado (sem resposta)"
     outcome_once: "permitido uma vez"
     outcome_session: "permitido para a sessão"
     outcome_always: "adicionado à lista de permissões"
     outcome_deny: "negado"
+    outcome_answered_elsewhere: "respondido em outra sessão"
   clarify:
     bell_context: "esclarecimento"
     label: "Esclarecer"

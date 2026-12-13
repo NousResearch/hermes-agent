@@ -2344,11 +2344,13 @@ cli:
     bell_context: "approvazione"
     label: "Approvazione"
     timeout_denying: "⏱ Timeout — comando negato"
+    answered_elsewhere: "Approvazione gestita in un'altra sessione"
     timed_out_no_response: "timeout (nessuna risposta)"
     outcome_once: "consentito una volta"
     outcome_session: "consentito per la sessione"
     outcome_always: "aggiunto alla allowlist"
     outcome_deny: "negato"
+    outcome_answered_elsewhere: "gestito in un'altra sessione"
   clarify:
     bell_context: "chiarimento"
     label: "Chiarimento"

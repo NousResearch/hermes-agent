@@ -3,9 +3,11 @@ import asyncio
 import json
 import threading
 from contextlib import asynccontextmanager
+from unittest.mock import MagicMock
 
 import pytest
 
+import cli  # Import during collection, before the per-test real-home I/O guard.
 from hermes_cli.gateway_agent import GatewayAgent
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
 from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, GatewayConnection
@@ -1008,6 +1010,242 @@ def test_a_withdrawal_for_another_request_leaves_the_panel_open(make_agent):
     assert closed == []
     agent._on_request_withdrawn({"id": "srq-mine", "method": "clarify", "reason": "resolved"})
     assert closed == ["clarify"]
+
+
+@pytest.mark.parametrize("kind", ["approval", "clarify"])
+def test_another_viewer_settles_classic_cli_card(make_agent, monkeypatch, kind):
+    from tests.hermes_cli.test_cli_approval_ui import _make_cli_stub as approval_stub
+    from tests.hermes_cli.test_cli_clarify_batch import _make_cli_stub as clarify_stub
+    from tools.terminal_tool import set_approval_callback
+
+    monkeypatch.setattr(cli, "CLI_CONFIG", {"approvals": {"timeout": 60}, "agent": {"clarify_timeout": 60}})
+    panel = approval_stub() if kind == "approval" else clarify_stub()
+    panel._ring_bell = MagicMock()
+    panel._persist_prompt_summary = MagicMock()
+    card_open = threading.Event()
+    state_attr = f"_{kind}_state"
+    panel._paint_now = lambda: card_open.set() if getattr(panel, state_attr) else None
+    request = frame(f"{kind}.request", {"prompt_id": "p1", "command": "ls", "question": "Colour?",
+                                        "choices": ["once", "deny"] if kind == "approval" else ["red", "blue"]})
+    agent, client = make_agent([request], modal_withdraw_callback=panel._withdraw_gateway_modal,
+                               clarify_callback=panel._clarify_callback)
+    other_kind = "approval" if kind == "clarify" else "clarify"
+    done = []
+
+    def run():
+        if kind == "approval":
+            set_approval_callback(panel._approval_callback)
+        try:
+            done.append(agent.run_conversation("go"))
+        finally:
+            set_approval_callback(None)
+
+    def deliver(*frames):
+        for event in frames:
+            agent.connection.loop.call_soon_threadsafe(client.events.put_nowait, event)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    try:
+        assert card_open.wait(5), "the real CLI card never opened"
+        card = getattr(panel, state_attr)
+        wrong_delivered = threading.Event()
+        state = agent.connection.state(SID)
+        original = state.apply_event
+
+        def mark_wrong_delivered(event_kind, payload):
+            original(event_kind, payload)
+            if event_kind == f"{other_kind}.settled":
+                wrong_delivered.set()
+
+        monkeypatch.setattr(state, "apply_event", mark_wrong_delivered)
+        deliver(frame(f"{kind}.settled", {"prompt_id": "another"}),
+                frame(f"{other_kind}.settled", {"prompt_id": "p1"}))
+        assert wrong_delivered.wait(5)
+        assert getattr(panel, state_attr) is card and card["response_queue"].empty()
+        deliver(frame(f"{kind}.settled", {"prompt_id": "p1"}),
+                frame("message.complete", {"text": "ok", "outcome": "completed"}))
+        worker.join(2)
+        assert not worker.is_alive(), f"the CLI stayed blocked in its {kind} card"
+        assert done and done[0]["final_response"] == "ok"
+        assert getattr(panel, state_attr) is None
+        assert f"{kind}.respond" not in dict(client.calls)
+        assert panel._gateway_approval_settled_early is None
+        if kind == "approval":
+            assert panel._persist_prompt_summary.call_args.args[3] == "answered in another session"
+    finally:
+        if worker.is_alive():
+            pending = getattr(panel, state_attr)
+            if pending:
+                if kind == "clarify":
+                    panel._clarify_teardown()
+                pending["response_queue"].put("deny" if kind == "approval" else None)
+            deliver(frame("message.complete", {"text": "ok", "outcome": "completed"}))
+            worker.join(5)
+
+
+def _approval_frame(prompt_id, command="ls"):
+    return frame("approval.request", {"prompt_id": prompt_id, "command": command, "choices": ["once", "deny"]})
+
+
+def _run_with_approval_callback(agent, callback):
+    from tools.terminal_tool import set_approval_callback
+
+    set_approval_callback(callback)
+    try:
+        assert agent.run_conversation("go")["final_response"] == "ok"
+    finally:
+        set_approval_callback(None)
+
+
+def test_approval_settled_before_its_request_opens_no_card(make_agent):
+    agent, client = make_agent([frame("approval.settled", {"prompt_id": "p1"}), _approval_frame("p1"),
+                                frame("message.complete", {"text": "ok", "outcome": "completed"})])
+    callback = MagicMock(return_value="once")
+    _run_with_approval_callback(agent, callback)
+    assert not callback.called, "the CLI opened an already settled approval"
+    assert "approval.respond" not in dict(client.calls)
+
+
+def test_approval_settled_before_modal_has_queue_still_releases_it(make_agent, monkeypatch):
+    from tests.hermes_cli.test_cli_approval_ui import _make_cli_stub
+
+    monkeypatch.setattr(cli, "CLI_CONFIG", {"approvals": {"timeout": 0}})
+    panel = _make_cli_stub()
+    panel._ring_bell, panel._paint_now = MagicMock(), MagicMock()
+    panel._persist_prompt_summary = MagicMock()
+    agent, client = make_agent([_approval_frame("p1"), frame("message.complete", {"text": "ok", "outcome": "completed"})],
+                               modal_withdraw_callback=panel._withdraw_gateway_modal)
+
+    def callback(*args, **kwargs):
+        agent.connection.state(SID).apply_event("approval.settled", {"prompt_id": "p1"})
+        return panel._approval_callback(*args, **kwargs)
+
+    _run_with_approval_callback(agent, callback)
+    assert panel._persist_prompt_summary.call_args.args[3] == "answered in another session"
+    assert "approval.respond" not in dict(client.calls)
+    panel._ring_bell.assert_not_called()  # an already answered prompt does not ring
+
+
+def _clarify_frame(prompt_id):
+    return frame("clarify.request", {"prompt_id": prompt_id, "question": "Colour?", "choices": ["red", "blue"]})
+
+
+def test_clarify_settled_before_modal_has_queue_still_releases_it(make_agent, monkeypatch):
+    from tests.hermes_cli.test_cli_clarify_batch import _make_cli_stub
+
+    monkeypatch.setattr(cli, "CLI_CONFIG", {"agent": {"clarify_timeout": 1}})
+    panel = _make_cli_stub()
+    panel._ring_bell = MagicMock()
+    holder = {}
+
+    def clarify(questions):
+        holder["agent"].connection.state(SID).apply_event("clarify.settled", {"prompt_id": "p1"})
+        return panel._clarify_callback(questions)
+
+    agent, client = make_agent([_clarify_frame("p1"), frame("message.complete", {"text": "ok", "outcome": "completed"})],
+                               modal_withdraw_callback=panel._withdraw_gateway_modal, clarify_callback=clarify)
+    holder["agent"] = agent
+    assert agent.run_conversation("go")["final_response"] == "ok"
+    panel._ring_bell.assert_not_called()  # the card never opened for an already answered question
+    assert panel._clarify_state is None
+    assert "clarify.respond" not in dict(client.calls)
+
+
+def test_late_approval_reply_answered_already_resolved_ends_turn(make_agent):
+    agent, client = make_agent([_approval_frame("p1"), frame("message.complete", {"text": "ok", "outcome": "completed"})])
+    original_rpc = client.rpc
+
+    async def rpc(method, **params):
+        result = await original_rpc(method, **params)
+        return {"status": "already_resolved"} if method == "approval.respond" else result
+
+    client.rpc = rpc
+    _run_with_approval_callback(agent, lambda *args, **kwargs: "once")
+    assert dict(client.calls)["approval.respond"]["choice"] == "once"
+
+
+def test_settle_after_local_answer_does_not_poison_next_approval(make_agent, monkeypatch):
+    from tests.hermes_cli.test_cli_approval_ui import _make_cli_stub
+
+    monkeypatch.setattr(cli, "CLI_CONFIG", {"approvals": {"timeout": 60}})
+    panel = _make_cli_stub()
+    panel._ring_bell = MagicMock()
+    agent, client = make_agent([_approval_frame("p1", "cmd1"), _approval_frame("p2", "cmd2"),
+                                frame("message.complete", {"text": "ok", "outcome": "completed"})],
+                               modal_withdraw_callback=panel._withdraw_gateway_modal)
+    summaries = []
+
+    def persist(icon, label, detail, outcome):
+        summaries.append((detail, outcome))
+        if detail == "cmd1":
+            # The card has been cleared, but the gateway agent has not yet returned from the callback.
+            agent.connection.state(SID).apply_event("approval.settled", {"prompt_id": "p1"})
+
+    def answer_when_painted():
+        if panel._approval_state:
+            panel._handle_approval_selection()
+
+    panel._persist_prompt_summary = persist
+    panel._paint_now = answer_when_painted
+    _run_with_approval_callback(agent, panel._approval_callback)
+    assert summaries == [("cmd1", "allowed once"), ("cmd2", "allowed once")]
+    assert [(p["prompt_id"], p["choice"]) for method, p in client.calls if method == "approval.respond"] == [("p2", "once")]
+
+
+def test_clarify_settle_after_local_answer_does_not_poison_next_clarify(make_agent, monkeypatch):
+    from tests.hermes_cli.test_cli_clarify_batch import _make_cli_stub
+
+    monkeypatch.setattr(cli, "CLI_CONFIG", {"agent": {"clarify_timeout": 60}})
+    panel = _make_cli_stub()
+    panel._ring_bell = MagicMock()
+    holder = {}
+    opened = []
+
+    def answer_when_painted():
+        state = panel._clarify_state
+        if state:
+            opened.append(state["questions"][0]["qid"])
+            panel._clarify_batch_enter(state)
+
+    def clarify(questions):
+        result = panel._clarify_callback(questions)
+        if questions[0]["qid"] == "p1":
+            # The panel is closed, but the gateway agent has not yet returned from the callback.
+            holder["agent"].connection.state(SID).apply_event("clarify.settled", {"prompt_id": "p1"})
+        return result
+
+    panel._paint_now = answer_when_painted
+    agent, client = make_agent([_clarify_frame("p1"), _clarify_frame("p2"),
+                                frame("message.complete", {"text": "ok", "outcome": "completed"})],
+                               modal_withdraw_callback=panel._withdraw_gateway_modal, clarify_callback=clarify)
+    holder["agent"] = agent
+    assert agent.run_conversation("go")["final_response"] == "ok"
+    assert opened == ["p1", "p2"]
+    assert [(p["prompt_id"], p["answer"]) for method, p in client.calls if method == "clarify.respond"] == [("p2", "red")]
+
+
+@pytest.mark.parametrize("kind", ["approval", "clarify"])
+def test_settle_without_prompt_id_changes_nothing(make_agent, kind):
+    withdrawn = []
+    holder = {}
+
+    def ask(*args, **kwargs):
+        holder["agent"].connection.state(SID).apply_event(f"{kind}.settled", {})
+        return "once" if kind == "approval" else "red"
+
+    request = frame(f"{kind}.request", {"command": "ls", "question": "Colour?",
+                                        "choices": ["once", "deny"] if kind == "approval" else ["red", "blue"]})
+    agent, client = make_agent([request, frame("message.complete", {"text": "ok", "outcome": "completed"})],
+                               modal_withdraw_callback=lambda method, owner=None: withdrawn.append(method),
+                               clarify_callback=ask)
+    holder["agent"] = agent
+    if kind == "approval":
+        _run_with_approval_callback(agent, ask)
+    else:
+        assert agent.run_conversation("go")["final_response"] == "ok"
+    assert withdrawn == [f"{kind}.ended"], "a settle without a prompt id reached the modal"
+    assert f"{kind}.respond" in dict(client.calls), "a settle without a prompt id dropped the reply"
 
 
 def test_ctrl_c_during_the_first_api_call_keeps_mains_estimate_marker(make_agent):

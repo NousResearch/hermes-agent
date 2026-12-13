@@ -16,9 +16,10 @@ import webbrowser
 
 from agent.i18n import t
 from hermes_cli.callbacks import prompt_for_secret
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
+_REMOTE_SETTLED = object()  # the gateway settled the prompt for another viewer
 
 
 def _raise_if_unanswered(result) -> None:
@@ -59,11 +60,16 @@ class ClarifyLine:
     def __init__(self):
         self._turns = threading.Condition()
         self._line: list[dict] = []
+        self._settled_early: set[int] = set()
 
     def enter(self) -> Optional[dict]:
         """Block until every earlier asker is done; the caller's ticket, or None when withdrawn while waiting."""
-        ticket = {"owner": threading.get_ident(), "withdrawn": False, "state": None}
+        owner = threading.get_ident()
+        ticket = {"owner": owner, "withdrawn": False, "state": None}
         with self._turns:
+            if owner in self._settled_early:
+                self._settled_early.remove(owner)
+                return None
             self._line.append(ticket)
             self._turns.wait_for(lambda: ticket["withdrawn"] or self._line[0] is ticket)
             if ticket["withdrawn"]:
@@ -86,7 +92,7 @@ class ClarifyLine:
             self._line.remove(ticket)
             self._turns.notify_all()
 
-    def withdraw(self, owner) -> Optional[dict]:
+    def withdraw(self, owner, *, remember=False) -> Optional[dict]:
         """Withdraw ``owner``'s question; the panel state it is showing (the caller closes it), else None."""
         with self._turns:
             for ticket in self._line:
@@ -94,7 +100,13 @@ class ClarifyLine:
                     ticket["withdrawn"] = True
                     self._turns.notify_all()
                     return ticket["state"]
+            if remember:
+                self._settled_early.add(owner)
         return None
+
+    def clear_early_settle(self, owner) -> None:
+        with self._turns:
+            self._settled_early.discard(owner)
 
 
 def _approval_gate_on(key: str) -> bool:
@@ -268,6 +280,14 @@ class CLIModalMixin:
     palette, slash-confirm, external editor."""
 
     _connection_state = None
+    # Set by other mixins of the composed HermesCLI; annotation only, so nothing shadows them in the MRO.
+    _clarify_line: ClarifyLine
+    if TYPE_CHECKING:
+        # Type-check-only stub: the real method lives in CLISessionMixin and must not be shadowed at runtime.
+        def _persist_prompt_summary(self, icon: str, label: str, detail: str, outcome: str) -> None: ...
+    # The approval callback publishes its queue on a different thread from the gateway settle.
+    _gateway_approval_settle_lock = threading.Lock()
+    _gateway_approval_settled_early: int | None = None
 
     def _open_external_editor(self, buffer=None) -> bool:
         """Open the active input buffer in an external editor."""
@@ -1179,7 +1199,9 @@ class CLIModalMixin:
         result = self._poll_modal_queue(response_queue, "_clarify_deadline")
         if result is not _TIMED_OUT:
             self._clarify_deadline = None
-            outcome = "cancelled" if result is None else "submitted"
+            if result is _REMOTE_SETTLED and self._clarify_state is state:
+                self._clarify_teardown()
+            outcome = "cancelled" if result is None or result is _REMOTE_SETTLED else "submitted"
             return {"answers": dict(state["answers"]), "outcome": outcome}
         partial = dict(state["answers"])
         self._clarify_teardown()
@@ -1190,8 +1212,33 @@ class CLIModalMixin:
         """The gateway withdrew the server request this CLI's modal is answering (``request.cancel``:
         another viewer completed it, or its wait ended): close that modal as if cancelled locally, so
         the blocked agent thread returns. Called from the gateway connection's thread. ``owner`` is the
-        thread asking: its clarify question may still wait behind another asker's, which stays open."""
+        thread asking: its clarify question may still wait behind another asker's, which stays open.
+        ``method`` also carries the prompt settle events (``approval.settled`` / ``clarify.settled``:
+        another viewer answered the prompt; ``approval.ended`` / ``clarify.ended``: the prompt is over,
+        drop a settle left unclaimed). They come from the same listener list as ``request.cancel`` but
+        carry no request ``id``."""
         # Each modal's response queue is an unbounded queue.Queue: put() never blocks or raises.
+        if method == "approval.settled":
+            with self._gateway_approval_settle_lock:
+                state = self._approval_state
+                if state and state.get("owner") == owner:
+                    state["response_queue"].put(_REMOTE_SETTLED)
+                else:
+                    self._gateway_approval_settled_early = owner
+            return
+        if method == "approval.ended":
+            with self._gateway_approval_settle_lock:
+                if self._gateway_approval_settled_early == owner:
+                    self._gateway_approval_settled_early = None
+            return
+        if method == "clarify.settled":
+            state = self._clarify_line.withdraw(owner, remember=True)
+            if state is not None:
+                state["response_queue"].put(_REMOTE_SETTLED)
+            return
+        if method == "clarify.ended":
+            self._clarify_line.clear_early_settle(owner)
+            return
         if method == "clarify" and owner is not None:
             state = self._clarify_line.withdraw(owner)  # a question not yet showing never opens
             if state is not None:
@@ -1250,7 +1297,9 @@ class CLIModalMixin:
         with self._approval_lock:
             timeout = int(CLI_CONFIG.get("approvals", {}).get("timeout", 300))
             response_queue = queue.Queue()
-            self._approval_state = {
+            owner = threading.get_ident()
+            state: dict[str, Any] = {
+                "owner": owner,
                 "command": command,
                 "description": description,
                 "choices": self._approval_choices(
@@ -1260,18 +1309,31 @@ class CLIModalMixin:
                     smart_denied=smart_denied),
                 "selected": 0,
                 "response_queue": response_queue}
+            settled_early = False
+            with self._gateway_approval_settle_lock:
+                self._approval_state = state
+                if self._gateway_approval_settled_early == owner:
+                    self._gateway_approval_settled_early = None
+                    response_queue.put(_REMOTE_SETTLED)
+                    settled_early = True
             self._approval_deadline = _time.monotonic() + timeout
-            self._ring_bell(prompt=True, context=t("cli.approval.bell_context"), detail=command)
-            # Voice supervisor: the user may be away from the screen — say so.
-            _rt_ctrl = getattr(self, "_voice_rt_ctrl", None)
-            if _rt_ctrl is not None and self._voice_realtime_supervisor_active():  # ty: ignore[missing-attribute]
-                _rt_ctrl.notify(t("cli.voice.realtime.approval_spoken"))
+            if not settled_early:  # an already answered prompt neither rings nor speaks
+                self._ring_bell(prompt=True, context=t("cli.approval.bell_context"), detail=command)
+                # Voice supervisor: the user may be away from the screen — say so.
+                _rt_ctrl = getattr(self, "_voice_rt_ctrl", None)
+                if _rt_ctrl is not None and self._voice_realtime_supervisor_active():  # ty: ignore[missing-attribute]
+                    _rt_ctrl.notify(t("cli.voice.realtime.approval_spoken"))
             self._paint_now()
 
             result = self._poll_modal_queue(response_queue, "_approval_deadline")
             self._approval_state = None
             self._approval_deadline = 0
             self._paint_now()
+            if result is _REMOTE_SETTLED:
+                _cprint(f"\n{_DIM}  {t('cli.approval.answered_elsewhere')}{_RST}")
+                self._persist_prompt_summary(
+                    "⚠", t("cli.approval.label"), command, t("cli.approval.outcome_answered_elsewhere"))
+                return "deny"
             if result is _TIMED_OUT:
                 _cprint(f"\n{_DIM}  {t('cli.approval.timeout_denying')}{_RST}")
                 self._persist_prompt_summary(

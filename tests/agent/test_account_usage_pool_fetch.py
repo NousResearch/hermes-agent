@@ -147,10 +147,10 @@ def test_anthropic_fetch_honors_explicit_api_key_and_marks_model_scoped_windows(
 
     def fake_get_json(url, headers, *, timeout):
         called["url"], called["headers"] = url, headers
-        return {"five_hour": {"utilization": 0.3, "resets_at": "2026-10-05T12:00:00Z"},
-                "seven_day": {"utilization": 0.2, "resets_at": "2026-10-08T12:00:00Z"},
-                "seven_day_opus": {"utilization": 1.0, "resets_at": "2026-10-09T12:00:00Z"},
-                "seven_day_sonnet": {"utilization": 0.4, "resets_at": "2026-10-09T12:00:00Z"}}
+        return {"five_hour": {"utilization": 30.0, "resets_at": "2026-10-05T12:00:00Z"},
+                "seven_day": {"utilization": 20.0, "resets_at": "2026-10-08T12:00:00Z"},
+                "seven_day_opus": {"utilization": 100.0, "resets_at": "2026-10-09T12:00:00Z"},
+                "seven_day_sonnet": {"utilization": 40.0, "resets_at": "2026-10-09T12:00:00Z"}}
 
     monkeypatch.setattr(account_usage, "_get_json", fake_get_json)
     monkeypatch.setattr(account_usage, "resolve_anthropic_token",
@@ -165,6 +165,22 @@ def test_anthropic_fetch_honors_explicit_api_key_and_marks_model_scoped_windows(
                       "Opus week": "model", "Sonnet week": "model"}
     percents = {w.label: w.used_percent for w in snapshot.windows}
     assert percents["Opus week"] == 100.0 and percents["Current session"] == 30.0
+
+
+def test_anthropic_fetch_reads_utilization_as_percent_not_fraction(monkeypatch):
+    """Anthropic's OAuth usage API already reports ``utilization`` as a percent (0-100), so 1.0 is
+    1% used, never 100% (#58226); 50.0 stays 50%."""
+    monkeypatch.setattr(
+        account_usage, "_get_json",
+        lambda url, headers, *, timeout: {
+            "five_hour": {"utilization": 1.0, "resets_at": "2026-10-05T12:00:00Z"},
+            "seven_day": {"utilization": 50.0, "resets_at": "2026-10-08T12:00:00Z"}})
+
+    snapshot = fetch_account_usage("anthropic", api_key="sk-ant-oat01-regression")
+
+    assert snapshot is not None
+    percents = {w.label: w.used_percent for w in snapshot.windows}
+    assert percents == {"Current session": 1.0, "Current week": 50.0}
 
 
 def test_read_only_fetch_remembered_under_identity_slot(monkeypatch, tmp_path):

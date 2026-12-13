@@ -1940,6 +1940,24 @@ button.portal-section-title:hover {
   padding-inline: 0.5rem;
 }
 
+/* HADESK-837: in a paged expansion Show more, Load more and Show less share one row. Show more
+   tightens its lead inset and takes the room the secondary actions leave; the row wraps a whole
+   action to a second line when the narrowest sidebar cannot hold all three, never clipping one. */
+.portal-session-more-row[data-paged='true'] {
+  flex-wrap: wrap;
+  gap: 0.125rem;
+}
+
+.portal-session-more-row[data-paged='true'] > .portal-session-more:first-child {
+  padding-inline: 0.5rem 0.25rem;
+}
+
+.portal-session-more-row[data-paged='true'] > .portal-session-load,
+.portal-session-more-row[data-paged='true'] > .portal-session-less {
+  flex: none;
+  padding-inline: 0.125rem;
+}
+
 .portal-session-more-row > .portal-session-less:only-child {
   flex: 1;
   padding-inline: var(--portal-sidebar-chat-title) var(--portal-sidebar-chat-end);

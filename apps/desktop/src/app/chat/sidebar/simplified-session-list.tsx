@@ -184,11 +184,15 @@ function SessionFoldBar({
   onCollapse: () => void
 }) {
   const { t } = useI18n()
+  // An expanded list whose older chats are still behind the fold pages and steps together:
+  // Load more must not wait for Show more to reveal every loaded chat first (HADESK-837).
+  const paged = fold.isExpanded && fold.hiddenCount > 0 && cap.loadMore
 
   return (
     <div
       className="portal-session-more-row"
       data-expanded={fold.isExpanded ? 'true' : undefined}
+      data-paged={paged ? 'true' : undefined}
       data-slot="portal-session-more-row"
     >
       {fold.hiddenCount > 0 ? (
@@ -197,7 +201,9 @@ function SessionFoldBar({
           className="portal-session-more"
           onClick={cap.onShowMore ?? cap.onToggle}
         >
-          {t.simplifiedAgents.showMoreChats}
+          {/* A floor when the backend still holds older chats: the count says how many the list
+              already folds, not how many exist, and the plus keeps that honest. */}
+          {`${t.simplifiedAgents.showMoreChats} (${fold.hiddenCount}${cap.loadMore ? '+' : ''})`}
         </RowButton>
       ) : (
         cap.loadMore && (
@@ -211,6 +217,17 @@ function SessionFoldBar({
             {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
           </RowButton>
         )
+      )}
+      {fold.isExpanded && fold.hiddenCount > 0 && cap.loadMore && (
+        <RowButton
+          aria-busy={cap.loadMore.loading || undefined}
+          className="portal-session-more portal-session-load"
+          data-load-more=""
+          disabled={cap.loadMore.loading}
+          onClick={cap.loadMore.onLoad}
+        >
+          {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
+        </RowButton>
       )}
       {fold.collapsible && (
         <RowButton

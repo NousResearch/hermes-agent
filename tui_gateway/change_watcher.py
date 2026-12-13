@@ -752,9 +752,9 @@ def _bot_relay_outbox_sig():
     global _bot_relay_outbox_seen
     # Local on purpose: bots.relay pulls ~55 modules (~24 ms) that importing change_watcher does not
     # load today; after the first poll this is a sys.modules lookup.
-    from bots.relay import OUTBOX_DIR, relay_mailbox_root, relay_root
+    from bots.relay import OUTBOX_DIR, relay_root
     with contextlib.suppress(OSError):
-        for entry in (relay_root(relay_mailbox_root(_watcher_home())) / OUTBOX_DIR).iterdir():
+        for entry in (relay_root(_watcher_home()) / OUTBOX_DIR).iterdir():
             if entry.name.endswith(".json"):
                 _bot_relay_outbox_seen = max(_bot_relay_outbox_seen, _watcher_mtime_ns(entry) or 0)
     return _bot_relay_outbox_seen or None

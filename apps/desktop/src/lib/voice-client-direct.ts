@@ -61,7 +61,13 @@ interface RelayConfig {
 export interface VoiceClientConfig {
   /** `streaming`: the host serves live dictation over /api/audio/transcribe-stream (stt.streaming).
    *  `streaming_conversation`: the same wire serves Voice Chat turns (voice.streaming_stt). */
-  stt: (DirectSttConfig | RelayConfig) & { streaming?: boolean; streaming_conversation?: boolean }
+  stt: (DirectSttConfig | RelayConfig) & {
+    /** No live wire, but the host re-transcribes the take for display-only live words (preview.py). */
+    preview?: boolean
+    preview_conversation?: boolean
+    streaming?: boolean
+    streaming_conversation?: boolean
+  }
   tts: DirectTtsConfig | RelayConfig
 }
 

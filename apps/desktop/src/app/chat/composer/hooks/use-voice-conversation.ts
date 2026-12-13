@@ -32,7 +32,12 @@ import { useComposerScope } from '../scope'
 
 import { type MicRecording, useMicRecorder } from './use-mic-recorder'
 import { useVoiceAcknowledgement } from './use-voice-acknowledgement'
-import { type ConversationListener, createConversationListener, type ListenTake } from './voice-conversation-listener'
+import {
+  type ConversationListener,
+  createConversationListener,
+  type ListenTake,
+  transcribeListenTake
+} from './voice-conversation-listener'
 import { owedNothing, submitSaid, userBeingHeard, waitsForUnheardAnswer } from './voice-conversation-owed'
 import {
   boundVoiceResponse,
@@ -475,33 +480,9 @@ export function useVoiceConversation({
   /** The take's transcript: the live-STT final when it streamed, else the
    *  recorded clip through batch STT. null = the conversation ended meanwhile. */
   const transcribeTake = useCallback(
-    async (
-      audio: Blob,
-      take: ListenTake | null,
-      conversation: Conversation,
-      live: () => boolean
-    ): Promise<null | string> => {
-      let transcript = take ? await take.finish() : null
-
-      if (transcript === null) {
-        // Readiness first: let the listening-start warm-up settle before
-        // handing the clip to transcription (#105955) — a cold model load
-        // must not run inside the transcription request's decode budget.
-        // syncSttLease never rejects.
-        await conversation.warmup
-
-        if (!live() || !onTranscribeAudio) {
-          return null
-        }
-
-        transcript = await onTranscribeAudio(audio, conversation.owner)
-      }
-
-      timing.mark('stt_final')
-
-      return live() ? transcript.trim() : null
-    },
-    [onTranscribeAudio, timing]
+    (audio: Blob, take: ListenTake | null, conversation: Conversation, live: () => boolean) =>
+      transcribeListenTake({ audio, conversation, listener, live, onTranscribeAudio, take, timing }),
+    [listener, onTranscribeAudio, timing]
   )
 
   /** A take with nothing to submit: a pending stop phrase had no follow-up
@@ -657,6 +638,8 @@ export function useVoiceConversation({
         }
       } finally {
         turnClosingRef.current = false
+        // Filed or dropped: the take's live words leave (a newer take's stay).
+        take?.release()
 
         // A submitted turn stays open for its reply's marks.
         if (!submitted) {
@@ -1031,6 +1014,8 @@ export function useVoiceConversation({
           resumeListening()
         }
       } finally {
+        take?.release()
+
         if (!submitted) {
           timing.finish()
         }

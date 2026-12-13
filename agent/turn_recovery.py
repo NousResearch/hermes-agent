@@ -931,7 +931,9 @@ def _print_nonretryable_auth_guidance(
                 )
         return
     from agent.turn_failure_copy import discontinued_login_remedy, oauth_relogin_command
-    from hermes_cli.auth_plugin_providers import plugin_refresh_hook
+    from hermes_cli.auth_plugin_providers import plugin_profile, plugin_refresh_hook
+    if getattr(plugin_profile(str(provider or "")), "auth_type", "") == "external_process":
+        return  # the CLI owns the login and the reply names its sign-in step: no "API key… hermes setup" hint
     if status_code == 401 and (remedy := discontinued_login_remedy(provider)):
         _vlines(agent, f"   💡 {provider_label_for(provider)} rejected your saved sign-in (HTTP 401).", f"      {remedy}")
         return

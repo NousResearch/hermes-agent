@@ -765,6 +765,7 @@ const navigation: NavigationConfig = {
       items: [
         'developer-guide/contributing',
         'developer-guide/worktree-ui-dev',
+        'developer-guide/desktop-rig',
         {
           type: 'category',
           label: 'Architecture',

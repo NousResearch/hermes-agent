@@ -308,7 +308,12 @@ export function useVoiceRecorder({
     const open = (sampleRate: number) => {
       opening = (async () => {
         const config = await fetchVoiceClientConfigFor(owner).catch(() => null)
-        const opened = config?.stt.streaming ? await openDictationStream(owner, sampleRate, onPartial) : null
+        // No live wire: the host's re-transcribe preview still shows the words (the clip stays the text).
+        const stt = config?.stt
+        const opened =
+          stt?.streaming || stt?.preview
+            ? await openDictationStream(owner, sampleRate, onPartial, 'dictation', !stt.streaming)
+            : null
         for (const chunk of opened ? buffered : []) {
           opened!.pushAudio(chunk)
         }

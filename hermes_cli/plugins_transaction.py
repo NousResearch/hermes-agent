@@ -89,7 +89,8 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
     if not interactive:
         raise pc.PluginOperationError(
             f"The update declares new Python dependencies ({', '.join(added) or 'in its pyproject.toml'}); "
-            f"run `hermes plugins update {target.name}` in a terminal to review them.")
+            f"run `hermes plugins update {target.name}` in a terminal to review them.",
+            failure_class="deps_declined")
     consented, reason = pc._consent_python_deps(manifest.get("name", target.name), added, pc._console())
     if not consented:
         raise pc.PluginOperationError(
@@ -158,7 +159,7 @@ def update_plugin(
         try:
             if catalog_entry:
                 git_url, subdir = pc._resolve_git_url(source)
-                revision = pc._clone_plugin_repo(staged, git_url, catalog_entry.sha)
+                revision = pc._clone_plugin_repo(staged, git_url, catalog_entry.sha, subdir)
                 staged = pc._resolve_subdir_within(staged, subdir) if subdir else staged
                 output = f"Updated to catalog pin {revision}"
                 catalog_record = {

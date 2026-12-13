@@ -211,7 +211,6 @@ const VOICE_PROMPT_POLL_MS = 300
 /** A reply is coming out of the speakers right now, not muted for a talk-over (voice-barge-in). */
 const replyAudible = () => isVoiceReplyAudible()
 
-
 /** A call always talks back ("Read replies aloud" governs typed chats only, Teknium ruling). Only
  *  an agent with no usable voice (text_to_speech unavailable) turns this call text-only, and the
  *  call says so once, with the fix one click away, never a silently text-only call. */
@@ -392,15 +391,15 @@ export function useVoiceConversation({
     statusRef.current = status
   }, [status])
 
-  // The sentence-by-sentence fallback polls the pending reply on a timer; it
-  // must not outlive the session or the hook (a stray tick after unmount hits
-  // a torn-down window).
+  // The sentence-by-sentence fallback and the acknowledgement gate poll on timers; neither may
+  // outlive the hook (a stray tick hits a torn-down window, and an armed gate unmounted mid-turn
+  // would still say "Checking that now." and later progress lines from a closed composer).
   const cancelFallbackPollRef = useRef<(() => void) | null>(null)
-
-  useEffect(() => () => cancelFallbackPollRef.current?.(), [])
 
   useEffect(
     () => () => {
+      cancelFallbackPollRef.current?.()
+      ackGate.reset()
       const conversation = conversationRef.current
       conversationRef.current = null
       takeRef.current?.cancel()
@@ -411,7 +410,7 @@ export function useVoiceConversation({
         void syncSttLease(VOICE_INPUT_LEASE, false, conversation.owner)
       }
     },
-    [listener]
+    [ackGate, listener]
   )
 
   const clearTurnTimeout = () => {

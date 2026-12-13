@@ -458,6 +458,8 @@ class SharedMetricsDesktopLongFramesParams(ProfileParams):
     day: str
     frames: list[SharedMetricsDesktopLongFrameCount] = Field(default_factory=list)
     visible_ms: float = 0
+    # The OS the window runs on, read in the renderer (the backend may run elsewhere); absent when unknown.
+    desktop_os: Literal["linux", "macos", "windows"] | None = None
 
 
 method("shared_metrics.desktop_long_frames", params=SharedMetricsDesktopLongFramesParams,
@@ -512,6 +514,7 @@ method("shared_metrics.desktop_connections", params=SharedMetricsDesktopConnecti
 
 
 class ModelOptionsParams(ProfileParams):
+    picker_usage: bool = Field(False, description="Only the on-demand providers' usage rows; builds no catalog.")
     session_id: str | None = None
     explicit_only: bool = False
     include_unconfigured: bool = False
@@ -594,6 +597,13 @@ class ProviderUsageAccount(Result):
     resets_at: str | None = None
 
 
+class ProviderUsageShare(Result):
+    """One model's share of the usage so far: a proportion of one allowance, not a per-model cap."""
+
+    model_id: str
+    percent: float
+
+
 class ProviderUsage(Result):
     """``hermes_cli/inventory.py::_apply_usage`` — the provider's subscription usage, from cache.
 
@@ -603,6 +613,17 @@ class ProviderUsage(Result):
 
     windows: list[ProviderUsageWindow] = Field(default_factory=list)
     accounts: list[ProviderUsageAccount] | None = None
+    # Additive, from the provider's ``account_usage_policy()``: ``on_demand`` rows are read only by
+    # the open picker's ``picker_usage`` request; the rest is display config for that heading.
+    on_demand: bool | None = None
+    unavailable: bool | None = None
+    model_shares: list[ProviderUsageShare] | None = None
+    display_mode: Literal["low_only", "persistent"] | None = None
+    precision: int | None = None
+    warn_used_percent: float | None = None
+    danger_used_percent: float | None = None
+    show_unavailable: bool | None = None
+    summary_label: str | None = None
 
 
 class ModelOptionProvider(OpenModel):
@@ -712,7 +733,7 @@ method("image.render", params=ImageRenderParams, result=ImageRenderResult,
 
 
 class GoalContractSnapshot(Result):
-    """``hermes_cli/goals.py::GoalContract.to_dict``."""
+    """``hermes_cli/goals/manager.py::GoalContract.to_dict``."""
 
     outcome: str = ""
     verification: str = ""

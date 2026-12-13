@@ -362,7 +362,7 @@ function ToolTitle({
         {isPending && titleAction ? (
           <>
             {titleAction.prefix}
-            <span className="shimmer">{titleAction.text}</span>
+            {titleAction.text}
             {titleAction.suffix}
           </>
         ) : (
@@ -1151,10 +1151,20 @@ function ToolRunHeader({
           type="button"
         >
           <span aria-hidden className="tool-summary-icon">
-            {live ? <GlyphSpinner /> : <Codicon name="check" size="1rem" />}
+            {!live ? (
+              <Codicon name="check" size="1rem" />
+            ) : open ? (
+              // Open, the running child row beside this header owns the one
+              // animated spinner (HADESK-597); the header rests.
+              <Codicon name="sync" size="1rem" />
+            ) : (
+              // Collapsed, those child rows are hidden, so the header keeps the
+              // live motion cue.
+              <GlyphSpinner />
+            )}
           </span>
           <FadeText className="tool-summary-title">
-            <DrawerSummary instant={instant} live={live} text={summary} />
+            <DrawerSummary instant={instant} text={summary} />
           </FadeText>
           {userDevice && <UserDeviceMark />}
           <span className="tool-summary-count">{count} steps</span>
@@ -1190,7 +1200,7 @@ function ToolRunHeader({
         trailing={<TimelineTimestamp completedAt={completedAt} timestamp={startedAt} />}
       >
         <FadeText className={cn(SCAFFOLD_LABEL_CLASS, 'truncate')}>
-          <DrawerSummary instant={instant} live={live} text={summary} />
+          <DrawerSummary instant={instant} text={summary} />
         </FadeText>
         {userDevice && <UserDeviceMark />}
       </ScaffoldRow>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import importlib
 import logging
 from functools import partial
@@ -91,7 +92,8 @@ _PLUGIN_PROVIDER_ROW_SPECS = {
     "video_gen": ("agent.video_gen_registry", ("video_gen_plugin_name",), {"require_name": False}),
     "web": ("agent.web_search_registry", ("web_backend", "web_search_plugin_name"), {"flatten_variants": True}),
     "browser": ("agent.browser_registry", ("browser_provider", "browser_plugin_name"), {}),
-    "tts": ("agent.tts_registry", ("tts_provider", "tts_plugin_name"), {"skip_builtin": True})}
+    "tts": ("agent.tts_registry", ("tts_provider", "tts_plugin_name"), {"skip_builtin": True}),
+    "stt": ("agent.transcription_registry", ("stt_provider", "stt_plugin_name"), {"skip_builtin": True})}
 
 
 def _plugin_rows_for(category: str) -> list[dict]:
@@ -101,8 +103,8 @@ def _plugin_rows_for(category: str) -> list[dict]:
 
 
 _plugin_image_gen_providers, _plugin_video_gen_providers, _plugin_web_search_providers, \
-    _plugin_browser_providers, _plugin_tts_providers = (
-        partial(_plugin_rows_for, cat) for cat in ("image_gen", "video_gen", "web", "browser", "tts"))
+    _plugin_browser_providers, _plugin_tts_providers, _plugin_stt_providers = (
+        partial(_plugin_rows_for, cat) for cat in ("image_gen", "video_gen", "web", "browser", "tts", "stt"))
 
 
 def web_provider_capabilities(backend: str) -> list:
@@ -128,6 +130,7 @@ _PLUGIN_ROW_BUILDERS = {
     "Web Search & Extract": _plugin_web_search_providers,
     "Browser Automation": _plugin_browser_providers,
     "Text-to-Speech": _plugin_tts_providers,
+    "Speech-to-Text": _plugin_stt_providers,
     "Computer Use (macOS/Windows/Linux)": lambda: _computer_use_provider_rows()}
 
 
@@ -179,6 +182,12 @@ def provider_readiness_status(provider: dict, config: dict, *, features=None, is
     from hermes_cli.tools_config import _POST_SETUP_READY, _provider_env_ready, get_nous_subscription_features
     from hermes_cli.tools_config_post_setup import _POST_SETUP_AUTH_READY
 
+    # A plugin TTS/STT row answers through its provider's own probe, keyed or not: its keys can be
+    # set while its SDK or engine is missing, and transcription would still refuse it.
+    voice_plugin = _voice_plugin_readiness(provider)
+    if voice_plugin == "needs_setup" and _provider_env_ready(provider):
+        return "needs_setup"
+
     if provider.get("env_vars", []):
         return "ready" if _provider_env_ready(provider) else "needs_keys"
 
@@ -214,7 +223,26 @@ def provider_readiness_status(provider: dict, config: dict, *, features=None, is
             is_active = _is_provider_active(provider, config)
         return "ready" if is_active else "needs_setup"
 
-    return _web_registry_readiness(provider)
+    return voice_plugin if voice_plugin is not None else _web_registry_readiness(provider)
+
+
+# Plugin voice-row marker -> the registry that holds its provider instance.
+_VOICE_PLUGIN_REGISTRIES = (("tts_plugin_name", "agent.tts_registry"), ("stt_plugin_name", "agent.transcription_registry"))
+
+
+def _voice_plugin_readiness(provider: dict) -> Optional[str]:
+    """A plugin TTS/STT row is ready only when its provider says so (``is_available()``: an engine
+    or credential the plugin checks itself); None for every other row."""
+    for marker, module in _VOICE_PLUGIN_REGISTRIES:
+        name = provider.get(marker)
+        if name:
+            registered = importlib.import_module(module).get_provider(name)
+            try:
+                return "ready" if registered is None or registered.is_available() else "needs_setup"
+            except Exception:  # health: allow BLE001 -- third-party plugin code; a raising probe is not a working engine
+                logger.warning("%s plugin %r availability probe failed", marker, name, exc_info=True)
+                return "needs_setup"
+    return None
 
 
 def _web_registry_readiness(provider: dict) -> str:
@@ -256,6 +284,9 @@ def _toolset_needs_configuration_prompt(ts_key: str, config: dict, *, force_fres
         return not fal_key_is_configured() and not _any_plugin_provider_available("agent.image_gen_registry")
     if ts_key == "video_gen":  # no in-tree fallback — every video backend is a plugin
         return not _any_plugin_provider_available("agent.video_gen_registry")
+    if ts_key == "x_search":
+        from tools.toolsets import _xai_credentials_present
+        return not _xai_credentials_present()
 
     return not _toolset_has_keys(ts_key, config, force_fresh=force_fresh)
 
@@ -468,6 +499,7 @@ _ACTIVE_CHECKS: tuple[tuple[str, Callable[[dict, dict], bool]], ...] = (
     ("browser_provider", _browser_provider_active),
     ("web_backend", _web_backend_active),
     ("computer_use_backend", lambda p, c: cfg_get(c, "computer_use", "backend") == p["computer_use_backend"]),
+    ("x_search_provider", lambda p, c: str(cfg_get(c, "x_search", "provider") or "").strip().lower() == p["x_search_provider"]),
     ("imagegen_backend", _imagegen_backend_active))
 
 
@@ -684,7 +716,8 @@ def _configure_stt_model(stt_provider: str, config: dict) -> None:
 
 # Provider-row marker key -> config section it selects into.
 _PROVIDER_MARKER_SECTIONS = {
-    "tts_provider": "tts", "stt_provider": "stt", "browser_provider": "browser", "web_backend": "web",
+    "tts_provider": "tts", "stt_provider": "stt", "x_search_provider": "x_search",
+    "browser_provider": "browser", "web_backend": "web",
     "image_gen_plugin_name": "image_gen", "imagegen_backend": "image_gen", "video_gen_plugin_name": "video_gen",
 }
 
@@ -697,7 +730,7 @@ def _write_provider_config(provider: dict, config: dict, *, managed_feature) -> 
     ``use_gateway`` key so the read-time shim cannot override the new choice."""
     from hermes_cli.tools_config import TOOL_CATEGORIES
 
-    for marker, section_key in (("tts_provider", "tts"), ("stt_provider", "stt")):
+    for marker, section_key in (("tts_provider", "tts"), ("stt_provider", "stt"), ("x_search_provider", "x_search")):
         if provider.get(marker):
             _select_into(config, section_key, "provider", provider[marker], managed_feature)
 
@@ -763,6 +796,11 @@ def apply_provider_selection(ts_key: str, provider_name: str, config: dict) -> N
     if provider is None:
         raise KeyError(f"Unknown provider {provider_name!r} for toolset {ts_key!r}")
 
+    _write_provider_selection(provider, config)
+
+
+def _write_provider_selection(provider: dict, config: dict) -> None:
+    """Every config key a pick of *provider* writes (the pure half of :func:`apply_provider_selection`)."""
     managed_feature = provider.get("managed_nous_feature")
     _write_provider_config(provider, config, managed_feature=managed_feature)
 
@@ -776,6 +814,34 @@ def apply_provider_selection(ts_key: str, provider_name: str, config: dict) -> N
     for section_key, vendor in selections:
         if vendor:
             _select_into(config, section_key, "provider", vendor, managed_feature)
+
+
+def config_changes(before: dict, after: dict, prefix: str = "") -> dict:
+    """Dotted path -> new value (None when removed) for every leaf that differs between two configs."""
+    changes: dict = {}
+    for key in before.keys() | after.keys():
+        path = f"{prefix}{key}"
+        old, new = before.get(key), after.get(key)
+        if isinstance(old, dict) or isinstance(new, dict):
+            if old is None or new is None or (isinstance(old, dict) and isinstance(new, dict)):
+                # A section created or dropped whole is reported leaf by leaf.
+                changes.update(config_changes(old or {}, new or {}, f"{path}."))
+                continue
+        if old != new:
+            changes[path] = new
+    return changes
+
+
+def provider_selection_keys(providers: list, config: dict) -> list:
+    """The config keys picking any of *providers* writes, from the writer itself (each pick dry-run
+    on a copy of *config* and of an empty config, so a key the current config already holds counts)."""
+    keys: set = set()
+    for provider in providers:
+        for base in (config, {}):
+            after = copy.deepcopy(base)
+            _write_provider_selection(provider, after)
+            keys.update(config_changes(base, after))
+    return sorted(keys)
 
 
 def _nous_provider_gate(provider: dict, config: dict, managed_feature, *, force_fresh: bool) -> bool:
@@ -847,6 +913,8 @@ def _print_provider_selection(provider: dict, managed_feature, *, reconfigure: b
         _print_success(f"  Web backend set to: {backend}{tier}")
     if reconfigure and provider.get("computer_use_backend"):
         _print_success(f"  Computer Use backend set to: {provider['computer_use_backend']}")
+    if provider.get("x_search_provider"):
+        _print_success(f"  X Search provider set to: {provider['x_search_provider']}")
 
 
 def _show_portal_hint(provider: dict, config: dict, managed_feature, force_fresh: bool) -> bool:

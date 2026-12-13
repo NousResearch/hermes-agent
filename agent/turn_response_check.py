@@ -150,6 +150,9 @@ def check_api_response(
             return _verdict(_iv.action, _iv.result)
 
     agent._turn_received_provider_response = True
+    # The reasoning this accepted request carried (a one-shot override or an omission included): a
+    # voice turn's same-runtime review fork resends it (voice_turn_route.end_voice_turn_route).
+    agent._accepted_wire_reasoning = getattr(agent, "_wire_reasoning_config", None)
     end_auth_episodes(agent)
     # Every row this response becomes (truncation fragments and Codex incomplete interims are built
     # before record_response_usage runs) is stamped with THIS response's reasoning count, never a

@@ -31,7 +31,11 @@ def not_a_later_tool_copy_sql(alias: str) -> str:
 
 
 def later_tool_copy_ids(db: Any, rows: Iterable[Any]) -> set[int]:
-    """Python twin of :func:`not_a_later_tool_copy_sql` over display-set *rows*: the ids it skips.
+    """Python twin of :func:`not_a_later_tool_copy_sql` over display-set *rows*: the ids it skips, across the
+    whole compression lineage. A tool result shows once, as its first copy: an archived original stands for
+    every later copy, and a live one for a rewritten copy. A rotation carries a kept tool result into the child
+    under the original's ``message_uid`` and timestamp, the lean tail rewritten to a stub (#168423), while the
+    parent keeps the original live; identical copies need no rule here, they share a display key.
     Empty when the rows carry no slot (``display_order``) or archive flag (``compacted``)."""
     from persistence.sqlite.conversation._store.messages import _is_model_only_row
     tools = [row for row in rows if row["role"] == "tool"]
@@ -42,12 +46,21 @@ def later_tool_copy_ids(db: Any, rows: Iterable[Any]) -> set[int]:
         return set()
 
     def owner(row):
-        return row["session_id"], row["message_uid"], row["timestamp"]
+        return row["message_uid"], row["timestamp"]
 
-    first_slot: dict[Any, int] = {}
+    first: dict[Any, Any] = {}
     for row in candidates:
         slot = row["display_order"]
-        if row["message_uid"] and slot is not None and not row["active"] and not _is_model_only_row(db, row):
-            first_slot[owner(row)] = min(first_slot.get(owner(row), slot), slot)
-    return {row["id"] for row in candidates if row["message_uid"] and row["display_order"] is not None
-            and first_slot.get(owner(row), row["display_order"]) < row["display_order"]}
+        if row["message_uid"] and slot is not None and not _is_model_only_row(db, row):
+            original = first.get(owner(row))
+            if original is None or slot < original["display_order"]:
+                first[owner(row)] = row
+
+    def later_copy(row) -> bool:
+        original = first.get(owner(row))
+        if original is None or original["display_order"] >= row["display_order"]:
+            return False
+        return not original["active"] or original["content"] != row["content"]
+
+    return {row["id"] for row in candidates
+            if row["message_uid"] and row["display_order"] is not None and later_copy(row)}

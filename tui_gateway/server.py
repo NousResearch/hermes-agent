@@ -187,6 +187,7 @@ _DETAIL_MODES = frozenset({"hidden", "collapsed", "expanded"})
 # sessionless onboarding.state/set_run retire legacy setup metadata and read/write the installation's
 # guide progress.
 _LONG_HANDLERS = frozenset({
+    "approval.pending", "approval.received",
     "session.foreign.list", "session.foreign.preview", "session.foreign.import",
     "billing.state", "subscription.state", "subscription.preview", "subscription.change",
     "subscription.resume", "subscription.upgrade", "usage.bars", "session.usage", "billing.step_up",
@@ -262,7 +263,7 @@ def _load_interim_assistant_messages() -> bool:
 
 def _shutdown_sessions() -> None:
     # Durable-first: flush transcripts (bounded budget) BEFORE the slow teardown so a supervisor SIGKILL can't lose them.
-    for step in (_flush_sessions_before_exit, _release_gateway_wake_owner, _stop_turns_before_exit):
+    for step in (_release_fd_listener_owner, _flush_sessions_before_exit, _release_gateway_wake_owner, _stop_turns_before_exit):  # ty: ignore[unresolved-reference]  # rebound from methods_voice_listener
         with contextlib.suppress(Exception):
             step()
     with _sessions_lock:
@@ -950,11 +951,11 @@ def _enable_gateway_prompts() -> None:
 # ── Blocking prompt factory ──────────────────────────────────────────
 
 
-def _ask(method: str, sid: str, params: dict, timeout: float | None = 300) -> str:
-    """Server→client request whose answer is one string under ``value`` (sudo, secret, vault prompts, GUI reads,
-    MCP setup). Empty string when the renderer skipped, timed out, or was cancelled."""
+def _ask(method: str, sid: str, params: dict, timeout: float | None = 300, transport: Any = None) -> str:
+    """Server→client request whose answer is one string under ``value`` (sudo, secret, vault prompts, GUI reads, MCP
+    setup); ``transport`` pins it to one socket. Empty string when the renderer skipped, timed out, or was cancelled."""
     from tui_gateway import server_requests
-    result = server_requests.send(method, sid, params, timeout=timeout)
+    result = server_requests.send(method, sid, params, timeout=timeout, transport=transport)
     value = (result or {}).get("value", "")
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
@@ -1960,7 +1961,7 @@ from persistence.gateway.routing import BARE_BILLING_PROVIDERS as _BARE_BILLING_
 
 from . import (
     session_registry as _session_registry, agent_factory as _agent_factory,
-    slash_worker_client as _slash_worker_client, methods_voice as _methods_voice, methods_browser as _methods_browser, methods_slash as _methods_slash,
+    slash_worker_client as _slash_worker_client, methods_voice as _methods_voice, methods_voice_listener as _methods_voice_listener, methods_browser as _methods_browser, methods_slash as _methods_slash,
     methods_complete_helpers as _methods_complete_helpers, session_auto_continue as _session_auto_continue,
     plugin_inject as _plugin_inject, store_handles as _store_handles,
     rpc_dispatch as _rpc_dispatch,
@@ -1990,7 +1991,7 @@ for _m in (
     _session_transports, _session_reaper, _session_lifecycle, _session_workdir, _compute_host_bridge, _model_switch,
     _session_compression, _change_watcher, _tool_progress, _session_notifications,
     _prompt_attachments, _session_history, _agent_callbacks, _session_auto_continue, _plugin_inject, _rpc_dispatch,
-    _methods_complete_helpers, _methods_slash, _methods_voice, _methods_browser,
+    _methods_complete_helpers, _methods_slash, _methods_voice, _methods_voice_listener, _methods_browser,
     _methods_session, _methods_prompt, _methods_config,
     _methods_config_set, _methods_complete, _methods_tools, _methods_tools_plugin_servers, _methods_tools_processes,
     _methods_profiles, _methods_images,

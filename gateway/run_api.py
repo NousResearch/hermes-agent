@@ -14,6 +14,7 @@ process that already imported it mount it before the listener starts, exactly as
 """
 
 import asyncio
+import dataclasses
 from dataclasses import dataclass
 import errno
 import logging
@@ -116,11 +117,33 @@ class GatewayDashboardMount:
             # The browser-hosted Desktop: its bundle at /, its routes (launch handoff, socket tickets,
             # host terminal) on, and the browser credential kept in the home so tabs survive a restart.
             # The page itself still never carries the credential (the webapp surface withholds it).
+            # Preserve an explicitly provisioned HERMES_DASHBOARD_SESSION_TOKEN so loopback token
+            # clients keep working without letting browser sign-out rotate or expose it.
             web.app.state.ui_surface = "webapp"
             web.app.state.web_dist = webapp.dist
             web.app.state.webapp_home = webapp.home
             self._replaced_session_token = web._SESSION_TOKEN
+            if os.environ.get("HERMES_DASHBOARD_SESSION_TOKEN", "").strip():
+                from hermes_cli.web_server_session_token import resolve_session_token
+                web.app.state.provisioned_session_token = resolve_session_token()
+            elif hasattr(web.app.state, "provisioned_session_token"):
+                delattr(web.app.state, "provisioned_session_token")
             web._SESSION_TOKEN = token
+
+    def refresh_public_url(self, public_url: str) -> None:
+        """A warm-pool claim set ``webapp.public_url`` under the running listener: trust its host as
+        the mount did. The sign-in gate was built into the server at start, so a URL that would turn
+        it on or off is refused."""
+        webapp = getattr(self._state, "webapp", None)
+        if webapp is None or self.web is None:
+            return
+        from hermes_cli.web_server_boundary import listener_auth_required, public_url_hosts
+        state, host = self.web.app.state, self._state.bound_host
+        if listener_auth_required(host, public_url_hosts(public_url)) != state.auth_required:
+            raise RuntimeError("this listener needs a restart to change whether its public address requires sign-in")
+        self._state.webapp = dataclasses.replace(webapp, public_url=public_url)
+        state.listener_public_url = public_url
+        self.web._configure_auth_gate(host, False, None, None)
 
     def _unbind_state(self) -> None:
         undo_own_sign_in, self._undo_own_sign_in = self._undo_own_sign_in, None
@@ -136,7 +159,7 @@ class GatewayDashboardMount:
             if self._replaced_session_token is not None:
                 # Removed, not cleared: a listener mounted next (the private one the gateway falls back
                 # to) must find the app as main's listener does, with no surface, bundle or home set.
-                for name in ("ui_surface", "web_dist", "webapp_home"):
+                for name in ("ui_surface", "web_dist", "webapp_home", "provisioned_session_token"):
                     if hasattr(self.web.app.state, name):
                         delattr(self.web.app.state, name)
                 self.web._SESSION_TOKEN, self._replaced_session_token = self._replaced_session_token, None
@@ -261,8 +284,9 @@ def _companion_socket(host: str, port: int, backlog: int) -> socket.socket:
 
 def _listener_public_url(webapp) -> str | None:
     """The public URL the listener answers to: the Webapp's own ``webapp.public_url`` ("" for none),
-    never ``dashboard.public_url``, which describes ``hermes dashboard``. None leaves main's listener
-    reading ``dashboard.public_url``."""
+    never ``dashboard.public_url``, which describes ``hermes dashboard``. None leaves the listener
+    reading ``dashboard.public_url`` (main's private listener, or a runtime ``--listen`` override
+    when ``webapp.public_url`` is unset)."""
     return None if webapp is None else webapp.public_url
 
 
@@ -656,6 +680,7 @@ class GatewayRuntimeAPI:
             return
         # The ticket names the served profile; this connection binds to that home's authority.
         scope['hermes.session_authority'] = authority
+        from gateway.runtime_bootstrap import DASHBOARD_LOGIN
         from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL
         from gateway.session_authorities import owner_scope
         # Counted before the handler fetch yields: the ticket is already redeemed, so an idle check
@@ -670,5 +695,9 @@ class GatewayRuntimeAPI:
                                                   'profile_id': grant['profile_id'],
                                                   'instance_id': grant['instance_id'],
                                                   'capabilities': grant['capabilities'], 'native_bootstrap': True,
-                                                  'profile_scope': grant.get('scope', 'profile')},
+                                                  'profile_scope': grant.get('scope', 'profile'),
+                                                  # The dashboard relays this socket for a client signed in
+                                                  # to it (the grant's ``via``, set at the mint).
+                                                  **({'relayed_login': True}
+                                                     if grant.get('via') == DASHBOARD_LOGIN else {})},
                                 subprotocol=CANONICAL_GATEWAY_PROTOCOL, operator=operator)

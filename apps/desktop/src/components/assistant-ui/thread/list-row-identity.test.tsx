@@ -1,6 +1,6 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, fireEvent, render, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $reasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
@@ -13,6 +13,11 @@ import { Thread } from '.'
 
 stubThreadEnvironment()
 stubThreadViewportSize()
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
 
 const createdAt = new Date('2026-08-01T00:00:00.000Z')
 
@@ -206,12 +211,11 @@ describe('transcript row identity', () => {
     // jumps, and the clamp reads as a scroll-up that stops the follow.
     const { container, rerender } = render(<Harness messages={storedTurns(0)} />)
 
-    await act(async () => {
-      await new Promise<void>(resolve => window.setTimeout(resolve, 0))
-    })
+    // The remount commit paints the newest turns and backfill mounts the older
+    // ones on the next frames: compare identities once all four are in.
+    await waitFor(() => expect(turnRows(container)).toHaveLength(4))
 
     const before = turnRows(container)
-    expect(before).toHaveLength(4)
 
     rerender(<Harness messages={storedTurns(12)} />)
 
@@ -364,5 +368,46 @@ describe('transcript row identity', () => {
     expect(container.textContent).toContain('First echo.')
     $activeSessionId.set(null)
     $selectedStoredSessionId.set(null)
+  })
+
+  it('clears the settle hold on user wheel cancel so backfill runs on the next frame', () => {
+    const queue = new Map<number, FrameRequestCallback>()
+    let nextId = 1
+
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
+      const id = nextId++
+      queue.set(id, cb)
+
+      return id
+    })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => {
+      queue.delete(id)
+    })
+
+    const flushOneFrame = () => {
+      const batch = [...queue.entries()]
+      queue.clear()
+
+      for (const [, cb] of batch) {
+        cb(performance.now())
+      }
+    }
+
+    const { container } = render(<Harness messages={storedTurns(0, 12)} />)
+    const viewport = container.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+
+    const initialRows = turnRows(container).length
+    expect(initialRows).toBeLessThan(12)
+
+    act(() => {
+      fireEvent.wheel(viewport, { deltaY: -40 })
+    })
+
+    act(() => {
+      flushOneFrame()
+      flushOneFrame()
+    })
+
+    expect(turnRows(container).length).toBeGreaterThan(initialRows)
   })
 })

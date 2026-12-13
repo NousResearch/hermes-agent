@@ -35,8 +35,8 @@ _IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF87a", ".gif"),
     (b"GIF89a", ".gif"), (b"BM", ".bmp"))
 
-# Context-ref values containing any of these must be quoted (desktop formatRefValue parity).
-_ATTACHMENT_REF_NEEDS_QUOTING_RE = _re.compile(r"""[\s()\[\]{}<>"'`]""")
+# Quote literal filenames that would otherwise lose punctuation or become a line range.
+_ATTACHMENT_REF_NEEDS_QUOTING_RE = _re.compile(r"""[\s()\[\]{}<>"'`]|:\d+(?:-\d+)?$|[,.;!?]$""")
 del _re  # bodies are rebound onto server globals: import inside functions only
 
 

@@ -4,7 +4,9 @@ provider's ``auth_handler`` with the directory it signed in to."""
 
 from __future__ import annotations
 
+import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -114,9 +116,10 @@ def test_added_account_signs_in_through_the_cli_and_joins_the_pool(cli_app):
     assert done["status"] == "approved", done
 
     from hermes_constants import get_hermes_home
-    login_dir = Path(get_hermes_home()) / "cli-logins" / name / "account-1"
+    login_dir = Path(added[0].api_key)
+    assert login_dir.parent == Path(get_hermes_home()) / "cli-logins" / name
     assert (login_dir / "signed-in").read_text() == "good#code"
-    assert added[0].api_key == str(login_dir) and added[0].keep_profile_login is True
+    assert added[0].keep_profile_login is True
     accounts = client.get(f"/api/providers/oauth/{name}/accounts").json()["accounts"]
     assert [(a["id"], a["can_sign_in"]) for a in accounts] == [("row001", True)]
 
@@ -160,3 +163,99 @@ def test_a_cli_that_is_not_installed_stops_setup_with_the_install_sentence(cli_a
     assert card["cli_missing"].startswith("Test CLI needs the `")
     refused = client.post(f"/api/providers/oauth/{name}/start", json={})
     assert refused.status_code == 400 and refused.json()["detail"] == card["cli_missing"]
+
+
+def test_an_added_account_is_the_row_for_its_folder_when_the_profile_login_joins_first(cli_app, tmp_path):
+    # keep_profile_login: the handler pools the profile's own login (row #1) before the new account. The new
+    # account's folder must stay on its own row, so removing the profile login never deletes it.
+    from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
+    from hermes_cli.web_routers import oauth_cli_login
+
+    _client, name, _ = cli_app
+    own, fresh = str(tmp_path / "own-login"), str(tmp_path / "fresh-login")
+
+    def handler(action, args):
+        pool = load_pool(name)
+        for rid, path, priority in (("own001", own, 0), ("new001", args.api_key, 1)):
+            pool.add_entry(PooledCredential(
+                provider=name, id=rid, label=rid, auth_type=AUTH_TYPE_OAUTH, priority=priority, source="manual:test",
+                access_token=f"dir:{path}", base_url=f"process://{name}", extra={"login_dir": path}))
+        return True
+
+    providers.get_provider_profile(name).auth_handler = handler
+    assert oauth_cli_login._add_account(name, fresh) == {"status": "approved", "entry_id": "new001"}
+    dirs = {e.id: (e.extra or {}).get("login_dir") for e in load_pool(name).entries()}
+    assert dirs == {"own001": own, "new001": fresh}
+
+
+def test_a_sign_in_url_split_across_reads_is_published_whole(cli_app):
+    from hermes_cli.web_routers import oauth_cli_login
+
+    read_fd, write_fd = os.pipe()
+
+    class _Proc:
+        stdout = os.fdopen(read_fd, "rb", buffering=0)
+
+    sess = {"_proc": _Proc(), "_output": "", "_reply": None, "auth_url": None}
+    reader = threading.Thread(target=oauth_cli_login._read_output, args=(sess,), daemon=True)
+    reader.start()
+    try:
+        os.write(write_fd, b"visit:\nhttps://login.example.invalid/author")
+        wait_until(lambda: sess["_output"].endswith("author"), timeout=10.0)
+        published_early = sess["auth_url"]
+        os.write(write_fd, b"ize?state=s3cret\nPaste code here > ")
+    finally:
+        os.close(write_fd)
+    reader.join(10)
+    assert published_early is None
+    assert sess["auth_url"] == "https://login.example.invalid/authorize?state=s3cret"
+
+
+def test_simultaneous_account_starts_each_get_their_own_folder(cli_app):
+    from hermes_cli.web_routers import oauth_cli_login
+
+    _client, name, _ = cli_app
+    prof = providers.get_provider_profile(name)
+    count = 16
+    barrier = threading.Barrier(count)
+    made: list[str] = []
+    errors: list[BaseException] = []
+
+    def start():
+        barrier.wait()
+        try:
+            made.append(oauth_cli_login._target(prof, name, oauth_cli_login.NEW)[0])
+        except OSError as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=start) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert errors == [] and len(set(made)) == count
+
+
+def test_a_removed_seeded_account_stays_removed(cli_app):
+    # A row the provider seeds itself (an env token, an ambient login) comes back on the next pool load unless
+    # its removal suppresses the source, as `hermes auth remove` does.
+    from agent.credential_pool import load_pool
+
+    client, name, _ = cli_app
+    prof = providers.get_provider_profile(name)
+
+    class _Seeding(ProviderProfile):
+        def seed_pool_credentials(self, *, suppressed_sources, explicitly_configured):
+            if "env:TEST_CLI_TOKEN" in suppressed_sources:
+                return []
+            return [{"source": "env:TEST_CLI_TOKEN", "access_token": "tok", "label": "from env"}]
+
+        def remove_credential_source(self, source):
+            return ((source,), ()) if source == "env:TEST_CLI_TOKEN" else None
+
+    prof.__class__ = _Seeding
+    seeded = [e.id for e in load_pool(name).entries()]
+    assert len(seeded) == 1
+    assert client.delete(f"/api/providers/oauth/{name}/accounts/{seeded[0]}").json()["ok"] is True
+    assert load_pool(name).entries() == []
+    assert client.get(f"/api/providers/oauth/{name}/accounts").json()["accounts"] == []

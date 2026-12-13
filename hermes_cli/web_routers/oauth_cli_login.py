@@ -30,6 +30,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -55,6 +56,9 @@ _OUTPUT_CAP = 16_384
 LOGIN_DIRS = "cli-logins"
 _ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]")
 _URL = re.compile(r"https?://[^\s'\"<>]+")
+# One account joins a pool at a time: the plugin numbers rows from the pool it reads, and the row an add made is
+# told apart from the pool before it.
+_ADD_LOCK = threading.Lock()
 
 
 def cli_login_profile(provider_id: str):
@@ -122,11 +126,8 @@ def _target(prof, provider_id: str, account: str) -> tuple[Optional[str], bool]:
     if account == NEW:
         root = _login_root(provider_id)
         root.mkdir(parents=True, exist_ok=True)
-        taken = {p.name for p in root.iterdir()}
-        name = next(f"account-{n}" for n in range(1, len(taken) + 2) if f"account-{n}" not in taken)
-        path = root / name
-        path.mkdir(mode=0o700)
-        return str(path), True
+        # Atomic: two adds started together each get their own folder.
+        return tempfile.mkdtemp(prefix="account-", dir=root), True
     entry = _pool_entry(provider_id, account)
     login_dir = str((entry.extra or {}).get("login_dir") or "") if entry is not None else ""
     if not login_dir or not os.path.isdir(login_dir):
@@ -201,8 +202,16 @@ def _read_output(sess: dict[str, Any]) -> None:
             sess["_output"] = (sess["_output"] + text)[-_OUTPUT_CAP:]
             if sess["_reply"] is not None:
                 sess["_reply"] = (sess["_reply"] + text)[-_OUTPUT_CAP:]
-            if sess["auth_url"] is None and (match := _URL.search(sess["_output"])):
-                sess["auth_url"] = match.group(0)
+            _take_url(sess, ended=False)
+    with _oauth_sessions_lock:
+        _take_url(sess, ended=True)
+
+
+def _take_url(sess: dict[str, Any], *, ended: bool) -> None:
+    """Publish the first URL once something follows it (a read may end mid-URL) or the output ended."""
+    match = _URL.search(sess["_output"]) if sess["auth_url"] is None else None
+    if match is not None and (ended or match.end() < len(sess["_output"])):
+        sess["auth_url"] = match.group(0)
 
 
 def refresh(sess: dict[str, Any]) -> None:
@@ -312,6 +321,11 @@ def _finish(sess: dict[str, Any]) -> dict[str, Any]:
 
 def _add_account(provider: str, login_dir: str) -> dict[str, Any]:
     """Hand the signed-in directory to the profile's ``hermes auth add`` and remember where it lives."""
+    with _ADD_LOCK:
+        return _add_account_locked(provider, login_dir)
+
+
+def _add_account_locked(provider: str, login_dir: str) -> dict[str, Any]:
     from agent.credential_pool import load_pool
     from hermes_cli.auth_plugin_providers import dispatch_plugin_auth
 
@@ -326,10 +340,15 @@ def _add_account(provider: str, login_dir: str) -> dict[str, Any]:
     except SystemExit as exc:
         return {"status": "error", "error_message": str(exc.code or "The account was not added.")}
     pool = load_pool(provider)
-    added = next((e for e in pool.entries() if e.id not in before), None)
+    new = [e for e in pool.entries() if e.id not in before]
+    # The handler may pool the profile's own login first (``keep_profile_login``): the added account is the row
+    # that records this folder, else the only new row.
+    added = next((e for e in new if (e.extra or {}).get("login_dir") == login_dir), None)
+    if added is None and len(new) == 1:
+        added = new[0]
+        pool.set_extra(added.id, login_dir=login_dir)
     if added is None:
         return {"status": "error", "error_message": "The account was not added."}
-    pool.set_extra(added.id, login_dir=login_dir)
     return {"status": "approved", "entry_id": added.id}
 
 
@@ -365,6 +384,10 @@ def remove_account(provider_id: str, entry_id: str) -> bool:
     removed = pool.remove_index(index) if index is not None else None
     if removed is None:
         return False
+    from hermes_cli.auth_commands import release_removed_source
+    # A seeded or env-backed row comes back on the next load unless its source is cleaned up and suppressed.
+    for line in release_removed_source(provider_id, removed):
+        _log.info("oauth/cli: %s", line)
     login_dir = str((removed.extra or {}).get("login_dir") or "")
     root = _login_root(provider_id).resolve()
     if login_dir and Path(login_dir).resolve().parent == root:

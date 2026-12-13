@@ -17,7 +17,9 @@ import {
 } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
+import { isLoopbackPreviewUrl } from '@/lib/local-preview'
 import { restOfLongPollGap } from '@/lib/long-poll'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { evaluateRuntimeReadiness, type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { readKey, writeKey } from '@/lib/storage'
@@ -104,7 +106,15 @@ export type OnboardingFlow =
       signedIn?: OnboardingSignedIn
       status: 'confirming_model'
     }
-  | { detail?: string; message: string; provider?: OAuthProvider; start?: OAuthStartResponse; status: 'error' }
+  | {
+      // A failed CLI sign-in keeps the account it was for, so Try again signs that one in again.
+      cliAccount?: string
+      detail?: string
+      message: string
+      provider?: OAuthProvider
+      start?: OAuthStartResponse
+      status: 'error'
+    }
 
 export interface DesktopOnboardingState {
   /** null until the first runtime check resolves. Seeded from localStorage so
@@ -1342,6 +1352,12 @@ export async function copyDeviceCode() {
 // The CLI runs on the gateway's machine. Its own page (`callback_url`) finishes by itself but only opens from that
 // machine; the printed one (`auth_url`) works anywhere and may show a code to paste back.
 function cliGatewayIsLocal(scope: OnboardingScope | undefined): boolean {
+  // The Webapp names the gateway serving it `local` wherever the browser is: it shares that machine only when it
+  // reached the gateway over loopback.
+  if (isBrowserHostedDesktop() && !isLoopbackPreviewUrl(window.location.href)) {
+    return false
+  }
+
   const connectionId = scope?.connectionId
 
   return connectionId ? connectionId === LOCAL_CONNECTION_ID : $primaryGatewayRoute.get().mode === 'local'
@@ -1399,10 +1415,24 @@ export async function startCliSignIn(provider: OAuthProvider, ctx: OnboardingCon
       setFlow({
         status: 'error',
         provider,
+        cliAccount: account,
         ...signInDidNotFinish(provider, error)
       })
     }
   }
+}
+
+/** Try again after a failed sign-in: a CLI sign-in repeats for the account it was for, anything else restarts. */
+export async function retryFailedSignIn(provider: OAuthProvider, ctx: OnboardingContext) {
+  const { flow } = $desktopOnboarding.get()
+
+  if (flow.status === 'error' && flow.cliAccount) {
+    await startCliSignIn(provider, ctx, flow.cliAccount)
+
+    return
+  }
+
+  await startProviderOAuth(provider, ctx)
 }
 
 function liveCliFlow(sessionId: string, generation: number): CliLoginFlow | null {
@@ -1444,6 +1474,7 @@ async function pollCliSignIn(provider: OAuthProvider, start: CliStart, ctx: Onbo
         setFlow({
           status: 'error',
           provider,
+          cliAccount: start.account,
           ...signInDidNotFinish(provider, result.error_message || result.status)
         })
 
@@ -1482,6 +1513,7 @@ async function pollCliSignIn(provider: OAuthProvider, start: CliStart, ctx: Onbo
       setFlow({
         status: 'error',
         provider,
+        cliAccount: start.account,
         ...signInDidNotFinish(provider, error)
       })
     }

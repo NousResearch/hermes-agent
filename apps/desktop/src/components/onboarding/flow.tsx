@@ -22,12 +22,12 @@ import {
   type OnboardingSignedIn,
   recheckExternalSignin,
   reopenCliSignInPage,
+  retryFailedSignIn,
   setCliSignInCode,
   setOnboardingCode,
   setOnboardingModel,
   startCliSignIn,
   startManualOnboarding,
-  startProviderOAuth,
   submitCliSignInCode,
   submitOnboardingCode
 } from '@/store/onboarding'
@@ -93,7 +93,7 @@ export function FlowPanel({
             {t.onboarding.useApiKeyInstead}
           </Button>
           {failedProvider ? (
-            <Button onClick={() => void startProviderOAuth(failedProvider, ctx)}>{t.onboarding.tryAgain}</Button>
+            <Button onClick={() => void retryFailedSignIn(failedProvider, ctx)}>{t.onboarding.tryAgain}</Button>
           ) : null}
         </div>
       </div>

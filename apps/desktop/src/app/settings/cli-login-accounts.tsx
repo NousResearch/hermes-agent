@@ -20,9 +20,16 @@ const STATE_TONE: Record<CliLoginAccount['state'], string> = {
   signed_out: 'bg-destructive/10 text-destructive'
 }
 
+interface CliLoginAccountsProps {
+  /** A provider not connected here: show nothing until its pool holds an account. */
+  hideWhenEmpty?: boolean
+  profile?: ProfileScope
+  provider: OAuthProvider
+}
+
 /** The accounts an external CLI provider's pool holds in this profile, each with its state, plus the action that
  *  signs another account in (the app runs the CLI's own login against a fresh sign-in folder). */
-export function CliLoginAccounts({ profile, provider }: { profile?: ProfileScope; provider: OAuthProvider }) {
+export function CliLoginAccounts({ hideWhenEmpty = false, profile, provider }: CliLoginAccountsProps) {
   const { t } = useI18n()
   const c = t.onboarding.cliSignIn
   const title = providerTitle(provider)
@@ -83,6 +90,10 @@ export function CliLoginAccounts({ profile, provider }: { profile?: ProfileScope
           : ''
       )
     })[account.state]
+
+  if (hideWhenEmpty && accounts.length === 0) {
+    return null
+  }
 
   return (
     <div className="grid gap-1.5 pb-2.5" data-slot="cli-login-accounts">

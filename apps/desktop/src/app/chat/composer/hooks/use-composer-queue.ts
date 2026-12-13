@@ -36,6 +36,7 @@ import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
 import { $sessionsLoading } from '@/store/session'
 
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
+import { safeQueueEnabled } from '../contrib'
 import { replaceQueuedPrompt } from '../discard-lost-prompt'
 import { useComposerScope } from '../scope'
 import type { ChatBarProps } from '../types'
@@ -631,12 +632,8 @@ export function useComposerQueue({
     [activeQueueSessionKey, backendSwitching, busy, onCancel, queueEdit, runDrain, sessionLoading]
   )
 
-  // Deliver a queued entry as a mid-turn redirect — the queue-panel sibling of
-  // the composer's steer-on-Enter. No interrupt, no drain lock: a redirect
-  // rides the live turn (the gateway either restarts the active request with
-  // its displayed context or waits for the current tool boundary), so the turn
-  // keeps flowing and the remaining queue is untouched. Only meaningful while
-  // busy — idle has no turn to redirect, and `sendQueuedNow` already covers it.
+  // A local queued steer rides the live turn. With safeQueue it must wait for a checkpoint;
+  // the default mode can restart the request with its displayed context.
   const steerQueuedNow = useCallback(
     async (id: string): Promise<boolean> => {
       // Not into a reply on a backend in a planned transition: the entry waits in the queue (runDrain).
@@ -671,7 +668,9 @@ export function useComposerQueue({
 
       triggerHaptic('submit')
 
-      const accepted = await Promise.resolve(onSteer(resolved.transportText))
+      const accepted = safeQueueEnabled()
+        ? await onSteer(resolved.transportText, 'steer')
+        : await onSteer(resolved.transportText)
 
       // Rejected (turn already settling, gateway said no): leave the entry
       // queued exactly where it was — the settle drain picks it up, so the
@@ -705,11 +704,8 @@ export function useComposerQueue({
     [activeQueueSessionKey, sessionId, steerQueuedNow]
   )
 
-  // Double-Enter while busy. The entry usually sits in the queue because the
-  // first Enter's steer didn't land, so retry that: the words join the live
-  // turn as a bubble, with no interrupt and no settle wait. A payload a steer
-  // can't carry (attachments, hidden notes, expanded skills) or a refused
-  // steer falls back to send-now's interrupt.
+  // Double-Enter retries a local steer. Only stock delivery promotes and interrupts
+  // for an unsupported payload or a refused steer.
   const busyRef = useRef(busy)
   busyRef.current = busy
   const steeringIdsRef = useRef(new Set<string>())
@@ -721,8 +717,10 @@ export function useComposerQueue({
       }
 
       const entry = activeQueueSessionKey ? getQueuedPrompts(activeQueueSessionKey).find(e => e.id === id) : undefined
+      // Snapshot before awaiting: unloading a contribution cannot turn a refusal into an interrupt.
+      const safe = safeQueueEnabled()
       if (!busy || !entry || entry.displayKind || entry.displayText || !isSteerableEntry(entry)) {
-        return sendQueuedUnlessPaused(id)
+        return !safe && sendQueuedUnlessPaused(id)
       }
 
       // A repeat Enter mid-steer must not interrupt the turn about to take it.
@@ -736,7 +734,8 @@ export function useComposerQueue({
       // Settled while we asked: the idle auto-drain already owns the entry.
       return (
         steered ||
-        (busyRef.current &&
+        (!safe &&
+          busyRef.current &&
           getQueuedPrompts(activeQueueSessionKey!).some(e => e.id === id) &&
           sendQueuedUnlessPaused(id))
       )

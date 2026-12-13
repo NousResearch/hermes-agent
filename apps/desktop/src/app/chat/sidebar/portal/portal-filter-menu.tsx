@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { useContext } from 'react'
 
 import { sessionDotClassName } from '@/app/chat/session-status-dot'
 import { Button } from '@/components/ui/button'
@@ -35,6 +36,8 @@ import {
   $sidebarMessagingEligible,
   applySidebarHideMessagingChange
 } from '@/store/sidebar-messaging'
+
+import { SessionViewContext } from '../session-view'
 
 import { effectivePortalOrdering, isPortalFilterViewCustomized } from './portal-session-filter'
 
@@ -73,7 +76,10 @@ export function usePortalFilterCustomized(): boolean {
   const showArchived = useStore($sidebarShowArchived)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
 
-  return isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
+  const { view } = useContext(SessionViewContext)
+  return (
+    Boolean(view?.includeOwner) || isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
+  )
 }
 
 /** Redesign sidebar filter & sort menu (HADESK-247): reuses the shared sidebar sort/status/archived
@@ -88,6 +94,8 @@ export function PortalFilterMenu() {
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const hasCost = useStore($sessionsHaveCost)
   const customized = usePortalFilterCustomized()
+  const { agents, view } = useContext(SessionViewContext)
+  const Filter = view?.renderFilter
 
   const orderings: FilterOption<SidebarOrdering>[] = [
     { icon: 'clock', id: 'updated', label: f.updated },
@@ -190,10 +198,18 @@ export function PortalFilterMenu() {
           </>
         ) : null}
 
+        {Filter && <Filter agents={agents} />}
         {customized ? (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => resetPortalSidebarFilters('menu')}>{f.resetToDefaults}</DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                resetPortalSidebarFilters('menu')
+                view?.resetFilter?.()
+              }}
+            >
+              {f.resetToDefaults}
+            </DropdownMenuItem>
           </>
         ) : null}
       </DropdownMenuContent>
@@ -210,7 +226,8 @@ export function PortalActiveFilterBar() {
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
 
-  if (!isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)) {
+  const { view } = useContext(SessionViewContext)
+  if (!view?.includeOwner && !isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)) {
     return null
   }
 
@@ -231,7 +248,7 @@ export function PortalActiveFilterBar() {
     working: f.working
   }
 
-  const parts: string[] = []
+  const parts: string[] = view?.filterLabel ? [view.filterLabel] : []
 
   if (showArchived) {
     parts.push(f.archived)
@@ -254,7 +271,10 @@ export function PortalActiveFilterBar() {
       <span className="portal-sidebar-filter-summary">{parts.join(' · ')}</span>
       <Button
         className="portal-sidebar-filter-reset"
-        onClick={() => resetPortalSidebarFilters('click')}
+        onClick={() => {
+          resetPortalSidebarFilters('click')
+          view?.resetFilter?.()
+        }}
         size="xs"
         type="button"
         variant="ghost"

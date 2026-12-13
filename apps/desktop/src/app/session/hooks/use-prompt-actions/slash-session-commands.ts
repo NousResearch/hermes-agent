@@ -45,8 +45,8 @@ interface RewindReceipt {
   target_message?: { content?: unknown; id?: unknown; timestamp?: unknown } | null
 }
 
-interface SlashOutput {
-  render: (text: string) => void
+export interface SlashOutput {
+  render: (text: string, options?: { steer: SessionRedirectResponse }) => void
   sessionId: string
   storedSessionId: null | string
 }
@@ -371,26 +371,18 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         return out.render((await enqueue(out, text)) ? copy().steerNoActiveTurn(previewOf(text)) : copy().queueFailed)
       }
 
-      let accepted = false
+      const result = await requestGateway<SessionRedirectResponse>('session.steer', {
+        session_id: out.sessionId,
+        text
+      }).catch(() => undefined)
 
-      try {
-        const result = await requestGateway<SessionRedirectResponse>('session.steer', {
-          session_id: out.sessionId,
-          text
-        })
-
-        accepted = result?.status === 'queued'
-      } catch {
-        accepted = false
-      }
-
-      if (accepted) {
+      if (result?.status === 'queued') {
         // The notice marks where the steer arrived: seal the live reply above it so the
         // output the model writes after reading the steer streams below, not above it.
         flushStreamDeltas(out.sessionId)
         updateSessionState(out.sessionId, state => sealLiveStream(state, { keepRunningTools: true }))
 
-        return out.render(copy().steerQueued(previewOf(text)))
+        return out.render(copy().steerQueued(previewOf(text)), { steer: result })
       }
 
       // The turn ended before the steer landed (#64578): keep the words as the next turn.

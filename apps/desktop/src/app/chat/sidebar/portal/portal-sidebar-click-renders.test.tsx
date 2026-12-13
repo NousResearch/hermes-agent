@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -8,6 +9,7 @@ import * as api from '@/api/client'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { registry } from '@/contrib/registry'
 import type { SessionInfo } from '@/hermes'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -21,6 +23,8 @@ import {
 } from '@/store/session'
 import { recordSessionEventScope } from '@/store/session-states'
 import { stubMenuDomApis } from '@/test/jsdom'
+
+import type { SidebarSessionView } from '../session-view'
 
 import type * as RowIndicator from './portal-row-indicator'
 import type * as SidebarMotion from './portal-sidebar-motion'
@@ -200,6 +204,37 @@ describe('PortalSidebar session click', () => {
     // Two agent cards and their two chat lists, whatever the fleet's size.
     expect(renders.cards).toBeLessThanOrEqual(2)
     expect(renders.rows).toBeLessThanOrEqual(2 * CHATS_PER_AGENT)
+  })
+
+  it('partitions native rows, keeps clicks local and returns them to agents on disposal', () => {
+    const view = atom<SidebarSessionView>({
+      group: () => 'all',
+      render: ({ pinned, sections }) => (
+        <>
+          {pinned}
+          <section data-list="all">{sections.get('all')?.rows}</section>
+        </>
+      )
+    })
+    const dispose = registry.register({ area: 'sidebar.sessions', data: view, id: 'all' })
+    try {
+      const { container } = mount()
+      const rows = () => container.querySelectorAll('[data-list="all"] .portal-session-row')
+      expect(rows()).toHaveLength(SESSIONS.length)
+      expect(container.querySelectorAll('.portal-session-row')).toHaveLength(SESSIONS.length)
+      fireEvent.click(rows()[0])
+      renders.rows = 0
+      fireEvent.click(rows()[1])
+      expect(rows()[1].getAttribute('aria-current')).toBe('page')
+      expect(renders.rows).toBeLessThanOrEqual(2)
+      act(() => view.set({ ...view.get(), includeOwner: owner => owner.connectionId === 'm1' }))
+      expect(rows()).toHaveLength(SESSIONS.filter(row => row.connection_id === 'm1').length)
+      act(dispose)
+      expect(rows()).toHaveLength(0)
+      expect(container.querySelectorAll('.portal-session-row')).toHaveLength(SESSIONS.length)
+    } finally {
+      dispose()
+    }
   })
 
   it('keeps a click inside search results to the lists it leaves and lands on', () => {

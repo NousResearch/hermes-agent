@@ -1164,11 +1164,7 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
   }
 
   if (queuedUser) {
-    projected.push({
-      id: `user-queued-${sessionId}`,
-      role: 'user',
-      parts: [textPart(queuedUser)]
-    })
+    projected.push({ id: `user-queued-${sessionId}`, followUp: 'queue', role: 'user', parts: [textPart(queuedUser)] })
   }
 
   if (foldTarget) {

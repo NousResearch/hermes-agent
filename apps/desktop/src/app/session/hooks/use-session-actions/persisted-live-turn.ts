@@ -326,9 +326,9 @@ export function reconcilePersistedLiveTurn(
     // The anchored turn has one next-turn queue slot. Refresh its projection
     // in place; equal correction/optimistic user text is a different occurrence.
     if (queuedIndex >= 0) {
-      result[queuedIndex] = { ...result[queuedIndex], parts }
+      result[queuedIndex] = { ...result[queuedIndex], followUp: 'queue', parts }
     } else {
-      result.push({ id, role: 'user', parts })
+      result.push({ id, role: 'user', followUp: 'queue', parts })
     }
   }
 

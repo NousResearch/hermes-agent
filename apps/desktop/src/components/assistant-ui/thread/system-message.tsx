@@ -9,6 +9,7 @@ import { messageContentText } from '@/components/assistant-ui/thread/content'
 import { PluginCardRow, useClaimedPluginCard } from '@/components/assistant-ui/thread/plugin-card'
 import { ReviewNote } from '@/components/assistant-ui/thread/review-note'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
+import { TranscriptDelivery } from '@/components/assistant-ui/thread/transcript-delivery'
 import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
@@ -293,6 +294,7 @@ const SystemMessageBody: FC = () => {
         data-role="system"
         data-slot="aui_system-message-root"
       >
+        <TranscriptDelivery role="system" />
         <span className="font-mono text-muted-foreground/55">{slashStatus.groups.command}</span>
         {multiline ? (
           <LinkifiedText
@@ -323,6 +325,7 @@ const SystemMessageBody: FC = () => {
       data-role="system"
       data-slot="aui_system-message-root"
     >
+      <TranscriptDelivery role="system" />
       <LinkifiedText className="whitespace-pre-wrap" explicitOnly pretty={false} text={text} />{' '}
       <MessageTimelineTimestamp className={cn(multiline ? 'mt-0.5 block' : 'ml-1.5')} />
     </MessagePrimitive.Root>

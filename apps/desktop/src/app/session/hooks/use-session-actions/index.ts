@@ -2,6 +2,8 @@ import { mergeUsage, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef } from 'react'
 
+import { usePortalProjectsCopy } from '@/app/chat/sidebar/portal/portal-projects-copy'
+import { archiveEnabled } from '@/app/chat/sidebar/sidebar-actions'
 import {
   extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
@@ -129,7 +131,7 @@ import {
 } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { forgetSessionUnread } from '@/store/session-unread'
-import { $archivedSessions, reloadOpenArchivedView } from '@/store/sidebar-archive'
+import { reloadOpenArchivedView } from '@/store/sidebar-archive'
 import { restoreSessionTodosFromSnapshot } from '@/store/todos'
 import { dropTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
 import { isWatchWindow } from '@/store/windows'
@@ -211,6 +213,7 @@ import {
   hasPersistedDisplayTranscriptProvenance,
   withoutTranscriptProvenance
 } from './transcript-provenance'
+import { useUnarchiveSession } from './use-unarchive-session'
 import {
   appendLiveSessionProjection,
   applyRuntimeInfo,
@@ -3114,6 +3117,8 @@ export function useSessionActions({
     ]
   )
 
+  const { undo } = usePortalProjectsCopy()
+  const unarchiveSession = useUnarchiveSession()
   const archiveSession = useCallback(
     async (storedSessionId: string, ownerRow?: SessionInfo) => {
       clearNotifications()
@@ -3152,7 +3157,8 @@ export function useSessionActions({
       }
 
       try {
-        await setSessionArchived(storedSessionId, true, sessionOwnerRouteFromRow(archived) ?? profile)
+        const owner = sessionOwnerRouteFromRow(archived) ?? profile
+        await setSessionArchived(storedSessionId, true, owner)
         reloadOpenArchivedView()
         // Archived rows never reach the sidebar, so their unread only rots; dropped after the RPC.
         forgetSessionUnread(archivedIds, profile)
@@ -3166,7 +3172,21 @@ export function useSessionActions({
           dropSessionState(tiledRuntimeId)
         }
 
-        notify({ durationMs: 2_000, kind: 'success', message: copy.archived })
+        if (archiveEnabled('undo')) {
+          const pinIndex = previousPinned.findIndex(id => id === archivedPinId || id === storedSessionId)
+          notify({
+            action: {
+              label: undo,
+              onClick: () => void unarchiveSession(storedSessionId, archived, { owner, pinId: archivedPinId, pinIndex })
+            },
+            kind: 'success',
+            message: copy.archived,
+            meta: archived?.title ?? undefined,
+            persistent: true
+          })
+        } else {
+          notify({ durationMs: 2_000, kind: 'success', message: copy.archived })
+        }
       } catch (err) {
         if (archived) {
           restoreListedSession(archived, listed?.slice)
@@ -3184,45 +3204,10 @@ export function useSessionActions({
       runtimeIdByStoredSessionIdRef,
       selectedStoredSessionIdRef,
       sessionStateByRuntimeIdRef,
-      startFreshSessionDraft
+      startFreshSessionDraft,
+      unarchiveSession,
+      undo
     ]
-  )
-
-  // Archived rows (Archived view, search hits) dispatch here through the row
-  // menu's archive verb (#98813); `row` stands in for a cold archive cache.
-  // Like Settings → Archived Chats: flip the flag off, drop the archived-view
-  // row, and resurface the session in the sidebar without a full refresh.
-  const unarchiveSession = useCallback(
-    async (storedSessionId: string, ownerRow?: SessionInfo) => {
-      clearNotifications()
-
-      const archived = ownerRow ?? $archivedSessions.get().find(s => sessionMatchesStoredId(s, storedSessionId))
-      const profile = archived?.profile?.trim() || (await resolveSessionProfile(storedSessionId))
-
-      try {
-        await setSessionArchived(storedSessionId, false, sessionOwnerRouteFromRow(archived) ?? profile)
-
-        // Drop the archived-view row first so the view reflects the restore
-        // even when the session cannot be re-listed below (e.g. it belongs to
-        // a profile the current query does not cover).
-        $archivedSessions.set(
-          $archivedSessions.get().filter(session => !sessionMatchesStoredId(session, storedSessionId))
-        )
-
-        if (archived) {
-          // Lift any optimistic eviction so the grouped tree shows it again,
-          // and re-list through the slice router so a messaging/cron row lands
-          // back in its own list, not the sessions one.
-          untombstoneSessions([storedSessionId, archived._lineage_root_id])
-          restoreListedSession({ ...archived, archived: false, ...(profile ? { profile } : {}) })
-        }
-
-        notify({ durationMs: 2_000, kind: 'success', message: copy.restored })
-      } catch (err) {
-        notifyError(err, copy.unarchiveFailed)
-      }
-    },
-    [copy]
   )
 
   return {

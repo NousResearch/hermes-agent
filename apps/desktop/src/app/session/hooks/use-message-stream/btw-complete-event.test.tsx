@@ -39,6 +39,7 @@ describe('btw.complete event', () => {
     const message = lastMessage()
 
     expect(message?.role).toBe('system')
+    expect(message?.followUp).toBe('btw')
     expect(message?.id).toBe('btw-complete-btw_ab12cd')
     expect(stream.text()).toContain('src/main.ts')
   })

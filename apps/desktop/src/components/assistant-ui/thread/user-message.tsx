@@ -16,6 +16,7 @@ import { ReactionBadge, ReactionPicker } from '@/components/assistant-ui/thread/
 import { BackgroundResult } from '@/components/assistant-ui/thread/system-message'
 import { threadUserOrdinal } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
+import { TranscriptDelivery } from '@/components/assistant-ui/thread/transcript-delivery'
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
 import { useMessageReactions } from '@/components/assistant-ui/thread/use-message-reactions'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
@@ -716,6 +717,7 @@ export const UserMessage: FC<{
       >
         <ActionBarPrimitive.Root className="relative w-full max-w-full" data-slot="aui_user-bubble-actions">
           <div className="human-message-with-todos-wrapper flex w-full flex-col gap-0">
+            <TranscriptDelivery role="user" />
             <ReactionPicker
               onOpenChange={setPickerOpen}
               onSelect={pickEmoji}

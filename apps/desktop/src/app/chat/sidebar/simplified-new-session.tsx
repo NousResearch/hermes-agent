@@ -9,18 +9,28 @@ import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/component
 import { KbdCombo } from '@/components/ui/kbd'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator } from '@/components/ui/select'
 import { Tip } from '@/components/ui/tooltip'
+import { useContributions } from '@/contrib/react/use-contributions'
 import type { SessionInfo } from '@/hermes'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Message as IconMessage } from '@/lib/icons'
-import { useStoresSelector } from '@/lib/use-session-slice'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { recordAction } from '@/store/desktop-metrics'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
+import { machineReachable, useMachineRowFactsOf } from '@/store/machine-status'
+import { $portalProjectOrderByAgent, sortPortalProjects } from '@/store/portal-agent-order'
+import {
+  $portalAgentProjects,
+  activePortalProjects,
+  agentPortalProjectsFor,
+  type PortalProject
+} from '@/store/portal-projects'
 import { $activeGatewayProfile, $newChatRoute, $profiles } from '@/store/profile'
-import { knownSessionOwner } from '@/store/session'
+import { $gatewayState, knownSessionOwner } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 import { claimSimplifiedNewSession } from '@/store/simplified-new-session'
@@ -29,14 +39,64 @@ import { agentMachine } from '../../agent-settings/landing'
 import { type NewSessionSplitHandler, startNewSessionDrag } from '../new-session-drag'
 import { tileOwnerRoute } from '../session-tile-owner'
 
+import { SIDEBAR_NEW_CHAT_AREA, type SidebarNewChatContribution } from './sidebar-actions'
 import { useNewSessionCopy } from './simplified-new-session-copy'
 import {
   newSessionSplitTarget,
   rankNewSessionAgents,
+  startProjectSession,
   startSimplifiedAgentSession
 } from './simplified-new-session-model'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
-import { agentKey, useSimplifiedAgents } from './use-simplified-agents'
+import {
+  agentKey,
+  agentOwner,
+  agentRowKey,
+  sessionAgentKey,
+  type SimplifiedAgent,
+  useSimplifiedAgents
+} from './use-simplified-agents'
+
+interface ChatDestination {
+  agent: SimplifiedAgent
+  disabled: boolean
+  value: string
+  project?: PortalProject
+  hint?: string
+}
+
+function useChatDestinations(ranked: SimplifiedAgent[], owner: string | null, open: boolean) {
+  const { t } = useI18n()
+  const roster = useStoreSelector($fleetRoster, value => (open ? value : null))
+  const gateway = useStoreSelector($gatewayState, value => (open ? value : undefined))
+  const facts = useMachineRowFactsOf()
+  const order = useStoreSelector($portalProjectOrderByAgent, value => (open ? value : null))
+  const all = useStoreSelector($portalAgentProjects, projects => (open ? projects : null))
+  if (!all || !order) {
+    return ranked.map<ChatDestination>(agent => ({ agent, disabled: false, value: agent.id }))
+  }
+
+  const unserved = new Set(roster?.agents.filter(agent => agent.reachable === false).map(agentRowKey))
+
+  return ranked.flatMap<ChatDestination>(agent => {
+    const id = agent.connectionId
+    const ownState = agentMachine(id) === agentMachine(owner) ? gateway : undefined
+    const disabled = unserved.has(agentRowKey(agent)) || !machineReachable(id, roster, facts(id), ownState)
+    const active = activePortalProjects(agentPortalProjectsFor(all, agentOwner(agent)).projects)
+    const projects = sortPortalProjects(active, order[agentKey(agent)])
+
+    return [
+      { agent, disabled, value: agent.id, hint: projects.length ? t.rightSidebar.noProjectTitle : undefined },
+      ...projects.map(project => ({
+        agent,
+        disabled,
+        project,
+        value: `project:${JSON.stringify([agent.id, project.id])}`,
+        hint: `${agent.label} · ${agent.gateway}`
+      }))
+    ]
+  })
+}
 
 /** Classic's New session split affordances on the row: right-click "Open in split ▸", and a drag onto
  *  a chat zone's strip or edge that creates the chat there. A sub-threshold release stays the row's
@@ -138,6 +198,16 @@ export function SimplifiedNewSession({
   const picked = useRef(false)
 
   const ranked = rankNewSessionAgents(agents, sessions, owner, viewedAgent)
+  const projects = useContributions(SIDEBAR_NEW_CHAT_AREA).some(
+    ({ data }) => (data as SidebarNewChatContribution)?.projects === true
+  )
+  const destinations = useChatDestinations(ranked, owner, projects && open)
+  const showPicker = useStoreSelector(
+    $portalAgentProjects,
+    all =>
+      agents.length > 1 ||
+      (projects && agents.length === 1 && !!all[agentKey(agents[0])]?.projects.some(p => !p.archived))
+  )
 
   const savedLocalDefault =
     defaultRoute &&
@@ -198,14 +268,26 @@ export function SimplifiedNewSession({
   // re-targets the button behind the user's back.
   function pick(id: string) {
     picked.current = true
-    const agent = agents.find(item => item.id === id)
-
-    if (agent) {
-      recordIaAction('ia.new_session.specific')
-      startSimplifiedAgentSession(agent)
-    } else {
+    if (id === 'blank') {
       recordIaAction('ia.new_session.default')
       startSimplifiedAgentSession({ connectionId: owner, profile: defaultProfile })
+
+      return
+    }
+
+    const target = destinations.find(item => item.value === id)
+    if (!target || target.disabled) {
+      return
+    }
+
+    recordIaAction('ia.new_session.specific')
+    const { agent, project } = target
+    if (project) {
+      const key = agentKey(agent)
+      const ids = sessions.filter(row => sessionAgentKey(row, owner) === key).map(row => row.id)
+      startProjectSession(agent, project, ids, onSplit)
+    } else {
+      startSimplifiedAgentSession(agent)
     }
   }
 
@@ -250,7 +332,7 @@ export function SimplifiedNewSession({
       >
         {button}
       </NewSessionSplitSource>
-      {agents.length > 1 && (
+      {showPicker && (
         <Select
           onOpenChange={changeOpen}
           onValueChange={pick}
@@ -273,18 +355,28 @@ export function SimplifiedNewSession({
           <SelectContent align="end" className="new-session-picker" style={{ width: pickerWidth }}>
             <SelectGroup>
               <SelectLabel className="new-session-picker-label">{c.newSessionIn}</SelectLabel>
-              {ranked.map(agent => (
+              {destinations.map(({ agent, disabled, hint, project, value }) => (
                 <SelectItem
-                  aria-label={`${agent.label} · ${agent.gateway}`}
+                  aria-label={[project?.name, agent.label, agent.gateway, !project && hint].filter(Boolean).join(' · ')}
                   aria-labelledby={undefined}
                   className="new-session-option"
-                  key={agent.id}
-                  textValue={agent.label}
-                  value={agent.id}
+                  disabled={disabled}
+                  key={value}
+                  textValue={project?.name ?? agent.label}
+                  value={value}
                 >
-                  <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={22} />
-                  <span className="new-session-option-name">{agent.label}</span>
-                  <span className="new-session-option-meta">{agent.gateway}</span>
+                  {project ? (
+                    <span aria-hidden className="new-session-option-tile ms-4">
+                      <Codicon name={project.icon || 'folder'} style={{ color: project.color ?? undefined }} />
+                    </span>
+                  ) : (
+                    <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={22} />
+                  )}
+                  <span className="new-session-option-name">
+                    <span className="truncate">{project?.name ?? agent.label}</span>
+                    {hint && <span className="new-session-option-hint">{hint}</span>}
+                  </span>
+                  {!project && <span className="new-session-option-meta">{agent.gateway}</span>}
                 </SelectItem>
               ))}
               <SelectSeparator />

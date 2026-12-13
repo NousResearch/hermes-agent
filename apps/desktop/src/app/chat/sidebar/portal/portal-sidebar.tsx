@@ -2,6 +2,7 @@ import './portal-sidebar.css'
 import './portal-sidebar-indicators.css'
 
 import { useStore } from '@nanostores/react'
+import type { ReadableAtom } from 'nanostores'
 import {
   type ComponentProps,
   type Dispatch,
@@ -12,14 +13,17 @@ import {
   useState
 } from 'react'
 
+import { ErrorBoundary } from '@/components/error-boundary'
 import { $sessionTileDragging } from '@/components/pane-shell/tree/store'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
+import { useContributions } from '@/contrib/react/use-contributions'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { forkParentId } from '@/lib/session-branch-tree'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import {
   $portalAgentChatOrder,
+  $portalPinnedSectionOpen,
   agentSidebarKey,
   type AgentSidebarOwner,
   setAgentChatOrder
@@ -62,6 +66,7 @@ import { WorktreeDialog } from '../projects/worktree-dialog'
 import { $sessionListPinDragging } from '../reorderable-list'
 import { moveRowFocus } from '../row-focus'
 import { SidebarLoadErrorState, SidebarSessionSkeletons, SidebarStorageCorruptNotice } from '../section-states'
+import { defaultSessionView, SessionViewContext, SIDEBAR_SESSIONS_AREA, type SidebarSessionView } from '../session-view'
 import { SimplifiedAgentList } from '../simplified-agent-list'
 import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedNewSession } from '../simplified-new-session'
@@ -238,7 +243,7 @@ function resolveAgentProjectSessions(
     optimisticMap?: Readonly<Record<string, string | null | undefined>>
     owner?: AgentSidebarOwner
   }
-): { looseCount: number; map: Map<string, string | null> } {
+): Map<string, string | null> {
   const map = new Map<string, string | null>()
 
   for (const row of agentSessions) {
@@ -270,27 +275,18 @@ function resolveAgentProjectSessions(
     }
   }
 
-  const loose: SessionInfo[] = []
-
   for (const row of agentSessions) {
-    let pid = map.get(row.id) ?? null
-
-    if (!pid && row.project_id !== '') {
+    if (!map.get(row.id) && row.project_id !== '') {
       const parentId = forkParentId(row)
       const inherited = parentId ? byId.get(parentId) : undefined
 
       if (inherited) {
-        pid = inherited
         map.set(row.id, inherited)
       }
     }
-
-    if (!pid) {
-      loose.push(row)
-    }
   }
 
-  return { looseCount: countPortalTopLevelClusters(loose), map }
+  return map
 }
 
 function countExpandedProjectRows(
@@ -337,7 +333,8 @@ function measureAgentChats(params: {
   expandedProjects: Record<string, boolean>
   activeConnection: string | null
   activeProfile: string | null
-  /** Chats the Pinned section owns: an agent's resting list, and its cap, leaves them out. */
+  custom: boolean
+  /** Chats already shown above the agents do not spend an agent's rows or cap. */
   pinnedKeys: ReadonlySet<string>
 }) {
   const machineIds = new Set(params.agents.agents.map(a => a.connectionId))
@@ -362,14 +359,19 @@ function measureAgentChats(params: {
     const rawAgentSessions = agentRows.filter(row => !row.provisional)
     const backendSupportsProjectId = ownerSupportsProjectMembership(owner, rawAgentSessions, params.backendSupport)
     const allAgentSessionsById = new Map(rawAgentSessions.map(row => [row.id, row]))
-    // Pinned chats live in the Pinned section alone: they never spend an agent's rows or its cap.
+    // Resolve before partitioning: a branch and its parent can sit in different sections.
     const agentSessions = rawAgentSessions.filter(row => !params.pinnedKeys.has(sessionRowKey(row)))
-    const resolved = resolveAgentProjectSessions(agentProjects, agentSessions, backendOwnerMap, {
-      backendSupportsProjectId,
-      optimisticMap: params.optimisticMap,
-      owner
-    })
-    resolvedProjectsByAgent.set(agentKey(agent), resolved.map)
+    const resolved = resolveAgentProjectSessions(
+      agentProjects,
+      params.custom ? rawAgentSessions : agentSessions,
+      backendOwnerMap,
+      {
+        backendSupportsProjectId,
+        optimisticMap: params.optimisticMap,
+        owner
+      }
+    )
+    resolvedProjectsByAgent.set(key, resolved)
 
     if (!isOpen) {
       collapsedAgentCount += 1
@@ -381,7 +383,7 @@ function measureAgentChats(params: {
     const projectCounts = new Map<string, number>()
 
     for (const project of agentProjects.projects) {
-      const loaded = agentSessions.filter(row => !row.provisional && resolved.map.get(row.id) === project.id)
+      const loaded = agentSessions.filter(row => resolved.get(row.id) === project.id)
       const view = mergePortalProjectView({
         agentProjects,
         allAgentSessionsById,
@@ -408,12 +410,12 @@ function measureAgentChats(params: {
     projectRowsOverhead += countExpandedProjectRows(
       activePortalProjects(agentProjects.projects),
       params.expandedProjects,
-      resolved.map,
+      resolved,
       projectCounts
     )
     openAgents.push({
       key,
-      count: resolved.looseCount,
+      count: countPortalTopLevelClusters(agentSessions.filter(row => !resolved.get(row.id))),
       showAll: false,
       active: agent.connectionId === params.activeConnection && agent.profile === params.activeProfile
     })
@@ -458,7 +460,50 @@ function buildAgentChatLimits(
   })
 }
 
-export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
+type SidebarProps = ComponentProps<typeof ChatSidebar>
+
+export function PortalSidebar(props: SidebarProps) {
+  const [layout] = useContributions(SIDEBAR_SESSIONS_AREA)
+  if (!layout) {
+    return <SessionSidebar {...props} />
+  }
+
+  // A broken grouping function or renderer must never strand the user's sessions.
+  return (
+    <ErrorBoundary fallback={() => <SessionSidebar {...props} />} key={layout.id} label={`contrib:${layout.id}`}>
+      <SessionSidebar {...props} layout={layout.data as ReadableAtom<SidebarSessionView>} />
+    </ErrorBoundary>
+  )
+}
+
+function renderPins(
+  { ordering, pinned, shared, resumePinned, statusOrArchivedFiltering, dotStates }: ReturnType<typeof useAgentSidebar>,
+  searching: boolean,
+  pinnedAgentLabel: ReturnType<typeof sessionAgentLabeler>,
+  detail: ComponentProps<typeof SimplifiedPinnedSessions>['detail']
+) {
+  return pinned.length > 0 ? (
+    <SimplifiedPinnedSessions
+      {...shared}
+      agentLabel={pinnedAgentLabel}
+      detail={detail}
+      onReorder={
+        ordering === 'updated' || ordering === 'manual'
+          ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row)))
+          : undefined
+      }
+      onResumeSession={resumePinned}
+      sessions={
+        ordering === 'updated' || ordering === 'manual' ? pinned : sortPortalSessions(pinned, ordering, dotStates)
+      }
+    />
+  ) : (
+    !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />
+  )
+}
+
+function SessionSidebar({ layout, ...props }: SidebarProps & { layout?: ReadableAtom<SidebarSessionView> }) {
+  const view = useStore(layout ?? defaultSessionView)
   const gatewayState = useStore($gatewayState)
   const snapshotRefreshing = useStore($sidebarSnapshotRefreshing)
   const activeConnection = useStore($activeConnectionId)
@@ -476,6 +521,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     return () => window.clearTimeout(timer)
   }, [activeConnection, activeProfile, gatewayState])
+  const sidebar = useAgentSidebar(props, view)
   const {
     t,
     all,
@@ -485,6 +531,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     rows,
     shared,
     agents,
+    roster,
+    partition: { listedAbove, sections: buckets },
     expanded,
     setExpanded,
     revealSession,
@@ -492,7 +540,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     error,
     loadingMore,
     loadMore,
-    resumePinned,
     ordering,
     statusFilter,
     showArchived,
@@ -502,7 +549,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     statusOrArchivedFiltering,
     pinned,
     agentHasMore
-  } = useAgentSidebar(props)
+  } = sidebar
   useSidebarMessagingViewMetric()
 
   const searchBox = usePortalSidebarSearch(setQuery)
@@ -534,12 +581,13 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         agents,
         allProjects,
         archivedIds: archivedSessionIds,
+        custom: Boolean(view),
         backendSupport,
         expanded,
         expandedProjects,
         localProjectSessions,
         optimisticMap,
-        pinnedKeys: shared.pinnedIds,
+        pinnedKeys: listedAbove,
         projectSessionsCache,
         removedIds: removedSessionIds
       }),
@@ -549,16 +597,51 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       agents,
       allProjects,
       archivedSessionIds,
+      view,
       backendSupport,
       expanded,
       expandedProjects,
       localProjectSessions,
       optimisticMap,
-      shared.pinnedIds,
+      listedAbove,
       projectSessionsCache,
       removedSessionIds
     ]
   )
+  const owners = useMemo(
+    () =>
+      roster.agents.map(agent => ({
+        ...agentOwner(agent),
+        label: agent.label,
+        gateway: agent.gateway
+      })),
+    [roster.agents]
+  )
+  const detail = useMemo(() => {
+    const Detail = view?.renderDetail
+    if (!Detail) {
+      return undefined
+    }
+    const byKey = new Map(owners.map(agent => [agentSidebarKey(agent), agent]))
+    return (row: SessionInfo, section: string | null = null) => {
+      const profile = row.profile || 'default'
+      const owner = { profile, connectionId: row.connection_id || roster.owner }
+      const key = agentSidebarKey(owner)
+      const agent = byKey.get(key) ?? { ...owner, label: profile, gateway: '' }
+      const id = agentChats.resolvedProjectsByAgent.get(key)?.get(row.id)
+      const project = agentPortalProjectsFor(allProjects, owner).projects.find(p => p.id === id)
+      return (
+        <span data-slot="session-subline">
+          <Detail
+            agent={{ ...agent }}
+            project={project ? { id: project.id, name: project.name, icon: project.icon, color: project.color } : null}
+            section={section}
+            sessionId={sessionPinId(row)}
+          />
+        </span>
+      )
+    }
+  }, [agentChats.resolvedProjectsByAgent, allProjects, owners, roster.owner, view?.renderDetail])
   // Grouping every session by owner once per list beats rescanning `all` inside each agent card.
   const allSessionIdsByOwner = useMemo(() => {
     const byOwner = new Map<string, string[]>()
@@ -576,7 +659,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     return byOwner
   }, [all])
-  useSyncPortalBackendProjects(gatewayState, agents.agents, agents.sessionsByAgent, activeConnection, activeProfile)
+  useSyncPortalBackendProjects(gatewayState, roster.agents, roster.sessionsByAgent, activeConnection, activeProfile)
 
   // When a user clicked "+" / "New chat" inside a project:
   // - On `project_id`-capable backends with backend projects, `session.create(project_id)` binds
@@ -635,12 +718,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     const ownerKey = agentSidebarKey(pendingProjectNewChat.owner)
 
-    for (const agent of agents.agents) {
+    for (const agent of roster.agents) {
       if (agentSidebarKey(agentOwner(agent)) !== ownerKey) {
         continue
       }
 
-      const list = agents.sessionsByAgent.get(agentKey(agent)) ?? []
+      const list = roster.sessionsByAgent.get(agentKey(agent)) ?? []
       const fresh = pendingProjectClaimCandidate(list, pendingProjectNewChat.baselineIds)
 
       if (fresh) {
@@ -648,7 +731,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         break
       }
     }
-  }, [agents, all, backendSupport, pendingProjectNewChat, selectedStoredSessionId])
+  }, [all, backendSupport, pendingProjectNewChat, roster, selectedStoredSessionId])
   const botModeLoaded = useBotModeLoaded()
   useEffect(() => {
     if (!sectionsEl || typeof ResizeObserver === 'undefined') {
@@ -697,10 +780,11 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   // Nothing in flight: a settled list may show its empty notes.
   const quiet = !loading && !search.pending && !search.failed
   const settled = quiet && rows.length === 0
+  const Layout = !searching && !showArchived && view?.group ? view.render : undefined
+  const pinsOpen = useStore($portalPinnedSectionOpen)
   const needle = query.trim().toLowerCase()
 
-  // A search answers from every section: chats (pinned or under an agent), agents by name, and
-  // group chats; only when none of them holds a match does it say so.
+  const pins = renderPins(sidebar, searching, pinnedAgentLabel, detail)
   const sections = (groups?: GroupChatMatches) => {
     const nothingFound =
       searching &&
@@ -732,28 +816,39 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         <div
           aria-busy={snapshotRefreshing || undefined}
           className="portal-sidebar-sections"
+          data-custom-layout={Layout ? true : undefined}
           hidden={nothingFound}
           onKeyDown={moveRowFocus}
           ref={setSectionsEl}
         >
-          {pinned.length > 0 ? (
-            <SimplifiedPinnedSessions
-              {...shared}
-              agentLabel={pinnedAgentLabel}
-              onReorder={
-                ordering === 'updated' || ordering === 'manual'
-                  ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row)))
-                  : undefined
+          {Layout ? (
+            <Layout
+              pinned={pins}
+              pinnedCount={pinned.length}
+              pinnedOpen={pinsOpen}
+              sections={
+                new Map(
+                  Array.from(buckets, ([key, { items, list }]) => [
+                    key,
+                    {
+                      items,
+                      rows: (
+                        <FocusedSessionList
+                          {...shared}
+                          detail={detail}
+                          renderAction={view?.renderAction}
+                          section={key}
+                          sessions={sortPortalSessions(list, ordering, dotStates)}
+                        />
+                      )
+                    }
+                  ])
+                )
               }
-              onResumeSession={resumePinned}
-              sessions={
-                ordering === 'updated' || ordering === 'manual'
-                  ? pinned
-                  : sortPortalSessions(pinned, ordering, dotStates)
-              }
+              settled={quiet && ![error, loadingMore, snapshotRefreshing, filtering].some(Boolean)}
             />
           ) : (
-            !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />
+            pins
           )}
           {groups && <PortalGroupChats matches={groups} />}
           <SimplifiedAgentList
@@ -767,7 +862,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             onNewSessionSplit={props.onNewSessionSplit}
             onResumeSession={shared.onResumeSession}
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
-            pinnedKeys={shared.pinnedIds}
+            pinnedKeys={listedAbove}
             query={query}
             renderSessions={(sessions, agent) => {
               const owner = agentOwner(agent)
@@ -777,9 +872,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const agentProjects = agentPortalProjectsFor(allProjects, owner)
               // A resting agent list leaves pinned chats to the Pinned section above it, so its
               // rows and its cap count unpinned chats only; a search still lists every match.
-              const listedSessions = searching
-                ? sessions
-                : sessions.filter(row => !shared.pinnedIds.has(sessionRowKey(row)))
+              const listedSessions = searching ? sessions : sessions.filter(row => !listedAbove.has(sessionRowKey(row)))
               const ordered = sortPortalSessions(listedSessions, ordering, dotStates, chatOrder[key])
               const backendSupportsProjectId = ownerSupportsProjectMembership(owner, sessions, backendSupport)
               const resolvedMap = resolvedProjectsByAgent.get(agentKey(agent))
@@ -824,7 +917,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     backendSupportsProjectId,
                     filtering: statusOrArchivedFiltering,
                     filterSession: filterProjectRow,
-                    isPinned: (id, row) => isOwnerSessionPinned(shared.pinnedIds, owner, id, row),
+                    isPinned: (id, row) => isOwnerSessionPinned(listedAbove, owner, id, row),
                     loadedProjectSessions: loadedByProject.get(project.id) ?? [],
                     optimisticMap,
                     owner,
@@ -928,6 +1021,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               )
             }}
             revealSession={revealSession}
+            view={view}
           />
         </div>
       </>
@@ -937,31 +1031,33 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   return (
     <Sidebar className="portal-sidebar" collapsible="none" data-tour="sessions-sidebar">
       <SidebarContent className="portal-sidebar-content">
-        <PortalSidebarHead search={searchBox} />
-        {/* One slot under the header: New chat's row, or the search field in its place while it is
+        <SessionViewContext.Provider value={{ view, agents: owners }}>
+          <PortalSidebarHead search={searchBox} />
+          {/* One slot under the header: New chat's row, or the search field in its place while it is
             out — never both, so the sections below keep their place when search opens (HADESK-53).
             SimplifiedNewSession stays mounted (`hidden`) so its `session.new` agent claim survives
             while search is open (HADESK-78). */}
-        {searchBox.open && (
-          <PortalSidebarSearchField onChange={setQuery} pending={search.pending} query={query} search={searchBox} />
-        )}
-        <SimplifiedNewSession
-          hidden={searchBox.open}
-          onFallback={() => {
-            $newChatProfile.set(null)
-            props.onNavigate({
-              id: 'new-session',
-              label: t.sidebar.nav['new-session'],
-              action: 'new-session',
-              icon: () => null,
-              keybindActionId: 'session.new'
-            })
-          }}
-          onSplit={props.onNewSessionSplit}
-          sessions={all}
-        />
-        <SidebarStorageCorruptNotice />
-        <PortalActiveFilterBar />
+          {searchBox.open && (
+            <PortalSidebarSearchField onChange={setQuery} pending={search.pending} query={query} search={searchBox} />
+          )}
+          <SimplifiedNewSession
+            hidden={searchBox.open}
+            onFallback={() => {
+              $newChatProfile.set(null)
+              props.onNavigate({
+                id: 'new-session',
+                label: t.sidebar.nav['new-session'],
+                action: 'new-session',
+                icon: () => null,
+                keybindActionId: 'session.new'
+              })
+            }}
+            onSplit={props.onNewSessionSplit}
+            sessions={all}
+          />
+          <SidebarStorageCorruptNotice />
+          <PortalActiveFilterBar />
+        </SessionViewContext.Provider>
         {search.failed && (
           <p className="text-[length:var(--portal-type-meta-size)] text-destructive" role="alert">
             {t.errors.genericFailure}
@@ -969,7 +1065,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         )}
         {botModeLoaded ? <BotModeGroupChats query={query}>{sections}</BotModeGroupChats> : sections()}
         <PortalSidebarListStates
-          empty={!searching && settled}
+          empty={!searching && settled && !Layout}
           error={Boolean(error)}
           filtering={filtering}
           onRetry={() => void props.onRetrySessions()}

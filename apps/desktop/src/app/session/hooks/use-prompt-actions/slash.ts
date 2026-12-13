@@ -85,7 +85,7 @@ import { adoptPreparedSubmission, preparedSubmissionKey } from './prepared-submi
 import { queueKickoffIfSessionBusy } from './queue-if-busy'
 import { resolveTargetSessionId } from './resolve-target-session'
 import { desktopReadCommandHandlers } from './slash-desktop-commands'
-import { sessionCommandHandlers } from './slash-session-commands'
+import { sessionCommandHandlers, type SlashOutput } from './slash-session-commands'
 import { captureSubmissionDestination } from './submission-destination'
 import {
   type GatewayRequest,
@@ -161,7 +161,8 @@ interface SlashCommandDeps {
     sessionId: string,
     role: ChatMessage['role'],
     text: string,
-    storedSessionId?: string | null
+    storedSessionId?: string | null,
+    options?: Parameters<SlashOutput['render']>[1]
   ) => void
   // Forks the chat the command resolved against, never the foreground one.
   branchCurrentSession: (target?: BranchTarget) => Promise<boolean>
@@ -322,9 +323,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       // Resolve the target session plus a writer for inline slash output, or
       // notify + return null when none can be created. Folds the ensure / bail /
       // build-renderSlashOutput boilerplate every exec-style handler repeats.
-      const withSlashOutput = async (
-        ctx: SlashActionCtx
-      ): Promise<{ render: (text: string) => void; sessionId: string; storedSessionId: string | null } | null> => {
+      const withSlashOutput = async (ctx: SlashActionCtx): Promise<SlashOutput | null> => {
         // A slash on a fresh draft creates the backend session; seed the
         // sidebar preview with the typed command so the row doesn't sit as
         // "Untitled session" (auto-title only fires after a full exchange,
@@ -353,12 +352,13 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // Header carries the command token only. The full invocation would
         // duplicate long args — `/goal <prose>` echoed the whole goal in the
         // mono header, then again in the backend notice right under it.
-        const render = (text: string) =>
+        const render: SlashOutput['render'] = (text, ...options) =>
           appendSessionTextMessage(
             sessionId,
             'system',
             ctx.recordInput ? slashStatusText(`/${ctx.name}`, text) : text,
-            storedSessionId
+            storedSessionId,
+            ...options
           )
 
         return { render, sessionId, storedSessionId }

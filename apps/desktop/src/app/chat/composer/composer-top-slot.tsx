@@ -1,15 +1,21 @@
-import { useMemo } from 'react'
+import { useAuiState } from '@assistant-ui/react'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 
+import { ContribBoundary } from '@/contrib/react/boundary'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
+import { useContributions } from '@/contrib/react/use-contributions'
+import { isSlashCommandText } from '@/lib/chat-runtime'
+import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { $sessionStates } from '@/store/session-states'
 
-import { COMPOSER_AREAS } from './contrib'
+import { COMPOSER_AREAS, type ComposerFollowUpContribution, type ComposerFollowUpProps } from './contrib'
 import { ComposerSessionProvider } from './scope'
 
 /** The `composer.top` banner seam, told which session's composer it sits in: contributions read
  *  it through `useComposerSession` (the SDK door), the runtime id mapped to its stored id. */
-export function ComposerTopSlot({ sessionId: id }: { sessionId?: null | string }) {
+export function ComposerTopSlot({ sessionId: id, ...props }: FollowUpInputs & { sessionId?: null | string }) {
+  const items = useContributions(COMPOSER_AREAS.followUp)
   const sessionId = id ?? null
 
   const storedSessionId = useStoresSelector([$sessionStates], () =>
@@ -20,7 +26,78 @@ export function ComposerTopSlot({ sessionId: id }: { sessionId?: null | string }
 
   return (
     <ComposerSessionProvider value={value}>
+      {props.busy && !props.voiceConversationActive && items.length > 0 && <FollowUps {...props} items={items} />}
       <ContribSlot area={COMPOSER_AREAS.top} />
     </ComposerSessionProvider>
   )
+}
+
+interface FollowUpInputs {
+  activeQueueSessionKey: string | null
+  attachmentCount: number
+  awaitingInput: boolean
+  blockingPrompt: boolean
+  busy: boolean
+  busyInputMode: ComposerFollowUpProps['enter']
+  canSteer: boolean
+  cardWaiting: boolean
+  closeTrigger: () => void
+  completing: boolean
+  composing: boolean
+  disabled: boolean
+  editing: boolean
+  hasComposerPayload: boolean
+  replyPaused: boolean
+  sendFollowUp: ComposerFollowUpProps['send']
+  voiceConversationActive: boolean
+}
+
+function followUpState(props: FollowUpInputs, slash: boolean) {
+  const card = props.cardWaiting || (props.awaitingInput && !props.blockingPrompt)
+  const disabled = props.disabled || props.composing || props.editing || card || slash
+  const payload = !disabled && props.hasComposerPayload
+  const steer = payload && props.canSteer && !props.replyPaused
+  const queue = payload && Boolean(props.activeQueueSessionKey)
+  const available = Object.freeze({ steer, interrupt: steer, queue, aside: payload && !props.attachmentCount })
+  const mode = props.replyPaused || props.blockingPrompt || props.attachmentCount ? 'queue' : props.busyInputMode
+  const enter = disabled || props.completing || (mode && props.hasComposerPayload && !available[mode]) ? null : mode
+
+  return { available, enter }
+}
+
+function FollowUps(props: FollowUpInputs & { items: ReturnType<typeof useContributions> }) {
+  const sendKey = useKeybindHint('composer.send')
+  const queueKey = useKeybindHint('composer.queue')
+  const slash = useAuiState(s => isSlashCommandText(s.composer.text))
+  const { available, enter } = followUpState(props, slash)
+  const shortcuts = {
+    steer: available.steer && enter === 'steer' ? sendKey : null,
+    interrupt: available.interrupt && enter === 'interrupt' ? sendKey : null,
+    queue: available.queue && !props.completing ? (enter === 'queue' ? sendKey : queueKey) : null,
+    aside: null
+  }
+
+  // A contribution can retain a callback past a tile swap, unload or the end of the turn.
+  const current = useRef<ComposerFollowUpProps['send'] | null>(null)
+  const send: ComposerFollowUpProps['send'] = action => {
+    if (current.current === send && available[action] === true) {
+      props.closeTrigger()
+      props.sendFollowUp(action)
+    }
+  }
+  useLayoutEffect(() => {
+    current.current = send
+    return () => {
+      current.current = null
+    }
+  })
+
+  return props.items.map(({ id, source, data }) => {
+    const Render = (data as ComposerFollowUpContribution)?.render
+    return typeof Render === 'function' && (
+      <ContribBoundary id={id} key={`${source}:${id}`} variant="chip">
+        <Render available={available} enter={enter} send={send} shortcuts={shortcuts} />
+      </ContribBoundary>
+    )
+  })
 }

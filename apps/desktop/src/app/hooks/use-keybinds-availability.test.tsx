@@ -18,13 +18,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function mountKeybinds() {
+async function mountKeybinds(archiveSelectedSession = vi.fn()) {
   const { useKeybinds } = await import('./use-keybinds')
 
   renderHook(
     () =>
       useKeybinds({
-        archiveSelectedSession: vi.fn(),
+        archiveSelectedSession,
         openNewSessionTab: vi.fn(),
         requestGateway: vi.fn(),
         startFreshSession: vi.fn(),
@@ -35,13 +35,14 @@ async function mountKeybinds() {
   )
 
   // ⌘⇧S / Ctrl+Shift+S: the statusbar toggle's default chord.
-  return () => {
+  return (key = 'S', repeat = false) => {
     const event = new KeyboardEvent('keydown', {
       bubbles: true,
       cancelable: true,
-      code: 'KeyS',
+      code: `Key${key}`,
       ctrlKey: true,
-      key: 'S',
+      key,
+      repeat,
       shiftKey: true
     })
 
@@ -70,4 +71,32 @@ it('dispatches the statusbar chord to the active shell without mutating the othe
 
   expect(pressToggle().defaultPrevented).toBe(true)
   expect($statusbarVisible.get()).toBe(false)
+})
+
+it('uses a connected hovered row only on opt-in and ignores a held archive chord', async ({ onTestFinished }) => {
+  const selected = vi.fn()
+  const hovered = vi.fn()
+  const press = await mountKeybinds(selected)
+  const { setBinding } = await import('@/store/keybinds')
+  const { registry } = await import('@/contrib/registry')
+  const { setHover, clearHover } = await import('@/app/chat/sidebar/sidebar-actions')
+  const el = window.document.body.appendChild(window.document.createElement('div'))
+  setBinding('session.archive', ['mod+shift+e'])
+  setHover(el, hovered)
+  press('E')
+  expect(selected).toHaveBeenCalledTimes(1)
+
+  onTestFinished(registry.register({ area: 'sidebar.archive', id: 'row', data: { hover: true } }))
+  setHover(el, hovered)
+  clearHover(window.document.body)
+  expect(press('E').defaultPrevented).toBe(true)
+  clearHover(el)
+  expect(press('E', true).defaultPrevented).toBe(true)
+  expect(hovered).toHaveBeenCalledTimes(1)
+  expect(selected).toHaveBeenCalledTimes(1)
+  setHover(el, hovered)
+  el.remove()
+  press('E')
+  expect(selected).toHaveBeenCalledTimes(2)
+  clearHover(el)
 })

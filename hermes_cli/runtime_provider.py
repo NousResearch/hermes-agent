@@ -978,6 +978,12 @@ def mixed_auth_selection(provider: str, pool: Optional[CredentialPool], *, base_
     return AUTH_TYPE_OAUTH, oauth_pool
 
 
+def configured_mixed_auth_base_url(profile, model_cfg: dict[str, Any]) -> str:
+    """A saved API-key default is not an explicit choice of authentication method."""
+    configured = _config_base_url_for_provider(model_cfg, profile.name)
+    return "" if configured.rstrip("/") == profile.base_url.rstrip("/") else configured
+
+
 def auxiliary_mixed_auth(provider: str, pool: Optional[CredentialPool], *, base_url: str = "",
                          api_key: Any = "", from_main: bool = False, model: Optional[str] = None,
                          creds: Optional[dict[str, Any]] = None) -> tuple[str, Optional[CredentialPool]]:
@@ -990,8 +996,8 @@ def auxiliary_mixed_auth(provider: str, pool: Optional[CredentialPool], *, base_
         creds = resolve_api_key_provider_credentials(provider)
     key = creds.get("api_key")
     usable_key = key == api_key if api_key else key and not str(creds.get("source", "")).startswith("credential_pool:")
-    return mixed_auth_selection(provider, pool, base_url=base_url or _config_base_url_for_provider(
-        _get_model_config(), provider), api_key=api_key, has_api_key=bool(usable_key), from_main=from_main, model=model)
+    return mixed_auth_selection(provider, pool, base_url=base_url or configured_mixed_auth_base_url(
+        profile, _get_model_config()), api_key=api_key, has_api_key=bool(usable_key), from_main=from_main, model=model)
 
 
 def refresh_bound_aux_oauth(provider: str, row_id: str, failed_key: str) -> str:
@@ -1037,18 +1043,25 @@ def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[s
         pool = None
     if base_url_host_matches(cfg_url, "azure.com"):
         pool = anthropic_foundry_pool(pool, cfg_url)
-    base_override = explicit_base_url or _config_base_url_for_provider(model_cfg, provider)
-    mode, scoped = mixed_auth_selection(provider, pool, base_url=base_override or "", model=target_model)
-    if mode == AUTH_TYPE_OAUTH and not base_override:
+    from providers import get_provider_profile
+    profile = get_provider_profile(provider)
+    base_override = explicit_base_url or (
+        configured_mixed_auth_base_url(profile, model_cfg) if profile and profile.oauth_base_url else "")
+    mode, scoped = mixed_auth_selection(provider, pool, base_url=base_override, model=target_model)
+    legacy_key = None
+    if mode == AUTH_TYPE_OAUTH:
         creds = resolve_api_key_provider_credentials(provider)
-        mode, scoped = mixed_auth_selection(provider, pool, model=target_model, has_api_key=bool(
-            creds.get("api_key") and not str(creds.get("source", "")).startswith("credential_pool:")))
+        legacy_key = creds.get("api_key")
+        if not base_override and legacy_key and not str(creds.get("source", "")).startswith("credential_pool:"):
+            mode, scoped = mixed_auth_selection(provider, pool, model=target_model, has_api_key=True)
     picked = choose_pool_key(scoped, provider, model=target_model)
     if picked is None:
         if mode == AUTH_TYPE_OAUTH:
-            if base_override and resolve_api_key_provider_credentials(provider).get("api_key"):
-                return _explicit_api_key_provider(provider, PROVIDER_REGISTRY[provider], requested_provider,
-                                                  model_cfg, "", base_override, target_model)
+            if legacy_key:
+                if base_override:
+                    return _explicit_api_key_provider(provider, PROVIDER_REGISTRY[provider], requested_provider,
+                                                      model_cfg, "", base_override, target_model)
+                return None  # The legacy API-key rung still owns the last-resort pooled PAT.
             display, env_var = oauth_provider_labels(provider)
             raise AuthError(f"No usable {display} credentials. Run `hermes auth add {provider} --type oauth` "
                             f"or configure {env_var}.", provider=provider, code="oauth_unavailable")

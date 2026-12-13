@@ -399,30 +399,10 @@ def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) 
             # entry (#93593). Warn and keep looking instead of returning it.
             return val, env_var
 
-    if profile and profile.oauth_base_url:
-        from agent.credential_pool_plugin import oauth_pool_api_key
-        return oauth_pool_api_key(provider_id, _usable_declared_secret)
-    # Fallback: credential pool (e.g. zai key stored via auth.json). Prefer the pool's own
-    # selection (peek) but try the rest too so one malformed entry doesn't block a valid one.
-    pool_source = f"credential_pool:{provider_id}"
-    try:
-        from agent.credential_pool import load_pool
-        pool = load_pool(provider_id)
-        if pool and pool.has_credentials():
-            entry = pool.peek()
-            candidates = [entry] if entry is not None else []
-            try:
-                for extra in pool.entries():
-                    if extra is not None and all(extra is not c for c in candidates): candidates.append(extra)
-            except Exception:
-                pass
-            for entry in candidates:
-                key = getattr(entry, "access_token", "") or getattr(entry, "runtime_api_key", "")
-                val = _usable_declared_secret(provider_id, key, pool_source)
-                if val: return val, pool_source
-    except Exception:
-        pass
-    return "", ""
+    from agent.credential_pool_plugin import fallback_pool_api_key, oauth_pool_api_key
+
+    fallback = oauth_pool_api_key if profile and profile.oauth_base_url else fallback_pool_api_key
+    return fallback(provider_id, _usable_declared_secret)
 
 
 # ── Error formatting (AuthError itself lives in auth_constants) ─────────────────────────────────────
@@ -939,13 +919,15 @@ def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any] | 
         merged = dict(pool)
         for gp_key, gp_entries in global_pool.items():
             existing = merged.get(gp_key)
-            if not (isinstance(gp_entries, list) and gp_entries): continue
+            if not (isinstance(gp_entries, list) and gp_entries):
+                continue
             if not (isinstance(existing, list) and existing) and not pool_is_per_profile(gp_key):  # profile wins
                 merged[gp_key] = list(gp_entries)
         return profile_pool_dict(pool, merged)
 
     provider_entries = pool.get(provider_id)
-    if isinstance(provider_entries, list) and provider_entries: return profile_pool_rows(provider_id, provider_entries)
+    if isinstance(provider_entries, list) and provider_entries:
+        return profile_pool_rows(provider_id, provider_entries)
     global_entries = global_pool.get(provider_id) if not pool_is_per_profile(provider_id) else None  # agent-CLI logins
     return profile_pool_rows(provider_id, global_entries, inherited=True) if isinstance(global_entries, list) else []
 
@@ -1008,8 +990,10 @@ def _merge_pool_row_generation(
         # Absent-on-disk fields are popped, not set to None: a None would make the
         # UPDATE-only root merge see a changed row and force a spurious save.
         for name in fields:
-            if name in disk_entry: merged[name] = disk_entry[name]
-            elif name in merged: merged.pop(name, None)
+            if name in disk_entry:
+                merged[name] = disk_entry[name]
+            else:
+                merged.pop(name, None)
 
     _take_from_disk(_POOL_TOKEN_GENERATION_FIELDS)
     if not status_cleared and entry.get("last_status") == STATUS_DEAD:
@@ -2107,9 +2091,11 @@ def get_auth_status(provider_id: Optional[str] = None) -> dict[str, Any]:
     external-process ACP backend) gets a real status. Builders are looked up by NAME at call time so
     tests that patch ``hermes_cli.auth.get_*_auth_status`` still apply."""
     target = (provider_id or get_active_provider() or "").strip().lower()
-    if not target: return {"logged_in": False}
+    if not target:
+        return {"logged_in": False}
     status_fn_name = _BESPOKE_STATUS_FUNCTIONS.get(target)
-    if status_fn_name: return globals()[status_fn_name]()
+    if status_fn_name:
+        return globals()[status_fn_name]()
     pconfig = _registry_lookup(target)
     if pconfig and pconfig.auth_type in _STATUS_BY_AUTH_TYPE:
         from agent.credential_pool_plugin import managed_oauth_status
@@ -2315,7 +2301,8 @@ def _logout_default_provider_from_config() -> Optional[str]:
 def _reset_config_provider() -> Path:
     """Reset config.yaml provider back to auto after logout."""
     config_path = get_config_path()
-    if not config_exists(config_path): return config_path
+    if not config_exists(config_path):
+        return config_path
     require_readable_config_before_write(config_path)
     config = read_raw_config()
     if not config:
@@ -2361,7 +2348,8 @@ def logout_command(args) -> None:
         print("No provider is currently logged in.")
         return
     from agent.credential_pool_plugin import dispatch_oauth_logout
-    if dispatch_oauth_logout(target, args): return
+    if dispatch_oauth_logout(target, args):
+        return
     if target == "nous":
         from hermes_cli.anon_auth import FREE_TIER_NOT_SIGNED_IN, is_guest_state
         if is_guest_state(get_provider_auth_state("nous")):
@@ -2380,7 +2368,8 @@ def logout_command(args) -> None:
     if should_reset_config:
         _reset_config_provider()
     print(f"Logged out of {provider_name}.")
-    if not should_reset_config: print("Model provider configuration was unchanged.")
+    if not should_reset_config:
+        print("Model provider configuration was unchanged.")
     elif os.getenv("OPENROUTER_API_KEY"):
         print("Hermes will use OpenRouter for inference.")
     else:

@@ -742,8 +742,48 @@ def _api_key_provider_model_list(provider_id: str, pconfig, existing_key: str, k
     return curated
 
 
+def _try_mixed_oauth_model_setup(config, provider_id: str, current_model: str) -> bool:
+    from hermes_cli.auth import get_auth_status
+    from hermes_cli.auth_constants import AuthError
+    from hermes_cli.models import merge_profile_catalog
+    from hermes_cli.runtime_provider import configured_mixed_auth_base_url, resolve_runtime_provider
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider_id)
+    if profile is None or not profile.oauth_base_url:
+        return False
+    model_cfg = config.get("model")
+    override = configured_mixed_auth_base_url(profile, model_cfg) if isinstance(model_cfg, dict) else ""
+    if override and override != profile.oauth_base_url:
+        return False
+    status = get_auth_status(provider_id)
+    if not (override or status.get("auth_type") == "oauth"):
+        return False
+    try:
+        runtime = resolve_runtime_provider(requested=provider_id, explicit_base_url=profile.oauth_base_url)
+        client = profile.create_client(api_key=runtime["api_key"], base_url=runtime["base_url"], timeout=8.0)
+    except AuthError as exc:
+        _say(str(exc))
+        return True
+    if client is None:
+        return False  # The legacy API-key picker still owns PAT setup.
+    live = None
+    with client, contextlib.suppress(Exception):
+        live = [model.id for model in client.models.list()]
+    models = merge_profile_catalog(provider_id, profile, live) or []
+    selected = _pick_model_or_prompt(
+        models, "Model name: ", current_model=current_model, confirm_provider=provider_id,
+        confirm_base_url=profile.oauth_base_url,
+    )
+    _finish_model(selected, provider_id, f"Default model set to: {selected} (via {profile.display_name or provider_id})",
+                  base_url=profile.oauth_base_url, drop_api_mode=True)
+    return True
+
+
 def _model_flow_api_key_provider(config, provider_id, current_model=""):
     """Generic flow for API-key providers (z.ai, MiniMax, OpenCode, etc.)."""
+    if _try_mixed_oauth_model_setup(config, provider_id, current_model):
+        return
     from hermes_cli.auth import PROVIDER_REGISTRY
     from hermes_cli.config import save_env_value, load_config
     from hermes_cli.models import opencode_model_api_mode, normalize_opencode_model_id

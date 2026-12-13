@@ -31,7 +31,7 @@ from hermes_cli.auth_oauth_pool import owns_oauth_store
 
 from agent.credential_pool_plugin import (
     apply_plugin_refresh_result, oauth_entry_leasable, plugin_row_is_expiring, recover_failed_plugin_refresh,
-    refresh_fenced_row, refresh_for_lease, strict_lease_candidate, strict_lease_rows,
+    refresh_fenced_row, refresh_for_lease, refresh_single_use_row, strict_lease_candidate, strict_lease_rows,
     strict_recheck_available, strict_refresh_enabled,
 )
 from agent.credential_persistence import (
@@ -1447,7 +1447,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
                        allow_post: bool = True):
         if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token:
-            if force: self._mark_exhausted(entry, None)
+            if force:
+                self._mark_exhausted(entry, None)
             return None
         # Plugin providers with a ``refresh_credential`` hook are treated as single-use by default:
         # the pool cannot know their grant semantics, and a needless in-lock re-read is cheaper than
@@ -1464,23 +1465,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         with self._refresh_locked(self._single_use_refresh_lock_timeout()):
             if post is not None and strict_refresh_enabled(self.provider):
                 return refresh_fenced_row(self, entry, post, allow_post=allow_post, failed_key=failed_key)
-            if self.provider == "openai-codex":
-                synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
-                if synced is not entry and not force and not self._entry_needs_refresh(synced): return synced
-                return self._refresh_entry_impl(synced, force=force) if allow_post else None
-            synced = self._sync_entry_from_pool_store(entry)
-            # claude_code grants live in one ~/.claude/.credentials.json (or Keychain) every profile reads: take its
-            # lock (inner, per ``_auth_store_lock``'s order) and re-read it; a POST a CLI rotation fails is retried once.
-            claude_code = self.provider == "anthropic" and synced.source == "claude_code"
-            with self._claude_code_credentials_lock() if claude_code else contextlib.nullcontext():
-                if claude_code: synced = self._sync_anthropic_entry_from_credentials_file(synced)
-                if failed_key and synced is entry:  # no newer row was read (unchanged, unreadable, or borrowed)
-                    adopt = self._replaces_failed_key(entry, failed_key)
-                else:  # claude_code: only a new grant counts; a pool-owned row also counts a new bearer
-                    adopt = synced.refresh_token != entry.refresh_token or (
-                        not claude_code and synced.access_token != entry.access_token)
-                if adopt: return synced
-                return self._refresh_entry_impl(synced, force=force) if allow_post else None
+            return refresh_single_use_row(self, entry, force=force, failed_key=failed_key, allow_post=allow_post)
 
     def _replaces_failed_key(self, synced: PooledCredential, failed_key: str) -> bool:
         """``synced`` holds a bearer other than the failed one that is not DEAD/EXHAUSTED, due, or a spent rotation."""
@@ -1952,17 +1937,21 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         now = time.time()
         cleared_any = False
         entries_to_prune: list[str] = []
-        available, pending_refresh = [], []
+        available: list[PooledCredential] = []
+        pending_refresh: list[PooledCredential] = []
         sole_credential, strict_rows = self._is_sole_credential(), strict_lease_rows(self)
         for candidate in self._entries:
             # Borrowed credentials persist as metadata-only references and are
             # hydrated from their live source on load; never lease an
             # unhydrated duplicate as an empty key.
             pair = strict_lease_candidate(self, candidate, strict_rows, now, refresh)
-            if pair is None: continue
+            if pair is None:
+                continue
             entry, rotate = pair
             synced = self._resync_stale_entry(entry)
-            if synced is not entry: entry, cleared_any = synced, True
+            if synced is not entry:
+                entry = synced
+                cleared_any = True
             if entry.last_status == STATUS_DEAD:
                 # Manual DEAD credentials are pruned after a 24h quiet window;
                 # singleton-seeded ones stay (audit trail, and the seeder would
@@ -1973,12 +1962,18 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     dead_at = entry.last_status_at or 0
                     if dead_at and now - dead_at > DEAD_MANUAL_PRUNE_TTL_SECONDS:
                         logger.warning(
-                            "credential pool: pruning DEAD manual entry %s (reason=%s, age=%.1fh) — re-add via `hermes auth add %s`",
-                            entry.label or entry.id[:8], entry.last_error_reason or "unknown", (now - dead_at) / 3600.0, self.provider)
+                            "credential pool: pruning DEAD manual entry %s "
+                            "(reason=%s, age=%.1fh) — re-add via `hermes auth add %s`",
+                            entry.label or entry.id[:8],
+                            entry.last_error_reason or "unknown",
+                            (now - dead_at) / 3600.0,
+                            self.provider,
+                        )
                         entries_to_prune.append(entry.id)  # can't mutate while iterating
                         cleared_any = True
                 continue
-            if model_cooldown_until(entry, model) is not None: continue
+            if model_cooldown_until(entry, model) is not None:
+                continue
             if entry.last_status == STATUS_EXHAUSTED:
                 exhausted_until = _exhausted_until(entry, sole_credential=sole_credential)
                 if exhausted_until is not None and now < exhausted_until:
@@ -1987,7 +1982,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     if clear_expired and self._codex_probe_needs_grant(entry):
                         pending_refresh.append(entry)
                         continue
-                    if not (clear_expired and self._codex_quota_restored_upstream(entry)): continue
+                    if not (clear_expired and self._codex_quota_restored_upstream(entry)):
+                        continue
                 if clear_expired:
                     # The probe may have rotated this row's single-use token pair: clear the
                     # cooldown on the live row, not on this pre-probe copy.
@@ -1999,7 +1995,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     pending_refresh.append(entry)
                     continue
                 refreshed = refresh_for_lease(self, entry, now, strict_rows is not None)
-                if refreshed is None: continue
+                if refreshed is None:
+                    continue
                 entry = refreshed
             if not oauth_entry_leasable(entry, strict_rows is not None):
                 # A borrowed OAuth row that failed to hydrate (or a sanitized
@@ -2843,6 +2840,8 @@ def load_pool(provider: str) -> CredentialPool:
         # Reuse the pre-persist ownership answer unless _persist() just rewrote
         # the store (it can give the profile its own rows); nothing else between
         # the two checks touches auth.json.
-        if changed: owns_provider = _profile_owns_pool_provider(provider)
-        if not owns_provider: pool._borrowed_root_ids = set(disk_ids)
+        if changed:
+            owns_provider = _profile_owns_pool_provider(provider)
+        if not owns_provider:
+            pool._borrowed_root_ids = set(disk_ids)
     return pool

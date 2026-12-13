@@ -952,7 +952,26 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     @scoped_provider_registrar
     def register_browser_provider(self, provider):
-        return register_scoped_provider(self, "register_browser_provider", provider)
+        handle = register_scoped_provider(self, "register_browser_provider", provider)
+        if handle is not None and self.manifest.source == "bundled":
+            from agent.browser_registry import bundled  # health: allow PLC0415 -- plugin context loads provider registries lazily
+
+            scope = self._manager.scope_key
+            previous = bundled.snapshot_registration(handle.key, scope=scope)
+            bundled.register(provider, scope=scope)
+            auto = self._manager._track_scoped_registration(
+                self.manifest, "bundled_browser", handle.key, bundled, provider, previous,
+            )
+            release = handle.release
+
+            def release_both():
+                try:
+                    auto.dispose()
+                finally:
+                    release()
+
+            handle.release = release_both
+        return handle
 
     @scoped_provider_registrar
     def register_terminal_environment_provider(self, provider):

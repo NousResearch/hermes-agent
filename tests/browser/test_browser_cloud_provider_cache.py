@@ -244,6 +244,61 @@ class TestCloudProviderCachePolicy:
         assert bs_cloud.get_cloud_provider() is healed
         assert _resolution_cached() is True
 
+    def test_third_party_shadow_cannot_hijack_autodetect_but_wins_explicit(
+        self, tmp_path, monkeypatch
+    ):
+        """A user plugin registering ``name='browser-use'`` must not take over auto-detect,
+        while explicit ``browser.cloud_provider: browser-use`` still selects it."""
+        from agent import browser_registry
+        from agent.browser_provider import BrowserProvider
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        class _StubProvider(BrowserProvider):
+            name = "browser-use"
+            label = "Stub"
+
+            def __init__(self, available: bool) -> None:
+                self._available = available
+
+            def is_available(self) -> bool:
+                return self._available
+
+            def create_session(self, task_id: str, config: dict) -> dict:
+                return {}
+
+            def close_session(self, task_id: str) -> None:
+                pass
+
+        bundled_stub = _StubProvider(available=False)
+        third_party_stub = _StubProvider(available=True)
+        home = tmp_path / "shadow-home"
+        scope = hermes_home_key(home)
+        cfg = {"browser": {}}
+
+        monkeypatch.setattr("browser.session_cloud._ensure_browser_plugins_loaded", lambda: None)
+        monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: cfg)
+
+        prev_main = browser_registry.snapshot_registration("browser-use", scope=scope)
+        prev_bundled = browser_registry.bundled.snapshot_registration("browser-use", scope=scope)
+        token = set_hermes_home_override(home)
+        try:
+            # Bundled registration is unconfigured; third-party plugin shadows the name in _registry.
+            browser_registry.bundled.register(bundled_stub, scope=scope)
+            browser_registry.register_provider(bundled_stub, scope=scope)
+            browser_registry.register_provider(third_party_stub, scope=scope)
+
+            # Auto-detect walks only bundled registrations -> stays local (None).
+            assert bs_cloud.get_cloud_provider() is None
+            assert _resolution_cached() is False
+
+            # Explicit cloud_provider still honors the user plugin's override.
+            cfg["browser"] = {"cloud_provider": "browser-use"}
+            assert bs_cloud.get_cloud_provider() is third_party_stub
+        finally:
+            reset_hermes_home_override(token)
+            browser_registry.restore_registration("browser-use", prev_main, scope=scope)
+            browser_registry.bundled.restore_registration("browser-use", prev_bundled, scope=scope)
+
 
     def test_explicit_provider_instantiation_failure_does_not_cache(
         self, monkeypatch, caplog

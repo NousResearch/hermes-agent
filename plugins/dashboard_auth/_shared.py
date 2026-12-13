@@ -164,23 +164,28 @@ def register_provider(
     """
     provider_name = getattr(provider_cls, "name", tag)
     interactive = bool(getattr(provider_cls, "supports_session", True) and getattr(provider_cls, "interactive_login", True))
+
+    def _note_skip(reason: str) -> None:
+        if not interactive:
+            return
+        record_skip_reason(provider_name, reason)
+        if reason and (on_unload := getattr(ctx, "on_unload", None)):
+            on_unload(lambda: record_skip_reason(provider_name, ""))
+
     try:
         kwargs = settings()
         provider = provider_cls(**kwargs)
     except SkipRegistration as skip:
         getattr(logger, skip.level)("%s: %s", tag, skip.reason)
-        if interactive:
-            record_skip_reason(provider_name, skip.reason)
+        _note_skip(skip.reason)
         return None, skip.reason
     except (ValueError, ProviderError) as exc:
         reason = f"{provider_cls.__name__} construction failed: {exc}"
         logger.warning("%s: %s", tag, reason)
-        if interactive:
-            record_skip_reason(provider_name, reason)
+        _note_skip(reason)
         return None, reason
     ctx.register_dashboard_auth_provider(provider)
-    if interactive:
-        record_skip_reason(provider_name, "")
+    _note_skip("")
     return kwargs, ""
 
 

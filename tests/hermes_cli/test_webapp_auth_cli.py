@@ -710,3 +710,54 @@ class TestAuthHintMessages:
             assert "• nous: client_id missing" not in web_server._no_auth_provider_message("0.0.0.0")
         finally:
             clear_providers()
+
+    def test_auth_plugin_unload_clears_skip_reason_only_for_owning_home(self, tmp_path):
+        import logging
+        from hermes_cli import web_server
+        from hermes_cli.dashboard_auth.registry import clear_providers, list_skip_reasons, record_skip_reason
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        from plugins.dashboard_auth._shared import SkipRegistration, register_provider
+
+        class _FakeProvider:
+            name = "basic"
+            supports_session = True
+            interactive_login = True
+
+        unload_cbs = []
+
+        class _FakeCtx:
+            def on_unload(self, cb):
+                unload_cbs.append(cb)
+
+            def register_dashboard_auth_provider(self, _provider):
+                raise AssertionError("should not register when skipped")
+
+        def _missing_settings():
+            raise SkipRegistration("dashboard.basic_auth.username is not set")
+
+        home_a = tmp_path / "home-a"
+        home_b = tmp_path / "home-b"
+        clear_providers()
+        try:
+            tok_b = set_hermes_home_override(home_b)
+            try:
+                record_skip_reason("basic", "home-b reason")
+            finally:
+                reset_hermes_home_override(tok_b)
+
+            tok_a = set_hermes_home_override(home_a)
+            try:
+                register_provider(_FakeCtx(), logging.getLogger("test"), "basic", _FakeProvider, _missing_settings)
+                assert "• basic: dashboard.basic_auth.username is not set" in web_server._no_auth_provider_message("0.0.0.0")
+                assert len(unload_cbs) == 1
+                # Simulates disabling the plugin and reloading under home_a.
+                unload_cbs[0]()
+                assert "basic" not in list_skip_reasons()
+                assert "• basic:" not in web_server._no_auth_provider_message("0.0.0.0")
+            finally:
+                reset_hermes_home_override(tok_a)
+
+            # Home B's skip reason must remain untouched.
+            assert list_skip_reasons(scope=str(home_b)).get("basic") == "home-b reason"
+        finally:
+            clear_providers()

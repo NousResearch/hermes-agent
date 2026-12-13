@@ -24,6 +24,20 @@ _registry: ProviderRegistry[BrowserProvider] = ProviderRegistry(
 )
 _registry.export(globals())
 
+# Explicit selection may shadow a bundled name; credential auto-detection may not.
+bundled: ProviderRegistry[BrowserProvider] = ProviderRegistry(
+    label="Bundled browser", provider_cls=BrowserProvider, logger=logger,
+)
+
+
+def registry_generation(*, scope: Optional[str] = None) -> tuple:
+    return _registry.registry_generation(scope=scope), bundled.registry_generation(scope=scope)
+
+
+def _reset_for_tests() -> None:
+    _registry.reset_for_tests()
+    bundled.reset_for_tests()
+
 
 # Auto-detect order when ``browser.cloud_provider`` is unset (historic order: Browser Use first because
 # it covers both the managed Nous gateway and the direct API key path; Browserbase as the older
@@ -39,17 +53,17 @@ def _resolve(configured: Optional[str]) -> Optional[BrowserProvider]:
     plugin, so a user with ``FIRECRAWL_API_KEY`` must never be routed to a paid cloud browser without
     setting ``browser.cloud_provider``; the same gate applies to third-party browser-provider plugins.
     """
-    snapshot = _registry.merged()
     if configured == "local":
         return None
     if configured:
-        provider = snapshot.get(configured)
+        provider = _registry.get_provider(configured)
         if provider is not None:
             return provider
         logger.debug(
             "browser cloud_provider '%s' configured but not registered; falling back to auto-detect",
             configured,
         )
+    snapshot = bundled.merged()
     for legacy in _LEGACY_PREFERENCE:
         provider = snapshot.get(legacy)
         if provider is not None and is_available_safe(

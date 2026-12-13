@@ -63,11 +63,23 @@ class _Bracket:
         self.stop = asyncio.Event()
         self.typing = None
         self.closed = False
+        self.stream_generation = 0
+        self.stream_pause_key = None
 
-    def pause_stream_typing(self):
-        # A delayed consumer can outlive its admission and the same anchor can be reused.
-        if self.typing is not None and not self.typing.done():
-            self.adapter._typing_paused.add(typing_pause_key(self.event.source.chat_id, self.metadata))
+    def pause_stream_typing(self, generation):
+        # A delayed consumer can outlive its turn, even within the same admission.
+        if generation != self.stream_generation or self.typing is None or self.typing.done():
+            return
+        key = typing_pause_key(self.event.source.chat_id, self.metadata)
+        if key not in self.adapter._typing_paused:
+            self.adapter._typing_paused.add(key)
+            self.stream_pause_key = key
+
+    def advance_stream(self):
+        self.stream_generation += 1
+        if self.stream_pause_key is not None:
+            self.adapter._typing_paused.discard(self.stream_pause_key)
+            self.stream_pause_key = None
 
     async def stop_typing(self):
         task, self.typing = self.typing, None
@@ -87,6 +99,21 @@ class _Bracket:
 _active_producer: ContextVar[_Bracket | None] = ContextVar('active_producer', default=None)
 
 
+def _refresh_owner(source, adapter):
+    owner = _active_producer.get()
+    if owner is not None and owner.adapter is adapter and owner.event.source.chat_id == source.chat_id:
+        return owner
+    return None
+
+
+def advance_relay_stream(source, adapter):
+    """An accepted in-band follow-up reuses the producer and its original status anchor."""
+    if getattr(source, 'delivered_via_upstream_relay', False) is True:
+        owner = _refresh_owner(source, adapter)
+        if owner is not None:
+            owner.advance_stream()
+
+
 def stream_typing_pause(source, adapter):
     """Capture this turn's refresh owner when constructing the stream, before delivery."""
     pause = getattr(adapter, 'pause_typing_for_chat', None)
@@ -96,10 +123,8 @@ def stream_typing_pause(source, adapter):
         # Managed refreshes use the exact status anchor resolved at admission. Their
         # existing cleanup clears that key. Adapters owning their own loop expose only pause.
         if hasattr(adapter, '_typing_paused'):
-            owner = _active_producer.get()
-            if owner is None or owner.adapter is not adapter or owner.event.source.chat_id != source.chat_id:
-                return None
-            return owner.pause_stream_typing
+            owner = _refresh_owner(source, adapter)
+            return partial(owner.pause_stream_typing, owner.stream_generation) if owner is not None else None
     elif source.platform != Platform.TELEGRAM:
         return None
     return partial(pause, source.chat_id)

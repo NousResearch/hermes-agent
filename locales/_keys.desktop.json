@@ -1215,6 +1215,7 @@
     "composer.tipPre",
     "composer.transcribing",
     "composer.transcribingDictation",
+    "composer.turnOffDictation",
     "composer.unmuteMic",
     "composer.url",
     "composer.urlHintPre",

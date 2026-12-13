@@ -3788,6 +3788,7 @@ export const en: Translations = {
     ],
     talkToHermes: 'Talk to Hermes',
     dictate: 'Dictate',
+    turnOffDictation: 'Turn off dictation',
     cancelDictation: 'Cancel dictation',
     stopAndSend: 'Stop and send',
     dictationStarted: 'Dictation started',

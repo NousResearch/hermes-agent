@@ -1057,39 +1057,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 for handler in tool_logger.handlers:
                     handler.flush()
 
-    def _run_agent_start_streaming_tts(
-        self, source: SessionSource, message_type: Optional[str],
-        _status_thread_metadata: Optional[dict[str, Any]], streaming_tts_consumer_holder: list,
-    ) -> None:
-        """Start the streaming-TTS consumer for a voice-input turn on an auto-TTS chat.
-
-        Created on the gateway loop thread (not run_sync's executor); an inactive consumer leaves
-        the holder None so the whole-file fallback path runs."""
-        # Skip when streaming TTS already delivered audio for this turn (#60671).
-        # This avoids a cross-scope NameError: the outer interrupt / finalisation paths reference the
-        # consumer via ``streaming_tts_consumer_holder[0]``. Gates: voice input, auto-TTS enabled for this
-        # chat, adapter supports streaming, and a usable streaming TTS provider configured. See #60671.
-        _stts_adapter = self._delivery_adapter_for(source)
-        _is_voice_input = (
-            message_type is not None
-            and str(getattr(message_type, "value", message_type)).lower() == "voice"
-        )
-        if _stts_adapter is None or not _is_voice_input or not _stts_adapter._should_auto_tts_for_chat(source.chat_id):
-            return
-        try:
-            from gateway.streaming_tts_consumer import StreamingTTSConsumer
-            from tools.tts_tool import _load_tts_config
-            _stts_consumer = StreamingTTSConsumer(
-                adapter=_stts_adapter, chat_id=source.chat_id, tts_config=_load_tts_config(),
-                loop=self._gateway_loop or asyncio.get_event_loop(),
-                metadata=_status_thread_metadata,
-            )
-            if _stts_consumer.active:
-                streaming_tts_consumer_holder[0] = _stts_consumer
-                _stts_consumer.start()
-        except Exception as _stts_err:
-            logger.debug("Could not set up streaming TTS consumer: %s", _stts_err)
-
     @staticmethod
     async def _await_stream_task(stream_task) -> None:
         """Give the stream consumer task 5s to flush, then cancel it."""
@@ -2043,9 +2010,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _status_thread_metadata = self._run_agent_bind_turn_wiring(
             turn_ctx, turn_runner, source, event_message_id, disp._native_slack_task_cards,
         )
-        # Two independent quiet reasons: a muted diagnostic wake (ours) and a scheduled heartbeat.
-        if not (scheduled_heartbeat or turn_ctx.mute_notification_reply):
-            self._run_agent_start_streaming_tts(
+        self._voice_consult_mark_turn(turn_ctx, message_type)  # ty: ignore[missing-attribute]
+        # No streaming TTS for a muted diagnostic wake (ours), a scheduled heartbeat, or a Grok
+        # Voice hand-off (the voice speaks for it; raw output would talk over it).
+        if not (scheduled_heartbeat or turn_ctx.mute_notification_reply or turn_ctx.voice_consult_turn):
+            self._run_agent_start_streaming_tts(  # ty: ignore[missing-attribute]
                 source, message_type, _status_thread_metadata, turn_ctx.streaming_tts_consumer_holder,
             )
 

@@ -19,6 +19,7 @@ from hermes_cli.plugins_cmd_toggle import _discover_context_engines
 from plugins.context_engine import configured_engine, is_turned_off
 from hermes_cli.web_server_memory import _normalize_memory_provider_name
 from speech.transcription.settings import STT_MODEL_CATALOG
+from speech.voice.elevenlabs_live import ELEVENLABS_LIVE_MODELS
 from speech.voice.live_engines import VOICE_CHAT_MODES
 from speech.voice.live_auth import AUTH_MODES
 from speech.wake_word.listener import _PROVIDER_PREFERENCE
@@ -129,9 +130,10 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "tts.provider": _select(
         "Text-to-speech provider",
         "edge", "elevenlabs", "openai", "xai", "minimax", "mistral", "gemini", "neutts", "kittentts", "piper",
+        "deepinfra",
     ),
     "stt.provider": _select(
-        "Speech-to-text provider", "local", "groq", "openai", "mistral", "xai", "elevenlabs", "deepinfra"),
+        "Speech-to-text provider", "local", "groq", "openai", "mistral", "xai", "elevenlabs", "deepinfra", "gemini"),
     "stt.local.model": _select("Local faster-whisper model size", *STT_MODEL_CATALOG["local"]),
     "stt.groq.model": _select("Groq Whisper model", *STT_MODEL_CATALOG["groq"]),
     "stt.openai.model": _select("OpenAI transcription model", *STT_MODEL_CATALOG["openai"]),
@@ -191,10 +193,22 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         "type": "boolean",
         "description": "Allow Gemini Live built-in Google Search grounding",
     },
+    "voice.elevenlabs_live.model": _select("ElevenLabs Realtime voice model", *ELEVENLABS_LIVE_MODELS),
+    "voice.elevenlabs_live.voice": {
+        "type": "string",
+        "description": "ElevenLabs Realtime voice name",
+    },
+    "voice.elevenlabs_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for ElevenLabs Realtime",
+    },
     "voice.gemini_live.turn_detection": _select(
         "Gemini Live end-of-speech turn detection sensitivity",
         "patient", "balanced", "snappy",
     ),
+    "stt.gemini.model": _select("Gemini transcription model", *STT_MODEL_CATALOG["gemini"]),
+    "stt.gemini.mode": _select("Gemini transcription mode (smart drops fillers and applies spoken corrections)",
+                               "verbatim", "smart"),
     "display.skin": _select("CLI visual theme", "default", "ares", "mono", "slate"),
     "dashboard.theme": _select(
         "Web dashboard visual theme", "default", "midnight", "ember", "mono", "cyberpunk", "rose"

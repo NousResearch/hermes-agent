@@ -59,7 +59,9 @@ class VoiceReceiver:
         self._last_packet_time: dict[int, float] = {}
         # Opus decoder per SSRC (each user needs own decoder state)
         self._decoders: dict[int, object] = {}
-        # Pause flag: don't capture while bot is playing TTS
+        # Don't capture while the bot speaks. A depth, not a flag: an ack and a reply can overlap,
+        # and the first to finish must not re-open capture under the other.
+        self._pause_depth = 0
         self._paused = False
         # Debug logging counter (instance-level to avoid cross-instance races)
         self._packet_debug_count = 0
@@ -192,10 +194,12 @@ class VoiceReceiver:
         )
 
     def pause(self):
+        self._pause_depth += 1
         self._paused = True
 
     def resume(self):
-        self._paused = False
+        self._pause_depth = max(0, self._pause_depth - 1)
+        self._paused = self._pause_depth > 0
 
     # --- SSRC -> user_id mapping via SPEAKING opcode hook ---
 
@@ -481,6 +485,32 @@ class VoiceReceiver:
                     self._last_packet_time.pop(ssrc, None)
                     self._capture_speaker.pop(ssrc, None)
         return completed
+
+    def drain_pending(self) -> list:
+        """Return and clear ALL buffered PCM per user (realtime streaming).
+
+        Unlike :meth:`check_silence` (which waits for an utterance to end),
+        this hands audio over continuously — the realtime backend does its
+        own server-side VAD. Buffers for SSRCs with no user mapping yet are
+        kept (SPEAKING event may still arrive) but capped to the last ~2 s
+        so an unmappable source can't grow without bound.
+        """
+        out = []
+        max_unmapped = 2 * self.SAMPLE_RATE * self.CHANNELS * 2
+        with self._lock:
+            for ssrc in list(self._buffers.keys()):
+                buf = self._buffers[ssrc]
+                if not buf:
+                    continue
+                # SPEAKING mapping, else the speaker every packet in the buffer named.
+                user_id = self._ssrc_to_user.get(ssrc) or self._capture_speaker.get(ssrc, 0)
+                if user_id:
+                    out.append((user_id, bytes(buf)))
+                    self._buffers[ssrc] = bytearray()
+                    self._capture_speaker.pop(ssrc, None)
+                elif len(buf) > max_unmapped:
+                    del buf[: len(buf) - max_unmapped]
+        return out
 
     def flush_pending(self) -> list:
         """Return buffered utterances that have not yet reached silence."""

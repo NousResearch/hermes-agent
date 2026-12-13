@@ -1,7 +1,7 @@
 """GPT-Live voice chat mode: the full-duplex voice frontend that delegates to Hermes.
 
 ``voice.voice_chat_mode: gpt-live`` replaces the chained STT → turn → TTS loop with ONE
-full-duplex voice model (OpenAI ``gpt-live-1``) that owns the microphone and the speaker and
+full-duplex voice model (OpenAI ``gpt-live-1.1``) that owns the microphone and the speaker and
 delegates every real request to Hermes as its *client-delegation* backend. Hermes stays the
 agent: whatever model/provider the session has selected answers, with the full toolset.
 
@@ -52,10 +52,10 @@ from tools import tool_backend_helpers
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_LIVE_MODEL = "gpt-live-1"
+DEFAULT_LIVE_MODEL = "gpt-live-1.1"
 DEFAULT_LIVE_VOICE = "cedar"
 DEFAULT_LIVE_BASE_URL = "https://api.openai.com/v1"
-# Voices the vendor lists for gpt-live-1 (live-conversations guide) plus the realtime defaults it
+# Voices the vendor lists for GPT-Live (live-conversations guide) plus the realtime defaults it
 # accepts; free text stays allowed for custom voices.
 GPT_LIVE_VOICES = (
     "marin", "cedar", "quartz", "ripple", "vesper", "willow", "stone", "gleam", "meridian",
@@ -68,9 +68,15 @@ def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 
 
 # The ChatGPT sign-in's live model and voices (Codex's voice catalog; the API voices above are refused).
-CHATGPT_LIVE_MODEL = "gpt-live-1-codex"
+# The model is the one openai/codex sends (codex-rs/core/src/realtime_conversation.rs
+# DEFAULT_FRAMELESS_REALTIME_MODEL); Codex sends the same id on every plan.
+CHATGPT_LIVE_MODEL = "gpt-live-1.1-codex"
 CHATGPT_LIVE_VOICES = ("sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale")
 _CHATGPT_CALL_QUERY = "intent=quicksilver&architecture=avas"
+# The data-channel dialect this call speaks: openai/codex's frameless bidi protocol
+# (``input_transcript.added``, ``delegation.created``, ``session.context.append``…), not the Live
+# API's ``session.*`` events, which it rejects. Desktop translates at the wire (voice-live-wire.ts).
+CHATGPT_WIRE_PROTOCOL = "frameless_bidi"
 _SDP_ANSWER_LIMIT = 256 * 1024
 
 SOURCE_CONFIG = "voice.gpt_live.api_key"
@@ -102,9 +108,9 @@ def _api_key(live: dict[str, Any]) -> Optional[LiveCredential]:
     base_url = str(live.get("base_url") or DEFAULT_LIVE_BASE_URL).strip().rstrip("/")
     explicit = str(live.get("api_key") or "").strip()
     if explicit:
-        return LiveCredential(explicit, base_url, live_auth.KIND_API_KEY, SOURCE_CONFIG)
-    key = tool_backend_helpers.resolve_openai_audio_api_key()
-    return LiveCredential(key, base_url, live_auth.KIND_API_KEY, SOURCE_API_KEY) if key else None
+        return LiveCredential(explicit, base_url, live_auth.KIND_API_KEY, SOURCE_CONFIG, SOURCE_CONFIG)
+    key, env_var = tool_backend_helpers.resolve_openai_audio_api_key_source()
+    return LiveCredential(key, base_url, live_auth.KIND_API_KEY, SOURCE_API_KEY, env_var) if key else None
 
 
 def _resolve_credentials(live: dict[str, Any], *, read_only: bool = False
@@ -186,7 +192,7 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list])
     if not answer.startswith("v=0") or len(answer) > _SDP_ANSWER_LIMIT:
         raise RuntimeError("GPT-Live session creation failed: the ChatGPT call returned no SDP answer")
     return {"session": {"id": location.rstrip("/").rsplit("/", 1)[-1] or call_id},
-            "transport": {"type": "webrtc", "sdp": answer}}
+            "transport": {"type": "webrtc", "sdp": answer}, "protocol": CHATGPT_WIRE_PROTOCOL}
 
 
 def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict[str, Any]:

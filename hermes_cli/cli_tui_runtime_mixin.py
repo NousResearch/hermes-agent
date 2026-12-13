@@ -121,6 +121,7 @@ class CLITuiRuntimeMixin:
 
         # A typed bare stop phrase ends an active voice chat (transcripts are checked earlier); a
         # seeded or leftover-/steer "stop" is the user's text for the model.
+        # A realtime supervisor consult restated as "stop" is seeded too: a task for the agent.
         if not is_voice_input and not is_seeded_query and self._typed_voice_stop(user_input):
             return
 
@@ -575,6 +576,14 @@ class CLITuiRuntimeMixin:
             with suppress(Exception):
                 self._voice_recorder.shutdown()
             self._voice_recorder = None
+        # Realtime voice: close the xAI socket and release the hot mic (otherwise it streams
+        # billable audio until process death). stop() is idempotent; call it inline too so the
+        # release is not left to a daemon thread the interpreter may not wait for.
+        with suppress(Exception):
+            _rt_sess = getattr(self, "_voice_rt_session", None)
+            self._voice_realtime_stop()  # ty: ignore[missing-attribute]
+            if _rt_sess is not None:
+                _rt_sess.stop()
         with suppress(Exception):
             from speech.voice.mode import cleanup_temp_recordings
             cleanup_temp_recordings()

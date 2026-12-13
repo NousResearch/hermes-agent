@@ -278,7 +278,7 @@ class CLIChatTurnMixin:
 
         from agent.notification_presentation import notification_config_snapshot, notification_policy_snapshot
         with notification_policy_snapshot(agent, "cli", notification_config_snapshot()):
-            turn = _ChatTurn()
+            turn = _ChatTurn(message=message)
             from gateway.warning_notifications import diagnostic_turn_muted
             turn.mute_notification_reply = diagnostic_turn_muted(
                 agent._pending_cli_user_message.get("display_metadata"), "cli", agent._notification_config)
@@ -415,7 +415,9 @@ class CLIChatTurnMixin:
         # macOS — sounddevice is deliberately never imported for output on Darwin, see
         # tts_tool_speaker._device_usable), so probing it here disabled streaming TTS on
         # macOS via the bare except below (#84046).
-        if self._voice_tts:
+        # Supervisor brain owns the speaker: grok-voice speaks its own replies and the
+        # consult summaries, so classic TTS stays silent.
+        if self._voice_tts and not self._voice_realtime_supervisor_active():  # ty: ignore[missing-attribute]
             try:
                 from tools.tts_tool import check_tts_requirements
                 from speech.synthesis.speaker import stream_tts_to_speaker
@@ -446,7 +448,8 @@ class CLIChatTurnMixin:
 
             turn.tts_thread = threading.Thread(
                 target=stream_tts_to_speaker, args=(turn.text_queue, turn.stop_event, self._voice_tts_done),
-                kwargs={"display_callback": None if self.streaming_enabled else display_callback},
+                kwargs={"display_callback": None if self.streaming_enabled else display_callback,
+                        "error_callback": self._voice_report_tts_failure},  # ty: ignore[missing-attribute]
                 daemon=True,
             )
             turn.tts_thread.start()
@@ -487,6 +490,8 @@ class CLIChatTurnMixin:
             _approval_session_token = None
         agent_message = message
         self.agent._voice_turn_pending = turn.voice_input
+        self.agent._client_surface_pending = (self._voice_realtime_turn_surface(message)  # ty: ignore[missing-attribute]
+                                              if getattr(self, "_voice_rt_ctrl", None) is not None else None)
         # One-shot /model and /reload skills notes; _prepend_note_to_message also handles
         # multimodal content-part lists (string concat raised TypeError with an image).
         _taken_notes = {}
@@ -772,8 +777,11 @@ class CLIChatTurnMixin:
                     ),
                     platform="cli", user_config=getattr(self.agent, "_notification_config", None))
 
-        # Batch TTS unless streaming TTS already spoke the response.
-        if self._voice_tts and response and not turn.use_streaming_tts:
+        # Batch TTS unless streaming TTS already spoke the response or Grok Voice owns the speaker.
+        # No controller (no live call, or a host without the realtime mixin): nothing to take.
+        _voice_owns_reply = (getattr(self, "_voice_rt_ctrl", None) is not None
+                             and self._voice_realtime_take_reply(turn, response))  # ty: ignore[missing-attribute]
+        if self._voice_tts and response and not turn.use_streaming_tts and not _voice_owns_reply:
             self._voice_speak_response_async(response)
 
         # Re-queue the interrupt message (plus any that arrived meanwhile) as the next

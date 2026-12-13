@@ -54,6 +54,9 @@ with a name allows that one name only.
 | `gateway.platforms.helpers` | whole module | developer-guide / plugins docs |
 | `gateway.status` | whole module | developer-guide / plugins docs |
 | `hermes_cli.auth_oauth_pkce_plugin` | whole module | developer-guide / plugins docs |
+| `hermes_cli.auth_oauth_pool` | `ProfileOAuthStore` | developer-guide / plugins docs |
+| `hermes_cli.auth_oauth_pool` | `UnspentRefreshToken` | developer-guide / plugins docs |
+| `hermes_cli.auth_oauth_pool` | `browser_login_available` | developer-guide / plugins docs |
 | `hermes_cli.config` | whole module | developer-guide / plugins docs |
 | `hermes_cli.plugin_events` | whole module | developer-guide / plugins docs |
 | `hermes_cli.plugin_provider_requests` | whole module | developer-guide / plugins docs |

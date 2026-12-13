@@ -46,10 +46,19 @@ def is_user_stop(agent) -> bool:
     )
 
 
-def settle_turn_end_steer(agent) -> Optional[str]:
-    """Clear the interrupt at a turn's end and return the leftover steer to hand back, or ``None`` when
-    the pending interrupt is the user's Stop (the steer is then dropped). Agents with the mixin do it as
-    one step; ``__init__``-less stand-ins keep the separate check, drain and clear."""
+class TurnEndSettlement(NamedTuple):
+    """What a turn's end settled in one step: the steer to hand back (``None`` after a Stop) and whether the
+    pending interrupt was the user's Stop. The flags are cleared by then, so this is the turn's Stop decision,
+    a Stop that landed after the loop (during finalizer cleanup) included."""
+
+    leftover: Optional[str]
+    user_stop: bool
+
+
+def settle_turn_end_steer(agent) -> TurnEndSettlement:
+    """Clear the interrupt at a turn's end; the leftover steer to hand back is dropped when the pending
+    interrupt is the user's Stop. Agents with the mixin do it as one step; ``__init__``-less stand-ins keep
+    the separate check, drain and clear."""
     settle = getattr(agent, "_settle_turn_end_steer", None)
     if callable(settle):
         return settle()
@@ -59,7 +68,7 @@ def settle_turn_end_steer(agent) -> Optional[str]:
         agent.clear_interrupt(hard_cancel=True)
     else:
         agent.clear_interrupt()
-    return leftover
+    return TurnEndSettlement(leftover, user_stop)
 
 
 def interrupt_skip_wording(agent) -> str:
@@ -368,7 +377,7 @@ class InterruptControlMixin:
             _drop_pending_steers(self)
         return True
 
-    def _settle_turn_end_steer(self) -> Optional[str]:
+    def _settle_turn_end_steer(self) -> TurnEndSettlement:
         """Turn end: read the user's Stop, take the leftover steer and clear the interrupt as ONE step under
         the lock ``interrupt()`` publishes with. A Stop published first drops the steer (ticketed ones stay
         withdrawable); one arriving during the step waits and then stays set instead of being cleared with
@@ -382,7 +391,7 @@ class InterruptControlMixin:
             _clear_interrupt_signals(self)
             if user_stop:
                 _drop_pending_steers(self)
-        return leftover
+        return TurnEndSettlement(leftover, user_stop)
 
     def steer(self, text: str, *, ticket=None, voice: Optional[str] = None) -> bool:
         """Queue user text for delivery as its own user row after the current tool batch finishes (no

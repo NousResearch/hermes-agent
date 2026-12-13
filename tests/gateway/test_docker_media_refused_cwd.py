@@ -23,7 +23,8 @@ from gateway.turn_context import TurnContext
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends.terminal_scope import bind_terminal_task, bound_terminal_task
 from tests.gateway.test_drain_generation_fence import _setup, _stub_turn
-from tools.connectors.gateway.files import FileInputError, _readable_file
+from tools.connectors.gateway.errors import ToolGatewayError
+from tools.connectors.gateway.file_paths import location
 from tools.terminal_tool import (
     clear_task_env_overrides, register_container_alias, register_task_env_overrides, workspace_key_for,
 )
@@ -160,7 +161,7 @@ def test_a_turn_that_bound_a_refused_workspace_delivers_from_its_own_container(d
         own = _session_sandbox(docker_media, workspace_key_for(home))
         bind_turn_workspace(policy, session_id)
         with scoped_current_session_id(session_id), scoped_session_key("agent:main"), bind_terminal_task(session_id):
-            assert _readable_file("/workspace/out.txt", session_id) == str((own / "out.txt").resolve())
+            assert location("/workspace/out.txt", session_id, writing=False).host == (own / "out.txt").resolve()
         assert _deliver("/workspace/out.txt") == str((profile / "out.txt").resolve())
     finally:
         unbind_turn_workspace(session_id)
@@ -185,7 +186,7 @@ def test_connector_uses_the_terminal_workspace_of_the_current_task(docker_media,
         with scoped_current_session_id(session_id), scoped_session_key(session_key):
             with bind_terminal_task(task_id):
                 assert _deliver("/workspace/out.txt") == str(own.resolve())
-                assert _readable_file("/workspace/out.txt", task_id) == str(own.resolve())
+                assert location("/workspace/out.txt", task_id, writing=False).host == own.resolve()
                 own.with_name("README").touch()
                 assert GatewayStreamConsumer._display_text("Here\nMEDIA:/workspace/README") == "Here"
             assert _deliver("/workspace/out.txt") == str(docker_media["workspace"] / "out.txt")
@@ -202,8 +203,8 @@ def test_a_turn_on_a_project_workspace_uses_the_project(docker_media, monkeypatc
     register_task_env_overrides(task_id, {"cwd": str(docker_media["project"]), "cwd_source": "session"})
     try:
         with scoped_session_key(task_id), bind_terminal_task(task_id):
-            assert _readable_file("/workspace/report.txt", task_id) == str(
-                (docker_media["project"] / "report.txt").resolve())
+            assert location("/workspace/report.txt", task_id, writing=False).host == (
+                docker_media["project"] / "report.txt").resolve()
     finally:
         clear_task_env_overrides(task_id)
 
@@ -278,9 +279,10 @@ def test_connector_cannot_select_another_tasks_workspace(docker_media, monkeypat
         with scoped_current_session_id("foreign"), scoped_session_key("current-route"):
             with bind_terminal_task("current"):
                 assert _deliver("/workspace/out.txt") == str(docker_media["workspace"] / "out.txt")
-                with pytest.raises(FileInputError):
-                    _readable_file("/workspace/out.txt", "foreign")
-            assert _readable_file("/workspace/out.txt", "foreign") == str(docker_media["workspace"] / "out.txt")
+                with pytest.raises(ToolGatewayError) as refused:
+                    location("/workspace/out.txt", "foreign", writing=False)
+                assert refused.value.code == "FILE_NOT_ALLOWED"
+            assert location("/workspace/out.txt", "foreign", writing=False).host == docker_media["workspace"] / "out.txt"
     finally:
         clear_task_env_overrides("foreign")
 

@@ -639,6 +639,60 @@ class TestMediaDeliveryDefaultMode:
 
         assert BasePlatformAdapter.validate_media_delivery_path(str(notes)) == str(notes.resolve())
 
+    def test_filter_media_dedupes_inode_keeps_distinct_and_reports_rejected(self, tmp_path, monkeypatch):
+        """Same-inode aliases collapse, distinct copies survive, and dropped-path reporting stays intact."""
+        self._patch_roots(monkeypatch)
+        real = tmp_path / "chart.pdf"
+        alias = tmp_path / "chart-alias.pdf"
+        copy = tmp_path / "chart-copy.pdf"
+        missing = tmp_path / "missing.pdf"
+        real.write_bytes(b"%PDF-1.4\n")
+        copy.write_bytes(b"%PDF-1.4\n")
+        try:
+            os.link(real, alias)
+        except OSError:
+            pytest.skip("hard links not available")
+        dropped = []
+        out = BasePlatformAdapter.filter_media_delivery_paths(
+            [(str(real), False), (str(missing), False), (str(alias), False), (str(copy), False)],
+            dropped=dropped,
+        )
+        assert out == [(str(real.resolve()), False), (str(copy.resolve()), False)]
+        assert dropped == [{"path": str(missing), "reason": "not found on this host"}]
+
+    def test_filter_local_collapses_same_inode_via_hardlink(self, tmp_path, monkeypatch):
+        self._patch_roots(monkeypatch)
+        real = tmp_path / "chart.pdf"
+        alias = tmp_path / "chart-alias.pdf"
+        real.write_bytes(b"%PDF-1.4\n")
+        try:
+            os.link(real, alias)
+        except OSError:
+            pytest.skip("hard links not available")
+        out = BasePlatformAdapter.filter_local_delivery_paths([str(real), str(alias)])
+        assert out == [str(real.resolve())]
+
+    def test_filter_media_keeps_distinct_files_when_inode_is_zero(self, tmp_path, monkeypatch):
+        """Windows/SMB st_ino==0 must fall back to path identity, not collapse the batch."""
+        from gateway.platforms import base
+
+        self._patch_roots(monkeypatch)
+        a = tmp_path / "a.pdf"
+        b = tmp_path / "b.pdf"
+        a.write_bytes(b"%PDF-1.4\n")
+        b.write_bytes(b"%PDF-1.4\n")
+        orig = base.os.stat
+
+        def fake_stat(path, *args, **kwargs):
+            st = orig(path, *args, **kwargs)
+            seq = list(st)
+            seq[1] = 0  # st_ino
+            return os.stat_result(seq)
+
+        monkeypatch.setattr(base.os, "stat", fake_stat)
+        out = BasePlatformAdapter.filter_media_delivery_paths([(str(a), False), (str(b), False)])
+        assert out == [(str(a.resolve()), False), (str(b.resolve()), False)]
+
 
     @pytest.mark.parametrize(
         "rel",

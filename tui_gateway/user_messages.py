@@ -128,6 +128,12 @@ _AUTH_LOCK_TIMEOUT_PREFIXES = (
 
 
 def agent_init_failed_message(exc: Any) -> str:
+    from hermes_cli.auth_constants import CLI_LOGIN_REFUSAL_CODES, AuthError
+
+    if isinstance(exc, AuthError) and exc.code in CLI_LOGIN_REFUSAL_CODES:
+        # A CLI provider's own refusal (not installed, every pooled login signed out) names its fix; "/model or
+        # `hermes setup`" after it would point away from the install or sign-in step.
+        return str(exc)
     detail = str(exc).rstrip(". ")  # resolver messages end in a sentence; no ".." before the hint
     if any(prefix in detail for prefix in _AUTH_LOCK_TIMEOUT_PREFIXES):
         return (f"Hermes could not start the assistant for this session. Details: {detail}. "

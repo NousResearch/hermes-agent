@@ -2,12 +2,9 @@ import { replaceSource } from 'fumadocs-core/mdx-plugins/stringifier';
 import type { Root } from 'mdast';
 import type { Plugin } from 'unified';
 import { visit } from 'unist-util-visit';
-import { z } from 'zod';
 import { documentHref } from './document-href.ts';
 import translations from './fragment-translations.json' with { type: 'json' };
 import { canonicalUrl } from './urls.ts';
-
-const literal = z.string().catch('');
 
 // Fumadocs stringifies the authored source, not the URLs resolved for HTML.
 export const remarkMarkdownSource: Plugin<[], Root> = () => (tree, file) => {
@@ -31,13 +28,13 @@ export const remarkMarkdownSource: Plugin<[], Root> = () => (tree, file) => {
         replaceSource(file, node, '');
       } else {
         const attr = (key: string) => {
-          const item = node.attributes.find((a) => a.type === 'mdxJsxAttribute' && a.name === key);
-          return item?.type === 'mdxJsxAttribute' && literal.parse(item.value);
+          const value = node.attributes.find((a) => a.type === 'mdxJsxAttribute' && a.name === key)?.value;
+          return value instanceof Object ? '' : value ?? '';
         };
         const href = attr('href');
         const src = attr('src');
         if (!href && !src) return;
-        const url = src ? canonicalUrl(src) : published(href || '');
+        const url = src ? canonicalUrl(src) : published(href);
         const title = attr('alt') || attr('title') || node.name;
         replaceSource(file, node, (s) => `${node.name === 'img' ? '!' : ''}[${s.inner(node).trim() || title}](${url})`);
       }

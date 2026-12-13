@@ -6,21 +6,17 @@ import { markdown } from '@/lib/markdown';
 import { source } from '@/lib/source';
 import { canonicalUrl } from '@/lib/urls';
 
-// get_page uses exact loader keys; clients see the public paths from list_pages and search.
-const pages = source.getPages().map((page) => {
-  const canonical = canonicalUrl(page.url);
-  return { page, canonical, url: new URL(canonical).pathname };
-});
-const keys = new Map(pages.flatMap(({ page, canonical, url }) => [[canonical, page.url], [url, page.url]] as const));
-const docs = {
+const pages = source.getPages();
+const paths = new Map(pages.map((page) => [canonicalUrl(page.url), page.url]));
+const docs: typeof source = {
   ...source,
-  getPageByUrl: (url: string) => source.getPageByUrl(keys.get(url) ?? url),
+  getPageByUrl: (url, language) => source.getPageByUrl(paths.get(url) ?? url, language),
 };
-const index = pages.map(({ page, url }) => markdown.indexNode({ type: 'page', name: page.data.title, url })).join('\n');
+const index = pages.map((page) => markdown.indexNode({ type: 'page', name: page.data.title, url: page.url })).join('\n');
 const search = createI18nSearchAPI('simple', {
   i18n,
-  indexes: pages.map(({ page, url }) => ({
-    url, title: page.data.title, locale: page.locale ?? i18n.defaultLanguage, content: page.data.description ?? '',
+  indexes: pages.map((page) => ({
+    url: page.url, title: page.data.title, locale: page.locale ?? i18n.defaultLanguage, content: page.data.description ?? '',
   })),
 });
 

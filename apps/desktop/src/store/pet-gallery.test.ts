@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $petInfo, setPetInfo } from './pet'
-import { $petGallery, adoptPet, type GatewayRequest, loadPetGallery, resetPetGallery } from './pet-gallery'
+import { $petGallery, adoptPet, type GatewayRequest, loadPetGallery, resetPetGallery, setPetScale } from './pet-gallery'
+import { $activeGatewayProfile, $newChatProfile, $newChatRoute, pinNewChatProfile } from './profile'
+import { $selectedStoredSessionId, setConnection } from './session'
 
 function localGallery() {
   return {
@@ -206,5 +208,63 @@ describe('pet gallery pet.info sync', () => {
     const methods = requestMock.mock.calls.map(([method]) => method)
     expect(methods).toEqual(['pet.select', 'pet.info.meta'])
     expect($petInfo.get().spritesheetBase64).toBe('large-sprite-payload')
+  })
+})
+
+describe('pet RPCs stay with the agent they started for (HADESK-675)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    resetPetGallery()
+    setPetInfo({ enabled: false })
+    $newChatProfile.set(null)
+    $newChatRoute.set(null)
+    $selectedStoredSessionId.set(null)
+    $activeGatewayProfile.set('default')
+    setConnection(null)
+  })
+
+  it('a debounced resize persists to the pet that was resized, not the chat focused 200 ms later', async () => {
+    vi.useFakeTimers()
+    setConnection({ mode: 'local' } as never)
+    $activeGatewayProfile.set('default')
+    setPetInfo({ enabled: true, scale: 0.33, slug: 'dot', spritesheetBase64: 'x' })
+
+    const calls: Array<[string, Record<string, unknown>]> = []
+    const request = (async (method: string, params: Record<string, unknown> = {}) => {
+      calls.push([method, params])
+
+      return { ok: true, scale: params.scale }
+    }) as unknown as GatewayRequest
+
+    setPetScale(request, 0.5)
+    // Another agent's chat takes focus before the debounce fires.
+    pinNewChatProfile('bravo')
+    await vi.advanceTimersByTimeAsync(250)
+
+    expect(calls).toEqual([['pet.scale', { profile: 'default', scale: 0.5 }]])
+  })
+
+  it("drops a gallery reply that lands after another agent's pet took the screen", async () => {
+    setConnection({ mode: 'local' } as never)
+    $activeGatewayProfile.set('default')
+
+    let release: () => void = () => {}
+    const gate = new Promise<void>(resolve => (release = resolve))
+    const request = (async (method: string) => {
+      if (method === 'pet.gallery') {
+        await gate
+
+        return localGallery()
+      }
+
+      return { enabled: false }
+    }) as unknown as GatewayRequest
+
+    const load = loadPetGallery(request)
+    pinNewChatProfile('bravo')
+    release()
+    await load
+
+    expect($petGallery.get()).toBeNull()
   })
 })

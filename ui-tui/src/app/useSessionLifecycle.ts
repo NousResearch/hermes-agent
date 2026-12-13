@@ -4,27 +4,30 @@ import { writeFileSync } from 'node:fs'
 import type { ScrollBoxHandle } from '@hermes/ink'
 import { evictInkCaches } from '@hermes/ink'
 import type { InflightTurn, SessionResumeResult, Usage } from '@hermes/shared/gateway-events'
-import { type RefObject, useCallback, useEffect, useMemo, useRef } from 'react'
-
-import { localCreationOptions } from '../canonicalGateway.js'
-import { STARTUP_WORKSPACE_CWD } from '../config/env.js'
-import { buildSetupRequiredSections, setupRequiredTitle } from '../content/setup.js'
-import { introMsg, toTranscriptMessages } from '../domain/messages.js'
-import { ZERO } from '../domain/usage.js'
-import { type GatewayClient } from '../gatewayClient.js'
 import type {
   SessionActivateResponse,
   SessionCloseResponse,
   SessionCreateResponse,
   SessionDetachResponse,
+  SessionInfo,
   SessionTitleResponse,
   SetupStatusResponse
-} from '../gatewayTypes.js'
-import { t } from '../i18n/runtime.js'
-import { migratePendingInputs } from '../lib/pendingInputs.js'
-import { asRpcResult } from '../lib/rpc.js'
-import type { Msg, PanelSection, SessionInfo } from '../types.js'
+} from '@hermes/shared/gateway-types'
+import { type RefObject, useCallback, useEffect, useMemo, useRef } from 'react'
 
+import { STARTUP_WORKSPACE_CWD } from '../config/env.js'
+import { buildSetupRequiredSections, setupRequiredTitle } from '../content/setup.js'
+import { introMsg, toTranscriptMessages } from '../domain/messages.js'
+import { ZERO } from '../domain/usage.js'
+import { type GatewayClient } from '../gatewayClient.js'
+import { t } from '../i18n/runtime.js'
+import { launchRouteServes, localCreationOptions } from '../launchOptions.js'
+import { migratePendingInputs } from '../lib/pendingInputs.js'
+import { markSessionPersisted } from '../lib/programResume.js'
+import { asRpcResult } from '../lib/rpc.js'
+import type { Msg, PanelSection } from '../types.js'
+
+import { noteBackgroundHandoff } from './backgroundSessionNotices.js'
 import { applyConnectionRequest, clearConnectionOperation } from './connectionOperationStore.js'
 import type { ComposerActions, GatewayRpc, StateSetter } from './interfaces.js'
 import { patchOverlayState } from './overlayStore.js'
@@ -149,6 +152,24 @@ export interface UseSessionLifecycleOptions {
   setVoiceProcessing: StateSetter<boolean>
   setVoiceRecording: StateSetter<boolean>
   sys: (text: string) => void
+}
+
+/** The subscription a view hands back when it leaves *sid*. A session left mid-turn while it stays
+ * live (`/new`, the switcher) keeps working in the background and keeps this view's subscription:
+ * the owner asks its questions (clarify, sudo, secret, vault) only while a viewer is attached and
+ * settles them as unanswered otherwise, so they must stay routed here until the user answers. */
+function releasedOnLeave(sid: null | string, held: Map<string, string>, staysLive: boolean): string | undefined {
+  if (!sid) {
+    return undefined
+  }
+
+  if (staysLive && getUiState().busy) {
+    noteBackgroundHandoff(sid)
+
+    return undefined
+  }
+
+  return held.get(sid)
 }
 
 export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
@@ -405,17 +426,20 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
     async (msg?: string, title?: string, keepCurrent = false) => {
       const flight = ++attachmentFlight.current
       const previousSid = getUiState().sid
-      const previousSubscription = previousSid ? canonicalSubscriptions.current.get(previousSid) : undefined
+      const previousSubscription = releasedOnLeave(previousSid, canonicalSubscriptions.current, keepCurrent)
       pendingAttachments.current.add(flight)
 
       try {
-        const setup = gw.isCanonical ? null : await rpc<SetupStatusResponse>('setup.status', {})
+        const setup = await rpc<SetupStatusResponse>('setup.status', {})
+
+        const ready =
+          setup?.provider_configured !== false || (gw.isCanonical && (await launchRouteServes(rpc)))
 
         if (flight !== attachmentFlight.current) {
           return null
         }
 
-        if (setup?.provider_configured === false) {
+        if (!ready) {
           panel(setupRequiredTitle(), buildSetupRequiredSections())
           patchUiState({ status: t('session.status.setupRequired') })
 
@@ -551,7 +575,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
       const flight = ++attachmentFlight.current
       pendingAttachments.current.add(flight)
       const previousSid = getUiState().sid
-      const previousSubscription = previousSid ? canonicalSubscriptions.current.get(previousSid) : undefined
+      const previousSubscription = releasedOnLeave(previousSid, canonicalSubscriptions.current, previousSid !== id)
       patchOverlayState({ sessions: false })
       patchUiState({ status: t('session.status.switchingSession') })
       // The card belongs to the session being left; the activated one answers with its own.
@@ -647,13 +671,10 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
   )
 
   const resumeById = useCallback(
-    (id: string, opts: { keepCurrent?: boolean } = {}) => {
-      const { keepCurrent = false } = opts
+    (id: string) => {
       const flight = ++attachmentFlight.current
       pendingAttachments.current.add(flight)
       const current = captureDestination()
-      const previousSid = current.sid
-      const previousSubscription = previousSid ? canonicalSubscriptions.current.get(previousSid) : undefined
 
       const destination =
         current.sid === id || current.storedSid === id ? current : { ...current, sid: id, storedSid: id }
@@ -661,6 +682,8 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
       patchOverlayState({ sessions: false })
       patchUiState({ status: t('session.status.resuming') })
 
+      // The legacy transport builds the resumed agent from the profile's config. On the shared gateway
+      // the stored session's frozen policy carries its own route, so only a failed resume asks.
       return (gw.isCanonical ? Promise.resolve(null) : rpc<SetupStatusResponse>('setup.status', {}))
         .then(setup => {
           if (flight !== attachmentFlight.current) {
@@ -709,6 +732,16 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               // A successful resume authorizes the requested source → canonical
               // successor mapping; ordinary focus changes never migrate input.
               migratePendingInputs(destination, r.session_id, info?.stored_session_id)
+
+              // Whether the view we leave is mid-turn is decided here, at adoption, not when the row was
+              // picked: a turn can start while session.resume is in flight. A busy session keeps running
+              // in the background with this view's subscription (the owner asks its questions only while
+              // a viewer is attached); an idle one is closed as before. Read before resetSession and the
+              // patch below replace the view's sid and busy flag.
+              const previousSid = getUiState().sid
+              const leavesBusy = Boolean(previousSid && previousSid !== r.session_id && getUiState().busy)
+              const previousSubscription = releasedOnLeave(previousSid, canonicalSubscriptions.current, previousSid !== r.session_id)
+
               resetSession()
               setSessionStartedAt(r.started_at ? r.started_at * 1000 : Date.now())
 
@@ -716,6 +749,11 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
 
               setHistoryItems(info ? [introMsg(info), ...resumed] : resumed)
               writeActiveSessionFile(storedSid)
+
+              if (r.messages?.length || r.message_count) {
+                markSessionPersisted(storedSid) // stored history (message_count covers a hydrating resume)
+              }
+
               patchUiState({
                 busy: running,
                 info,
@@ -738,18 +776,31 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               cancelResumeScrollRef.current?.()
               cancelResumeScrollRef.current = scheduleResumeScrollToBottom(scrollRef)
 
-              if (!keepCurrent && previousSid && previousSid !== r.session_id) {
+              if (!leavesBusy && previousSid && previousSid !== r.session_id) {
                 void closeSession(previousSid)
               }
 
-              adoptAttachment(r, previousSid, previousSubscription, !keepCurrent)
+              adoptAttachment(r, previousSid, previousSubscription, !leavesBusy)
             })
-            .catch((e: Error) => {
+            .catch(async (e: Error) => {
               if (flight !== attachmentFlight.current) {
                 return
               }
 
               sys(`error: ${e.message}`)
+
+              const setup = gw.isCanonical ? await rpc<SetupStatusResponse>('setup.status', {}) : null
+
+              if (flight !== attachmentFlight.current) {
+                return
+              }
+
+              if (setup?.provider_configured === false) {
+                panel(setupRequiredTitle(), buildSetupRequiredSections())
+
+                return patchUiState({ status: t('session.status.setupRequired') })
+              }
+
               patchUiState({ status: 'ready' })
             })
             .finally(() => gw.settleAttach?.(hold))

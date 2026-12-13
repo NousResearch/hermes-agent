@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess as sp
+import time
 from argparse import Namespace
 from pathlib import Path
 
@@ -86,6 +87,8 @@ def world(client, tmp_path, monkeypatch):
 
     monkeypatch.setattr(pc_cat, "load_catalog", lambda catalog_dir=None: _entries())
     monkeypatch.setattr(pc_cat, "fetch_live_catalog", lambda **_: None)  # in-tree only, no network
+    # ...and that shipped catalog is the newer one: its pin moves after the install, as `hermes update` moves it.
+    monkeypatch.setattr(pc_cat, "in_tree_catalog_time", lambda: time.time() + 60)
     monkeypatch.setattr(pc_cat, "load_removed_list", lambda catalog_dir=None: list(state["removed"]))
     return {"repo": repo, "sha1": sha1, "sha2": sha2, "plugins_dir": plugins_dir, "state": state}
 
@@ -356,7 +359,7 @@ def test_update_of_a_subdir_install_keeps_files_the_user_created_or_edited(world
     assert not (target / "server.js").exists()
     assert not (target / "dashboard").exists() and not (target / "hooks" / "run.cjs").exists()
     if via == "catalog":
-        assert update_checkouts == [False, False], "Preview and publication must both use sparse checkouts"
+        assert update_checkouts == [False], "The update clones the pin once, as a sparse checkout"
 
 
 def test_repin_keeps_a_wholly_ignored_data_dir_in_a_git_checkout(world):

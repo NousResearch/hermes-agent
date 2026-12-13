@@ -417,7 +417,9 @@ def get_container_exec_info() -> Optional[dict]:
 
 def get_config_path() -> Path:
     """Get the main config file path."""
-    return get_hermes_home() / "config.yaml"
+    from hermes_cli.home_layout import HomeLayout
+
+    return HomeLayout.for_home(get_hermes_home()).config_file
 
 
 def require_parseable_user_config(*, ignore_user_config: bool = False) -> None:
@@ -457,7 +459,9 @@ def require_parseable_user_config(*, ignore_user_config: bool = False) -> None:
 
 def get_env_path() -> Path:
     """Get the .env file path (for API keys)."""
-    return get_hermes_home() / ".env"
+    from hermes_cli.home_layout import HomeLayout
+
+    return HomeLayout.for_home(get_hermes_home()).env_file
 
 
 def get_project_root() -> Path:
@@ -545,27 +549,17 @@ def _ensure_default_soul_md(home: Path) -> None:
 
 # Home paths whose directory skeleton was created this process. Only successful passes are
 # recorded, so a raised managed-mode/missing-profile error keeps re-checking on later loads.
+from hermes_cli.home_layout import HomeLayout
+
 _HERMES_HOME_ENSURED: set = set()
-_HERMES_HOME_SUBDIRS = (
-    "cron", "sessions", "logs", "logs/curator", "memories",
-    "pairing", "hooks", "image_cache", "audio_cache", "skills")
+_HERMES_HOME_SUBDIRS = HomeLayout.REQUIRED_SUBDIRS
 
 
 def ensure_hermes_home():
     """Ensure the ~/.hermes directory skeleton exists with secure permissions.
     Memoized per home path: this runs on EVERY ``load_config()`` and the ~14 mkdir/chmod syscalls
     made repeated loads the dominant cost of hot read paths."""
-    home = get_hermes_home()
-    key = str(home)
-
-    # Named profiles must be created explicitly. Check tombstones BEFORE the memo so a stale
-    # empty shell cannot skip the deleted-profile guard.
-    from hermes_constants import assert_named_profile_home_live
-    assert_named_profile_home_live(home)
-    if key in _HERMES_HOME_ENSURED and home.is_dir():
-        return
-    from hermes_cli.config_home import initialize_home
-    initialize_home(home, _HERMES_HOME_SUBDIRS, _HERMES_HOME_ENSURED)
+    HomeLayout.for_home(get_hermes_home()).initialize(_HERMES_HOME_ENSURED)
 
 
 # ---- Config loading/saving ----

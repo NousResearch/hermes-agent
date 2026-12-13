@@ -106,6 +106,40 @@ def test_cli_model_round_trip_between_an_entry_and_an_alias_runs_each_route_with
             assert (turn["api_key"] == "sk-key-a") == (url == A_URL), f"/model {typed}: entry key at the wrong host"
 
 
+@pytest.mark.parametrize("current", ["openrouter", "another"])
+def test_mutate_qualified_slug_agrees_with_launch_even_on_same_provider(tmp_path, monkeypatch, current):
+    from gateway.session_local_route import resolve_launch_route
+    from gateway.session_policy import build_policy
+    from hermes_cli import model_switch
+
+    slug = "vendor/my-model:free"
+    pick = {"model": f"openrouter:{slug}"}
+    config = {"model": {"provider": current, "default": "old"},
+              "providers": {"router-a": {"name": "Pretty Name", "base_url": A_URL}}}
+    launched = resolve_launch_route(pick, config)
+    assert (launched["provider"], launched["model"]) == ("openrouter", slug)
+    calls = []
+
+    def switch(**kwargs):
+        calls.append((kwargs["explicit_provider"], kwargs["raw_input"]))
+        return model_switch.ModelSwitchResult(success=True, target_provider="openrouter", new_model=slug)
+
+    monkeypatch.setattr(model_switch, "switch_model", switch)
+    with open_persistence(profile_scope(home=tmp_path)) as handle:
+        authority = SimpleNamespace(instance_id="i", epoch=1, profile_id="p", persistence=handle)
+        authority.runner = SimpleNamespace(_resolve_session_agent_runtime=lambda **kw: ("old", {"provider": current}))
+        policy = build_policy({"cwd": str(tmp_path), "source": "cli", "model": "old"}, config,
+                              private_secrets={}, workspace_posture=True)
+        for payload, expected in ((pick, ("openrouter", slug)), ({"model": slug}, ("", slug)),
+                                  ({"model": "anthropic:claude"}, ("", "anthropic:claude")),
+                                  ({"model": f"custom:router-a:{slug}"}, ("custom:router-a", slug)),
+                                  ({"model": f"unknown:{slug}"}, ("", f"unknown:{slug}")),
+                                  ({**pick, "provider": "other"}, ("other", pick["model"]))):
+            connection = _OwnerConnection(authority, {"policy": policy}, {})
+            connection.call("session.mutate", payload=payload)
+            assert calls[-1] == expected
+
+
 def test_launch_at_another_endpoint_drops_the_profiles_wire_and_window_pins():
     from gateway.session_policy import _drop_replaced_route_pins
     config = {"model": {"provider": "custom", "base_url": A_URL, "api_mode": "anthropic_messages",

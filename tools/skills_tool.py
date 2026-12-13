@@ -580,6 +580,7 @@ def _collect_skill_candidates(name, local_category_name, all_dirs):
         # directory skill loads through file_path and must not shadow a real skill.
         for found_md in search_dir.rglob(f"{name}.md"):
             if (found_md.name != "SKILL.md" and not _is_skill_support_path(found_md)
+                    and not any(is_excluded_skill_dir(p) for p in found_md.relative_to(search_dir).parts[:-1])
                     and not _is_package_owned_markdown(found_md, search_dir)):
                 _record(None, found_md)
     return candidates

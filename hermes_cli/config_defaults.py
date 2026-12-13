@@ -62,6 +62,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "storage": "hermes-home",
     },
     "agent": {
+        # Air-gapped / intranet mode: Hermes never opens a network connection on its own
+        # (models.dev registry, passive update checks); see config_offline.offline_mode_enabled.
+        "offline": False,
         # Turn cap. null = unlimited (default; caps caused silent mid-task truncation). Positive int
         # caps; "none"/"unlimited"/"inf"/0/-1 also mean unlimited (resolve_turn_limit).
         "max_turns": None,

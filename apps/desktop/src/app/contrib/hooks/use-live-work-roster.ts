@@ -5,12 +5,28 @@ import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { $backgroundRunningSessionIds } from '@/store/composer-status'
 import { $gateway, activeGatewayProfileKey, gatewayRouteState, isActivePrimary } from '@/store/gateway'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { $liveWorkRoster, rosterSourceHasWork, setLiveWorkRosterSource } from '@/store/live-work-roster'
-import { $gatewayState, ownerLookupSessionRows } from '@/store/session'
+import {
+  $liveWorkRoster,
+  $liveWorkRosterRoutes,
+  rosterSourceHasWork,
+  setLiveWorkRosterRoutes,
+  setLiveWorkRosterSource
+} from '@/store/live-work-roster'
+import { $portalProjectSessions } from '@/store/portal-projects'
+import {
+  $cronSessions,
+  $gatewayState,
+  $messagingSessions,
+  $sessionOwnerHintsVersion,
+  $sessions,
+  $unlistedSessionOwnerRows,
+  ownerLookupSessionRows
+} from '@/store/session'
 import { $delegatingSessionIds } from '@/store/session-dot-state'
 import { ambientRequestFor } from '@/store/session-gone-latch'
 import { isSessionOwnerRoute, requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
-import { knownOwnerForSession } from '@/store/session-states'
+import { $sessionTiles, knownOwnerForSession } from '@/store/session-states'
+import type { SessionInfo } from '@/types/hermes'
 
 const POLL_MS = 10_000
 // A closed socket whose last read showed work is re-dialed this often, not every tick.
@@ -18,6 +34,8 @@ const COLD_BUSY_MS = 60_000
 // Window focus re-reads every source at most this often (alt-tab bursts).
 const FOCUS_MIN_GAP_MS = 5_000
 const MAX_BACKOFF_MS = 5 * 60_000
+// Reserved key that no profile name or registry route key can produce.
+const AMBIENT_SOURCE_KEY = '\0ambient'
 
 interface RosterResult {
   sessions?: unknown[]
@@ -35,38 +53,100 @@ const routeOf = (owner: SessionOwnerScope) =>
     ? gatewayRouteState(owner.connectionId, owner.profile)
     : gatewayRouteState(null, String(owner ?? ''))
 
-/** Every backend the sidebar shows rows for (recents, cron and messaging rows
- *  alike), keyed by the socket a read would ride, so one backend is asked once
- *  however many spellings its owner has (the launch profile used to be asked
- *  three times a tick). The ambient socket answers for the active profile; a row owned by another profile (or connection) is asked on
- *  the route its own session RPCs take, so each backend only reports
- *  conversations stored in that profile. */
+function rowCoverIds(row: Pick<SessionInfo, '_lineage_ids' | '_lineage_root_id' | 'id'>): string[] {
+  const ids = new Set<string>()
+
+  if (row.id) {
+    ids.add(row.id)
+  }
+
+  if (row._lineage_root_id) {
+    ids.add(row._lineage_root_id)
+  }
+
+  for (const id of row._lineage_ids ?? []) {
+    if (id) {
+      ids.add(id)
+    }
+  }
+
+  return [...ids]
+}
+
+function ownerForSidebarRow(row: SessionInfo): SessionOwnerScope {
+  const connectionId = row.connection_id?.trim()
+  const profile = row.profile?.trim()
+
+  if (connectionId) {
+    return { connectionId, profile: profile || 'default' }
+  }
+
+  if (profile) {
+    return profile
+  }
+
+  return knownOwnerForSession(row.id, [row])
+}
+
+function addSourceCovers(sources: Map<string, RosterSource>, owner: SessionOwnerScope, ids: readonly string[]) {
+  if (!owner || ids.length === 0) {
+    return
+  }
+
+  const route = routeOf(owner)
+  const source = sources.get(route.key)
+
+  if (source) {
+    source.covers.push(...ids)
+  } else {
+    sources.set(route.key, { covers: [...ids], open: route.open, owner })
+  }
+}
+
+/** Every backend the sidebar shows rows for (recents, cron, messaging and
+ *  hydrated project-only rows alike), keyed by the socket a read would ride,
+ *  so one backend is asked once however many spellings its owner has (the
+ *  launch profile used to be asked three times a tick). The ambient socket
+ *  answers for the active profile; a row owned by another profile (or
+ *  connection) is asked on the route its own session RPCs take, so each
+ *  backend only reports conversations stored in that profile. */
 function rosterSources(): Map<string, RosterSource> {
   // The ambient read carries no profile, so it shares a key only when it IS the
   // window primary answering for its own profile.
-  const ambientKey = isActivePrimary() ? gatewayRouteState(null, activeGatewayProfileKey()).key : 'ambient'
+  const ambientKey = isActivePrimary() ? gatewayRouteState(null, activeGatewayProfileKey()).key : AMBIENT_SOURCE_KEY
   const sources = new Map<string, RosterSource>([[ambientKey, { covers: [], open: true, owner: undefined }]])
 
   // One row list per tick, each owner resolved against its own row: resolving
-  // through the whole list per row made a tick O(rows²).
+  // through the whole list per row made a tick O(rows²). Every non-local row
+  // is stamped with `connection_id` at the response boundary, while primary-pool
+  // rows carry only `profile` (`session-owner-stamp.ts`); read those explicit
+  // stamps directly so a retained bare-ID hint or tile for another connection
+  // never hijacks roster coverage.
   for (const row of ownerLookupSessionRows()) {
-    const owner = knownOwnerForSession(row.id, [row])
+    addSourceCovers(sources, ownerForSidebarRow(row), rowCoverIds(row))
+  }
 
-    if (!owner) {
-      continue
-    }
-
-    const route = routeOf(owner)
-    const source = sources.get(route.key)
-
-    if (source) {
-      source.covers.push(row.id)
-    } else {
-      sources.set(route.key, { covers: [row.id], open: route.open, owner })
+  // Hydrated project-only sidebar rows live in `$portalProjectSessions` rather
+  // than `$sessions`. Use only hydrated, owner-stamped rows (cache keys
+  // normalize `local` to null, so unhydrated membership entries cannot
+  // distinguish local from a remote primary).
+  for (const entry of Object.values($portalProjectSessions.get())) {
+    for (const row of entry.sessions ?? []) {
+      addSourceCovers(sources, ownerForSidebarRow(row), rowCoverIds(row))
     }
   }
 
   return sources
+}
+
+function syncRosterRoutes(sources: Map<string, RosterSource>) {
+  const routes: Record<string, readonly string[]> = {}
+
+  for (const [key, source] of sources) {
+    routes[key] = source.covers
+  }
+
+  setLiveWorkRosterRoutes(routes)
 }
 
 /** App-level hydration of `$liveWorkRoster` (sidebar rows not on screen, and
@@ -90,6 +170,7 @@ export function useLiveWorkRoster() {
     // Counts from a dropped socket or a previous primary are unverified; the
     // (re)connect re-reads them.
     $liveWorkRoster.set({})
+    $liveWorkRosterRoutes.set({})
 
     if (gatewayState !== 'open') {
       return
@@ -147,6 +228,7 @@ export function useLiveWorkRoster() {
 
       const ambient = ambientRequestFor(gateway)
       const sources = rosterSources()
+      syncRosterRoutes(sources)
       const roster = $liveWorkRoster.get()
       const now = Date.now()
       // Rows lit right now: a closed source covering one is re-read on the busy
@@ -185,6 +267,22 @@ export function useLiveWorkRoster() {
       }
     }
 
+    const syncCurrentRoutes = () => {
+      if (!cancelled) {
+        syncRosterRoutes(rosterSources())
+      }
+    }
+
+    const unsubscribers = [
+      $sessions.listen(syncCurrentRoutes),
+      $cronSessions.listen(syncCurrentRoutes),
+      $messagingSessions.listen(syncCurrentRoutes),
+      $unlistedSessionOwnerRows.listen(syncCurrentRoutes),
+      $portalProjectSessions.listen(syncCurrentRoutes),
+      $sessionOwnerHintsVersion.listen(syncCurrentRoutes),
+      $sessionTiles.listen(syncCurrentRoutes)
+    ]
+
     hydrate()
 
     const timer = window.setInterval(() => {
@@ -199,6 +297,8 @@ export function useLiveWorkRoster() {
       cancelled = true
       window.clearInterval(timer)
       window.removeEventListener('focus', hydrate)
+      unsubscribers.forEach(unsubscribe => unsubscribe())
+      $liveWorkRosterRoutes.set({})
     }
   }, [gatewayState, primaryConnection, primaryMode])
 }

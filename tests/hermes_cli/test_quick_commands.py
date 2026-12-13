@@ -53,6 +53,18 @@ class TestCLIQuickCommands:
         assert printed == "daily-note"
         cli.console.print.assert_not_called()
 
+    @pytest.mark.parametrize("typed, expected", [
+        ("/report_now", "underscore"), ("/report-now", "hyphen"), ("/deploy-app", "deploy"), ("/DEPLOY_APP", "deploy"),
+    ])
+    def test_typed_spelling_runs_its_own_quick_command_before_separator_folding(self, typed, expected):
+        cli = self._make_cli({
+            "report-now": {"type": "exec", "command": "echo hyphen"},
+            "report_now": {"type": "exec", "command": "echo underscore"},
+            "deploy_app": {"type": "exec", "command": "echo deploy"},
+        })
+        assert cli.process_command(typed) is True
+        assert [self._printed_plain(c[0][0]) for c in cli.console.print.call_args_list] == [expected]
+
 
 
 

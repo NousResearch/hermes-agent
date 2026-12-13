@@ -64,7 +64,7 @@ def _refusal(protocol: type, name: str) -> Optional[str]:
         return None
     returns = inspect.get_annotations(verb).get("return")
     if isinstance(returns, str):
-        returns = eval(returns, verb.__globals__)
+        returns = eval(returns, verb.__globals__)  # noqa: S307 -- evaluates the protocol's own source annotation in its module, not external input
     return _NO_AWAITABLE_FORM.get(typing.get_origin(returns))
 
 

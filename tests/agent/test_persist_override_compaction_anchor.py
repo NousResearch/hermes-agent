@@ -74,7 +74,7 @@ def test_a_real_todo_fold_starts_with_the_header_and_takes_the_clean_override():
 
     _fold_todo_snapshot(agent, messages)
 
-    assert messages[0]["content"] == staged + "\n\n" + snapshot
+    assert messages[0]["content"] == staged + "\n\n" + snapshot + "\n[End of preserved task list]"
     agent._apply_persist_user_message_override(messages)
     assert messages[0]["content"] == "actual question"
 

@@ -28,6 +28,7 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   noColor: 'Sin color',
   menuAddFolder: 'Agregar carpeta',
   menuSetActive: 'Establecer activo',
+  menuClearActive: 'Quitar como activo',
   menuDelete: 'Borrar',
   moveToProject: 'Mover a proyecto',
   movedTo: name => `Movido a ${name}`,

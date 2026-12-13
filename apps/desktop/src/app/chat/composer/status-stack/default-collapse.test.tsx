@@ -28,7 +28,7 @@ const queue = (parked: boolean) => (
 )
 
 const stack = (parked = false) => (
-  <MemoryRouter>
+  <MemoryRouter initialEntries={['/settings']}>
     <ComposerStatusStack queue={queue(parked)} sessionId="owner" />
   </MemoryRouter>
 )

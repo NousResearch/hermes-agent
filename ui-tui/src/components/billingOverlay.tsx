@@ -110,7 +110,7 @@ function OverviewScreen({ ctx, onClose, onPatch, s, t }: ScreenProps) {
   // on file, "Add funds" opens the guided add-card path (portal + check-again)
   // instead of an amount picker that would 403 no_payment_method.
   // Window plans: turning it on spends money later, so it confirms first (like
-  // the terminal /topup); turning it off happens at once.
+  // the terminal /billing topup); turning it off happens at once.
   const { line: hermesLine, offOnly, row: hermesRow } = keepGoingChrome(s, B, full)
 
   const items = full
@@ -168,7 +168,7 @@ function OverviewScreen({ ctx, onClose, onPatch, s, t }: ScreenProps) {
         </Text>
       )}
       {/* The shared two-bar dollar usage (plan + top-up), same as /usage and
-          /subscription. Renders nothing when no usage model is available. */}
+          /billing upgrade. Renders nothing when no usage model is available. */}
       <UsageBars model={s.usage} t={t} />
       {auto && <Text color={t.color.muted}>{auto}</Text>}
       {hermesLine && <Text color={t.color.muted}>{hermesLine}</Text>}
@@ -993,7 +993,7 @@ function applyKeepGoingOnCredits(ctx: BillingOverlayState['ctx'], B: Translation
   })
 }
 
-// ── Screen: confirm turning on Keep going on credits (same words as the terminal /topup) ──
+// ── Screen: confirm turning on Keep going on credits (same words as the terminal /billing topup) ──
 
 function KeepGoingOnCreditsScreen({ ctx, onClose, onPatch, t }: ScreenProps) {
   const B = useT().billing

@@ -10,7 +10,8 @@ from tests.fixtures.storage_seed import seed_session
 @pytest.mark.parametrize("linked,explicit", [(False, None), (True, None), (False, "override")])
 def test_worker_create_keeps_durable_origin(tmp_path, monkeypatch, linked, explicit):
     from hermes_cli import kanban_db as kb, kanban_db_connect as kbc, kanban_db_notify as kn
-    from tools import kanban_tools as kt, async_delegation
+    from agent.subagents import background as async_delegation
+    from tools import kanban_tools as kt
     from gateway.session_context import set_session_vars, clear_session_vars
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))

@@ -82,15 +82,18 @@ class InMemoryHostedRoomReplicaRepository:
                 raise ReplicaGapError("page skips sequences the replica has not stored")
             added = _store_events(tables, room_id, new_events, stored_bytes, timestamp)
             new_last = int(new_events[-1]["seq"]) if new_events else last_seq
-            latest_seq = new_last if page.latest_seq is None else page.latest_seq
-            values = {
-                "name": room_name, "members_json": members_json, "authority_gateway_id": page.authority_gateway_id,
-                "authority_epoch": page.authority_epoch, "last_seq": new_last, "latest_seq": max(latest_seq, new_last)}
+            page_latest = max(new_last if page.latest_seq is None else page.latest_seq, new_last)
+            snapshot = {"name": room_name, "members_json": members_json, "latest_seq": page_latest}
+            values = {"authority_gateway_id": page.authority_gateway_id, "authority_epoch": page.authority_epoch, "last_seq": new_last}
             if row is None:
-                tables["hosted_room_replicas"][room_id] = {"room_id": room_id, **values, "event_bytes": added, "created_at": timestamp, "updated_at": timestamp}
+                tables["hosted_room_replicas"][room_id] = {"room_id": room_id, **snapshot, **values, "event_bytes": added, "created_at": timestamp, "updated_at": timestamp}
             else:
-                row.update(values, event_bytes=int(row["event_bytes"]) + added, updated_at=timestamp)
-        return {"room_id": room_id, "stored_seq": new_last, "ingested": len(new_events), "authority": authority, "caught_up": new_last >= max(latest_seq, new_last)}
+                # The name and roster are a snapshot at the page's (epoch, latest_seq); an older one never rewinds them.
+                if (page.authority_epoch, page_latest) > (stored_epoch, int(row["latest_seq"])):
+                    row.update(snapshot)
+                row.update(values, latest_seq=max(int(row["latest_seq"]), new_last), event_bytes=int(row["event_bytes"]) + added, updated_at=timestamp)
+            latest_seq = int(tables["hosted_room_replicas"][room_id]["latest_seq"])
+        return {"room_id": room_id, "stored_seq": new_last, "ingested": len(new_events), "authority": authority, "caught_up": new_last >= latest_seq}
 
     def replica_state(self, *, placement: HostedPlacement, room_id: str) -> Mapping[str, JsonValue]:
         row = read_tables(self._store, placement)["hosted_room_replicas"].get(room_id)

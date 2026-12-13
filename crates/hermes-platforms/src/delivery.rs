@@ -1,0 +1,804 @@
+//! Outbound delivery plumbing shared by the platform adapters.
+//!
+//! Three concerns live here:
+//!
+//! - [`chunk_platform_text`]: UTF-8-boundary-safe, whitespace-aware splitting
+//!   of long messages into platform-sized chunks;
+//! - [`DeliveryLedger`]: a bounded, JSON-serializable idempotency ledger keyed
+//!   by `(platform, idempotency_key)` that prevents duplicate outbound sends;
+//! - [`sniff_media_kind`] / [`validate_media_payload`]: magic-byte media type
+//!   detection and executable/HTML polyglot rejection for outbound media
+//!   payloads.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use chrono::{DateTime, Utc};
+use hermes_core::{HermesError, HermesResult};
+use serde::{Deserialize, Serialize};
+
+/// Maximum number of records retained by a default [`DeliveryLedger`].
+pub const MAX_LEDGER_ENTRIES: usize = 10_000;
+
+/// PNG magic bytes.
+const PNG_MAGIC: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+/// JPEG magic bytes.
+const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8, 0xFF];
+/// GIF87a magic bytes.
+const GIF87A_MAGIC: &[u8] = b"GIF87a";
+/// GIF89a magic bytes.
+const GIF89A_MAGIC: &[u8] = b"GIF89a";
+/// RIFF container magic bytes.
+const RIFF_MAGIC: &[u8] = b"RIFF";
+/// WebP RIFF form identifier at bytes 8..12.
+const WEBP_FORM: &[u8] = b"WEBP";
+/// WAVE RIFF form identifier at bytes 8..12.
+const WAVE_FORM: &[u8] = b"WAVE";
+/// PDF magic bytes.
+const PDF_MAGIC: &[u8] = b"%PDF-";
+/// Ogg container magic bytes.
+const OGG_MAGIC: &[u8] = b"OggS";
+/// ID3v2 tag magic bytes.
+const ID3_MAGIC: &[u8] = b"ID3";
+/// ELF object magic bytes.
+const ELF_MAGIC: &[u8] = &[0x7F, b'E', b'L', b'F'];
+/// Windows PE (and DOS stub) magic bytes.
+const MZ_MAGIC: &[u8] = b"MZ";
+/// Unix shebang magic bytes.
+const SHEBANG_MAGIC: &[u8] = b"#!";
+/// HTML `<html` tag prologue (lowercase; compared ASCII-insensitively).
+const HTML_TAG: &[u8] = b"<html";
+/// HTML `<script` tag prologue (lowercase; compared ASCII-insensitively).
+const SCRIPT_TAG: &[u8] = b"<script";
+
+/// Split `text` into chunks of at most `max_chars` characters without ever
+/// splitting a UTF-8 character or panicking on emoji and other multi-byte
+/// input.
+///
+/// Splitting prefers semantic boundaries: the last newline inside each window
+/// wins, then any whitespace, and only completely unbroken runs are hard-split
+/// at exactly `max_chars` characters. Chunks produced by separator breaks have
+/// their trailing whitespace trimmed (the separator itself is dropped); hard
+/// splits preserve every byte.
+///
+/// Special cases:
+///
+/// - empty input yields an empty [`Vec`];
+/// - input that already fits yields a single untouched chunk;
+/// - `max_chars == 0` cannot split anything, so the input is returned as one
+///   chunk rather than panicking or looping;
+/// - whitespace-only overflow input may legitimately produce no chunks.
+pub fn chunk_platform_text(text: &str, max_chars: usize) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if max_chars == 0 {
+        return vec![text.to_owned()];
+    }
+    if text.chars().count() <= max_chars {
+        return vec![text.to_owned()];
+    }
+
+    let mut chunks: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    while start < text.len() {
+        // Byte offset of the last character boundary at most `max_chars`
+        // characters ahead of `start`.
+        let mut window_end = start;
+        for (index, (offset, ch)) in text[start..].char_indices().enumerate() {
+            if index >= max_chars {
+                break;
+            }
+            window_end = start + offset + ch.len_utf8();
+        }
+
+        if window_end >= text.len() {
+            let tail = text[start..].trim_end();
+            if !tail.is_empty() {
+                chunks.push(tail.to_owned());
+            }
+            break;
+        }
+
+        let window = &text[start..window_end];
+        if let Some(newline) = window.rfind('\n') {
+            let piece = window[..=newline].trim_end();
+            if !piece.is_empty() {
+                chunks.push(piece.to_owned());
+            }
+            start += newline + 1;
+        } else if let Some(space) = window.rfind(char::is_whitespace) {
+            let piece = window[..space].trim_end();
+            if !piece.is_empty() {
+                chunks.push(piece.to_owned());
+            }
+            let space_width = window[space..].chars().next().map_or(1, char::len_utf8);
+            start += space + space_width;
+        } else {
+            chunks.push(window.to_owned());
+            start = window_end;
+        }
+    }
+    chunks
+}
+
+/// Outcome of an outbound delivery attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryStatus {
+    /// Accepted for delivery; no platform acknowledgement yet.
+    Pending,
+    /// The platform acknowledged the send.
+    Delivered,
+    /// The send failed and may be retried under a fresh idempotency key.
+    Failed,
+}
+
+/// One idempotent delivery attempt recorded in a [`DeliveryLedger`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliveryRecord {
+    /// Platform label the message was (or would have been) sent on.
+    pub platform: String,
+    /// Caller-supplied key that uniquely identifies the outbound send.
+    pub idempotency_key: String,
+    /// Current delivery outcome.
+    pub status: DeliveryStatus,
+    /// Time at which the record was first claimed.
+    pub recorded_at: DateTime<Utc>,
+    /// Time of the most recent status transition.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl DeliveryRecord {
+    /// Create a record stamped with the current UTC time.
+    pub fn new(
+        platform: impl Into<String>,
+        idempotency_key: impl Into<String>,
+        status: DeliveryStatus,
+    ) -> Self {
+        let now = Utc::now();
+        Self {
+            platform: platform.into(),
+            idempotency_key: idempotency_key.into(),
+            status,
+            recorded_at: now,
+            updated_at: now,
+        }
+    }
+}
+
+/// JSON serialization shape of a [`DeliveryLedger`] snapshot.
+#[derive(Debug, Serialize, Deserialize)]
+struct LedgerSnapshot {
+    /// Snapshot format version.
+    version: u32,
+    /// Records in least-recently-used order (oldest first).
+    entries: Vec<DeliveryRecord>,
+}
+
+/// Current snapshot format version.
+const LEDGER_SNAPSHOT_VERSION: u32 = 1;
+
+/// Interior mutable ledger state.
+#[derive(Debug, Default)]
+struct LedgerState {
+    /// Least-recently-used order of ids, oldest first.
+    order: VecDeque<(String, String)>,
+    /// Records keyed by `(platform, idempotency_key)`.
+    records: HashMap<(String, String), DeliveryRecord>,
+}
+
+/// Bounded in-memory/JSON idempotent delivery ledger.
+///
+/// The ledger prevents duplicate outbound sends: [`DeliveryLedger::claim`]
+/// records a `(platform, idempotency_key)` pair and reports whether this is
+/// the first claim. Entries are kept least-recently-used-first and the oldest
+/// entry is evicted once [`MAX_LEDGER_ENTRIES`] (or an explicit capacity) is
+/// exceeded, so memory stays bounded. All operations take `&self` and are
+/// safe to share across threads; lock poisoning never panics.
+#[derive(Debug)]
+pub struct DeliveryLedger {
+    capacity: usize,
+    state: RwLock<LedgerState>,
+}
+
+impl DeliveryLedger {
+    /// Create a ledger with the default [`MAX_LEDGER_ENTRIES`] capacity.
+    pub fn new() -> Self {
+        Self {
+            capacity: MAX_LEDGER_ENTRIES,
+            state: RwLock::new(LedgerState::default()),
+        }
+    }
+
+    /// Create a ledger with an explicit capacity (at least one entry).
+    pub fn with_capacity(capacity: usize) -> HermesResult<Self> {
+        if capacity == 0 {
+            return Err(HermesError::Validation(
+                "delivery ledger capacity must be at least one".to_owned(),
+            ));
+        }
+        Ok(Self {
+            capacity,
+            state: RwLock::new(LedgerState::default()),
+        })
+    }
+
+    /// Configured maximum number of retained records.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Number of records currently retained.
+    pub fn len(&self) -> usize {
+        self.read_state().records.len()
+    }
+
+    /// Whether the ledger holds no records.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Claim `(platform, idempotency_key)` for an outbound send.
+    ///
+    /// Returns `true` exactly once per key: the first claim records a
+    /// [`DeliveryStatus::Pending`] entry; every subsequent claim refreshes the
+    /// entry's recency and returns `false`, telling the caller the send was
+    /// already attempted. Empty platforms or keys are never claimed.
+    pub fn claim(&self, platform: &str, idempotency_key: &str) -> bool {
+        if platform.trim().is_empty() || idempotency_key.trim().is_empty() {
+            return false;
+        }
+        self.insert_new(platform, idempotency_key, DeliveryStatus::Pending)
+    }
+
+    /// Whether `(platform, idempotency_key)` has been claimed or recorded.
+    pub fn contains(&self, platform: &str, idempotency_key: &str) -> bool {
+        self.read_state()
+            .records
+            .contains_key(&(platform.to_owned(), idempotency_key.to_owned()))
+    }
+
+    /// A copy of the record for `(platform, idempotency_key)`, if any.
+    pub fn get(&self, platform: &str, idempotency_key: &str) -> Option<DeliveryRecord> {
+        self.read_state()
+            .records
+            .get(&(platform.to_owned(), idempotency_key.to_owned()))
+            .cloned()
+    }
+
+    /// Insert or update a record for `(platform, idempotency_key)`.
+    ///
+    /// New records evict the least-recently-used entry when the ledger is
+    /// full; existing records get their status and `updated_at` refreshed and
+    /// move to the back of the eviction order.
+    pub fn record(
+        &self,
+        platform: &str,
+        idempotency_key: &str,
+        status: DeliveryStatus,
+    ) -> HermesResult<()> {
+        if platform.trim().is_empty() || idempotency_key.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "delivery ledger platform and idempotency key must not be empty".to_owned(),
+            ));
+        }
+        let mut state = self.write_state();
+        let id = (platform.to_owned(), idempotency_key.to_owned());
+        if let Some(existing) = state.records.get_mut(&id) {
+            existing.status = status;
+            existing.updated_at = Utc::now();
+            touch_order(&mut state.order, &id);
+            return Ok(());
+        }
+        insert_record(&mut state, self.capacity, platform, idempotency_key, status);
+        Ok(())
+    }
+
+    /// Update the status of an existing record; returns whether it existed.
+    pub fn update_status(
+        &self,
+        platform: &str,
+        idempotency_key: &str,
+        status: DeliveryStatus,
+    ) -> bool {
+        let mut state = self.write_state();
+        let id = (platform.to_owned(), idempotency_key.to_owned());
+        let Some(existing) = state.records.get_mut(&id) else {
+            return false;
+        };
+        existing.status = status;
+        existing.updated_at = Utc::now();
+        touch_order(&mut state.order, &id);
+        true
+    }
+
+    /// Snapshot of all records in least-recently-used order (oldest first).
+    pub fn records(&self) -> Vec<DeliveryRecord> {
+        let state = self.read_state();
+        state
+            .order
+            .iter()
+            .filter_map(|id| state.records.get(id).cloned())
+            .collect()
+    }
+
+    /// Serialize the ledger to JSON for durable storage.
+    pub fn to_json(&self) -> HermesResult<String> {
+        let snapshot = LedgerSnapshot {
+            version: LEDGER_SNAPSHOT_VERSION,
+            entries: self.records(),
+        };
+        serde_json::to_string(&snapshot)
+            .map_err(|error| HermesError::Serialization(error.to_string()))
+    }
+
+    /// Restore a ledger from [`DeliveryLedger::to_json`] output with the
+    /// default capacity.
+    pub fn from_json(json: &str) -> HermesResult<Self> {
+        Self::from_json_with_capacity(json, MAX_LEDGER_ENTRIES)
+    }
+
+    /// Restore a ledger from [`DeliveryLedger::to_json`] output with an
+    /// explicit capacity; entries beyond the capacity are evicted
+    /// oldest-first.
+    pub fn from_json_with_capacity(json: &str, capacity: usize) -> HermesResult<Self> {
+        let snapshot: LedgerSnapshot = serde_json::from_str(json)
+            .map_err(|error| HermesError::Serialization(error.to_string()))?;
+        let ledger = Self::with_capacity(capacity)?;
+        {
+            let mut state = ledger.write_state();
+            for entry in snapshot.entries {
+                if entry.platform.trim().is_empty() || entry.idempotency_key.trim().is_empty() {
+                    return Err(HermesError::Serialization(
+                        "ledger snapshot contains an entry with an empty platform or idempotency key"
+                            .to_owned(),
+                    ));
+                }
+                let id = (entry.platform.clone(), entry.idempotency_key.clone());
+                if state.records.contains_key(&id) {
+                    touch_order(&mut state.order, &id);
+                    continue;
+                }
+                insert_record(
+                    &mut state,
+                    capacity,
+                    &entry.platform,
+                    &entry.idempotency_key,
+                    entry.status,
+                );
+                if let Some(existing) = state.records.get_mut(&id) {
+                    existing.recorded_at = entry.recorded_at;
+                    existing.updated_at = entry.updated_at;
+                }
+            }
+        }
+        Ok(ledger)
+    }
+
+    /// Acquire the state for reading, recovering from lock poisoning.
+    fn read_state(&self) -> RwLockReadGuard<'_, LedgerState> {
+        match self.state.read() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /// Acquire the state for mutation, recovering from lock poisoning.
+    fn write_state(&self) -> RwLockWriteGuard<'_, LedgerState> {
+        match self.state.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /// Record a fresh entry unless the id already exists; reports novelty.
+    ///
+    /// Callers validate non-empty platforms and keys before calling.
+    fn insert_new(&self, platform: &str, idempotency_key: &str, status: DeliveryStatus) -> bool {
+        let mut state = self.write_state();
+        let id = (platform.to_owned(), idempotency_key.to_owned());
+        if state.records.contains_key(&id) {
+            touch_order(&mut state.order, &id);
+            return false;
+        }
+        insert_record(&mut state, self.capacity, platform, idempotency_key, status);
+        true
+    }
+}
+
+impl Default for DeliveryLedger {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Move `id` to the back of the eviction order (most recently used).
+fn touch_order(order: &mut VecDeque<(String, String)>, id: &(String, String)) {
+    if let Some(position) = order.iter().position(|existing| existing == id) {
+        let _ = order.remove(position);
+    }
+    order.push_back(id.clone());
+}
+
+/// Insert a record, evicting the least-recently-used entries to stay bounded.
+fn insert_record(
+    state: &mut LedgerState,
+    capacity: usize,
+    platform: &str,
+    idempotency_key: &str,
+    status: DeliveryStatus,
+) {
+    while state.records.len() >= capacity {
+        let Some(oldest) = state.order.pop_front() else {
+            break;
+        };
+        let _ = state.records.remove(&oldest);
+    }
+    let record = DeliveryRecord::new(platform, idempotency_key, status);
+    let id = (record.platform.clone(), record.idempotency_key.clone());
+    state.order.push_back(id.clone());
+    let _ = state.records.insert(id, record);
+}
+
+/// Detected media type of a byte payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MediaKind {
+    /// PNG image (`89 50 4E 47 ...`).
+    Png,
+    /// JPEG image (`FF D8 FF ...`).
+    Jpeg,
+    /// GIF image (`GIF87a` / `GIF89a`).
+    Gif,
+    /// WebP image (RIFF/WEBP).
+    Webp,
+    /// PDF document (`%PDF-`).
+    Pdf,
+    /// Ogg container (`OggS`).
+    Ogg,
+    /// MP3 audio (ID3 tag or MPEG audio frame sync).
+    Mp3,
+    /// WAV audio (RIFF/WAVE).
+    Wav,
+    /// Unrecognized payload.
+    Unknown,
+}
+
+impl MediaKind {
+    /// Canonical MIME type for the detected kind.
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+            Self::Pdf => "application/pdf",
+            Self::Ogg => "audio/ogg",
+            Self::Mp3 => "audio/mpeg",
+            Self::Wav => "audio/wav",
+            Self::Unknown => "application/octet-stream",
+        }
+    }
+}
+
+/// Detect the media type of `bytes` from magic bytes.
+///
+/// Detection is prefix-based and never panics on short or empty input.
+pub fn sniff_media_kind(bytes: &[u8]) -> MediaKind {
+    if bytes.starts_with(PNG_MAGIC) {
+        MediaKind::Png
+    } else if bytes.starts_with(JPEG_MAGIC) {
+        MediaKind::Jpeg
+    } else if bytes.starts_with(GIF87A_MAGIC) || bytes.starts_with(GIF89A_MAGIC) {
+        MediaKind::Gif
+    } else if bytes.len() >= 12 && bytes.starts_with(RIFF_MAGIC) {
+        match &bytes[8..12] {
+            WEBP_FORM => MediaKind::Webp,
+            WAVE_FORM => MediaKind::Wav,
+            _ => MediaKind::Unknown,
+        }
+    } else if bytes.starts_with(PDF_MAGIC) {
+        MediaKind::Pdf
+    } else if bytes.starts_with(OGG_MAGIC) {
+        MediaKind::Ogg
+    } else if bytes.starts_with(ID3_MAGIC) || is_mpeg_audio_frame(bytes) {
+        MediaKind::Mp3
+    } else {
+        MediaKind::Unknown
+    }
+}
+
+/// Whether `bytes` begins with a valid MPEG audio frame header (raw MP3).
+fn is_mpeg_audio_frame(bytes: &[u8]) -> bool {
+    bytes.len() >= 2
+        && bytes[0] == 0xFF
+        && (bytes[1] & 0xE0) == 0xE0
+        && (bytes[1] & 0x18) != 0x08
+        && (bytes[1] & 0x06) != 0
+}
+
+/// Validate an outbound media payload.
+///
+/// Rejects empty payloads, payloads larger than `max_bytes`, and
+/// executable/HTML polyglots: ELF objects, Windows `MZ` executables, Unix
+/// shebang scripts, and any payload containing `<html` or `<script` markup
+/// (ASCII case-insensitive). Image and audio payloads that merely embed such
+/// byte sequences deep inside otherwise valid media are rejected too — the
+/// check is deliberately strict because a polyglot that renders as media in
+/// one consumer and markup in another is exactly the threat being prevented.
+pub fn validate_media_payload(bytes: &[u8], max_bytes: usize) -> HermesResult<()> {
+    if bytes.is_empty() {
+        return Err(HermesError::Validation(
+            "media payload must not be empty".to_owned(),
+        ));
+    }
+    if bytes.len() > max_bytes {
+        return Err(HermesError::Validation(format!(
+            "media payload is {} bytes; the limit is {max_bytes}",
+            bytes.len()
+        )));
+    }
+    if bytes.starts_with(ELF_MAGIC)
+        || bytes.starts_with(MZ_MAGIC)
+        || bytes.starts_with(SHEBANG_MAGIC)
+    {
+        return Err(HermesError::Security(
+            "media payload looks like an executable or script".to_owned(),
+        ));
+    }
+    if contains_ascii_ignore_case(bytes, HTML_TAG) || contains_ascii_ignore_case(bytes, SCRIPT_TAG)
+    {
+        return Err(HermesError::Security(
+            "media payload contains HTML or script markup".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// ASCII case-insensitive substring search for a lowercase `needle`.
+fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|window| {
+        window
+            .iter()
+            .zip(needle)
+            .all(|(h, n)| h.to_ascii_lowercase() == *n)
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunk_hard_splits_unbroken_text_at_char_boundaries() {
+        let chunks = chunk_platform_text("abcdefghij", 4);
+        assert_eq!(chunks, vec!["abcd", "efgh", "ij"]);
+        assert_eq!(chunks.concat(), "abcdefghij");
+    }
+
+    #[test]
+    fn chunk_prefers_newline_boundaries() {
+        assert_eq!(
+            chunk_platform_text("line one\nline two\nline three", 12),
+            vec!["line one", "line two", "line three"]
+        );
+    }
+
+    #[test]
+    fn chunk_prefers_whitespace_when_no_newline() {
+        assert_eq!(
+            chunk_platform_text("alpha beta gamma delta", 10),
+            vec!["alpha", "beta", "gamma", "delta"]
+        );
+    }
+
+    #[test]
+    fn chunk_handles_crlf_and_trailing_newlines() {
+        assert_eq!(
+            chunk_platform_text("one\r\ntwo\r\nthree", 8),
+            vec!["one", "two", "three"]
+        );
+        assert_eq!(chunk_platform_text("abc\n", 2), vec!["ab", "c"]);
+    }
+
+    #[test]
+    fn chunk_never_splits_multibyte_characters() {
+        let text = "😀😃😄😁😆".repeat(3);
+        let chunks = chunk_platform_text(&text, 4);
+        assert_eq!(chunks.iter().map(|c| c.chars().count()).sum::<usize>(), 15);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 4));
+        assert!(
+            chunks
+                .iter()
+                .all(|c| c.chars().all(|ch| "😀😃😄😁😆".contains(ch)))
+        );
+        assert_eq!(chunks.concat(), text);
+
+        let cjk = "中文测试文本".repeat(2);
+        let chunks = chunk_platform_text(&cjk, 3);
+        assert_eq!(chunks.concat(), cjk);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 3));
+    }
+
+    #[test]
+    fn chunk_edge_cases_do_not_panic() {
+        assert!(chunk_platform_text("", 10).is_empty());
+        assert_eq!(chunk_platform_text("hello", 10), vec!["hello"]);
+        assert_eq!(chunk_platform_text("hello", 5), vec!["hello"]);
+        assert_eq!(chunk_platform_text("hello", 0), vec!["hello"]);
+        assert!(chunk_platform_text("     ", 2).is_empty());
+        for chunk in chunk_platform_text("héllo wörld", 3) {
+            assert!(chunk.chars().count() <= 3, "{chunk}");
+        }
+    }
+
+    #[test]
+    fn chunk_invariants_hold_for_mixed_content() {
+        let text =
+            "para one with 😀 emoji\n\nsecond para\twith tabs, 中文 and more text ".repeat(4);
+        let chunks = chunk_platform_text(&text, 17);
+        assert!(!chunks.is_empty());
+        assert!(chunks.iter().all(|c| c.chars().count() <= 17));
+        assert!(chunks.iter().all(|c| !c.is_empty()));
+        let normalize = |value: &str| {
+            value
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+        };
+        assert_eq!(normalize(&chunks.join("")), normalize(&text));
+    }
+
+    #[test]
+    fn ledger_claim_is_idempotent_per_platform_and_key() {
+        let ledger = DeliveryLedger::new();
+        assert!(ledger.claim("whatsapp", "wamid.1"));
+        assert!(!ledger.claim("whatsapp", "wamid.1"));
+        assert!(ledger.claim("whatsapp", "wamid.2"));
+        assert!(ledger.claim("msgraph", "wamid.1"));
+        assert_eq!(ledger.len(), 3);
+        assert!(!ledger.claim("", "x"));
+        assert!(!ledger.claim("whatsapp", " "));
+        assert!(ledger.contains("whatsapp", "wamid.1"));
+        assert!(!ledger.contains("whatsapp", "missing"));
+    }
+
+    #[test]
+    fn ledger_records_track_status_transitions() {
+        let ledger = DeliveryLedger::new();
+        ledger
+            .record("whatsapp", "wamid.1", DeliveryStatus::Pending)
+            .unwrap();
+        let record = ledger.get("whatsapp", "wamid.1").unwrap();
+        assert_eq!(record.status, DeliveryStatus::Pending);
+        assert_eq!(record.platform, "whatsapp");
+        assert_eq!(record.idempotency_key, "wamid.1");
+
+        assert!(ledger.update_status("whatsapp", "wamid.1", DeliveryStatus::Delivered));
+        assert_eq!(
+            ledger.get("whatsapp", "wamid.1").unwrap().status,
+            DeliveryStatus::Delivered
+        );
+        assert!(!ledger.update_status("whatsapp", "missing", DeliveryStatus::Failed));
+        assert!(ledger.record("", "x", DeliveryStatus::Pending).is_err());
+        assert!(
+            ledger
+                .record("whatsapp", " ", DeliveryStatus::Pending)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn ledger_evicts_oldest_entries_beyond_capacity() {
+        assert!(DeliveryLedger::with_capacity(0).is_err());
+        let ledger = DeliveryLedger::with_capacity(3).unwrap();
+        assert_eq!(ledger.capacity(), 3);
+        for key in ["a", "b", "c", "d"] {
+            ledger.claim("whatsapp", key);
+        }
+        assert_eq!(ledger.len(), 3);
+        assert!(!ledger.contains("whatsapp", "a"));
+        assert!(ledger.contains("whatsapp", "b"));
+        assert!(ledger.contains("whatsapp", "d"));
+    }
+
+    #[test]
+    fn ledger_touch_keeps_recent_entries_alive() {
+        let ledger = DeliveryLedger::with_capacity(3).unwrap();
+        for key in ["a", "b", "c"] {
+            ledger.claim("whatsapp", key);
+        }
+        assert!(!ledger.claim("whatsapp", "a"));
+        ledger.claim("whatsapp", "d");
+        assert!(ledger.contains("whatsapp", "a"));
+        assert!(!ledger.contains("whatsapp", "b"));
+        assert_eq!(ledger.records().len(), 3);
+    }
+
+    #[test]
+    fn ledger_json_roundtrip_preserves_records() {
+        let ledger = DeliveryLedger::new();
+        ledger.claim("whatsapp", "wamid.1");
+        ledger.update_status("whatsapp", "wamid.1", DeliveryStatus::Delivered);
+        ledger.claim("msgraph", "notif-1");
+
+        let json = ledger.to_json().unwrap();
+        let restored = DeliveryLedger::from_json(&json).unwrap();
+        assert_eq!(restored.records(), ledger.records());
+        assert_eq!(restored.len(), 2);
+        assert!(restored.contains("whatsapp", "wamid.1"));
+        assert_eq!(
+            restored.get("whatsapp", "wamid.1").unwrap().status,
+            DeliveryStatus::Delivered
+        );
+        assert!(DeliveryLedger::from_json("not json").is_err());
+        assert!(DeliveryLedger::from_json_with_capacity(&json, 0).is_err());
+        let tiny = DeliveryLedger::from_json_with_capacity(&json, 1).unwrap();
+        assert_eq!(tiny.len(), 1);
+        assert!(tiny.contains("msgraph", "notif-1"));
+    }
+
+    #[test]
+    fn sniff_media_kind_detects_supported_formats() {
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+        webp.extend_from_slice(b"WEBP");
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+        wav.extend_from_slice(b"WAVE");
+
+        let cases: Vec<(&[u8], MediaKind)> = vec![
+            (
+                &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01],
+                MediaKind::Png,
+            ),
+            (&[0xFF, 0xD8, 0xFF, 0xE0], MediaKind::Jpeg),
+            (b"GIF89a0101", MediaKind::Gif),
+            (b"GIF87a0101", MediaKind::Gif),
+            (&webp, MediaKind::Webp),
+            (b"%PDF-1.7 trailing bytes", MediaKind::Pdf),
+            (b"OggS\x00\x02", MediaKind::Ogg),
+            (b"ID3\x04\x00\x00\x00\x00\x00\x00", MediaKind::Mp3),
+            (&[0xFF, 0xFB, 0x90, 0x00], MediaKind::Mp3),
+            (&wav, MediaKind::Wav),
+            (b"just some text", MediaKind::Unknown),
+            (b"", MediaKind::Unknown),
+            (b"RIFFxxxxOOOO", MediaKind::Unknown),
+            // Broken frame sync (second byte lacks the 11 sync bits).
+            (&[0xFF, 0x01, 0x90, 0x00], MediaKind::Unknown),
+            // Reserved MPEG version bits.
+            (&[0xFF, 0xE8, 0x90, 0x00], MediaKind::Unknown),
+        ];
+        for (bytes, expected) in cases {
+            assert_eq!(sniff_media_kind(bytes), expected, "bytes {bytes:?}");
+        }
+        assert_eq!(MediaKind::Png.mime_type(), "image/png");
+        assert_eq!(MediaKind::Mp3.mime_type(), "audio/mpeg");
+        assert_eq!(MediaKind::Unknown.mime_type(), "application/octet-stream");
+    }
+
+    #[test]
+    fn validate_media_payload_rejects_polyglots_and_oversize() {
+        let png = [0x89_u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        assert!(validate_media_payload(&png, 1024).is_ok());
+
+        let elf = [0x7F_u8, b'E', b'L', b'F', 0x02, 0x01];
+        assert!(validate_media_payload(&elf, 1024).is_err());
+        assert!(validate_media_payload(b"MZ\x90\x00stub", 1024).is_err());
+        assert!(validate_media_payload(b"#!/bin/sh\nrm -rf /\n", 1024).is_err());
+        assert!(validate_media_payload(b"<html><body>evil</body></html>", 1024).is_err());
+        assert!(validate_media_payload(b"<SCRIPT>alert(1)</SCRIPT>", 1024).is_err());
+        assert!(validate_media_payload(b"\x89PNG<html><script>x", 1024).is_err());
+
+        let mut buried = png.to_vec();
+        buried.extend_from_slice(b"....<ScRiPt>....");
+        assert!(validate_media_payload(&buried, 1024).is_err());
+
+        assert!(validate_media_payload(&png, 4).is_err());
+        assert!(validate_media_payload(b"", 1024).is_err());
+    }
+}

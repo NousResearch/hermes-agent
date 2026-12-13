@@ -400,6 +400,69 @@ class TestExecReadSafety:
         # Diagnostic surfaced — the user can act on it.
         assert "No such file or directory" in str(excinfo.value)
 
+    @pytest.mark.asyncio
+    async def test_container_cmd_uses_posix_separators_on_windows_path(
+        self, tmp_path, monkeypatch
+    ):
+        """#168963: WindowsPath.str() yields backslashes; the sandbox is POSIX,
+        so the exec-read command and errors must use as_posix()."""
+        from pathlib import PureWindowsPath
+
+        isrc = _reload(monkeypatch, tmp_path / "hermes")
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        captured = {}
+
+        def fake_execute(cmd, **kw):
+            captured["cmd"] = cmd
+            return {"returncode": 0, "output": base64.b64encode(PNG).decode()}
+
+        # Force the WindowsPath.str() backslash behaviour on every host OS.
+        win_path = PureWindowsPath("/hermes/Indy/Input/test image.jpg")
+        assert "\\" in str(win_path)
+
+        with patch("tools.image_source._get_active_env",
+                   return_value=SimpleNamespace(execute=fake_execute)):
+            res = await isrc._resolve_container_fallback(
+                win_path, isrc.ResolveContext(task_id="t1"), str(win_path))
+
+        assert res.origin == "container"
+        assert res.data == PNG
+        assert "set -o pipefail" in captured["cmd"]
+        assert "/hermes/Indy/Input/test image.jpg" in captured["cmd"]
+        assert "\\" not in captured["cmd"].replace("\\n", "")
+
+    @pytest.mark.asyncio
+    async def test_container_missing_file_is_source_not_found_not_not_an_image(
+        self, tmp_path, monkeypatch
+    ):
+        """#168963: without pipefail, head's missing-file failure is masked by
+        tr's exit 0 and empty stdout becomes NotAnImage. With pipefail the
+        non-zero pipeline rc surfaces as SourceNotFound."""
+        from pathlib import PureWindowsPath
+
+        isrc = _reload(monkeypatch, tmp_path / "hermes")
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        win_path = PureWindowsPath("/hermes/Indy/Input/missing.jpg")
+
+        def fake_execute(cmd, **kw):
+            assert "set -o pipefail" in cmd
+            assert "/hermes/Indy/Input/missing.jpg" in cmd
+            return {
+                "returncode": 1,
+                "output": "sh: 1: cannot open /hermes/Indy/Input/missing.jpg: No such file",
+            }
+
+        with patch("tools.image_source._get_active_env",
+                   return_value=SimpleNamespace(execute=fake_execute)):
+            with pytest.raises(isrc.SourceNotFound) as excinfo:
+                await isrc._resolve_container_fallback(
+                    win_path, isrc.ResolveContext(task_id="t1"), str(win_path))
+
+        msg = str(excinfo.value)
+        assert "No such file" in msg
+        assert "/hermes/Indy/Input/missing.jpg" in msg
+        assert "\\" not in msg
+
 
 class TestSvgNormalization:
     """SVG resolves end-to-end: the resolver passes it through as

@@ -428,8 +428,9 @@ def display_slots(pairs: Sequence[tuple[str, _StoredRow]]) -> list[tuple[int, tu
 
 def dedupe_display(pairs: Sequence[tuple[str, _StoredRow]], *, drop_removed: bool = True,
                    first_ids: Optional[dict[int, int]] = None,
-                   sort_positions: Optional[dict[int, int]] = None) -> list[tuple[str, _StoredRow]]:
-    """Generations collapsed by display identity (``SessionMessagesMixin._dedupe_display_generations``): rows in id order in, each logical message once out (live row preferred, then newest, ordered by its first row). With ``drop_removed`` the input holds every visibility, a message whose newest copy was removed by a rewind or a replacement is left out and a later copy of a compacted tool result is not shown; without it every given row counts. ``first_ids`` gets each kept row's id -> its message's first durable row id, a removed copy's included."""
+                   sort_positions: Optional[dict[int, int]] = None,
+                   members: Optional[dict[Any, list[int]]] = None) -> list[tuple[str, _StoredRow]]:
+    """Generations collapsed by display identity (``SessionMessagesMixin._dedupe_display_generations``): rows in id order in, each logical message once out (live row preferred, then newest, ordered by its first row). With ``drop_removed`` the input holds every visibility, a message whose newest copy was removed by a rewind or a replacement is left out and a later copy of a compacted tool result is not shown; without it every given row counts. ``first_ids`` gets each kept row's id -> its message's first durable row id, a removed copy's included. ``members`` gets, per logical message, the ids of every row folded into it."""
     seen: dict[tuple[Any, ...], tuple[str, _StoredRow]] = {}
     first_id: dict[tuple[Any, ...], int] = {}
     first_by_uid: dict[str, tuple[Any, ...]] = {}
@@ -450,6 +451,8 @@ def dedupe_display(pairs: Sequence[tuple[str, _StoredRow]], *, drop_removed: boo
         if _model_only(row) or row.id in later:
             continue
         key = _fold_summary_carrier(row, _display_key(row), first_by_uid)
+        if members is not None:
+            members.setdefault(key, []).append(row.id)
         current = seen.get(key)
         if current is None or _rank(row) > _rank(current[1]):
             seen[key] = (sid, row)

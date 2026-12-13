@@ -55,7 +55,7 @@ export function isAllProfilesSessionListRequest(method: string | undefined, path
  *  edit reads `/mutation-snapshot` before its PATCH; both must reach the backend that
  *  owns the row, or the revision fence compares against the wrong store (#138905). */
 export function isRemoteSessionRequestPath(pathname: string): boolean {
-  return /^\/api\/sessions\/[^/]+(?:\/(?:messages|messages\/around|messages\/\d+|mutation-snapshot|timeline))?$/.test(
+  return /^\/api\/sessions\/[^/]+(?:\/(?:messages|messages\/around|messages\/\d+|messages\/search|messages\/match|mutation-snapshot|timeline))?$/.test(
     pathname
   )
 }

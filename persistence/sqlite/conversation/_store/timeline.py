@@ -121,14 +121,24 @@ _DEDUPE_COLUMNS = ("id, session_id, role, content, timestamp, tool_call_id, tool
                    f"CASE WHEN display_kind = '{STEER_DISPLAY_KIND}' THEN api_content END AS api_content")
 
 
-def _lineage_display_rows(db, lineage, *, users_only=False):
+def _lineage_display_rows(db, lineage, *, users_only=False, members=None):
     """A rotated lineage's display rows, deduped exactly as the /messages lineage read dedupes them, each with
     its message's first durable row id (the cursor no compaction or rotation moves). Per-segment
-    ``display_order`` is not comparable across segments, so the single-segment SQL cannot serve a lineage."""
+    ``display_order`` is not comparable across segments, so the single-segment SQL cannot serve a lineage.
+    *members* gets each logical message's folded row ids (``_dedupe_display_generations``)."""
     first_ids = {}
     sql = _lineage_rows_sql(_DEDUPE_COLUMNS, lineage, _DISPLAY_ACTIVE_CLAUSE + (" AND role = 'user'" if users_only else ""))
-    rows = _dedupe_display_generations(db, _display_set(db, sql, lineage), drop_removed=True, first_ids=first_ids)
+    rows = _dedupe_display_generations(db, _display_set(db, sql, lineage), drop_removed=True, first_ids=first_ids,
+                                       members=members)
     return [(row, first_ids.get(row["id"], row["id"])) for row in rows]
+
+
+def _display_copies(db, lineage):
+    """``[(shown row, ids of every stored row folded into it)]`` in display order."""
+    members = {}
+    shown = [row for row, _ in _lineage_display_rows(db, lineage, members=members)]
+    copies = {row_id: ids for ids in members.values() for row_id in ids}
+    return [(row, tuple(copies.get(row["id"], (row["id"],)))) for row in shown]
 
 
 def _row_preview(db, row):
@@ -151,9 +161,11 @@ def _lineage_read(db, session_id, read):
         return (read(lineage),) if len(lineage) > 1 else None
 
 
-def _lineage_prompt_page(db, lineage, row_id, limit, tool_preview_chars=None, extra_whole_tool_names=frozenset()):
+def _lineage_prompt_page(db, lineage, row_id, limit, tool_preview_chars=None, extra_whole_tool_names=frozenset(),
+                         *, match=False):
     """``(rows, offset, total)`` of the lineage display set from prompt *row_id*, else None. Offsets index the
-    same list /messages pages with ``include_compacted``; full payloads are read for the page only.
+    same list /messages pages with ``include_compacted``; full payloads are read for the page only. *match*
+    anchors at the displayed message any stored copy *row_id* was folded into, prompt or not.
 
     The page is good when the payload read finds every row the list selected. A rewrite committing in
     between can remove some: then the list is read again. An append only adds rows, so it never costs a
@@ -163,10 +175,17 @@ def _lineage_prompt_page(db, lineage, row_id, limit, tool_preview_chars=None, ex
     rest; the anchor gone answers None."""
     shown, at, ids, full = [], 0, [], {}
     for _ in range(_STABLE_READS):
-        shown = [row for row, _ in _lineage_display_rows(db, lineage)]
-        at = next((i for i, row in enumerate(shown) if row["id"] == row_id), None)
-        if at is None or shown[at]["role"] != "user" or not _row_preview(db, shown[at]):
-            return None
+        if match:
+            listed = _display_copies(db, lineage)
+            shown = [row for row, _ in listed]
+            at = next((i for i, (_, copies) in enumerate(listed) if row_id in copies), None)
+            if at is None:
+                return None
+        else:
+            shown = [row for row, _ in _lineage_display_rows(db, lineage)]
+            at = next((i for i, row in enumerate(shown) if row["id"] == row_id), None)
+            if at is None or shown[at]["role"] != "user" or not _row_preview(db, shown[at]):
+                return None
         ids = [row["id"] for row in shown[at:at + limit]]
         with db._read_ctx() as conn:
             full = {row["id"]: row for row in (conn.execute(
@@ -214,6 +233,10 @@ def get_session_messages_around(
         if found is None:
             return None
         rows, offset, total = found
+    return _display_page(db, rows, row_id, limit, offset, total)
+
+
+def _display_page(db, rows, row_id, limit, offset, total):
     messages = [_row_to_message_dict(db, row, warn_context="timeline jump", summary_flag=True) for row in rows]
     return {"messages": messages, "pagination": {
         "row_id": row_id, "limit": limit, "returned": len(messages), "order": "oldest",
@@ -221,6 +244,27 @@ def get_session_messages_around(
         "has_older": offset > 0,
         "has_newer": offset + len(messages) < total,
     }}
+
+
+def get_display_copies(db, session_id):
+    """The resume lineage's displayed messages in display order, each as ``(shown row id, ids of every stored
+    row folded into it)``: ids only, from one display-set read."""
+    with db.transcript_read_snapshot():
+        listed = _display_copies(db, _resume_lineage_ids(db, session_id))
+    return [(row["id"], copies) for row, copies in listed]
+
+
+def get_session_match_page(db, session_id, row_id, *, limit=120, tool_preview_chars=None,
+                           extra_whole_tool_names=frozenset()):
+    """At most *limit* display rows starting at the displayed message stored row *row_id* was folded into (any
+    copy, any segment of the resume lineage), else None. ``row_id`` in the pagination is the shown row."""
+    with db.transcript_read_snapshot():
+        page = _lineage_prompt_page(db, _resume_lineage_ids(db, session_id), row_id, limit, tool_preview_chars,
+                                    extra_whole_tool_names, match=True)
+    if page is None:
+        return None
+    rows, offset, total = page
+    return _display_page(db, rows, rows[0]["id"], limit, offset, total)
 
 
 def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names):

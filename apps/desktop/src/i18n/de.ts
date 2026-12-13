@@ -1,6 +1,7 @@
 // health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
+import { conversationSearchCopy } from './conversation-search'
 import { deApproval } from './de_approval'
 import { deBoot } from './de_boot'
 import { deClarify } from './de_clarify'
@@ -73,6 +74,7 @@ export const deOverrides = {
     lookupFailed: "Diese Gruppe konnte auf dem Gateway nicht gefunden werden. Versuche es erneut.",
     missing: 'Dieser Gruppenchat existiert nicht mehr.'
   },
+  conversationSearch: conversationSearchCopy['de'],
   sharedMetrics: deSharedMetrics,
   inbox: deInbox,
   firstRun: deFirstRun,

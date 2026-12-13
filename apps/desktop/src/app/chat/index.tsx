@@ -395,6 +395,8 @@ export function ChatRuntimeBoundary({
   const transcriptWindow = useMemo(
     () => ({
       olderAvailable,
+      searchAvailable: !suppressMessages,
+      searchOwner: tailProfile ?? null,
       expandWindow,
       expandNewerWindow: revealNewer,
       revealRow,
@@ -408,6 +410,8 @@ export function ChatRuntimeBoundary({
     [
       expandWindow,
       olderAvailable,
+      suppressMessages,
+      tailProfile,
       revealNewer,
       revealRow,
       returnToLatest,
@@ -710,25 +714,6 @@ const ChatViewContent = memo(function ChatViewContent({
     >
       <Backdrop />
       <ChatIdentityChip />
-      {/* Tiles get their chrome from the layout zone (chip strip); the modal
-          prompt overlays stay active-session-scoped in the primary surface. */}
-      {isPrimary && (
-        <ChatHeader
-          activeSessionId={activeSessionId}
-          isRoutedSessionView={isRoutedSessionView}
-          onDeleteSelectedSession={onDeleteSelectedSession}
-          onToggleSelectedPin={onToggleSelectedPin}
-          selectedSessionId={selectedSessionId}
-        />
-      )}
-
-      {/* Profile switch status (rail picks, bot wakes, paint-first sync). In
-          flow above the thread — never over it — and primary-only: a switch
-          re-homes the primary surface; a tile keeps showing its own session. */}
-      {isPrimary && (
-        <ChatSwitchIndicator failure={profileSwitchFailure} syncing={hydrationSyncProfile} target={switchTarget} />
-      )}
-
       {/* Mounted for the primary AND every tile, each scoped to its own session
           so a tiled/background session's blocking prompt surfaces instead of
           stalling to timeout. Sessionless prompts render in the window shell. */}
@@ -743,6 +728,24 @@ const ChatViewContent = memo(function ChatViewContent({
         routeOwner={routeOwnerForPrimarySession(isPrimary, selectedSessionId, location)}
         suppressMessages={routeSessionMismatch}
       >
+        {/* Tiles get their chrome from the layout zone (chip strip); the modal
+            prompt overlays stay active-session-scoped in the primary surface. */}
+        {isPrimary && (
+          <ChatHeader
+            activeSessionId={activeSessionId}
+            isRoutedSessionView={isRoutedSessionView}
+            onDeleteSelectedSession={onDeleteSelectedSession}
+            onToggleSelectedPin={onToggleSelectedPin}
+            selectedSessionId={selectedSessionId}
+          />
+        )}
+
+        {/* Profile switch status (rail picks, bot wakes, paint-first sync). In
+            flow above the thread — never over it — and primary-only: a switch
+            re-homes the primary surface; a tile keeps showing its own session. */}
+        {isPrimary && (
+          <ChatSwitchIndicator failure={profileSwitchFailure} syncing={hydrationSyncProfile} target={switchTarget} />
+        )}
         <div
           className="relative min-h-0 max-w-full flex-1 overflow-hidden bg-(--ui-chat-surface-background) contain-[layout_paint]"
           data-intro-holding={introHoldsThread ? '' : undefined}

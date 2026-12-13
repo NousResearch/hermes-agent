@@ -1,3 +1,4 @@
+import { conversationSearchCopy } from './conversation-search'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introZhHant } from './intro-zh-hant'
 import { portalComposerCopy } from './portal-composer-copy'
@@ -60,6 +61,7 @@ export const zhHantOverrides = {
     hideAgentName: '隱藏代理名稱',
     showAgentName: '顯示代理名稱'
   },
+  conversationSearch: conversationSearchCopy['zh-hant'],
 
   catalog: {
     searchCategories: '搜尋分類',

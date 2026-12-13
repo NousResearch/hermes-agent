@@ -203,6 +203,22 @@ def test_read_prompt_page_starts_at_a_displayed_prompt(backend, scope_a):
     assert repo.read_prompt_page(OTHER, ids[0]) is None
 
 
+def test_read_match_page_starts_at_the_shown_copy_of_any_displayed_row(backend, scope_a):
+    ids = dialogue(backend, scope_a)
+    repo = backend.open(scope_a).messages
+    # The new generation re-writes every row: each original is archived beside its live copy.
+    repo.compact(S, [msg(r.content, i, r.role) for i, r in enumerate(repo.read_transcript(S))])
+    live = {r.content: r.id for r in repo.read_transcript(S)}
+    listed = repo.read_display_copies(S)
+    shown = [copies[0] for copies in listed]
+    assert live["a2"] in shown and ids[3] in listed[shown.index(live["a2"])]
+    page = repo.read_match_page(S, ids[3], limit=2)  # the archived original of an assistant row, no prompt
+    assert page.row_id == page.messages[0].id == live["a2"]
+    assert (page.returned, page.offset, page.total) == (2, shown.index(live["a2"]), len(listed))
+    assert repo.read_match_page(OTHER, ids[0]) is None
+    assert repo.read_match_page(S, MessageId(999_999)) is None
+
+
 def test_resolve_active_row_id_follows_a_compaction_clone(backend, scope_a):
     ids = dialogue(backend, scope_a)
     repo = backend.open(scope_a).messages

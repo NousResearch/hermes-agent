@@ -1339,6 +1339,22 @@ class MessageRepository(Protocol):
         """At most ``limit`` display rows starting at the human prompt ``row_id``; ``None`` when that row is not a displayed prompt."""
         ...
 
+    def read_match_page(
+        self,
+        session_id: SessionId,
+        row_id: MessageId,
+        *,
+        limit: int = 120,
+        tool_preview_chars: Optional[int] = None,
+        extra_whole_tool_names: frozenset[str] = frozenset(),
+    ) -> Optional[PromptPage]:
+        """At most ``limit`` display rows of ``session_id``'s resume lineage starting at the displayed message stored row ``row_id`` is a copy of (a compaction-archived original or its live copy, prompt or not); the page's ``row_id`` is the shown row. ``None`` when no displayed message holds that row."""
+        ...
+
+    def read_display_copies(self, session_id: SessionId) -> tuple[tuple[MessageId, ...], ...]:
+        """The displayed messages of ``session_id``'s resume lineage in display order, each as the shown row's id followed by the ids of the other stored rows folded into it (compaction copies). Ids only."""
+        ...
+
     def read_display_message(
         self,
         session_id: SessionId,

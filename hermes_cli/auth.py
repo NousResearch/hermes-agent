@@ -2306,8 +2306,8 @@ def _logout_default_provider_from_config() -> Optional[str]:
     """Fallback logout target when auth.json has no active provider but config.yaml still selects an
     OAuth provider (e.g. openai-codex) — otherwise logout said "No provider is currently logged in"
     and never reset model.provider."""
-    provider = _get_config_provider()
-    flow = OAUTH_PROVIDER_FLOWS.get(provider or "")
+    provider = _get_config_provider() or ""
+    flow = OAUTH_PROVIDER_FLOWS.get(provider)
     profile = _credential_profile(provider)
     return provider if (flow and flow.logout_from_config) or (profile and profile.oauth_base_url) else None
 

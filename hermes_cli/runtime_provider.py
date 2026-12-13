@@ -854,7 +854,7 @@ def choose_pool_key(pool: Optional[CredentialPool], provider: str, *, model: Opt
     elif mode == "choose":
         entry = pool.choose(model=model, as_called=as_called, **where)
     elif mode == "prepare":
-        entry = pool.prepare_pick(model=model)
+        entry = pool.choose(model=model, refresh=True)
     else:
         entry = pool.peek(model=model, **where)
     if entry is None:

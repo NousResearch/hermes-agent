@@ -257,6 +257,58 @@ async def _on_transcript_pool(fn: Callable, *args, **kwargs):
         _TRANSCRIPT_POOL, functools.partial(context.run, fn, *args, **kwargs))
 
 
+# Host-local opt-in: keep the existing request executor as the concurrency bound,
+# but let long SQLite fetches contend for a private GIL, not the agent's.
+_IS_HISTORY_CHILD = False
+
+
+def _isolated_history_home(profile):
+    if _IS_HISTORY_CHILD or profile != "default":
+        return None
+    from hermes_constants import get_hermes_home
+    home = Path(get_hermes_home()).resolve()
+    if not (home / ".isolated-history").is_file():
+        return None
+    if _serving_profile(profile) != "default" or Path(_history_profile_home(profile)).resolve() != home:
+        return None
+    return home
+
+
+def _history_subprocess(home, route, params):
+    import json
+    import subprocess
+    import sys
+    # Run the same read-only handlers, including their profile checks. Parameters
+    # go over stdin, never into the command line. Preserve the installed runtime.
+    program = """
+import sys, json, asyncio, contextlib
+with contextlib.redirect_stdout(sys.stderr):
+    paths, home, route, params = json.load(sys.stdin.buffer)
+    sys.path[:] = paths
+    from hermes_cli.web_routers import sessions as s
+    from hermes_constants import get_hermes_home
+    if str(get_hermes_home().resolve()) != home or str(s._isolated_history_home('default')) != home:
+        raise RuntimeError('Profile mismatch')
+    s._IS_HISTORY_CHILD = True
+    handler = {'messages': s.get_session_messages, 'timeline': s.get_session_timeline}[route]
+    try:
+        result = [200, asyncio.run(handler(**params))]
+    except s.HTTPException as error:
+        result = [error.status_code, error.detail]
+json.dump(result, sys.stdout, ensure_ascii=True, separators=(',', ':'))
+"""
+    try:
+        payload = json.dumps([[str(p) for p in sys.path if p and Path(p).is_absolute()], str(home), route, params])
+        proc = subprocess.run([sys.executable, '-I', '-B', '-c', program], input=payload.encode(),
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=24, check=True)
+        status, result = json.loads(proc.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail='History reader unavailable: ' + type(exc).__name__) from None
+    if status != 200:
+        raise HTTPException(status_code=status, detail=result)
+    return result
+
+
 def _serving_profile(profile: Optional[str]) -> str:
     """The profile name rows are stamped with: the requested one, else the
     serving process's own — so default-profile rows never circulate unowned."""
@@ -979,6 +1031,12 @@ async def get_session_messages(
     include_compacted: bool = Query(False), inline_images: bool = Query(True),
     tool_preview_chars: _ToolPreviewChars = None,
     before_cursor: Optional[str] = None):
+    home = _isolated_history_home(profile)
+    if home is not None:
+        return await _on_transcript_pool(_history_subprocess, home, "messages", dict(
+            session_id=session_id, profile=profile, limit=limit, offset=offset, order=order,
+            include_compacted=include_compacted, inline_images=inline_images,
+            tool_preview_chars=tool_preview_chars, before_cursor=before_cursor))
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
@@ -1067,6 +1125,10 @@ async def get_session_timeline(
     ``next_cursor`` is a stable logical first-row id; pass it as ``after_row_id``.
     Entry ``row_id`` addresses the current representative for /messages/around.
     """
+    home = _isolated_history_home(profile)
+    if home is not None:
+        return await _on_transcript_pool(_history_subprocess, home, "timeline", dict(
+            session_id=session_id, profile=profile, limit=limit, after_row_id=after_row_id))
     owner = _serving_profile(profile)
 
     def _read(store):

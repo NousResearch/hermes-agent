@@ -469,3 +469,37 @@ def test_rotated_lineage_lists_the_request_once_and_jumps_like_messages_with_ste
     jump = client.get(f"/api/sessions/timeline-tip/messages/around?row_id={entries[1]['row_id']}&limit=4").json()
     assert (jump["pagination"]["offset"], jump["pagination"]["total"]) == (at, len(ids))
     assert [m["id"] for m in jump["messages"]] == ids[at:at + 4]
+
+
+@pytest.mark.parametrize("endpoint", ["messages?order=latest&limit=1&include_compacted=true", "timeline?limit=1"])
+def test_isolated_default_history_matches_inline(timeline_store, monkeypatch, endpoint):
+    from hermes_cli.web_routers import sessions
+    db, client, home = timeline_store
+    _append_batch(db, "timeline-root", [
+        {"role": "user", "content": "first"}, {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": "second — 日本語"},
+    ])
+    url = f"/api/sessions/timeline-root/{endpoint}&profile=default"
+    original = client.get(url)
+    assert original.status_code == 200
+    assert sessions._isolated_history_home("default") is None
+    (home / ".isolated-history").touch()
+    assert sessions._isolated_history_home(None) is None
+    assert sessions._isolated_history_home("other") is None
+    assert sessions._isolated_history_home("default") == home.resolve()
+    isolated = client.get(url)
+    assert isolated.status_code == 200, isolated.text
+    assert isolated.json() == original.json()
+    assert client.get(url.replace("timeline-root", "not-present")).status_code == 404
+
+
+def test_isolated_history_timeout_does_not_retry_in_process(timeline_store, monkeypatch):
+    import subprocess
+    _, client, home = timeline_store
+    (home / ".isolated-history").touch()
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired("reader", kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    assert client.get("/api/sessions/timeline-root/messages?profile=default").status_code == 503

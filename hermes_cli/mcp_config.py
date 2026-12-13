@@ -1092,6 +1092,7 @@ def cmd_mcp_list(args=None):
                 "enabled": mcp_server_enabled(cfg),
             }
             for name, cfg in servers.items()
+            if isinstance(cfg, dict)
         ]
         print(json.dumps(rows, indent=2))
         return

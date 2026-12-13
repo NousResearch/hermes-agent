@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 from gateway import channel_directory
 from hermes_cli import mcp_config
@@ -48,3 +49,21 @@ def test_mcp_list_reports_non_mapping_server_entries(monkeypatch, capsys):
     assert "broken" in output
     assert "invalid" in output
     assert "working" in output
+
+
+def test_mcp_list_json_skips_non_mapping_server_entries(monkeypatch, capsys):
+    monkeypatch.setattr(
+        mcp_config,
+        "_get_mcp_servers",
+        lambda: {
+            "broken": ["legacy-value"],
+            "empty": None,
+            "working": {"command": "node"},
+        },
+    )
+
+    mcp_config.cmd_mcp_list(SimpleNamespace(as_json=True))
+
+    assert json.loads(capsys.readouterr().out) == [
+        {"name": "working", "transport": "stdio", "target": "node", "enabled": True}
+    ]

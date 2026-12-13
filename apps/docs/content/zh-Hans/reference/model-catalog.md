@@ -55,7 +55,8 @@ https://hermes-agent.nousresearch.com/docs/api/model-catalog.json
 
 | 时机 | 行为 |
 |---|---|
-| `/model` 或 `hermes model` | 若磁盘缓存已过期则重新获取，否则使用缓存 |
+| 未打开选择器 | 不发起网络请求，不按定时器刷新 |
+| `/model` 或 `hermes model` | 先显示已保存的列表；若磁盘缓存已过期，发送一次条件请求（`If-None-Match`）：`304` 保留列表，`200` 替换列表 |
 | 磁盘缓存新鲜（< TTL） | 不发起网络请求 |
 | 网络故障且有缓存 | 静默回退到缓存，输出一行日志 |
 | 网络故障且无缓存 | 静默回退到仓库内置快照 |

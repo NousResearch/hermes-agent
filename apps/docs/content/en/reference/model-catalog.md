@@ -58,14 +58,16 @@ Field notes:
 
 | When | What happens |
 |---|---|
-| `/model` or `hermes model` | Fetches if disk cache is stale, else uses cache |
-| Gateway running | Background refresh every `ttl_minutes` (default 20), so the picker never lags the published manifest by more than one window |
-| Disk cache fresh (< TTL) | No network hit |
-| Network failure with cache | Silent fallback to cache, one log line |
+| No picker open | No network hit. Nothing refreshes the catalog on a timer |
+| Picker opened, disk cache fresh (younger than `ttl_minutes`, default 20) | No network hit |
+| Picker opened, disk cache stale | The saved list shows at once and one conditional request (`If-None-Match`) asks whether it changed. A `304` keeps the list and restarts the TTL; a `200` replaces it |
+| A replaced list lands while a picker is open | The TUI and Desktop pickers update in place and keep the highlighted model. The classic CLI `/model` waits up to 1.5 s for the answer before it draws. Messaging pickers (Telegram, Discord, Slack) show the new list on the next open |
+| `/model --refresh`, `hermes model --refresh`, **Refresh models** | Revalidates the manifest now and re-probes every provider |
+| Network failure with cache | Silent fallback to cache, one log line; that URL is not retried for 5 minutes |
 | Network failure, no cache | Silent fallback to in-repo snapshot |
 | Manifest fails schema validation | Treated as unreachable |
 
-Cache location: `~/.hermes/cache/model_catalog.json`.
+Cache location: `~/.hermes/cache/model_catalog.json`, with the ETag and last-confirmed time in `model_catalog.validator.json` beside it.
 
 ### Per-provider model lists in the GUI picker
 
@@ -81,7 +83,7 @@ model_catalog:
   providers: {}
 ```
 
-Set `enabled: false` to disable remote fetch entirely and always use the in-repo snapshot (this also disables the gateway's background refresh). `ttl_minutes` sets both the cache lifetime and the gateway refresh cadence; the legacy `ttl_hours` key is still honoured if you set it explicitly.
+Set `enabled: false` to disable remote fetch entirely and always use the in-repo snapshot. `ttl_minutes` sets how long a fetched or confirmed copy counts as fresh; the legacy `ttl_hours` key is still honoured if you set it explicitly.
 
 ### Per-provider override URLs
 

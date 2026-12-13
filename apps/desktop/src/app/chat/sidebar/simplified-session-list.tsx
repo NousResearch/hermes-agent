@@ -1,5 +1,6 @@
 import { PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove } from '@dnd-kit/sortable'
+import { compactNumber } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import {
   Fragment,
@@ -42,6 +43,7 @@ import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
+import { $sidebarRowMeta } from '@/store/layout'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
@@ -52,6 +54,7 @@ import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { sessionCostUsd } from '@/store/sidebar-archive'
 import { recordMessagingSourceTooltipShown } from '@/store/sidebar-messaging'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
@@ -482,6 +485,16 @@ function SessionRowTrailingMeta({
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
   const profile = showAgent && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
   const messagingSource = messagingSessionSource(row.source)
+  // The row readouts the classic row offers (`session-row.tsx`): tokens and spend, switched on
+  // through the filter menu's Show group. Below a cent the row says nothing — "$0.00" reads as a
+  // bug, not as a cheap chat — and tokens stay hidden at 0.
+  const rowMeta = useStore($sidebarRowMeta)
+  const totalTokens = (row.input_tokens ?? 0) + (row.output_tokens ?? 0)
+  const cost = sessionCostUsd(row)
+  const figures = [
+    rowMeta.includes('tokens') && totalTokens > 0 ? compactNumber(totalTokens) : null,
+    rowMeta.includes('cost') && cost >= 0.01 ? `$${cost.toFixed(2)}` : null
+  ].filter(Boolean) as string[]
   const label = (
     <PortalTypeLabel
       align="end"
@@ -508,6 +521,21 @@ function SessionRowTrailingMeta({
       )}
       {!showAgent && pinned && <span aria-label={t.sidebar.pinned} className="sr-only" role="img" />}
       {messagingSource && <SessionSourceBadge source={messagingSource} />}
+      {!live && figures.length > 0 && (
+        <>
+          <span
+            aria-label={figures.join(' · ')}
+            className="portal-session-meta-figures"
+            data-slot="session-meta-figures"
+            style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}
+          >
+            {figures.join(' · ')}
+          </span>
+          <span aria-hidden="true" className="portal-session-meta-sep">
+            ·
+          </span>
+        </>
+      )}
       {live ? (
         label
       ) : (

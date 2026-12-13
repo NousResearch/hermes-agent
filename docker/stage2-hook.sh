@@ -201,11 +201,21 @@ if [ -n "${HERMES_UID:-}" ] && validate_uid_gid "$HERMES_UID" && [ "$HERMES_UID"
     remap_hermes_uid "$HERMES_UID"
 fi
 reown_build_uid_files
-if [ -n "${HERMES_GID:-}" ] && validate_uid_gid "$HERMES_GID" && [ "$HERMES_GID" != "$(/usr/bin/id -g hermes)" ]; then
-    echo "[stage2] Changing hermes GID to $HERMES_GID"
-    # -o allows non-unique GID (e.g. macOS GID 20 "staff" may already
-    # exist as "dialout" in the Debian-based container image).
-    groupmod -o -g "$HERMES_GID" hermes 2>/dev/null || true
+if [ -n "${HERMES_GID:-}" ] && validate_uid_gid "$HERMES_GID"; then
+    # A previous remap may have updated passwd but not the named group.
+    current_gid=$(getent group hermes | cut -d: -f3)
+    if [ "$current_gid" != "$HERMES_GID" ]; then
+        echo "[stage2] Changing hermes GID to $HERMES_GID"
+        # -o permits host GIDs already assigned in the container image.
+        if [ -n "$current_gid" ]; then
+            groupmod -o -g "$HERMES_GID" hermes || exit 1
+        else
+            groupadd -o -g "$HERMES_GID" hermes || exit 1
+        fi
+    fi
+    if [ "$(/usr/bin/id -g hermes)" != "$HERMES_GID" ]; then
+        usermod -g hermes hermes || exit 1
+    fi
 fi
 
 # --- Docker socket group membership (docker-in-docker / DooD) ---

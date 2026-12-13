@@ -120,6 +120,35 @@ def test_task_on_scoped_board_inherits_project(client, project):
         conn.close()
 
 
+def test_pathless_worktree_task_with_project_is_accepted(client, project):
+    r = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "project anchors it", "workspace_kind": "worktree", "project_id": project["id"]},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["task"]["workspace_path"].startswith(project["primary_path"])
+
+
+def test_pathless_worktree_task_on_scoped_board_is_accepted(client, project):
+    client.post(
+        "/api/plugins/kanban/boards",
+        json={"slug": "widget", "name": "Widget", "project_id": project["id"]},
+    )
+    r = client.post(
+        "/api/plugins/kanban/tasks?board=widget",
+        json={"title": "board project anchors it", "workspace_kind": "worktree"},
+    )
+    assert r.status_code == 200, r.text
+
+
+def test_pathless_worktree_task_with_unknown_project_is_422(client):
+    r = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "dangling project", "workspace_kind": "worktree", "project_id": "p_nope"},
+    )
+    assert r.status_code == 422, r.text
+
+
 @pytest.fixture
 def other_agent_project(kanban_home, tmp_path):
     """A project that lives only in a second agent's (``research``) projects.db."""

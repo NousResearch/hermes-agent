@@ -777,6 +777,37 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
     return requested, branch_name
 
 
+def worktree_request_problem(
+    conn: sqlite3.Connection, *, workspace_kind: Optional[str], workspace_path: Optional[str],
+    project_id: Optional[str], board: Optional[str],
+) -> Optional[str]:
+    """Why a ``create_task`` request would mint a worktree task the dispatcher can never spawn.
+
+    ``None`` when it can run. Mirrors ``create_task``'s resolution (project link, then the board's
+    ``default_workdir``) so a project or board that supplies the anchor is never refused. Only
+    request-shape problems are reported; whether the anchor is a git repo is checked at dispatch.
+    """
+    board_project_id, project_owner = _kb.board_project_link(_kb._board_meta_for, board)
+    if project_id is None and workspace_kind != "scratch":
+        project_id = board_project_id
+    _, _, project_repo, kind = _kb._resolve_project_link(
+        conn, project_id, None, workspace_kind or "scratch", workspace_path,
+        owner=project_owner if project_id and project_id == board_project_id else None)
+    if kind != "worktree" or project_repo:
+        return None
+    requested = (workspace_path or "").strip()
+    if requested:
+        if Path(requested).expanduser().is_absolute():
+            return None
+        return f"workspace_path {requested!r} must be absolute for a worktree workspace"
+    if (_kb._board_meta_for(board).get("default_workdir") or "").strip():
+        return None
+    return (
+        "workspace_kind='worktree' requires a workspace_path, a project, or a default_workdir "
+        "set on the board"
+    )
+
+
 def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
     """Resolve (and create if needed) the workspace for a task.
 

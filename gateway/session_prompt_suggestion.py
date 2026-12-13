@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from agent.prompt_suggestion import predict, take_capture
+from agent.prompt_suggestion import note_published, predict, take_capture
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ def offer_after_idle(authority, ref, live) -> None:
             try:
                 text = capture.context.copy().run(predict, capture)
                 if text:
-                    publish_suggestion(authority, ref.session_id, live, anchor, text)
+                    publish_suggestion(authority, ref.session_id, live, anchor, text, capture)
             except Exception:  # health: allow BLE001 -- best effort on a daemon thread
                 logger.warning("prompt suggestion for %s failed", ref.session_id, exc_info=True)
 
@@ -53,12 +53,16 @@ def offer_after_idle(authority, ref, live) -> None:
         logger.warning("prompt suggestion for %s not started", ref.session_id, exc_info=True)
 
 
-def publish_suggestion(authority, session_id, live, anchor, text) -> bool:
+def publish_suggestion(authority, session_id, live, anchor, text, capture=None) -> bool:
     """Publish ``text`` for the turn ``anchor`` names, only while the session is still idle on that
     turn: it is still the last settled turn (the next claim voids ``settled_turn``, so nothing has
-    been claimed since) and the session was not retired."""
+    been claimed since) and the session was not retired. A published one is recorded on the
+    agent under the same lock, before any next turn can start, to score it against that turn."""
     with live.event_stream.lock:
         if authority.sessions.get(session_id) is not live or live.event_stream.settled_turn is not anchor:
             return False
-        return bool(live.event_stream.publish(
+        published = bool(live.event_stream.publish(
             session_id, {"text": text, "turn_id": anchor[1].turn_id}, event_type="prompt.suggestion"))
+        if published and capture is not None:
+            note_published(capture, text)
+        return published

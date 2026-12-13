@@ -142,7 +142,32 @@ def _build_fork(parent: Any, capture: SideQuestionCapture) -> Any:
     return fork
 
 
-def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit) -> Any:
+# Responses models on api.openai.com that take a ``configuration_update`` input item: an effort
+# change after the replayed prefix that leaves it, and the request-level ``reasoning``, untouched.
+# Changing ``reasoning.effort`` itself rewrites hidden instructions and misses the cache.
+_CONFIGURATION_UPDATE_FAMILIES = frozenset({"gpt-6"})
+_AT_MOST_LOW = frozenset({"none", "minimal", "low"})
+
+
+def _append_effort_update(fork: Any, api_kwargs: dict[str, Any], effort: str) -> bool:
+    """Ask for ``effort`` on this request without touching its cached prefix: a trailing
+    ``configuration_update`` item, where the model takes one and the turn reasoned harder. False
+    everywhere else; the request then keeps the turn's effort (the cache matters more)."""
+    from agent.codex_responses_adapter import openai_reasoning_family
+    from utils import base_url_hostname
+
+    items, reasoning = api_kwargs.get("input"), api_kwargs.get("reasoning")
+    if (fork.api_mode != "codex_responses" or base_url_hostname(str(fork.base_url or "")).lower() != "api.openai.com"
+            or openai_reasoning_family(api_kwargs.get("model")) not in _CONFIGURATION_UPDATE_FAMILIES
+            or not isinstance(items, list) or not isinstance(reasoning, dict)
+            or str(reasoning.get("effort") or "").lower() in _AT_MOST_LOW):
+        return False
+    items.append({"type": "configuration_update", "reasoning": {"effort": effort}})
+    return True
+
+
+def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
+          reasoning_effort: Optional[str] = None) -> Any:
     """Assemble, build and perform ONE request on the fork; the normalized reply, or None on
     refusal / a cancelled call."""
     from agent import relay_llm
@@ -182,6 +207,8 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit) -
     if has_server_side_tools(built.api_kwargs):
         audit.outcome = "refused:server_side_tools"
         return None
+    if reasoning_effort:
+        _append_effort_update(fork, built.api_kwargs, reasoning_effort)
     hooks = start_aux_call_hooks(
         aux_task=audit.task, metadata={"api_request_id": api_request_id, "plugin_id": audit.plugin_id},
         client=fork.client,
@@ -244,7 +271,7 @@ def _log_audit(audit: _Audit) -> None:
 
 def ask_text_only(
     capture: SideQuestionCapture, prompt: str, *, plugin_id: str = "", timeout: float = 15.0,
-    task: str = PLUGIN_SIDE_QUESTION_TASK,
+    task: str = PLUGIN_SIDE_QUESTION_TASK, reasoning_effort: Optional[str] = None,
 ) -> Optional[str]:
     """Ask the session's own agent ``prompt`` after the captured turn; its text answer or None.
     ``task`` names the request in the auxiliary hooks, the audit line and the session's usage
@@ -253,7 +280,9 @@ def ask_text_only(
     None on refusal (MoA, agent-as-provider, server-side tools in the final request), timeout,
     provider error or an empty / tool-call-only reply. The request parameters (tools, reasoning,
     max_tokens, tool_choice) are the parent's verbatim: changing any of them changes the cache
-    key, and an inherited thinking budget 400s against a smaller max_tokens."""
+    key, and an inherited thinking budget 400s against a smaller max_tokens. ``reasoning_effort``
+    asks for a lower effort only where that leaves the cached prefix intact
+    (:func:`_append_effort_update`); elsewhere the request keeps the turn's."""
     from agent.background_review import release_cache_parity_fork
     from agent.turn_facade import bind_detached_fork_origin
 
@@ -292,7 +321,7 @@ def ask_text_only(
             return None
         # Plugin side questions skip run_conversation(), but still fire auxiliary hooks.
         with bind_detached_fork_origin(SIDE_QUESTION_ORIGIN):
-            assistant_message = _send(fork, capture, prompt, audit)
+            assistant_message = _send(fork, capture, prompt, audit, reasoning_effort)
         if assistant_message is None:
             return None
         answer = _answer_text(fork, assistant_message)

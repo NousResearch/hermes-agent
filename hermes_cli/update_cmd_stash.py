@@ -36,6 +36,31 @@ _STASH_LEFT_IN_PLACE = "  The stash was left in place. You can remove it manuall
 _pending_autostash: Optional[tuple[str, int]] = None
 
 
+class _RefuseLocalChanges(Exception):
+    """Non-interactive update found local edits while the policy is refuse (the default).
+
+    Raised before anything moves. A dirty install checkout is a hot-patch that belongs
+    in the clone which is the source of truth for the repo; the old autostash ferried
+    those edits onto the new build silently, which is how drift got baked in."""
+
+    def __init__(self, changes: "_LocalChanges"):
+        super().__init__("local changes present and the refuse policy forbids moving a dirty tree")
+        self.changes = changes
+
+    def report(self, root: Path) -> None:
+        changes = self.changes
+        print("✗ Refusing to update: this checkout has local changes and the update "
+              "will not move a dirty tree.")
+        print(f"  Checkout: {root}")
+        print(f"  • tracked file edits: {'yes' if changes.tracked else 'none'}")
+        print(f"  • untracked files the update would overwrite: {len(changes.stash_untracked)}")
+        print("  This checkout is the running install, not the place to change code. Move these")
+        print("  edits to the clone that is the source of truth for this repo (commit them on a")
+        print("  branch, or `git diff > fix.patch` and apply them there), or discard them here.")
+        print("  For the previous auto-stash behaviour: set updates.non_interactive_local_changes:")
+        print("  \"stash\", or run the update with --keep-stash.")
+
+
 def _git_quiet(git_cmd: list[str], args: list[str], cwd: Path, **kwargs):
     """``subprocess.run`` of a git command with captured output; None when git cannot run."""
     from hermes_cli.update_custody import run_git
@@ -211,11 +236,13 @@ def _discard_local_changes_before_update(
 
 def _stash_local_changes_if_needed(
         git_cmd: list[str], cwd: Path, *, checkout_move=None, untracked_targets=(),
-        ask_first: bool = False) -> Optional[str]:
+        ask_first: bool = False, refuse: bool = False) -> Optional[str]:
     """Stash local changes before the update moves the checkout; the stash commit, or None when
     nothing needs moving. ``checkout_move`` binds the push (and its cleanup reset) to the paused
     gateways' tree gate; ``untracked_targets`` scopes untracked files (``_scan_local_changes``).
-    ``ask_first`` asks whether to keep them; a "no" discards them instead of stashing (None)."""
+    ``ask_first`` asks whether to keep them; a "no" discards them instead of stashing (None).
+    ``refuse`` (``updates.non_interactive_local_changes: refuse``, the default) raises
+    ``_RefuseLocalChanges`` instead of stashing: nothing is moved, hidden, or lost."""
     global _pending_autostash
     from hermes_cli.update_cmd_git import _git_run, _no_move
     _pending_autostash = None
@@ -227,6 +254,8 @@ def _stash_local_changes_if_needed(
               f"{'y' if len(changes.leave_untracked) == 1 else 'ies'} in place (the update does not touch them).")
     if not changes.needs_moving:
         return None
+    if refuse:
+        raise _RefuseLocalChanges(changes)
     if ask_first and not _ask_keep_local_changes(changes):
         _discard_local_changes_before_update(git_cmd, cwd, changes, checkout_move=checkout_move)
         return None

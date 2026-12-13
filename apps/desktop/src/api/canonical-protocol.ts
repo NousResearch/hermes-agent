@@ -575,6 +575,17 @@ export class CanonicalDesktopProtocol {
     return { ...result, request_id: requestId, source: 'gui' }
   }
 
+  /** Who raised a prompt this client saw, while the authority has not settled it: survives a redial. */
+  promptOwner(id: string, route: unknown): { sessionId: string; profile: string } | undefined {
+    const exact = this.prompts.get(canonicalSessionKey(id, route))
+    const matches = exact ? [exact] : [...this.prompts.values()].filter(prompt => prompt.prompt_id === id)
+
+    // An id cached under several profiles with no route to pick one is ambiguous: refuse to guess.
+    if (matches.length !== 1 || typeof matches[0].session_id !== 'string') { return undefined }
+
+    return { sessionId: matches[0].session_id, profile: canonicalProfile(matches[0].profile) }
+  }
+
   private preparePromptResponse(method: string, params: Record<string, unknown>): Record<string, unknown> {
     const id = String(params.prompt_id ?? params.request_id ?? '')
     const prompt = this.prompts.get(canonicalSessionKey(id, params.profile))

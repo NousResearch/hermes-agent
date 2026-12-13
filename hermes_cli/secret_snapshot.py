@@ -19,10 +19,13 @@ the launch env a caller passes.
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass
+import os
+import re
+import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import AbstractSet, Mapping, Optional
+from typing import AbstractSet, Callable, Mapping, Optional
 
 from hermes_cli import profile_env
 
@@ -60,7 +63,7 @@ class ProfileSecretSnapshot:
     caller may change."""
 
     home: Path
-    values: Mapping[str, str]
+    values: Mapping[str, str] = field(repr=False)  # secrets: a traceback or log line showing a snapshot names none
     provenance: Mapping[str, Layer]
 
     def __post_init__(self) -> None:
@@ -84,6 +87,11 @@ def build_profile_secret_snapshot(hermes_home: Path, *, process_home: Optional[b
     dropped); only ``launch_secret_scope`` passes it."""
     home = Path(hermes_home)
     layers = _layers(home, process_home=process_home, launch_env=launch_env)
+    return _walk(home, layers, process_home=process_home, template_env=template_env)
+
+
+def _walk(home: Path, layers: Mapping[Layer, Mapping[str, str]], *, process_home: Optional[bool],
+          template_env: Optional[dict[str, str]]) -> ProfileSecretSnapshot:
     values: dict[str, str] = {}
     provenance: dict[str, Layer] = {}
     for layer in PROFILE_SECRET_PRECEDENCE:
@@ -93,6 +101,57 @@ def build_profile_secret_snapshot(hermes_home: Path, *, process_home: Optional[b
     _expand_winning_templates(home, values, provenance, managed_applied=layers[Layer.MANAGED_DOTENV].keys(),
                               process_home=process_home, template_env=template_env)
     return ProfileSecretSnapshot(home, values, provenance)
+
+
+_TEMPLATE_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)")
+_CURRENT_LOCK = threading.Lock()
+_CURRENT: dict[str, tuple[tuple, ProfileSecretSnapshot]] = {}  # hermes_home_key -> (inputs, snapshot)
+
+
+def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
+    """The snapshot of the profile this code runs for: the active secret scope's home, else ``get_hermes_home()``.
+    Empty in a frozen-policy worker, whose installed scope is its only source. Rebuilt only when a layer or a
+    variable one of its templates names changed, since template resolution re-reads both files."""
+    from agent.safe_worker_policy import worker_config_snapshot
+    from agent.secret_scope import current_secret_scope_home
+    from hermes_constants import get_hermes_home, hermes_home_key
+
+    home = Path(current_secret_scope_home() or get_hermes_home())
+    if worker_config_snapshot() is not None:
+        return ProfileSecretSnapshot(home, {}, {})
+    layers = _layers(home, process_home=None, launch_env=None)
+    refs = {ref for layer in layers.values() for value in layer.values() for ref in _TEMPLATE_REF.findall(value)}
+    inputs = (tuple(tuple(layers[layer].items()) for layer in PROFILE_SECRET_PRECEDENCE), _template_inputs(home, refs))
+    key = hermes_home_key(home)
+    with _CURRENT_LOCK:
+        cached = _CURRENT.get(key)
+    if cached is not None and cached[0] == inputs:
+        return cached[1]
+    snapshot = _walk(home, layers, process_home=None, template_env=None)
+    with _CURRENT_LOCK:
+        _CURRENT[key] = (inputs, snapshot)
+    return snapshot
+
+
+def _template_inputs(home: Path, refs: AbstractSet[str]) -> Optional[tuple]:
+    """What template resolution reads beyond the layers: both whole files (the layers drop some names), the
+    named variables' live values, and whether *home* is the process's own."""
+    if not refs:
+        return None
+    from hermes_cli.managed_scope import load_managed_env
+
+    whole_files = (tuple(profile_env.load_env_file(home / ".env").items()), tuple(load_managed_env().items()))
+    return whole_files, tuple((ref, os.environ.get(ref)) for ref in sorted(refs)), _owns(home, None)
+
+
+def prefer_profile_value(name: str, values: Mapping[str, str],
+                         fallback: Callable[[str], Optional[str]]) -> Optional[str]:
+    """*name* from a profile's snapshot *values*, else *fallback* (the scope-aware environ read). An unresolved
+    ``op://`` reference yields to a set fallback (``op run`` resolves only into the process env)."""
+    value = values.get(name) or ""
+    if value.lstrip().startswith("op://"):
+        return fallback(name) or value
+    return value or fallback(name)
 
 
 def _layers(home: Path, *, process_home: Optional[bool],

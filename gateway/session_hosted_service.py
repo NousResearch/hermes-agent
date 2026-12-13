@@ -1,6 +1,7 @@
 """Authority-bound hosted service; no legacy session server is constructed."""
 import asyncio
 import hashlib
+import threading
 from contextlib import nullcontext, suppress
 from pathlib import Path
 
@@ -11,7 +12,12 @@ from gateway.owner_identity import same_owner
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.core.errors import AuthorityRefusal
 from persistence.gateway.hosted_rooms import HostedOwnerClaim, HostedTaskIdentity
+from persistence_assembly import background_read_concurrency
 from tui_gateway.hosted_room_service import HostedRoomService
+
+# READY releases every profile supervisor together. Bound only the first ownership
+# query, never the room work or a later poll. A failed lookup retries under the gate.
+_FIRST_ROOM_SCANS = threading.BoundedSemaphore(background_read_concurrency())
 
 # What the Stop of an attempt asks its admitting home after the profile moved: never create, submit or approve.
 _STOP_READS = frozenset({'resolve_exact', 'resume', 'info', 'interrupt', 'history', 'results', 'discard'})
@@ -148,7 +154,11 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
 
 
     def bindings(self):
-        owned = authority_persistence(self.authority).hosted_rooms.owned_rooms()
+        first = not getattr(self, '_initial_room_scan_done', False)
+        with _FIRST_ROOM_SCANS if first else nullcontext():
+            owned = authority_persistence(self.authority).hosted_rooms.owned_rooms()
+            if first:
+                self._initial_room_scan_done = True
         if not owned:
             return ()  # no owned room: skip the shared room-store read on this idle tick
         return tuple(b for b in super().bindings() if b.room_id in owned)

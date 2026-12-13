@@ -24,6 +24,7 @@ from agent.credential_pool import (  # custom_provider_pool_key_candidates is re
     AUTH_TYPE_OAUTH, CredentialPool, PooledCredential, _is_manual_source, credential_pool_matches_provider,
     custom_provider_pool_key_candidates, load_pool,
 )
+from agent.runtimes import CODEX_APP_SERVER
 from agent.secret_scope import get_secret_str
 from hermes_cli.auth import (  # resolve_external_process_provider_credentials is read via origin by runtime_provider_backends
     ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError, DEFAULT_CODEX_BASE_URL, MODEL_RATE_LIMITED_CODE, DEFAULT_QWEN_BASE_URL, DEFAULT_XAI_OAUTH_BASE_URL,
@@ -347,12 +348,9 @@ def _maybe_apply_codex_app_server_runtime(*, provider: str, api_mode: str, model
     looks up in its own ``[model_providers.<name>]`` table (#75186). Anonymous ``custom`` has no
     stable id and stays ineligible. No-op when unset, "auto", or empty. Applied once, on the
     runtime ``resolve_runtime_provider`` picked — never inside an individual ladder rung."""
-    if not model_cfg or str(model_cfg.get("openai_runtime") or "").strip().lower() != "codex_app_server":
+    if not model_cfg or str(model_cfg.get("openai_runtime") or "").strip().lower() != CODEX_APP_SERVER.api_mode:
         return api_mode
-    if provider in {"openai", "openai-codex"} or requested_provider in {"openai", "openai-codex"} \
-            or (provider == "custom" and codex_model_provider_id(requested_provider)):
-        return "codex_app_server"
-    return api_mode
+    return CODEX_APP_SERVER.api_mode if CODEX_APP_SERVER.eligible(provider, requested_provider) else api_mode
 
 
 # ── base_url / credential helpers ──────────────────────────────────────────────────────────

@@ -56,6 +56,19 @@ The mode determines how messages are formatted, how tool calls are structured, h
 3. Base URL heuristics (e.g., `api.anthropic.com` → `anthropic_messages`)
 4. Default: `chat_completions`
 
+## Agent Runtimes
+
+A turn's preparation (prompt, history, persistence of the user row) is shared; what runs it is the agent's **runtime** (`agent/runtimes/`). Each built-in implements the `AgentRuntime` contract and the host reaches both through the same entry points:
+
+| Runtime | `api_mode` | Runs the turn |
+|---------|-----------|---------------|
+| `hermes` | the provider transport's | the model/tool loop in `agent/conversation_loop.py` |
+| `codex_app_server` | `codex_app_server` | a `codex app-server` subprocess ([Codex app-server runtime](../user-guide/features/codex-app-server-runtime)) |
+
+- **`start_turn(agent, PreparedTurn)`** runs a host-prepared turn on the runtime of `agent.api_mode` (the resolver stamps a runtime on the route as its api_mode; any other api_mode is a provider transport, which Hermes runs). A runtime whose failure activates a configured fallback returns a `Handoff`, and the same user turn continues on Hermes.
+- **`send(agent, text, *, redirect=False)`** takes text into the running turn and reports its `Fate` (`DELIVERED`, `QUEUED` or `MISSED`, never what the model made of it). `AIAgent.steer()` sends the user's guidance as is, `AIAgent.redirect()` with `redirect=True` (replacement input, which may cut the work in flight short); Hermes queues a steer for its next step and cancels only the model request for a redirect, Codex takes a redirect through `turn/steer`.
+- **`interrupt(agent)`** stops the runtime's own work after the host raised its interrupt flags (Codex: `turn/interrupt`).
+
 ## Turn Lifecycle
 
 Each iteration of the agent loop follows this sequence:

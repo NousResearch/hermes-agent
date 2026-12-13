@@ -45,6 +45,11 @@ call), `turn_context_compaction`, `turn_recovery`, `turn_recovery_autorecover`
 `turn_stop_gates`, `turn_liveness`, `turn_usage`, `turn_final_response`, `turn_finalizer`,
 `turn_summary`. Find the phase with `search_files` for `def X`, `file_glob="turn_*.py"`, in `agent/`.
 
+**Runtimes** (`agent/runtimes/`): `_run_conversation_turn` prepares the turn, then hands a `PreparedTurn` to
+`agent.runtimes.start_turn`, which runs the runtime of `agent.api_mode`; `steer()` / `redirect()` / `interrupt()`
+reach the running turn through `agent.runtimes.send` / `interrupt`. Hermes (the loop above) and the opt-in Codex
+app-server are peers there; an adapter calls only its implementation's public entry points.
+
 Messages use OpenAI format `{"role": "system|user|assistant|tool", ...}`; reasoning content is stored
 in `assistant_msg["reasoning"]`.
 

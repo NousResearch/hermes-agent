@@ -4338,7 +4338,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, TelegramTopicRoutingMixin, BaseP
             payload = build_models_payload(ctx, explicit_only=True, include_unconfigured=False,
                                            picker_hints=True, max_models=100, canonical_order=True)
             provs = payload.get("providers", [])
-            cur_m, cur_p = "grok-build-0.1", "xai-oauth"
+            cur_m, cur_p = "grok-4.7", "xai-oauth"
             for p in provs:
                 if p.get("is_current"):
                     cur_p = p.get("slug", cur_p)

@@ -489,18 +489,48 @@ async def _answer_input_requests(session, server_name: str, tool_name: str, requ
 _STANDARD_CONTENT_TYPES = frozenset({"text", "image", "audio", "resource", "resource_link"})
 
 
+def _unusable_block_notice(what: str, block: dict) -> dict:
+    """Text block standing in for a block the repair can't keep, in the same spirit as
+    ``_render_mcp_dropped_block_notice``: the model should know something was there."""
+    details = []
+    for key, value in (("mimeType", block.get("mimeType")), ("name", block.get("name"))):
+        if isinstance(value, str) and value and len(value) <= 200:
+            details.append(f"{key}={value}")
+    suffix = f" ({', '.join(details)})" if details else ""
+    return {"type": "text", "text": f"[MCP content dropped: {what}{suffix}]"}
+
+
+def _repair_resource_block(block: dict) -> Optional[dict]:
+    """A ``resource`` block whose embedded resource has no ``uri``: keep its text as a plain text
+    block, otherwise a notice. A ``resource_link`` with no ``uri`` points at nothing, so it becomes
+    a notice too. None when the block already has a uri (or isn't a resource at all)."""
+    kind = block.get("type")
+    if kind == "resource_link":
+        return None if isinstance(block.get("uri"), str) else _unusable_block_notice("resource link with no uri", block)
+    if kind != "resource":
+        return None
+    resource = block.get("resource")
+    if isinstance(resource, dict) and isinstance(resource.get("uri"), str):
+        return None
+    if isinstance(resource, dict) and isinstance(resource.get("text"), str):
+        return {"type": "text", "text": resource["text"]}
+    return _unusable_block_notice("embedded resource with no uri", resource if isinstance(resource, dict) else {})
+
+
 def _repair_call_tool_content(raw: Any) -> Optional[tuple[dict, int, int]]:
     """Best-effort cleanup of a ``tools/call`` result the SDK refused to parse (#168339).
 
-    Two shapes show up in the wild: an image/audio block with no ``data`` next to perfectly good
-    text, and a non-spec wrapper block (``{"type": "tool_result", "content": [...]}``) around the
-    real blocks. The first is dropped, the second is replaced by its children. Anything else is left
-    alone so the SDK still reports it. Both shapes always fail the schema, so a result that is
-    valid never changes here. Returns ``(fixed_result, dropped, flattened)``, or None when there
-    was nothing to fix."""
+    Shapes seen in the wild: an image/audio block with no ``data``, a resource block with no
+    ``uri``, and a non-spec wrapper block (``{"type": "tool_result", "content": [...]}``) around
+    the real blocks. A wrapper is replaced by its children. An embedded resource with no uri
+    keeps its text as a text block. Anything else that can't be kept becomes a short text notice
+    rather than vanishing, so an image-only result still tells the model what happened instead
+    of coming back empty. Blocks the repair doesn't know are left alone so the SDK still reports
+    them. All of these shapes always fail the schema, so a valid result never changes here.
+    Returns ``(fixed_result, replaced, flattened)``, or None when there was nothing to fix."""
     if not isinstance(raw, dict) or not isinstance(raw.get("content"), list):
         return None
-    counts = {"dropped": 0, "flattened": 0}
+    counts = {"replaced": 0, "flattened": 0}
 
     def _clean(blocks: list) -> list:
         out = []
@@ -510,7 +540,13 @@ def _repair_call_tool_content(raw: Any) -> Optional[tuple[dict, int, int]]:
                 continue
             kind = block.get("type")
             if kind in ("image", "audio") and not isinstance(block.get("data"), str):
-                counts["dropped"] += 1
+                counts["replaced"] += 1
+                out.append(_unusable_block_notice(f"{kind} block with no data", block))
+                continue
+            repaired = _repair_resource_block(block)
+            if repaired is not None:
+                counts["replaced"] += 1
+                out.append(repaired)
                 continue
             if kind not in _STANDARD_CONTENT_TYPES and isinstance(block.get("content"), list):
                 counts["flattened"] += 1
@@ -520,9 +556,9 @@ def _repair_call_tool_content(raw: Any) -> Optional[tuple[dict, int, int]]:
         return out
 
     content = _clean(raw["content"])
-    if not counts["dropped"] and not counts["flattened"]:
+    if not counts["replaced"] and not counts["flattened"]:
         return None
-    return {**raw, "content": content}, counts["dropped"], counts["flattened"]
+    return {**raw, "content": content}, counts["replaced"], counts["flattened"]
 
 
 class _ToolResultSalvager:
@@ -543,11 +579,11 @@ class _ToolResultSalvager:
         repaired = _repair_call_tool_content(raw)
         if repaired is None:
             return raw
-        fixed, dropped, flattened = repaired
+        fixed, replaced, flattened = repaired
         logger.warning(
             "MCP server '%s' returned a tools/call result that doesn't match the spec; kept the "
-            "valid content (dropped %d image/audio block(s) with no data, unwrapped %d nested block(s))",
-            self.server_name, dropped, flattened,
+            "valid content (replaced %d block(s) missing data or uri, unwrapped %d nested block(s))",
+            self.server_name, replaced, flattened,
         )
         return fixed
 

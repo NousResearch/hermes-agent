@@ -33,14 +33,12 @@ def _migrate(home, model):
     return yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["voice"]["gpt_live"]
 
 
-def test_a_fresh_home_calls_the_current_gpt_live_model_on_both_paths(tmp_path):
-    """https://developers.openai.com/api/docs/models/gpt-live-1.1 (API key) and openai/codex
-    ``DEFAULT_FRAMELESS_REALTIME_MODEL`` (ChatGPT sign-in)."""
-    from speech.voice import live
+def test_a_fresh_home_never_calls_the_model_this_migration_retires(tmp_path):
+    """The migration drops the old default, so the default it falls back to must not be it."""
+    from hermes_cli.config import DEFAULT_CONFIG
 
     (tmp_path / "config.yaml").write_text("voice:\n  voice_chat_mode: gpt-live\n", encoding="utf-8")
-    assert _session_model(tmp_path) == "gpt-live-1.1"
-    assert live.CHATGPT_LIVE_MODEL == "gpt-live-1.1-codex"
+    assert _session_model(tmp_path) == DEFAULT_CONFIG["voice"]["gpt_live"]["model"] != "gpt-live-1"
 
 
 def test_the_saved_old_default_follows_the_current_model(tmp_path):

@@ -781,6 +781,16 @@ class ProviderProfile:
         Desktop readiness), e.g. the provider's own sign-in command; None = the generic message alone."""
         return None
 
+    def missing_command_hint(self) -> str | None:
+        """External-process providers: the next step when ``process_command`` resolves nowhere, e.g. the
+        CLI's install command (pure, no subprocess); None = the generic "Install it" sentence."""
+        return None
+
+    def login_env(self) -> dict[str, str]:
+        """External-process providers: env assignments the CLI's own sign-in needs for THIS profile's login
+        (e.g. its config directory), shown before the binary in sign-in hints. Pure, no subprocess."""
+        return {}
+
     # ── Lane L3: Responses-route quirks and message-level reasoning carriers ───
     # Every field and hook below applies only on hosts the profile declares in ``hostnames``;
     # the defaults are the generic wire. Hot path: answers must be pure and cheap (no I/O). A hook that

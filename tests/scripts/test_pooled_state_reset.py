@@ -275,6 +275,20 @@ def test_cross_file_teardown_repoints_a_reexport_bound_to_a_test_double(monkeypa
         setup.get_env_value = gateway.get_env_value = real
 
 
+def test_cross_file_teardown_rereads_platform_gates_a_fake_repo_root_cached(monkeypatch, tmp_path):
+    """A file that patched ``pm.paths.repo_root`` to a bare dir cached "no platform gates" for the
+    process; the next file then saw gated-off extras (an Intel-Mac wake engine) as installable."""
+    from pm import extras, paths
+
+    monkeypatch.setattr(extras, "_PLATFORM_GATES", None)
+    with monkeypatch.context() as patched:
+        patched.setattr(paths, "repo_root", lambda: tmp_path)
+        assert extras._platform_gates() == {}
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/speech/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/speech/test_b.py")))
+    assert "wake-openwakeword" in extras._platform_gates()
+
+
 def test_cross_file_teardown_forgets_a_previous_files_process_sessions():
     """A previous file's killed or hand-injected sessions must not reach the next file's dock."""
     import time

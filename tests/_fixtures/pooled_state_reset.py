@@ -604,6 +604,11 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
             # A failed localhost probe in one file must not answer the next file's HTTP probe.
             for cache in _MODEL_METADATA_VERDICT_CACHES:
                 getattr(metadata, cache).clear()
+        extras = sys.modules.get("pm.extras")
+        if extras is not None:
+            # Platform gates are read once per process from repo_root()'s pyproject: a file that
+            # patched repo_root to a bare tmp dir cached "no gates" for every later file.
+            extras._PLATFORM_GATES = None
         _restore_source_bound_reexports()
         _restore_uvicorn_logging()
         _reset_web_server()

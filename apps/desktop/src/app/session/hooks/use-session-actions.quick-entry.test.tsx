@@ -174,7 +174,9 @@ describe('Quick Entry gateway compatibility', () => {
 
     try {
       const requestGateway = vi.fn(async (method: string) =>
-        method === 'session.create' ? ({ session_id: 'runtime-qe-new', stored_session_id: 'stored-qe-new' } as never) : ({} as never)
+        method === 'session.create'
+          ? ({ session_id: 'runtime-qe-new', stored_session_id: 'stored-qe-new' } as never)
+          : ({} as never)
       )
 
       let submit: SubmitTextToNewSession | null = null

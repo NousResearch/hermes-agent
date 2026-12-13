@@ -372,7 +372,9 @@ describe('persistent pooled usage (account_usage_policy display_mode: persistent
       const chip = await screen.findByText('74.6% remaining')
       fireEvent.click(chip)
       expect(await screen.findByText('25.4% used')).toBeTruthy()
-      const popover = screen.getByText('25.4% used').closest<HTMLElement>('[role="dialog"][data-model-picker-portal="true"]')!
+      const popover = screen
+        .getByText('25.4% used')
+        .closest<HTMLElement>('[role="dialog"][data-model-picker-portal="true"]')!
       expect(popover.className).toContain('pointer-events-auto')
       expect(within(popover).getByText('Share of usage by model')).toBeTruthy()
       expect(within(popover).getByText('60.0%')).toBeTruthy()

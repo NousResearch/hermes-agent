@@ -65,7 +65,18 @@ function pitchItems({ changelog, notes, rollbackTag }: PortalUpdatePitchProps): 
  * notes link. The rows are the real notes (or changelog), never a fixed list.
  */
 export function PortalUpdatePitch(props: PortalUpdatePitchProps) {
-  const { body, installDisabled, installLabelOverride, notes, onInstall, onLater, preflight, readyToRestart, rollbackTag, title } = props
+  const {
+    body,
+    installDisabled,
+    installLabelOverride,
+    notes,
+    onInstall,
+    onLater,
+    preflight,
+    readyToRestart,
+    rollbackTag,
+    title
+  } = props
   const { t } = useI18n()
   const items = pitchItems(props)
   const notesUrl = rollbackTag ? null : notes.url

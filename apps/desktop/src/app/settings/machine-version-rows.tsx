@@ -29,7 +29,8 @@ function MachineVersionRow({ connection }: { connection: DesktopRegistryConnecti
   const status = useI18n().t.shell.gatewayMenu
   const version = useStore($machineVersions)[connection.id]
   const reach = STATUS_KEY[useMachineState(connection.id)]
-  const current = version?.state === 'known' && !version.behind && !version.cloud ? copy.upToDate : null
+  const current =
+    version?.state === 'known' && version.checked && !version.behind && !version.cloud ? copy.upToDate : null
 
   return (
     <ListRow

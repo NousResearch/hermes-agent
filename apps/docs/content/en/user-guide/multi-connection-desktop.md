@@ -353,11 +353,31 @@ backend boundary changes filesystem, credentials, tools, and trust context, so
 cross-machine execution should be an explicit bridge rather than an accidental
 side effect of sharing one Desktop window.
 
+## Seeing which machine is behind
+
+Every row on **Settings → Machines** shows the Hermes version that machine is
+running (for example `v1.0.3`), read from the machine itself. A machine with an
+update waiting carries an **Update available (v1.0.2 → v1.0.3)** badge and its
+own **Update** button, so you can update just that one. A Hermes Cloud machine
+shows its version with **Updated by Hermes Cloud** and no button: the platform
+updates it. A machine Hermes cannot reach right now reads **Version unknown**
+rather than claiming it is up to date.
+
+**Settings → About & Updates** lists the same machines, each with its version
+and status. When an update waits on any saved machine — not only the one the
+window is on — the **Update available** row at the bottom of the left rail
+appears (hover it to see which machine) and opens Settings → Machines. When the
+window is on the machine that is behind, the updates window names it: *Cloud
+box: update available — Currently on v1.0.2. Updating installs v1.0.3.*
+
 ## Updating every instance at once
 
 **Settings → Machines → Update all instances** (shown once more than one
-connection is registered) dispatches `hermes update` to every eligible
-connection in parallel:
+connection is registered) first asks every machine for its version, then lists
+each one with what will happen to it — `v1.0.2 → v1.0.3`, **Up to date**, or
+left as is when it could not be checked. Only the machines that are behind are
+updated; when none are, Hermes says so and updates nothing. It dispatches
+`hermes update` to those connections in parallel:
 
 - **Local** updates through the app's own update pipeline (the same flow as
   Settings → Updates).

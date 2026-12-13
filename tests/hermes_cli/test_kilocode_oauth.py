@@ -21,7 +21,7 @@ import pytest
 from openai import APIConnectionError, PermissionDeniedError
 
 from agent.credential_pool import load_pool
-from hermes_cli import auth, main
+from hermes_cli import auth, auth_device_flow, main
 from hermes_cli.runtime_provider import resolve_runtime_provider
 from providers import get_provider_profile
 
@@ -169,7 +169,8 @@ def test_pkce_login_rejects_bad_issuer_state_and_duplicate_callbacks(kilo, monke
         workers[-1].start()
         return True
 
-    monkeypatch.setattr(kilo.oauth, "browser_login_available", lambda: True)
+    monkeypatch.setattr(auth_device_flow, "_is_remote_session", lambda: False)
+    monkeypatch.setattr(auth_device_flow, "_can_open_graphical_browser", lambda: True)
     monkeypatch.setattr(kilo.oauth.pkce.webbrowser, "open", authorize)
     cli("auth", "add", "kilocode", "--type", "oauth", "--label", "My Kilo", "--priority", "0", "--timeout", "3")
     workers[0].join(timeout=3)

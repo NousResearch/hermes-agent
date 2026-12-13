@@ -1,7 +1,7 @@
 name: aesoteric
 title: Aesoteric
 repo: https://github.com/aesoteric-labs/hermes-aesoteric
-sha: 0e43b2ee26444451e1217726529367c6fb976dc1
+sha: c3a6e4f4109ca71f70a0ae6b59c021d779b14eed
 description: "Aesoteric-hosted uncensored 1M-context DeepSeek-V4.1-Flash through an OpenAI-compatible API with zero data retention. Disclosure — Hermes sends AESOTERIC_API_KEY to https://api.aesoteric.ai/v1 for model discovery and inference; inference sends conversation messages, images when used, tool definitions, and tool results to Aesoteric and incurs pay-as-you-go account usage charges, and auxiliary tasks default to DeepSeek-V4.1-Flash-1017-aeso."
 maintainer: Aesoteric (vvsotnikov)
 tier: community

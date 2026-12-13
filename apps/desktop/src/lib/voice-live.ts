@@ -1,7 +1,7 @@
 import { capabilityScoped, type OwnerScope, ownerScoped, type ProfileScope, profileScoped } from '@/api/client'
 import { hermesApi } from '@/hermes'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
-import { LiveUtteranceHold, RECOVERED_DELEGATION_PREFIX } from '@/lib/voice-live-utterance-hold'
+import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
 import { openTalkOverTap, TalkOverHold, type TalkOverTap } from '@/lib/voice-talk-over'
 
 /**
@@ -517,8 +517,6 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     this.relayFromMs = this.callClockNow()
     this.appendCommentary(delegationId, content)
   })
-  /** A recovered hand-off (`voice-live-utterance-hold.ts`) GPT-Live opened late → its vendor id. */
-  private readonly recoveredWire = new Map<string, string>()
   sessionId: null | string = null
   /** The delegation currently being answered by Hermes; late results for an
    *  older id are dropped by the conversation hook. */
@@ -754,13 +752,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       case 'session.delegation.created': {
         const id = event.delegation?.id
 
-        const recovered = id ? this.utterances.recoveredFor() : null
-
-        if (id && recovered) {
-          // GPT-Live opened the hand-off it had dropped after the recovery submitted it: the running
-          // turn answers it, and its result now goes out under the vendor's id.
-          this.recoveredWire.set(recovered, id)
-        } else if (id) {
+        if (id && !this.utterances.joinsRecovery(id)) {
           this.delegationOpened(id)
           this.utterances.delegationCreated(id)
         }
@@ -789,16 +781,6 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       default:
         return
     }
-  }
-
-  /** A recovered hand-off is no vendor delegation until GPT-Live opens one for it: until then its
-   *  result is appended as the session's own, as the greeting is. */
-  private wireDelegationId(delegationId: null | string): null | string {
-    if (!delegationId?.startsWith(RECOVERED_DELEGATION_PREFIX)) {
-      return delegationId
-    }
-
-    return this.recoveredWire.get(delegationId) ?? null
   }
 
   private delegationOpened(id: string): void {
@@ -881,7 +863,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private appendThinking(delegationId: null | string, text: string): void {
     this.send({
       content: text,
-      delegation_id: this.wireDelegationId(delegationId),
+      delegation_id: this.utterances.wireId(delegationId),
       event_id: this.nextEventId('think'),
       type: 'session.thinking.append'
     })
@@ -913,7 +895,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     for (const chunk of chunkForCommentary(content)) {
       this.send({
         content: chunk,
-        delegation_id: this.wireDelegationId(delegationId),
+        delegation_id: this.utterances.wireId(delegationId),
         event_id: this.nextEventId('say'),
         type: 'session.commentary.append'
       })

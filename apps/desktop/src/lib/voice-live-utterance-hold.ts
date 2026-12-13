@@ -15,7 +15,7 @@ const DELEGATION_HOLD_MAX_MS = 8_000
  *  promised work and is followed by this much quiet with no delegation was never handed off. */
 export const PROMISE_RECOVERY_MS = 3_000
 /** The id a recovered hand-off runs under: the vendor never opened it, so it never goes on the wire. */
-export const RECOVERED_DELEGATION_PREFIX = 'recovered_'
+const RECOVERED_DELEGATION_PREFIX = 'recovered_'
 
 /** The request is the user's words, all of them, from where their utterance began: what the voice
  *  said inside it (an acknowledgement in a pause, before or after the delegation) is not. */
@@ -62,6 +62,8 @@ export class LiveUtteranceHold {
   /** The utterance the last recovery handed off, while it is still the newest: a delegation GPT-Live
    *  opens for it late is the same request, never a second turn. */
   private recoveredUtterance: null | { id: string; utterance: number } = null
+  /** A recovered hand-off GPT-Live opened late → its vendor id. */
+  private readonly recoveredWire = new Map<string, string>()
   /** A delegation held while the user may still be talking: the newest id, the user utterance it
    *  is for (the voice's words inside it are not part of the request), when, and its timer. */
   private heldDelegation: null | {
@@ -166,13 +168,29 @@ export class LiveUtteranceHold {
     }
   }
 
-  /** The recovered hand-off a delegation GPT-Live opened late belongs to (it answers that request
-   *  instead of starting it again), or null: no recovery is waiting for it. */
-  recoveredFor(): null | string {
+  /** GPT-Live opened, late, the hand-off a recovery already submitted (the user has not spoken
+   *  since): the running turn answers it, and its result now goes out under `id`. */
+  joinsRecovery(id: string): boolean {
     const recovered = this.recoveredUtterance
     this.recoveredUtterance = null
 
-    return recovered && recovered.utterance === this.utteranceId && !this.utterance ? recovered.id : null
+    if (!recovered || recovered.utterance !== this.utteranceId || this.utterance) {
+      return false
+    }
+
+    this.recoveredWire.set(recovered.id, id)
+
+    return true
+  }
+
+  /** The `delegation_id` an append for `delegationId` carries: a recovered hand-off GPT-Live never
+   *  opened is the session's own (null), as the greeting is. */
+  wireId(delegationId: null | string): null | string {
+    if (!delegationId?.startsWith(RECOVERED_DELEGATION_PREFIX)) {
+      return delegationId
+    }
+
+    return this.recoveredWire.get(delegationId) ?? null
   }
 
   /** Hand a delegation to the hook now, or hold it while the user may still be finishing their

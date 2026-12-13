@@ -88,10 +88,10 @@ class AwaitableStore:
         self._store = store
 
     async def call(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
-        """``fn(*args, **kwargs)``, plain code that only reads or writes this store, on the store's executor: a step
-        made of several verbs (or a verb with checks around it) shares the pool its single verbs run on, so slow
-        unrelated work on ``asyncio.to_thread``'s shared pool never delays it. Work that waits on anything else
-        (network, subprocesses, other files) stays off this pool."""
+        """``fn(*args, **kwargs)``, plain code that reads or writes this store (plus brief local process checks), on
+        the store's executor: a step made of several verbs (or a verb with checks around it) shares the pool its
+        single verbs run on, so slow unrelated work on ``asyncio.to_thread``'s shared pool never delays it. Work that
+        waits on network, subprocesses, or unrelated files stays off this pool."""
         return await _run_on(self._store.executor, fn, args, kwargs)
 
     def __getattr__(self, name: str) -> AwaitableRepository:

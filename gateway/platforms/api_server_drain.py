@@ -191,6 +191,13 @@ class _DrainedAwaitableStore:
         self._aio = aio
         self._gate = gate
 
+    async def call(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+        self._gate.acquire()
+        try:
+            return await self._aio.call(fn, *args, **kwargs)
+        finally:
+            self._gate.release()
+
     def __getattr__(self, name: str) -> Any:
         attr = getattr(self._aio, name)
         if name.startswith("_"):

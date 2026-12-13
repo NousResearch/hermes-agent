@@ -1,5 +1,7 @@
 """The authority's busy preempt keeps main's busy handler: voice steers, steer folds, busy ack."""
 import asyncio
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -8,6 +10,9 @@ from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session_authority import SessionAuthority, initialize_session_authority
+from gateway.session_envelope import restore_native
+from persistence.core.errors import AuthorityRefusal
+from tests.waiting import async_wait_until
 
 CHAT = '15551234567@s.whatsapp.net'
 
@@ -81,6 +86,72 @@ async def test_busy_voice_note_steers_with_transcript_folds_and_acks(tmp_path, m
         assert sent, 'no busy ack'
         assert _admitted(authority) == []  # steered text is inside the run, never replayed
     finally:
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('outcome', ['echoed', 'echo-refused', 'failure', 'inaudible'])
+async def test_voice_steer_fallback_reuses_its_completed_stt_attempt(tmp_path, monkeypatch, outcome):
+    runner, authority, source, agent, sent, _turn = await _setup(tmp_path, monkeypatch, 'steer')
+    monkeypatch.setattr(agent, 'steer', lambda _text: False)
+    monkeypatch.setattr(runner, '_should_echo_stt_transcripts', lambda: True)
+    calls = []
+    has_transcript = outcome in {'echoed', 'echo-refused'}
+    refuse_echo = outcome == 'echo-refused'
+    adapter = runner.adapters[Platform.WHATSAPP]
+    send = adapter.send
+
+    async def send_with_refusal(chat_id, content, **kwargs):
+        if refuse_echo and content.startswith('🎙️'):
+            return SendResult(success=False, error='echo refused')
+        return await send(chat_id, content, **kwargs)
+
+    monkeypatch.setattr(adapter, 'send', send_with_refusal)
+
+    def transcribe(path, *_args):
+        calls.append(path)
+        return {'success': outcome != 'failure', 'transcript': 'check the logs' if has_transcript else '',
+                'error': 'test failure'}
+
+    monkeypatch.setattr('speech.transcription.transcriber.transcribe_audio', transcribe)
+    monkeypatch.setattr('speech.transcription.transcriber.transcribe_audio_local_fallback',
+                        lambda _path: {'success': False})
+    voice = tmp_path / 'note.ogg'
+    voice.write_bytes(b'OggS steer fallback')
+    handled = asyncio.create_task(runner._handle_message(MessageEvent(
+        text='', message_type=MessageType.VOICE, source=source, message_id='steer-voice', reply_expected=True,
+        media_urls=[str(voice)], media_types=['audio/ogg'])))
+    try:
+        await async_wait_until(lambda: _admitted(authority), timeout=10, what='voice steer fallback admitted')
+        assert calls == [str(voice)]
+        assert [m for m in sent if m.startswith('🎙️')] == (['🎙️ "check the logs"'] if outcome == 'echoed' else [])
+        voice.unlink()
+        row = _admitted(authority)[0]
+        restored = restore_native(row.payload, runner)
+        retry = tmp_path / 'retry.ogg'
+        retry.write_bytes(b'OggS steer fallback')
+        redelivery = replace(restored, media_urls=[str(retry)])
+        assert (await authority.admit_native(redelivery)).admission_id == row.admission_id
+        retry.write_bytes(b'OggS different bytes')
+        with pytest.raises(AuthorityRefusal, match='admission_conflict'):
+            await authority.admit_native(redelivery)
+        (admitted,) = _admitted(authority)
+        restored = restore_native(admitted.payload, runner)
+        refuse_echo = False
+        text = await runner._prepare_inbound_message_text(event=restored, source=restored.source, history=[])
+
+        assert Path(restored.media_urls[0]).read_bytes() == b'OggS steer fallback'
+        assert calls == [str(voice)]
+        assert [m for m in sent if m.startswith('🎙️')] == (['🎙️ "check the logs"'] if has_transcript else [])
+        if outcome == 'failure':
+            assert runner._untranscribed_audio_note(restored.media_urls[0]) in text
+        elif outcome == 'inaudible':
+            assert 'empty or inaudible' in text
+        else:
+            assert '"check the logs"' in text
+    finally:
+        handled.cancel()
+        await asyncio.gather(handled, return_exceptions=True)
         runner.session_store.close_all_db_handles()
 
 

@@ -14,6 +14,7 @@ import logging
 import os
 
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.run_inbound_transcription import snapshot_admitted_stt
 from gateway.session import SessionSource
 from gateway.session_ingress_media import capture_native_media, restore_native_media
 from persistence.core.errors import AuthorityRefusal
@@ -239,6 +240,7 @@ async def prepare_native(runner, event):
     frozen = _adapter_event(event, source=copy(event.source))
     async with _role_checked_scopes(runner, frozen.source, provenance) as fresh_roles:
         encoded_source = _validate_native(runner, frozen, provenance, fresh_roles)
+    voice_stt = snapshot_admitted_stt(event, frozen.media_urls)
     # Copy + SHA-256 + fsyncs of up to max_inbound_media_bytes stay off the owner loop; the
     # copied context carries the admission's capture lease.
     media = None
@@ -265,7 +267,10 @@ async def prepare_native(runner, event):
         except BaseException:
             await abandon_capture(scope)
             raise
-    return _snapshot_native(runner, frozen, provenance, fresh_roles, encoded_source, media)
+    payload = _snapshot_native(runner, frozen, provenance, fresh_roles, encoded_source, media)
+    if voice_stt:
+        payload['native_text_v1']['voice_stt'] = voice_stt
+    return payload
 
 
 def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_source=None, media=None):
@@ -359,6 +364,8 @@ def restore_native(payload, runner=None):
                         **deepcopy(envelope['event']))
     from gateway.session_moa_turn import restore_moa_turn
     restore_moa_turn(envelope, event)
+    event._gateway_admitted_stt = tuple((index, transcript, note, echoed)
+                                       for index, transcript, note, echoed in envelope.get('voice_stt', ()))
     if 'webhook_delivery' in envelope:
         # Only the validated target names the committed destination carries, never its extras.
         event.set_webhook_delivery_platforms((envelope.get('webhook_delivery') or {}).get('deliver'))

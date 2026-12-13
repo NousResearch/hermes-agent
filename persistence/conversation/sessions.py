@@ -160,7 +160,7 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
     "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name",
     "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
-    "tool_names", "transcript_revision", "prompt_cache_clock",
+    "tool_names", "transcript_revision", "prompt_cache_clock", "project_id",
 )
 
 #: The columns a ``compact_rows`` listing does not read.
@@ -466,6 +466,10 @@ class SessionRecord:
     tool_names: Optional[str] = None
     #: The stored prompt-cache clock, the JSON text of the last applied usage delta that carried one (``None`` when none did).
     prompt_cache_clock: Optional[str] = None
+    #: Explicit tri-state project membership: ``None`` (folder-infer), ``""`` (explicitly detached), or a project id.
+    project_id: Optional[str] = None
+    #: Durable message row id of the last inherited message copied when this branch was created (0 if empty).
+    fork_after_row_id: Optional[int] = None
 
     def as_session_row(self) -> dict[str, JsonValue]:
         return {**self._row_cells(), **self._marker_cells()}
@@ -491,7 +495,12 @@ class SessionRecord:
         }
 
     def _marker_cells(self) -> dict[str, JsonValue]:
-        return {key: value for key, value in (("_reset_from", self.reset_from), ("_branched_from", self.branched_from)) if value}
+        markers: dict[str, JsonValue] = {
+            key: value for key, value in (("_reset_from", self.reset_from), ("_branched_from", self.branched_from)) if value
+        }
+        if self.fork_after_row_id is not None:
+            markers["fork_after_row_id"] = self.fork_after_row_id
+        return markers
 
 
 @dataclass(frozen=True, slots=True)
@@ -560,6 +569,7 @@ class SessionListEntry:
     lineage_ids: tuple[SessionId, ...] = ()
     continuation_kind: Optional[str] = None
     compact: bool = False
+    first_branch_message: Optional[str] = None
 
     def as_list_row(self) -> dict[str, JsonValue]:
         row = self._head_cells()
@@ -574,10 +584,13 @@ class SessionListEntry:
 
     def _head_cells(self, *extra: tuple[str, JsonValue]) -> dict[str, JsonValue]:
         """The cells, any ``extra`` cells, ``last_active``, the markers and ``preview``: the shape every listing read shares."""
-        return {
+        row = {
             **self.session._row_cells(compact=self.compact), **dict(extra), "last_active": self.last_active,
             **self.session._marker_cells(), "preview": self.preview,
         }
+        if self.first_branch_message:
+            row["first_branch_message"] = self.first_branch_message
+        return row
 
 
 @dataclass(frozen=True, slots=True)
@@ -945,6 +958,18 @@ class SessionRepository(Protocol):
         """Merge ``patch`` into ``model_config``; ``None`` removes a key. No-op for an empty id, an empty patch or a missing row."""
         ...
 
+    def patch_model_config_at_tip(self, session_id: SessionId,
+                                  patch: Mapping[str, Optional[JsonValue]]) -> SessionId:
+        """Merge ``patch`` into the LIVE TIP's ``model_config`` and return that tip; ``None`` removes a key.
+
+        A compression rotation carries the parent's keys to the continuation child, so a marker written
+        on an ended segment points at a truncated transcript and, after a later rotation, exists on two
+        rows. This resolves the tip inside its write transaction, the same rule the lineage-aware reads
+        follow (``project_compression_tips``). No-op for an empty id, an empty patch or a missing row
+        (the input id is returned). One transaction per key.
+        """
+        ...
+
     def advance_onboarding_run(self, session_id: SessionId, event: OnboardingEvent, *, now: float) -> OnboardingAdvance:
         """Apply one onboarding event to the run stored under :data:`ONBOARDING_RUN_KEY` at the session's compression tip and store the result, in one write: the update ``_transition`` in ``agent/onboarding_record.py`` makes.
 
@@ -1048,7 +1073,7 @@ class SessionRepository(Protocol):
         include_compression_chain: bool = False,
         media_root: str,
     ) -> DeleteManyOutcome:
-        """Delete every existing id like ``delete``, in one transaction; unknown ids are skipped. ``skip_guarded`` keeps a root whose lineage or delegate cascade holds a live lease; ``include_compression_chain`` expands each id to its compression chain; ``media_root`` as for ``delete``."""
+        """Delete every existing id like ``delete``, in one transaction; unknown ids are skipped. ``skip_guarded`` keeps a root whose lineage or delegate cascade holds a live lease or live (queued, started or unknown) ledger work; ``include_compression_chain`` expands each id to its compression chain; ``media_root`` as for ``delete``."""
         ...
 
     def delete_if_empty(self, session_id: SessionId, *, media_root: str) -> tuple[SessionId, ...]:
@@ -1056,7 +1081,7 @@ class SessionRepository(Protocol):
         ...
 
     def delete_empty(self, *, media_root: str) -> tuple[SessionId, ...]:
-        """Delete every ended, unarchived row with no messages whose ledger is idle, orphaning children; returns the removed ids; ``media_root`` as for ``delete``."""
+        """Delete every ended, unarchived row with no messages whose ledger is idle, orphaning children; a pinned row and the continuations its pinned segment covers are kept (pinned is the durable keep flag every bulk sweep honours); returns the removed ids; ``media_root`` as for ``delete``."""
         ...
 
     def backfill_repo_roots(self, cwd_to_root: Mapping[str, str]) -> None:
@@ -1148,6 +1173,15 @@ class SessionRepository(Protocol):
         """Ids whose ``model_config`` carries ``key``, newest ``started_at`` first."""
         ...
 
+    def recent_model_config_key_ids(self, key: str, limit: int) -> tuple[SessionId, ...]:
+        """The newest *limit* LIVE sessions whose ``model_config`` carries ``key``, newest first.
+
+        Live excludes a compressed root: its continuation child holds the conversation (and carries the
+        key forward), so a listing built on this cannot return the same item twice. The bounded form
+        keeps a marker-backed listing from growing with history.
+        """
+        ...
+
     def prompt_refresh_epoch(self, session_id: SessionId) -> int:
         """The newest refresh epoch that applies to the session: the larger of the profile-wide epoch and the session's own, 0 when neither was requested."""
         ...
@@ -1174,8 +1208,13 @@ class SessionRepository(Protocol):
         window: SessionWindow = SessionWindow(limit=20),
         *,
         compact_rows: bool = False,
+        include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
-        """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out."""
+        """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out. Setting ``include_preview=False`` skips per-row message preview subqueries for bulk membership scans."""
+        ...
+
+    def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        """Return ``{session_id: preview}`` for the requested ids only (one batched read, empty string when none)."""
         ...
 
     def search_sessions(

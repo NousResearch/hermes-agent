@@ -92,6 +92,24 @@ def _tool_field(obj: Any, *names: str) -> Any:
 
 _CLI_ATTEMPTS = 4  # CLI fallback transport retries (backoff 0.5s doubling)
 
+_NO_JSON = object()
+
+
+def cli_json(out: str, err: str, name: str) -> Any:
+    """The JSON value a ``cua-driver call`` printed (``_NO_JSON`` when it printed none yet: an EAGAIN warning,
+    empty output). "daemon is not running" raises: the CLI needs a daemon socket. Shared by the local CLI
+    transport and the user's-computer transport (``cua_backend_device``), which runs the same command there."""
+    if "daemon is not running" in out or "daemon is not running" in err:
+        raise RuntimeError(f"cua-driver CLI fallback for {name} unavailable: the "
+                           "machine-wide cua-driver daemon is not running (the "
+                           "CLI transport requires it; the MCP runtime does not).")
+    start = min((i for i in (out.find("{"), out.find("[")) if i != -1), default=-1)
+    with contextlib.suppress(json.JSONDecodeError):
+        if start != -1:
+            return json.loads(out[start:])
+    return _NO_JSON
+
+
 def _cli_run_json(cmd: list[str], env: dict[str, str], name: str, timeout: float) -> Any:
     """Run ``cua-driver call`` with backoff until it prints JSON; return the parsed value. "daemon is not running"
     is PERMANENT for this invocation (the CLI needs the machine-wide daemon socket, which Linux installs typically
@@ -109,14 +127,9 @@ def _cli_run_json(cmd: list[str], env: dict[str, str], name: str, timeout: float
             raise RuntimeError(f"cua-driver CLI fallback for {name} failed to spawn: {e}") from e
         out, err = (proc.stdout or "").strip(), proc.stderr or ""
         last_err = out[:200] or err[:200]
-        if "daemon is not running" in out or "daemon is not running" in err:
-            raise RuntimeError(f"cua-driver CLI fallback for {name} unavailable: the "
-                               "machine-wide cua-driver daemon is not running (the "
-                               "CLI transport requires it; the MCP runtime does not).")
-        start = min((i for i in (out.find("{"), out.find("[")) if i != -1), default=-1)
-        with contextlib.suppress(json.JSONDecodeError):
-            if start != -1:
-                return json.loads(out[start:])
+        parsed = cli_json(out, err, name)
+        if parsed is not _NO_JSON:
+            return parsed
         if attempt < _CLI_ATTEMPTS - 1:  # no JSON (EAGAIN warning / empty) — retry with backoff
             logger.warning("cua-driver CLI fallback for %s got no JSON (attempt %d/%d); "
                            "retrying in %.1fs", name, attempt + 1, _CLI_ATTEMPTS, backoff)
@@ -213,7 +226,7 @@ class _CuaDriverSession:
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         from tools.computer_use import cua_backend as _cb
-        from tools.environments.local import _sanitize_subprocess_env
+        from terminal_backends.local import _sanitize_subprocess_env
 
         self._shutdown_event = asyncio.Event()  # built on the loop's own thread
         _t0 = _time.monotonic()
@@ -223,13 +236,18 @@ class _CuaDriverSession:
         self._startup_phase = "binary-check"
         try:
             driver_cmd = _driver.resolve_cua_driver_cmd()
-            if not driver_cmd and _cb.sandbox_mcp_invocation() is None:
+            sandbox_inv = _cb.sandbox_mcp_invocation()
+            if not driver_cmd and sandbox_inv is None:
                 raise RuntimeError(_driver.cua_driver_install_hint())
             self._startup_phase = "manifest-discovery"
             daemon = self._embedded_daemon
-            (command, args), child_env = (
-                (daemon.proxy_invocation(), daemon.child_env()) if daemon is not None
-                else _cb.sandbox_mcp_invocation() or (_driver._resolve_mcp_invocation(driver_cmd), _cb.cua_driver_child_env()))
+            if daemon is not None:
+                (command, args), child_env = daemon.proxy_invocation(), daemon.child_env()
+            elif sandbox_inv is not None:
+                (command, args), child_env = sandbox_inv
+            else:
+                assert driver_cmd is not None
+                (command, args), child_env = _driver._resolve_mcp_invocation(driver_cmd), _cb.cua_driver_child_env()
             _t_manifest = _time.monotonic()
             # Telemetry policy first (default: disabled), then strip Hermes secrets.
             params = StdioServerParameters(command=command, args=args, env=_sanitize_subprocess_env(child_env))
@@ -268,16 +286,21 @@ class _CuaDriverSession:
         self._capabilities, self._tool_schemas = {}, {}
         try:
             tools_list = await session.list_tools()
-            for tool in getattr(tools_list, "tools", []) or []:
-                tool_name = getattr(tool, "name", None)
-                if not isinstance(tool_name, str):
-                    continue
-                caps, schema = _tool_field(tool, "capabilities"), _tool_field(tool, "input_schema", "inputSchema")
-                self._capabilities[tool_name] = (
-                    {c for c in caps if isinstance(c, str)} if isinstance(caps, list) else set())
-                self._tool_schemas[tool_name] = dict(schema) if isinstance(schema, dict) else {}
+            self._record_tool_list(getattr(tools_list, "tools", []) or [])
         except Exception as e:
-            logger.debug("cua-driver tools/list capability discovery failed: %s", e)
+            logger.debug("cua-driver tools/list capability discovery failed: %s", e, exc_info=True)
+
+    def _record_tool_list(self, tools: Any) -> None:
+        """Cache each listed tool's capability tokens and input schema (``tools/list`` entries: MCP models,
+        or namespaces built from the same JSON by ``cua_backend_device``)."""
+        for tool in tools:
+            tool_name = getattr(tool, "name", None)
+            if not isinstance(tool_name, str):
+                continue
+            caps, schema = _tool_field(tool, "capabilities"), _tool_field(tool, "input_schema", "inputSchema")
+            self._capabilities[tool_name] = (
+                {c for c in caps if isinstance(c, str)} if isinstance(caps, list) else set())
+            self._tool_schemas[tool_name] = dict(schema) if isinstance(schema, dict) else {}
 
     def start(self) -> None:
         with self._lock:
@@ -346,7 +369,10 @@ class _CuaDriverSession:
                 loop.call_soon_threadsafe(event.set)
 
     async def _call_tool_async(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        return _extract_tool_result(await self._session.call_tool(name, args))
+        session = self._session
+        if session is None:
+            raise RuntimeError("cua-driver session is not initialized")
+        return _extract_tool_result(await session.call_tool(name, args))
 
     # ── Capability detection ─────────────────────────────────────────
     # See #47072.
@@ -455,7 +481,7 @@ class _CuaDriverSession:
         multi-megabyte base64 blob that congests the socket; ``_cli_result`` reads it back."""
         import tempfile as _tempfile
         from tools.computer_use import cua_backend as _cb
-        from tools.environments.local import _sanitize_subprocess_env
+        from terminal_backends.local import _sanitize_subprocess_env
 
         call_args, shot_file = dict(args), None
         if name == "get_window_state" and "screenshot_out_file" not in call_args:

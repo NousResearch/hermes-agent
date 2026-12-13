@@ -26,7 +26,7 @@ export type { HermesOpenTarget }
 // Native OS notifications (Electron `Notification`), separate from the in-app
 // toast feed in `notifications.ts`. Each kind toggles independently.
 export type NativeNotificationKind =
-  'approval' | 'backgroundDone' | 'credits' | 'input' | 'plugin' | 'turnDone' | 'turnError'
+  'approval' | 'backgroundDone' | 'credits' | 'inbox' | 'input' | 'plugin' | 'turnDone' | 'turnError'
 
 export const NATIVE_NOTIFICATION_KINDS: readonly NativeNotificationKind[] = [
   'approval',
@@ -34,12 +34,57 @@ export const NATIVE_NOTIFICATION_KINDS: readonly NativeNotificationKind[] = [
   'turnDone',
   'turnError',
   'backgroundDone',
+  'inbox',
   'credits',
   'plugin'
 ]
 
 // Blocking prompts — surface even while focused if they're for another session.
 const ATTENTION_KINDS = new Set<NativeNotificationKind>(['approval', 'input'])
+// Turn completions alert while backgrounded for any interactive Desktop chat
+// (active or tracked in this window), while unknown gateway sessions stay quiet.
+const TURN_COMPLETION_KINDS = new Set<NativeNotificationKind>(['turnDone', 'turnError'])
+
+// Bounded LRU of runtime session ids interacted with in this Desktop window
+// (opened/bound or submitted), so switching tabs/views and alt-tabbing still
+// delivers OS completion notifications without letting background bot/cron
+// sessions spam the user.
+const MAX_TRACKED_DESKTOP_CHAT_SESSIONS = 100
+const trackedDesktopChatSessions = new Set<string>()
+
+export function noteDesktopChatSession(sessionId: null | string | undefined): void {
+  const normalized = sessionId?.trim()
+
+  if (!normalized) {
+    return
+  }
+
+  if (trackedDesktopChatSessions.has(normalized)) {
+    trackedDesktopChatSessions.delete(normalized)
+  }
+
+  trackedDesktopChatSessions.add(normalized)
+
+  while (trackedDesktopChatSessions.size > MAX_TRACKED_DESKTOP_CHAT_SESSIONS) {
+    const oldest = trackedDesktopChatSessions.values().next().value
+
+    if (oldest === undefined) {
+      break
+    }
+
+    trackedDesktopChatSessions.delete(oldest)
+  }
+}
+
+export function isTrackedDesktopChatSession(sessionId: null | string | undefined): boolean {
+  const normalized = sessionId?.trim()
+
+  return Boolean(normalized && trackedDesktopChatSessions.has(normalized))
+}
+
+export function __resetTrackedDesktopChatSessionsForTests(): void {
+  trackedDesktopChatSessions.clear()
+}
 
 export interface NativeNotificationPrefs {
   enabled: boolean
@@ -54,6 +99,7 @@ const DEFAULT_PREFS: NativeNotificationPrefs = {
     approval: true,
     backgroundDone: true,
     credits: true,
+    inbox: true,
     input: true,
     plugin: true,
     turnDone: true,
@@ -157,7 +203,18 @@ function shouldFire(kind: NativeNotificationKind, sessionId?: null | string, glo
     return isBackgrounded() || (Boolean(sessionId) && sessionId !== $activeSessionId.get())
   }
 
-  // Completion kinds: only the active session, only while away — so a busy
+  // Turn completions for interactive Desktop chats (active or tracked in this
+  // window) alert while backgrounded; unknown gateway sessions (messaging,
+  // kanban, cron) remain suppressed so they can't spam a toast per bot run.
+  if (TURN_COMPLETION_KINDS.has(kind)) {
+    return (
+      isBackgrounded() &&
+      Boolean(sessionId) &&
+      (sessionId === $activeSessionId.get() || isTrackedDesktopChatSession(sessionId))
+    )
+  }
+
+  // Other completion kinds: only the active session, only while away — so a busy
   // gateway (messaging, kanban, cron) can't spam a toast per background session.
   return isBackgrounded() && Boolean(sessionId) && sessionId === $activeSessionId.get()
 }
@@ -174,15 +231,20 @@ const NAMED_TITLE_KEYS: Partial<Record<NativeNotificationKind, string>> = {
   input: 'notifications.native.inputTitleNamed'
 }
 
-/** Sidebar naming order (title → preview → short id) via the locale's
- *  named-title template; the runtime id the caller already passes is the whole
- *  hint needed. */
-function withSessionLabel(namedKey: string, runtimeSessionId: string): string {
+/** Sidebar naming order (title → preview → short id), truncated for OS notification titles. */
+function sessionLabel(runtimeSessionId: string): string {
   const storedId = storedSessionIdForRuntimeId(runtimeSessionId) ?? runtimeSessionId
   const row = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedId))
   const name = row?.title?.trim() || row?.preview?.trim() || shortSessionId(storedId)
 
-  return translateNow(namedKey, name.length > 80 ? `${name.slice(0, 80).trimEnd()}…` : name)
+  return name.length > 80 ? `${name.slice(0, 80).trimEnd()}…` : name
+}
+
+/** Sidebar naming order (title → preview → short id) via the locale's
+ *  named-title template; the runtime id the caller already passes is the whole
+ *  hint needed. */
+function withSessionLabel(namedKey: string, runtimeSessionId: string): string {
+  return translateNow(namedKey, sessionLabel(runtimeSessionId))
 }
 
 export interface NativeNotificationAction {
@@ -277,6 +339,14 @@ function hostCanNotify(): boolean {
   return hostNotifySupport.get(bridge)?.supported === true
 }
 
+/** Whether this host could show a background `turnDone` OS notification right now, independent of
+ *  which session is currently on screen (used for PC-wide connection-level presence). */
+export function turnDoneHostCanAlert(): boolean {
+  const prefs = $nativeNotifyPrefs.get()
+
+  return prefs.enabled && prefs.kinds.turnDone && !withinNativeNotifyBaseline() && hostCanNotify()
+}
+
 /** Whether this client's turn-done notification for `sessionId` passes every guard dispatch applies
  *  before handing it to the host, and the host could show it: in a browser the live permission the
  *  browser bridge checks, on Desktop main's OS notification support. The dispatch throttle is not
@@ -298,7 +368,14 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
   }
 
   const namedKey = input.sessionId ? (input.namedTitleKey ?? NAMED_TITLE_KEYS[input.kind]) : undefined
-  const title = namedKey && input.sessionId ? withSessionLabel(namedKey, input.sessionId) : input.title
+  const title =
+    namedKey && input.sessionId
+      ? withSessionLabel(namedKey, input.sessionId)
+      : input.sessionId &&
+          TURN_COMPLETION_KINDS.has(input.kind) &&
+          input.sessionId !== $activeSessionId.get()
+        ? `${input.title} — ${sessionLabel(input.sessionId)}`
+        : input.title
 
   void window.hermesDesktop?.notify({
     actions: input.actions,

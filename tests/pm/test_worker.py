@@ -606,3 +606,49 @@ def test_unknown_worker_operation_is_not_dispatched(client, monkeypatch, tmp_pat
         assert response["error"]["type"] == "KeyError", response
         assert operation in response["error"]["message"]
     assert not paths.facts_path().exists()
+
+
+def test_one_worker_replaces_a_dead_worker_and_a_concurrent_request_gets_its_own(client, tmp_path, monkeypatch,
+                                                                                isolated_python):
+    """Inside ``one_worker()`` requests share a worker; one that dies mid-request is replaced for the next, and a
+    request made while the shared worker is busy (another thread in the same block) runs in a worker of its own."""
+    import contextvars
+    import threading
+    import time
+    from tests.pm._fixtures import worker_toolchain
+
+    worker_toolchain(client, monkeypatch, isolated_python,
+        "import os, time\nfrom pm import build_operations\n"
+        "def probe(cache, ci=False):\n"
+        "    if cache.endswith('die'):\n        os._exit(3)\n"
+        "    if cache.endswith('hold'):\n"
+        "        open(cache + '.started', 'w').close()\n"
+        "        while not os.path.exists(cache + '.go'):\n            time.sleep(0.01)\n"
+        "    return os.getpid()\n"
+        "build_operations.prune_cache = probe\n")
+    monkeypatch.setattr(client, "is_runtime", lambda: False)
+
+    def worker_pid(name):
+        return client._python_operation("prune_cache", {"cache": tmp_path / name})
+
+    with client.one_worker():
+        first = worker_pid("a")
+        assert worker_pid("b") == first, "a second request started a new worker"
+        with pytest.raises(InstallError, match="without a result"):
+            worker_pid("die")
+        replacement = worker_pid("c")
+        assert replacement != first
+
+        held: list = []
+        busy = threading.Thread(target=contextvars.copy_context().run, args=(lambda: held.append(worker_pid("hold")),))
+        busy.start()
+        deadline = time.monotonic() + 30
+        while not (tmp_path / "hold.started").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert (tmp_path / "hold.started").exists(), "the held request never reached the shared worker"
+        concurrent = worker_pid("d")
+        (tmp_path / "hold.go").touch()
+        busy.join(timeout=30)
+
+    assert held == [replacement], "the held request did not run in the shared worker"
+    assert concurrent not in (first, replacement), "a request ran in a worker busy with another"

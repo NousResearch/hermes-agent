@@ -19,6 +19,7 @@ from rich.markup import escape as _escape
 from agent.i18n import t
 from utils import base_url_host_matches
 from hermes_cli.cli_agent_setup_mixin import _retire_agent
+from hermes_cli.runtime_provider_missing_key import switch_probe_key
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,26 @@ logger = logging.getLogger(__name__)
 _RUNTIME_FIELDS = (
     "model", "provider", "requested_provider", "_explicit_api_key", "_explicit_base_url",
     "api_key", "base_url", "api_mode", "reasoning_config")
+
+_SWITCH_INIT_FIELDS = (
+    "_reasoning_user_set", "_model_is_default", "acp_command", "acp_args", "_credential_pool", "_provider_source",
+    "_credentials_rate_limited", "_credentials_terminal", "_active_agent_route_signature")
+
+
+def _rollback_model_switch(cli, snapshot, previous_agent) -> None:
+    """Restore the route and discard only a stand-in created by this failed switch."""
+    if previous_agent is None and cli.agent is not None:
+        import cli as cli_module
+        from hermes_cli.gateway_tools import bind_session
+        discarded = cli.agent
+        _retire_agent(cli)
+        if cli_module._active_agent_ref is discarded:
+            cli_module._active_agent_ref = None
+        connection = getattr(getattr(cli, "_session_db", None), "connection", None)
+        if connection is not None:
+            bind_session(cli, connection)
+    for key, value in snapshot.items():
+        setattr(cli, key, value)
 
 
 def _runtime_fields(cli) -> dict:
@@ -141,7 +162,8 @@ def _merge_preflight_warning(cli, result, custom_providers) -> None:
         logger.debug("preflight-compression switch warning failed: %s", exc)
 
 
-def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_context: bool) -> None:
+def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_context: bool,
+                          probe_key: str | None = None) -> None:
     """Record the next-turn switch note and print the "Model switched" block.
 
     The note is prepended to the next user message (a mid-history system message would break
@@ -176,7 +198,7 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
         ctx = resolve_display_context_length(
             result.new_model, result.target_provider,
             base_url=result.base_url or cli.base_url or "",
-            api_key=result.api_key or cli.api_key or "", model_info=mi,
+            api_key=switch_probe_key(result, cli.api_key, cli.base_url) if probe_key is None else probe_key, model_info=mi,
             config_context_length=getattr(agent, "_config_context_length", None) if agent else None,
             custom_providers=getattr(agent, "_custom_providers", None) if agent else None)
     except Exception:
@@ -199,8 +221,6 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
         _cprint(f"    {t('gateway.model.prompt_caching_enabled')}")
     if result.warning_message:
         _cprint(f"    ⚠ {result.warning_message}")
-    if getattr(result, "usage_notice", ""):
-        _cprint(f"    ⚠ {result.usage_notice}")
 
 
 def _switch_model_from(
@@ -354,7 +374,13 @@ def _commit_model_switch(
     typed path additionally records the one-turn restore snapshot. ``reasoning_effort`` (from
     ``--reasoning`` or the picker's effort step) is applied after the swap."""
     from cli import HermesCLI, _cprint
+    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+    if persist_global and user_config_ignored():  # the switch holds for this session only
+        _cprint(f"    {ConfigIgnoredError()}")
+        persist_global = False
     old_model, old_provider = cli.model, getattr(cli, "provider", None)
+    # Staging moves cli.base_url even for a keyless switch, leaving the old key beside the new host.
+    probe_key = switch_probe_key(result, getattr(cli, "api_key", None), getattr(cli, "base_url", None))
     # A second ``--once`` before the turn restores to the route before the first one.
     snapshot = (getattr(cli, "_pending_one_turn_model_restore", None)
                 or cli._snapshot_model_runtime()) if one_turn else None
@@ -381,7 +407,7 @@ def _commit_model_switch(
         cli._pending_one_turn_model_restore = snapshot
         if snapshot is not None and getattr(result, "resolved_via_alias", ""):
             snapshot["one_turn_alias"] = result.resolved_via_alias  # the agent chat rebuilds carries it
-    _print_switch_summary(cli, result, old_model, one_turn=one_turn, strict_context=not picker)
+    _print_switch_summary(cli, result, old_model, one_turn=one_turn, strict_context=not picker, probe_key=probe_key)
     if reasoning_effort:
         _apply_reasoning_after_switch(cli, reasoning_effort, persist_global=persist_global and not one_turn,
                                       one_turn=one_turn)
@@ -680,7 +706,7 @@ class CLIModelSwitchMixin:
             warning = combined_selection_warning(
                 result.new_model, provider=result.target_provider,
                 base_url=result.base_url or self.base_url or "",
-                api_key=result.api_key or self.api_key or "", model_info=result.model_info,
+                api_key=switch_probe_key(result, self.api_key, self.base_url), model_info=result.model_info,
                 selection_context=primed if primed is not None else selection_context_for_agent(
                     getattr(self, "agent", None)))
         except Exception:
@@ -826,13 +852,14 @@ class CLIModelSwitchMixin:
         rolled back. Returns False after printing the failure (a failed switch is a no-op).
         """
         from cli import _cprint
-        if self.agent is None and getattr(self, "_gateway_session_open", False) and not self._init_agent():
-            # Before the first turn: the stand-in built for that turn reads the gateway session's model,
-            # so the switch must commit on the session now; _init_agent printed why it could not.
-            self._confirmed_switch_warning = None
-            return False
-        _cli_snapshot = _runtime_fields(self)
+        # Resolve the selected route, not the exhausted launch provider (#154391).
+        previous_agent = self.agent
+        cold_init = previous_agent is None and getattr(self, "_gateway_session_open", False)
+        snapshot = {**_runtime_fields(self),
+                    **{key: getattr(self, key, None) for key in _SWITCH_INIT_FIELDS}}
         self.model = result.new_model
+        # An explicit pick: _normalize_model_for_provider must not swap it for the catalog head.
+        self._model_is_default = False
         self.provider = result.target_provider
         self.requested_provider = result.target_provider
         # Always overwrite explicit overrides so stale credentials from the previous provider
@@ -845,10 +872,16 @@ class CLIModelSwitchMixin:
             self.base_url = result.base_url
         if result.api_mode:
             self.api_mode = result.api_mode
-        _resolve_cli_reasoning(self)
-
-        if self.agent is not None:
-            try:
+        try:
+            _resolve_cli_reasoning(self)
+            if cold_init:
+                # An explicit pick must not initialize a different fallback and then commit this pick.
+                if not self._init_agent(allow_fallback=False):
+                    _rollback_model_switch(self, snapshot, previous_agent)
+                    return False
+                if (self.model, self.requested_provider) != (result.new_model, result.target_provider):
+                    raise ValueError("Selected model route changed during initialization")
+            if self.agent is not None:
                 fields = dict(
                     new_model=result.new_model, new_provider=result.target_provider,
                     api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode,
@@ -858,27 +891,20 @@ class CLIModelSwitchMixin:
                     fields.update(once=True, alias=getattr(result, "resolved_via_alias", "") or "")
                 if self.agent.switch_model(**fields) is False:
                     # Declined at the gateway owner's guard prompt: nothing was committed.
-                    for _k, _v in _cli_snapshot.items():
-                        setattr(self, _k, _v)
+                    _rollback_model_switch(self, snapshot, previous_agent)
                     _cprint(f"  {t('cli.model.switch_cancelled')}")
                     return False
-            except Exception as exc:
-                # The agent rolled itself back to the old working model/client. Roll the CLI's own staged
-                # fields back too and abort the rest of the commit (note + success print) so a failed switch
-                # is a no-op rather than a dead session (#50163).
-                # Agent rolled itself back; roll the CLI back too and abort so a failed switch is a no-op
-                # rather than a dead session (#50163).
-                for _k, _v in _cli_snapshot.items():
-                    setattr(self, _k, _v)
-                if str(exc) == "launch_credentials_unavailable":
-                    # No model switch can fix a chat whose launch key changed; say what does.
-                    from hermes_cli.cli_chat_error_copy import refusal_text
-                    _cprint(f"  {refusal_text(exc)}")
-                    return False
-                _cprint(f"  {t('cli.model.switch_failed', model=result.new_model, error=exc, old_model=old_model)}")
+        except Exception as exc:
+            _rollback_model_switch(self, snapshot, previous_agent)
+            if str(exc) == "launch_credentials_unavailable":
+                # No model switch can fix a chat whose launch key changed; say what does.
+                from hermes_cli.cli_chat_error_copy import refusal_text
+                _cprint(f"  {refusal_text(exc)}")
                 return False
-            finally:
-                self._confirmed_switch_warning = None  # this switch's confirmation only
+            _cprint(f"  {t('cli.model.switch_failed', model=result.new_model, error=exc, old_model=old_model)}")
+            return False
+        finally:
+            self._confirmed_switch_warning = None
         return True
 
     def _apply_model_switch_result(
@@ -896,10 +922,13 @@ class CLIModelSwitchMixin:
         state = self._model_picker_state
         if not state:
             return
-        selected = state.get("selected", 0)
+        raw_selected = state.get("selected", 0)
+        selected = raw_selected if isinstance(raw_selected, int) else 0
         stage = state.get("stage")
         if stage == "provider":
-            providers = state.get("providers") or []
+            providers = state.get("providers")
+            if not isinstance(providers, list):
+                providers = []
             if selected >= len(providers):
                 self._close_model_picker()
                 return
@@ -998,9 +1027,12 @@ class CLIModelSwitchMixin:
         Switches are session-scoped unless ``model.persist_switch_by_default`` or ``--global``.
         """
         from cli import _cprint
+        from hermes_cli.codex_runtime_switch import runtime_flag_args
         from hermes_cli.model_switch import parse_model_switch_args, resolve_persist_behavior
 
         parts = cmd_original.split(None, 1)  # split off '/model'
+        if (runtime_args := runtime_flag_args(parts[1] if len(parts) > 1 else "")) is not None:
+            return self._handle_codex_runtime(f"/model {runtime_args}".strip())
         request = parse_model_switch_args(parts[1].strip() if len(parts) > 1 else "")
         if request.errors:
             # CLI decoration: "  ✗ " prefix over the canonical error copy.
@@ -1077,13 +1109,13 @@ class CLIModelSwitchMixin:
             self._one_turn_selection_context = None
 
     def _handle_codex_runtime(self, cmd_original: str) -> None:
-        """Handle /codex-runtime — toggle the codex app-server runtime opt-in.
+        """Handle /model --runtime — toggle the codex app-server runtime opt-in.
 
         Usage:
-            /codex-runtime                       — show current state
-            /codex-runtime auto                  — Hermes default (chat_completions)
-            /codex-runtime codex_app_server      — hand turns to codex subprocess
-            /codex-runtime on / off              — synonyms for the above
+            /model --runtime                     — show current state
+            /model --runtime auto                — Hermes default (chat_completions)
+            /model --runtime codex_app_server    — hand turns to codex subprocess
+            /model --runtime on / off            — synonyms for the above
         """
         from cli import _cprint
         from hermes_cli import codex_runtime_switch as crs

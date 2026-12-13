@@ -21,12 +21,7 @@ from hermes_cli.browser_connect import (
     find_free_debug_port,
     local_port_in_use,
 )
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+from tests.loopback_ports import listen_port as _free_port
 
 
 @pytest.fixture

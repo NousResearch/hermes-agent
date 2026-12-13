@@ -131,3 +131,19 @@ def test_list_prefix_is_scope_isolated(backend, scope_a, scope_b):
     store_b.state_meta.set("loop:only-b", "2")
     assert [e.key for e in store_a.state_meta.list_prefix("loop:")] == ["loop:only-a"]
     assert [e.key for e in store_b.state_meta.list_prefix("loop:")] == ["loop:only-b"]
+
+
+def test_replace_writes_only_over_the_expected_value(backend, scope_a):
+    store_a = backend.open(scope_a)
+    # CONTRACT: replace on a never-set key writes nothing.
+    assert store_a.state_meta.replace("claim:one", "a", "b") is False
+    assert store_a.state_meta.get("claim:one") is None
+    store_a.state_meta.set("claim:one", "a")
+    # CONTRACT: replace over the exact expected value writes and reports True.
+    assert store_a.state_meta.replace("claim:one", "a", "b") is True
+    assert store_a.state_meta.get("claim:one") == "b"
+    # CONTRACT: a writer holding a stale expected value loses and writes nothing.
+    assert store_a.state_meta.replace("claim:one", "a", "c") is False
+    assert store_a.state_meta.get("claim:one") == "b"
+    with pytest.raises(ValueError):
+        store_a.state_meta.replace("", "a", "b")

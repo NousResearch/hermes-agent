@@ -58,8 +58,8 @@ Field notes:
 
 | When | What happens |
 |---|---|
-| No picker open | No network hit. Nothing refreshes the catalog on a timer |
-| Picker opened, disk cache fresh (younger than `ttl_minutes`, default 20) | No network hit |
+| No picker open | There is no periodic refresh. At startup, the classic CLI and TUI warm the picker cache once in the background. This can fetch a missing or stale manifest and provider model lists. Other model list reads can also refresh the manifest |
+| Picker opened, disk cache fresh (younger than `ttl_minutes`, default 20) | No manifest request. Provider lists refresh separately |
 | Picker opened, disk cache stale | The saved list shows at once and one conditional request (`If-None-Match`) asks whether it changed. A `304` or a `200` with the same content restarts the TTL without replacing the list. Only a changed list wakes open pickers |
 | A replaced list lands while a picker is open | The TUI and Desktop pickers update in place and keep the highlighted model. OpenRouter's row follows a moment later, once its list is re-filtered against OpenRouter's live catalog in the background. The classic CLI `/model` waits up to 1.5 s for the answer before it draws. Messaging pickers (Telegram, Discord, Slack) show the new list on the next open |
 | `/model --refresh`, `hermes model --refresh`, **Refresh models** | Revalidates the manifest now and re-probes every provider |

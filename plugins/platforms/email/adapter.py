@@ -889,9 +889,9 @@ class EmailAdapter(BasePlatformAdapter):
         # cron delivery at a mailbox this adapter polls no longer starts a reply loop — including when
         # the home address differs from EMAIL_ADDRESS (plus-addressing, alias) and the self-sender
         # guard in _sender_accepted() cannot see the match.
-        for key, value in (("From", self._address), ("To", to_addr), ("Subject", subject), *threading,
+        for key, value in (("From", self._address), ("To", to_addr), ("Subject", subject),
                            ("Date", formatdate(localtime=True)), ("Message-ID", msg_id),
-                           ("Auto-Submitted", "auto-generated")):
+                           ("Auto-Submitted", "auto-generated"), *threading):
             msg[key] = value
         if body or attach_empty_body:
             msg.attach(MIMEText(body, "plain", "utf-8"))

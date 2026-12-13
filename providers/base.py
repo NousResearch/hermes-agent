@@ -307,6 +307,10 @@ class ProviderProfile:
     # it lets the app add accounts: the login runs against a fresh directory under the profile's home, and the
     # profile's ``auth_handler("add")`` gets that directory as the typed value (the `hermes auth add` row).
     login_dir_env_var: str = field(default="", kw_only=True)
+    # CLI logins this provider serves itself, by credential-source id (``"claude_code"``). While it is
+    # registered, built-in providers stop borrowing that login, so it neither shows them as signed in
+    # nor bills a second route through it (agent.credential_sources.cli_login_served_by).
+    serves_cli_logins: tuple = field(default=(), kw_only=True)
 
     # ── Model catalog ─────────────────────────────────────────
     # fallback_models: curated list shown in /model picker when live fetch fails.

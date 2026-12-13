@@ -179,9 +179,11 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
  *  moved. Most route to the live-sync ticks the former pollers now subscribe to. */
 const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
   'cron.changed': () => notifyCronChanged(),
-  // A replaced model catalog: mounted pickers and the chat bar re-read model.options in place; the
-  // rest are marked stale for their next mount.
-  'model_catalog.changed': ({ deps }) => void deps.queryClient.invalidateQueries({ queryKey: ['model-options'] }),
+  'model_catalog.changed': ({ deps: { queryClient } }) => {
+    // TanStack reuses a pending first read on invalidation when the query has no data yet.
+    const filters = { queryKey: ['model-options'] }
+    void queryClient.cancelQueries(filters).then(() => queryClient.invalidateQueries(filters))
+  },
   'pairing.changed': () => notifyPairingChanged(),
   'pet.changed': ({ payload }) => notifyPetChanged(payload as PetChangeMeta | undefined),
   'platforms.changed': () => notifyPlatformsChanged()

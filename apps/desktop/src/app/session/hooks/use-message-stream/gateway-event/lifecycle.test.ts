@@ -411,17 +411,23 @@ describe('handleLifecycleEvent model_catalog.changed', () => {
 
   it('re-reads a mounted model-options query when the active source reports a new catalog', async () => {
     const queryClient = new QueryClient()
-    const queryFn = vi.fn(async () => ({ providers: [] }))
-    const observer = new QueryObserver(queryClient, { queryFn, queryKey: modelOptionsQueryKey('default', 'sid') })
+    const queryKey = modelOptionsQueryKey('default', 'sid')
+    const opening = Promise.withResolvers<string>()
+    const queryFn = vi.fn(async () => 'updated').mockReturnValueOnce(opening.promise)
+    const observer = new QueryObserver(queryClient, { queryFn, queryKey })
     const unsubscribe = observer.subscribe(() => undefined)
-    await vi.waitFor(() => expect(observer.getCurrentResult().fetchStatus).toBe('idle'))
 
     expect(handleLifecycleEvent(catalogChangedContext(queryClient, false))).toBe(true)
-    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(false)
     expect(queryFn).toHaveBeenCalledTimes(1)
 
     handleLifecycleEvent(catalogChangedContext(queryClient, true))
-    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2))
+    opening.resolve('old')
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe('updated'))
+
+    queryFn.mockResolvedValueOnce('latest')
+    handleLifecycleEvent(catalogChangedContext(queryClient, true))
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe('latest'))
     unsubscribe()
   })
 })

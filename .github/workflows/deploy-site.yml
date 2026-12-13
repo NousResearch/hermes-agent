@@ -113,6 +113,7 @@ jobs:
             python3 - "$INDEX_PATH" <<'PY'
           import json
           import sys
+          from datetime import datetime, timedelta, timezone
           from pathlib import Path
 
           path = Path(sys.argv[1])
@@ -125,6 +126,15 @@ jobs:
           if not isinstance(skills, list) or len(skills) < 1500:
               count = len(skills) if isinstance(skills, list) else "missing"
               print(f"skills index too small: {count}", file=sys.stderr)
+              sys.exit(1)
+          # prepare-catalogs.mjs rejects an index older than 26 hours; crawl instead of failing there.
+          try:
+              age = datetime.now(timezone.utc) - datetime.fromisoformat(data.get("generated_at"))
+          except (TypeError, ValueError):
+              print("skills index has no valid generated_at", file=sys.stderr)
+              sys.exit(1)
+          if age > timedelta(hours=26):
+              print(f"skills index is stale: generated {data['generated_at']}", file=sys.stderr)
               sys.exit(1)
           print(f"skills index ready: {len(skills)} skills")
           PY

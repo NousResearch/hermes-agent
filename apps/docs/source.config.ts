@@ -4,7 +4,7 @@ import path from 'node:path';
 import { defineConfig, defineDocs } from 'fumadocs-mdx/config';
 import { pageSchema } from 'fumadocs-core/source/schema';
 import { remarkDirectiveAdmonition, remarkHeading, remarkMdxMermaid, remarkStructure } from 'fumadocs-core/mdx-plugins';
-import { remarkLLMs, type LLMsOptions } from 'fumadocs-core/mdx-plugins/remark-llms';
+import type { LLMsOptions } from 'fumadocs-core/mdx-plugins/remark-llms';
 import remarkDirective from 'remark-directive';
 import rehypeRaw from 'rehype-raw';
 import type { Pluggable } from 'unified';
@@ -57,7 +57,7 @@ function remarkChain(preset: Pluggable[]): Pluggable[] {
   const body: Pluggable[] = [
     remarkMdxMermaid, remarkCodeLanguages, [remarkDocumentLinks, { contentDir }],
     // Keep the renderer with replaceSource: externalized fumadocs-mdx has its own stringifier state.
-    remarkMarkdownSource, [remarkLLMs, markdownOptions],
+    [remarkMarkdownSource, markdownOptions],
   ];
   const headAt = preset.findIndex((entry) => isPlugin(entry, remarkHeading));
   if (headAt === -1) return [...directiveHandling, ...body, ...preset];

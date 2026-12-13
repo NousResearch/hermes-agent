@@ -74,14 +74,27 @@ def is_automatic_end_reason(reason) -> bool:
     return isinstance(reason, str) and reason in _AUTOMATIC_END_REASONS
 
 
-def stat_db_file_identity(path) -> tuple[int, int] | None:
-    """``(st_dev, st_ino)`` for *path*, or None.  st_ino=0 (Windows, some network FS) would false-positive
-    every replaced-file check, so it counts as unknown."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    return (st.st_dev, st.st_ino) if st.st_dev and st.st_ino else None
+def stat_db_file_identity(path, *, strict: bool = False) -> tuple[int, int] | None:
+    """Identity or None (missing/unavailable, including zero device/inode on some filesystems).
+    Strict generation probes retry unknown OSErrors, then raise: an inaccessible inode
+    is not evidence of replacement or loss. Zero identities remain unknown in either mode."""
+    for attempt in range(3 if strict else 1):
+        try:
+            st = os.stat(path)
+        except OSError as exc:
+            if exc.errno == errno.ENOENT or not strict:
+                return None
+            logging.getLogger("hermes_state").warning(
+                "File identity probe failed for %s: errno=%s (attempt %d/3); generation unknown",
+                path, exc.errno, attempt + 1,
+            )
+            if attempt == 2:
+                raise
+        else:
+            if st.st_dev and st.st_ino:
+                return st.st_dev, st.st_ino
+            return None
+    return None
 
 
 def _ended_by_compression(row) -> bool:

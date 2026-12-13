@@ -1154,8 +1154,10 @@ class StoreHolder:
 
     def _record_db_file_identity(self) -> None:
         """Snapshot inode plus the on-disk generation header when present."""
-        self._db_file_identity = _stat_db_file_identity(self.db_path)
-        self._db_sidecar_identity = _stat_sqlite_sidecar_identity(self.db_path)
+        self._db_file_identity = _stat_db_file_identity(self.db_path, strict=True)
+        self._db_sidecar_identity = (
+            _stat_sqlite_sidecar_identity(self.db_path, strict=True) if self._uses_wal_generation() else {}
+        )
         # A read-only holder asks its own connection: the raw header read caches a probe fd that
         # outlives the holder and undoes a sweep that just released the home's probes.
         disk_id = None if self.read_only else _read_sqlite_application_id(self.db_path)
@@ -1172,7 +1174,7 @@ class StoreHolder:
     def _db_file_was_replaced(self) -> bool:
         """True when the path no longer names the file this instance opened."""
         recorded = self._db_file_identity
-        if recorded is not None and _stat_db_file_identity(self.db_path) != recorded:
+        if recorded is not None and _stat_db_file_identity(self.db_path, strict=True) != recorded:
             return True
         recorded_app = int(self._db_file_application_id or 0)
         if not recorded_app:
@@ -1181,16 +1183,35 @@ class StoreHolder:
         disk_app = _read_sqlite_application_id(self.db_path)
         return bool(disk_app and disk_app != recorded_app)
 
+    def _uses_wal_generation(self) -> bool:
+        """A rollback-journal connection does not own residual WAL/SHM files.
+
+        Read-only holders never set _wal_active; query their effective connection mode.
+        Writers already confirmed that mode during connection setup.
+        """
+        if self._wal_active:
+            return True
+        if not self.read_only or self._conn is None:
+            return False
+        try:
+            return _on_disk_journal_mode(self._conn) == "wal"
+        except UnicodeDecodeError:
+            # A degraded read-only schema can still serve non-FTS reads; it cannot commit frames.
+            logger.warning("Cannot determine read-only journal mode: invalid UTF-8 in schema")
+            return False
+
     def _wal_generation_was_lost(self) -> bool:
         """True when the WAL/SHM generation this handle opened is gone. Recorded
         generation: pure stat (no /proc walk on healthy writes). Empty identity
         (WAL appeared after open, or cleared by a clean close()): probe
         /proc/self/fd for deleted sidecars and adopt the current ones once clean."""
+        if not self._uses_wal_generation():
+            return False
         recorded = self._db_sidecar_identity or {}
         base = os.fspath(self.db_path)
         if recorded:
             return any(
-                _stat_db_file_identity(Path(base + suffix)) != ident for suffix, ident in recorded.items()
+                _stat_db_file_identity(Path(base + suffix), strict=True) != ident for suffix, ident in recorded.items()
             )
         if not self._wal_active:  # no sidecar generation to lose; keep /proc off the hot path
             return False
@@ -1205,7 +1226,7 @@ class StoreHolder:
             except OSError:
                 return False
         # Probe clean (or unavailable): adopt the current sidecar generation.
-        current_identity = _stat_sqlite_sidecar_identity(self.db_path)
+        current_identity = _stat_sqlite_sidecar_identity(self.db_path, strict=True)
         if current_identity:
             self._db_sidecar_identity = current_identity
         return False

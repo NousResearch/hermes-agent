@@ -83,6 +83,8 @@ _CJK_RANGES = (
 # ! ? , or a full stop that ends a sentence (followed by space or the end, so "Node.js" is not one).
 # Not "、" or ":": list commas and "Topic: detail" prefixes are title shapes.
 _SENTENCE_PUNCTUATION = re.compile(r"[\u3002!?,]|\.(?:\s|$)")
+# Chat-template control tokens (``<|channel|>``, ``<|im_end|>``): a title model that leaks one has not titled.
+_CONTROL_TOKEN_RE = re.compile(r"<\|[^|<>\s]{1,40}\|>")
 # Output budget for the title call: room for a fenced/prefixed JSON reply and for a reasoning model that
 # thinks despite the thinking-disabled request, without letting a runaway reply burn minutes.
 TITLE_MAX_TOKENS = 512
@@ -695,6 +697,11 @@ def generate_title(
         # example). Port of QwenLM/qwen-code#9709.
         if title is not None and _is_prompt_example_echo(title):
             logger.debug("Rejecting prompt-example echo title: %r", title)
+            return None
+        # Leaked chat-template token (``<|channel|>final``): reject so the next exchange retries, unless
+        # the user's own message carries it (a question about ``<|endoftext|>``). Port of can1357/oh-my-pi#22502.
+        if title is not None and any(tok not in user_snippet for tok in _CONTROL_TOKEN_RE.findall(title)):
+            logger.debug("Rejecting title with a leaked control token: %r", title)
             return None
         return title
     except Exception as e:

@@ -1160,9 +1160,10 @@ registry = ToolRegistry()
 
 
 def tool_error(message, **extra) -> str:
-    """``'{"error": "<message>", **extra}'`` — the error body is bounded so a raw
-    exception can't bloat history across retries."""
-    return json.dumps({"error": _bound_error_text(str(message)), **extra}, ensure_ascii=False)
+    """``'{"error": "<message>", **extra}'`` — the error body is bounded and redacted so a raw
+    exception can't bloat history or leak reflected credentials across retries."""
+    from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- registry stays cycle-free at import
+    return json.dumps({"error": _bound_error_text(redact_sensitive_text(str(message), force=True)), **extra}, ensure_ascii=False)
 
 
 def tool_result(data=None, **kwargs) -> str:

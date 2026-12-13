@@ -34,6 +34,7 @@ def _load_auxiliary_client() -> None:
         extract_content_or_reasoning = extract_content_or_reasoning or _aux.extract_content_or_reasoning
 
 
+from agent.redact import redact_sensitive_text
 from hermes_constants import get_hermes_dir
 from tools.debug_helpers import DebugSession
 from tools.website_policy import check_website_access
@@ -835,6 +836,48 @@ async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     return analysis
 
 
+_VISION_AUTH_HEADERS = frozenset({"authorization", "x-api-key", "api-key", "x-goog-api-key"})
+
+
+def _redact_vision_error(exc: Exception) -> str:
+    """Scrub reflected API keys (standard patterns, configured auxiliary.vision.api_key,
+    and outbound request auth headers) from upstream vision/video exceptions."""
+    safe = redact_sensitive_text(str(exc), force=True)
+    secrets: dict[str, None] = {}
+
+    def _add(val: Any) -> None:
+        if not isinstance(val, str):
+            return
+        token = val.strip()
+        for prefix in ("bearer ", "token ", "basic "):
+            if token.lower().startswith(prefix):
+                token = token[len(prefix):].strip()
+                break
+        if len(token) >= 6:
+            secrets[token] = None
+
+    try:
+        from hermes_cli.config import load_config_readonly  # health: allow PLC0415 -- lazy config read on error path
+        aux_cfg = (load_config_readonly().get("auxiliary") or {}).get("vision") or {}
+        if isinstance(aux_cfg, dict):
+            _add(aux_cfg.get("api_key"))
+    except (OSError, ValueError, TypeError) as cfg_err:
+        logger.debug("Could not read auxiliary.vision.api_key while redacting vision error: %s", cfg_err)
+
+    for req in (getattr(exc, "request", None), getattr(getattr(exc, "response", None), "request", None)):
+        headers = getattr(req, "headers", None)
+        if not hasattr(headers, "items"):
+            continue
+        for name, value in headers.items():
+            if isinstance(name, str) and name.lower() in _VISION_AUTH_HEADERS:
+                _add(value)
+
+    for secret in sorted(secrets, key=len, reverse=True):
+        if secret in safe:
+            safe = safe.replace(secret, "***")
+    return safe
+
+
 async def _run_analysis(
     kind: str, source: str, user_prompt: str, model: Optional[str],
     stage: Callable[[str, dict, list], Awaitable[tuple]]) -> str:
@@ -871,13 +914,14 @@ async def _run_analysis(
         debug_call_data.update(success=True, analysis_length=analysis_length)
         return finish(result)
     except Exception as e:
-        error_msg = f"Error analyzing {kind}: {e!s}"
+        safe_err = _redact_vision_error(e)
+        error_msg = f"Error analyzing {kind}: {safe_err}"
         logger.error("%s", error_msg, exc_info=True)
-        err_str = str(e).lower()
+        err_str = safe_err.lower()
         template = next(
             (tpl for hints, tpl in rules if any(hint in err_str for hint in hints)),
             f"There was a problem with the request and the {kind} could not be analyzed. Error: {{e}}")
-        analysis = template.format(e=e, model=model)
+        analysis = template.format(e=safe_err, model=model)
         debug_call_data["error"] = error_msg
         return finish({"success": False, "error": error_msg, "analysis": analysis})
     finally:

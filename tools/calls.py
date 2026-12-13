@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from dataclasses import asdict
 from typing import Any, Optional
 
+from agent.redact import redact_sensitive_text
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
 from tools.context import CallIds
@@ -504,4 +505,4 @@ def handle_function_call(
         error_msg = f"Error executing {function_name}: {e!s}"
         logger.exception(error_msg)
         return _emit(tool_error(_sanitize_tool_error(error_msg)), duration_ms=_elapsed_ms(start),
-                     status="error", error_type=error_type_name(e), error_message=str(e))
+                     status="error", error_type=error_type_name(e), error_message=redact_sensitive_text(str(e), force=True))

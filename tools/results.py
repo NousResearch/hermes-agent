@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
 
 from agent.model_metadata import CHARS_PER_TOKEN
+from agent.redact import redact_sensitive_text
 from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
@@ -1250,6 +1251,7 @@ def _sanitize_tool_error(error_msg: str) -> str:
     sanitized = error_msg
     for pattern in _TOOL_ERROR_STRIP_RES:
         sanitized = pattern.sub("", sanitized)
+    sanitized = redact_sensitive_text(sanitized, force=True)
     if len(sanitized) > _TOOL_ERROR_MAX_LEN:
         sanitized = sanitized[:_TOOL_ERROR_MAX_LEN - 3] + "..."
     return f"[TOOL_ERROR] {sanitized}"

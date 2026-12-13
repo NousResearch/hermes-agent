@@ -282,6 +282,55 @@ def _get_category_from_path(skill_path: Path) -> Optional[str]:
     return None
 
 
+# Content-keyed parse memo: {(kind, path_str): (text, parsers, value)}. skill_view's lookup
+# re-parses the frontmatter of EVERY SKILL.md under every root to match declared names, and a
+# catalog rescan re-parses every file it walks; YAML parsing was ~75% of a warm skill_view.
+# The file is still read on every call (fresh data); only the parse of byte-identical text is
+# skipped, so the result is exactly what a re-parse would return. ``parsers`` pins the parser
+# functions in effect so a monkeypatched parser never sees another parser's cached output.
+_PARSE_MEMO: dict = {}
+_PARSE_MEMO_MAX = 4096
+
+
+def _parsers_in_effect() -> tuple:
+    from agent import skill_utils
+    return (_parse_frontmatter, skill_utils.parse_frontmatter, skill_utils.yaml_load)
+
+
+def _memo_parse(kind: str, path: Path, text: str, compute):
+    """``compute(text)`` memoized on ``(kind, path)`` and validated by exact text + parsers."""
+    key = (kind, str(path))
+    parsers = _parsers_in_effect()
+    hit = _PARSE_MEMO.get(key)
+    if hit is not None and hit[0] == text and all(a is b for a, b in zip(hit[1], parsers)):
+        return hit[2]
+    value = compute(text)
+    if len(_PARSE_MEMO) >= _PARSE_MEMO_MAX:
+        _PARSE_MEMO.clear()
+    _PARSE_MEMO[key] = (text, parsers, value)
+    return value
+
+
+def _declared_skill_name(skill_md: Path):
+    """``_safe_frontmatter(skill_md).get("name")`` with the parse memoized on exact content."""
+    from tools import skills_tool_plugin  # its _read_skill_text, as _safe_frontmatter(path) reads
+    try:
+        text = skills_tool_plugin._read_skill_text(skill_md)
+    except Exception:
+        return None
+    return _memo_parse("name", skill_md, text, lambda t: _safe_frontmatter(content=t).get("name"))
+
+
+def _catalog_row_fields(text: str) -> tuple:
+    """``(frontmatter, description)`` of a catalog row's (truncated) SKILL.md text."""
+    frontmatter, body = _parse_frontmatter(text)
+    description = frontmatter.get("description", "")
+    if not description:  # first non-heading body line (a null value stays null)
+        description = next((ln for ln in map(str.strip, body.strip().split("\n"))
+                            if ln and not ln.startswith("#")), description)
+    return frontmatter, description
+
+
 def _parse_tags(tags_value) -> list[str]:
     """Tags from frontmatter: a parsed list, "[a, b]", or "a, b"."""
     if not tags_value:
@@ -362,11 +411,8 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
                 if any(part in _EXCLUDED_SKILL_DIRS for part in skill_md.parts):
                     continue
                 try:
-                    frontmatter, body = _parse_frontmatter(_read_skill_text(skill_md)[:4000])
-                    description = frontmatter.get("description", "")
-                    if not description:  # first non-heading body line (a null value stays null)
-                        description = next((ln for ln in map(str.strip, body.strip().split("\n"))
-                                            if ln and not ln.startswith("#")), description)
+                    frontmatter, description = _memo_parse(
+                        "row", skill_md, _read_skill_text(skill_md)[:4000], _catalog_row_fields)
                     rows.append((
                         skill_md, frontmatter,
                         frontmatter.get("name", skill_md.parent.name)[:MAX_NAME_LENGTH],
@@ -573,7 +619,7 @@ def _collect_skill_candidates(name, local_category_name, all_dirs):
         # exposes the frontmatter name, so skill_view(name) must accept it too.
         for found_skill_md in iter_skill_index_files(search_dir, "SKILL.md"):
             if (found_skill_md.parent.name == name
-                    or _safe_frontmatter(found_skill_md).get("name") == name):
+                    or _declared_skill_name(found_skill_md) == name):
                 _record(found_skill_md.parent, found_skill_md)
         # Legacy flat <name>.md anywhere under the dir. Markdown owned by an ancestor
         # directory skill loads through file_path and must not shadow a real skill.

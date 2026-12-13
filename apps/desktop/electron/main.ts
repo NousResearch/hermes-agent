@@ -17167,10 +17167,13 @@ function configureSpellChecker() {
 
     const available = defaultSession.availableSpellCheckerLanguages || []
     const locale = (app.getLocale && app.getLocale()) || 'en-US'
-    const candidates = [locale, locale.split('-')[0], 'en-US', 'en']
-    const chosen = candidates.find(lang => available.includes(lang)) || 'en-US'
+    // Users type in languages the UI locale doesn't cover (es on an en system).
+    // Chromium accepts a word found in ANY enabled dictionary, so enable every
+    // candidate instead of only the first match.
+    const candidates = [...new Set([locale, locale.split('-')[0], 'en-US', 'en', 'es'])]
+    const chosen = candidates.filter(lang => available.includes(lang))
 
-    defaultSession.setSpellCheckerLanguages([chosen])
+    defaultSession.setSpellCheckerLanguages(chosen.length ? chosen : ['en-US'])
   } catch (error) {
     rememberLog(`Spellchecker setup failed: ${errorMessage(error)}`)
   }

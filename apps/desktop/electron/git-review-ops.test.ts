@@ -482,15 +482,17 @@ test.skipIf(process.platform === 'win32' || !configuredHooksSupported)(
   }
 )
 
-// A git that reports *version*, appends each argv to *log* if given, and otherwise runs the real one.
-function gitReporting(version: string, log?: string) {
+// A git that reports *version*, appends each argv to *log* if given, and otherwise runs the real one,
+// which ignores GIT_NO_LAZY_FETCH unless *honours* (a distribution backport keeps the old version).
+function gitReporting(version: string, log?: string, honours = false) {
   const dir = makeMarkers()
   const bin = path.join(dir, 'git')
   const record = log ? `echo "$*" >> '${log}'\n` : ''
+  const strip = honours ? '' : 'unset GIT_NO_LAZY_FETCH\n'
 
   fs.writeFileSync(
     bin,
-    `#!/bin/sh\n${record}[ "$1" = --version ] && { echo 'git version ${version}'; exit 0; }\nexec git "$@"\n`,
+    `#!/bin/sh\n${record}[ "$1" = --version ] && { echo 'git version ${version}'; exit 0; }\n${strip}exec git "$@"\n`,
     { mode: 0o755 }
   )
 
@@ -522,6 +524,8 @@ test.skipIf(process.platform === 'win32')(
     assert.equal(await repoStatus(dir, gitReporting('2.44.0')), null)
     assert.ok(await repoStatus(dir, gitReporting('2.44.1')))
     assert.ok(await repoStatus(dir, gitReporting('2.45.1')))
+    // Ubuntu 24.04's git reports 2.43.0 and carries the backport: measured, not refused.
+    assert.ok(await repoStatus(dir, gitReporting('2.43.0', undefined, true)))
   }
 )
 

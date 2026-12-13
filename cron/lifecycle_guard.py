@@ -1265,13 +1265,15 @@ def _env_interpreter(words: list[str]) -> str:
     return ""
 
 
-def _soft_target_is_shell(path: Path, text: str) -> bool:
+def _soft_target_is_shell(path: Path, text: str, *, written: bool = False) -> bool:
     """Whether a file non-shell code names is a shell script it may run: by its shebang, else by a
-    shell suffix, else by the exec bit on a file without a non-shell suffix."""
+    shell suffix, else by the exec bit on a file without a non-shell suffix. A *written* heredoc
+    body's file may not exist yet (or gain its exec bit later in the command), so a suffixless
+    one counts as a script."""
     if text.startswith("#!"):
         return _interpreter_is_shell(text)
     suffix = path.suffix.lower()
-    if suffix in _SHELL_SUFFIXES:
+    if suffix in _SHELL_SUFFIXES or (written and not suffix):
         return True
     if suffix in _NON_SHELL_SUFFIXES:
         return False
@@ -1620,9 +1622,10 @@ def _contains_unsafe_gateway_action(
         command, walk_command, cwd, executed and not soft_refs, soft_refs,
     ):
         resolved = _resolve_lenient(script_path)
-        # A soft reference runs a written body only when the target looks like a script (see above).
-        written_here = written.get(resolved, [])
-        body_run = candidate_executed or bool(soft and written_here and _soft_target_is_shell(resolved, written_here[0]))
+        # A soft reference runs written bodies when any version looks like a script (see above): an
+        # overwrite can turn a python-shebang file into shell text before the code runs it.
+        body_run = candidate_executed or (
+            soft and any(_soft_target_is_shell(resolved, body, written=True) for body in written.get(resolved, [])))
         bodies = _pending_written_bodies(written, budget.body_levels, resolved, int(body_run))
         if _scan_written_bodies(bodies, recurse, cwd, body_run):
             return True

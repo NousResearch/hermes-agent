@@ -217,6 +217,23 @@ describe('ModelMenuPanel search', () => {
     })
   })
 
+  it('lists Nous Portal first, then the rest alphabetically, whatever provider is current', async () => {
+    $currentProvider.set('google')
+    $currentModel.set('gemini-3.1-pro')
+    // The backend floats the current provider first; Nous is named to sort last alphabetically.
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [GOOGLE_PROVIDER, DEEPSEEK_PROVIDER, { models: ['hermes-5'], name: 'Zz Nous Portal', slug: 'nous' }]
+    })
+    const { content } = renderPanel()
+
+    await content.findByText('Zz Nous Portal')
+    const text = content.baseElement.textContent ?? ''
+    const order = ['Zz Nous Portal', 'DeepSeek', 'Google'].map(name => text.indexOf(name))
+
+    expect(order.every(index => index >= 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+  })
+
   it('Enter on an id nothing lists selects it as a custom model', async () => {
     const { content, onSelectModel } = renderPanel()
 

@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { dismissAutoProject, restoreAutoProject } from '@/store/layout'
 import { notify } from '@/store/notifications'
-import { revealPath } from '@/store/projects'
+import { revealPath, setProjectAppearance } from '@/store/projects'
 
 import { ProjectMenu } from './project-menu'
 import type { SidebarProjectTree } from './workspace-groups'
@@ -127,6 +127,20 @@ describe('ProjectMenu', () => {
     // real button through the full Tip > PopoverAnchor > DropdownMenuTrigger
     // chain rather than getting silently dropped on an intermediate wrapper.
     expect(await screen.findByRole('button', { name: 'No color' })).toBeTruthy()
+  }, 15000)
+
+  it('can select a solid project glyph through Appearance and clear it again', async () => {
+    const { rerender } = render(<ProjectMenu isActive={false} project={project} />)
+    openTriggerMenu(screen.getByRole('button', { name: 'Actions' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Appearance' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'heart-filled', pressed: false }))
+    expect(setProjectAppearance).toHaveBeenCalledWith(project, { icon: 'heart-filled' })
+
+    const selected = { ...project, icon: 'heart-filled' }
+    rerender(<ProjectMenu isActive={false} project={selected} />)
+    fireEvent.click(screen.getByRole('button', { name: 'heart-filled', pressed: true }))
+    expect(setProjectAppearance).toHaveBeenCalledWith(selected, { icon: null })
   }, 15000)
 
   // #73091: "Hide from sidebar" on an auto project used to be one-way — the

@@ -160,8 +160,9 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
 
 @pytest.mark.parametrize("engine", _ENGINES)
 def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monkeypatch, engine):
-    """Grok Bot / ChatGPT voice parity: a hand-off is acknowledged by restating the task, the voice
-    keeps answering side questions and status asks (from Hermes' progress notes, never invented),
+    """Grok Bot / ChatGPT voice parity: a hand-off is acknowledged by restating the task, side
+    questions join the running task for Hermes to answer, status asks are answered (from Hermes'
+    progress notes, never invented),
     and steer/cancel are confirmed out loud. A "stay silent until the result" rule must not ship."""
     keys.available = {engine}
     _use_config(monkeypatch, {"voice_chat_mode": engine})
@@ -177,6 +178,8 @@ def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monk
     }[engine]().lower()
     assert "restates it" in sent and "never go silent" in sent
     assert "side questions" in sent and "do not stop, replace or re-send the running task" in sent
+    # Hermes answers a side question too (it joins the running task as a note); the voice never does.
+    assert "never answer it yourself" in sent and "hermes answers it" in sent
     assert "how it is going" in sent and "status note" in sent and "never guess a result" in sent
     assert "going with emmer and rye" in sent and "cancelled." in sent
     assert "stay silent until the result" not in sent

@@ -24,8 +24,9 @@ logger = logging.getLogger(__name__)
 
 TASK = "prompt_suggestion"
 _ATTR = "_prompt_suggestion_capture"
-# Platforms whose viewers have a composer to put the suggestion in (Desktop, TUI, classic CLI).
-_COMPOSER_PLATFORMS = frozenset({"local"})
+# The surfaces whose viewers have a composer to put the suggestion in (the agent's ``platform`` on
+# a local session is the surface that started it).
+_COMPOSER_PLATFORMS = frozenset({"cli", "tui", "desktop"})
 _TIMEOUT_SECONDS = 15.0
 _MAX_CHARS = 120
 _MAX_WORDS = 14
@@ -47,12 +48,12 @@ class _Backoff:
     skipped: int = 0  # eligible turns since the back-off began
 
 PROMPT = (
-    "[Composer prediction] Predict the next message the user will type into this chat, in their "
-    "own words and style. Reply with only that message: one short line of 2 to 12 words, no quotes, "
-    "no explanation. It must be something the user would say to you: an instruction, a pick from "
-    "options you offered, or a short answer to your question. Never write in your own voice, never "
-    "praise or thank, and never raise a topic the user did not. If the next step is not obvious, "
-    "reply with exactly NONE."
+    "[Composer prediction] Predict the next message the user is most likely to type into this chat, "
+    "in their own words and style (for example: running or testing what was just written, answering a "
+    "question you asked, picking an option you offered, or the next step in their task). Reply with "
+    "only that message: one short line of 2 to 12 words, no quotes, no explanation, no tools. Never "
+    "write in your own voice and never praise or thank. Reply NONE only if the conversation is clearly "
+    "finished with no plausible follow-up."
 )
 
 _LABEL = re.compile(r"^(?:suggestion|prediction|next|user|me)\s*:\s*", re.IGNORECASE)
@@ -162,22 +163,29 @@ def take_capture(agent: Any) -> Any:
     return capture if capture.turn_id == getattr(agent, "_current_turn_id", None) else None
 
 
+def _rejection(text: Optional[str], messages: list[dict[str, Any]]) -> tuple[Optional[str], str]:
+    """``(suggestion, "")`` for a usable reply, else ``(None, why)``."""
+    if not text:
+        return None, "empty"
+    candidate = _LABEL.sub("", text.strip()).strip().strip("\"'“”‘’`").strip()
+    if not candidate or candidate.lower().rstrip(".!") in _NO_ANSWER:
+        return None, "no answer"
+    if "\n" in candidate or len(candidate) > _MAX_CHARS or len(candidate.split()) > _MAX_WORDS:
+        return None, "not one short line"
+    if candidate[0] in "[(<#*>-|" or "**" in candidate:
+        return None, "markup"
+    if _ASSISTANT_VOICE.match(candidate):
+        return None, "assistant voice"
+    if _last_user_text(messages).lower() == candidate.lower():
+        return None, "repeats the last prompt"
+    return candidate, ""
+
+
 def clean_suggestion(text: Optional[str], messages: list[dict[str, Any]]) -> Optional[str]:
     """The model's reply as a composer suggestion, or None when it is not one: empty or NONE,
     several lines, too long, markup, a label, the assistant's own voice, or the user's last
     message again (accepting it would drop whatever that message carried, such as images)."""
-    if not text:
-        return None
-    candidate = _LABEL.sub("", text.strip()).strip().strip("\"'“”‘’`").strip()
-    if not candidate or "\n" in candidate or len(candidate) > _MAX_CHARS:
-        return None
-    if len(candidate.split()) > _MAX_WORDS or candidate.lower().rstrip(".!") in _NO_ANSWER:
-        return None
-    if candidate[0] in "[(<#*>-|" or "**" in candidate or _ASSISTANT_VOICE.match(candidate):
-        return None
-    if _last_user_text(messages).lower() == candidate.lower():
-        return None
-    return candidate
+    return _rejection(text, messages)[0]
 
 
 def predict(capture: Any) -> Optional[str]:
@@ -186,4 +194,7 @@ def predict(capture: Any) -> Optional[str]:
     from agent.side_question_request import ask_text_only
 
     answer = ask_text_only(capture, PROMPT, timeout=_TIMEOUT_SECONDS, task=TASK, reasoning_effort=_EFFORT)
-    return clean_suggestion(answer, capture.messages)
+    suggestion, why = _rejection(answer, capture.messages)
+    if why:
+        logger.info("prompt suggestion dropped (%s, %d chars)", why, len(answer or ""))
+    return suggestion

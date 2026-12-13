@@ -66,8 +66,8 @@ tts:
     # language: "es"            # Sent as lang_code — only for OpenAI-compatible endpoints that support it (e.g. Kokoro)
     # consent_attestation: "I have the speaker's consent"  # Required by some OpenAI-compatible servers for cloned voices
   streaming:
-    min_len: 20                 # Streaming TTS: shortest first sentence (chars) spoken on its own; CJK setups use ~6
-    # next_min_len: 160       # optional: threshold for every chunk after the first (short opener, larger blocks after)
+    min_len: 20                 # Minimum chars per streaming chunk; CJK setups use ~6 for the opener
+    # A list like [20, 60, 160] sets a schedule: opener first, last value repeats.
   minimax:
     region: "global"           # "global" or "cn"; see selection rules below
     model: "speech-02-hd"     # speech-02-hd (default), speech-02-turbo

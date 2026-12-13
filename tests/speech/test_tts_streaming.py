@@ -48,28 +48,44 @@ class TestSentenceChunker:
         ]
 
 
-    def test_next_min_len_keeps_the_opener_short_and_bundles_the_rest(self):
-        c = ts.SentenceChunker(min_len=10, next_min_len=30)
-        out = c.feed("A short opener. Second one here. Third one follows now. Fourth. ")
-        assert out == ["A short opener. ", "Second one here. Third one follows now. "]
-        assert c.flush() == ["Fourth."]
-
+    def test_min_len_schedule_keeps_the_opener_short_and_repeats_the_last_size(self) -> None:
+        c = ts.SentenceChunker.from_config({"streaming": {"min_len": [10, 20, 30]}})
+        assert c.feed("A short opener. Second one here. ") == ["A short opener. "]
+        assert c.feed("Now yes. ") == ["Second one here. Now yes. "]
+        for _ in range(2):
+            assert c.feed("Third one here. ") == []
+            assert c.feed("One more follows now. ") == ["Third one here. One more follows now. "]
 
     def test_flush_makes_the_next_segment_open_short_again(self):
-        c = ts.SentenceChunker(min_len=10, next_min_len=40)
+        c = ts.SentenceChunker(min_len=[10, 40])
         assert c.feed("A short opener. ") == ["A short opener. "]
         assert c.feed("Too short now. ") == []
         assert c.flush() == ["Too short now."]
         assert c.feed("Another opener. ") == ["Another opener. "]
 
-
-    def test_from_config_reads_next_min_len_and_defaults_to_min_len(self):
-        c = ts.SentenceChunker.from_config({"streaming": {"min_len": 12, "next_min_len": 150}})
-        assert (c.min_len, c.next_min_len) == (12, 150)
+    def test_scalar_min_len_uses_the_same_threshold_for_every_chunk(self) -> None:
         c = ts.SentenceChunker.from_config({"streaming": {"min_len": 12}})
-        assert (c.min_len, c.next_min_len) == (12, 12)
-        c = ts.SentenceChunker.from_config({"streaming": {"min_len": 12, "next_min_len": "many"}})
-        assert (c.min_len, c.next_min_len) == (12, 12)
+        assert c.feed("A short opener. Another line. ") == ["A short opener. ", "Another line. "]
+        assert c.feed("Tiny. ") == []
+
+    def test_invalid_min_len_falls_back_to_the_default(self) -> None:
+        for value in ([], [10, "many"], [10, True], [10, float("inf")], True, "few"):
+            c = ts.SentenceChunker.from_config({"streaming": {"min_len": value}})
+            assert c.feed("A short opener. ") == [], value
+            assert c.feed("Another line. ") == ["A short opener. Another line. "], value
+            assert c.feed("Too short now. ") == [], value
+
+    def test_an_unspoken_opener_does_not_use_up_the_short_threshold(self):
+        # A leading code block strips to nothing; the first voiced sentence still goes out alone.
+        c = ts.SentenceChunker(min_len=[20, 160])
+        out = c.feed("```python\nprint('hello world')\n```\n\nHere is the first spoken sentence. More. ")
+        assert out[-1] == "Here is the first spoken sentence. "
+
+    def test_paragraph_break_can_end_a_bundle_early_but_respects_the_floor(self) -> None:
+        c = ts.SentenceChunker(min_len=[10, 60])
+        assert c.feed("A short opener. ") == ["A short opener. "]
+        assert c.feed("Tiny.\n\n") == []
+        assert c.feed("The paragraph ends here.\n\n") == ["Tiny.\n\nThe paragraph ends here.\n"]
 
 
 # ── Interruption latch ───────────────────────────────────────────────────

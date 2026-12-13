@@ -97,6 +97,15 @@ def test_a_profile_template_the_managed_layer_also_sets_reads_the_managed_value(
     assert snap.provenance["PATH"] is Layer.PROFILE_DOTENV
 
 
+def test_a_profile_template_reads_a_managed_file_the_managed_layer_could_not_parse(home):
+    (home / ".env").write_text("K=${NOPE_UNSET:-user}\n")
+    (home.parent / "managed" / ".env").write_bytes(b"K=m\xe9\n")
+
+    snap = build_profile_secret_snapshot(home, process_home=False)
+
+    assert (snap.values["K"], snap.provenance["K"]) == ("m\xe9", Layer.PROFILE_DOTENV)
+
+
 def test_reordering_the_declared_list_alone_reorders_the_winner(home, monkeypatch):
     from hermes_cli import secret_snapshot
 

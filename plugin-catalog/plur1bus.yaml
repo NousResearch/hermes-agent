@@ -1,20 +1,21 @@
 name: plur1bus
 title: PLUR1BUS Memory Engine
 repo: https://github.com/Cyb3rb1ade/openclaw-plur1bus-memory
-sha: 803b4cb67f74852371bb2fd88b4ea54544e35219
+sha: 7d8f8a0821284c147e82488d41d2f2128f5290f7
 subdir: catalog/plur1bus
-version: "7.26.0-hermes.0"
+version: "7.27.3-hermes.0"
 requires_hermes: ">=0.23.0"
-description: "Profile-scoped long-term memory and Langzeitgedächtnis for Hermes: Memory Engine, semantic search and recall, local full-text BM25 search, automatic capture, embeddings, reranking, Semantic Lens, Layer 1.5 (Schicht 1.5), Continuity Engine, Emotion and memory dynamics, Persona Voice, consolidation, Dream Echo, Obsidian and Skill Workshop. Includes a Desktop memory browser, model and storage settings, EmbeddingGemma 2, per-profile experience levels, and diagnostics. Disclosure — records and indexes live in the active profile by default; configured remote embedding, reranker and model routes (OpenAI-compatible hosts, api.cohere.com, a local oMLX server by default) receive the text needed for their task; opt-in Jev automatic chunking sends capture text (up to 60,000 characters per message) to api.typesafe.ai; model setup downloads weights from huggingface.co; approved Skill Workshop proposals are written as skills into the profile's skills folder; the separate OpenClaw migration commands can rewrite the profile's SOUL.md and install per-user launchd/systemd/Task Scheduler jobs; an optional, user-run script builds a separately patched copy of Hermes Desktop (the plugin works without it)."
+description: "Profile-scoped long-term memory and Langzeitgedächtnis for Hermes. Memory Engine with semantic search and recall, local full-text BM25 search, automatic capture, embeddings, reranking, Semantic Lens, Layer 1.5 (Schicht 1.5), Continuity Engine, Emotion and memory dynamics, Persona Voice, consolidation, Dream Echo, Obsidian and Skill Workshop. Desktop and Dashboard include a memory browser, per-agent knowledge budgets, model and storage settings, per-profile experience levels, diagnostics and optional multimodal search with LiteRT-LM and EmbeddingGemma 2. Local image search and audio search use the same model. Records and indexes stay in the profile by default. Configured embedding, reranking and task providers can receive task text (OpenAI-compatible hosts, api.cohere.com or local oMLX). Opt-in Jev chunking sends up to 60,000 characters per message to api.typesafe.ai. Decision providers can receive capture text, reminders, emotion inputs, search queries and candidate excerpts even in shadow mode. If configured, knowledge fallback models receive the full managed KNOWLEDGE.md body and proposed entries after a refusal. Model setup can download weights from huggingface.co. Approved Workshop proposals write skills to the profile. Separate OpenClaw migration commands can rewrite SOUL.md and install user jobs through launchd, systemd or Task Scheduler. An optional user-run script builds a patched copy of Hermes Desktop."
 maintainer: Cyb3rb1ade
 tier: community
 category: memory
-docs_url: https://github.com/Cyb3rb1ade/openclaw-plur1bus-memory/blob/803b4cb67f74852371bb2fd88b4ea54544e35219/catalog/plur1bus/README.md
+docs_url: https://github.com/Cyb3rb1ade/openclaw-plur1bus-memory/blob/7d8f8a0821284c147e82488d41d2f2128f5290f7/catalog/plur1bus/README.md
 platforms: [linux, macos, windows]
 known_issues:
   - Enable PLUR1BUS and select it as the persistent memory provider in each intended profile after installation.
-  - On Windows ARM64 use the separately published native installer; the catalog source contains no bundled native wheels.
+  - On Windows ARM64 use the native installer. The catalog source contains no bundled native wheels.
   - On macOS use Apple Silicon. The standalone installer includes a workaround for the Hermes 0.23.0 filesystem synchronization issue.
+  - Local media search needs a separately started LiteRT-LM service on Apple Silicon or Linux. Import files explicitly in the Media tab.
 capabilities:
   provides_tools: []
   provides_hooks: []

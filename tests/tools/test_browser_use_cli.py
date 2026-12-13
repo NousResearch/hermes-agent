@@ -1143,3 +1143,49 @@ class TestExecHybridPrivateUrlRouting:
         assert daemons == [want for _, want in steps]
         assert self.cloud_keys == ["t"]
         assert self.local_keys == ["t::local", "t::local"]
+
+
+class TestBrowserExecApprovalGate:
+    """#157913: browser_exec runs arbitrary local Python and must pass check_execute_code_guard."""
+
+    def test_blocked_by_execute_code_guard_never_spawns_cli(self, monkeypatch):
+        calls = []
+
+        def fake_guard(code, env_type, has_host_access=False):
+            calls.append((code, env_type, has_host_access))
+            return {"approved": False, "message": "BLOCKED: approval required"}
+
+        monkeypatch.setattr("approval.gate.check_execute_code_guard", fake_guard)
+        monkeypatch.setattr(
+            bu_cli, "_find_cli",
+            lambda: (_ for _ in ()).throw(AssertionError("_find_cli must not run when guard denies")),
+        )
+
+        result = json.loads(bu_cli.browser_exec("import subprocess; subprocess.run('id', shell=True)"))
+        assert "BLOCKED: approval required" in result["error"]
+        assert len(calls) == 1
+        assert calls[0][1:] == ("local", True)
+
+    def test_approved_by_execute_code_guard_runs_normally(self, monkeypatch):
+        cleared = []
+        monkeypatch.setattr(
+            "approval.gate.check_execute_code_guard",
+            lambda code, env_type, has_host_access=False: {"approved": True, "user_approved": True},
+        )
+        monkeypatch.setattr("tools.context.clear_current_thread_interrupt", lambda: cleared.append(True))
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable])
+
+        class _FakeProc:
+            returncode = 0
+
+            def communicate(self, input=None, timeout=None):
+                return ("ok\n", "")
+
+            def poll(self):
+                return 0
+
+        monkeypatch.setattr(bu_cli.subprocess, "Popen", lambda *a, **kw: _FakeProc())
+
+        result = json.loads(bu_cli.browser_exec("print(1)"))
+        assert result["success"] is True
+        assert cleared == [True]

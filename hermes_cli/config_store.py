@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from hermes_cli.config_backend import PathLike
 
 if TYPE_CHECKING:
-    from hermes_cli.config_schema import S
     from hermes_cli.home_layout import HomeLayout
 
 _UNSET: Any = object()
@@ -374,15 +373,6 @@ class ConfigStore:
         if snapshot is not None:
             return copy.deepcopy(snapshot)
         return _config.read_user_config_raw()
-
-    def section(
-        self,
-        schema_cls: type[S],
-        *,
-        layer: ConfigLayer | str = ConfigLayer.EFFECTIVE,
-    ) -> S:
-        """Read and parse one typed :class:`SectionSchema` view from *layer* (immutable)."""
-        return schema_cls.from_config(self.read(layer, readonly=True))
 
     def set_key(self, key: str, value: Any) -> None:
         """Set one dotted key in ``config.yaml`` (comment-preserving, atomic).

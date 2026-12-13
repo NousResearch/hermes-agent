@@ -11,36 +11,39 @@ from unittest.mock import patch
 
 
 
-def test_probe_config_health_flags_null_sections():
-    """Bare YAML keys (`agent:` with no value) parse as None and silently
-    drop nested settings; probe must surface them so users can fix."""
-    from tui_gateway.server import _probe_config_health
-
-    assert _probe_config_health({"agent": {"x": 1}}) == ""
-    assert _probe_config_health({}) == ""
-
-    msg = _probe_config_health({"agent": None, "display": None, "model": {}})
-    assert "agent" in msg and "display" in msg
-    assert "model" not in msg
-
-
-def test_probe_config_health_exempts_schema_nullable_scalars():
-    """A root whose schema default is None is a nullable scalar, not an empty section."""
+def test_probe_config_health_flags_null_sections_outside_schema():
+    """A bare root the schema doesn't know (`mcp_servers:`) survives the merge as None; probe must surface it."""
     from hermes_cli.config_defaults import DEFAULT_CONFIG
     from tui_gateway.server import _probe_config_health
 
-    nullable = sorted(k for k, v in DEFAULT_CONFIG.items() if v is None)
-    sections = sorted(k for k, v in DEFAULT_CONFIG.items() if isinstance(v, dict))
-    assert nullable, "schema should declare at least one nullable scalar root"
-    assert sections, "schema should declare at least one mapping section"
+    assert "mcp_servers" not in DEFAULT_CONFIG
+    assert _probe_config_health({"mcp_servers": {"x": {}}}) == ""
+    assert _probe_config_health({}) == ""
 
-    assert _probe_config_health({k: None for k in nullable}) == ""
+    msg = _probe_config_health({"mcp_servers": None, "model": {}})
+    assert "mcp_servers" in msg
+    assert "model" not in msg
 
-    section = sections[0]
-    msg = _probe_config_health({**{k: None for k in nullable}, section: None})
-    assert section in msg
-    for key in nullable:
-        assert key not in msg
+
+def test_probe_config_health_exempts_schema_roots():
+    """Schema nullable scalars are meant to be None, and None over a schema dict section is ignored by the merge."""
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    from tui_gateway.server import _probe_config_health
+
+    assert any(v is None for v in DEFAULT_CONFIG.values()), "schema should declare a nullable scalar root"
+    assert any(isinstance(v, dict) for v in DEFAULT_CONFIG.values()), "schema should declare a mapping section"
+    assert _probe_config_health({k: None for k in DEFAULT_CONFIG}) == ""
+
+
+def test_probe_config_health_clean_on_shipped_example():
+    """The template a fresh install is seeded from must not trip its own warning."""
+    from pathlib import Path
+
+    from hermes_yaml import safe_load
+    from tui_gateway.server import _probe_config_health
+
+    example = Path(__file__).resolve().parents[2] / "cli-config.yaml.example"
+    assert _probe_config_health(safe_load(example.read_text(encoding="utf-8"))) == ""
 
 
 def test_apply_model_switch_does_not_leak_process_env():

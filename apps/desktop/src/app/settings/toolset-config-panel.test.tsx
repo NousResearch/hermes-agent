@@ -348,7 +348,7 @@ describe('ToolsetConfigPanel', () => {
     await waitFor(() => expect(selectToolsetModel).toHaveBeenCalledWith('image_gen', 'flux-2-pro', 'FAL.ai'))
   })
 
-  it('shows Default instead of In use on inactive backend models and refreshes when activated', async () => {
+  it('shows default instead of In use on inactive backend models and refreshes a non-default model when activated', async () => {
     let activeProvider = 'Nous Subscription'
     getToolsetConfig.mockImplementation(async () =>
       config({
@@ -371,6 +371,15 @@ describe('ToolsetConfigPanel', () => {
             post_setup: null,
             requires_nous_auth: false,
             is_active: activeProvider === 'OpenRouter'
+          },
+          {
+            name: 'Legacy Backend',
+            badge: 'paid',
+            tag: 'Older backend returning current while inactive',
+            env_vars: [],
+            post_setup: null,
+            requires_nous_auth: false,
+            is_active: activeProvider === 'Legacy Backend'
           }
         ]
       })
@@ -390,9 +399,22 @@ describe('ToolsetConfigPanel', () => {
             { id: 'openai/gpt-5.4-image-2', display: 'OpenAI: GPT-5.4 Image 2', speed: '', strengths: '', price: '' },
             { id: 'google/gemini-3-pro-image', display: 'Google: Gemini 3 Pro Image', speed: '', strengths: '', price: '' }
           ],
-          // Even if an older backend sends a non-null current for an inactive provider, UI must not show "In use".
-          current: 'openai/gpt-5.4-image-2',
+          // Inactive returns null; once active, backend returns a non-default configured model so the refetch is proven.
+          current: activeProvider === 'OpenRouter' ? 'google/gemini-3-pro-image' : null,
           default: 'openai/gpt-5.4-image-2'
+        }
+      }
+
+      if (provider === 'Legacy Backend') {
+        return {
+          name: 'image_gen',
+          has_models: true,
+          provider: 'Legacy Backend',
+          plugin: 'legacy',
+          models: [{ id: 'legacy-default', display: 'Legacy Default Model', speed: '', strengths: '', price: '' }],
+          // Even if an older backend sends a non-null current while inactive, UI must not show "In use".
+          current: 'legacy-default',
+          default: 'legacy-default'
         }
       }
 
@@ -413,16 +435,28 @@ describe('ToolsetConfigPanel', () => {
     expect(await screen.findByText('GPT Image 2.6 Starburst')).toBeTruthy()
     expect(screen.getByText('In use')).toBeTruthy()
 
-    // Expand the inactive OpenRouter backend: must show "Default", NEVER "In use".
-    fireEvent.click(screen.getByRole('button', { name: /OpenRouter/ }))
-    const inactiveRow = await screen.findByRole('button', { name: /OpenAI: GPT-5\.4 Image 2/ })
-    expect(inactiveRow.getAttribute('aria-pressed')).toBe('false')
+    // Older backend sending non-null current while inactive still renders "default", never "In use".
+    fireEvent.click(screen.getByRole('button', { name: /Legacy Backend/ }))
+    const legacyRow = await screen.findByRole('button', { name: /Legacy Default Model/ })
+    expect(legacyRow.getAttribute('aria-pressed')).toBe('false')
     expect(screen.queryByText('In use')).toBeNull()
     expect(screen.getByText('default')).toBeTruthy()
-    // Activating OpenRouter flips isActiveBackend -> true, refreshes models, and marks it "In use".
+
+    // Inactive OpenRouter returns current: null -> shows "default", never "In use".
+    fireEvent.click(screen.getByRole('button', { name: /OpenRouter/ }))
+    const defaultRow = await screen.findByRole('button', { name: /OpenAI: GPT-5\.4 Image 2/ })
+    expect(defaultRow.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByText('In use')).toBeNull()
+    expect(screen.getByText('default')).toBeTruthy()
+
+    // Activating OpenRouter re-fetches /models and selects the non-default model returned after activation.
     fireEvent.click(screen.getByRole('button', { name: /Use this backend/ }))
-    await waitFor(() => expect(screen.getByText('In use')).toBeTruthy())
-    expect(screen.getByRole('button', { name: /OpenAI: GPT-5\.4 Image 2/ }).getAttribute('aria-pressed')).toBe('true')
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Google: Gemini 3 Pro Image/ }).getAttribute('aria-pressed')).toBe('true')
+    )
+    expect(screen.getByRole('button', { name: /OpenAI: GPT-5\.4 Image 2/ }).getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByText('In use')).toBeTruthy()
+    expect(screen.getByText('default')).toBeTruthy()
   })
 
   it('saves an API key for a provider env var', async () => {

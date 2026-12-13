@@ -473,7 +473,9 @@ async def get_toolset_models(
         with _profile_scope(profile):
             config = load_config()
             row = _find_toolset_provider_row(name, config, provider)
-            plugin = _resolve_toolset_model_plugin(name, row) if row else None
+            if not row:
+                return None
+            plugin = _resolve_toolset_model_plugin(name, row)
             if not plugin:
                 return None
 

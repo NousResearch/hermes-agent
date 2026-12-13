@@ -240,12 +240,23 @@ def test_the_cached_snapshot_follows_what_its_templates_resolve_against(home, mo
 def test_a_routed_profiles_file_sets_no_process_global_name_for_the_readers(home, monkeypatch):
     from hermes_cli.config import get_env_value_prefer_dotenv
 
-    monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("TERMINAL_VERCEL_RUNTIME", "process-value")
     (home / ".env").write_text("TERMINAL_VERCEL_RUNTIME=profile-value\nOWN=profile\n")
     monkeypatch.setattr("hermes_cli.secret_snapshot._owns", lambda _home, _process_home: False)
+    token = secret_scope.set_secret_scope({}, profile_home=str(home))  # a bound scope stamped for another home
+    try:
+        read = [get_env_value_prefer_dotenv(k) for k in ("TERMINAL_VERCEL_RUNTIME", "OWN")]
+    finally:
+        secret_scope.reset_secret_scope(token)
 
-    assert [get_env_value_prefer_dotenv(k) for k in ("TERMINAL_VERCEL_RUNTIME", "OWN")] == ["process-value", "profile"]
+    assert read == ["process-value", "profile"]
+
+
+def test_a_source_fills_a_name_whose_template_expands_empty(home, monkeypatch):
+    (home / ".env").write_text("T=${UNSET_FOR_TEST}\n")
+    _sources(monkeypatch, home, {"T": "vault"}, override=False)
+
+    assert build_profile_secret_snapshot(home, process_home=False).values["T"] == "vault"
 
 
 def test_a_blank_value_reads_as_unset():

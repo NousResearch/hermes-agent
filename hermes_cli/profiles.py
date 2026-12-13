@@ -440,11 +440,11 @@ def _existing_profile_dir(name: str) -> tuple[str, Path]:
     return canon, profile_dir
 
 
-def get_profile_dir(name: str, *, root: Optional[Path] = None) -> Path:
-    """Resolve a profile name to its HERMES_HOME directory (under *root* when supplied)."""
+def get_profile_dir(name: str) -> Path:
+    """Resolve a profile name to its HERMES_HOME directory."""
     canon = normalize_profile_name(name)
     if canon == "default":
-        return Path(root) if root is not None else _get_default_hermes_home()
+        return _get_default_hermes_home()
     # The name becomes a path component under profiles/; refuse anything that
     # is not a valid profile id so every caller (WS params, /p/<profile>/
     # prefixes, tool args) fails closed instead of escaping the root. The
@@ -452,7 +452,7 @@ def get_profile_dir(name: str, *, root: Optional[Path] = None) -> Path:
     # profiles/hermes may still exist and must keep resolving.
     if not _PROFILE_ID_RE.match(canon):
         raise _invalid_profile_name_error(canon)
-    return (Path(root) / "profiles" if root is not None else _get_profiles_root()) / canon
+    return _get_profiles_root() / canon
 
 
 def profile_exists(name: str) -> bool:

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import ClassVar, Optional
 
 import hermes_constants
+from hermes_cli.config_home import MANAGED_REQUIRED_SUBDIRS as _MANAGED_REQUIRED_SUBDIRS
 from hermes_cli.home_data_layout import PROXY_TOKEN_FILE
 
 PathLike = str | os.PathLike[str]
@@ -50,12 +51,7 @@ class HomeLayout:
         "audio_cache",
         "skills",
     )
-    MANAGED_REQUIRED_SUBDIRS: ClassVar[tuple[str, ...]] = (
-        "cron",
-        "sessions",
-        "logs",
-        "memories",
-    )
+    MANAGED_REQUIRED_SUBDIRS: ClassVar[tuple[str, ...]] = _MANAGED_REQUIRED_SUBDIRS
 
     # Evictable cache directories resolved via ``get_hermes_dir(new_subpath, old_name)``.
     # INVARIANT: must NEVER include any credential or protected store from ``home_data_layout``.
@@ -122,10 +118,17 @@ class HomeLayout:
         Delegates name normalization and fail-closed validation to
         :func:`hermes_cli.profiles.get_profile_dir` so profile rules have one owner.
         """
-        from hermes_cli.profiles import get_profile_dir
+        from hermes_cli.profiles import get_profile_dir, normalize_profile_name
 
-        root_path = None if root is None else Path(root)
-        target = get_profile_dir(name, root=root_path)
+        resolved = get_profile_dir(name)
+        if root is None:
+            return cls(resolved)
+        root_path = Path(root)
+        target = (
+            root_path
+            if normalize_profile_name(name) == "default"
+            else root_path / "profiles" / resolved.name
+        )
         return cls(target, _explicit_root=root_path)
 
     # ---- Identity & scope --------------------------------------------------------------------

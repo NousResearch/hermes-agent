@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import threading
 import time
 from contextlib import closing
 from functools import lru_cache
@@ -326,7 +327,120 @@ def _unclean_exit_evidence(sentinel: Optional[dict[str, Any]], home: Optional[Pa
 
 
 # Bound on the deferred post-connect scan: a pathological store cannot pin its thread forever.
+# FLOOR ONLY — the effective deadline scales with the store (:func:`state_db_integrity_deadline_s`):
+# a measured clean-store ``quick_check(1)`` of the live 68.8 GB state.db took 1898 s (16.8M pages,
+# ~2.67x the file read, 2026-12-13 probe), so the fixed 1800 s deadline timed out after EVERY
+# unclean exit on that store — reporting a healthy database as corrupt.
 STATE_DB_INTEGRITY_DEADLINE_S = 1800.0
+# ``quick_check(1)`` walks the whole store: measured read amplification over the file size.
+_STATE_DB_SCAN_READ_AMPLIFICATION = 3.0
+# Conservative effective scan throughput assumed while the post-exit boot herd contends for the
+# same disk (measured ~92 MiB/s on a quiet NVMe; ~10x margin for load and slower disks).
+_STATE_DB_SCAN_ASSUMED_BYTES_PER_S = 10 * 1024 * 1024
+
+
+def state_db_integrity_deadline_s(path: Optional[Path] = None) -> float:
+    """Size-aware integrity-scan deadline: grows with the store so a healthy huge store is not
+    misreported as timed out, floored at :data:`STATE_DB_INTEGRITY_DEADLINE_S` for small stores
+    (a healthy 500 MB store checks in ~2 s and keeps the historic bound). Scales automatically
+    as the store grows (~1.5 GB/week on the install that motivated this). Unknown/unreadable
+    size → the floor."""
+    size: Optional[int] = None
+    if path is not None:
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = None
+    if not size or size <= 0:
+        return STATE_DB_INTEGRITY_DEADLINE_S
+    estimated_s = size * _STATE_DB_SCAN_READ_AMPLIFICATION / _STATE_DB_SCAN_ASSUMED_BYTES_PER_S
+    return max(STATE_DB_INTEGRITY_DEADLINE_S, estimated_s)
+
+
+_CHECK_INCOMPLETE_PREFIX = "check-incomplete:"
+# After a scan that could not finish, retry ONCE in a quiet window: this long after boot the
+# restart herd has drained and a scan costs a fraction of its busy-store price. The rescan is
+# unbounded (``deadline_s=None``): the progress-handler lease (#115542) keeps a long healthy
+# scan from being mistaken for a parked deadlock, and only a finished scan yields a definitive
+# verdict instead of losing it to another busy-store timeout.
+_STATE_DB_RESCAN_QUIET_WINDOW_S = 3600.0
+
+
+def _log_state_db_integrity_verdict(verdict: str) -> None:
+    """Log a scan verdict at the severity its meaning deserves.
+
+    ``check-incomplete:`` is NOT corruption: the scan did not finish inside its deadline, so
+    damage is neither confirmed nor excluded. Logging it with the corruption ERROR text
+    ("sessions may read as missing") false-alarmed after every unclean exit on a multi-GB
+    store. A genuine complaint — ``quick_check`` naming damage — still logs the full
+    corruption ERROR; this must never weaken real corruption reporting.
+    """
+    if verdict in ("ok", "absent"):
+        return
+    if verdict.startswith(_CHECK_INCOMPLETE_PREFIX):
+        logger.warning(
+            "state.db integrity check after an unclean gateway exit did not finish: %s — the scan ran "
+            "out of time on a store this size; corruption is neither confirmed nor excluded (no damage "
+            "was found before the deadline). A rescan has been scheduled in a quiet window to obtain a "
+            "definitive verdict.",
+            verdict,
+        )
+        return
+    logger.error(
+        "state.db FAILED integrity check after an unclean gateway exit: %s — sessions may read as "
+        "missing until it is repaired. Run `hermes doctor`.",
+        verdict,
+    )
+
+
+def schedule_quiet_window_rescan(
+    evidence: Optional[dict[str, Any]], *, home: Optional[Path] = None,
+    delay_s: Optional[float] = None,
+) -> threading.Thread:
+    """Rescan the store once, in a quiet window, after a scan that could not finish.
+
+    Companion to a ``check-incomplete:`` verdict: the first scan ran out of time without
+    deciding anything, so the verdict is retried instead of lost. The rescan runs unbounded
+    (``deadline_s=None``) and appends a ``gateway.state_db_integrity_rescan`` exit-diag record
+    with the definitive verdict; a genuine complaint is still logged as the corruption ERROR.
+    Returns the daemon thread (nothing waits on it, exactly like the deferred first scan).
+    Never raises.
+    """
+    delay = _STATE_DB_RESCAN_QUIET_WINDOW_S if delay_s is None else max(0.0, float(delay_s))
+
+    def _rescan() -> None:
+        try:
+            time.sleep(delay)
+            verdict = check_state_db_integrity(home=home, deadline_s=None)
+            record: dict[str, Any] = {
+                "ts": _now_iso(),
+                "tag": "gateway.state_db_integrity_rescan",
+                "rescan": True,
+                "state_db_integrity": verdict,
+            }
+            if isinstance(evidence, dict) and evidence.get("prior_pid") is not None:
+                record["prior_pid"] = evidence["prior_pid"]
+            _append_exit_diag(record, home)
+            if verdict.startswith(_CHECK_INCOMPLETE_PREFIX) or verdict.startswith("check-failed:"):
+                logger.warning(
+                    "state.db integrity RESCAN after the unclean gateway exit still did not produce a "
+                    "verdict: %s — corruption is neither confirmed nor excluded. Run `hermes doctor` "
+                    "for a definitive check.", verdict,
+                )
+            else:
+                # "ok"/"absent" settle it quietly; a genuine complaint re-raises the corruption ERROR.
+                _log_state_db_integrity_verdict(verdict)
+                if verdict in ("ok", "absent"):
+                    logger.info(
+                        "Quiet-window state.db integrity rescan after the unclean gateway exit: %s — a "
+                        "definitive verdict is on record.", verdict,
+                    )
+        except Exception:
+            logger.debug("Quiet-window state.db integrity rescan failed", exc_info=True)
+
+    thread = threading.Thread(target=_rescan, name="state-db-integrity-rescan", daemon=True)
+    thread.start()
+    return thread
 
 
 def check_state_db_integrity(home: Optional[Path] = None, *, deadline_s: Optional[float] = None) -> str:
@@ -387,11 +501,8 @@ def _report_unclean_exit(evidence: dict[str, Any], home: Optional[Path], *, defe
         # The death may have torn the store; this is the only moment we know to look.
         verdict = evidence["state_db_integrity"] = check_state_db_integrity(home=home)
         if verdict not in ("ok", "absent"):
-            logger.error(
-                "state.db FAILED integrity check after an unclean gateway exit: %s — sessions may read as "
-                "missing until it is repaired. Run `hermes doctor`.",
-                verdict,
-            )
+            # check-incomplete is a timeout, not corruption: it logs the honest WARNING.
+            _log_state_db_integrity_verdict(verdict)
     _append_exit_diag({"ts": _now_iso(), "tag": "gateway.previous_unclean_exit", "pid": os.getpid(), **evidence}, home)
     logger.warning(
         "Previous gateway life (pid=%s, started_at=%s) exited UNCLEANLY (no exit path ran — SIGKILL / OOM / "
@@ -476,7 +587,7 @@ def record_startup(home: Optional[Path] = None, *, defer_integrity_check: bool =
 
 def run_deferred_integrity_check(
     evidence: Optional[dict[str, Any]], *, home: Optional[Path] = None,
-    deadline_s: float = STATE_DB_INTEGRITY_DEADLINE_S,
+    deadline_s: Optional[float] = None,
 ) -> str:
     """Run the deferred post-connect state.db scan and append a second diag record.
 
@@ -484,12 +595,20 @@ def run_deferred_integrity_check(
     is moved off the startup path (where, on a multi-GB store, it gated every platform adapter
     — including the ``:8644`` fleet peer-DM transport — for minutes) into a daemon thread
     started only after platforms connected.  ``deadline_s`` bounds a pathological store so the
-    thread cannot be pinned forever.
+    thread cannot be pinned forever; ``None`` (the default) computes a SIZE-AWARE deadline via
+    :func:`state_db_integrity_deadline_s` — a fixed 1800 s deadline was shorter than the 1898 s
+    a measured CLEAN scan of the live 68.8 GB store takes, so every unclean exit reported a
+    healthy database as corrupt.  An explicit ``deadline_s`` (tests, callers with their own
+    bound) still wins.
 
     Appends ``{"tag": "gateway.state_db_integrity", "deferred": true, "state_db_integrity":
-    <verdict>, "prior_pid": ...}`` and logs the existing ERROR text on a bad verdict.  NEVER
-    raises -- a forensic scan must not disturb a running gateway (the alerting path is the
-    bounded per-poll readiness probe ``gateway/readiness.py::_probe_state_db``).
+    <verdict>, "prior_pid": ...}`` and logs the verdict at the severity it deserves: a genuine
+    complaint keeps the corruption ERROR; a ``check-incomplete:`` timeout logs the honest
+    WARNING ("did not finish — corruption neither confirmed nor excluded") and schedules ONE
+    unbounded rescan in a quiet window (:func:`schedule_quiet_window_rescan`) so a definitive
+    verdict is eventually on record.  NEVER raises -- a forensic scan must not disturb a
+    running gateway (the alerting path is the bounded per-poll readiness probe
+    ``gateway/readiness.py::_probe_state_db``).
 
     Only a WAL store is scanned: in rollback-journal mode (``database.journal_mode: delete``,
     or a silent WAL fallback) the scan's SHARED lock would block every live commit for its
@@ -511,13 +630,14 @@ def run_deferred_integrity_check(
                 path, mode or "unknown", path,
             )
         else:
+            if deadline_s is None:
+                deadline_s = state_db_integrity_deadline_s(path)
             verdict = check_state_db_integrity(home=home, deadline_s=deadline_s)
         if verdict not in ("ok", "absent") and not verdict.startswith("skipped:"):
-            logger.error(
-                "state.db FAILED integrity check after an unclean gateway exit: %s — sessions may read as "
-                "missing until it is repaired. Run `hermes doctor`.",
-                verdict,
-            )
+            _log_state_db_integrity_verdict(verdict)
+        if verdict.startswith(_CHECK_INCOMPLETE_PREFIX):
+            # The scan decided nothing — retry once in a quiet window so the verdict is not lost.
+            schedule_quiet_window_rescan(evidence, home=home)
         record: dict[str, Any] = {
             "ts": _now_iso(),
             "tag": "gateway.state_db_integrity",

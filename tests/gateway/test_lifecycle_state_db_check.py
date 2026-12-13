@@ -69,11 +69,13 @@ def _make_state_db(home: Path, *, corrupt: bool, journal_mode: str = "delete") -
     return path
 
 
-def _make_multi_page_state_db(home: Path, rows: int = 300_000) -> Path:
+def _make_multi_page_state_db(home: Path, rows: int = 300_000, *, journal_mode: str = "delete") -> Path:
     """A store large enough that ``quick_check`` takes measured tens of ms, so a
     wall-clock deadline can fire MID-scan. Cheap to build (~1s)."""
     path = home / "state.db"
     conn = sqlite3.connect(path)
+    if journal_mode != "delete":
+        assert conn.execute(f"PRAGMA journal_mode={journal_mode}").fetchone()[0] == journal_mode
     conn.execute("CREATE TABLE sessions (id INTEGER PRIMARY KEY, v TEXT)")
     conn.executemany(
         "INSERT INTO sessions (v) VALUES (?)", [(f"row-{i}" * 40,) for i in range(rows)]
@@ -375,3 +377,224 @@ def test_unclean_exit_check_keeps_the_verdict_contract_under_the_lease(
     assert verdict not in ("ok", "absent") and not verdict.startswith("check-failed")
     assert handle._lease_phase == "state_db_unclean_integrity_check"
     assert check_state_db_integrity(home=tmp_path / "nowhere") == "absent"
+
+
+# ── check-incomplete is a timeout, NOT corruption (2026-12-13 false alarm) ───
+# A measured CLEAN quick_check(1) of the live 68.8 GB store took 1898 s — longer than the
+# fixed 1800 s deadline — so every unclean exit "FAILED integrity check" at ERROR with
+# "sessions may read as missing" on a healthy database. The verdict must be logged as the
+# honest WARNING it is, the deadline must scale with the store, and the undecided verdict
+# must be retried in a quiet window instead of lost.
+
+
+def _stub_verdict(monkeypatch, verdict: str) -> list:
+    """Serve *verdict* from the scan and record every quiet-window rescan scheduling."""
+    import gateway.lifecycle_ledger as ledger
+
+    monkeypatch.setattr(ledger, "check_state_db_integrity", lambda **kw: verdict)
+    rescans: list = []
+    monkeypatch.setattr(
+        ledger, "schedule_quiet_window_rescan",
+        lambda evidence, **kw: rescans.append((evidence, kw)))
+    return rescans
+
+
+def test_check_incomplete_logs_an_honest_warning_not_the_corruption_error(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    _make_state_db(tmp_path, corrupt=False, journal_mode="wal")
+    rescans = _stub_verdict(monkeypatch, "check-incomplete: exceeded 1800s")
+
+    with caplog.at_level(logging.DEBUG, logger="gateway.lifecycle_ledger"):
+        verdict = run_deferred_integrity_check({"prior_pid": _DEAD_PID}, home=tmp_path, deadline_s=60.0)
+
+    assert verdict.startswith("check-incomplete")
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert not errors, f"incomplete scan logged at ERROR: {errors}"
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("did not finish" in m and "neither confirmed nor excluded" in m for m in warnings)
+    assert not any("sessions may read as missing" in r.getMessage() for r in caplog.records), (
+        "the corruption wording must not fire for a scan that merely ran out of time")
+    assert len(rescans) == 1 and rescans[0][0]["prior_pid"] == _DEAD_PID, (
+        "an undecided scan must schedule the quiet-window rescan")
+
+
+def test_check_incomplete_through_the_real_deadline_path_logs_a_warning(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    """End to end: a deadline abort mid-scan must surface as WARNING, never the corruption ERROR."""
+    import gateway.lifecycle_ledger as ledger
+
+    _make_multi_page_state_db(tmp_path, journal_mode="wal")
+    monkeypatch.setattr("persistence.sqlite.admin._doctor._INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
+
+    with caplog.at_level(logging.DEBUG, logger="gateway.lifecycle_ledger"):
+        verdict = run_deferred_integrity_check({"prior_pid": _DEAD_PID}, home=tmp_path, deadline_s=0.01)
+
+    assert verdict.startswith("check-incomplete"), verdict
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("neither confirmed nor excluded" in m for m in warnings)
+
+
+def test_inline_verdict_path_also_distinguishes_incomplete_from_corruption(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    """The non-deferred (historic) unclean-exit path must not call a timeout corruption either."""
+    import gateway.lifecycle_ledger as ledger
+
+    _make_state_db(tmp_path, corrupt=False, journal_mode="wal")
+    _stub_verdict(monkeypatch, "check-incomplete: exceeded 1800s")
+    _write_sentinel(tmp_path)
+
+    with caplog.at_level(logging.DEBUG, logger="gateway.lifecycle_ledger"):
+        evidence = record_startup(home=tmp_path, defer_integrity_check=False)
+
+    assert evidence is not None and evidence["state_db_integrity"].startswith("check-incomplete")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("did not finish" in m for m in warnings)
+
+
+def test_genuine_corruption_still_logs_the_full_corruption_error(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    """The fix must not weaken real reporting: a torn b-tree page still fails loudly."""
+    import gateway.lifecycle_ledger as ledger
+
+    _make_state_db(tmp_path, corrupt=True, journal_mode="wal")
+    rescans: list = []
+    monkeypatch.setattr(
+        ledger, "schedule_quiet_window_rescan",
+        lambda evidence, **kw: rescans.append((evidence, kw)))
+
+    with caplog.at_level(logging.DEBUG, logger="gateway.lifecycle_ledger"):
+        verdict = run_deferred_integrity_check({"prior_pid": _DEAD_PID}, home=tmp_path, deadline_s=60.0)
+
+    assert verdict != "ok" and not verdict.startswith("check-incomplete"), verdict
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("FAILED integrity check" in m and "sessions may read as missing" in m for m in errors), (
+        "genuine corruption must keep the loud corruption ERROR")
+    assert not rescans, "a decided (corrupt) verdict must not trigger the quiet-window rescan"
+
+
+# ── the deadline must scale with the store ───────────────────────────────────
+
+
+def _sparse_giant(path: Path, size: int) -> Path:
+    """A file whose stat().st_size is *size* without writing any bytes (sparse hole)."""
+    with open(path, "wb") as fh:
+        fh.truncate(size)
+    return path
+
+
+def test_deadline_scales_with_the_store_size(tmp_path: Path) -> None:
+    import gateway.lifecycle_ledger as ledger
+
+    small = _sparse_giant(tmp_path / "small.db", 500 * 1024 * 1024)
+    live_sized = _sparse_giant(tmp_path / "live.db", int(68.8 * 1024 ** 3))
+    twice = _sparse_giant(tmp_path / "twice.db", int(137.6 * 1024 ** 3))
+
+    assert ledger.state_db_integrity_deadline_s(small) == ledger.STATE_DB_INTEGRITY_DEADLINE_S, (
+        "small stores keep the historic floor")
+    # 1898 s = the MEASURED clean-store scan of the live 68.8 GB store: a fixed 1800 s deadline
+    # was guaranteed to abort it. The size-aware deadline must clear it with margin.
+    live_deadline = ledger.state_db_integrity_deadline_s(live_sized)
+    assert live_deadline > 1898, f"deadline {live_deadline}s still below the measured clean scan"
+    assert ledger.state_db_integrity_deadline_s(twice) > 2 * live_deadline * 0.99, (
+        "the deadline must keep growing with the store")
+    assert ledger.state_db_integrity_deadline_s(tmp_path / "missing.db") == (
+        ledger.STATE_DB_INTEGRITY_DEADLINE_S)
+    assert ledger.state_db_integrity_deadline_s(None) == ledger.STATE_DB_INTEGRITY_DEADLINE_S
+
+
+def test_deferred_scan_default_deadline_is_size_aware(tmp_path: Path, monkeypatch) -> None:
+    """With no explicit deadline the deferred scan must derive one from the store size, not
+    pin 1800 s: on the live store that pin was shorter than the clean scan itself. The assumed
+    scan throughput is shrunk here so a real (small) store's computed deadline is unambiguous."""
+    import gateway.lifecycle_ledger as ledger
+
+    store = _make_state_db(tmp_path, corrupt=False, journal_mode="wal")
+    monkeypatch.setattr(ledger, "_STATE_DB_SCAN_ASSUMED_BYTES_PER_S", 1)
+    calls: list = []
+
+    def _spy(**kwargs):
+        calls.append(kwargs)
+        return "ok"
+
+    monkeypatch.setattr(ledger, "check_state_db_integrity", _spy)
+
+    verdict = run_deferred_integrity_check({"prior_pid": _DEAD_PID}, home=tmp_path)
+
+    assert verdict == "ok"
+    assert len(calls) == 1
+    passed = calls[0]["deadline_s"]
+    assert passed == ledger.state_db_integrity_deadline_s(store)
+    assert passed > 1898 > ledger.STATE_DB_INTEGRITY_DEADLINE_S, (
+        f"deadline {passed}s must exceed both the floor and the measured 1898s clean scan")
+
+
+# ── the quiet-window rescan ──────────────────────────────────────────────────
+
+
+def test_quiet_window_rescan_records_a_definitive_verdict(tmp_path: Path, monkeypatch, caplog) -> None:
+    """The rescan runs UNBOUNDED (deadline None) so a real verdict — not another timeout —
+    lands in the exit-diag record."""
+    import gateway.lifecycle_ledger as ledger
+
+    _make_state_db(tmp_path, corrupt=False, journal_mode="wal")
+    real_check = ledger.check_state_db_integrity
+
+    def _timed_out_then_real(**kwargs):
+        if kwargs.get("deadline_s") is None:
+            return real_check(home=kwargs["home"], deadline_s=None)
+        return "check-incomplete: exceeded 60s"
+
+    monkeypatch.setattr(ledger, "check_state_db_integrity", _timed_out_then_real)
+
+    thread = ledger.schedule_quiet_window_rescan({"prior_pid": _DEAD_PID}, home=tmp_path, delay_s=0.0)
+    thread.join(10)
+    assert not thread.is_alive()
+
+    rescan_records = [r for r in _exit_diag_records(tmp_path)
+                      if r.get("tag") == "gateway.state_db_integrity_rescan"]
+    assert len(rescan_records) == 1
+    assert rescan_records[0]["rescan"] is True
+    assert rescan_records[0]["state_db_integrity"] == "ok"
+    assert rescan_records[0]["prior_pid"] == _DEAD_PID
+
+
+def test_quiet_window_rescan_reports_genuine_corruption_loudly(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    """If the rescan finds real damage, the corruption ERROR must fire there too."""
+    import gateway.lifecycle_ledger as ledger
+
+    _make_state_db(tmp_path, corrupt=True, journal_mode="wal")
+
+    with caplog.at_level(logging.DEBUG, logger="gateway.lifecycle_ledger"):
+        thread = ledger.schedule_quiet_window_rescan({"prior_pid": _DEAD_PID}, home=tmp_path, delay_s=0.0)
+    thread.join(10)
+
+    assert not thread.is_alive()
+    rescan_records = [r for r in _exit_diag_records(tmp_path)
+                      if r.get("tag") == "gateway.state_db_integrity_rescan"]
+    assert rescan_records and rescan_records[0]["state_db_integrity"] not in ("ok", "absent")
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("FAILED integrity check" in m and "sessions may read as missing" in m for m in errors)
+
+
+def test_quiet_window_rescan_never_raises(tmp_path: Path, monkeypatch) -> None:
+    import gateway.lifecycle_ledger as ledger
+
+    def _boom(**kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ledger, "check_state_db_integrity", _boom)
+
+    thread = ledger.schedule_quiet_window_rescan({"prior_pid": _DEAD_PID}, home=tmp_path, delay_s=0.0)
+    thread.join(10)
+
+    assert not thread.is_alive()
+    assert not [r for r in _exit_diag_records(tmp_path)
+                if r.get("tag") == "gateway.state_db_integrity_rescan"]

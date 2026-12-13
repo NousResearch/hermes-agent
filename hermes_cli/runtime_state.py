@@ -4,7 +4,7 @@ from __future__ import annotations
 import atexit
 import base64
 from collections.abc import Callable
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 import hashlib
 import json
 import logging
@@ -171,18 +171,66 @@ def lease_dirs(generation: Path) -> list[Path]:
     return [old]
 
 
+def _make_lease_dirs(leases: Path) -> tuple[int, int] | None:
+    """Return the install owner when root creates leases on another user's behalf."""
+    if leases.name == ".leases" or getattr(os, "geteuid", lambda: 1)() != 0:
+        leases.mkdir(parents=True, exist_ok=True)
+        return None
+
+    # A root docker exec may reach a generation before the gateway does. Walk
+    # leases/<kind>/<generation> from the install, never chown through a link
+    # or change the ownership of a directory provisioned by the operator.
+    state = leases.parents[2]
+    with ExitStack() as stack:
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        parent = os.open(state, flags)
+        stack.callback(os.close, parent)
+        owner = os.fstat(parent)
+        if owner.st_uid == 0:
+            leases.mkdir(parents=True, exist_ok=True)
+            return None
+        for name in leases.relative_to(state).parts:
+            created = True
+            try:
+                os.mkdir(name, dir_fd=parent)
+            except FileExistsError:
+                created = False
+            child = os.open(name, flags, dir_fd=parent)
+            stack.callback(os.close, child)
+            if created:
+                try:
+                    os.fchown(child, owner.st_uid, owner.st_gid)
+                except OSError as exc:
+                    # A container without CAP_CHOWN must not strand a root-only directory.
+                    with suppress(OSError):
+                        os.rmdir(name, dir_fd=parent)
+                    exc.filename = str(leases)
+                    raise
+            parent = child
+        return owner.st_uid, owner.st_gid
+
+
 def lease_directory(generation: Path) -> Callable[[], None]:
     """Pin a lease-managed generation directory for this process's lifetime."""
     if not (generation / ".lease-managed").is_file():
         return lambda: None  # Generations produced before leases stay conservatively retained.
     leases = lease_dirs(generation)[0]
-    leases.mkdir(parents=True, exist_ok=True)
+    owner = _make_lease_dirs(leases)
     _prune_unlocked_leases(leases)
     while True:
         lease = leases / uuid.uuid4().hex
         fd = os.open(lease, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
         try:
             _lock(fd, wait=True)
+            if owner is not None:
+                # The install owner must be able to probe a 0600 lease after a hard exit.
+                try:
+                    os.fchown(fd, *owner)
+                except OSError as exc:
+                    with suppress(OSError):
+                        lease.unlink()
+                    exc.filename = str(lease)
+                    raise
         except BaseException:
             os.close(fd)
             raise

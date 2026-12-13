@@ -49,10 +49,10 @@ class LiveEngine:
     release: Optional[Callable[[str], dict[str, Any]]] = None
 
 
-def _gpt_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:
+def _gpt_live_session(req: LiveSessionRequest, voice: dict[str, Any]) -> dict[str, Any]:
     if not req.sdp.strip():
         raise ValueError("GPT-Live needs the renderer's SDP offer")
-    return live.create_webrtc_session(req.sdp, req.history)
+    return live.create_webrtc_session(req.sdp, req.history, chosen=voice_chat_mode(voice) == "gpt-live")
 
 
 def _gemini_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:

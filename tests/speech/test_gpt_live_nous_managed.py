@@ -68,6 +68,8 @@ def creds(monkeypatch):
                         lambda: (state.api_key, "OPENAI_API_KEY" if state.api_key else ""))
     monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", codex)
     monkeypatch.setattr(nous_account, "get_nous_portal_account_info", account)
+    monkeypatch.setattr(nous_account, "cached_nous_portal_account_info", lambda **_kw: None)
+    monkeypatch.setattr(nous_account, "stored_token_account_info", account)
     monkeypatch.setattr(managed_tool_gateway, "read_nous_access_token", token)
     monkeypatch.setattr(managed_tool_gateway, "peek_nous_access_token", token)
     monkeypatch.setenv("TOOL_GATEWAY_DOMAIN", "gw.test")
@@ -252,3 +254,33 @@ def test_the_users_own_key_is_still_picked_by_auto(creds):
 
     assert status["engines"]["gpt-live"]["picked_by_auto"] is True
     assert status["mode"] == "gpt-live"
+
+
+def test_auto_voice_mode_never_falls_through_to_nous_credits(creds, gateway, monkeypatch):
+    """``auto`` mounted GPT-Live on the ChatGPT sign-in; its spent plan must not start billing
+    Nous credits the user never chose (Auto moves on to the next engine instead)."""
+    creds.signed_in, creds.nous = True, "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "auto"})
+    gateway.refuse["/realtime/calls"] = (429, '{"detail": "Voice is unavailable until usage resets."}')
+
+    with pytest.raises(RuntimeError) as err:
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert [r["url"].split("?")[0] for r in gateway.seen] == [f"{_CODEX_BASE}/realtime/calls"]
+    assert "voice allowance is used up" in str(err.value)
+
+
+def test_status_never_refreshes_the_nous_login(creds, monkeypatch):
+    """Opening voice settings must not refresh (and rewrite) the Nous login: status reads the
+    cached account and peeks at the token."""
+    creds.nous = "paid"
+
+    def refreshing(**_kw):
+        raise AssertionError("status must not take the refreshing account path")
+
+    monkeypatch.setattr(nous_account, "get_nous_portal_account_info", refreshing)
+    monkeypatch.setattr(managed_tool_gateway, "read_nous_access_token", refreshing)
+
+    status = live.gpt_live_status({"gpt_live": {}})
+
+    assert (status["available"], status["source"], status["credentials"]["nous"]) == (True, "Nous subscription", True)

@@ -138,22 +138,25 @@ def _api_key(live: dict[str, Any]) -> Optional[LiveCredential]:
 
 def _nous_credits(read_only: bool) -> Optional[LiveCredential]:
     """The profile's Nous login on the ``openai-live`` gateway route, or None. Paid access only (the
-    gateway refuses the free tier): the same entitlement and token readers every managed tool
-    uses. ``read_only`` (status) peeks at the cached token and never refreshes it."""
+    gateway refuses the free tier): the same entitlement, URL and token readers every managed tool
+    uses. ``read_only`` (status) never refreshes or rewrites the Nous login: it reads the cached
+    account snapshot (else the account with the stored token as it is) and peeks at the token."""
     try:
-        account = nous_account.get_nous_portal_account_info()
-        if not (account.logged_in and account.tool_gateway_entitled_for(NOUS_GATEWAY_VENDOR)):
-            return None
-        gateway = managed_tool_gateway.resolve_managed_tool_gateway(
-            NOUS_GATEWAY_VENDOR,
-            token_reader=managed_tool_gateway.peek_nous_access_token if read_only else None)
-    except (ValueError, OSError) as exc:  # a bad TOOL_GATEWAY_SCHEME or an unreadable auth store: no Nous credits
+        if read_only:
+            account = nous_account.cached_nous_portal_account_info(any_age=True) or nous_account.stored_token_account_info()
+            origin = managed_tool_gateway.build_vendor_gateway_url(NOUS_GATEWAY_VENDOR)
+            token = managed_tool_gateway.peek_nous_access_token()
+        else:
+            account = nous_account.get_nous_portal_account_info()
+            gateway = managed_tool_gateway.resolve_managed_tool_gateway(NOUS_GATEWAY_VENDOR)
+            origin, token = (gateway.gateway_origin, gateway.nous_user_token) if gateway else ("", None)
+    except (ValueError, OSError) as exc:  # a bad TOOL_GATEWAY_SCHEME, the portal unreachable: no Nous credits
         logger.warning("GPT-Live: Nous credits are unavailable (%s)", exc)
         return None
-    if gateway is None:
+    if not (account and account.logged_in and account.tool_gateway_entitled_for(NOUS_GATEWAY_VENDOR)
+            and origin and token):
         return None
-    return LiveCredential(gateway.nous_user_token, f"{gateway.gateway_origin.rstrip('/')}/v1",
-                          live_auth.KIND_NOUS, SOURCE_NOUS)
+    return LiveCredential(token, f"{origin.rstrip('/')}/v1", live_auth.KIND_NOUS, SOURCE_NOUS)
 
 
 @dataclass(frozen=True)
@@ -300,8 +303,10 @@ def _open_and_track(cred: LiveCredential, sdp_offer: str, history: Optional[list
     return {**result, "release_id": release_id}
 
 
-def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dict[str, Any]:
-    """Exchange the renderer's SDP offer for the Live session answer.
+def create_webrtc_session(sdp_offer: str, history: Optional[list] = None, *, chosen: bool) -> dict[str, Any]:
+    """Exchange the renderer's SDP offer for the Live session answer. ``chosen``: the user picked
+    GPT-Live (``voice_chat_mode: gpt-live``), not ``auto``; only then may the call run on Nous
+    credits, so ``auto`` never starts billing them, also when a ChatGPT plan refuses.
 
     Returns the vendor response ``{"session": {"id": ...}, "transport": {"type": "webrtc",
     "sdp": ...}}`` (the ChatGPT call is reshaped to match), plus ``auth_fallback`` when the
@@ -311,12 +316,13 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dic
     vendor status/detail and the way out) for a rejected request.
     """
     creds = _resolve_credentials(_live_section())
-    if not creds.candidates:
+    candidates = [cred for cred in creds.candidates if chosen or cred.kind != live_auth.KIND_NOUS]
+    if not candidates:
         status = live_auth.access_status(ACCESS, creds.preference, creds.sign_in, creds.key, NO_CREDENTIAL_REASON,
                                          creds.nous)
         raise MissingLiveCredential(f"GPT-Live needs a credential: {status['reason']}")
     result, fallback = live_auth.open_with_fallback(
-        ACCESS, creds.preference, creds.candidates, lambda cred: _open_and_track(cred, sdp_offer, history),
+        ACCESS, creds.preference, candidates, lambda cred: _open_and_track(cred, sdp_offer, history),
         api_key_exists=creds.key is not None)
     return {**result, **({"auth_fallback": fallback} if fallback else {})}
 

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestProfile } from '@/api/client'
+
 import { VoiceLiveSession } from './voice-live'
 
 // A GPT-Live call on Nous credits is billed by the Nous tool gateway until the session is closed
@@ -99,6 +101,21 @@ describe('GPT-Live release on Nous credits', () => {
 
     expect(rig.track.enabled).toBe(false)
     expect(rig.releases()).toHaveLength(1)
+  })
+
+  it('releases on the profile the call was created on, even after a profile switch', async () => {
+    setApiRequestProfile('work')
+    const rig = install({ release_id: 'olg_4', session: { id: 'olg_4' } })
+    const onClosed = vi.fn()
+    const session = new VoiceLiveSession({ onClosed, onDelegation: () => undefined, onError: () => undefined })
+    await session.start([])
+
+    setApiRequestProfile('home')
+    session.close()
+    await vi.waitFor(() => expect(onClosed).toHaveBeenCalled())
+    setApiRequestProfile(null)
+
+    expect(rig.releases()).toEqual([expect.objectContaining({ profile: 'work' })])
   })
 
   it('releases the gateway session when the call drops without a hang-up', async () => {

@@ -551,6 +551,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
    *  session answer; `handleStarted` replaces `sessionId` with the vendor's own id). Cleared once
    *  the release is asked for, so it is asked for once. */
   private releaseId: null | string = null
+  /** Where the session was created (connection + profile), so the release reaches that backend
+   *  profile even if the app switched profiles before the call tore down. */
+  private releaseScope: ReturnType<typeof ownerScoped> = {}
   /** The delegation currently being answered by Hermes; late results for an
    *  older id are dropped by the conversation hook. */
   activeDelegationId: null | string = null
@@ -679,6 +682,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       throw new Error('Missing local SDP offer')
     }
 
+    // Resolved once: the create and the release must reach the same backend profile.
+    const requestScope = ownerScoped(this.owner ?? undefined)
+
     const response = await hermesApi<{
       auth_fallback?: unknown
       greeting?: string
@@ -688,7 +694,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       session?: { id: string }
       transport?: { sdp: string; type: string }
     }>({
-      ...ownerScoped(this.owner ?? undefined),
+      ...requestScope,
       body: { engine: 'gpt-live', history, sdp },
       method: 'POST',
       path: '/api/audio/voice-live/session',
@@ -698,6 +704,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     // A session the backend opened on Nous credits is billed until it is released, also when
     // the hangup landed during the request.
     this.releaseId = typeof response?.release_id === 'string' && response.release_id ? response.release_id : null
+    this.releaseScope = requestScope
 
     if (this.finalized) {
       void this.release()
@@ -999,8 +1006,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     if (this.releaseId) {
       // Nous credits: the gateway closes the session first (its close reads the exact usage, and
       // `session.closed` then arrives here as usual); the data channel close covers a release that
-      // did not land. The user has hung up meanwhile: nothing more is heard or sent.
+      // did not land. The user has hung up meanwhile: nothing more is heard or sent (the talk-over
+      // hold is released first, so its timer cannot unmute the voice).
       this.microphone?.getTracks().forEach(track => (track.enabled = false))
+      this.talkOver.release()
       this.audio.muted = true
       this.closeTimer = window.setTimeout(() => this.finish('close_requested', null), CLOSE_TIMEOUT_MS)
       void this.release().then(() => this.closeOverDataChannel())
@@ -1037,7 +1046,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     this.releaseId = null
 
     return hermesApi({
-      ...ownerScoped(this.owner ?? undefined),
+      ...this.releaseScope,
       body: { engine: 'gpt-live', release_id: releaseId },
       method: 'POST',
       path: '/api/audio/voice-live/release',

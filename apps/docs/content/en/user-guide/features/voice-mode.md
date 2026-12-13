@@ -335,7 +335,7 @@ GPT-Live and Grok Voice run on either a consumer subscription sign-in (ChatGPT f
 | `api_key` | the API key only (`voice.<engine>.api_key`, else the env/Keys-page key) | the vendor's error |
 | `nous` (GPT-Live only) | your Nous credits only | the gateway's reason (see below) |
 
-With `auto`, GPT-Live also tries your Nous credits last, after the ChatGPT sign-in and the OpenAI key: a spent ChatGPT allowance with no key moves the call onto Nous credits, with a notice. A rejected OpenAI key is reported, never replaced with Nous credits.
+With `auth: auto`, GPT-Live also tries your Nous credits last, after the ChatGPT sign-in and the OpenAI key, when you chose GPT-Live (`voice_chat_mode: gpt-live`): a spent ChatGPT allowance with no key then moves the call onto Nous credits, with a notice. Under `voice_chat_mode: auto` a call never moves onto Nous credits; Auto goes to the next engine instead. A rejected OpenAI key is reported, never replaced with Nous credits.
 
 In the Desktop app, **Settings → Voice → Conversation** shows, under the engine picker, each live engine's sign-in and key (connected or not, with **Sign in** and **Add API key** buttons), the choice above, and which credential the next call will use. The status route reports the same per engine (`auth`, `credentials.subscription`, `credentials.api_key`, `source`), never the credentials. Gemini Live has no subscription option: no Google plan covers the Live API (the Google AI plan in other apps is a text-models-only pilot), so it always needs a Gemini API key. ElevenLabs Realtime likewise runs only on an ElevenLabs API key, billed to that plan's credits.
 

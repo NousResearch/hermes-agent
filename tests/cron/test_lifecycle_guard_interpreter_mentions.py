@@ -135,6 +135,20 @@ def test_shell_code_reached_from_interpreter_code_keeps_run_checks(tmp_path):
         assert scan_gateway_lifecycle(command, cwd=str(tmp_path), gateway_pid=pid)[0] is True, body
 
 
+def test_data_files_interpreter_code_reads_are_not_run_as_shell(tmp_path):
+    # A file list python reads is data: an oversized path listed in it is nothing to scan. An
+    # executable shell helper without a shebang that the script hands off to is still a run.
+    _oversized(tmp_path / "large.jsonl")
+    (tmp_path / "files.txt").write_text("./large.jsonl\n", encoding="utf-8")
+    _script(tmp_path / "report.py", 'open("./files.txt").read()\n')
+    assert scan_gateway_lifecycle("./report.py", cwd=str(tmp_path)) == (False, None)
+
+    _script(tmp_path / "helper", "./large.jsonl\n", shebang=None)
+    _script(tmp_path / "run.py", 'import os\nos.system("./helper")\n')
+    unsafe, refusal = scan_gateway_lifecycle("./run.py", cwd=str(tmp_path))
+    assert unsafe is True and refusal
+
+
 def test_unknown_or_env_wrapped_shell_shebangs_stay_shell(tmp_path):
     big = _oversized(tmp_path / "big.sh")
     for shebang in (

@@ -315,6 +315,16 @@ def test_patch_keys_expected_version_cas(isolated_home):
     assert yaml.safe_load((isolated_home / "config.yaml").read_text(encoding="utf-8"))["display"]["skin"] == "light"
 
 
+def test_patch_keys_expected_version_refused_on_remote_backend(isolated_home, monkeypatch):
+    """Non-file backends reject expected_version explicitly instead of silently retrying stale edits."""
+    from hermes_cli import config_backend as cb
+
+    monkeypatch.setattr(cb, "supports_file_tooling", lambda: False)
+    with pytest.raises(cb.ConfigWriteError) as exc_info:
+        ConfigStore.active().patch_keys(set_keys={"display.skin": "noir"}, expected_version=("etag1",))
+    assert exc_info.value.code == "config_cas_unsupported"
+
+
 def test_patch_keys_preserves_symlink_target(isolated_home, tmp_path):
     """Writing through a symlinked config.yaml updates the target, preserves the symlink and ${VAR}."""
     dotfiles = tmp_path / "dotfiles"

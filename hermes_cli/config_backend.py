@@ -245,6 +245,7 @@ class FileBackend:
     @staticmethod
     def write_path(path: Path, changes: Changes) -> None:
         import utils
+        from utils.files import atomic_roundtrip_yaml_patch
         if changes.document is not None:
             utils.atomic_roundtrip_yaml_save(
                 path, changes.document, extra_content_on_create=changes.extra_content_on_create
@@ -258,11 +259,11 @@ class FileBackend:
                 if value is not None:
                     utils.atomic_roundtrip_yaml_update(path, key, value)
                 else:
-                    utils.atomic_roundtrip_yaml_patch(path, set_keys=changes.set)
+                    atomic_roundtrip_yaml_patch(path, set_keys=changes.set)
             elif len(changes.unset) == 1 and not changes.set:
                 utils.atomic_roundtrip_yaml_update(path, changes.unset[0], None)
             else:
-                utils.atomic_roundtrip_yaml_patch(
+                atomic_roundtrip_yaml_patch(
                     path, set_keys=changes.set, unset_keys=changes.unset
                 )
         drop_other_access(path)

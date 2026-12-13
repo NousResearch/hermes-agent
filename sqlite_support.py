@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 from hermes_constants import get_hermes_home
 from storage_errors import is_sqlite_lock_error
@@ -222,9 +222,24 @@ _cross_vm_existing_wal_warned_lock = threading.Lock()
 # plus up to 8 pooled readers) a field deployment saw threads parked 20-90 s in fcntl(F_SETLK) on state.db-shm,
 # while DELETE mode on the same mount kept reads under 100 ms. So a NEW store on one starts in DELETE unless
 # ``database.journal_mode`` is set explicitly (``_network_fs_new_store_mode``); an existing WAL store is never
-# live-downgraded and gets one WARNING with the offline remedy. Generic FUSE stays out because it can be local
-# (ntfs3g, loopback): only the network instance (sshfs) is listed. smb3 is how some kernels report SMB 3 mounts.
-_NETWORK_FS_FSTYPES = frozenset({"nfs", "nfs4", "cifs", "smb", "smb2", "smb3", "sshfs", "fuse.sshfs"})
+# live-downgraded and gets one WARNING with the offline remedy. smb3 is how some kernels report SMB 3 mounts.
+_NETWORK_FS_FSTYPES = frozenset({
+    "nfs", "nfs4", "cifs", "smb", "smb2", "smb3", "sshfs", "fuse.sshfs", "glusterfs", "fuse.glusterfs",
+})
+# FUSE is the one family where an allowlist of NETWORK names is the unsafe direction: the fstype a FUSE filesystem
+# reports is chosen by that filesystem, so a remote one (glusterfs, sshfs, s3fs, rclone, gcsfuse, cephfs, davfs) is
+# indistinguishable in shape from a local one, and every unlisted name is silently exempt. That is how
+# ``fuse.glusterfs`` went unwarned on a real deployment running WAL stores on a gluster FUSE mount: the mount was
+# never classified, so the only signal left was a generic journal-mode message naming no mount at all. So any
+# ``fuse.*`` fstype is treated as network UNLESS it is named here as local; a false positive costs one WARNING that
+# names the mount, while a false negative costs a stall/SIGBUS nobody can attribute.
+_LOCAL_FUSE_FSTYPES = frozenset({
+    "fuseblk",  # block-device-backed FUSE, how ntfs-3g mounts an NTFS volume
+    "fuse.ntfs3g", "fuse.ntfs-3g",
+    "fuse.rofs", "fuse.squashfuse",  # read-only image mounts
+    "fuse.loopback", "fuse.bindfs", "fuse.mergerfs", "fuse.mhddfs",  # local path stacking
+    "fuse.encfs", "fuse.gocryptfs", "fuse.cryfs", "fuse.truecrypt",  # local crypto layers
+})
 _network_fs_cache: dict[str, bool] = {}
 _network_fs_cache_lock = threading.Lock()
 _network_fs_warned_paths: set[str] = set()
@@ -255,18 +270,30 @@ def _network_fs_new_store_mode(conn: sqlite3.Connection) -> bool:
     db_file = _connection_db_file(conn)
     if not db_file or not _path_on_network_fs(db_file) or _journal_mode_explicitly_configured():
         return False
-    _log_once("network_fs_new_store", db_file)
+    _log_once("network_fs_new_store", db_file, functools.partial(_network_mount_description, db_file))
     return True
 
 
-def _mountinfo_fstype(directory: str, mountinfo_path: str = "/proc/self/mountinfo") -> str:
-    """fstype of the longest mount point that is a prefix of ``directory`` (``""`` if unreadable / no match)."""
+class _MountEntry(NamedTuple):
+    """The mountinfo row that decides a directory's filesystem.
+
+    The mount point, fstype and source are kept together because an operator-facing warning is useless without
+    them: "on a network filesystem" never told anyone which mount, which filesystem or which server to move off.
+    """
+
+    mount_point: str
+    fstype: str
+    source: str
+
+
+def _mountinfo_entry(directory: str, mountinfo_path: str = "/proc/self/mountinfo") -> Optional[_MountEntry]:
+    """Longest mount point that is a prefix of ``directory`` (``None`` if unreadable / no match)."""
     try:
         with open(mountinfo_path, "r", encoding="utf-8", errors="replace") as fh:
             lines = fh.read().splitlines()
     except OSError:
-        return ""
-    best_len, best_fstype = -1, ""
+        return None
+    best_len, best = -1, None
     for line in lines:
         # proc(5): <id> <parent> <maj:min> <root> <mount point> <opts> [optional...] - <fstype> <source> <super opts>
         fields, _, tail = line.partition(" - ")
@@ -278,8 +305,31 @@ def _mountinfo_fstype(directory: str, mountinfo_path: str = "/proc/self/mountinf
             mount_point = mount_point.encode("latin-1", "ignore").decode("unicode_escape")
         if directory == mount_point or directory.startswith(mount_point.rstrip("/") + "/"):
             if len(mount_point) > best_len:
-                best_len, best_fstype = len(mount_point), tail.split()[0]
-    return best_fstype.lower()
+                rest = tail.split()
+                best_len = len(mount_point)
+                best = _MountEntry(mount_point, rest[0].lower(), rest[1] if len(rest) > 1 else "")
+    return best
+
+
+def _mountinfo_fstype(directory: str, mountinfo_path: str = "/proc/self/mountinfo") -> str:
+    """fstype of the longest mount point that is a prefix of ``directory`` (``""`` if unreadable / no match)."""
+    entry = _mountinfo_entry(directory, mountinfo_path)
+    return entry.fstype if entry is not None else ""
+
+
+def _is_network_fstype(fstype: str) -> bool:
+    """Whether an fstype is network-backed: listed as one, or FUSE and not named as local (see _LOCAL_FUSE_FSTYPES).
+
+    The FUSE default-of-network is deliberate: an unlisted FUSE filesystem may be a remote store whose name was
+    simply never added, and that mistake is silent. A local one that is not named costs a single WARNING.
+    """
+    if not fstype:
+        return False
+    if fstype in _NETWORK_FS_FSTYPES:
+        return True
+    if fstype in _LOCAL_FUSE_FSTYPES:
+        return False
+    return fstype.startswith("fuse.")
 
 
 def _detect_cross_vm_fs(directory: str, mountinfo_path: str = "/proc/self/mountinfo") -> bool:
@@ -305,10 +355,26 @@ def path_on_cross_vm_fs(path: str) -> bool:
 
 
 def _detect_network_fs(directory: str, mountinfo_path: str = "/proc/self/mountinfo") -> bool:
-    """True only when ``directory`` sits on an nfs/cifs/smb/sshfs mount per ``mountinfo_path``."""
+    """True only when ``directory`` sits on a network mount per ``mountinfo_path`` (see ``_NETWORK_FS_FSTYPES``)."""
     if sys.platform != "linux":
         return False
-    return _mountinfo_fstype(directory, mountinfo_path) in _NETWORK_FS_FSTYPES
+    entry = _mountinfo_entry(directory, mountinfo_path)
+    return entry is not None and _is_network_fstype(entry.fstype)
+
+
+def _network_mount_description(path: str, mountinfo_path: str = "/proc/self/mountinfo") -> str:
+    """Name the mount, fstype and server behind ``path`` for the network-filesystem warnings.
+
+    Called lazily from ``_log_once`` so the mountinfo read only happens for a warning that is actually emitted.
+    """
+    try:
+        directory = os.path.dirname(os.path.realpath(path)) or "/"
+    except (OSError, ValueError):
+        directory = ""
+    entry = _mountinfo_entry(directory or "/", mountinfo_path)
+    if entry is None:
+        return "mount, fstype and server not reported by /proc/self/mountinfo"
+    return f"mount {entry.mount_point}, fstype {entry.fstype}, server {entry.source or 'unreported'}"
 
 
 def _path_on_network_fs(path: str) -> bool:
@@ -550,7 +616,7 @@ def _warn_existing_wal_on_network_fs(conn: sqlite3.Connection) -> None:
     warn: both already-WAL early-return paths must fire it."""
     db_file = _connection_db_file(conn)
     if db_file and _path_on_network_fs(db_file):
-        _log_once("network_fs_existing_wal", db_file)
+        _log_once("network_fs_existing_wal", db_file, functools.partial(_network_mount_description, db_file))
 
 
 def _apply_delete_for_wal_reset_bug(conn: sqlite3.Connection, *, db_label: str, require_delete: bool = False) -> str:
@@ -676,20 +742,23 @@ _ONCE_LOGS = {
         "per database."),
     "network_fs_existing_wal": (_network_fs_warned_lock, "_network_fs_warned_paths", logging.WARNING,
         # WARNING, one step below cross-VM: this is a stall and concurrent-writer risk, not an active-corruption
-        # alarm. Never live-downgrade here either; the remedy is offline, by the operator.
-        "%s: existing WAL-mode database is on a network filesystem (nfs/cifs/smb/sshfs). Every WAL shared-memory "
-        "(-shm) lock is a network round trip there, so concurrent connections can stall for tens of seconds, and "
-        "concurrent writers risk silent corruption. Hermes does not live-downgrade an on-disk WAL database. To "
-        "switch it: stop every Hermes process using it, run `hermes sessions set-journal-mode delete` (add `--db "
-        "PATH` for a store other than state.db), and set `database.journal_mode: delete` in config.yaml; or move "
-        "the database onto local disk. This message fires once per process per database."),
+        # alarm. Never live-downgrade here either; the remedy is offline, by the operator. The mount, fstype and
+        # server are named because "on a network filesystem" left an operator with no way to act on it: the levers
+        # are moving the stores off THAT mount, or taking the file to DELETE while every process is stopped.
+        "%s: existing WAL-mode database is on a network filesystem (%s). Every WAL shared-memory (-shm) lock is a "
+        "network round trip there, so concurrent connections can stall for tens of seconds, a truncated or failed "
+        "mmap of that -shm bus-errors the process instead of blocking, and concurrent writers risk silent "
+        "corruption. Hermes does not live-downgrade an on-disk WAL database. Two levers, both offline: stop every "
+        "Hermes process using this database and run `hermes sessions set-journal-mode delete` (add `--db PATH` for "
+        "a store other than state.db) plus `database.journal_mode: delete` in config.yaml, or move these stores off "
+        "that mount onto local disk. This message fires once per process per database."),
     "network_fs_new_store": (_network_fs_new_store_warned_lock, "_network_fs_new_store_warned_paths", logging.WARNING,
         # WARNING: an operator-visible default that differs from every other filesystem, with its override.
-        "%s: database is on a network filesystem (nfs/cifs/smb/sshfs); not enabling WAL because its shared-memory "
-        "locks are network round trips that stall concurrent connections. Using the rollback journal "
-        "(journal_mode=DELETE). Set `database.journal_mode: wal` in config.yaml to force WAL, or "
-        "`database.journal_mode: delete` to make this choice explicit. This message fires once per process per "
-        "database."),
+        "%s: database is on a network filesystem (%s); not enabling WAL because its shared-memory locks are "
+        "network round trips that stall concurrent connections. Using the rollback journal (journal_mode=DELETE). "
+        "Set `database.journal_mode: wal` in config.yaml to force WAL, or `database.journal_mode: delete` to make "
+        "this choice explicit; keeping these stores off that mount and on local disk removes the problem. This "
+        "message fires once per process per database."),
 }
 
 

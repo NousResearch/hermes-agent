@@ -15,9 +15,9 @@ import time
 
 import pytest
 
-SLOW_S = 2.0  # one slow storage call; the report measured 5-58 s stalls on NFS
-# Half the stall: an on-loop call blocks the loop the whole SLOW_S, while a loaded runner's own
-# scheduling jitter (0.4 s seen on CI) stays well under it.
+SLOW_S = 4.0  # one slow storage call; the report measured 5-58 s stalls on NFS
+# Half the stall (2 s, the tests/AGENTS.md floor): an on-loop call blocks the loop the whole
+# SLOW_S, while a loaded runner's own scheduling jitter (0.4 s seen on CI) stays well under it.
 MAX_LAG_S = SLOW_S / 2
 
 

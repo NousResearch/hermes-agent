@@ -378,7 +378,7 @@ def _provider_status(provider_id: str, status_fn) -> dict[str, Any]:
         # a new OAuth/account provider plugin never renders permanently logged-out.
         raw = hauth.get_auth_status(provider_id)
         if isinstance(raw, dict) and "logged_in" in raw:
-            return _status_card(
+            card = _status_card(
                 raw,
                 raw.get("source") or raw.get("provider") or provider_id,
                 raw.get("source_label") or raw.get("auth_store") or raw.get("auth_store_path")
@@ -387,6 +387,11 @@ def _provider_status(provider_id: str, status_fn) -> dict[str, Any]:
                 raw.get("expires_at") or raw.get("access_expires_at"),
                 bool(raw.get("has_refresh_token")),
             )
+            # An external CLI's ``logged_in`` is structural (its binary resolves); ``auth_verified`` says whether a
+            # login is actually there, so the app can show a signed-out CLI as signed out (#166755).
+            if "auth_verified" in raw:
+                card["auth_verified"] = bool(raw["auth_verified"])
+            return card
     except Exception as e:
         return {"logged_in": False, "error": str(e)}
     return {"logged_in": False}

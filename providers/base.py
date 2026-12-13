@@ -307,10 +307,6 @@ class ProviderProfile:
     # it lets the app add accounts: the login runs against a fresh directory under the profile's home, and the
     # profile's ``auth_handler("add")`` gets that directory as the typed value (the `hermes auth add` row).
     login_dir_env_var: str = field(default="", kw_only=True)
-    # ``login_env(login_dir) -> dict``: the environment the CLI's sign-in runs with (``login_dir`` None = the
-    # profile's own login), for a plugin that picks its login itself (a per-profile setting). None = the
-    # scrubbed process env with ``login_dir_env_var`` set. A dataclass field, so plugins assign it.
-    login_env: Callable[[str | None], dict] | None = field(default=None, kw_only=True)
 
     # ── Model catalog ─────────────────────────────────────────
     # fallback_models: curated list shown in /model picker when live fetch fails.

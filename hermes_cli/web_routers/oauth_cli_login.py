@@ -11,6 +11,9 @@ session relays what the user needs to finish it:
 - a code the user pastes back (``submit`` writes it to the CLI's stdin) when the CLI asks for one;
 - completion is the CLI's exit status. Hermes never reads or stores the CLI's tokens; the CLI keeps them.
 
+The CLI runs with the profile's scrubbed env plus the profile's ``login_env()`` assignments (the env its own
+sign-in needs, the same the sign-in hints print).
+
 ``login_dir_env_var`` adds accounts: the same login against a fresh directory under the profile's home,
 then the profile's ``auth_handler("add")`` with that directory, the row ``hermes auth add`` makes. Every
 step runs in the owning profile's scope: the directory, the plugin's login env and the pool row are its.
@@ -76,12 +79,13 @@ def _login_root(provider_id: str) -> Path:
 
 
 def _login_env(prof, login_dir: Optional[str]) -> dict[str, str]:
-    hook = getattr(prof, "login_env", None)
-    if callable(hook):
-        return dict(hook(login_dir))
+    """The scrubbed env of this profile, plus what the profile's own sign-in needs (``login_env()``: e.g. its
+    configured login directory), plus ``login_dir`` for another account, which wins."""
     from terminal_backends.local import build_subprocess_env
     env = build_subprocess_env(strip_launch_profile=True)
-    if login_dir and prof.login_dir_env_var:
+    hook = getattr(prof, "login_env", None)
+    env.update(hook() if callable(hook) else {})
+    if login_dir:
         env[prof.login_dir_env_var] = login_dir
     return env
 
@@ -303,8 +307,8 @@ def _add_account(provider: str, login_dir: str) -> dict[str, Any]:
     before = {e.id for e in load_pool(provider).entries()}
     # ``keep_profile_login``: this adds ANOTHER account, so a handler whose first row would replace the profile's
     # own login keeps that login in the pool too.
-    args = argparse.Namespace(provider=provider, api_key=login_dir, label=os.path.basename(login_dir),
-                              priority=None, auth_type=None, keep_profile_login=True)
+    args = argparse.Namespace(provider=provider, api_key=login_dir, label=None, priority=None, auth_type=None,
+                              keep_profile_login=True)
     try:
         if not dispatch_plugin_auth("add", args, provider):
             return {"status": "error", "error_message": f"{provider} cannot add accounts (no auth_handler)"}

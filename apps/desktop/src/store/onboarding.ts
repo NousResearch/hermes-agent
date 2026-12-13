@@ -1513,11 +1513,6 @@ export async function submitCliSignInCode(ctx: OnboardingContext) {
 
   try {
     await submitOAuthCode(flow.provider.id, flow.start.session_id, flow.code.trim(), ctx.scope)
-    const current = $desktopOnboarding.get().flow
-
-    if (current.status === 'cli_login' && current.start.session_id === flow.start.session_id) {
-      setFlow({ ...current, code: '' })
-    }
   } catch (error) {
     const current = $desktopOnboarding.get().flow
 

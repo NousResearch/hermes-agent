@@ -150,7 +150,7 @@ export function FlowPanel({
 
     return (
       <Step title={t.onboarding.signInWith(title)}>
-        <p className="text-sm text-muted-foreground">{c.intro(title)}</p>
+        <p className="text-sm text-muted-foreground">{c.intro}</p>
         <details className="text-xs text-muted-foreground">
           <summary className="cursor-pointer select-none">{c.runYourself}</summary>
           <div className="mt-2 grid gap-2">
@@ -173,7 +173,7 @@ export function FlowPanel({
         >
           <CancelBtn />
           <Button data-slot="cli-sign-in-start" onClick={() => void startCliSignIn(flow.provider, ctx)}>
-            {t.onboarding.signInWith(title)}
+            {c.startButton}
           </Button>
         </FlowFooter>
       </Step>
@@ -231,7 +231,7 @@ function CliSignInPanel({ ctx, flow, title }: { ctx: OnboardingContext; flow: Cl
   return (
     <Step title={t.onboarding.signInWith(title)}>
       <p className="text-sm text-muted-foreground" data-slot="cli-sign-in-status">
-        {flow.opened ? c.opened(title) : c.starting(title)}
+        {flow.opened ? c.opened : c.starting}
       </p>
       {flow.opened ? (
         <label className="grid gap-1.5 text-xs text-muted-foreground">

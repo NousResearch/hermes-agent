@@ -1,7 +1,7 @@
-"""One timed case: the desktop sidebar request shape against DB, using whatever code is on sys.path.
+"""Composite session-store benchmark, not the latency of one desktop HTTP request.
 
-Each request opens a read-only handle (as ``GET /api/sessions`` does), lists order=recent limit=40 compact
-with pins, then counts with exclude_children, then closes. Prints JSON {durations_ms, digest}.
+Each repetition opens a read-only handle, lists both recent and created windows with pins,
+counts total and by source, and closes. The digest covers every timed repetition. Prints JSON {durations_ms, digest}.
 usage: python worker.py DB REQUESTS
 """
 import hashlib
@@ -29,12 +29,13 @@ def main():
     db, n = Path(sys.argv[1]), int(sys.argv[2])
     out = request(db)  # warm imports + page cache
     durs = []
+    digest = hashlib.sha256()
     for _ in range(n):
         t = time.perf_counter()
         out = request(db)
         durs.append((time.perf_counter() - t) * 1000)
-    digest = hashlib.sha256(json.dumps(out, sort_keys=True, default=str).encode()).hexdigest()
-    print(json.dumps({"durations_ms": durs, "digest": digest, "rows": len(out["recent"]), "total": out["total"]}))
+        digest.update(json.dumps(out, sort_keys=True, default=str).encode())
+    print(json.dumps({"durations_ms": durs, "digest": digest.hexdigest(), "rows": len(out["recent"]), "total": out["total"]}))
 
 
 if __name__ == "__main__":

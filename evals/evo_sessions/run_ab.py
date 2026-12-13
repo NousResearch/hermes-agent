@@ -1,4 +1,4 @@
-"""Paired randomized A/B of the sidebar request (worker.py) between two code roots on fixture DBs.
+"""Paired randomized A/B of the composite listing/count workload (worker.py) between two code roots on fixture DBs.
 
 usage: python run_ab.py --base ROOT_A --cand ROOT_B --db NAME=PATH [--db ...] --cases 30 --requests 5
        [--python PY] [--site SITEPKGS] [--cpu 5] --out bench.json

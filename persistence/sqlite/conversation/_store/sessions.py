@@ -1461,7 +1461,7 @@ def list_sessions_rich(
                 {select_head}{_sql_session_last_active("s")} AS last_active
                 {from_sessions}
                 {pinned_where}
-                ORDER BY s.started_at DESC
+                ORDER BY s.started_at DESC, s.rowid ASC
             """
         for row in holder._read_all(pinned_query, pinned_params):
             s = _list_row(row)

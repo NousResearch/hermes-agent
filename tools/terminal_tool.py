@@ -1358,6 +1358,51 @@ _PROMOTED_NOTE = (
 )
 
 
+def _coerce_timeout(raw: Any) -> Optional[int]:
+    """Normalize a caller-supplied ``timeout`` to whole seconds (``None`` = use default).
+
+    The schema declares ``timeout`` an integer, but providers and models
+    sometimes serialize numbers as strings (``"30"``) or send floats. A non-
+    numeric value used to reach the ``timeout <= 0`` comparison in
+    :func:`_plan_execution` and raise ``TypeError``, which the generic handler
+    turned into ``exit_code -1`` plus a logged traceback — one malformed tool
+    call failed the whole command with no recovery hint for the model. Coerce
+    numeric strings/floats here so every downstream comparison and the
+    ``timeout or default`` fallback see ``int`` seconds; reject anything else
+    with the same clean validation envelope as the other up-front refusals.
+
+    Raises :class:`_Rejected` on unusable values. ``bool`` is rejected even
+    though it is an ``int`` subclass (never a sane timeout; matches the
+    ``heartbeat`` guard in ``_handle_terminal``).
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise _Rejected(tool_error(f"timeout must be a number of seconds (got {raw!r})."))
+    value: Any = raw
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            value = int(text)
+        except ValueError:
+            try:
+                value = float(text)
+            except ValueError:
+                raise _Rejected(tool_error(
+                    f"timeout must be a number of seconds (got {raw!r})."
+                )) from None
+    if not isinstance(value, (int, float)):
+        raise _Rejected(tool_error(
+            f"timeout must be a number of seconds (got {type(raw).__name__})."
+        ))
+    # NaN and ±inf fail every range check downstream; reject them here.
+    if isinstance(value, float) and not (-float("inf") < value < float("inf")):
+        raise _Rejected(tool_error(
+            f"timeout must be a finite number of seconds (got {raw!r})."
+        ))
+    return int(value)
+
+
 def _plan_execution(
     command: Any, *, task_id: Optional[str], timeout: Optional[int],
     background: bool, _host_local: bool,
@@ -1365,8 +1410,8 @@ def _plan_execution(
     """Resolve backend, env-cache key, image, cwd and timeout for one call.
 
     Raises :class:`_Rejected` when the call is rejected up front (non-string
-    command, non-positive or over-cap timeout, a foreground command that must
-    run in the background).
+    command, non-numeric or non-positive timeout, a foreground command that
+    must run in the background).
     """
     if not isinstance(command, str):
         logger.warning("Rejected invalid terminal command value: %s", type(command).__name__)
@@ -1416,6 +1461,13 @@ def _plan_execution(
                 cwd, env_type, remapped,
             )
         cwd = remapped
+    # Normalize at the boundary first: the schema says integer, but models
+    # and providers sometimes send "30" (str) or 30.5 (float). An unnormalized
+    # value reached the comparison below and raised TypeError, failing the whole
+    # call with exit_code -1 and no recovery hint. Coercion keeps every
+    # downstream site (the ``<= 0`` check, the over-cap promotion comparison,
+    # the ``timeout or default`` fallback) working on int seconds.
+    timeout = _coerce_timeout(timeout)
     # Reject non-positive timeouts before deadline math: ``timeout or
     # default`` would silently turn 0 into the default, and a negative
     # value is truthy and would fire an immediate "-Ns" timeout.

@@ -240,9 +240,14 @@ def get_secret_source_values(hermes_home: str | os.PathLike) -> dict[str, str]:
     return dict(_SECRET_SOURCE_VALUES_BY_HOME.get(hermes_home_key(hermes_home), {}))
 
 
-def get_secret_source_overrides(hermes_home: str | Path) -> dict[str, str]:
+def get_secret_source_overrides(hermes_home: str | Path) -> frozenset[str]:
     """The names in that snapshot a source applied over the home's ``.env`` (``AppliedVar.authoritative``)."""
-    return dict(_SECRET_SOURCE_RESTORE_BY_HOME.get(hermes_home_key(hermes_home), {}))
+    return frozenset(_SECRET_SOURCE_RESTORE_BY_HOME.get(hermes_home_key(hermes_home), ()))
+
+
+def _applied_over_dotenv(report, values: dict[str, str]) -> dict[str, str]:
+    """The recorded *values* a source applied over the ``.env`` (``AppliedVar.authoritative``)."""
+    return {n: values[n] for n, a in report.provenance.items() if a.authoritative and n in values}
 
 
 def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, str]:
@@ -333,8 +338,7 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
         _SECRET_SOURCES[name] = applied.source
         values[name] = value
     _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
-    _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = {n: values[n] for n, a in report.provenance.items()
-                                                if a.authoritative and n in values}
+    _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
     from agent.redact_secret_sources import publish_secret_source_values
 
     publish_secret_source_values(home, values)
@@ -583,6 +587,16 @@ def resolve_home_dotenv(home: Path, *, include_managed: bool = True, process_hom
     return {**own, **managed}
 
 
+def dotenv_template_lookup(home: Path, *, process_home: bool | None = None) -> dict[str, str]:
+    """What a ``${VAR}`` in *home*'s files falls back to without a lookup env: for this process's own home
+    (*process_home*, by default ``is_process_home``) the process environment with this process's dotenv output
+    peeled back, for any other only the process-global names and ``HERMES_HOME=home``."""
+    if is_process_home(home) if process_home is None else process_home:
+        with _DOTENV_LOCK:
+            return _dotenv_lookup_env(None)
+    return global_env_snapshot(home)
+
+
 def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, process_home: bool | None = None,
                                lookup_env: dict[str, str] | None = None,
                                live_names: Callable[[str], bool] | None = None,
@@ -621,11 +635,8 @@ def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, proc
             lookup_env = {k: v for k, v in lookup_env.items() if not live_names(k)}
             lookup_env.update((k, v) for k, v in live_env.items() if live_names(k))
             live_env["HERMES_HOME"] = lookup_env["HERMES_HOME"] = str(home)
-    elif (is_process_home(home) if process_home is None else process_home):
-        with _DOTENV_LOCK:
-            lookup_env = _dotenv_lookup_env(None)
     else:
-        lookup_env = global_env_snapshot(home)
+        lookup_env = dotenv_template_lookup(home, process_home=process_home)
 
     def layer(path: Path | None) -> dict[str, str]:
         if path is None:
@@ -1380,8 +1391,7 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     if values:
         _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
     _publish_live_source_values(home_key, home_path, values, report.sources)
-    _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = {
-        n: values[n] for n, a in report.provenance.items() if a.authoritative and n in values}
+    _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
 
     for src in report.sources:
         if src.applied:

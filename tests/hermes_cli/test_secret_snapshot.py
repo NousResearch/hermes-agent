@@ -189,3 +189,49 @@ def test_the_provider_key_readers_read_the_current_profiles_snapshot(home, monke
     (home / ".env").write_text("TPL=${SHELLVAR}-edited\nMANAGED_WINS=user\nOVERRIDDEN=user\n")
     monkeypatch.setenv("SHELLVAR", "sv2")
     assert current_profile_secret_snapshot().values["TPL"] == "sv2-edited"
+
+
+def test_multiplexed_with_no_scope_bound_the_readers_lend_no_source_or_managed_value(home, monkeypatch):
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / ".env").write_text("OWN=user\n")
+    (home.parent / "managed" / ".env").write_text("OWN=managed\nPOLICY=managed\n")
+    _sources(monkeypatch, home, {"VAULT_ONLY": "vault"})
+    token = secret_scope.set_multiplex_context(True)
+    try:
+        snap = current_profile_secret_snapshot()
+    finally:
+        secret_scope._MULTIPLEX_CONTEXT.reset(token)
+
+    assert snap.as_env() == {"OWN": "user"}
+    assert get_env_value_prefer_dotenv("OWN") == "managed"  # not multiplexed: the whole snapshot
+
+
+def test_a_home_run_elsewhere_lends_no_cached_source_value(home, monkeypatch):
+    _sources(monkeypatch, home, {"VAULT": "vault"})
+    monkeypatch.setattr("hermes_cli.profiles_run_elsewhere.home_runs_elsewhere", lambda _home: True)
+
+    assert "VAULT" not in build_profile_secret_snapshot(home, process_home=False).values
+
+
+def test_a_source_fills_a_name_the_dotenv_leaves_empty(home, monkeypatch):
+    (home / ".env").write_text("EMPTY=\nSET=dotenv\n")
+    _sources(monkeypatch, home, {"EMPTY": "vault", "SET": "dotenv"}, override=False)
+
+    snap = build_profile_secret_snapshot(home, process_home=False)
+
+    assert (snap.values["EMPTY"], snap.values["SET"]) == ("vault", "dotenv")
+
+
+def test_the_cached_snapshot_follows_what_its_templates_resolve_against(home, monkeypatch):
+    from hermes_cli import env_loader as loader
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("REF", "live")
+    (home / ".env").write_text("K=${REF}\n")
+    assert current_profile_secret_snapshot().values["K"] == "live"
+    # The load published REF: templates now resolve against the value it had before.
+    monkeypatch.setitem(loader._DOTENV_PUBLISHED, "REF", ("old", "live", 1))
+
+    assert current_profile_secret_snapshot().values["K"] == "old"

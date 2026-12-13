@@ -20,12 +20,15 @@ function validateNativeTree(nativeDeps, platform) {
       throw new Error(`Prepared node-pty binding does not match ${platform}: ${binding}`)
     }
   }
-  // get-windows is optional: stage-native-deps leaves it out (a degraded tree) when the install
-  // left it absent or half-extracted (#90829) or its helper is missing, and the app ships without
-  // read_window_below. Only a staged package without its macOS helper is an incomplete tree.
+  // get-windows is optional only on win32, where stage-native-deps leaves it out when an in-place
+  // update half-extracted it (#90829) and the app ships without read_window_below. A darwin tree
+  // without its macOS helper, or any other tree without the package, is incomplete.
   const getWindows = join(nativeDeps, 'get-windows')
-  if (platform === 'darwin' && existsSync(getWindows) && !existsSync(join(getWindows, 'main'))) {
+  if (platform === 'darwin' && !existsSync(join(getWindows, 'main'))) {
     throw new Error('Prepared get-windows is missing its macOS helper')
+  }
+  if (platform !== 'win32' && !existsSync(join(getWindows, 'lib', 'windows.js'))) {
+    throw new Error(`Missing prepared get-windows: ${getWindows}`)
   }
 }
 

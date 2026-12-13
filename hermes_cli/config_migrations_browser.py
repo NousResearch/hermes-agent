@@ -152,7 +152,7 @@ def adopt_agent_browser_env(home, config: dict, *, pinned_out: list[str] | None 
     return moved
 
 
-def migrate_to_52(results: dict[str, Any], quiet: bool) -> None:
+def migrate_to_52(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 51 -> 52: agent-browser and the built-in browser_* tools left Hermes; browser_exec is the only
     # browser. `browser.backend` chose between the two, so it is dropped (an `off`, the opt-out of
     # browser_exec, gets a notice saying how to turn browsing off now). The AGENT_BROWSER_* settings
@@ -163,12 +163,13 @@ def migrate_to_52(results: dict[str, Any], quiet: bool) -> None:
     # browser-extension control lane dispatched to the removed tools, so its key goes too.
     from pathlib import Path
 
-    from hermes_cli.config_migrations import _persist_migration, read_raw_config
+    from hermes_cli.config_migrations import _keep, _print
     from hermes_cli.left_core_migration import record_core_use
     from hermes_constants import get_hermes_home
 
-    config = read_raw_config()
-    browser = config.get("browser") if isinstance(config.get("browser"), dict) else {}
+    browser = config.get("browser")
+    if not isinstance(browser, dict):
+        browser = {}
     # notices: what the user must read even when nothing prints this migration (boot runs it quietly).
     added, messages, notices = [], [], []
     if "backend" in browser:
@@ -197,11 +198,11 @@ def migrate_to_52(results: dict[str, Any], quiet: bool) -> None:
     used = record_core_use(Path(get_hermes_home()), config, 52)
     if not added and not used:
         return
+    _keep()
     if added:
         config["browser"] = browser
-    _persist_migration(config)
     results["config_added"].extend(added)
     results.setdefault("notices", []).extend(notices)
     if not quiet:
         for message in messages:
-            print(message)
+            _print(message)

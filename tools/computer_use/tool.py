@@ -24,6 +24,7 @@ from hermes_dir_acl import make_user_dir
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
+from tools.computer_use.cua_backend_parse import _positive_int
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,27 @@ def _input_target_mismatch(backend, requested_app: str) -> Optional[str]:
     last_app = getattr(backend, "_last_app", None)
     current, wanted = (last_app or "").strip().lower(), requested_app.strip().lower()
     return None if not current or not wanted or wanted in current or current in wanted else last_app
+
+def _input_target_id_refusal(backend, action: str, args: dict[str, Any]) -> Optional[str]:
+    """``input_target_mismatch`` JSON when the call's ``pid``/``window_id`` provably name another window than the
+    sticky target. ``window_id`` identifies the window on its own, so it decides whenever both sides have one (an
+    equal one clears the call whatever the pid: a pid from another listing may differ for the same window); ``pid``
+    decides only otherwise. An id counts when it is a positive integer (int or numeric string): a zero-filled
+    placeholder, a malformed id or an unknown sticky id proves nothing -> None (fail open like app=; a backend
+    with no target refuses the input itself)."""
+    current = getattr(backend, "_last_target", None) or {}
+    wanted = {k: v for k in ("pid", "window_id") if (v := _positive_int(args.get(k))) is not None}
+    known = {k: v for k in wanted if (v := _positive_int(current.get(k))) is not None}
+    decider = "window_id" if "window_id" in known else "pid"
+    if decider not in known or known[decider] == wanted[decider]:
+        return None
+    named = ", ".join(f"{k}={v}" for k, v in wanted.items())
+    fix = (f"Call capture({named}) first" if len(wanted) == 2
+           else "Capture the intended window first (capture takes its pid and window_id together, or app=)")
+    return json.dumps({"ok": False, "action": action, "code": "input_target_mismatch", "error": (
+        f"{action} would go to the current target (pid={current.get('pid')}, window_id={current.get('window_id')}), "
+        f"not the requested {named} — input actions always hit the sticky target from the last capture/focus_app "
+        f"and are never retargeted by pid/window_id. {fix}, then retry.")})
 
 # ── Backend selection — env-swappable for tests ─────────────────────────────
 # Per-Hermes-session cached backends (own cua-driver session, native target, refs, grant namespace).
@@ -428,8 +450,8 @@ def _summarize_click(action: str, args: dict[str, Any], fg: str) -> str:
              else f" at {tuple(args['coordinate'])}" if args.get("coordinate") else "")
     return f"{action}{where}{fg}"
 
-# One `action`. ``input``: native input to the backend's sticky target (gets delivery kwargs + the `app=` mismatch
-# guard). ``destructive``: mutates user-visible state -> approval prompt (the rest only read).
+# One `action`. ``input``: native input to the backend's sticky target (gets delivery kwargs + the target mismatch
+# guards). ``destructive``: mutates user-visible state -> approval prompt (the rest only read).
 # ``summarize(action, args, fg_suffix)`` renders the one-line approval prompt.
 _ActionSpec = namedtuple("_ActionSpec", "handler input destructive summarize",
                          defaults=(False, False, lambda a, args, fg: a + fg))
@@ -459,7 +481,8 @@ _ACTIONS: dict[str, _ActionSpec] = {
     "list_apps": _ActionSpec(partial(_do_listing, key="apps")),
     "list_windows": _ActionSpec(partial(_do_listing, key="windows")),
 }
-# Native input actions deliver to the backend's sticky target; `app=` is NOT a targeting parameter (guard in _dispatch).
+# Native input actions deliver to the backend's sticky target; `app=`, `pid=` and `window_id=` are NOT targeting
+# parameters (guards in _dispatch).
 _INPUT_ACTIONS = frozenset(a for a, s in _ACTIONS.items() if s.input)
 
 # Unknown actions are never aliased (no repairing bad model output), but the nearest real action is named as guidance.
@@ -485,6 +508,9 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
             f"{action} would go to the current target {mismatch!r}, not {requested_app.strip()!r} "
             "— input actions always hit the sticky target from the last capture/focus_app. "
             f"Call capture(app={requested_app.strip()!r}) or focus_app first, then retry.")})
+    # pid= / window_id= are dropped by the backend the same way: refuse ids that name another window.
+    if spec.input and (refusal := _input_target_id_refusal(backend, action, args)) is not None:
+        return refusal
     # delivery_mode / bring_to_front thread through every input action (background → foreground ladder); input
     # handlers forward their kwargs to the backend verbatim, so the lease fence and the dedup session key ride
     # only on read handlers (delivery kwargs would leak into backend input calls, and vice versa).

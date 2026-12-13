@@ -1,8 +1,9 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
-import { runInTerminal } from '@/app/right-sidebar/store'
+import { runInTerminal, terminalReaches } from '@/app/right-sidebar/terminal/run-in-terminal'
 import {
   FEATURED_ID,
   FeaturedProviderRow,
@@ -13,7 +14,7 @@ import {
   providerTitle,
   sortProviders
 } from '@/components/onboarding'
-import { connectedAccountEmail } from '@/components/onboarding/providers'
+import { connectedAccountEmail, providerSignedIn } from '@/components/onboarding/providers'
 import { Button } from '@/components/ui/button'
 import { RowButton } from '@/components/ui/row-button'
 import { SearchField } from '@/components/ui/search-field'
@@ -21,9 +22,12 @@ import { Tip } from '@/components/ui/tooltip'
 import { disconnectOAuthProvider, listOAuthProviders, type ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Check, ChevronDown, ChevronRight, KeyRound, Loader2, Terminal, Trash2 } from '@/lib/icons'
+import { queryClient } from '@/lib/query-client'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { confirm } from '@/store/confirm'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding, startManualLocalEndpoint, startManualProviderOAuth } from '@/store/onboarding'
@@ -31,13 +35,14 @@ import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 import type { EnvVarInfo, OAuthProvider } from '@/types/hermes'
 
+import { CliLoginAccounts } from './cli-login-accounts'
 import { isKeyVar, type KeyRowProps, ProviderKeyRows } from './credential-key-ui'
 import { CustomEndpointsSettings } from './custom-endpoints-settings'
 import { SettingsCategoryHeading, useEnvCredentials } from './env-credentials'
 import { providerGroup, providerMeta, providerPriority } from './helpers'
 import { LocalModelsSettings } from './local-models-settings'
 import { SettingsContent, SettingsSkeleton } from './primitives'
-import { SettingsProfileScope, useSettingsRequestScope } from './profile-scope'
+import { SettingsProfileScope, settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
 import {
   SettingsAddRow,
   SettingsCard,
@@ -52,9 +57,26 @@ import { useDeepLinkHighlight } from './use-deep-link-highlight'
 
 type RemoveMode = 'disconnect' | 'sign_out'
 
-// The embedded terminal (and thus the "run disconnect command" path) only
-// exists in the Electron desktop shell, not the web dashboard.
-const canRunInTerminal = () => typeof window !== 'undefined' && Boolean(window.hermesDesktop?.terminal)
+/** The machine whose providers this page edits: an embedded agent page's owner, else the active
+ *  gateway. A disconnect command runs in a terminal on that machine and nowhere else. */
+function useSettingsMachine(): { connectionId: string; profile: null | string | undefined } {
+  const scope = useSettingsRequestScope(useStore($settingsRequestProfile))
+  const owned = typeof scope === 'object' && scope ? scope.connectionId : undefined
+
+  return {
+    connectionId: owned || activeGatewayConnectionId() || LOCAL_CONNECTION_ID,
+    profile: settingsScopeProfile(scope)
+  }
+}
+
+// The embedded terminal (and thus the "run disconnect command" path) exists only in the Electron
+// desktop shell, and only for a machine it can open a shell on.
+function useCanRunInTerminal(): boolean {
+  const machine = useSettingsMachine()
+  const registry = useStore($connectionsRegistry)
+
+  return typeof window !== 'undefined' && terminalReaches(machine.connectionId, machine.profile, registry)
+}
 
 // Parallel group headers ("Connected", "Other providers") so the expanded list
 // reads as its own section instead of bleeding into the connected group.
@@ -213,67 +235,68 @@ function PortalOAuthPicker({
   const card = (
     <SettingsCard className="portal-provider-list">
       {featured && (
-          <div className="portal-provider-row">
-            <FeaturedProviderRow onSelect={select} provider={featured} />
-          </div>
-        )}
-        {$localModelsEnabled.get() && (
-          <div className="portal-provider-row">
-            <LocalModelsProviderRow onClick={onWantLocalModels} />
-          </div>
-        )}
-        {connected.length > 0 && (
-          <div className="portal-provider-row portal-provider-row-label">
-            <span>{p.connected}</span>
-          </div>
-        )}
-        {connected.map(provider => (
-          <div className="portal-provider-row" key={provider.id}>
-            <ConnectedProviderRow
-              disconnecting={disconnecting === provider.id}
-              onOpenKeys={onOpenKeys}
-              onRemove={onRemove}
-              onSelect={select}
-              onTerminalDisconnect={onTerminalDisconnect}
-              provider={provider}
-            />
-          </div>
-        ))}
-        {showOthers && (
-          <>
-            {connected.length > 0 && (
-              <div className="portal-provider-row portal-provider-row-label">
-                <span>{p.otherProviders}</span>
-              </div>
-            )}
-            {others.map(provider => (
-              <div className="portal-provider-row" key={provider.id}>
-                <ProviderRow onSelect={select} provider={provider} />
-              </div>
-            ))}
-            <div className="portal-provider-row">
-              <FireworksProviderRow onClick={onWantApiKey} />
+        <div className="portal-provider-row">
+          <FeaturedProviderRow onSelect={select} provider={featured} />
+        </div>
+      )}
+      {$localModelsEnabled.get() && (
+        <div className="portal-provider-row">
+          <LocalModelsProviderRow onClick={onWantLocalModels} />
+        </div>
+      )}
+      {connected.length > 0 && (
+        <div className="portal-provider-row portal-provider-row-label">
+          <span>{p.connected}</span>
+        </div>
+      )}
+      {connected.map(provider => (
+        <div className="portal-provider-row" key={provider.id}>
+          <ConnectedProviderRow
+            disconnecting={disconnecting === provider.id}
+            onOpenKeys={onOpenKeys}
+            onRemove={onRemove}
+            onSelect={select}
+            onTerminalDisconnect={onTerminalDisconnect}
+            profile={profile}
+            provider={provider}
+          />
+        </div>
+      ))}
+      {showOthers && (
+        <>
+          {connected.length > 0 && (
+            <div className="portal-provider-row portal-provider-row-label">
+              <span>{p.otherProviders}</span>
             </div>
-            <div className="portal-provider-row">
-              <OpenRouterProviderRow onClick={onWantApiKey} />
+          )}
+          {others.map(provider => (
+            <div className="portal-provider-row" key={provider.id}>
+              <OtherProviderRow onSelect={select} profile={profile} provider={provider} />
             </div>
-          </>
-        )}
-        {collapsible && (
-          <div className="portal-provider-row portal-provider-row-action">
-            <Button
-              className="py-1 text-[length:var(--conversation-caption-font-size)]"
-              onClick={() => setShowAll(value => !value)}
-              size="inline"
-              type="button"
-              variant="text"
-            >
-              {showAll ? p.collapse : connected.length > 0 ? p.connectAnother : p.otherProviders}
-              <ChevronDown className={cn('size-3.5 transition', showAll && 'rotate-180')} />
-            </Button>
+          ))}
+          <div className="portal-provider-row">
+            <FireworksProviderRow onClick={onWantApiKey} />
           </div>
-        )}
-      </SettingsCard>
+          <div className="portal-provider-row">
+            <OpenRouterProviderRow onClick={onWantApiKey} />
+          </div>
+        </>
+      )}
+      {collapsible && (
+        <div className="portal-provider-row portal-provider-row-action">
+          <Button
+            className="py-1 text-[length:var(--conversation-caption-font-size)]"
+            onClick={() => setShowAll(value => !value)}
+            size="inline"
+            type="button"
+            variant="text"
+          >
+            {showAll ? p.collapse : connected.length > 0 ? p.connectAnother : p.otherProviders}
+            <ChevronDown className={cn('size-3.5 transition', showAll && 'rotate-180')} />
+          </Button>
+        </div>
+      )}
+    </SettingsCard>
   )
 
   if (embedded) {
@@ -330,7 +353,7 @@ function OAuthPicker({
 
   // The free tier holds a token but no account: it is never "connected"; the featured Nous row
   // names it (Nous · free tier) and offers the sign-in that keeps its connectors.
-  const isConnected = (p: OAuthProvider) => Boolean(p.status?.logged_in) && p.status?.free_tier !== true
+  const isConnected = providerSignedIn
   const featured = ordered.find(p => p.id === FEATURED_ID && !isConnected(p)) ?? null
   const rest = featured ? ordered.filter(p => p.id !== FEATURED_ID) : ordered
   // Keep connected accounts grouped and always visible; only the unconnected
@@ -395,6 +418,7 @@ function OAuthPicker({
               onRemove={onRemove}
               onSelect={select}
               onTerminalDisconnect={onTerminalDisconnect}
+              profile={profile}
               provider={p}
             />
           ))}
@@ -404,7 +428,7 @@ function OAuthPicker({
         <>
           {connected.length > 0 && <GroupLabel>{p.otherProviders}</GroupLabel>}
           {others.map(p => (
-            <ProviderRow key={p.id} onSelect={select} provider={p} />
+            <OtherProviderRow key={p.id} onSelect={select} profile={profile} provider={p} />
           ))}
           <FireworksProviderRow onClick={onWantApiKey} />
           <OpenRouterProviderRow onClick={onWantApiKey} />
@@ -423,6 +447,33 @@ function OAuthPicker({
         </Button>
       )}
     </section>
+  )
+}
+
+/** A provider not connected here. A CLI provider that pools accounts still lists the ones it holds (all signed
+ *  out, say), so each keeps its Sign in again and Remove. */
+function OtherProviderRow({
+  onSelect,
+  profile,
+  provider
+}: {
+  onSelect: (provider: OAuthProvider) => void
+  profile?: ProfileScope
+  provider: OAuthProvider
+}) {
+  const redesign = usePortalShell()
+
+  if (!provider.cli_login?.accounts) {
+    return <ProviderRow onSelect={onSelect} provider={provider} />
+  }
+
+  return (
+    <div>
+      <ProviderRow onSelect={onSelect} provider={provider} />
+      <div className={cn(!redesign && 'px-3')}>
+        <CliLoginAccounts hideWhenEmpty profile={profile} provider={provider} />
+      </div>
+    </div>
   )
 }
 
@@ -493,31 +544,21 @@ function ProviderAccountFooter({
   )
 }
 
-function ConnectedProviderRow({
-  disconnecting,
-  onOpenKeys,
-  onRemove,
-  onSelect,
-  onTerminalDisconnect,
-  provider
-}: {
-  disconnecting: boolean
-  onOpenKeys: () => void
-  onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
-  onSelect: (provider: OAuthProvider) => void
-  onTerminalDisconnect: (provider: OAuthProvider) => void
-  provider: OAuthProvider
-}) {
-  const { t } = useI18n()
-  const copy = t.settings.providers
-  const title = providerTitle(provider)
-  const connectedEmail = connectedAccountEmail(provider)
-  const Trail = provider.flow === 'external' ? Terminal : ChevronRight
+/** What a connected provider row shows and does, from what the backend says it supports. */
+function connectedRowModel(
+  provider: OAuthProvider,
+  canRunInTerminal: boolean,
+  copy: ReturnType<typeof useI18n>['t']['settings']['providers'],
+  onboarding: ReturnType<typeof useI18n>['t']['onboarding'],
+  title: string
+) {
+  // A CLI the app signs in itself opens the sign-in card, not a terminal.
+  const Trail = provider.flow === 'external' && !provider.cli_login ? Terminal : ChevronRight
   // Hermes can clear this provider's creds via the API.
   const canDisconnect = provider.disconnectable ?? provider.flow !== 'external'
   // External (CLI-managed) provider Hermes can't clear via the API, but ships a
   // command we can run in the embedded terminal (Electron shell only).
-  const terminalDisconnect = !canDisconnect && Boolean(provider.disconnect_command) && canRunInTerminal()
+  const terminalDisconnect = !canDisconnect && Boolean(provider.disconnect_command) && canRunInTerminal
   // An API-key-configured account is managed on the Keys page; an inherited
   // login belongs to the default profile and must never be deleted from here.
   const keyConfigured = provider.status?.source === 'env_var'
@@ -525,7 +566,44 @@ function ConnectedProviderRow({
   const hint =
     provider.disconnect_hint?.trim() ||
     (provider.flow === 'external' ? copy.removeExternalGeneric(title) : copy.removeKeyManaged(title))
-  const showHint = !canDisconnect && !terminalDisconnect
+  // The accounts list below carries its own Remove; "remove it there" would contradict it.
+  const showHint = !canDisconnect && !terminalDisconnect && !provider.cli_login?.accounts
+  const subtitle =
+    provider.subtitle ||
+    (provider.cli_login ? onboarding.cliSignIn.rowSubtitle : onboarding.flowSubtitles[provider.flow])
+
+  return { canDisconnect, hint, keyConfigured, showHint, subtitle, terminalDisconnect, Trail }
+}
+
+function ConnectedProviderRow({
+  disconnecting,
+  onOpenKeys,
+  onRemove,
+  onSelect,
+  onTerminalDisconnect,
+  profile,
+  provider
+}: {
+  disconnecting: boolean
+  onOpenKeys: () => void
+  onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
+  onSelect: (provider: OAuthProvider) => void
+  onTerminalDisconnect: (provider: OAuthProvider) => void
+  profile?: ProfileScope
+  provider: OAuthProvider
+}) {
+  const { t } = useI18n()
+  const copy = t.settings.providers
+  const title = providerTitle(provider)
+  const canRunInTerminal = useCanRunInTerminal()
+  const connectedEmail = connectedAccountEmail(provider)
+  const { canDisconnect, hint, keyConfigured, showHint, subtitle, terminalDisconnect, Trail } = connectedRowModel(
+    provider,
+    canRunInTerminal,
+    copy,
+    t.onboarding,
+    title
+  )
   const open = () => {
     if (terminalDisconnect) {
       onTerminalDisconnect(provider)
@@ -565,12 +643,8 @@ function ConnectedProviderRow({
           {connectedEmail ? (
             <p className="mt-0.5 truncate text-xs font-medium text-foreground/85">{connectedEmail}</p>
           ) : null}
-          <p className="mt-1 text-xs leading-5 text-muted-foreground">
-            {provider.subtitle || t.onboarding.flowSubtitles[provider.flow]}
-          </p>
-          {showHint && (
-            <p className="mt-0.5 text-[0.68rem] leading-5 text-muted-foreground/70">{hint}</p>
-          )}
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">{subtitle}</p>
+          {showHint && <p className="mt-0.5 text-[0.68rem] leading-5 text-muted-foreground/70">{hint}</p>}
         </RowButton>
         <div className="flex items-center gap-1 pr-2">
           {terminalDisconnect ? (
@@ -584,13 +658,7 @@ function ConnectedProviderRow({
               <Terminal className="size-4" />
             </Button>
           ) : (
-            <Button
-              aria-label={openLabel}
-              onClick={open}
-              size="icon-xs"
-              type="button"
-              variant="ghost"
-            >
+            <Button aria-label={openLabel} onClick={open} size="icon-xs" type="button" variant="ghost">
               <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
             </Button>
           )}
@@ -627,6 +695,11 @@ function ConnectedProviderRow({
         onRemove={onRemove}
         provider={provider}
       />
+      {provider.cli_login?.accounts ? (
+        <div className={cn(!redesign && 'px-3')}>
+          <CliLoginAccounts profile={profile} provider={provider} />
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -751,6 +824,7 @@ export function ProvidersSettings({
   const redesign = usePortalShell()
   const scopeProfile = useStore($settingsRequestProfile)
   const requestScope = useSettingsRequestScope(scopeProfile)
+  const settingsMachine = useSettingsMachine()
   const { rowProps, vars } = useEnvCredentials(scopeProfile)
   const [openProvider, setOpenProvider] = useState<null | string>(null)
   const [disconnecting, setDisconnecting] = useState<null | string>(null)
@@ -814,9 +888,13 @@ export function ProvidersSettings({
       return
     }
 
+    // A shell on the settings' own machine runs it, never the tab in front on another one.
+    if (!runInTerminal(command, settingsMachine.connectionId, settingsMachine.profile)) {
+      return
+    }
+
     // Leave the settings overlay so the terminal pane (chat-only) is visible.
     onClose()
-    runInTerminal(command)
     notify({
       kind: 'info',
       title: t.settings.providers.disconnect,
@@ -870,7 +948,9 @@ export function ProvidersSettings({
     const name = providerTitle(provider)
     const copy = t.settings.providers
     const signOut = mode === 'sign_out'
-    const label = signOut ? provider.sign_out_label || copy.signOutLocal : provider.disconnect_label || copy.disconnectAccount
+    const label = signOut
+      ? provider.sign_out_label || copy.signOutLocal
+      : provider.disconnect_label || copy.disconnectAccount
 
     const ok = await confirm(
       mode
@@ -903,6 +983,8 @@ export function ProvidersSettings({
       }
 
       notifyAccountRemoved(provider, name, result)
+      // The model picker caches its catalog per agent: drop the signed-out provider's models now.
+      void queryClient.invalidateQueries({ queryKey: ['model-options'] })
       await refreshOAuthProviders().catch(() => undefined)
     } catch (err) {
       notifyError(err, copy.failedRemove(name))
@@ -921,21 +1003,20 @@ export function ProvidersSettings({
   const showApiKeys = view === 'keys' || (!hasOauth && !OWN_PANE_VIEW[view])
 
   const keyGroups = buildProviderKeyGroups(vars)
-  const viewTabs = redesign && showViewSwitcher ? (
-    <SettingsSubviewTabs
-      label={t.settings.nav.providers}
-      onChange={onViewChange}
-      tabs={[
-        { id: 'accounts', label: t.settings.nav.providerAccounts },
-        { id: 'keys', label: t.settings.nav.providerApiKeys },
-        { id: 'custom-endpoints', label: t.settings.nav.providerCustomEndpoints },
-        ...($localModelsEnabled.get()
-          ? [{ id: 'local' as const, label: t.settings.nav.providerLocalModels }]
-          : [])
-      ]}
-      value={view}
-    />
-  ) : null
+  const viewTabs =
+    redesign && showViewSwitcher ? (
+      <SettingsSubviewTabs
+        label={t.settings.nav.providers}
+        onChange={onViewChange}
+        tabs={[
+          { id: 'accounts', label: t.settings.nav.providerAccounts },
+          { id: 'keys', label: t.settings.nav.providerApiKeys },
+          { id: 'custom-endpoints', label: t.settings.nav.providerCustomEndpoints },
+          ...($localModelsEnabled.get() ? [{ id: 'local' as const, label: t.settings.nav.providerLocalModels }] : [])
+        ]}
+        value={view}
+      />
+    ) : null
 
   if (showApiKeys && redesign) {
     return (

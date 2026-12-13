@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Mapping, Optional, Set, Tuple
 
+from agent import secret_scope
 from agent.runtime_scope import bind_profile_scope
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp import connection as _conn
@@ -35,6 +36,7 @@ from tools.mcp.models import (
 )
 from tools.mcp.policy import _check_circuit_breaker
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from hermes_cli.profile_env import is_process_home
 
 logger = logging.getLogger("tools.mcp.client")
 _store = get_runtime_store()
@@ -124,7 +126,6 @@ def _owner_secret_mapping(home: Path) -> dict[str, str]:
     header literal ``${VAR}`` and parked a server that worked. A served profile gets its own ``.env``
     + external sources only. A source that did not fully hydrate is retried at most once per
     interval per home: every retry is a helper subprocess, and connect/reconnect loops are tight."""
-    from agent.secret_scope import _is_process_home, build_profile_secret_scope
     from hermes_cli import env_loader
     from hermes_constants import hermes_home_key
     key = hermes_home_key(home)
@@ -132,10 +133,10 @@ def _owner_secret_mapping(home: Path) -> dict[str, str]:
         env_loader.hydrate_profile_secret_sources(home)
         if key not in env_loader._APPLIED_HOMES:
             _hydrate_retry_after[key] = time.monotonic() + _HYDRATE_RETRY_INTERVAL_SEC
-    if _is_process_home(home):
+    if is_process_home(home):
         from tui_gateway.launch_profile_policy import launch_secret_scope
         return launch_secret_scope(home)
-    return build_profile_secret_scope(home)
+    return secret_scope.build_profile_secret_scope(home)
 
 
 @contextmanager

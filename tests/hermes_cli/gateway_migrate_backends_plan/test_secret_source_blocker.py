@@ -11,7 +11,7 @@ from hermes_cli import gateway_migrate_backends_plan as plan_mod
 from hermes_cli.web_server_boundary import public_hosts_engage_gate, public_url_hosts
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost
 
-_GUIDE = Path(__file__).resolve().parents[3] / "website" / "docs" / "user-guide" / "features" / "web-dashboard.md"
+_GUIDE = Path(__file__).resolve().parents[3] / "apps" / "docs" / "content" / "en" / "user-guide" / "features" / "web-dashboard.md"
 
 
 def _write_config(home: Path, body: str) -> None:

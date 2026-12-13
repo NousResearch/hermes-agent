@@ -195,4 +195,33 @@ describe('usePortalComposerGrown', () => {
 
     expect(result.current).toBe(true)
   })
+
+  it('skips DOM probe layout while typing forward in an already-grown composer, and still collapses on delete', () => {
+    const editor = makeEditor('', LINE)
+    const { result } = mount(editor)
+
+    // Wrap into grown state with a 25-char line (250px > 200 - 24).
+    const seed = 'a'.repeat(25)
+    act(() => typeInto(editor, seed, LINE * 2))
+    expect(result.current).toBe(true)
+
+    // First grown measurement proves `seed` is too wide and caches the prefix.
+    const rectSpy = vi.mocked(HTMLElement.prototype.getBoundingClientRect)
+    rectSpy.mockClear()
+    act(() => typeInto(editor, `${seed}b`, LINE * 2))
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+
+    // Subsequent forward characters extend the too-wide prefix and must perform ZERO DOM probes.
+    rectSpy.mockClear()
+    act(() => typeInto(editor, `${seed}bc`, LINE * 2))
+    act(() => typeInto(editor, `${seed}bcd`, LINE * 2))
+    act(() => typeInto(editor, `${seed}bcde`, LINE * 2))
+    expect(rectSpy).not.toHaveBeenCalled()
+    expect(result.current).toBe(true)
+
+    // Deleting back below the hysteresis width still probes and collapses cleanly.
+    act(() => typeInto(editor, 'a'.repeat(10), LINE))
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+    expect(result.current).toBe(false)
+  })
 })

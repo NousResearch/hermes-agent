@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { setTimeout } from 'node:timers/promises'
+import { CANARY_TAG_RE } from '../../../scripts/msix-shared.mjs'
 
 export function runCommand(command, args, options = {}) {
   return new Promise((resolve, reject) => {
@@ -233,7 +234,7 @@ async function waitForSubmission(submissionId, auth, { run, sleep, log, now, dea
   }
 }
 
-async function stapleTicket(staplePath, submissionId, { run, sleep, log, now, deadline, label }) {
+export async function stapleTicket(staplePath, submissionId, { run, sleep, log, now, deadline, label }) {
   // Accepted tickets can take time to reach Apple's CloudKit lookup service.
   const ticketRetryLimit = 5
   const stapleDeadline = Math.min(deadline, now() + STAPLE_CONTACT_WINDOW)
@@ -278,10 +279,101 @@ export async function submitAndStaple(submitPath, staplePath, auth, {
   return { id, deadline }
 }
 
+const deferredAppNotarizations = new Map()
+
+export function isSinglePassNotarize(env = process.env, targets = []) {
+  const tag = String(env.HERMES_PAYLOAD_TAG || '').trim()
+  if (!CANARY_TAG_RE.test(tag)) return false
+  if (String(env._HERMES_CHANNEL_REQUEST_JSON || '').trim()) {
+    return false
+  }
+  return Array.isArray(targets) && targets.some(target => target?.name === 'dmg')
+}
+
+export function registerDeferredAppNotarization(outDir, appPath, { cancellationToken, dmgTarget } = {}) {
+  const key = path.resolve(outDir)
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  // Prevent unhandledRejection if DMG notarization fails before a zip target awaits the gate.
+  promise.catch(() => {})
+  const gate = { appPath, promise, resolve, reject, claimed: false, settled: false }
+  const failGate = error => {
+    if (gate.settled) return
+    gate.settled = true
+    gate.reject(error)
+  }
+  if (typeof cancellationToken?.onCancel === 'function') {
+    cancellationToken.onCancel(() => {
+      failGate(new Error(`Build cancelled before single-pass DMG notarization stapled ${appPath}`))
+    })
+  }
+  // AsyncTaskManager.awaitTasks() waits for every queued task (including zip.finishBuild())
+  // before checking errors and does not cancel cancellationToken on a task failure. Guard
+  // dmgTarget.build() so a pre-artifactBuildCompleted error or early return settles the gate
+  // immediately instead of deadlocking the waiting zip target.
+  if (typeof dmgTarget?.build === 'function') {
+    const originalBuild = dmgTarget.build
+    dmgTarget.build = async function guardedDmgBuild(...args) {
+      try {
+        const result = await originalBuild.apply(this, args)
+        if (!gate.settled) {
+          const error = new Error(`DMG target finished without stapling ${appPath}`)
+          failGate(error)
+          throw error
+        }
+        return result
+      } catch (error) {
+        failGate(error)
+        throw error
+      } finally {
+        if (dmgTarget.build === guardedDmgBuild) {
+          dmgTarget.build = originalBuild
+        }
+      }
+    }
+  }
+  deferredAppNotarizations.set(key, gate)
+  return gate
+}
+
+export function waitForDeferredAppNotarization(outDir) {
+  const gate = deferredAppNotarizations.get(path.resolve(outDir))
+  return gate ? gate.promise : null
+}
+
+export function takeDeferredAppNotarization(outDir) {
+  const key = path.resolve(outDir)
+  const gate = deferredAppNotarizations.get(key)
+  if (!gate || gate.claimed) return null
+  gate.claimed = true
+  return {
+    appPath: gate.appPath,
+    resolve() {
+      if (gate.settled) return
+      gate.settled = true
+      deferredAppNotarizations.delete(key)
+      gate.resolve()
+    },
+    reject(error) {
+      if (gate.settled) return
+      gate.settled = true
+      gate.reject(error)
+    }
+  }
+}
+
+export function clearDeferredAppNotarizations() {
+  deferredAppNotarizations.clear()
+}
+
 export default async function notarize(context, {
   run = runCommand, env = process.env, sleep = setTimeout, log = console.log, now = () => performance.now()
 } = {}) {
-  const { electronPlatformName, appOutDir, packager } = context
+  const { electronPlatformName, appOutDir, outDir, targets, packager } = context
   if (electronPlatformName !== 'darwin') return
 
   const appName = packager.appInfo.productFilename
@@ -298,6 +390,21 @@ export default async function notarize(context, {
     return
   }
   const { auth, cleanup } = resolved
+
+  if (isSinglePassNotarize(env, targets)) {
+    try {
+      const gateOutDir = outDir || path.dirname(appOutDir)
+      const dmgTarget = targets.find(target => target?.name === 'dmg')
+      registerDeferredAppNotarization(gateOutDir, appPath, {
+        cancellationToken: packager?.info?.cancellationToken,
+        dmgTarget
+      })
+      log(`[notarize] deferring app notarization for canary single-pass DMG submission: ${appPath}`)
+    } finally {
+      cleanup()
+    }
+    return
+  }
 
   const zipPath = path.join(appOutDir, `${appName}.zip`)
   try {

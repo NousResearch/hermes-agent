@@ -397,6 +397,7 @@ def test_refusals_name_the_profile_in_the_commands_they_offer(home, work, spawne
     r = client.post("/api/gateway/migrate/backends/restore", params={"profile": "work"})
     assert r.status_code == 409 and r.json()["error"] == "already_running"
     assert r.json()["status_command"] == "hermes -p work gateway migrate --backends --status"
+    assert r.json()["status_command"] in r.json()["detail"]
     assert spawned == []
 
 
@@ -579,10 +580,11 @@ def test_a_launch_for_one_profile_never_blocks_another_but_blocks_its_own(home, 
         "work", client.post("/api/gateway/migrate/backends/apply", params={"profile": "work"}, json={})))
     first.start()
     try:
-        wait_until(lambda: len(spawned) == 1, timeout=30, what="work's launcher")
+        wait_until(lambda: routes._launcher_busy(work), timeout=30, what="work's launcher")
         again = client.post("/api/gateway/migrate/backends/apply", params={"profile": "work"}, json={})
         assert (again.status_code, again.json()["error"]) == (409, "already_running")
         assert "hermes -p work" in again.json()["status_command"]
+        assert again.json()["status_command"] in again.json()["detail"]
         other = client.post("/api/gateway/migrate/backends/apply", params={"profile": "default"}, json={})
         assert other.status_code == 200, other.text  # another home: no false "already starting"
     finally:

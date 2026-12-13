@@ -433,7 +433,7 @@ class SessionAuthority:
             self.authorize(actor, ref, 'session:read')
             live = self.sessions[ref.session_id]
             fence = live.event_stream.durable_watermark()
-            facts = await asyncio.to_thread(self._read_attach, ref, live, history, prepared)
+            facts = await authority_persistence(self).aio.call(self._read_attach, ref, live, history, prepared)
             # The last await before the join: the take-back of a chat a fresh launch was about to delete
             # never yields, so the viewer joins in the same loop step. A wait for a delete in flight
             # leaves the read stale: read again.
@@ -447,7 +447,7 @@ class SessionAuthority:
         else:
             raise AuthorityRefusal('storage_unavailable') from Overtaken()
         from gateway.session_viewer_close import cancel_persisted_close
-        await asyncio.to_thread(cancel_persisted_close, self, ref.session_id)  # the viewer cancels it
+        await authority_persistence(self).aio.call(cancel_persisted_close, self, ref.session_id)  # the viewer cancels it
         from gateway.session_deferred_pick import reask_on_attach
         await reask_on_attach(self, ref, live)
         return snapshot
@@ -840,7 +840,7 @@ class SessionAuthority:
 
         async def refused(exc):
             if getattr(exc, 'reason', None) == 'queue_full':
-                sid = (await asyncio.to_thread(self._current_owner, ref.session_id)
+                sid = (await authority_persistence(self).aio.call(self._current_owner, ref.session_id)
                        if ref.session_id in self.rotated_owners else ref.session_id)
                 self._wake_full_fifo(SessionRef(self.profile_id, sid))
         raw = getattr(event, 'raw_message', None)
@@ -1096,7 +1096,7 @@ class SessionAuthority:
         if live is not None:
             with live.event_stream.lock:
                 shown = live.shown.get(admission_id)
-        row = admission_row(await asyncio.to_thread(store.admissions.get, admission_id=admission_id))
+        row = admission_row(await store.aio.admissions.get(admission_id=admission_id))
         if row is None or row['target_session_id'] != ref.session_id:
             raise AuthorityRefusal('not_found')
         from gateway.owner_identity import same_owner
@@ -1139,8 +1139,7 @@ class SessionAuthority:
         except AuthorityRefusal as exc:
             if exc.reason != 'stale_generation':
                 raise
-        row = admission_row(await asyncio.to_thread(authority_persistence(self).admissions.get,
-                                                    admission_id=admission_id))
+        row = admission_row(await authority_persistence(self).aio.admissions.get(admission_id=admission_id))
         if row is None or row['status'] != 'started':
             raise AuthorityRefusal('stale_generation')
         return row
@@ -1151,8 +1150,8 @@ class SessionAuthority:
             # between the commit and observer settlement, leaves it for an exact retry to pay.
             self.cancel_obligations.add(admission_id)
         try:
-            row = admission_row(await asyncio.to_thread(authority_persistence(self).admissions.cancel, epoch=self.epoch,
-                                                        admission_id=admission_id))
+            row = admission_row(await authority_persistence(self).aio.admissions.cancel(epoch=self.epoch,
+                                                                                        admission_id=admission_id))
         except AuthorityRefusal:
             self.cancel_obligations.discard(admission_id)  # a definite refusal: nothing committed
             raise
@@ -1472,7 +1471,7 @@ class SessionAuthority:
             store = authority_persistence(self)
             # Read in a worker (once per turn, on every drain): the claim below only takes the head this
             # read validated (``head=``), so input or a cancel committed meanwhile is re-read, not lost.
-            pending = [admission_row(row) for row in await asyncio.to_thread(store.admissions.list, session_id=ref.session_id)]
+            pending = [admission_row(row) for row in await store.aio.admissions.list(session_id=ref.session_id)]
             if any(row['status'] == 'unknown' for row in pending):
                 raise AuthorityRefusal('unknown_execution')
             first = next((row for row in pending if row['status'] == 'queued'), None)
@@ -1501,7 +1500,7 @@ class SessionAuthority:
                         await asyncio.to_thread(service.check_admission, ref, first)
                     # Cancellation may advance the FIFO while the source owner is awaited;
                     # the successor must earn its own reauthorization, not inherit this one.
-                    current = await asyncio.to_thread(store.admissions.get, admission_id=first['admission_id'])
+                    current = await store.aio.admissions.get(admission_id=first['admission_id'])
                     if current is None or current.status != 'queued':
                         return False, first
                 if 'local_automation_v1' in first['payload']:
@@ -1533,7 +1532,7 @@ class SessionAuthority:
                                    self.runner._adapter_for_source(live.source))
                 # Cancellation may advance FIFO while the connector is awaited.
                 # Never let the successor inherit this row's fresh verdict.
-                current = await asyncio.to_thread(store.admissions.get, admission_id=first['admission_id'])
+                current = await store.aio.admissions.get(admission_id=first['admission_id'])
                 if current is None or current.status != 'queued':
                     return False, first
             if first is not None and live.source.platform == Platform.API_SERVER:
@@ -1588,7 +1587,7 @@ class SessionAuthority:
                            generation=claimed.generation, queued_owner_epoch=claimed.queued_owner_epoch)
         while True:
             try:
-                await asyncio.to_thread(returned)
+                await store.aio.call(returned)
                 return
             except STORE_FAILURES:
                 await asyncio.sleep(1.0)
@@ -1912,16 +1911,16 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
         from persistence import StoreUnavailable
         raise StoreUnavailable('the session store has no storage interface handle')
     store_key = persistence.scope.hermes_home_key
-    epoch = await asyncio.to_thread(persistence.runtime.begin_epoch, instance_id=instance_id)
+    epoch = await persistence.aio.runtime.begin_epoch(instance_id=instance_id)
     # Hot-serve builds a profile while the loop serves the others: both writes stay off it.
-    await asyncio.to_thread(persistence.admissions.recover, epoch=epoch)
+    await persistence.aio.admissions.recover(epoch=epoch)
     # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
     from gateway.session_unattended_unknown import settle_recovered_unattended
-    await asyncio.to_thread(settle_recovered_unattended, persistence, epoch)
-    await asyncio.to_thread(backfill_legacy_session_owners, persistence)
-    await asyncio.to_thread(backfill_compression_created_sources, persistence)
+    await persistence.aio.call(settle_recovered_unattended, persistence, epoch)
+    await persistence.aio.call(backfill_legacy_session_owners, persistence)
+    await persistence.aio.call(backfill_compression_created_sources, persistence)
     from gateway.session_local_recovery import release_handed_off_receipts
-    await asyncio.to_thread(release_handed_off_receipts, persistence, epoch=epoch)
+    await persistence.aio.call(release_handed_off_receipts, persistence, epoch=epoch)
     from gateway.session_bot import release_superseded_bot_chat_at_boot
     await asyncio.to_thread(release_superseded_bot_chat_at_boot, persistence, runner.session_store)
     authority = SessionAuthority(runner, profile_id=profile_id, instance_id=instance_id, epoch=epoch,

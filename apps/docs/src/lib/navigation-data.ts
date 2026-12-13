@@ -559,6 +559,7 @@ const navigation: NavigationConfig = {
                     'user-guide/skills/optional/research/research-domain-intel',
                     'user-guide/skills/optional/research/research-drug-discovery',
                     'user-guide/skills/optional/research/research-gitnexus-explorer',
+                    'user-guide/skills/optional/research/research-google-trends',
                     'user-guide/skills/optional/research/research-llm-wiki',
                     'user-guide/skills/optional/research/research-osint-investigation',
                     'user-guide/skills/optional/research/research-parallel-cli',

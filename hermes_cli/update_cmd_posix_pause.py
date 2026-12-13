@@ -658,14 +658,34 @@ def _replay_env(home: str) -> dict:
     return gateway_child_env(home)
 
 
+#: Network-routing vars a replayed gateway must not inherit from the updater's shell. Env
+#: inheritance is for credentials (an exported bot token may be the replay's only one), not
+#: routing: a one-shot proxy tunnel used to fetch the update is gone when the replay starts,
+#: and the replayed gateway would route every platform through a dead port (#169198).
+#: Persistent routing belongs in the service unit's declared environment.
+_TRANSIENT_ROUTING_ENV_VARS = (
+    "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+    "ALL_PROXY", "NO_PROXY", "all_proxy", "no_proxy",
+)
+
+
 def _bare_replay_env(home: str) -> dict:
     """The replayed gateway's env: no supervisor marker of the updater's (an ``/update`` sent to a
     launchd/systemd gateway carries them), or the replay believes the service launched it and skips
-    the supervised-gateway guard (#73480). Its profile pin rides on."""
+    the supervised-gateway guard (#73480). Its profile pin rides on.
+
+    Transient network-routing vars from the updater's shell are dropped: a bare replay has no
+    service unit declaring its environment, so anything routing-shaped in the inherited env is
+    almost certainly one-shot (the update's fetch tunnel), not the gateway's policy (#169198)."""
     from hermes_cli.gateway_runtime_start import strip_supervisor_markers
     env = strip_supervisor_markers(_replay_env(home))
     for leaked in ("HERMES_UPDATE_PAUSED", "_HERMES_GATEWAY"):
         env.pop(leaked, None)
+    stripped = [v for v in _TRANSIENT_ROUTING_ENV_VARS if env.pop(v, None) is not None]
+    if stripped:
+        print(f"  ⚠ Replayed gateway: stripped transient proxy var(s) from the updater env: "
+              f"{', '.join(sorted(stripped))} — declare a persistent proxy in the service unit's "
+              f"environment, not the updater's shell")
     return env
 
 

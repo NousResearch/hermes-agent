@@ -1,0 +1,40 @@
+name: hermes-status-rail
+repo: https://github.com/lee1985-cn/hermes-status-rail
+sha: 7df004476427c2274d4607cf0b958b0ef6c79b63
+title: Status Rail
+description: >-
+  A right-hand status rail for Hermes Desktop and the browser Webapp: an avatar
+  that follows the agent's live state (thinking / working / creating / milestone /
+  done), avatar looks (several per-state video/poster sets the user manages from
+  the rail), the current plan driven by the agent's own todo_list, and the last
+  few actions. Generic by default — the built-in avatar is drawn in code and the
+  package ships no media; name, language, avatar and per-state media are plugin
+  settings. Disclosure — no network calls, no telemetry, no credentials, no
+  shell. The agent part turns lifecycle hooks into one JSON snapshot under the
+  plugin's own plugin-data folder and broadcasts it to connected clients; the
+  Desktop part polls that snapshot every 2 s as a fallback and can play the
+  user's own per-state videos/posters when avatar is set to media.
+maintainer: lee1985-cn
+tier: community
+category: desktop
+requires_hermes: ">=0.23.0"
+version: "0.4.5"
+docs_url: https://github.com/lee1985-cn/hermes-status-rail#readme
+image: https://raw.githubusercontent.com/lee1985-cn/hermes-status-rail/7df004476427c2274d4607cf0b958b0ef6c79b63/docs/banner.webp
+screenshots:
+  - https://raw.githubusercontent.com/lee1985-cn/hermes-status-rail/7df004476427c2274d4607cf0b958b0ef6c79b63/docs/states.webp
+  - https://raw.githubusercontent.com/lee1985-cn/hermes-status-rail/7df004476427c2274d4607cf0b958b0ef6c79b63/docs/screenshot.webp
+readme: true
+platforms: []
+known_issues:
+  - "Desktop app and browser Webapp only; the rail has no CLI or TUI surface."
+  - "The pane is off by default after install — turn Status Rail on in Capabilities → Plugins."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+    - post_llm_call
+    - on_session_end
+  provides_middleware: []
+  requires_env: []

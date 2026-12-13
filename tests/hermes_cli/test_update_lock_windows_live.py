@@ -43,6 +43,24 @@ def _alive(pid: int) -> bool:
     return str(pid) in out
 
 
+@contextlib.contextmanager
+def _held_process(pid: int):
+    """A SYNCHRONIZE handle to *pid*, opened while it runs. Waiting on it asks about that process
+    object: a PID number can be reused by another process once it is free, so ``tasklist`` can
+    answer "alive" for a stranger right after the child died."""
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32  # ty: ignore[missing-attribute] -- Windows-only module
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.WaitForSingleObject.restype = ctypes.c_uint
+    handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    assert handle, f"could not open a handle to live PID {pid}"
+    try:
+        yield lambda seconds: kernel32.WaitForSingleObject(ctypes.c_void_p(handle), int(seconds * 1000)) == 0
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
 def test_killed_owner_takes_its_tree_down_and_frees_the_lock(tmp_path):
     install = tmp_path / "checkout"
     install.mkdir()
@@ -50,17 +68,15 @@ def test_killed_owner_takes_its_tree_down_and_frees_the_lock(tmp_path):
                              stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, encoding="utf-8")
     try:
         child = int(owner.stdout.readline().strip())
-        assert _alive(child)
-        assert update_in_progress(install), "the owner's msvcrt lock is not visible"
-        refused = UpdateLock(path=tmp_path / "other-home-marker", install_root=install)
-        assert refused.acquire() is False, "a second update of one checkout was not refused"
+        with _held_process(child) as exits_within:
+            assert not exits_within(0), "fixture: the update-tree child must be running"
+            assert update_in_progress(install), "the owner's msvcrt lock is not visible"
+            refused = UpdateLock(path=tmp_path / "other-home-marker", install_root=install)
+            assert refused.acquire() is False, "a second update of one checkout was not refused"
 
-        subprocess.run(["taskkill", "/F", "/PID", str(owner.pid)], capture_output=True, check=False)
-        owner.wait(timeout=30)
-        deadline = time.time() + 15
-        while _alive(child) and time.time() < deadline:
-            time.sleep(0.2)
-        assert not _alive(child), "the update-tree child outlived its killed owner"
+            subprocess.run(["taskkill", "/F", "/PID", str(owner.pid)], capture_output=True, check=False)
+            owner.wait(timeout=30)
+            assert exits_within(15), "the update-tree child outlived its killed owner"
         assert not update_in_progress(install), "the lock stayed held after the whole tree died"
         fresh = UpdateLock(path=tmp_path / "other-home-marker", install_root=install)
         assert fresh.acquire() is True

@@ -374,7 +374,7 @@ class TestPrompt:
         is authoritative — so ``_make_run_env`` handed child subprocesses an
         empty ``HERMES_SESSION_ID`` instead of the session's own id.
         """
-        from tools.environments.local import _make_run_env
+        from terminal_backends.local import _make_run_env
 
         resp = await agent.new_session(cwd=".")
         state = mock_manager.get_session(resp.session_id)
@@ -550,11 +550,11 @@ class TestSlashCommands:
         state.agent.compression_enabled = True
         state.agent._cached_system_prompt = "system"
         state.agent.tools = None
-        original_session_db = object()
-        state.agent._session_db = original_session_db
+        original_session_db, original_persistence = object(), object()
+        state.agent._session_db, state.agent.persistence = original_session_db, original_persistence
 
         def _compress_context(messages, system_prompt, *, approx_tokens, task_id, force, **kwargs):
-            assert state.agent._session_db is None
+            assert state.agent._session_db is None and state.agent.persistence is None
             assert messages == state.history
             assert system_prompt == "system"
             assert approx_tokens == 40
@@ -577,6 +577,7 @@ class TestSlashCommands:
         assert "~40 -> ~12 tokens" in result
         assert state.history == [{"role": "user", "content": "summary"}]
         assert state.agent._session_db is original_session_db
+        assert state.agent.persistence is original_persistence
         state.agent._compress_context.assert_called_once_with(
             [
                 {"role": "user", "content": "one"},
@@ -661,8 +662,8 @@ class TestRegisterSessionMcpServers:
             pinned_cwd["value"] = resolve_context_cwd()  # the stdio default cwd reads this pin
             return ["mcp_test_server_tool1"]
 
-        with patch("tools.mcp_tool_discovery.register_mcp_servers", side_effect=capture_register), \
-             patch("model_tools.get_tool_definitions", return_value=[]):
+        with patch("tools.mcp.manager.register_mcp_servers", side_effect=capture_register), \
+             patch("tools.schemas.get_tool_definitions", return_value=[]):
             await agent._register_session_mcp_servers(state, [server])
 
         assert "test-server" in registered_config
@@ -704,8 +705,8 @@ class TestRegisterSessionMcpServers:
             {"function": {"name": "terminal"}},
         ]
 
-        with patch("tools.mcp_tool_discovery.register_mcp_servers", return_value=["mcp_srv_search"]), \
-             patch("model_tools.get_tool_definitions", return_value=fake_tools) as mock_defs:
+        with patch("tools.mcp.manager.register_mcp_servers", return_value=["mcp_srv_search"]), \
+             patch("tools.schemas.get_tool_definitions", return_value=fake_tools) as mock_defs:
             await agent._register_session_mcp_servers(state, [server])
 
         mock_defs.assert_called_once_with(
@@ -745,7 +746,7 @@ class TestRegisterSessionMcpServers:
             env=[],
         )
 
-        with patch("tools.mcp_tool_discovery.register_mcp_servers", side_effect=RuntimeError("boom")):
+        with patch("tools.mcp.manager.register_mcp_servers", side_effect=RuntimeError("boom")):
             # Should not raise
             await agent._register_session_mcp_servers(state, [server])
 

@@ -230,7 +230,7 @@ def test_no_range_fallback_downloads_full_body(dl_server, tmp_path):
     assert r[str(dest)] == [(0, len(payload))]
 
 
-def test_no_range_short_body_raises_and_leaves_no_dest(dl_server, tmp_path):
+def test_no_range_short_body_raises_and_leaves_no_dest(dl_server, tmp_path, monkeypatch):
     """The fallback errors when the server sends FEWER bytes than its
     declared Content-Length (connection dropped mid-body), leaving the
     partial in the managed area and NO dest."""
@@ -242,15 +242,18 @@ def test_no_range_short_body_raises_and_leaves_no_dest(dl_server, tmp_path):
     partials = tmp_path / "partials"
     dl = Download([Source(_url(dl_server, "/ns"), dest)],
                   partials_dir=partials)
+    waits = []
+    monkeypatch.setattr(dl, "_wait_retry", waits.append)  # record the backoff instead of sleeping it
     with pytest.raises(DownloadError):
         dl.run()
+    assert waits, "the short body was not retried"
     assert not dest.exists()
     names = {p.name for p in partials.iterdir()}
     assert any(n.endswith(".part") for n in names)
     assert any(n.endswith(".ranges") for n in names)
 
 
-def test_resume_across_plan_skips_completed_source(dl_server, tmp_path):
+def test_resume_across_plan_skips_completed_source(dl_server, tmp_path, monkeypatch):
     """A 2-source plan: source 1 completes, source 2 aborts. A second run
     of the SAME plan completes BOTH files without re-fetching source 1 —
     source 1 gets exactly one request across both runs and source 2's
@@ -266,6 +269,7 @@ def test_resume_across_plan_skips_completed_source(dl_server, tmp_path):
     dl = Download([Source(_url(dl_server, "/a"), da, _sha(p_a)),
                    Source(_url(dl_server, "/b"), db, _sha(p_b))],
                   partials_dir=partials, connections=1)
+    monkeypatch.setattr(dl, "_wait_retry", lambda _delay: None)  # the aborts' backoff, not slept out
     with pytest.raises(Exception):
         dl.run()
 

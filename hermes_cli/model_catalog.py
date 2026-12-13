@@ -385,6 +385,20 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
     return {}
 
 
+def revalidate_if_stale(wait: float) -> None:
+    """For a picker that cannot update in place: when the cached manifest is stale, give its
+    conditional request up to ``wait`` seconds before the picker draws. A slower answer still lands on
+    disk for the next open. A cold or fresh cache is left to :func:`get_catalog`."""
+    cfg = _load_catalog_config()
+    if not cfg["enabled"]:
+        return
+    disk_data, disk_mtime = _read_disk_cache()
+    if disk_data is None or _is_fresh(max(0.0, cfg["ttl_hours"] * 3600.0), disk_mtime):
+        return
+    if (refresh := _spawn_catalog_swr_refresh(cfg["url"])) is not None:
+        refresh.join(wait)
+
+
 def refresh_interval_seconds() -> float:
     """Return the configured catalog TTL in seconds (also the OpenRouter curated list's disk TTL)."""
     return max(60.0, _load_catalog_config()["ttl_hours"] * 3600.0)

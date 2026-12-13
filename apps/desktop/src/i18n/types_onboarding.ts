@@ -72,6 +72,8 @@ export interface OnboardingTranslations {
     codePlaceholder: string
     reopen: string
     waiting: string
+    accountAddedTitle: string
+    signedInAgainTitle: string
     accountAdded: (provider: string) => string
     signedInAgain: (provider: string) => string
     accountsTitle: string

@@ -85,14 +85,18 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
     intro: 'ブラウザでサインインページが開きます。そこで承認すれば、残りは Hermes が行います。',
     runYourself: 'ターミナルを使う場合は、コマンドを自分で実行',
     starting: 'サインインページを開いています…',
-    opened: 'ブラウザでサインインページを開きました。そこで承認すると自動で完了します。代わりにコードが表示された場合は、下に貼り付けてください。',
+    opened:
+      'ブラウザでサインインページを開きました。そこで承認すると自動で完了します。代わりにコードが表示された場合は、下に貼り付けてください。',
     startButton: 'サインインページを開く',
     rowSubtitle: 'ブラウザでサインイン',
     codeLabel: 'サインインページのコード',
     codePlaceholder: 'コードを貼り付け',
     reopen: 'サインインページを再度開く',
     waiting: 'ブラウザでの完了を待っています…',
-    accountAdded: provider => `${provider} のアカウントをもう 1 つ追加しました。プランの上限に達すると、Hermes は次のアカウントに切り替えます。`,
+    accountAddedTitle: 'アカウントを追加しました',
+    signedInAgainTitle: 'サインインしました',
+    accountAdded: provider =>
+      `${provider} のアカウントをもう 1 つ追加しました。プランの上限に達すると、Hermes は次のアカウントに切り替えます。`,
     signedInAgain: provider => `${provider} のアカウントに再度サインインしました。`,
     accountsTitle: 'アカウント',
     accountsIntro: 'Hermes は一度に 1 つのアカウントを使い、プランの上限に達すると次に切り替えます。',
@@ -103,6 +107,7 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
     stateRateLimited: time => `プランの上限に到達 · ${time} に再開`,
     signInAgain: '再度サインイン',
     remove: label => `${label} を削除`,
-    removeDetail: 'Hermes はこのアカウントを使わなくなります。Hermes が作成したサインイン用フォルダは削除されますが、アカウント自体には影響しません。'
+    removeDetail:
+      'Hermes はこのアカウントの使用をやめ、このコンピューター上のサインイン情報を削除します。アカウント自体は変更されません。'
   }
 }

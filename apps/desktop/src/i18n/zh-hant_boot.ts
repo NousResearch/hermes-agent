@@ -385,6 +385,8 @@ export const zhHantBoot = {
       codePlaceholder: '貼上代碼',
       reopen: '重新開啟登入頁面',
       waiting: '正在等待你在瀏覽器中完成…',
+      accountAddedTitle: '已新增帳戶',
+      signedInAgainTitle: '已登入',
       accountAdded: provider => `已新增另一個 ${provider} 帳號。某個帳號達到方案上限時，Hermes 會切換到下一個。`,
       signedInAgain: provider => `${provider} 帳號已重新登入。`,
       accountsTitle: '帳號',
@@ -396,7 +398,7 @@ export const zhHantBoot = {
       stateRateLimited: time => `已達方案上限 · ${time} 恢復`,
       signInAgain: '重新登入',
       remove: label => `移除 ${label}`,
-      removeDetail: 'Hermes 將不再使用此帳號。Hermes 為它建立的登入資料夾會被刪除；帳號本身不受影響。'
+      removeDetail: 'Hermes 將停止使用此帳戶，並刪除它在這台電腦上的登入資訊。帳戶本身不受影響。'
     }
   }
 } satisfies Pick<

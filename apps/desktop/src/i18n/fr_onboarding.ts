@@ -100,27 +100,32 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   startChatting: 'Commencer',
   docs: provider => `Documentation ${provider}`,
   cliSignIn: {
-    intro: 'Votre navigateur ouvre la page de connexion. Validez-la, Hermes s\'occupe du reste.',
+    intro: "Votre navigateur ouvre la page de connexion. Validez-la, Hermes s'occupe du reste.",
     runYourself: 'Vous préférez le terminal ? Lancez la commande vous-même',
     starting: 'Ouverture de la page de connexion…',
-    opened: 'La page de connexion est ouverte dans votre navigateur. Validez-la et la suite se fait toute seule. Si la page affiche plutôt un code, collez-le ci-dessous.',
+    opened:
+      'La page de connexion est ouverte dans votre navigateur. Validez-la et la suite se fait toute seule. Si la page affiche plutôt un code, collez-le ci-dessous.',
     startButton: 'Ouvrir la page de connexion',
     rowSubtitle: 'Connexion dans votre navigateur',
     codeLabel: 'Code de la page de connexion',
     codePlaceholder: 'Collez le code',
     reopen: 'Rouvrir la page de connexion',
     waiting: 'En attente de la fin dans le navigateur…',
-    accountAdded: provider => `Un autre compte ${provider} a été ajouté. Hermes passe au suivant quand un compte atteint la limite de son forfait.`,
+    accountAddedTitle: 'Compte ajouté',
+    signedInAgainTitle: 'Connecté',
+    accountAdded: provider =>
+      `Un autre compte ${provider} a été ajouté. Hermes passe au suivant quand un compte atteint la limite de son forfait.`,
     signedInAgain: provider => `Compte ${provider} reconnecté.`,
     accountsTitle: 'Comptes',
     accountsIntro: 'Hermes utilise un compte à la fois et passe au suivant quand il atteint la limite de son forfait.',
     addAccount: provider => `Ajouter un autre compte ${provider}`,
-    stateActive: 'En cours d\'utilisation',
+    stateActive: "En cours d'utilisation",
     stateReady: 'Prêt',
     stateSignedOut: 'Déconnecté',
     stateRateLimited: time => `Limite du forfait atteinte · de retour à ${time}`,
     signInAgain: 'Se reconnecter',
     remove: label => `Retirer ${label}`,
-    removeDetail: 'Hermes cesse d\'utiliser ce compte. Le dossier de connexion créé par Hermes est supprimé ; le compte lui-même n\'est pas touché.'
+    removeDetail:
+      "Hermes n'utilise plus ce compte et oublie sa connexion sur cet ordinateur. Le compte lui-même n'est pas modifié."
   }
 }

@@ -113,6 +113,8 @@ export interface OAuthProvider {
   /** The app can run this external CLI's own sign-in (`login_args`); `accounts` when it can also add more
    *  accounts to the profile's pool (`login_dir_env_var`). */
   cli_login?: { accounts: boolean }
+  // The install sentence when this external provider's CLI resolves nowhere on the gateway host: setup stops here.
+  cli_missing?: string
   /** "I've signed in": `provider` sets this card's provider; `saved_model` keeps what `cli_command` saved. */
   completion?: 'provider' | 'saved_model'
   connections_label?: string

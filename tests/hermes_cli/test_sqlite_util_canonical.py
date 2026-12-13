@@ -131,13 +131,11 @@ def test_plugin_db_wal_goes_through_the_shared_fallback(monkeypatch, tmp_path):
     assert seen == ["plugin-data/board/data.db"]
 
 
+@pytest.mark.platforms("posix")
 def test_run_idempotency_store_tightens_remaining_sidecars_when_wal_chmod_fails(monkeypatch, tmp_path):
     """Per-file best-effort chmod: an EPERM on -wal must not abort store setup or skip -shm."""
     import os
     import stat
-
-    if os.name == "nt":
-        pytest.skip("POSIX chmod bits only")
 
     import sqlite_support
     from gateway.platforms.api_server_run_idempotency import RunIdempotencyStore

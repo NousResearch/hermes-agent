@@ -1,6 +1,6 @@
 name: video-prompt
 repo: https://github.com/yangchangjiang/video-prompt
-sha: 172504fb9cb855d20e60ee6a5dcaacb4703d76ba
+sha: 6f54f6cfc3243ccec944328927352a39f614eebb
 description: "Professional bilingual video prompts for AI video models (Seedance/Kling/Sora/Veo/Runway): camera, lighting, style, negative prompts, aspect variants. Stdlib only."
 maintainer: yangchangjiang
 tier: community

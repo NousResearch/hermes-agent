@@ -30,4 +30,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+hermes-skills.workspace = true
+hermes-storage.workspace = true
+hermes-terminal.workspace = true
 tempfile.workspace = true

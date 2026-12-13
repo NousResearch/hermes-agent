@@ -1,0 +1,469 @@
+//! Named, session-scoped browser tab tracking and transport lifecycle.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use hermes_core::{HermesError, HermesResult};
+use serde::{Deserialize, Serialize};
+use tokio::sync::RwLock;
+
+use crate::CdpTransport;
+
+/// Smallest accepted viewport width or height.
+pub const MIN_VIEWPORT_DIMENSION: u32 = 1;
+/// Largest accepted viewport width or height.
+pub const MAX_VIEWPORT_DIMENSION: u32 = 8_192;
+/// Default idle lifetime for an untouched browser tab.
+pub const DEFAULT_SESSION_IDLE_TTL: Duration = Duration::from_mins(30);
+/// Default maximum number of simultaneously open sessions and tabs.
+pub const DEFAULT_MAX_SESSIONS: usize = 64;
+/// Default maximum number of URLs retained per tab.
+pub const DEFAULT_MAX_URL_HISTORY: usize = 100;
+
+/// Bounded browser or desktop viewport dimensions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewport {
+    /// Width in CSS pixels.
+    pub width: u32,
+    /// Height in CSS pixels.
+    pub height: u32,
+}
+
+impl Viewport {
+    /// Construct dimensions within the inclusive `1..=8192` bounds.
+    pub fn new(width: u32, height: u32) -> HermesResult<Self> {
+        if !(MIN_VIEWPORT_DIMENSION..=MAX_VIEWPORT_DIMENSION).contains(&width)
+            || !(MIN_VIEWPORT_DIMENSION..=MAX_VIEWPORT_DIMENSION).contains(&height)
+        {
+            return Err(HermesError::Validation(format!(
+                "viewport dimensions {width}x{height} exceed the supported 1..=8192 bounds"
+            )));
+        }
+        Ok(Self { width, height })
+    }
+
+    /// Whether finite coordinates identify a pixel inside this viewport.
+    #[must_use]
+    pub fn contains(self, x: f64, y: f64) -> bool {
+        x.is_finite()
+            && y.is_finite()
+            && x >= 0.0
+            && y >= 0.0
+            && x < f64::from(self.width)
+            && y < f64::from(self.height)
+    }
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            width: 1_280,
+            height: 720,
+        }
+    }
+}
+
+/// Observable JavaScript dialog state for a browser tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DialogState {
+    /// Whether an alert, confirmation, prompt, or before-unload dialog is open.
+    pub open: bool,
+    /// CDP dialog kind when known.
+    pub kind: Option<String>,
+    /// Redacted dialog message when known.
+    pub message: Option<String>,
+    /// Redacted initial prompt value when known.
+    pub default_prompt: Option<String>,
+}
+
+/// Serializable information about one managed browser tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserSessionInfo {
+    /// Owning agent session namespace.
+    pub session_id: String,
+    /// Caller-provided tab name within the namespace.
+    pub tab: String,
+    /// Bounded chronological navigation history.
+    pub url_history: Vec<String>,
+    /// Most recently observed document title.
+    pub last_title: Option<String>,
+    /// Last known JavaScript dialog state.
+    pub dialog: DialogState,
+    /// Bounds used to validate coordinate actions.
+    pub viewport: Viewport,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Most recent transport or metadata activity.
+    pub last_activity: DateTime<Utc>,
+}
+
+/// Administrative limits for [`BrowserSessionManager`].
+#[derive(Debug, Clone, Copy)]
+pub struct SessionConfig {
+    /// Maximum duration for which a tab may remain idle.
+    pub idle_ttl: Duration,
+    /// Viewport initially assigned to each new tab.
+    pub viewport: Viewport,
+    /// Maximum total open tabs across all namespaces.
+    pub max_sessions: usize,
+    /// Maximum URL entries retained per tab.
+    pub max_url_history: usize,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            idle_ttl: DEFAULT_SESSION_IDLE_TTL,
+            viewport: Viewport::default(),
+            max_sessions: DEFAULT_MAX_SESSIONS,
+            max_url_history: DEFAULT_MAX_URL_HISTORY,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct SessionKey {
+    session_id: String,
+    tab: String,
+}
+
+struct BrowserSession {
+    info: BrowserSessionInfo,
+    transport: Arc<dyn CdpTransport>,
+    last_used: Instant,
+}
+
+impl BrowserSession {
+    fn touch(&mut self) {
+        self.last_used = Instant::now();
+        self.info.last_activity = Utc::now();
+    }
+
+    fn info(&self) -> BrowserSessionInfo {
+        self.info.clone()
+    }
+}
+
+/// Thread-safe registry for browser tabs, URL history, and transport cleanup.
+pub struct BrowserSessionManager {
+    sessions: RwLock<BTreeMap<SessionKey, BrowserSession>>,
+    config: SessionConfig,
+}
+
+impl std::fmt::Debug for BrowserSessionManager {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BrowserSessionManager")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for BrowserSessionManager {
+    fn default() -> Self {
+        Self {
+            sessions: RwLock::new(BTreeMap::new()),
+            config: SessionConfig::default(),
+        }
+    }
+}
+
+impl BrowserSessionManager {
+    /// Construct a manager with default limits and a custom idle TTL.
+    ///
+    /// A zero TTL is clamped to one millisecond so sessions cannot become
+    /// immortal or overflow duration arithmetic.
+    #[must_use]
+    pub fn new(idle_ttl: Duration) -> Self {
+        Self::with_config(SessionConfig {
+            idle_ttl: idle_ttl.max(Duration::from_millis(1)),
+            ..SessionConfig::default()
+        })
+    }
+
+    /// Construct a manager with explicit administrative limits.
+    #[must_use]
+    pub fn with_config(config: SessionConfig) -> Self {
+        Self {
+            sessions: RwLock::new(BTreeMap::new()),
+            config: SessionConfig {
+                idle_ttl: config.idle_ttl.max(Duration::from_millis(1)),
+                max_sessions: config.max_sessions.max(1),
+                max_url_history: config.max_url_history.max(1),
+                ..config
+            },
+        }
+    }
+
+    /// Open a uniquely named tab with an injected real or mock transport.
+    pub async fn open_session(
+        &self,
+        session_id: &str,
+        tab: &str,
+        transport: Arc<dyn CdpTransport>,
+    ) -> HermesResult<BrowserSessionInfo> {
+        validate_component(session_id, "session id")?;
+        validate_component(tab, "tab name")?;
+        let key = SessionKey {
+            session_id: session_id.to_owned(),
+            tab: tab.to_owned(),
+        };
+        let now = Utc::now();
+        let info = BrowserSessionInfo {
+            session_id: key.session_id.clone(),
+            tab: key.tab.clone(),
+            url_history: Vec::new(),
+            last_title: None,
+            dialog: DialogState::default(),
+            viewport: self.config.viewport,
+            created_at: now,
+            last_activity: now,
+        };
+        let session = BrowserSession {
+            info: info.clone(),
+            transport,
+            last_used: Instant::now(),
+        };
+        let mut sessions = self.sessions.write().await;
+        if sessions.contains_key(&key) {
+            return Err(HermesError::Validation(format!(
+                "browser tab '{tab}' already exists in session '{session_id}'"
+            )));
+        }
+        if sessions.len() >= self.config.max_sessions {
+            return Err(HermesError::Validation(format!(
+                "browser session limit of {} tabs has been reached",
+                self.config.max_sessions
+            )));
+        }
+        sessions.insert(key, session);
+        Ok(info)
+    }
+
+    /// Return a live transport and refresh the tab's idle deadline.
+    pub async fn transport(
+        &self,
+        session_id: &str,
+        tab: &str,
+    ) -> HermesResult<Arc<dyn CdpTransport>> {
+        let key = key(session_id, tab);
+        let mut sessions = self.sessions.write().await;
+        if sessions
+            .get(&key)
+            .is_some_and(|session| self.is_expired(session))
+        {
+            sessions.remove(&key);
+            return Err(HermesError::NotFound(format!(
+                "browser tab '{tab}' expired in session '{session_id}'"
+            )));
+        }
+        let session = sessions.get_mut(&key).ok_or_else(|| {
+            HermesError::NotFound(format!(
+                "browser tab '{tab}' does not exist in session '{session_id}'"
+            ))
+        })?;
+        session.touch();
+        Ok(Arc::clone(&session.transport))
+    }
+
+    /// Record a successful navigation and optionally update the document title.
+    pub async fn record_navigation(
+        &self,
+        session_id: &str,
+        tab: &str,
+        url: &str,
+        title: Option<String>,
+    ) -> HermesResult<()> {
+        self.update(session_id, tab, |session| {
+            session.info.url_history.push(url.to_owned());
+            let overflow = session
+                .info
+                .url_history
+                .len()
+                .saturating_sub(self.config.max_url_history);
+            if overflow > 0 {
+                session.info.url_history.drain(..overflow);
+            }
+            session.info.last_title = title;
+        })
+        .await
+    }
+
+    /// Update the last observed title.
+    pub async fn set_title(
+        &self,
+        session_id: &str,
+        tab: &str,
+        title: Option<String>,
+    ) -> HermesResult<()> {
+        self.update(session_id, tab, |session| {
+            session.info.last_title = title;
+        })
+        .await
+    }
+
+    /// Replace the observable dialog state.
+    pub async fn set_dialog(
+        &self,
+        session_id: &str,
+        tab: &str,
+        dialog: DialogState,
+    ) -> HermesResult<()> {
+        self.update(session_id, tab, |session| {
+            session.info.dialog = dialog;
+        })
+        .await
+    }
+
+    /// Replace the viewport used for subsequent coordinate validation.
+    pub async fn set_viewport(
+        &self,
+        session_id: &str,
+        tab: &str,
+        viewport: Viewport,
+    ) -> HermesResult<()> {
+        Viewport::new(viewport.width, viewport.height)?;
+        self.update(session_id, tab, |session| {
+            session.info.viewport = viewport;
+        })
+        .await
+    }
+
+    /// Retrieve one tab's metadata without exposing its transport.
+    pub async fn info(&self, session_id: &str, tab: &str) -> HermesResult<BrowserSessionInfo> {
+        self.update(session_id, tab, |_| {}).await?;
+        let sessions = self.sessions.read().await;
+        sessions
+            .get(&key(session_id, tab))
+            .map(BrowserSession::info)
+            .ok_or_else(|| {
+                HermesError::NotFound(format!(
+                    "browser tab '{tab}' does not exist in session '{session_id}'"
+                ))
+            })
+    }
+
+    /// List metadata in deterministic order, optionally restricted to one namespace.
+    pub async fn list_sessions(&self, session_id: Option<&str>) -> Vec<BrowserSessionInfo> {
+        self.sessions
+            .read()
+            .await
+            .values()
+            .filter(|session| session_id.is_none_or(|id| session.info.session_id == id))
+            .map(BrowserSession::info)
+            .collect()
+    }
+
+    /// Close and remove one tab, returning whether it existed.
+    pub async fn close_session(&self, session_id: &str, tab: &str) -> HermesResult<bool> {
+        let removed = self.sessions.write().await.remove(&key(session_id, tab));
+        match removed {
+            Some(session) => {
+                session.transport.close().await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Remove expired tabs and close their transports, returning the number removed.
+    pub async fn cleanup_expired(&self) -> HermesResult<usize> {
+        let expired = {
+            let mut sessions = self.sessions.write().await;
+            let keys = sessions
+                .iter()
+                .filter(|(_, session)| self.is_expired(session))
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            keys.iter()
+                .filter_map(|key| sessions.remove(key))
+                .collect::<Vec<_>>()
+        };
+        let count = expired.len();
+        close_transports(expired.into_iter().map(|session| session.transport)).await?;
+        Ok(count)
+    }
+
+    /// Close every managed transport and clear all metadata.
+    pub async fn close_all(&self) -> HermesResult<usize> {
+        let removed = {
+            let mut sessions = self.sessions.write().await;
+            std::mem::take(&mut *sessions)
+                .into_values()
+                .map(|session| session.transport)
+                .collect::<Vec<_>>()
+        };
+        let count = removed.len();
+        close_transports(removed).await?;
+        Ok(count)
+    }
+
+    /// Return the current number of managed tabs, including not-yet-swept idle tabs.
+    pub async fn session_count(&self) -> usize {
+        self.sessions.read().await.len()
+    }
+
+    async fn update<F>(&self, session_id: &str, tab: &str, update: F) -> HermesResult<()>
+    where
+        F: FnOnce(&mut BrowserSession),
+    {
+        self.sessions
+            .write()
+            .await
+            .get_mut(&key(session_id, tab))
+            .map(|session| {
+                session.touch();
+                update(session);
+            })
+            .ok_or_else(|| {
+                HermesError::NotFound(format!(
+                    "browser tab '{tab}' does not exist in session '{session_id}'"
+                ))
+            })
+    }
+
+    fn is_expired(&self, session: &BrowserSession) -> bool {
+        session.last_used.elapsed() >= self.config.idle_ttl
+    }
+}
+
+async fn close_transports<I>(transports: I) -> HermesResult<()>
+where
+    I: IntoIterator<Item = Arc<dyn CdpTransport>>,
+{
+    let mut first_error = None;
+    for transport in transports {
+        if let Err(error) = transport.close().await
+            && first_error.is_none()
+        {
+            first_error = Some(error);
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+fn key(session_id: &str, tab: &str) -> SessionKey {
+    SessionKey {
+        session_id: session_id.to_owned(),
+        tab: tab.to_owned(),
+    }
+}
+
+fn validate_component(value: &str, name: &str) -> HermesResult<()> {
+    if value.is_empty()
+        || value.len() > 128
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return Err(HermesError::Validation(format!(
+            "browser {name} must contain 1..=128 ASCII alphanumeric, '.', '_' or '-' characters"
+        )));
+    }
+    Ok(())
+}

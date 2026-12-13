@@ -1,0 +1,1123 @@
+//! Hermes browser and desktop tool adapters.
+
+#![allow(clippy::unnecessary_literal_bound)]
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use hermes_core::{HermesError, HermesResult, SecretScope};
+use hermes_tools::{Tool, ToolContext, ToolResult};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    BrowserSessionManager, BrowserUrlPolicy, CdpTransport, DialogState, MAX_DOM_SNAPSHOT_CHARS,
+    VaultPreviewRedactor, Viewport,
+};
+
+const DEFAULT_TAB: &str = "main";
+const DEFAULT_SNAPSHOT_CHARS: usize = 64 * 1024;
+const MAX_SELECTOR_CHARS: usize = 4 * 1024;
+const MAX_EXPRESSION_BYTES: usize = MAX_DOM_SNAPSHOT_CHARS;
+const MAX_PROMPT_BYTES: usize = 64 * 1024;
+const MAX_ANNOTATION_CHARS: usize = 4 * 1024;
+const MAX_SCROLL_DELTA: f64 = 10_000.0;
+
+/// Model-facing browser automation over named, session-scoped CDP transports.
+#[derive(Debug, Clone)]
+pub struct BrowserTool {
+    sessions: Arc<BrowserSessionManager>,
+    policy: BrowserUrlPolicy,
+    redactor: VaultPreviewRedactor,
+}
+
+impl BrowserTool {
+    /// Construct a browser tool with explicit session and navigation policies.
+    #[must_use]
+    pub fn new(sessions: Arc<BrowserSessionManager>, policy: BrowserUrlPolicy) -> Self {
+        Self {
+            sessions,
+            policy,
+            redactor: VaultPreviewRedactor::new(),
+        }
+    }
+
+    /// Add values which must always be removed from model-visible results.
+    #[must_use]
+    pub fn with_redactor(mut self, redactor: VaultPreviewRedactor) -> Self {
+        self.redactor = redactor;
+        self
+    }
+
+    /// Return the shared tab registry for transport injection and lifecycle management.
+    #[must_use]
+    pub const fn sessions(&self) -> &Arc<BrowserSessionManager> {
+        &self.sessions
+    }
+
+    /// Return the navigation policy applied before every `Page.navigate` call.
+    #[must_use]
+    pub const fn policy(&self) -> &BrowserUrlPolicy {
+        &self.policy
+    }
+
+    async fn execute_action(
+        &self,
+        action: &str,
+        args: &Value,
+        ctx: &ToolContext,
+    ) -> HermesResult<ToolResult> {
+        self.sessions.cleanup_expired().await?;
+        match action {
+            "navigate" => self.navigate(args, ctx).await,
+            "snapshot" => self.snapshot(args, ctx).await,
+            "screenshot" => self.screenshot(args, ctx).await,
+            "click" => self.click(args, ctx).await,
+            "type" => self.type_text(args, ctx).await,
+            "evaluate" => self.evaluate(args, ctx).await,
+            "dialog" => self.dialog(args, ctx).await,
+            "tabs" => self.tabs(args, ctx).await,
+            "close" => self.close(args, ctx).await,
+            other => Err(HermesError::Validation(format!(
+                "unknown browser action '{other}'; expected navigate, snapshot, screenshot, click, type, evaluate, dialog, tabs, or close"
+            ))),
+        }
+    }
+
+    async fn navigate(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "tab", "url"])?;
+        let tab = tab_name(args)?;
+        let url = required_string(args, "url")?;
+        let checked = self.policy.resolve_and_validate_url(url).await?;
+        let session_id = ctx.session_id.as_str();
+        let transport = self.sessions.transport(session_id, &tab).await?;
+        let response = transport.navigate(checked.as_str()).await?;
+        let title = response
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.sessions
+            .record_navigation(session_id, &tab, checked.as_str(), title.clone())
+            .await?;
+        self.redacted_output(
+            json!({
+                "action": "navigate",
+                "session_id": session_id,
+                "tab": tab,
+                "url": checked.as_str(),
+                "title": title,
+                "response": response,
+            }),
+            ctx,
+        )
+    }
+
+    async fn snapshot(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "tab", "max_chars"])?;
+        let tab = tab_name(args)?;
+        let max_chars = optional_usize(args, "max_chars")?.unwrap_or(DEFAULT_SNAPSHOT_CHARS);
+        if max_chars == 0 || max_chars > MAX_DOM_SNAPSHOT_CHARS {
+            return Err(HermesError::Validation(format!(
+                "'max_chars' must be between 1 and {MAX_DOM_SNAPSHOT_CHARS}"
+            )));
+        }
+        let html = self
+            .sessions
+            .transport(ctx.session_id.as_str(), &tab)
+            .await?
+            .dom_snapshot(max_chars)
+            .await?;
+        let truncated = html.contains("…[truncated]");
+        self.redacted_output(
+            json!({
+                "action": "snapshot",
+                "session_id": ctx.session_id.as_str(),
+                "tab": tab,
+                "html": html,
+                "max_chars": max_chars,
+                "truncated": truncated,
+            }),
+            ctx,
+        )
+    }
+
+    async fn screenshot(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "tab", "full_page"])?;
+        let tab = tab_name(args)?;
+        let full_page = optional_bool(args, "full_page")?.unwrap_or(false);
+        let image_base64 = self
+            .sessions
+            .transport(ctx.session_id.as_str(), &tab)
+            .await?
+            .screenshot_png_base64(full_page)
+            .await?;
+        screenshot_output(
+            "screenshot",
+            Some((ctx.session_id.as_str(), tab.as_str())),
+            image_base64,
+            full_page,
+            &self.redactor,
+            ctx,
+        )
+    }
+
+    async fn click(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "tab", "selector", "x", "y"])?;
+        let tab = tab_name(args)?;
+        let selector = args.get("selector").filter(|value| !value.is_null());
+        if selector.is_some() && (args.get("x").is_some() || args.get("y").is_some()) {
+            return Err(HermesError::Validation(
+                "browser click accepts either 'selector' or 'x' and 'y', not both".to_owned(),
+            ));
+        }
+        let session_id = ctx.session_id.as_str();
+        let info = self.sessions.info(session_id, &tab).await?;
+        let transport = self.sessions.transport(session_id, &tab).await?;
+        let target = if let Some(selector) = selector {
+            let selector = selector
+                .as_str()
+                .map(str::trim)
+                .filter(|selector| !selector.is_empty())
+                .ok_or_else(|| {
+                    HermesError::Validation("'selector' must be a non-empty string".to_owned())
+                })?;
+            if selector.chars().count() > MAX_SELECTOR_CHARS {
+                return Err(HermesError::Validation(format!(
+                    "CSS selector exceeds {MAX_SELECTOR_CHARS} characters"
+                )));
+            }
+            transport.click_selector(selector).await?;
+            json!({"selector": selector})
+        } else {
+            let x = required_f64(args, "x")?;
+            let y = required_f64(args, "y")?;
+            ensure_in_viewport(info.viewport, x, y)?;
+            transport.click(x, y).await?;
+            json!({"x": x, "y": y})
+        };
+        self.redacted_output(
+            json!({
+                "action": "click",
+                "session_id": session_id,
+                "tab": tab,
+                "target": target,
+            }),
+            ctx,
+        )
+    }
+
+    async fn type_text(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "tab", "text"])?;
+        let tab = tab_name(args)?;
+        let text = required_text(args, "text", MAX_DOM_SNAPSHOT_CHARS)?;
+        self.sessions
+            .transport(ctx.session_id.as_str(), &tab)
+            .await?
+            .type_text(text)
+            .await?;
+        self.redacted_output(
+            json!({
+                "action": "type",
+                "session_id": ctx.session_id.as_str(),
+                "tab": tab,
+                "characters": text.chars().count(),
+            }),
+            ctx,
+        )
+    }
+
+    async fn evaluate(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "tab", "expression"])?;
+        let tab = tab_name(args)?;
+        let expression = required_text(args, "expression", MAX_EXPRESSION_BYTES)?;
+        if expression.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "'expression' must not be empty".to_owned(),
+            ));
+        }
+        let response = self
+            .sessions
+            .transport(ctx.session_id.as_str(), &tab)
+            .await?
+            .evaluate_js(expression)
+            .await?;
+        self.redacted_output(
+            json!({
+                "action": "evaluate",
+                "session_id": ctx.session_id.as_str(),
+                "tab": tab,
+                "response": response,
+            }),
+            ctx,
+        )
+    }
+
+    async fn dialog(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "tab", "accept", "prompt_text"])?;
+        let tab = tab_name(args)?;
+        let accept = optional_bool(args, "accept")?.unwrap_or(true);
+        let prompt_text = match args.get("prompt_text") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) if text.len() <= MAX_PROMPT_BYTES => Some(text.as_str()),
+            Some(Value::String(_)) => {
+                return Err(HermesError::Validation(format!(
+                    "'prompt_text' exceeds {MAX_PROMPT_BYTES} bytes"
+                )));
+            }
+            Some(_) => {
+                return Err(HermesError::Validation(
+                    "'prompt_text' must be a string".to_owned(),
+                ));
+            }
+        };
+        if !accept && prompt_text.is_some() {
+            return Err(HermesError::Validation(
+                "'prompt_text' is only valid when accepting a dialog".to_owned(),
+            ));
+        }
+        let session_id = ctx.session_id.as_str();
+        self.sessions
+            .transport(session_id, &tab)
+            .await?
+            .handle_dialog(accept, prompt_text)
+            .await?;
+        self.sessions
+            .set_dialog(session_id, &tab, DialogState::default())
+            .await?;
+        self.redacted_output(
+            json!({
+                "action": "dialog",
+                "session_id": session_id,
+                "tab": tab,
+                "accepted": accept,
+                "open": false,
+            }),
+            ctx,
+        )
+    }
+
+    async fn tabs(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action"])?;
+        let session_id = ctx.session_id.as_str();
+        let tabs = self.sessions.list_sessions(Some(session_id)).await;
+        self.redacted_output(
+            json!({
+                "action": "tabs",
+                "session_id": session_id,
+                "count": tabs.len(),
+                "tabs": tabs,
+            }),
+            ctx,
+        )
+    }
+
+    async fn close(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "tab"])?;
+        let tab = tab_name(args)?;
+        let session_id = ctx.session_id.as_str();
+        let closed = self.sessions.close_session(session_id, &tab).await?;
+        self.redacted_output(
+            json!({
+                "action": "close",
+                "session_id": session_id,
+                "tab": tab,
+                "closed": closed,
+            }),
+            ctx,
+        )
+    }
+
+    fn redacted_output(&self, value: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        redacted_output(value, &self.redactor, &ctx.secrets)
+    }
+}
+
+#[async_trait]
+impl Tool for BrowserTool {
+    fn name(&self) -> &str {
+        "browser"
+    }
+
+    fn description(&self) -> &str {
+        "Navigate and inspect policy-approved web pages through session-scoped Chrome DevTools Protocol tabs."
+    }
+
+    fn toolset(&self) -> &str {
+        "browser"
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["navigate", "snapshot", "screenshot", "click", "type", "evaluate", "dialog", "tabs", "close"]
+                },
+                "tab": {"type": "string", "default": DEFAULT_TAB},
+                "url": {"type": "string", "description": "Absolute HTTP(S) URL or about:blank for navigate."},
+                "max_chars": {"type": "integer", "minimum": 1, "maximum": MAX_DOM_SNAPSHOT_CHARS},
+                "full_page": {"type": "boolean", "default": false},
+                "selector": {"type": "string", "description": "CSS selector, mutually exclusive with coordinates."},
+                "x": {"type": "number", "minimum": 0},
+                "y": {"type": "number", "minimum": 0},
+                "text": {"type": "string", "maxLength": MAX_DOM_SNAPSHOT_CHARS},
+                "expression": {"type": "string", "description": "JavaScript evaluated with promises awaited."},
+                "accept": {"type": "boolean", "default": true},
+                "prompt_text": {"type": "string", "maxLength": MAX_PROMPT_BYTES}
+            },
+            "required": ["action"],
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_object(&args)?;
+        let action = required_string(&args, "action")?;
+        self.execute_action(action, &args, ctx).await
+    }
+}
+
+/// Mouse button used by [`DesktopBackend::click`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    /// Primary or left mouse button.
+    Left,
+    /// Secondary or right mouse button.
+    Right,
+}
+
+impl MouseButton {
+    /// Return the CDP wire name for this button.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
+/// Object-safe desktop primitives implemented without privileged host commands.
+#[async_trait]
+pub trait DesktopBackend: Send + Sync {
+    /// Move the pointer to a viewport coordinate.
+    async fn mouse_move(&self, x: f64, y: f64) -> HermesResult<()>;
+
+    /// Click a mouse button, using click count two for a double click.
+    async fn click(&self, x: f64, y: f64, button: MouseButton, click_count: u8)
+    -> HermesResult<()>;
+
+    /// Insert Unicode text into the focused element.
+    async fn type_text(&self, text: &str) -> HermesResult<()>;
+
+    /// Press and release one named key or Unicode character.
+    async fn key(&self, key: &str) -> HermesResult<()>;
+
+    /// Scroll at a viewport coordinate using CSS-pixel wheel deltas.
+    async fn scroll(&self, x: f64, y: f64, delta_x: f64, delta_y: f64) -> HermesResult<()>;
+
+    /// Capture a PNG screenshot as base64 without a data-URL prefix.
+    async fn screenshot(&self, full_page: bool) -> HermesResult<String>;
+
+    /// Capture a PNG preview with a temporary textual annotation.
+    async fn annotate_preview(&self, annotation: &str, full_page: bool) -> HermesResult<String>;
+}
+
+/// Headless desktop backend implemented directly with CDP input and page methods.
+#[derive(Clone)]
+pub struct BrowserDesktopBackend {
+    transport: Arc<dyn CdpTransport>,
+}
+
+impl BrowserDesktopBackend {
+    /// Wrap an existing real or mock CDP transport.
+    #[must_use]
+    pub fn new(transport: Arc<dyn CdpTransport>) -> Self {
+        Self { transport }
+    }
+
+    /// Return the underlying transport.
+    #[must_use]
+    pub const fn transport(&self) -> &Arc<dyn CdpTransport> {
+        &self.transport
+    }
+}
+
+impl std::fmt::Debug for BrowserDesktopBackend {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BrowserDesktopBackend")
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DesktopBackend for BrowserDesktopBackend {
+    async fn mouse_move(&self, x: f64, y: f64) -> HermesResult<()> {
+        ensure_finite_coordinate(x, "x")?;
+        ensure_finite_coordinate(y, "y")?;
+        self.transport
+            .command(
+                "Input.dispatchMouseEvent",
+                json!({"type": "mouseMoved", "x": x, "y": y}),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn click(
+        &self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        click_count: u8,
+    ) -> HermesResult<()> {
+        ensure_finite_coordinate(x, "x")?;
+        ensure_finite_coordinate(y, "y")?;
+        if !(1..=2).contains(&click_count) {
+            return Err(HermesError::Validation(
+                "desktop click count must be one or two".to_owned(),
+            ));
+        }
+        for count in 1..=click_count {
+            for event_type in ["mousePressed", "mouseReleased"] {
+                self.transport
+                    .command(
+                        "Input.dispatchMouseEvent",
+                        json!({
+                            "type": event_type,
+                            "x": x,
+                            "y": y,
+                            "button": button.as_str(),
+                            "clickCount": count,
+                        }),
+                    )
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn type_text(&self, text: &str) -> HermesResult<()> {
+        required_text_value(text, "text", MAX_DOM_SNAPSHOT_CHARS)?;
+        self.transport.type_text(text).await
+    }
+
+    async fn key(&self, key: &str) -> HermesResult<()> {
+        let key = KeyStroke::parse(key)?;
+        let down_type = if key.text.is_some() {
+            "keyDown"
+        } else {
+            "rawKeyDown"
+        };
+        let mut down = json!({
+            "type": down_type,
+            "key": key.key.as_str(),
+            "code": key.code.as_str(),
+            "windowsVirtualKeyCode": key.virtual_code,
+            "nativeVirtualKeyCode": key.virtual_code,
+        });
+        if let Some(text) = key.text.as_deref() {
+            down["text"] = Value::String(text.to_owned());
+            down["unmodifiedText"] = Value::String(text.to_owned());
+        }
+        self.transport
+            .command("Input.dispatchKeyEvent", down)
+            .await?;
+        self.transport
+            .command(
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "keyUp",
+                    "key": key.key.as_str(),
+                    "code": key.code.as_str(),
+                    "windowsVirtualKeyCode": key.virtual_code,
+                    "nativeVirtualKeyCode": key.virtual_code,
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn scroll(&self, x: f64, y: f64, delta_x: f64, delta_y: f64) -> HermesResult<()> {
+        ensure_finite_coordinate(x, "x")?;
+        ensure_finite_coordinate(y, "y")?;
+        validate_scroll_deltas(delta_x, delta_y)?;
+        self.transport
+            .command(
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": "mouseWheel",
+                    "x": x,
+                    "y": y,
+                    "deltaX": delta_x,
+                    "deltaY": delta_y,
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn screenshot(&self, full_page: bool) -> HermesResult<String> {
+        self.transport.screenshot_png_base64(full_page).await
+    }
+
+    async fn annotate_preview(&self, annotation: &str, full_page: bool) -> HermesResult<String> {
+        let annotation = required_text_value(annotation, "annotation", MAX_ANNOTATION_CHARS)?;
+        let encoded = serde_json::to_string(annotation)?;
+        let install = format!(
+            "(()=>{{const old=document.getElementById('hermes-preview-annotation');if(old)old.remove();const note=document.createElement('div');note.id='hermes-preview-annotation';note.textContent={encoded};note.style.cssText='position:fixed;left:12px;top:12px;z-index:2147483647;max-width:80vw;padding:8px 12px;background:#111;color:#fff;border:1px solid #aaa;font:14px sans-serif;white-space:pre-wrap';document.documentElement.appendChild(note);return true;}})()"
+        );
+        self.transport.evaluate_js(&install).await?;
+        let screenshot = self.screenshot(full_page).await;
+        let cleanup = self
+            .transport
+            .evaluate_js(
+                "(()=>{const note=document.getElementById('hermes-preview-annotation');if(note)note.remove();return true;})()",
+            )
+            .await;
+        match (screenshot, cleanup) {
+            (Ok(image), Ok(_)) => Ok(image),
+            (Err(error), _) | (Ok(_), Err(error)) => Err(error),
+        }
+    }
+}
+
+/// Coordinate-bounded, secret-safe desktop and browser computer-use tool.
+#[derive(Clone)]
+pub struct ComputerUseTool {
+    backend: Arc<dyn DesktopBackend>,
+    viewport: Viewport,
+    redactor: VaultPreviewRedactor,
+}
+
+impl ComputerUseTool {
+    /// Construct a computer-use tool over an injected desktop backend.
+    #[must_use]
+    pub fn new(backend: Arc<dyn DesktopBackend>, viewport: Viewport) -> Self {
+        Self {
+            backend,
+            viewport,
+            redactor: VaultPreviewRedactor::new(),
+        }
+    }
+
+    /// Construct the default headless implementation over an existing CDP transport.
+    #[must_use]
+    pub fn browser(transport: Arc<dyn CdpTransport>, viewport: Viewport) -> Self {
+        Self::new(Arc::new(BrowserDesktopBackend::new(transport)), viewport)
+    }
+
+    /// Add values which must always be removed from previews and annotations.
+    #[must_use]
+    pub fn with_redactor(mut self, redactor: VaultPreviewRedactor) -> Self {
+        self.redactor = redactor;
+        self
+    }
+
+    /// Return the bounds applied to pointer and scroll coordinates.
+    #[must_use]
+    pub const fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    /// Return the injected desktop backend.
+    #[must_use]
+    pub const fn backend(&self) -> &Arc<dyn DesktopBackend> {
+        &self.backend
+    }
+
+    async fn execute_action(
+        &self,
+        action: &str,
+        args: &Value,
+        ctx: &ToolContext,
+    ) -> HermesResult<ToolResult> {
+        Viewport::new(self.viewport.width, self.viewport.height)?;
+        match action {
+            "mouse_move" => self.mouse_move(args, ctx).await,
+            "left_click" => {
+                self.click_action(args, ctx, MouseButton::Left, 1, "left_click")
+                    .await
+            }
+            "right_click" => {
+                self.click_action(args, ctx, MouseButton::Right, 1, "right_click")
+                    .await
+            }
+            "double_click" => {
+                self.click_action(args, ctx, MouseButton::Left, 2, "double_click")
+                    .await
+            }
+            "type" => self.type_action(args, ctx).await,
+            "key" => self.key_action(args, ctx).await,
+            "scroll" => self.scroll_action(args, ctx).await,
+            "screenshot" => self.screenshot_action(args, ctx).await,
+            "annotate_preview" => self.annotate_action(args, ctx).await,
+            other => Err(HermesError::Validation(format!(
+                "unknown computer_use action '{other}'; expected mouse_move, left_click, right_click, double_click, type, key, scroll, screenshot, or annotate_preview"
+            ))),
+        }
+    }
+
+    async fn mouse_move(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "x", "y"])?;
+        let (x, y) = self.coordinates(args)?;
+        self.backend.mouse_move(x, y).await?;
+        self.redacted_output(json!({"action": "mouse_move", "x": x, "y": y}), ctx)
+    }
+
+    async fn click_action(
+        &self,
+        args: &Value,
+        ctx: &ToolContext,
+        button: MouseButton,
+        click_count: u8,
+        action: &str,
+    ) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "x", "y"])?;
+        let (x, y) = self.coordinates(args)?;
+        self.backend.click(x, y, button, click_count).await?;
+        self.redacted_output(
+            json!({
+                "action": action,
+                "x": x,
+                "y": y,
+                "button": button.as_str(),
+                "click_count": click_count,
+            }),
+            ctx,
+        )
+    }
+
+    async fn type_action(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "text"])?;
+        let text = required_text(args, "text", MAX_DOM_SNAPSHOT_CHARS)?;
+        self.backend.type_text(text).await?;
+        self.redacted_output(
+            json!({"action": "type", "characters": text.chars().count()}),
+            ctx,
+        )
+    }
+
+    async fn key_action(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "key"])?;
+        let key = required_string(args, "key")?;
+        KeyStroke::parse(key)?;
+        self.backend.key(key).await?;
+        self.redacted_output(json!({"action": "key", "key": key}), ctx)
+    }
+
+    async fn scroll_action(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "x", "y", "delta_x", "delta_y"])?;
+        let (x, y) = self.coordinates(args)?;
+        let delta_x = optional_f64(args, "delta_x")?.unwrap_or(0.0);
+        let delta_y = optional_f64(args, "delta_y")?.unwrap_or(0.0);
+        validate_scroll_deltas(delta_x, delta_y)?;
+        self.backend.scroll(x, y, delta_x, delta_y).await?;
+        self.redacted_output(
+            json!({
+                "action": "scroll",
+                "x": x,
+                "y": y,
+                "delta_x": delta_x,
+                "delta_y": delta_y,
+            }),
+            ctx,
+        )
+    }
+
+    async fn screenshot_action(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "full_page"])?;
+        let full_page = optional_bool(args, "full_page")?.unwrap_or(false);
+        let image = self.backend.screenshot(full_page).await?;
+        screenshot_output("screenshot", None, image, full_page, &self.redactor, ctx)
+    }
+
+    async fn annotate_action(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "annotation", "full_page"])?;
+        let annotation = required_text(args, "annotation", MAX_ANNOTATION_CHARS)?;
+        if annotation.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "'annotation' must not be empty".to_owned(),
+            ));
+        }
+        let full_page = optional_bool(args, "full_page")?.unwrap_or(true);
+        let image = self.backend.annotate_preview(annotation, full_page).await?;
+        self.redacted_output(
+            json!({
+                "action": "annotate_preview",
+                "annotation": annotation,
+                "mime_type": "image/png",
+                "image_base64": image,
+                "full_page": full_page,
+            }),
+            ctx,
+        )
+    }
+
+    fn coordinates(&self, args: &Value) -> HermesResult<(f64, f64)> {
+        let x = required_f64(args, "x")?;
+        let y = required_f64(args, "y")?;
+        ensure_in_viewport(self.viewport, x, y)?;
+        Ok((x, y))
+    }
+
+    fn redacted_output(&self, value: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        redacted_output(value, &self.redactor, &ctx.secrets)
+    }
+}
+
+impl std::fmt::Debug for ComputerUseTool {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ComputerUseTool")
+            .field("viewport", &self.viewport)
+            .field("redactor", &self.redactor)
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl Tool for ComputerUseTool {
+    fn name(&self) -> &str {
+        "computer_use"
+    }
+
+    fn description(&self) -> &str {
+        "Perform bounded mouse, keyboard, scroll, screenshot, and annotated-preview actions through an isolated desktop backend."
+    }
+
+    fn toolset(&self) -> &str {
+        "computer_use"
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["mouse_move", "left_click", "right_click", "double_click", "type", "key", "scroll", "screenshot", "annotate_preview"]
+                },
+                "x": {"type": "number", "minimum": 0, "exclusiveMaximum": self.viewport.width},
+                "y": {"type": "number", "minimum": 0, "exclusiveMaximum": self.viewport.height},
+                "text": {"type": "string", "maxLength": MAX_DOM_SNAPSHOT_CHARS},
+                "key": {"type": "string", "description": "One Unicode character or Enter, Escape, Tab, Backspace, Delete, Space, Home, End, PageUp, PageDown, or an arrow key."},
+                "delta_x": {"type": "number", "minimum": -MAX_SCROLL_DELTA, "maximum": MAX_SCROLL_DELTA},
+                "delta_y": {"type": "number", "minimum": -MAX_SCROLL_DELTA, "maximum": MAX_SCROLL_DELTA},
+                "full_page": {"type": "boolean"},
+                "annotation": {"type": "string", "maxLength": MAX_ANNOTATION_CHARS}
+            },
+            "required": ["action"],
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_object(&args)?;
+        let action = required_string(&args, "action")?;
+        self.execute_action(action, &args, ctx).await
+    }
+}
+
+struct KeyStroke {
+    key: String,
+    code: String,
+    virtual_code: u32,
+    text: Option<String>,
+}
+
+impl KeyStroke {
+    fn parse(raw: &str) -> HermesResult<Self> {
+        let (key, code, virtual_code, text) = match raw {
+            "Enter" => ("Enter", "Enter", 13, Some("\r")),
+            "Escape" => ("Escape", "Escape", 27, None),
+            "Tab" => ("Tab", "Tab", 9, None),
+            "Backspace" => ("Backspace", "Backspace", 8, None),
+            "Delete" => ("Delete", "Delete", 46, None),
+            "Space" => (" ", "Space", 32, Some(" ")),
+            "Home" => ("Home", "Home", 36, None),
+            "End" => ("End", "End", 35, None),
+            "PageUp" => ("PageUp", "PageUp", 33, None),
+            "PageDown" => ("PageDown", "PageDown", 34, None),
+            "ArrowUp" => ("ArrowUp", "ArrowUp", 38, None),
+            "ArrowDown" => ("ArrowDown", "ArrowDown", 40, None),
+            "ArrowLeft" => ("ArrowLeft", "ArrowLeft", 37, None),
+            "ArrowRight" => ("ArrowRight", "ArrowRight", 39, None),
+            _ => return Self::character(raw),
+        };
+        Ok(Self {
+            key: key.to_owned(),
+            code: code.to_owned(),
+            virtual_code,
+            text: text.map(str::to_owned),
+        })
+    }
+
+    fn character(raw: &str) -> HermesResult<Self> {
+        let mut chars = raw.chars();
+        let Some(character) = chars.next() else {
+            return Err(HermesError::Validation(
+                "'key' must not be empty".to_owned(),
+            ));
+        };
+        if chars.next().is_some() || character.is_control() {
+            return Err(HermesError::Validation(
+                "'key' must be one non-control Unicode character or a supported named key"
+                    .to_owned(),
+            ));
+        }
+        let key = character.to_string();
+        let code = if character.is_ascii_alphabetic() {
+            format!("Key{}", character.to_ascii_uppercase())
+        } else if character.is_ascii_digit() {
+            format!("Digit{character}")
+        } else {
+            String::new()
+        };
+        let virtual_code = if character.is_ascii() {
+            u32::from(character.to_ascii_uppercase() as u8)
+        } else {
+            0
+        };
+        Ok(Self {
+            key: key.clone(),
+            code,
+            virtual_code,
+            text: Some(key),
+        })
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn screenshot_output(
+    action: &str,
+    tab: Option<(&str, &str)>,
+    image_base64: String,
+    full_page: bool,
+    redactor: &VaultPreviewRedactor,
+    ctx: &ToolContext,
+) -> HermesResult<ToolResult> {
+    let (session_id, tab_name) = tab.unzip();
+    redacted_output(
+        json!({
+            "action": action,
+            "session_id": session_id,
+            "tab": tab_name,
+            "mime_type": "image/png",
+            "image_base64": image_base64,
+            "full_page": full_page,
+        }),
+        redactor,
+        &ctx.secrets,
+    )
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn redacted_output(
+    value: Value,
+    redactor: &VaultPreviewRedactor,
+    secrets: &SecretScope,
+) -> HermesResult<ToolResult> {
+    let value = redactor.redact_json_with_scope(&value, secrets);
+    let output = serde_json::to_string_pretty(&value)?;
+    Ok(ToolResult {
+        output,
+        is_error: false,
+        metadata: value,
+    })
+}
+
+fn ensure_object(args: &Value) -> HermesResult<()> {
+    if args.is_object() {
+        return Ok(());
+    }
+    Err(HermesError::Validation(
+        "tool arguments must be a JSON object".to_owned(),
+    ))
+}
+
+fn ensure_fields(args: &Value, allowed: &[&str]) -> HermesResult<()> {
+    let object = args.as_object().ok_or_else(|| {
+        HermesError::Validation("tool arguments must be a JSON object".to_owned())
+    })?;
+    if let Some(field) = object
+        .keys()
+        .find(|field| !allowed.contains(&field.as_str()))
+    {
+        return Err(HermesError::Validation(format!(
+            "unknown argument '{field}' for this action"
+        )));
+    }
+    Ok(())
+}
+
+fn required_string<'a>(args: &'a Value, key: &str) -> HermesResult<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| HermesError::Validation(format!("'{key}' must be a non-empty string")))
+}
+
+fn required_text<'a>(args: &'a Value, key: &str, maximum: usize) -> HermesResult<&'a str> {
+    let value = args
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| HermesError::Validation(format!("'{key}' must be a string")))?;
+    required_text_value(value, key, maximum)
+}
+
+fn required_text_value<'a>(value: &'a str, key: &str, maximum: usize) -> HermesResult<&'a str> {
+    if value.is_empty() {
+        return Err(HermesError::Validation(format!(
+            "'{key}' must not be empty"
+        )));
+    }
+    if value.len() > maximum {
+        return Err(HermesError::Validation(format!(
+            "'{key}' exceeds {maximum} bytes"
+        )));
+    }
+    Ok(value)
+}
+
+fn tab_name(args: &Value) -> HermesResult<String> {
+    match args.get("tab") {
+        None | Some(Value::Null) => Ok(DEFAULT_TAB.to_owned()),
+        Some(Value::String(tab)) if !tab.trim().is_empty() => Ok(tab.trim().to_owned()),
+        Some(_) => Err(HermesError::Validation(
+            "'tab' must be a non-empty string".to_owned(),
+        )),
+    }
+}
+
+fn optional_bool(args: &Value, key: &str) -> HermesResult<Option<bool>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(HermesError::Validation(format!(
+            "'{key}' must be a boolean"
+        ))),
+    }
+}
+
+fn optional_usize(args: &Value, key: &str) -> HermesResult<Option<usize>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(value)) => {
+            let value = value.as_u64().ok_or_else(|| {
+                HermesError::Validation(format!("'{key}' must be a non-negative integer"))
+            })?;
+            let value = usize::try_from(value).map_err(|_| {
+                HermesError::Validation(format!("'{key}' exceeds this platform's size limit"))
+            })?;
+            Ok(Some(value))
+        }
+        Some(_) => Err(HermesError::Validation(format!(
+            "'{key}' must be a non-negative integer"
+        ))),
+    }
+}
+
+fn required_f64(args: &Value, key: &str) -> HermesResult<f64> {
+    let value = args
+        .get(key)
+        .and_then(Value::as_f64)
+        .ok_or_else(|| HermesError::Validation(format!("'{key}' must be a finite number")))?;
+    ensure_finite(value, key)?;
+    Ok(value)
+}
+
+fn optional_f64(args: &Value, key: &str) -> HermesResult<Option<f64>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => required_f64(args, key).map(Some),
+    }
+}
+
+fn ensure_finite(value: f64, key: &str) -> HermesResult<()> {
+    if value.is_finite() {
+        return Ok(());
+    }
+    Err(HermesError::Validation(format!("'{key}' must be finite")))
+}
+
+fn ensure_finite_coordinate(value: f64, key: &str) -> HermesResult<()> {
+    ensure_finite(value, key)?;
+    if value < 0.0 {
+        return Err(HermesError::Validation(format!(
+            "'{key}' must be non-negative"
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_in_viewport(viewport: Viewport, x: f64, y: f64) -> HermesResult<()> {
+    ensure_finite_coordinate(x, "x")?;
+    ensure_finite_coordinate(y, "y")?;
+    if viewport.contains(x, y) {
+        return Ok(());
+    }
+    Err(HermesError::Validation(format!(
+        "coordinates ({x}, {y}) are outside viewport {}x{}",
+        viewport.width, viewport.height
+    )))
+}
+
+fn validate_scroll_deltas(delta_x: f64, delta_y: f64) -> HermesResult<()> {
+    ensure_finite(delta_x, "delta_x")?;
+    ensure_finite(delta_y, "delta_y")?;
+    if delta_x.abs() > MAX_SCROLL_DELTA || delta_y.abs() > MAX_SCROLL_DELTA {
+        return Err(HermesError::Validation(format!(
+            "scroll deltas must be between -{MAX_SCROLL_DELTA} and {MAX_SCROLL_DELTA}"
+        )));
+    }
+    if delta_x == 0.0 && delta_y == 0.0 {
+        return Err(HermesError::Validation(
+            "at least one scroll delta must be non-zero".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_contract_exposes_every_action() {
+        let tool = BrowserTool::new(
+            Arc::new(BrowserSessionManager::default()),
+            BrowserUrlPolicy::new(),
+        );
+        assert_eq!(tool.name(), "browser");
+        assert_eq!(tool.toolset(), "browser");
+        let schema = tool.parameters_schema();
+        assert_eq!(
+            schema["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap()
+                .len(),
+            9
+        );
+        assert_eq!(schema["additionalProperties"], false);
+    }
+
+    #[test]
+    fn bounded_helpers_reject_invalid_coordinates_keys_and_fields() {
+        let viewport = Viewport::new(100, 50).unwrap();
+        assert!(ensure_in_viewport(viewport, 99.0, 49.0).is_ok());
+        assert!(ensure_in_viewport(viewport, 100.0, 0.0).is_err());
+        assert!(validate_scroll_deltas(0.0, 0.0).is_err());
+        assert!(validate_scroll_deltas(0.0, 120.0).is_ok());
+        assert!(KeyStroke::parse("Enter").is_ok());
+        assert!(KeyStroke::parse("Ctrl+L").is_err());
+        assert!(ensure_fields(&json!({"action": "tabs", "typo": true}), &["action"]).is_err());
+    }
+}

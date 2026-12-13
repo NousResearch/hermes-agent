@@ -943,7 +943,7 @@ function resolveFavoriteRows(
     const favorites = new Set(keys)
 
     return providers.flatMap(provider =>
-      collapseModelFamilies(provider.models ?? [])
+      collapseModelFamilies(provider)
         .filter(family => favorites.has(favoriteModelKey(provider.slug, family.id)))
         .map(family => ({ family, provider }))
     )
@@ -952,7 +952,7 @@ function resolveFavoriteRows(
   const byKey = new Map<string, FavoriteRow>()
 
   for (const provider of providers) {
-    for (const family of collapseModelFamilies(provider.models ?? [])) {
+    for (const family of collapseModelFamilies(provider)) {
       byKey.set(favoriteModelKey(provider.slug, family.id), { family, provider })
     }
   }
@@ -1396,7 +1396,7 @@ function groupModels(
   const groups: ProviderGroup[] = []
 
   for (const provider of providers) {
-    let allFamilies = collapseModelFamilies(provider.models ?? [])
+    let allFamilies = collapseModelFamilies(provider)
 
     // Keep the OpenRouter/custom fallback (#57534), but don't synthesize
     // Codex choices the backend omitted. The composer still shows the current model.

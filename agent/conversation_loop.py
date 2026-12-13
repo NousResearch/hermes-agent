@@ -307,14 +307,23 @@ def _continuation_overlap_length(previous: str, continuation: str) -> int:
 
 
 def _join_truncated_parts(parts: list[tuple[str, bool]]) -> str:
-    """Join continuation fragments, deduping only interrupted-stream seams."""
+    """Join continuation fragments, deduping only interrupted-stream seams.
+
+    For output-limit cuts (``is_partial_stub=False``) the model resumes exactly at the
+    cut point, so no separator is inserted — inserting one would corrupt mid-token text
+    such as a JSON string value.  For stream-interrupt stubs (``is_partial_stub=True``)
+    the model re-enters at a natural word boundary after the overlap is removed, so a
+    newline separator is still appropriate.
+    """
     joined = ""
     previous_was_partial_stub = False
     for part, is_partial_stub in parts:
         if previous_was_partial_stub and joined and part:
             # Overlap can't exceed len(part): scan only that tail of ``joined``.
             part = part[_continuation_overlap_length(joined[-len(part):], part):]
-        if joined and not joined[-1].isspace() and part and not part[0].isspace():
+        if (previous_was_partial_stub
+                and joined and not joined[-1].isspace()
+                and part and not part[0].isspace()):
             joined += "\n"
         joined += part
         previous_was_partial_stub = is_partial_stub

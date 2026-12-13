@@ -1,16 +1,17 @@
 name: hermes-toolbox
 title: Hermes Toolbox
 repo: https://github.com/medking82/hermes-toolbox
-sha: 58d9fe2718da4d86b72d514bb72cfba7a51f6c6c
+sha: 64a8bb249ec21a9a2319f17704595c437766835d
 version: "2.0.0-beta.1"
 requires_hermes: ">=1.0.3"
 maintainer: medking82
 tier: community
 category: desktop
 description: Suggest follow-up prompts below the composer, request a second opinion, and measure input latency in a test field.
+image: https://raw.githubusercontent.com/medking82/hermes-toolbox/64a8bb249ec21a9a2319f17704595c437766835d/docs/hero.jpg
 screenshots:
-  - https://raw.githubusercontent.com/medking82/hermes-toolbox/58d9fe2718da4d86b72d514bb72cfba7a51f6c6c/docs/strip.png
-  - https://raw.githubusercontent.com/medking82/hermes-toolbox/58d9fe2718da4d86b72d514bb72cfba7a51f6c6c/docs/toolbox.png
+  - https://raw.githubusercontent.com/medking82/hermes-toolbox/64a8bb249ec21a9a2319f17704595c437766835d/docs/strip.png
+  - https://raw.githubusercontent.com/medking82/hermes-toolbox/64a8bb249ec21a9a2319f17704595c437766835d/docs/toolbox.png
 known_issues:
   - "Beta for the local default Desktop profile only. Optional AI can send reply excerpts or advisor inputs to a configured provider and may incur charges."
 capabilities:

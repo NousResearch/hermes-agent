@@ -10,7 +10,12 @@ product workspaces. Installing Hermes does not install the docs toolchain.
 
 ## Local development
 
-Use Node.js 26 and npm 11.17 or later. From the repository root, run:
+Use Node.js 26 and npm 11.17 or later. Set `NEXT_PUBLIC_ALGOLIA_APP_ID` and
+`NEXT_PUBLIC_ALGOLIA_SEARCH_KEY` in your environment or `apps/docs/.env.local`
+before starting the server or building. Use a search-only key. Both values
+are public in the browser and at `/docs/search-config.json`.
+
+From the repository root, run:
 
 ```sh
 cd apps/docs
@@ -77,15 +82,14 @@ tables instead of ASCII box diagrams.
 
 ## Search verification
 
-Run `npm run search:sync -- --dry-run` to build the bilingual Fumadocs index
-without contacting Algolia. The search page and dialog filter by locale.
-They use the existing DocSearch index until a separate Fumadocs index is ready.
+The search page and dialog query `hermes-docs-fumadocs-v1` with a locale
+filter. Run `npm run search:sync -- --dry-run` to build the index without
+contacting Algolia. The pinned Pages site retains its own DocSearch setup.
 
-For a preview of the new index, set `NEXT_PUBLIC_DOCS_SEARCH=fumadocs`,
-`NEXT_PUBLIC_ALGOLIA_APP_ID` and `NEXT_PUBLIC_ALGOLIA_SEARCH_KEY` before the
-build. Use a search-only key. Run `node scripts/check-live-search.mjs --fumadocs`
-with `DOCS_URL` set to the preview's `/docs` URL and `PLAYWRIGHT_DIR` set to
-the directory with Playwright and Chromium. Omit `--fumadocs` for DocSearch.
+Run `node scripts/check-live-search.mjs` to check the deployed index, both
+search interfaces and section links in English and Simplified Chinese. Set
+`PLAYWRIGHT_DIR` to the directory with Playwright and Chromium. To check a
+preview, set `DOCS_URL` to its `/docs` URL. Use `--no-browser` for API checks only.
 
 ## Publishing and compatibility
 

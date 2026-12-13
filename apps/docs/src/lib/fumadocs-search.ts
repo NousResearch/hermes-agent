@@ -1,8 +1,8 @@
-import { liteClient, type LiteClient } from 'algoliasearch/lite';
+import type { LiteClient } from 'algoliasearch/lite';
 import type { BaseIndex } from 'fumadocs-core/search/algolia';
 import type { AlgoliaOptions } from 'fumadocs-core/search/client';
 import { z } from 'zod';
-import { FUMADOCS_INDEX, SEARCH_HITS_PER_PAGE, transformResultUrl } from './search.ts';
+import { FUMADOCS_INDEX, transformResultUrl } from './search.ts';
 import { localizedHref, SITE_URL, splitLocalePath, type Locale } from './urls.ts';
 
 const pagination = z.object({ page: z.int().nonnegative(), nbPages: z.int().nonnegative(), nbHits: z.int().nonnegative() });
@@ -16,7 +16,7 @@ export function createDocsSearch(client: LiteClient) {
   async function request(query: string, locale: Locale, page: number, distinct: number) {
     const { results: [result] } = await client.searchForHits<BaseIndex>({
       requests: [{
-        indexName, query, page, distinct, hitsPerPage: SEARCH_HITS_PER_PAGE,
+        indexName, query, page, distinct, hitsPerPage: 20,
         facetFilters: [`tag:${locale}`], attributesToHighlight: [],
       }],
     });
@@ -48,20 +48,10 @@ export function createDocsSearch(client: LiteClient) {
       const hits = result.hits.map((hit) => ({
         id: hit.objectID,
         href: hit.section_id ? `${hit.url}#${hit.section_id}` : hit.url,
-        title: [{ text: hit.section || hit.title, marked: false }],
-        breadcrumb: hit.section && hit.section !== hit.title ? [hit.title] : [],
+        title: hit.section || hit.title,
+        breadcrumb: hit.section && hit.section !== hit.title ? hit.title : null,
       }));
       return { ...pagination.parse(result), hits };
     },
   };
 }
-
-function configuredSearch() {
-  if (process.env.NEXT_PUBLIC_DOCS_SEARCH !== 'fumadocs') return null;
-  const appId = process.env.NEXT_PUBLIC_ALGOLIA_APP_ID?.trim();
-  const key = process.env.NEXT_PUBLIC_ALGOLIA_SEARCH_KEY?.trim();
-  if (!appId || !key) throw new Error('Fumadocs search requires a public app ID and search-only key');
-  return createDocsSearch(liteClient(appId, key));
-}
-
-export const fumadocsSearch = configuredSearch();

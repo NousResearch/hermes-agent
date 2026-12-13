@@ -14,8 +14,6 @@
     "lint:diagrams": "ascii-guard lint --exclude-code-blocks content/en"
   },
   "dependencies": {
-    "@docsearch/css": "5.1.2",
-    "@docsearch/react": "5.1.2",
     "@fumadocs/language": "0.2.13",
     "@mdx-js/react": "3.1.1",
     "@mermaid-js/layout-elk": "0.1.9",

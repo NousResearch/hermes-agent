@@ -65,6 +65,10 @@ jobs:
         working-directory: apps/docs
 
       - name: Build the Next.js docs server
+        # The CI build never queries Algolia or deploys its client bundle.
+        env:
+          NEXT_PUBLIC_ALGOLIA_APP_ID: TESTAPP
+          NEXT_PUBLIC_ALGOLIA_SEARCH_KEY: fixture
         run: just docs-build
 
       - name: Check that translated section links name real anchors

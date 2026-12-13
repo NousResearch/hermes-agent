@@ -3,14 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { buttonVariants } from 'fumadocs-ui/components/ui/button';
-import config from '../../public/search-config.json';
-import {
-  algoliaSearch,
-  resultBreadcrumb,
-  resultTitle,
-  transformResultUrl,
-} from '@/lib/search';
-import { fumadocsSearch } from '@/lib/fumadocs-search';
+import { fumadocsSearch } from '@/lib/search-client';
 import { splitLocalePath, type Locale } from '@/lib/urls';
 
 interface SearchCopy {
@@ -55,16 +48,6 @@ const COPY: Record<Locale, SearchCopy> = {
 
 type Status = 'idle' | 'loading' | 'error' | 'done';
 
-async function searchPage(query: string, locale: Locale, signal: AbortSignal, page = 0) {
-  if (fumadocsSearch) return fumadocsSearch.page(query, locale, page);
-  const result = await algoliaSearch(config, query, locale, { page, signal });
-  const hits = result.hits.flatMap((hit) => {
-    const href = transformResultUrl(hit.url);
-    return href ? [{ id: hit.objectID ?? hit.url, href, title: resultTitle(hit), breadcrumb: resultBreadcrumb(hit) }] : [];
-  });
-  return { ...result, hits };
-}
-
 /** Where a hit lives in the docs, for a muted URL line under each result. */
 function resultPath(url: string): string {
   return splitLocalePath(url).path;
@@ -79,7 +62,7 @@ export function SearchPage({ locale }: { locale: Locale }) {
 
   const [inputValue, setInputValue] = useState(qParam);
   const [status, setStatus] = useState<Status>(qParam ? 'loading' : 'idle');
-  const [hits, setHits] = useState<Awaited<ReturnType<typeof searchPage>>['hits']>([]);
+  const [hits, setHits] = useState<Awaited<ReturnType<typeof fumadocsSearch.page>>['hits']>([]);
   const [nbHits, setNbHits] = useState(0);
   const [page, setPage] = useState(0);
   const [nbPages, setNbPages] = useState(1);
@@ -126,7 +109,7 @@ export function SearchPage({ locale }: { locale: Locale }) {
     }
     const controller = new AbortController();
     setStatus('loading');
-    searchPage(query, locale, controller.signal)
+    fumadocsSearch.page(query, locale, 0)
       .then((result) => {
         if (controller.signal.aborted) return;
         setHits(result.hits);
@@ -155,7 +138,7 @@ export function SearchPage({ locale }: { locale: Locale }) {
     setAppending(true);
     setAppendError(false);
     try {
-      const result = await searchPage(query, locale, controller.signal, nextPage);
+      const result = await fumadocsSearch.page(query, locale, nextPage);
       if (controller.signal.aborted) return;
       setHits((current) => [...current, ...result.hits]);
       setPage(result.page);
@@ -181,7 +164,7 @@ export function SearchPage({ locale }: { locale: Locale }) {
 
   return (
     <div className="mt-6">
-      <form onSubmit={submit} role="search" data-search-provider={fumadocsSearch ? 'fumadocs' : 'docsearch'}>
+      <form onSubmit={submit} role="search" data-search-provider="fumadocs">
         <div className="flex flex-col gap-2 sm:flex-row">
           <label htmlFor="docs-search-input" className="sr-only">
             {copy.label}
@@ -233,20 +216,8 @@ export function SearchPage({ locale }: { locale: Locale }) {
                   href={href}
                   className="block rounded-lg border border-fd-border p-4 transition-colors hover:bg-fd-accent hover:transition-none"
                 >
-                  {breadcrumb.length > 0 && (
-                    <span className="block text-xs text-fd-muted-foreground">{breadcrumb.join(' › ')}</span>
-                  )}
-                  <span className="block font-medium text-fd-foreground">
-                    {title.map((segment, index) =>
-                      segment.marked ? (
-                        <mark key={index} className="bg-transparent font-semibold text-fd-primary">
-                          {segment.text}
-                        </mark>
-                      ) : (
-                        <span key={index}>{segment.text}</span>
-                      ),
-                    )}
-                  </span>
+                  {breadcrumb && <span className="block text-xs text-fd-muted-foreground">{breadcrumb}</span>}
+                  <span className="block font-medium text-fd-foreground">{title}</span>
                   <span className="mt-1 block truncate text-sm text-fd-muted-foreground">{resultPath(href)}</span>
                 </a>
               </li>

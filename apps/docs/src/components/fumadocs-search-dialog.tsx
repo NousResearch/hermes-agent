@@ -1,13 +1,16 @@
-import { useAlgoliaSearch, type AlgoliaOptions } from 'fumadocs-core/search/client';
+import { useI18n } from 'fumadocs-ui/contexts/i18n';
+import { fumadocsSearch } from '@/lib/search-client';
+import { useAlgoliaSearch } from 'fumadocs-core/search/client';
 import {
   SearchDialog, SearchDialogClose, SearchDialogContent, SearchDialogFooter,
   SearchDialogHeader, SearchDialogIcon, SearchDialogInput, SearchDialogList,
   SearchDialogOverlay, type SharedProps,
 } from 'fumadocs-ui/components/dialog/search';
 
-export default function FumadocsDialog({ searchOptions, ...props }: SharedProps & { searchOptions: AlgoliaOptions }) {
-  const search = useAlgoliaSearch(searchOptions);
-  const chinese = searchOptions.locale === 'zh-Hans';
+export default function FumadocsDialog(props: SharedProps) {
+  const { locale } = useI18n();
+  const chinese = locale === 'zh-Hans';
+  const search = useAlgoliaSearch(fumadocsSearch.dialog(chinese ? 'zh-Hans' : 'en'));
   return (
     <SearchDialog {...props} {...search}>
       <SearchDialogOverlay />

@@ -67,7 +67,7 @@ Field notes:
 | Network failure, no cache | Silent fallback to in-repo snapshot |
 | Manifest fails schema validation | Treated as unreachable |
 
-Cache location: `~/.hermes/cache/model_catalog.json`, with the ETag and last-confirmed time in `model_catalog.validator.json` beside it.
+Cache location: `~/.hermes/cache/model_catalog.json` (it also stores the ETag it was served with), with the time of the last `304` in `model_catalog.confirmed.json` beside it.
 
 ### Per-provider model lists in the GUI picker
 

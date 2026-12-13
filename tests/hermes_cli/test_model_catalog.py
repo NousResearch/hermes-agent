@@ -440,7 +440,7 @@ class TestSeedFromCheckout:
                 encoding="utf-8",
             )
         assert model_catalog.seed_cache_from_checkout(tmp_path) is True
-        seeded = model_catalog._read_disk_cache()[0]
+        seeded = model_catalog._read_disk_cache().body
         assert seeded["metadata"]["source"] == "new", "the legacy copy won over the docs app's"
 
     def test_seeds_from_the_legacy_copy_when_the_new_one_is_absent(self, isolated_home, tmp_path):
@@ -449,7 +449,7 @@ class TestSeedFromCheckout:
         legacy.mkdir(parents=True)
         (legacy / "model-catalog.json").write_text(json.dumps(_valid_manifest()), encoding="utf-8")
         assert model_catalog.seed_cache_from_checkout(tmp_path) is True
-        assert model_catalog._read_disk_cache()[0] is not None
+        assert model_catalog._read_disk_cache() is not None
 
     def test_returns_false_when_no_manifest_validates(self, isolated_home, tmp_path):
         from hermes_cli import model_catalog
@@ -457,7 +457,7 @@ class TestSeedFromCheckout:
         bad.mkdir(parents=True)
         (bad / "model-catalog.json").write_text('{"version": 99}', encoding="utf-8")
         assert model_catalog.seed_cache_from_checkout(tmp_path) is False
-        assert model_catalog._read_disk_cache()[0] is None
+        assert model_catalog._read_disk_cache() is None
 
 
 class TestProviderOverride:

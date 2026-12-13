@@ -150,6 +150,17 @@ interface RedesignAboutProps {
   version: DesktopVersionInfo | null
 }
 
+/** The saved machines About lists under Machines. The window's own machine keeps its live row (with
+ *  its Check for updates) in the Version card and leaves this list, but only when a Version card row
+ *  stands for it: a Cloud window's machine has none, so it keeps its row here. */
+function useOtherMachines(remote: boolean, showBackend: boolean) {
+  const registry = useStore($connectionsRegistry)
+  const windowMachine = useWindowMachineId() ?? (remote ? null : LOCAL_CONNECTION_ID)
+  const windowMachineShown = showBackend || !remote
+
+  return registry?.connections.filter(connection => !windowMachineShown || connection.id !== windowMachine) ?? []
+}
+
 /** About & Updates (856:6778): one Version card naming this app, this computer's agent or the
  *  connected machine, and the update channel; build details under Advanced, then uninstall.
  *  Applying an update still runs in the updates overlay. */
@@ -166,11 +177,7 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
   const showDetails = Boolean(
     version && hasVersionDetailRows(version, { channel: Boolean(track), showVersions: false })
   )
-  // The window's own machine keeps its live row (with its Check for updates) in the Version card;
-  // every other saved machine gets one row with the version its own backend reports.
-  const registry = useStore($connectionsRegistry)
-  const windowMachine = useWindowMachineId() ?? (remote ? null : LOCAL_CONNECTION_ID)
-  const others = registry?.connections.filter(connection => connection.id !== windowMachine) ?? []
+  const others = useOtherMachines(remote, showBackend)
 
   return (
     <SettingsContent>

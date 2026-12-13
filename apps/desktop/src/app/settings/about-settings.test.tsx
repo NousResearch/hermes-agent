@@ -415,6 +415,28 @@ describe('AboutSettings', (): void => {
       $connectionsRegistry.set(null)
     })
 
+    it('keeps a Hermes Cloud window’s own machine in the Machines list, since no Version row stands for it', () => {
+      $connection.set({
+        ...connection('remote'),
+        baseUrl: 'https://lab.agents.nousresearch.com',
+        connectionId: 'lab',
+        remoteKind: 'cloud'
+      })
+      $connectionsRegistry.set({
+        connections: [
+          { id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false },
+          { id: 'lab', kind: 'cloud', label: 'Lab', tokenPreview: null, tokenSet: true, url: 'https://lab.agents.nousresearch.com' }
+        ],
+        primary: 'local',
+        version: 2
+      } as never)
+      render(<AboutSettings />)
+
+      const machines = screen.getByRole('heading', { name: 'Machines' }).closest('section')!
+      expect(within(machines).getByText('Lab')).toBeTruthy()
+      $connectionsRegistry.set(null)
+    })
+
     it('surfaces backend version and track in the redesign Machine row without misreporting target release as installed version', (): void => {
       $connection.set(connection('remote'))
       $backendUpdateStatus.set({

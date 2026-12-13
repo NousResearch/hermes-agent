@@ -19,9 +19,21 @@ vi.mock('@/store/notifications', () => ({
 
 // Each machine answers its own version check: `behind` has an update waiting, `current` is up to
 // date, `dark` refuses, and `hung` never answers at all.
+// `raced` answers the user's check only when the test releases it; a background check of it fails.
+let releaseRaced: () => void = () => undefined
+const racedAsked = vi.fn()
+
 vi.mock('@/api/system', () => ({
-  checkHermesUpdate: (_force: boolean, owner: { connectionId: string }) =>
-    owner.connectionId === 'hung'
+  checkHermesUpdate: (_force: boolean, owner: { connectionId: string }, contact: { passive?: boolean } = {}) =>
+    owner.connectionId === 'raced'
+      ? contact.passive
+        ? Promise.reject(new Error('ECONNREFUSED'))
+        : new Promise(resolve => {
+            racedAsked()
+            releaseRaced = () =>
+              resolve({ behind: 2, can_apply: true, current_version: '1.0.2', install_method: 'git', update_available: true })
+          })
+      : owner.connectionId === 'hung'
       ? new Promise(() => undefined)
       : owner.connectionId === 'dark'
       ? Promise.reject(new Error('ECONNREFUSED'))
@@ -35,6 +47,7 @@ vi.mock('@/api/system', () => ({
 }))
 
 const { applyEverythingUpdate } = await import('@/store/updates')
+const { refreshMachineVersion } = await import('@/store/machine-versions')
 
 function desktopWith(updateAll: ReturnType<typeof vi.fn>, ids: string[]): void {
   Object.defineProperty(window, 'hermesDesktop', {
@@ -86,6 +99,23 @@ it('update everything updates only the machines that are behind: up to date skip
     expect.objectContaining({ message: 'Couldn’t check, so it is left as is', title: 'dark' })
   )
 }, 15_000)
+
+it("acts on the user's own check even when a newer background check of that machine failed meanwhile", async () => {
+  const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+
+  desktopWith(updateAll, ['local', 'raced'])
+  const done = applyEverythingUpdate()
+
+  await vi.waitFor(() => expect(racedAsked).toHaveBeenCalled(), { timeout: 10_000 })
+  // The machine's socket opens mid-check: a background probe of it starts and fails.
+  await refreshMachineVersion({ id: 'raced', kind: 'remote', label: 'raced' } as never)
+  releaseRaced()
+  await done
+
+  expect((updateAll.mock.calls[0]?.[0] as { onlyTargets?: { id: string }[] })?.onlyTargets).toEqual([
+    expect.objectContaining({ id: 'raced' })
+  ])
+}, 20_000)
 
 it('a machine that never answers does not hold up the update of one that is behind', async () => {
   const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })

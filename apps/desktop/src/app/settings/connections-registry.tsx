@@ -23,7 +23,7 @@ import { Globe, Loader2, Plus, RefreshCw, SearchIcon } from '@/lib/icons'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId, setConnectionsRegistry } from '@/store/connections'
 import { refreshFleetRoster } from '@/store/fleet-roster'
-import { $machineVersions, recheckAfterUpdate, refreshMachineVersions, updateAllPlan } from '@/store/machine-versions'
+import { recheckAfterUpdate, refreshMachineVersions, updateAllPlan } from '@/store/machine-versions'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -597,8 +597,9 @@ export function ConnectionsRegistrySection({
     // Each machine is asked for its version right before the dialog draws, so the plan is what
     // each backend says now, not what it said when the page opened.
     setUpdatingAll(true)
-    await refreshMachineVersions({ interactive: true }).finally(() => setUpdatingAll(false))
-    const plan = updateAllPlan(registry?.connections ?? [], $machineVersions.get())
+    // The plan reads these answers, not the shared cache a newer background probe may own.
+    const answers = await refreshMachineVersions({ interactive: true }).finally(() => setUpdatingAll(false))
+    const plan = updateAllPlan(registry?.connections ?? [], answers)
     const planCopy = machinePlanCopy(locale, redesign, s)
 
     if (plan.run.length === 0) {

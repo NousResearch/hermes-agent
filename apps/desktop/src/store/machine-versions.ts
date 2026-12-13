@@ -184,11 +184,17 @@ export async function refreshMachineVersion(
   probes.set(row.id, { generation, settled: pending.catch(() => undefined), target })
   const result = await pending
 
-  if (probes.get(row.id)?.generation === generation && stillLeadsTo(row.id, target)) {
+  // An answer for where the row led before an edit is not this machine's.
+  if (!stillLeadsTo(row.id, target)) {
+    return { state: 'unknown' }
+  }
+
+  if (probes.get(row.id)?.generation === generation) {
     publish(row, result, target, Boolean(options.interactive))
   }
 
-  return result
+  // The caller acts on this answer itself: a newer background probe may own the shared entry.
+  return row.kind === 'local' ? withClientUpdater(result, clientUpdater?.get() ?? null) : result
 }
 
 // A machine restarts after its update; ask it again once it has had time to come back.
@@ -204,11 +210,14 @@ export function recheckAfterUpdate(rows: readonly DesktopRegistryConnection[]): 
   }, RECHECK_AFTER_UPDATE_MS)
 }
 
-/** Probe every saved machine at once; each lands on its own. */
-export function refreshMachineVersions(options: ProbeOptions = {}): Promise<MachineVersion[]> {
+/** Probe every saved machine at once; each lands on its own. Resolves to each machine's answer, by id. */
+export async function refreshMachineVersions(
+  options: ProbeOptions = {}
+): Promise<Partial<Record<string, MachineVersion>>> {
   const rows = $connectionsRegistry.get()?.connections ?? []
+  const answers = await Promise.all(rows.map(row => refreshMachineVersion(row, options)))
 
-  return Promise.all(rows.map(row => refreshMachineVersion(row, options)))
+  return Object.fromEntries(rows.map((row, index) => [row.id, answers[index]]))
 }
 
 const registryShape = (rows: readonly DesktopRegistryConnection[]) =>

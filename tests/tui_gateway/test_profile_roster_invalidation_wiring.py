@@ -79,8 +79,17 @@ def _inline_spawn_context_thread(target, *, name, daemon=True, args=(), kwargs=N
 def _stub_prompt_turn(mod, tmp_path, monkeypatch) -> None:
     """Run ``_run_prompt_submit``'s turn body on the calling thread: the prompt
     seam spawns inline, and the interactive plumbing goes away."""
-    monkeypatch.setattr(
-        "agent.memory_provider.spawn_context_thread", _inline_spawn_context_thread)
+    import agent.memory_provider as _memory_provider
+
+    # Bind the MODULE OBJECT the SUT imports; never a dotted-string target. In a
+    # fresh process the compat Finder (installed at sys.meta_path[0]) hands the
+    # string form's import_module an alias object that the SUT's call-time
+    # ``from agent.memory_provider import spawn_context_thread`` (session_lifecycle)
+    # does not share — the write lands nowhere the SUT reads, the turn spawns a
+    # REAL thread, and the assertions race its settle thread. It only "worked"
+    # once an earlier test had warmed the alias: order luck, not hermeticity
+    # (t_b38f0229 round-1 blocker; probe receipts on the card).
+    monkeypatch.setattr(_memory_provider, "spawn_context_thread", _inline_spawn_context_thread)
     monkeypatch.setattr(mod, "_wire_callbacks", lambda sid: None)
     monkeypatch.setattr(mod, "_sync_agent_model_with_config", lambda sid, session: None)
     monkeypatch.setattr(mod, "_session_cwd", lambda session: str(tmp_path))

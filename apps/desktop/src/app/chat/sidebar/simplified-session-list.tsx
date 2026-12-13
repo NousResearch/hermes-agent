@@ -104,6 +104,9 @@ export interface SessionListCap {
   /** Older chats the backend has not sent yet: the agent pages them in once its loaded ones are all
    *  shown, so paging lives inside the expanded agent that owns it (HADESK-268). */
   loadMore?: { loading: boolean; onLoad: () => void }
+  /** A project's compact preview: Show more counts the folded chats and Load more stays next to it
+   *  instead of waiting for the list to be fully revealed. */
+  projectPreview?: boolean
 }
 interface SessionFoldState {
   shown: PortalBranchCluster[]
@@ -191,26 +194,26 @@ function SessionFoldBar({
       data-expanded={fold.isExpanded ? 'true' : undefined}
       data-slot="portal-session-more-row"
     >
-      {fold.hiddenCount > 0 ? (
+      {fold.hiddenCount > 0 && (
         <RowButton
           aria-expanded={fold.isExpanded}
           className="portal-session-more"
           onClick={cap.onShowMore ?? cap.onToggle}
         >
           {t.simplifiedAgents.showMoreChats}
+          {cap.projectPreview ? ` (${fold.hiddenCount})` : ''}
         </RowButton>
-      ) : (
-        cap.loadMore && (
-          <RowButton
-            aria-busy={cap.loadMore.loading || undefined}
-            className="portal-session-more"
-            data-load-more=""
-            disabled={cap.loadMore.loading}
-            onClick={cap.loadMore.onLoad}
-          >
-            {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
-          </RowButton>
-        )
+      )}
+      {cap.loadMore && (fold.hiddenCount === 0 || cap.projectPreview) && (
+        <RowButton
+          aria-busy={cap.loadMore.loading || undefined}
+          className="portal-session-more"
+          data-load-more=""
+          disabled={cap.loadMore.loading}
+          onClick={cap.loadMore.onLoad}
+        >
+          {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
+        </RowButton>
       )}
       {fold.collapsible && (
         <RowButton
@@ -536,6 +539,9 @@ interface SessionRowProps extends Omit<
   branchDepth?: number
   /** True when this parent row was pulled in solely as context for a search-matched branch. */
   searchContextParent?: boolean
+  /** Project previews drop the redundant `main` lane pill once several rows share it; the
+   *  accessible name keeps naming the lane. */
+  hideMainBranchPill?: boolean
 }
 
 const MOVE_STEP: Record<string, -1 | 1> = { ArrowUp: -1, ArrowDown: 1 }
@@ -544,6 +550,13 @@ const MOVE_STEP: Record<string, -1 | 1> = { ArrowUp: -1, ArrowDown: 1 }
 const MAX_BRANCH_INDENT_DEPTH = 4
 
 const branchDepthAttr = (depth?: number) => (depth ? Math.min(depth, MAX_BRANCH_INDENT_DEPTH) : undefined)
+
+/** The branch pill shows for any tagged row except a compact project preview's redundant `main`
+ *  lane; the accessible name keeps naming the lane either way. A type guard so the JSX below stays
+ *  inside the row component's complexity budget. */
+function showBranchPill(tag: PortalWorktreeTag | undefined, hideMain?: boolean): tag is PortalWorktreeTag {
+  return Boolean(tag && !(hideMain && tag.branchLabel === 'main'))
+}
 
 /** Room a chat's … menu needs beside its button: English's ~224px menu, longer locales' labels,
  *  the 6px offset and the viewport's edge, as the machine row's dropdown budgets it. */
@@ -829,7 +842,7 @@ function StoredSessionRow({
         <BranchArrow branchParent={branchParent} />
         {popoverEligible ? titleSpan : <OverflowTip label={title}>{titleSpan}</OverflowTip>}
       </RowButton>
-      {branchTag && (
+      {showBranchPill(branchTag, props.hideMainBranchPill) && (
         <Tip
           hoverable
           label={displayPath(branchTag.worktreePath)}
@@ -1168,6 +1181,13 @@ export function SimplifiedSessionList({
   const { shown } = fold
   const reorder = props.searching ? undefined : onReorder
 
+  // A compact project preview repeats the same `main` lane pill on rows across a multi-repo
+  // project: once two or more rows carry it, the pill is noise and only the accessible name
+  // keeps naming the lane.
+  const hideMainBranchPill =
+    Boolean(cap?.projectPreview) &&
+    sessions.filter(row => props.branchTags?.get(row.id)?.branchLabel === 'main').length >= 2
+
   // Rows past the cap and in the other partition keep their places: only the moved ones trade slots.
   const clusterByParentKey = new Map(orderedClusters.map(cluster => [sessionRowKey(cluster.parent), cluster]))
   const byKey = new Map(orderedClusters.flatMap(cluster => clusterRows(cluster).map(row => [sessionRowKey(row), row])))
@@ -1248,6 +1268,7 @@ export function SimplifiedSessionList({
       const parentRow = (
         <Row
           {...props}
+          hideMainBranchPill={hideMainBranchPill}
           key={parentKey}
           now={now}
           onMove={
@@ -1283,6 +1304,7 @@ export function SimplifiedSessionList({
                 {...props}
                 branchDepth={cluster.nesting.get(branch.id)?.depth}
                 branchParent={cluster.nesting.get(branch.id)?.parent ?? cluster.parent}
+                hideMainBranchPill={hideMainBranchPill}
                 key={sessionRowKey(branch)}
                 now={now}
                 row={branch}

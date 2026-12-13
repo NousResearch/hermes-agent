@@ -76,7 +76,7 @@ import { AGENT_CHAT_CAP, AGENT_CHAT_STEP, computeAgentChatLimits, computeShowMor
 import { arrangeAgentChats } from './agent-chat-order'
 import { bucketAgentSessions } from './agent-session-buckets'
 import { CreateAccountCard } from './create-account-card'
-import { PortalAgentProjects } from './portal-agent-projects'
+import { PortalAgentProjects, type ProjectChatPaging } from './portal-agent-projects'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
 import { countPortalTopLevelClusters } from './portal-branch-groups'
 import { PortalCreateProjectDialog } from './portal-create-project-dialog'
@@ -103,6 +103,45 @@ function ownerBucketKey(connectionId: string | null | undefined, profile: string
 
 /** Shared empty list: a machine with no chats keeps one reference across renders. */
 const NO_SESSION_IDS: readonly string[] = []
+
+/** An open project's chats in the resting sidebar: the three most recent, with the rest behind the
+ *  list's own Show more / Load more fold bar. Searching or filtering stands the cap down so every
+ *  match lists. Backend Load older is wired into the cap (rather than a row of its own) so one
+ *  control chain pages and reveals: a click both pages older chats in and expands the preview,
+ *  so the rows it brought are visible instead of folded away. */
+function ProjectSessionPreview({
+  compact,
+  paging,
+  ...props
+}: ComponentProps<typeof FocusedSessionList> & { compact: boolean; paging?: ProjectChatPaging }) {
+  const [showAll, setShowAll] = useState(false)
+
+  return (
+    <FocusedSessionList
+      {...props}
+      cap={
+        compact
+          ? {
+              limit: 3,
+              loadMore:
+                paging?.hasMore && paging.onLoadOlder
+                  ? {
+                      loading: paging.loadingMore,
+                      onLoad: () => {
+                        setShowAll(true)
+                        paging.onLoadOlder?.()
+                      }
+                    }
+                  : undefined,
+              projectPreview: true,
+              showAll,
+              onToggle: () => setShowAll(value => !value)
+            }
+          : undefined
+      }
+    />
+  )
+}
 
 interface PortalSidebarListStatesProps {
   empty: boolean
@@ -855,6 +894,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     <PortalAgentProjects
                       agent={agent}
                       allAgentSessionIds={allAgentSessionIds}
+                      compactChats={!searching && !statusOrArchivedFiltering}
                       gatewayOpen={gatewayState === 'open'}
                       onNewSessionSplit={props.onNewSessionSplit}
                       owner={owner}
@@ -865,10 +905,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                       projectLoading={projectLoading}
                       projectLoadingMore={projectLoadingMore}
                       projects={agentProjects.projects}
-                      renderChats={(projectChats, worktreeTags) => (
-                        <FocusedSessionList
+                      renderChats={(projectChats, worktreeTags, paging) => (
+                        <ProjectSessionPreview
                           {...shared}
                           branchTags={worktreeTags}
+                          compact={!searching && !statusOrArchivedFiltering}
+                          paging={paging}
                           searching={searching}
                           sessions={projectChats}
                         />

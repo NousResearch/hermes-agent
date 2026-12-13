@@ -43,6 +43,7 @@ import {
   setSidebarOpen,
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
+import { $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
 import {
   $portalCarriedSessions,
   $portalDetachedSessionIds,
@@ -77,6 +78,7 @@ import {
 } from '@/store/session'
 import { resetSessionPinMirror } from '@/store/session-pin-sync'
 import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
+import { clearAllSessionStates } from '@/store/session-states'
 import { $sessionTiles } from '@/store/session-states'
 import { $sessionWindows } from '@/store/session-windows'
 import { $settingsScopeProfile } from '@/store/settings-scope'
@@ -86,6 +88,7 @@ import { deferred } from '@/test/deferred'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { AGENT_CHAT_CAP } from './portal/agent-chat-cap'
+import { compactProjectPreviewCases } from './portal/compact-project-preview.cases'
 import { PortalSidebar } from './portal/portal-sidebar'
 import { $sessionListPinDragging } from './reorderable-list'
 import { $simplifiedPinnedRows } from './use-simplified-pin-writes'
@@ -190,6 +193,9 @@ describe('Portal sidebar', () => {
     $portalCarriedSessions.set({})
     $portalDetachedSessionIds.set({})
     $portalNoProjectPreviewSessions.set({})
+    $portalAgentProjects.set({})
+    $portalProjectExpanded.set({})
+    clearAllSessionStates()
     resetDetachedPortalSessionHydration()
     $sidebarPinsOpen.set(true)
     $sidebarRecentsOpen.set(true)
@@ -221,6 +227,9 @@ describe('Portal sidebar', () => {
     setPortalPreferred(false)
     $sessions.set([])
     $archivedSessions.set([])
+    $portalAgentProjects.set({})
+    $portalProjectExpanded.set({})
+    clearAllSessionStates()
     $sidebarShowArchived.set(false)
     $sessionTiles.set([])
     $apiRequestScope.set({ connectionId: null, profile: null })
@@ -1984,4 +1993,6 @@ describe('Portal sidebar', () => {
       $freshDraftReady.set(false)
     }
   })
+
+  describe('compact projects', () => compactProjectPreviewCases(mount, searchFor))
 })

@@ -2486,6 +2486,50 @@ button.portal-section-title:hover {
   opacity: 1;
 }
 
+/* Fine pointers keep the project's "+" always visible; the ⋯ menu stays out of the row until the
+   item is hovered, focused within, or already open — focus-within keeps keyboard users' tab stop
+   reachable once the row itself has focus. The trailing padding reserves the actions' lane so the
+   count and chevron never slide under the buttons. */
+@media (hover: hover) and (pointer: fine) {
+  .portal-project-actions {
+    flex-direction: row-reverse;
+    opacity: 1;
+  }
+
+  .portal-project-item:not(:hover, :focus-within, :has([data-state='open'])) .portal-project-menu-trigger {
+    display: none;
+  }
+
+  .portal-project-row {
+    padding-inline-end: 2.25rem;
+  }
+}
+
+/* The agent scope chooser above the roster: one slim native row, aligned with the section's
+   inset, styled on the sidebar's own tokens. */
+.portal-agent-scope-row {
+  padding: 0 var(--portal-sidebar-bleed) 0.25rem;
+}
+
+.portal-agent-scope {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 1.75rem;
+  padding-inline: 0.5rem;
+  border: 1px solid var(--portal-agent-card-rule, var(--portal-sidebar-agent-rule, transparent));
+  border-radius: var(--portal-sidebar-row-radius);
+  background: var(--portal-surface-control);
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+}
+
+.portal-agent-scope:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
+}
+
 /* No hover on touch: keep the project menu visible (it carries New chat), drop the separate plus
    button as agent cards do, and reserve the trailing lane so count and chevron stay legible. */
 @media (hover: none), (pointer: coarse) {
@@ -2523,7 +2567,10 @@ button.portal-section-title:hover {
 }
 
 .portal-project-chats {
-  padding-inline-start: 0.75rem;
+  padding-inline-start: 0.25rem;
+  /* A project's chat preview nests under its folder row: the compact row height keeps several
+     open projects inside the sidebar's viewport. */
+  --portal-sidebar-chat-row: var(--portal-sidebar-row);
 }
 
 @media (max-width: 639.98px) {

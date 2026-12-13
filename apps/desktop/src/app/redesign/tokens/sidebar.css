@@ -92,7 +92,7 @@
   --portal-sidebar-machine-fill: var(--portal-raw-ink-2);
   --portal-sidebar-machine-radius: 12px;
   --portal-sidebar-machine-pad: 0.3125rem;
-  --portal-sidebar-machine-head: 2.5rem;
+  --portal-sidebar-machine-head: 2.25rem;
   /* Agent cards (16292:15592; HADESK-505): radius 9, 10px leading pad + 6px inset (16px total
      leading, matching 16px trailing), 12px over and under, a soft drop shadow. The open agent is
      the brand slab, white .10 / black .40 / blue (#2E2EA8); the others white .10 / black .60 /
@@ -101,7 +101,7 @@
      (16292:25188, 16292:25226), the texture at 90%. */
   --portal-sidebar-agent-inset: 0.375rem;
   --portal-sidebar-agent-radius: 9px;
-  --portal-sidebar-agent-pad-block: 0.75rem;
+  --portal-sidebar-agent-pad-block: 0.5rem;
   --portal-sidebar-agent-pad-start: 0.625rem;
   --portal-sidebar-agent-pad-end: 1rem;
   --portal-sidebar-agent-gap: 0.75rem;

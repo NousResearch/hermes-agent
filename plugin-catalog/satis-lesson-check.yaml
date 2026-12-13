@@ -1,0 +1,25 @@
+name: satis-lesson-check
+repo: https://github.com/satis-research/satis-lesson-check
+sha: 1f15280cd361ba33aae4a8262e6aeae8f7292984
+subdir: satis_lesson_check
+description: >-
+  A second look before a tool call: your standing lessons (one sentence each) beside the planned
+  call, and one question to a model: does this step go against a lesson? Off by default;
+  observe mode only logs; block mode stops the call with a reason and the agent decides again.
+  A model's opinion, not a fixed rule; any error or a slow answer lets the call run.
+  Disclosure: one model call per checked tool call, through Hermes's own model access (so to
+  the provider your profile already uses), carrying the last 4,000 characters of the session, the planned call and the lessons;
+  reads the session database (state.db) read-only; reads the lessons file you name; writes one
+  log of counts under plugin-data. No shell, no credentials, no telemetry, no self-update.
+maintainer: satis-research
+tier: community
+category: general
+docs_url: https://github.com/satis-research/satis-lesson-check#readme
+version: "0.1.2"
+platforms: [linux, macos]
+requires_hermes: ">=0.21.6"
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_tool_call]
+  provides_middleware: []
+  requires_env: []

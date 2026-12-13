@@ -307,10 +307,13 @@ export function refChipLabel(type: string, id: string): string {
 
   if (type === 'url') {
     try {
-      const { hostname, pathname, search } = new URL(id)
+      // `host` keeps an explicit port (`box.local:8899`), and the hash is part of
+      // the reference (`#issuecomment-2`, `#L40`). Dropping either made two
+      // different URLs read as the same chip.
+      const { host, pathname, search, hash } = new URL(id)
       const path = `${pathname}${search}`.replace(/\/$/, '')
 
-      return `${hostname.replace(/^www\./i, '')}${path}` || id
+      return `${host.replace(/^www\./i, '')}${path}${hash}` || id
     } catch {
       return id
     }

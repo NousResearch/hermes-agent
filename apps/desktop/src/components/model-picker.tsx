@@ -371,7 +371,12 @@ function ModelResults({
 
   const configured = providers
     .filter(p => (p.models ?? []).length > 0 && (localModelsShown || p.slug !== LOCAL_PROVIDER_SLUG))
-    .sort(compareCatalogProviders)
+    // The current provider stays on top (its row is where Enter lands); then Nous, then by name.
+    .sort(
+      (a, b) =>
+        Number(catalogProviderMatches(b, currentProvider)) - Number(catalogProviderMatches(a, currentProvider)) ||
+        compareCatalogProviders(a, b)
+    )
 
   // In-flight local downloads render as disabled progress rows: inside the
   // Local group when it exists, else as their own group (first download —

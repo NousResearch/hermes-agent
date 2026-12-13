@@ -1,3 +1,5 @@
+import type { HandoffFailResult, HandoffRequestResult, HandoffStateResult } from '@hermes/shared/gateway-events'
+
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from '../../submissionDestination.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
 
@@ -5,24 +7,6 @@ const INITIAL_POLL_MS = 100
 const POLL_INTERVAL_MS = 500
 const PENDING_TIMEOUT_MS = 60_000
 const TOTAL_TIMEOUT_MS = 900_000
-
-interface HandoffRequestResult {
-  home_name: string
-  platform: string
-  queued: boolean
-  session_key: string
-}
-
-interface HandoffStateResult {
-  error: string
-  platform: string
-  state: string
-}
-
-interface HandoffFailResult {
-  failed: boolean
-  state: string
-}
 
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 

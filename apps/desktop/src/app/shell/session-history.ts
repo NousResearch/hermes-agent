@@ -4,7 +4,7 @@ import { type NavigateFunction, useLocation, useNavigationType } from 'react-rou
 import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { WorkspaceMode } from '@/contrib/types'
 import { clearStaleBrowserProfileSearch, sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
-import { ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
+import { $selectedStoredSessionId, ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import {
@@ -15,7 +15,7 @@ import {
   type SessionTileWorkspaceScope
 } from '@/store/session-states'
 
-import { isWorkspacePageRoute, NEW_CHAT_ROUTE, sessionRoute } from '../routes'
+import { isWorkspacePageRoute, NEW_CHAT_ROUTE, routeSessionId, sessionRoute } from '../routes'
 
 /**
  * Session visits are history entries too.
@@ -201,9 +201,14 @@ export function replaySessionVisit(
 
   if (focused) {
     if (focused === 'tile') {
-      // Re-attaching the underlying main route must not home focus back to the workspace: the user
-      // asked to return to this tab, so the replayed tile stays in front.
-      markSelectionRestore()
+      // Re-attaching a DIFFERENT underlying main route must not home focus back to the workspace:
+      // tie the one-shot skip to that routed session so a same-route tab switch (or an aborted
+      // resume) never leaves a stale flag that hides the next main chat the user opens.
+      const routedId = routeSessionId(route)
+
+      if (routedId && routedId !== $selectedStoredSessionId.get()) {
+        markSelectionRestore(routedId)
+      }
     }
 
     return true

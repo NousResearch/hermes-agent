@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $cronSessions, $sessions } from '@/store/session'
+import { $cronSessions, $selectedStoredSessionId, $sessions } from '@/store/session'
 import type * as SessionStates from '@/store/session-states'
 import { $sessionTiles } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
@@ -17,8 +17,8 @@ import {
 
 const focusOpenSession = vi.hoisted(() => vi.fn())
 const frontWorkspacePane = vi.hoisted(() => vi.fn())
-const markSelectionRestore = vi.hoisted(() => vi.fn())
-const sessionOwnerOpenable = vi.hoisted(() => vi.fn(() => true))
+const markSelectionRestore = vi.hoisted(() => vi.fn((_forSessionId?: string) => undefined))
+const sessionOwnerOpenable = vi.hoisted(() => vi.fn((_id: string, _owner?: unknown) => true))
 
 vi.mock('@/store/session-states', async importOriginal => ({
   ...(await importOriginal<typeof SessionStates>()),
@@ -34,6 +34,7 @@ beforeEach(() => {
   markSelectionRestore.mockReset()
   sessionOwnerOpenable.mockReset()
   sessionOwnerOpenable.mockReturnValue(true)
+  $selectedStoredSessionId.set(null)
   $sessions.set([])
   $cronSessions.set([])
   $sessionTiles.set([])
@@ -143,13 +144,25 @@ describe('sessionVisitFromState', () => {
 describe('replaySessionVisit', () => {
   const visit = { sessionId: 's1', scope: { workspaceMode: 'sessions' as const } }
 
-  it('fronts the tab the visit recorded and keeps the selection restore from clobbering it', () => {
+  it('fronts the tab the visit recorded and scopes selection restore to a changing main route', () => {
     const navigate = vi.fn()
+    $selectedStoredSessionId.set('C')
     focusOpenSession.mockReturnValue('tile')
 
-    expect(replaySessionVisit(navigate, visit)).toBe(true)
+    expect(replaySessionVisit(navigate, visit, '/A')).toBe(true)
     expect(focusOpenSession).toHaveBeenCalledWith('s1', { workspaceMode: 'sessions' })
-    expect(markSelectionRestore).toHaveBeenCalledTimes(1)
+    expect(markSelectionRestore).toHaveBeenCalledWith('A')
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('leaves selection restore unarmed when the underlying main route is already selected', () => {
+    const navigate = vi.fn()
+    $selectedStoredSessionId.set('A')
+    focusOpenSession.mockReturnValue('tile')
+
+    expect(replaySessionVisit(navigate, visit, '/A')).toBe(true)
+    expect(focusOpenSession).toHaveBeenCalledWith('s1', { workspaceMode: 'sessions' })
+    expect(markSelectionRestore).not.toHaveBeenCalled()
     expect(navigate).not.toHaveBeenCalled()
   })
 

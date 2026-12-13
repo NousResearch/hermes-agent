@@ -16,7 +16,7 @@ const focusOpenSession = vi.hoisted(() => vi.fn<(id: string, scope?: unknown) =>
 const openSessionTile = vi.hoisted(() => vi.fn<(id: string) => void>())
 const reuseBlankDraftTile = vi.hoisted(() => vi.fn<(id: string) => boolean>(() => false))
 const frontMainIfSelected = vi.hoisted(() => vi.fn<() => boolean>(() => false))
-const markSelectionRestoreSpy = vi.hoisted(() => vi.fn())
+const markSelectionRestoreSpy = vi.hoisted(() => vi.fn((_forSessionId?: string) => undefined))
 
 vi.mock('@/store/session-owner-open', () => ({ canOpenSessionOwner: () => true }))
 vi.mock('@/store/windows', async importOriginal => ({
@@ -34,9 +34,9 @@ vi.mock('@/store/session-states', async importOriginal => {
     focusedSessionWorkspaceScope: () => ({ workspaceMode: 'sessions' }),
     focusOpenSession: (id: string, scope?: unknown) => focusOpenSession(id, scope),
     frontMainIfSelected: () => frontMainIfSelected(),
-    markSelectionRestore: () => {
-      markSelectionRestoreSpy()
-      actual.markSelectionRestore()
+    markSelectionRestore: (forSessionId?: string) => {
+      markSelectionRestoreSpy(forSessionId)
+      actual.markSelectionRestore(forSessionId)
     },
     openSessionTile: (id: string) => openSessionTile(id),
     reuseBlankDraftTile: (id: string) => reuseBlankDraftTile(id),
@@ -233,11 +233,39 @@ describe('session navigation history', () => {
     act(() => window.history.back())
     await waitFor(() => expect(pathname).toBe('/A'))
     await waitFor(() => expect(focusOpenSession).toHaveBeenCalledWith('B', { workspaceMode: 'sessions' }))
-    expect(markSelectionRestoreSpy).toHaveBeenCalledTimes(1)
+    expect(markSelectionRestoreSpy).toHaveBeenCalledWith('A')
 
     // useRouteResume re-attaches A now; homing must not yank focus off the replayed tab.
     act(() => $selectedStoredSessionId.set('A'))
     expect(activePane()).toBe(tilePane('B'))
+  })
+
+  it('does not leave a stale restore flag on same-route tab Back, so the next main chat still fronts', async () => {
+    render(<HashRouter><Harness /></HashRouter>)
+    focusOpenSession.mockReturnValue(null)
+
+    open('A')
+    await waitFor(() => expect(pathname).toBe('/A'))
+    $selectedStoredSessionId.set('A')
+
+    focusOpenSession.mockReturnValue('tile')
+    open('B', 'tab')
+    open('C', 'tab')
+
+    $layoutTree.set(group(['workspace', tilePane('B'), tilePane('C')], { active: tilePane('C'), id: 'main' }))
+    noteActiveTreeGroup('main')
+
+    focusOpenSession.mockClear()
+    markSelectionRestoreSpy.mockClear()
+    act(() => window.history.back())
+    await waitFor(() => expect(focusOpenSession).toHaveBeenCalledWith('B', { workspaceMode: 'sessions' }))
+    expect(markSelectionRestoreSpy).not.toHaveBeenCalled()
+
+    // Opening a new main chat D now must front workspace instead of staying hidden behind tab B.
+    $layoutTree.set(group(['workspace', tilePane('B'), tilePane('C')], { active: tilePane('B'), id: 'main' }))
+    noteActiveTreeGroup('main')
+    act(() => $selectedStoredSessionId.set('D'))
+    expect(activePane()).toBe('workspace')
   })
 
   it('records focusing the already-loaded main chat, so Back returns to the tab', async () => {

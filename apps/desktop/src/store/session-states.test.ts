@@ -1176,6 +1176,14 @@ describe('boot-restore selection homing (⌘R tab persistence)', () => {
     $selectedStoredSessionId.set('nav-2')
     expect(activePane()).toBe('workspace')
   })
+
+  it('markSelectionRestore(sessionId) skips homing only for that session and still fronts a different chat', () => {
+    $layoutTree.set(mainGroup())
+    markSelectionRestore('expected-a')
+    $selectedStoredSessionId.set('other-d')
+
+    expect(activePane()).toBe('workspace')
+  })
 })
 
 describe('$focusedStoredSessionId in Bot Mode (#96062)', () => {

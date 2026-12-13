@@ -508,8 +508,9 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """In a write transaction: raise :class:`persistence.core.errors.HandoffUnsettled` while durable work owns the session's runtime lineage (the session, its physical target, its local owner and their compression relatives): ``unknown_execution`` for an admission or worker execution whose outcome is unknown, ``session_busy`` for a queued or started admission, a registered or running worker, or a live turn lease or compression lock on a member compression has not closed. Ids are checked in sorted order, each admission and worker first, then its leases. Writes nothing; a missing session passes."""
         ...
 
-    def claim_handoff(self, *, session_id: SessionId) -> bool:
-        """``pending`` to ``running``; True when this call moved it."""
+    def claim_handoff(self, *, session_id: SessionId, expected: Optional[PendingHandoff] = None) -> bool:
+        """``pending`` to ``running``; True when this call moved it (when ``expected`` is given, only if
+        the listed platform and recap preference still match)."""
         ...
 
     def complete_handoff(self, *, session_id: SessionId) -> None:

@@ -596,7 +596,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 session_id = handoff.session_id
                 if not session_id or session_id in inflight:
                     continue
-                if not await store.aio.coordination.claim_handoff(session_id=session_id):
+                if not await store.aio.coordination.claim_handoff(session_id=session_id, expected=handoff):
                     # Another tick or another gateway already claimed it.
                     continue
                 # The session-row fields ``_process_handoff`` reads.

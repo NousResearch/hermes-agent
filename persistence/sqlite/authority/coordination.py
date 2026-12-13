@@ -398,12 +398,15 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         with translated():
             holder._execute_write(lambda conn: _require_settled(holder, conn, session_id))
 
-    def claim_handoff(self, *, session_id: SessionId) -> bool:
+    def claim_handoff(self, *, session_id: SessionId, expected: Optional[PendingHandoff] = None) -> bool:
+        sql = "UPDATE sessions SET handoff_state = 'running' WHERE id = ? AND handoff_state = 'pending'"
+        params: tuple[Any, ...] = (session_id,)
+        if expected is not None:
+            sql += (f" AND handoff_platform IS ? AND EXISTS (SELECT 1 FROM state_meta "
+                    f"WHERE key = '{_HANDOFF_SUMMARIZE_PREFIX}' || sessions.id AND value = '1') = ?")
+            params += (expected.platform, expected.summarize)
         with translated():
-            return self._store.holder()._write_rowcount(
-                "UPDATE sessions SET handoff_state = 'running' WHERE id = ? AND handoff_state = 'pending'",
-                (session_id,),
-            ) > 0
+            return self._store.holder()._write_rowcount(sql, params) > 0
 
     def complete_handoff(self, *, session_id: SessionId) -> None:
         def _do(conn):

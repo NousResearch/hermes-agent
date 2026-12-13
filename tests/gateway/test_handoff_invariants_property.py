@@ -249,3 +249,30 @@ async def test_instant_watcher_wakeup_beats_poll_interval(tmp_path, monkeypatch)
         runner._wake_handoff_watcher()
         await asyncio.wait_for(watcher, timeout=5.0)
         runner.session_store.close_all_db_handles()
+
+
+def test_stale_claim_cannot_inherit_timed_out_summarize_flag(tmp_path, monkeypatch):
+    """Regression for list->timeout->requeue(summarize=False)->stale-claim race: a watcher holding
+    a stale PendingHandoff(summarize=True) must not claim a newer pending request with summarize=False."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from persistence_assembly import open_persistence, profile_scope
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        sid = SessionId("race-1")
+        store.sessions.create(NewSession(session_id=sid, source="local"))
+        assert store.coordination.request_handoff(session_id=sid, platform="telegram", summarize=True) is True
+        stale_listed = store.coordination.list_pending_handoffs()
+        assert len(stale_listed) == 1 and stale_listed[0].summarize is True
+
+        # Client times out the pending request, then retries without --summarize.
+        assert store.coordination.fail_handoff(
+            session_id=sid, error="client timeout", only_states=(HandoffStatus.PENDING,)) is True
+        assert store.coordination.request_handoff(session_id=sid, platform="telegram", summarize=False) is True
+
+        # Stale watcher's conditional claim MUST fail so the retry keeps summarize=False.
+        assert store.coordination.claim_handoff(session_id=sid, expected=stale_listed[0]) is False
+        fresh_listed = store.coordination.list_pending_handoffs()
+        assert len(fresh_listed) == 1 and fresh_listed[0].summarize is False
+        assert store.coordination.claim_handoff(session_id=sid, expected=fresh_listed[0]) is True
+    finally:
+        store.close()

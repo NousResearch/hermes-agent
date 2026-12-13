@@ -56,7 +56,7 @@ class _SlowDB:
         self.polls += 1
         return (PendingHandoff(session_id="slow-row", platform=None, title=None, started_at=0.0),)
 
-    async def claim_handoff(self, *, session_id):
+    async def claim_handoff(self, *, session_id, expected=None):
         # Real claim is atomic pending→running: it succeeds exactly once.
         if session_id in self.claimed:
             return False

@@ -1,4 +1,5 @@
-import type { SlashRunCtx, SlashCommand } from '../types.js'
+import { captureDestination, isCurrentDestination, type SubmissionDestination } from '../../submissionDestination.js'
+import type { SlashCommand, SlashRunCtx } from '../types.js'
 
 const INITIAL_POLL_MS = 100
 const POLL_INTERVAL_MS = 500
@@ -25,8 +26,6 @@ interface HandoffFailResult {
 
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
-const isStillActive = (ctx: SlashRunCtx, sid: string) => !ctx.stale() && ctx.sid === sid
-
 const formatSuccess = (platform: string, homeName: string) => {
   const homeLabel = homeName ? ` (${homeName})` : ''
 
@@ -41,7 +40,12 @@ async function fetchHandoffState(ctx: SlashRunCtx, sid: string): Promise<Handoff
   }
 }
 
-async function handlePendingTimeout(ctx: SlashRunCtx, sid: string, res: HandoffRequestResult): Promise<boolean> {
+async function handlePendingTimeout(
+  ctx: SlashRunCtx,
+  sid: string,
+  res: HandoffRequestResult,
+  destination: SubmissionDestination
+): Promise<boolean> {
   let failRes: HandoffFailResult | null = null
   try {
     failRes = await ctx.gateway.rpc<HandoffFailResult>('handoff.fail', {
@@ -49,9 +53,9 @@ async function handlePendingTimeout(ctx: SlashRunCtx, sid: string, res: HandoffR
       session_id: sid
     })
   } catch {
-    // Fall through to timeout message.
+    // Fall through to unknown-status message.
   }
-  if (!isStillActive(ctx, sid)) {
+  if (!isCurrentDestination(destination)) {
     return false
   }
   if (failRes?.state === 'completed') {
@@ -61,27 +65,45 @@ async function handlePendingTimeout(ctx: SlashRunCtx, sid: string, res: HandoffR
   if (failRes?.state === 'running') {
     return true
   }
-  ctx.transcript.sys('Handoff timed out waiting for gateway to claim it.')
+  if (failRes?.failed) {
+    ctx.transcript.sys('Handoff timed out waiting for gateway to claim it.')
+    return false
+  }
+  if (failRes?.state === 'failed') {
+    const last = await fetchHandoffState(ctx, sid)
+    if (isCurrentDestination(destination)) {
+      const error = last?.state === 'failed' && last.error
+      ctx.transcript.sys(`Handoff failed: ${error || 'check the destination channel.'}`)
+    }
+    return false
+  }
+  ctx.transcript.sys('Could not confirm handoff status; check the destination channel.')
   return false
 }
 
-async function pollHandoff(ctx: SlashRunCtx, sid: string, res: HandoffRequestResult): Promise<void> {
+async function pollHandoff(
+  ctx: SlashRunCtx,
+  sid: string,
+  res: HandoffRequestResult,
+  destination: SubmissionDestination
+): Promise<void> {
   const startedAt = Date.now()
   let waitMs = INITIAL_POLL_MS
 
-  while (isStillActive(ctx, sid)) {
+  while (isCurrentDestination(destination)) {
     await delay(waitMs)
     waitMs = POLL_INTERVAL_MS
-    if (!isStillActive(ctx, sid)) {
+    if (!isCurrentDestination(destination)) {
       return
     }
 
     const elapsed = Date.now() - startedAt
     const st = await fetchHandoffState(ctx, sid)
-    if (!isStillActive(ctx, sid)) {
+    if (!isCurrentDestination(destination)) {
       return
     }
-    if (!st) {
+    const state = st?.state ?? ''
+    if (!st || state === '') {
       if (elapsed >= PENDING_TIMEOUT_MS) {
         ctx.transcript.sys('Handoff status check failed repeatedly; check the destination channel.')
         return
@@ -89,7 +111,6 @@ async function pollHandoff(ctx: SlashRunCtx, sid: string, res: HandoffRequestRes
       continue
     }
 
-    const state = st.state ?? ''
     if (state === 'completed') {
       ctx.transcript.sys(formatSuccess(res.platform, res.home_name))
       return
@@ -103,7 +124,7 @@ async function pollHandoff(ctx: SlashRunCtx, sid: string, res: HandoffRequestRes
       return
     }
     if (state === 'pending' && elapsed >= PENDING_TIMEOUT_MS) {
-      if (!(await handlePendingTimeout(ctx, sid, res))) {
+      if (!(await handlePendingTimeout(ctx, sid, res, destination))) {
         return
       }
       continue
@@ -132,7 +153,7 @@ export const handoffCommands: SlashCommand[] = [
         ctx.transcript.sys('Usage: /handoff <platform> [--summarize]  (e.g. /handoff telegram)')
         return
       }
-      ctx.ran?.()
+      const destination = captureDestination()
       ctx.transcript.sys(`Handing off session to ${platform}${summarize ? ' (with summary)' : ''}…`)
       ctx.gateway
         .rpc<HandoffRequestResult>('handoff.request', {
@@ -141,13 +162,19 @@ export const handoffCommands: SlashCommand[] = [
           summarize
         })
         .then(
-          ctx.guarded(res => {
-            if (!res?.queued) {
+          res => {
+            if (res?.queued) {
+              ctx.ran?.()
+            }
+            if (!isCurrentDestination(destination) || !res) {
+              return
+            }
+            if (!res.queued) {
               ctx.transcript.sys('Handoff could not be queued.')
               return
             }
-            void pollHandoff(ctx, sid, res)
-          }),
+            void pollHandoff(ctx, sid, res, destination)
+          },
           ctx.guardedErr
         )
     },

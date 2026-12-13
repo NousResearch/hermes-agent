@@ -1282,7 +1282,7 @@ def _(rid, params: dict, session: dict) -> dict:
         return _err(rid, 4009, "session busy — wait for the current turn to finish, then retry the handoff")
     if not (platform_name := (params.get("platform", "") or "").strip().lower()):
         return _err(rid, 4023, "platform required")
-    if not isinstance((summarize := params.get("summarize", False)), bool): return _err(rid, 4023, "summarize must be a boolean")  # ty: ignore[unresolved-reference]
+    if not isinstance((summarize := params.get("summarize", False)), bool): return _err(rid, 4001, "summarize must be a boolean", data={"reason": "invalid_params", "field": "summarize"})  # ty: ignore[unresolved-reference]
     from gateway.config import Platform, load_gateway_config
     try:
         platform = Platform(platform_name)

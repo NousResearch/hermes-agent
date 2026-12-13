@@ -303,9 +303,11 @@ class InMemoryCoordinationRepository(SubagentRecords, DelegationLedger, Obligati
         row.update(status=HandoffStatus.PENDING.value, platform=platform, error=None, summarize=summarize)
         return True
 
-    def claim_handoff(self, *, session_id: SessionId) -> bool:
+    def claim_handoff(self, *, session_id: SessionId, expected: Optional[PendingHandoff] = None) -> bool:
         row = self._handoff_row(str(session_id))
         if row is None or row["status"] != HandoffStatus.PENDING:
+            return False
+        if expected is not None and (row["platform"], row.get("summarize", False)) != (expected.platform, expected.summarize):
             return False
         row["status"] = HandoffStatus.RUNNING.value
         return True
@@ -351,7 +353,8 @@ class InMemoryCoordinationRepository(SubagentRecords, DelegationLedger, Obligati
             return ()
         pending.sort(key=lambda item: item[0]["started_at"].timestamp())
         return tuple(PendingHandoff(session_id=SessionId(sid), platform=row["platform"], title=session.get("title"),
-                                    started_at=session["started_at"].timestamp()) for session, sid, row in pending)
+                                    started_at=session["started_at"].timestamp(), summarize=row.get("summarize", False))
+                     for session, sid, row in pending)
 
     def has_pending_handoffs(self) -> bool:
         return any(row["status"] == HandoffStatus.PENDING for _sid, row in self._live_handoffs())

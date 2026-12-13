@@ -381,8 +381,7 @@ EXECUTION_GUIDANCE_MODELS = (
     "deepseek", "kimi", "qwen", "glm", "minimax", "mimo", "mistral", "muse",
 )
 
-# Universal "finish the job" guidance (ALL models): don't stop after a stub, never
-# fabricate output when the real path is blocked. Ships in every cached prompt — keep tight.
+# Universal "finish the job" guidance (ALL models with tools). Ships in every cached prompt — keep tight.
 TASK_COMPLETION_GUIDANCE = (
     "# Finishing the job\n"
     "When the user asks you to build, run, or verify something, the deliverable is a working artifact backed by real "
@@ -393,10 +392,11 @@ TASK_COMPLETION_GUIDANCE = (
     "(different package manager, different approach, ask the user). NEVER substitute plausible-looking fabricated "
     "output (made-up data, invented file contents, synthesised API responses) for results you couldn't actually "
     "produce. Reporting a blocker honestly is always better than inventing a result.\n"
-    "If an input you need is missing, empty, or contradicts another, name it in your answer. Do not work around it "
-    "silently or fill the gap with a guess; do the parts that do not depend on it and say which part waits.\n"
-    "Before you end a turn, compare your answer with the original request. If a side request or an error "
-    "interrupted the work, finish the original job too, or say plainly that it is still open."
+    "If an input you need is missing or empty, or two inputs conflict, and your tools cannot resolve it, say so "
+    "instead of guessing silently; do the parts that do not depend on it and name the part that waits.\n"
+    "Before you end a turn, check your answer against what the user wants now: a correction changes the task, a side "
+    "question is a separate ask, a cancellation or redirect replaces the task. If a side question or an error pulled "
+    "you off course, go back and finish the task, or say plainly what is still open."
 )
 
 # Universal parallel-tool-call guidance (ALL models): the runtime already executes independent calls

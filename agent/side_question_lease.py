@@ -130,6 +130,15 @@ def _redeemable(lease: Optional[_Lease], prompt: Any, max_prompt_chars: int = MA
     return None
 
 
+def lease_capture(token: Any) -> Optional[SideQuestionCapture]:
+    """The frozen capture held by an active lease ``token``, or None (read-only; does not spend it)."""
+    if not isinstance(token, str) or not token:
+        return None
+    with _lock:
+        lease = _leases.get(token)
+        return lease.capture if lease is not None else None
+
+
 def lease_parent(token: Any, home: Any = None) -> Any:
     """The session agent behind an unexpired ``token`` of ``home``'s profile (the active one when
     omitted), or None; the lease stays unspent."""

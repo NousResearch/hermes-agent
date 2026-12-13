@@ -816,11 +816,13 @@ class CLITuiMixin:
             _stash_hint = ""
         if _stash_hint:
             return _stash_hint
-        from hermes_cli.cli_status_bar_mixin import CLIStatusBarMixin
-        suggested = prompt_suggestion.placeholder(
-            self, CLIStatusBarMixin._get_tui_terminal_width() - len(self._get_tui_prompt_text()) - 1)
-        if suggested:
-            return suggested
+        if prompt_suggestion.painted_suggestion(self):
+            from hermes_cli.cli_render import _cells
+            from hermes_cli.cli_status_bar_mixin import CLIStatusBarMixin
+            suggested = prompt_suggestion.placeholder(
+                self, CLIStatusBarMixin._get_tui_terminal_width() - _cells(self._get_tui_prompt_text()) - 1)
+            if suggested:
+                return suggested
         # Idle + empty composer: a task-oriented example chosen once per session
         # (self._composer_placeholder) so it stays stable while being read, not flickering.
         return getattr(self, "_composer_placeholder", "") or ""

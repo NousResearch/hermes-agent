@@ -32,6 +32,12 @@ export const EMPTY_PROMPT_SUGGESTION: PromptSuggestionTrack = {
   turnId: null
 }
 
+export const PROMPT_SUGGESTION_FRAME_TYPES: ReadonlySet<string> = new Set([
+  'message.complete',
+  'message.start',
+  'prompt.suggestion'
+])
+
 type SuggestionFrame =
   | { payload?: { turn_id?: null | string }; type: 'message.start' }
   | { payload?: unknown; type: 'message.complete' }

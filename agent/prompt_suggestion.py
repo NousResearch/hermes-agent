@@ -110,16 +110,33 @@ def _backoff(agent: Any) -> _Backoff:
     return state
 
 
+def _taken(user_text: str, offered: str) -> bool:
+    """True when ``user_text`` starts with ``offered`` on a word boundary (accepted, maybe extended)."""
+    text, guess = user_text.casefold(), offered.casefold()
+    return text == guess or (text.startswith(guess) and not text[len(guess)].isalnum())
+
+
 def _score_offer(state: _Backoff, messages: list[dict[str, Any]]) -> None:
-    """Settle the previous turn's published suggestion against the message the user sent next:
-    taken when that message starts with it (accepted, maybe extended), else one more miss."""
+    """Settle the previous turn's published suggestion against the message the user sent next."""
     offered, state.offered = state.offered, None
     if offered is None:
         return
-    if _last_user_text(messages).casefold().startswith(offered.casefold()):
+    if _taken(_last_user_text(messages), offered):
         state.misses = state.skipped = 0
     else:
         state.misses += 1
+
+
+def score_previous_offer(agent: Any, messages: list[dict[str, Any]]) -> None:
+    """Settle any published suggestion from the prior turn against this turn's user message, even
+    when this turn ends interrupted or empty (so the offer is never scored against a later turn)."""
+    from agent.side_question_lease import is_unattended_turn
+
+    if is_unattended_turn(agent) or getattr(agent, "platform", None) not in _COMPOSER_PLATFORMS:
+        return
+    state = getattr(agent, _BACKOFF_ATTR, None)
+    if state is not None and state.offered is not None:
+        _score_offer(state, messages)
 
 
 def _due(state: _Backoff) -> bool:
@@ -137,9 +154,11 @@ def note_published(capture: Any, text: str) -> None:
         _backoff(agent).offered = text
 
 
-def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str) -> None:
+def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str, *,
+                       capture: Any = None) -> None:
     """On the turn thread, after a text reply: keep this turn's request inputs for the owner's
-    idle prediction, or clear the previous turn's when this one does not qualify."""
+    idle prediction, or clear the previous turn's when this one does not qualify. Pass an existing
+    ``SideQuestionCapture`` when the turn already built one, to avoid copying the transcript twice."""
     from agent.side_question_lease import is_unattended_turn
     from agent.side_question_request import capture_turn
 
@@ -150,7 +169,7 @@ def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str)
     _score_offer(state, messages)
     if not _worth_predicting(agent, messages) or not enabled() or not _due(state):
         return
-    setattr(agent, _ATTR, capture_turn(agent, messages, turn_id))
+    setattr(agent, _ATTR, capture if capture is not None else capture_turn(agent, messages, turn_id))
 
 
 def take_capture(agent: Any) -> Any:

@@ -36,7 +36,7 @@ def offer_after_idle(authority, ref, live) -> None:
         if capture is None:
             return
         anchor = live.event_stream.settled_turn  # None once a newer claim stamped
-        if anchor is None:
+        if anchor is None or not live.event_stream.fanout.has_transports():
             return
 
         def run():

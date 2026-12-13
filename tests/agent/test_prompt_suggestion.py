@@ -153,6 +153,16 @@ def test_unused_suggestions_back_off_to_one_turn_in_ten_until_one_is_taken(provi
     assert _next_turn(parent, "something else", 41) is not None
 
 
+def test_word_prefix_collision_does_not_count_as_taken(provider):
+    parent = _local_parent()
+    _run_parent_turn(parent, provider)
+    for n in range(20):
+        capture = _next_turn(parent, "yesterday's build failed", n)
+        if capture is not None:
+            note_published(capture, "yes")
+    assert _next_turn(parent, "yesterday's build failed", 20) is None, "'yes' is not a prefix of 'yesterday'"
+
+
 def test_a_suggestion_that_was_never_published_is_not_a_miss(provider):
     parent = _local_parent()
     _run_parent_turn(parent, provider)

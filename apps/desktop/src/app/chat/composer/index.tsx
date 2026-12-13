@@ -1462,21 +1462,21 @@ export function ChatBar({
   // The newest finished turn's next-prompt guess, painted as the empty editor's placeholder.
   const promptSuggestion = usePromptSuggestion({
     attachmentCount: attachments.length,
+    blocked: [
+      awaitingInput,
+      blockingPrompt,
+      compacting,
+      voiceStatus !== 'idle',
+      inputDisabled,
+      Boolean(queueEdit),
+      sessionLoading,
+      voiceConversationActive
+    ].some(Boolean),
     busy,
     draftRef,
     editorRef,
     insertText,
     menuOpen: Boolean(trigger),
-    owners: {
-      awaitingInput,
-      blockingPrompt,
-      compacting,
-      dictating: voiceStatus !== 'idle',
-      inputDisabled,
-      queueEditing: Boolean(queueEdit),
-      sessionLoading,
-      voiceConversation: voiceConversationActive
-    },
     recordUndoPoint,
     sessionId
   })

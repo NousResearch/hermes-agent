@@ -550,6 +550,7 @@ export const esOverrides = {
       speechFailed: p => `No se pueden leer las respuestas: ${p} falló. Las respuestas siguen en el chat; revisa Ajustes > Voz.`,
       speechKeyRejected: p => `No se pueden leer las respuestas: ${p} rechazó la clave. Corrígelo en Ajustes > Voz.`,
       speechProviderUnknown: 'el proveedor de voz',
+      speechUnavailable: 'No se pueden leer las respuestas: este agente no tiene una voz configurada. Las respuestas siguen en el chat.',
       recordingFailed: 'Falló la grabación de voz',
       sayStopToEnd: phrase => `Di "${phrase}" para terminar el chat de voz.`,
       transcriptionFailed: 'Falló la transcripción de voz',

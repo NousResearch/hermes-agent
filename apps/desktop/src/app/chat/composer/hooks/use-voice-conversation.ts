@@ -9,6 +9,7 @@ import { startThinkingSound, stopThinkingSound } from '@/lib/thinking-sound'
 import { cachedVoiceAck, warmVoiceAcks } from '@/lib/voice-ack-cache'
 import { audibleSpeechBetween } from '@/lib/voice-audible-speech'
 import { monitorSpeechDuringPlayback } from '@/lib/voice-barge-in'
+import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
 import {
   isVoiceReplyAudible,
   markVoicePlaybackInterrupted,
@@ -19,7 +20,7 @@ import {
   stopVoicePlayback,
   takeVoicePlaybackInterrupted
 } from '@/lib/voice-playback'
-import { clearVoiceSpeechFailure } from '@/lib/voice-speech-failure'
+import { clearVoiceSpeechFailure, reportVoiceSpeechUnavailable } from '@/lib/voice-speech-failure'
 import { isVoiceStopCommand, isVoiceTaskCancel } from '@/lib/voice-stop-word'
 import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
 import { isTtsEcho, MIN_FRAGMENT_LENGTH_FOR_ECHO } from '@/lib/voice-tts-echo'
@@ -264,6 +265,9 @@ export function useVoiceConversation({
   // replaces it), so a warm-up or transcript settling afterwards cannot
   // transcribe, submit, or move status.
   const conversationRef = useRef<Conversation | null>(null)
+  // Whether THIS call speaks its replies: latched at call start, and turned off once the agent
+  // reports it has no usable voice (the call then says so instead of going silently text-only).
+  const speaksRef = useRef(true)
   const responseIdRef = useRef<string | null>(null)
   // The reply text already fed to the live speech session.
   const spokenSourceRef = useRef('')
@@ -620,8 +624,8 @@ export function useVoiceConversation({
 
           if (live()) {
             setStatus('thinking')
-            // Read-aloud off (#44263): an STT-only conversation never speaks, not even the ack.
-            ackGate.arm(!$autoSpeakReplies.get())
+            // A call that cannot speak never speaks, not even the ack.
+            ackGate.arm(!speaksRef.current)
           }
         } catch (error) {
           if (!live()) {
@@ -860,7 +864,7 @@ export function useVoiceConversation({
         const answer = pendingResponse()
         const awaiting = awaitingSpokenResponseRef.current
 
-        const readsAloud = $autoSpeakReplies.get()
+        const readsAloud = speaksRef.current
 
         if (!waitsForUnheardAnswer({ answer, awaiting, busy: busyRef.current, readsAloud, trippedMidTurn })) {
           return false
@@ -1005,8 +1009,8 @@ export function useVoiceConversation({
 
         if (live()) {
           setStatus('thinking')
-          // Read-aloud off (#44263): an STT-only conversation never speaks, not even the ack.
-          ackGate.arm(!$autoSpeakReplies.get())
+          // A call that cannot speak never speaks, not even the ack.
+          ackGate.arm(!speaksRef.current)
         }
       } catch (error) {
         if (live()) {
@@ -1442,9 +1446,21 @@ export function useVoiceConversation({
     conversationRef.current = { owner, warmup: Promise.resolve() }
     stopPendingRef.current = false
     listener.probeStreaming(owner)
+    speaksRef.current = $autoSpeakReplies.get()
+    const conversation = conversationRef.current
+    // An agent with no usable voice (text_to_speech unavailable) is told once, here, with the
+    // fix one click away, never a call that silently answers in text only.
+    void fetchVoiceClientConfigFor(owner)
+      .then(config => {
+        if (conversationRef.current === conversation && speaksRef.current && config?.tts.available === false) {
+          speaksRef.current = false
+          reportVoiceSpeechUnavailable()
+        }
+      })
+      .catch(() => undefined)
 
-    // Read-aloud off (#44263) never speaks an acknowledgement, so it renders none.
-    if ($autoSpeakReplies.get()) {
+    // A call that does not speak renders no acknowledgement.
+    if (speaksRef.current) {
       void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], ownerRef.current, {
         fresh: true
       })
@@ -1666,10 +1682,9 @@ export function useVoiceConversation({
         return
       }
 
-      // "Read replies aloud" off (#44263): Voice Chat is STT-only — the reply
-      // stays text on screen, the loop consumes it and re-arms the mic for
-      // the next turn without ever starting TTS.
-      if (response && !$autoSpeakReplies.get()) {
+      // A call that does not speak: the reply stays text on screen, the loop
+      // consumes it and re-arms the mic for the next turn without starting TTS.
+      if (response && !speaksRef.current) {
         timing.finish()
         awaitingSpokenResponseRef.current = false
         dropSpeechSession()

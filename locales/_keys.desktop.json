@@ -2590,6 +2590,7 @@
     "notifications.voice.speechFailed",
     "notifications.voice.speechKeyRejected",
     "notifications.voice.speechProviderUnknown",
+    "notifications.voice.speechUnavailable",
     "notifications.voice.subscriptionRefused",
     "notifications.voice.transcriptionFailed",
     "notifications.voice.transcriptionUnavailable",

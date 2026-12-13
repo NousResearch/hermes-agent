@@ -126,6 +126,62 @@ export function FlowPanel({
     )
   }
 
+  const cliStep = cliSignInStep(flow, ctx, title, t)
+
+  if (cliStep) {
+    return cliStep
+  }
+
+  if (flow.status === 'external_pending') {
+    return (
+      <Step title={t.onboarding.signInWith(title)}>
+        <p className="text-sm text-muted-foreground">
+          {/* Only the discontinued Qwen login's command saves a replacement provider instead of signing in. */}
+          {flow.provider.completion === 'saved_model'
+            ? t.onboarding.qwenOAuthDiscontinued
+            : t.onboarding.externalPending(title)}
+        </p>
+        <CodeBlock copied={flow.copied} onCopy={() => void copyExternalCommand()} text={flow.provider.cli_command} />
+        <FlowFooter
+          left={
+            flow.provider.docs_url ? (
+              <DocsLink href={flow.provider.docs_url}>{t.onboarding.docs(title)}</DocsLink>
+            ) : null
+          }
+        >
+          <CancelBtn />
+          <Button onClick={() => void recheckExternalSignin(ctx)}>{t.onboarding.signedIn}</Button>
+        </FlowFooter>
+      </Step>
+    )
+  }
+
+  if (flow.status !== 'polling') {
+    return null
+  }
+
+  return (
+    <Step title={t.onboarding.signInWith(title)}>
+      <p className="text-sm text-muted-foreground">{t.onboarding.deviceCodeOpened(title)}</p>
+      <DeviceCode code={flow.start.user_code} copied={flow.copied} onCopy={() => void copyDeviceCode()} />
+      <FlowFooter left={<DocsLink href={flow.start.verification_url}>{t.onboarding.reopenVerification}</DocsLink>}>
+        <span className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Loader2 className="size-3 animate-spin" />
+          {t.onboarding.waitingAuthorize}
+        </span>
+        <CancelBtn size="sm" />
+      </FlowFooter>
+    </Step>
+  )
+}
+
+/** The steps of a CLI provider sign-in Hermes runs itself (`cli_login` on the card); null for any other flow. */
+function cliSignInStep(
+  flow: OnboardingFlow,
+  ctx: OnboardingContext,
+  title: string,
+  t: ReturnType<typeof useI18n>['t']
+): React.ReactNode {
   if (flow.status === 'cli_login') {
     return <CliSignInPanel ctx={ctx} flow={flow} title={title} />
   }
@@ -180,47 +236,7 @@ export function FlowPanel({
     )
   }
 
-  if (flow.status === 'external_pending') {
-    return (
-      <Step title={t.onboarding.signInWith(title)}>
-        <p className="text-sm text-muted-foreground">
-          {/* Only the discontinued Qwen login's command saves a replacement provider instead of signing in. */}
-          {flow.provider.completion === 'saved_model'
-            ? t.onboarding.qwenOAuthDiscontinued
-            : t.onboarding.externalPending(title)}
-        </p>
-        <CodeBlock copied={flow.copied} onCopy={() => void copyExternalCommand()} text={flow.provider.cli_command} />
-        <FlowFooter
-          left={
-            flow.provider.docs_url ? (
-              <DocsLink href={flow.provider.docs_url}>{t.onboarding.docs(title)}</DocsLink>
-            ) : null
-          }
-        >
-          <CancelBtn />
-          <Button onClick={() => void recheckExternalSignin(ctx)}>{t.onboarding.signedIn}</Button>
-        </FlowFooter>
-      </Step>
-    )
-  }
-
-  if (flow.status !== 'polling') {
-    return null
-  }
-
-  return (
-    <Step title={t.onboarding.signInWith(title)}>
-      <p className="text-sm text-muted-foreground">{t.onboarding.deviceCodeOpened(title)}</p>
-      <DeviceCode code={flow.start.user_code} copied={flow.copied} onCopy={() => void copyDeviceCode()} />
-      <FlowFooter left={<DocsLink href={flow.start.verification_url}>{t.onboarding.reopenVerification}</DocsLink>}>
-        <span className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Loader2 className="size-3 animate-spin" />
-          {t.onboarding.waitingAuthorize}
-        </span>
-        <CancelBtn size="sm" />
-      </FlowFooter>
-    </Step>
-  )
+  return null
 }
 
 function CliSignInPanel({ ctx, flow, title }: { ctx: OnboardingContext; flow: CliLoginFlow; title: string }) {

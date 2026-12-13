@@ -999,7 +999,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     if (this.releaseId) {
       // Nous credits: the gateway closes the session first (its close reads the exact usage, and
       // `session.closed` then arrives here as usual); the data channel close covers a release that
-      // did not land.
+      // did not land. The user has hung up meanwhile: nothing more is heard or sent.
+      this.microphone?.getTracks().forEach(track => (track.enabled = false))
+      this.audio.muted = true
       this.closeTimer = window.setTimeout(() => this.finish('close_requested', null), CLOSE_TIMEOUT_MS)
       void this.release().then(() => this.closeOverDataChannel())
 

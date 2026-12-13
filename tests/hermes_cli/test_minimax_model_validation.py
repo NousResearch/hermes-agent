@@ -40,6 +40,16 @@ class TestMiniMaxModelValidation:
         assert result["recognized"] is True
         assert result["message"] is None
 
+    def test_deepseek_flash_accepted_for_minimax(self):
+        result = validate_requested_model("DeepSeek-Flash", "minimax")
+        assert result["accepted"] is True
+        assert result["persist"] is True
+        assert result["recognized"] is True
+        assert result["message"] is None
+        result_cn = validate_requested_model("DeepSeek-Flash", "minimax-cn")
+        assert result_cn["accepted"] is True
+        assert result_cn["recognized"] is True
+
     # -------------------------------------------------------------------------
     # Test 1b: Case-insensitive lookup matches catalog entries
     # -------------------------------------------------------------------------

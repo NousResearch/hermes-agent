@@ -89,7 +89,9 @@ export const SessionControlSections = memo(function SessionControlSections({
           onFeedback={handleFeedback}
           onSubmit={onSubmit}
           pendingAction={entry.pendingAction}
-          sessionBusy={sessionBusy}
+          // A snapshot that is still hydrating or failed to refresh may not be the goal the backend
+          // holds now, so it never counts as idle: no one-click clear on what could be stale data.
+          sessionBusy={sessionBusy || entry.loading || Boolean(entry.error)}
           sessionId={sessionId}
         />
       )}

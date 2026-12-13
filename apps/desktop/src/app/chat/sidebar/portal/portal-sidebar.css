@@ -1658,7 +1658,10 @@ button.portal-section-title:hover {
 .portal-sidebar
   [data-slot='agent-heading']:is(:hover, :has(:focus-visible), :has(.portal-agent-menu-trigger[data-state='open']))
   :is(.portal-agent-new, .portal-agent-menu-trigger),
-.portal-sidebar .portal-agent-collapse {
+.portal-sidebar .portal-agent-collapse,
+/* A new chat still being created stays shown, so the pointer leaving the card cannot hide the
+   only sign the click landed. */
+.portal-sidebar .portal-agent-new[data-creating] {
   opacity: 1;
 }
 

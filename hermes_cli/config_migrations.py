@@ -15,6 +15,17 @@ import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlparse
 
+from hermes_cli.config_migration_effects import (
+    ClearEnv,
+    MakeDir,
+    MigrationEffect,
+    MigrationPlan,
+    PrintNotice,
+    QueuedEffect,
+    RemoveEnvIfEquals,
+    StripSoulProtocol,
+    apply_migration_effect,
+)
 from hermes_cli.config_migrations_browser import migrate_to_52
 
 logger = logging.getLogger(__name__)
@@ -58,10 +69,10 @@ def _cfg():
     return config
 
 
-_EFFECTS: contextvars.ContextVar[list[Callable[[], None]]] = contextvars.ContextVar("migration_effects")
+_EFFECTS: contextvars.ContextVar[list[QueuedEffect]] = contextvars.ContextVar("migration_effects")
 
 
-def _defer(effect: Callable[[], None]) -> None:
+def _defer(effect: QueuedEffect) -> None:
     _EFFECTS.get().append(effect)
 
 
@@ -77,17 +88,21 @@ def _keep() -> None:
 
 
 def _print(*args: Any, **kwargs: Any) -> None:
-    """A step's message, printed in step order with the step's other effects, before the write."""
-    _defer(functools.partial(builtins.print, *args, **kwargs))
+    """A step's message, queued in step order with the step's other effects, before the write."""
+    if not kwargs and len(args) == 1 and isinstance(args[0], str):
+        _defer(PrintNotice(args[0]))
+    else:
+        _defer(functools.partial(builtins.print, *args, **kwargs))
 
 
-def finish_migration_effects(effects: list[Callable[[], None]], results: dict[str, Any]) -> None:
+def finish_migration_effects(effects: Iterable[QueuedEffect], results: dict[str, Any]) -> None:
     """Run the successful steps' effects in order; a failing one is a warning, not a failed step."""
-    if effects and _local_files_allowed():
+    effect_list = list(effects)
+    if effect_list and _local_files_allowed():
         _cfg()._secure_dir(_cfg().get_config_path().parent)  # match main: make a 0555 home writable before file effects
-    for effect in effects:
+    for effect in effect_list:
         try:
-            effect()
+            apply_migration_effect(effect, results)
         except Exception as exc:
             warning = f"config migration side effect failed: {exc}"
             results.setdefault("warnings", []).append(warning)
@@ -250,19 +265,13 @@ def _migrate_to_13(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     # 12 → 13: clear dead LLM_MODEL / OPENAI_MODEL from .env (written by the old setup wizard;
     # nothing reads them — config.yaml is the sole source of truth).
     if _local_files_allowed():
-        _defer(lambda: _clear_legacy_model_env(quiet))
-
-
-def _clear_legacy_model_env(quiet: bool) -> None:
-    _c = _cfg()
-    for dead_var in ("LLM_MODEL", "OPENAI_MODEL"):
-        try:
-            if _c.get_env_value(dead_var):
-                _c.save_env_value(dead_var, "")
-                if not quiet:
-                    builtins.print(f"  ✓ Cleared {dead_var} from .env (no longer used — config.yaml is source of truth)")
-        except Exception:
-            logger.debug("v13: could not clear %s from .env", dead_var, exc_info=True)
+        _defer(
+            ClearEnv(
+                names=("LLM_MODEL", "OPENAI_MODEL"),
+                notice_template="  ✓ Cleared {name} from .env (no longer used — config.yaml is source of truth)",
+                quiet=quiet,
+            )
+        )
 
 
 _LOCAL_WHISPER_MODELS = frozenset({
@@ -413,13 +422,7 @@ def _migrate_to_23(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     DEFAULT_CONFIG = _c.DEFAULT_CONFIG
 
     if _local_files_allowed():
-        def create_curator_dir() -> None:
-            curator_dir = _c.get_hermes_home() / "logs" / "curator"
-            try:
-                curator_dir.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                results["warnings"].append(f"Could not create {curator_dir}: {exc}")
-        _defer(create_curator_dir)
+        _defer(MakeDir(parts=("logs", "curator")))
 
     def _seed_missing(section: dict[str, Any], defaults: dict[str, Any]) -> list[str]:
         added = [k for k in defaults if k not in section]
@@ -610,28 +613,7 @@ def _migrate_to_41(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     # every other session (~600 tok) and shadowed the live roster in Bot Chat itself.
     if not _local_files_allowed():
         return  # SOUL.md files only, across the whole roster
-    _defer(lambda: _clean_legacy_souls(results, quiet))
-
-
-def _clean_legacy_souls(results: dict[str, Any], quiet: bool) -> None:
-    from hermes_constants import get_hermes_home
-    from bots.roster_probe import _PROTOCOL_HEADING, _hermes_root, _roster, strip_legacy_protocol
-
-    cleaned: list[str] = []
-    for name, profile_dir in _roster(_hermes_root(get_hermes_home())):
-        soul = profile_dir / "SOUL.md"
-        try:
-            text = soul.read_text(encoding="utf-8-sig") if soul.is_file() else ""
-            if _PROTOCOL_HEADING in text:
-                soul.write_text(strip_legacy_protocol(text), encoding="utf-8")
-                cleaned.append(name)
-        except OSError:
-            continue
-    if cleaned:
-        results["config_added"].append(f"removed legacy Bot Mode section from SOUL.md ({', '.join(cleaned)})")
-        if not quiet:
-            builtins.print(f"  ✓ Removed the plugin-era 'Messaging other agents' section from SOUL.md "
-                  f"({', '.join(cleaned)}) — Bot Chat sessions now get the live roster instead.")
+    _defer(StripSoulProtocol(quiet=quiet))
 
 
 def _migrate_to_45(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
@@ -743,13 +725,14 @@ def _migrate_to_49(config: dict[str, Any], results: dict[str, Any], quiet: bool)
                 f"({DEFAULT_VERCEL_IMAGE})",
     )(config, results, quiet)
     if _local_files_allowed():
-        def clear_vercel_env() -> None:
-            _c = _cfg()
-            if (_c.get_env_value_prefer_dotenv("TERMINAL_VERCEL_RUNTIME") or "").strip() == LEGACY_VERCEL_RUNTIME:
-                _c.remove_env_value("TERMINAL_VERCEL_RUNTIME")
-                if not quiet:
-                    builtins.print("  ✓ Cleared TERMINAL_VERCEL_RUNTIME from .env (was the old default; the image is used instead)")
-        _defer(clear_vercel_env)  # a failing removal is only a warning (finish_migration_effects), not retried
+        _defer(
+            RemoveEnvIfEquals(
+                name="TERMINAL_VERCEL_RUNTIME",
+                value=LEGACY_VERCEL_RUNTIME,
+                notice="  ✓ Cleared TERMINAL_VERCEL_RUNTIME from .env (was the old default; the image is used instead)",
+                quiet=quiet,
+            )
+        )  # a failing removal is only a warning (finish_migration_effects), not retried
 
 
 # 43 → 44: curator prunes faster — stale 30→14 days, archive 90→30 days. A skill nobody has
@@ -893,7 +876,7 @@ def _migrate_to_56(config: dict[str, Any], results: dict[str, Any], quiet: bool)
 
 
 def disable_suspicious_mcp_servers(config: dict[str, Any], results: dict[str, Any], quiet: bool,
-                                   *, effects: list[Callable[[], None]]) -> None:
+                                   *, effects: list[QueuedEffect]) -> None:
     token = _EFFECTS.set(effects)
     try:
         _disable_suspicious_mcp_servers(config, results, quiet)
@@ -1145,25 +1128,96 @@ LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51
 STAMP_INDEPENDENT_STEPS = frozenset({46, 50})
 
 
-def migration_due(current_ver: int, latest_ver: int) -> bool:
-    """Whether a migration pass has work on the on-disk config: its stamp is behind, or it is AT
-    the latest stamp and a :data:`STAMP_INDEPENDENT_STEPS` step would still change it. Callers that
-    skipped the whole pass on ``current_ver >= latest_ver`` never reached those steps (#150362);
-    a clean current file stays a no-op with no write. A newer build's stamp is never due."""
+def migration_due_for_doc(raw: dict[str, Any], current_ver: int, latest_ver: int) -> bool:
+    """Pure in-memory check: whether *raw* has migration work at *current_ver* -> *latest_ver*.
+
+    At the latest stamp, probes only :data:`STAMP_INDEPENDENT_STEPS` on a private copy of *raw*
+    with ``config_only=True`` (zero disk I/O, zero side effects). A newer build's stamp is never due.
+    """
     if current_ver != latest_ver:
         return current_ver < latest_ver
-    raw = _cfg().read_raw_config_readonly()
-    # Probe with the pass itself, stamped at the last step so only the stamp-independent steps run,
-    # on the config document only: no other file, no effect runs. A step that fails here is not
-    # due: a narrow process (the installer's publish stage) cannot import every step's helpers,
-    # and the step never ran at the latest stamp before, so nothing is lost.
-    return run_migrations(MIGRATIONS[-1][0], {"env_added": [], "config_added": [], "warnings": []}, True,
-                          config=raw, effects=[], config_only=True) != raw
+    probe_effects: list[QueuedEffect] = []
+    return run_migrations(
+        MIGRATIONS[-1][0],
+        {"env_added": [], "config_added": [], "warnings": []},
+        True,
+        config=raw,
+        effects=probe_effects,
+        config_only=True,
+    ) != raw
+
+
+def migration_due(current_ver: int, latest_ver: int) -> bool:
+    """Whether a migration pass has work on the on-disk config (#150362)."""
+    if current_ver != latest_ver:
+        return current_ver < latest_ver
+    return migration_due_for_doc(_cfg().read_raw_config_readonly(), current_ver, latest_ver)
+
+
+def compute_migration_stamp(
+    current_ver: int,
+    latest_ver: int,
+    *,
+    has_explicit_version: bool,
+    failed_step: Optional[int],
+) -> Optional[int]:
+    """Target ``_config_version`` stamp after a migration pass (single owner)."""
+    if failed_step is None:
+        return latest_ver
+    return max(current_ver, failed_step - 1) if has_explicit_version else None
+
+
+def plan_migrations(
+    doc: dict[str, Any],
+    current_ver: int,
+    *,
+    latest_ver: Optional[int] = None,
+    unversioned: bool = False,
+    config_only: bool = False,
+    stop_at_failure: bool = True,
+    quiet: bool = True,
+) -> MigrationPlan:
+    """Run the migration ladder purely in memory and return an inspectable :class:`MigrationPlan`.
+
+    Never mutates *doc*, never writes to disk, and never prints to stdout: all notices and
+    external side effects are captured as typed :data:`MigrationEffect` values in ``plan.effects``.
+    """
+    target_latest = MIGRATIONS[-1][0] if latest_ver is None else latest_ver
+    results: dict[str, Any] = {"env_added": [], "config_added": [], "warnings": []}
+    effects: list[QueuedEffect] = []
+    migrated = run_migrations(
+        current_ver,
+        results,
+        quiet,
+        config=copy.deepcopy(doc),
+        effects=effects,
+        unversioned=unversioned,
+        config_only=config_only,
+        stop_at_failure=stop_at_failure,
+    )
+    failed_step = results.get("failed_step")
+    stamp_to = compute_migration_stamp(
+        current_ver,
+        target_latest,
+        has_explicit_version=not unversioned,
+        failed_step=failed_step,
+    )
+    return MigrationPlan(
+        document=migrated,
+        changed=migrated != doc,
+        effects=tuple(effects),
+        config_added=tuple(results["config_added"]),
+        env_added=tuple(results["env_added"]),
+        warnings=tuple(results["warnings"]),
+        failed_step=failed_step,
+        failed_warning=results.get("failed_warning"),
+        stamp_to=stamp_to,
+    )
 
 
 def run_migrations(
     current_ver: int, results: dict[str, Any], quiet: bool, *, config: dict[str, Any],
-    effects: list[Callable[[], None]], unversioned: bool = False,
+    effects: list[QueuedEffect], unversioned: bool = False,
     config_only: bool = False, stop_at_failure: bool = True) -> dict[str, Any]:
     """Transform private per-step copies of *config* (the caller's own copy, never mutated);
     return the last successful document.
@@ -1180,7 +1234,7 @@ def run_migrations(
                 continue
             candidate = copy.deepcopy(working)
             before_results = copy.deepcopy(results)
-            step_effects: list[Callable[[], None]] = []
+            step_effects: list[QueuedEffect] = []
             effect_token = _EFFECTS.set(step_effects)
             kept: list[bool] = []
             kept_token = _KEPT.set(kept)

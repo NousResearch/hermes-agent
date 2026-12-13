@@ -16,6 +16,8 @@ import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sid
 import { $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
 import { $unreadFinishedMarkers, ackAllSessionsRead } from '@/store/session-unread'
 
+import type { SimplifiedAgent } from '../use-simplified-agents'
+
 import { PortalFilterMenu, usePortalFilterCustomized } from './portal-filter-menu'
 
 interface PortalSidebarSearch {
@@ -72,9 +74,14 @@ function useFilterInHeader(searchOpen: boolean): boolean {
   return !condensed || (customized && !searchOpen)
 }
 
+interface PortalSidebarHeadProps {
+  agents?: readonly SimplifiedAgent[]
+  search: PortalSidebarSearch
+}
+
 /** The chats column header (HADESK-265): "Chats" heading (brand lives in the Global Nav Sidebar),
  *  with filter & search controls at the end. */
-export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
+export function PortalSidebarHead({ agents, search }: PortalSidebarHeadProps) {
   const { t } = useI18n()
   const filterInHeader = useFilterInHeader(search.open)
   const hasUnreadFinished = useStoreSelector($unreadFinishedSessionIds, ids => ids.length > 0)
@@ -105,7 +112,7 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
             </Button>
           </Tip>
         ) : null}
-        {filterInHeader && <PortalFilterMenu />}
+        {filterInHeader && <PortalFilterMenu agents={agents} />}
         <Tip label={t.sidebar.searchAria}>
           <Button
             aria-controls={search.open ? search.id : undefined}
@@ -125,8 +132,7 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
   )
 }
 
-interface PortalSidebarSearchFieldProps {
-  search: PortalSidebarSearch
+interface PortalSidebarSearchFieldProps extends PortalSidebarHeadProps {
   query: string
   pending: boolean
   onChange: (query: string) => void
@@ -136,7 +142,7 @@ interface PortalSidebarSearchFieldProps {
  *  fill — the shortcut's keycaps at its end while it rests. Held in New chat's own place, so the
  *  sections under it never move when it comes out or goes away. Escape on an empty field puts it
  *  away, back on its button. */
-export function PortalSidebarSearchField({ search, query, pending, onChange }: PortalSidebarSearchFieldProps) {
+export function PortalSidebarSearchField({ agents, search, query, pending, onChange }: PortalSidebarSearchFieldProps) {
   const { t } = useI18n()
   const bindings = useStore($bindings)
   // The keycaps name the shortcut while the field rests; typing hands the end of the row to Clear.
@@ -180,7 +186,7 @@ export function PortalSidebarSearchField({ search, query, pending, onChange }: P
             {shortcut && (
               <KbdCombo aria-hidden className="portal-kbd" combo={shortcut} data-slot="session-search-shortcut" />
             )}
-            {filterInField && <PortalFilterMenu />}
+            {filterInField && <PortalFilterMenu agents={agents} />}
           </>
         }
         value={query}

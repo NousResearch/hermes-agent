@@ -4,6 +4,7 @@ import type { AgentSettingsOwner } from '@/app/agent-settings/data'
 import { agentMachine } from '@/app/agent-settings/landing'
 import type { DesktopAgentRoster, DesktopConnectionsRegistry } from '@/global'
 import { useI18n } from '@/i18n'
+import { $portalOwnerFilter } from '@/store/agent-sidebar-preferences'
 import { $cloudDialFailures } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $connectionSockets } from '@/store/connection-sockets'
@@ -184,7 +185,9 @@ export function useNewAgentOffers({ agents, owner }: ReturnType<typeof useSimpli
   const failures = useStore($cloudDialFailures)
   const sockets = useStore($connectionSockets)
   const machineOrder = useStore($portalMachineOrder)
-  const machines = collectListedMachines(agents, roster, registry)
+  // Don't add filtered-out machines back as empty groups from the saved connections.
+  const scoped = useStore($portalOwnerFilter).length > 0
+  const machines = collectListedMachines(agents, scoped ? null : roster, scoped ? null : registry)
 
   const activeMachineKey = machineOrderKey(activeConnection ?? owner)
   const ownerMachineKey = machineOrderKey(owner)

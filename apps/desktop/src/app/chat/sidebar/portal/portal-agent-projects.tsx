@@ -16,7 +16,6 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { confirm } from '@/store/confirm'
-import { activeGatewayConnectionId } from '@/store/gateway'
 import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notify } from '@/store/notifications'
@@ -36,7 +35,6 @@ import {
   $portalProjectImportDismissed,
   activePortalProjects,
   agentPortalProjectsFor,
-  armPortalProjectNewChat,
   dismissPortalProjectImport,
   legacyPortalProjectImportCandidates,
   ownerSupportsProjectMembership,
@@ -54,19 +52,11 @@ import {
   renamePortalProjectSynced,
   setPortalProjectAppearanceSynced
 } from '@/store/portal-projects-sync'
-import {
-  $activeProjectId,
-  copyPath,
-  pickProjectFolder,
-  requestStartWorkSession,
-  revealPath,
-  setActiveProject
-} from '@/store/projects'
-import { $selectedStoredSessionId } from '@/store/session'
+import { $activeProjectId, copyPath, pickProjectFolder, revealPath, setActiveProject } from '@/store/projects'
 
 import type { NewSessionSplitHandler } from '../../new-session-drag'
 import { ProjectAppearancePicker } from '../projects/project-appearance'
-import { newChatOpensNewTab, newSessionSplitTarget, startSimplifiedAgentSession } from '../simplified-new-session-model'
+import { startProjectSession } from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
 import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
@@ -578,34 +568,8 @@ function PortalProjectRow({
     }
   }, [gatewayOpen, localFiledKey, open, owner, ownerConnecting, project.backend, project.id, searching])
 
-  const startChatInProject = (event?: { ctrlKey?: boolean; metaKey?: boolean }) => {
-    armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get(), {
-      backend: Boolean(project.backend)
-    })
-
-    // Classic's rule: once main holds a chat, a project's New chat stacks a fresh tab instead of
-    // replacing it; ⌘/⌃-click always stacks (HADESK-437). The tab create claims the armed project
-    // so the chat still lands in this project.
-    if (newChatOpensNewTab(event) && onNewSessionSplit) {
-      onNewSessionSplit('center', {
-        ...(project.path ? { cwd: project.path } : {}),
-        ...newSessionSplitTarget(agent),
-        claimPendingProject: true
-      })
-    } else if (project.path) {
-      requestStartWorkSession(project.path, undefined, {
-        owner: {
-          connectionId: owner.connectionId ?? activeGatewayConnectionId() ?? 'local',
-          profile: agent.profile,
-          ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
-        }
-      })
-    } else {
-      startSimplifiedAgentSession(agent, { preservePendingProject: true })
-    }
-
-    requestComposerFocus()
-  }
+  const startChatInProject = (event?: { ctrlKey?: boolean; metaKey?: boolean }) =>
+    startProjectSession(agent, project, allAgentSessionIds, onNewSessionSplit, event)
 
   const attachFolder = async () => {
     try {

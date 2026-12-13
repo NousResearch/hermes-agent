@@ -1846,10 +1846,18 @@ describe('Portal sidebar', () => {
     expect(window.document.activeElement).toBe(pinned)
   })
 
-  it('shows the Agents caption without a disclosure: its agents are always listed', () => {
+  it('remembers a collapsed Agents section but still reveals search results', () => {
+    const view = mount()
+    fireEvent.click(screen.getByRole('button', { name: 'Agents', expanded: true }))
+    expect(screen.queryByRole('group', { name: /^Research ·/ })).toBeNull()
+    expect(screen.getByText('Pinned plan')).toBeTruthy()
+    view.unmount()
     mount()
-
-    expect(screen.queryByRole('button', { name: 'Agents' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Agents', expanded: false })).toBeTruthy()
+    searchFor('Regular')
+    expect(screen.getByRole('button', { name: 'Regular chat' })).toBeTruthy()
+    searchFor('')
+    fireEvent.click(screen.getByRole('button', { name: 'Agents', expanded: false }))
     expect(screen.getByRole('group', { name: /^Research ·/ })).toBeTruthy()
   })
 

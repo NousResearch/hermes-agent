@@ -44,15 +44,18 @@ it('moves local preferences on profile rename and deletes only the exact target 
   const remote = { connectionId: 'remote', profile: 'research' }
   prefs.setSidebarAgentHidden(local, true)
   prefs.setSidebarAgentHidden(remote, true)
+  prefs.$portalOwnerFilter.set([prefs.agentSidebarKey(local), prefs.agentSidebarKey(remote), 'device:other'])
   prefs.$sidebarAgentExpanded.set({ [prefs.agentSidebarKey(local)]: false, [prefs.agentSidebarKey(remote)]: true })
   const { migrateTilesForProfile, dropTilesForProfile } = await import('./session-states')
   await migrateTilesForProfile('research', 'renamed')
   const renamed = prefs.agentSidebarKey({ connectionId: 'local', profile: 'renamed' })
   expect(prefs.$hiddenSidebarAgents.get()).toEqual([renamed, prefs.agentSidebarKey(remote)])
+  expect(prefs.$portalOwnerFilter.get()).toEqual([renamed, prefs.agentSidebarKey(remote), 'device:other'])
   expect(prefs.$sidebarAgentExpanded.get()).toEqual({ [renamed]: false, [prefs.agentSidebarKey(remote)]: true })
 
   dropTilesForProfile('display-name', { connectionId: 'remote', profile: 'display-name', targetProfile: 'research' })
   expect(prefs.$hiddenSidebarAgents.get()).toEqual([renamed])
+  expect(prefs.$portalOwnerFilter.get()).toEqual([renamed, 'device:other'])
   expect(prefs.$sidebarAgentExpanded.get()).toEqual({ [renamed]: false })
   prefs.migrateAgentSidebarPreferences({ connectionId: 'local', profile: 'renamed' }, 'final')
   expect(prefs.$hiddenSidebarAgents.get()).toEqual([prefs.agentSidebarKey({ connectionId: null, profile: 'final' })])

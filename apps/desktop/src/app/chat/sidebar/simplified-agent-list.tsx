@@ -10,7 +10,7 @@ import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Plus } from '@/lib/icons'
-import { $hiddenSidebarAgents, $sidebarAgentScroll } from '@/store/agent-sidebar-preferences'
+import { $hiddenSidebarAgents, $portalAgentsSectionOpen, $sidebarAgentScroll } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -275,6 +275,9 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
 
   const offers = useNewAgentOffers(props.agents)
   const query = props.query.trim()
+  const expanded = useStore($portalAgentsSectionOpen)
+  const revealMatches = Boolean(query || props.filtering)
+  const open = expanded || revealMatches
   // The badge counts what the section lists: hidden agents live in their own row below it.
   const listed = props.agents.agents.filter(agent => !hidden.includes(agentKey(agent))).length
   // Each machine's row offers New agent; the header stands in while no machine row is on screen.
@@ -297,6 +300,7 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
     <section
       aria-label={t.simplifiedAgents.agents}
       className="portal-section"
+      data-open={open}
       // Every non-pinned chat list of the redesigned sidebar lives here, so the section is the
       // classic sections' own unpin target (sessions-section.tsx): a chat carried out of Pinned
       // and let go on it is unpinned by the pinned list's own drag (HADESK-58, HADESK-167).
@@ -307,13 +311,15 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
         action={
           <>
             {props.headerAction}
-            {!rowsShown && offers.length > 0 && <NewAgentFallback offers={offers} onPick={setCreating} />}
+            {(!open || !rowsShown) && offers.length > 0 && <NewAgentFallback offers={offers} onPick={setCreating} />}
           </>
         }
         count={listed}
         label={t.simplifiedAgents.agents}
+        onToggle={revealMatches ? undefined : () => $portalAgentsSectionOpen.set(!open)}
+        open={open}
       />
-      <div className="portal-section-body">
+      <div className="portal-section-body" hidden={!open}>
         <RevealRowContext.Provider value={props.revealSession ?? null}>
           <PortalAgentGroups
             {...props}

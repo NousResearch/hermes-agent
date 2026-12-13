@@ -3,7 +3,7 @@ import type { WritableAtom } from 'nanostores'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
 import { dropPortalAgentAvatar, rekeyPortalAgentAvatar } from './portal-agent-avatar'
-import { dropPortalProjectOrder, rekeyPortalProjectOrder } from './portal-agent-order'
+import { dropPortalProjectOrder, machineOrderKey, rekeyPortalProjectOrder } from './portal-agent-order'
 export interface AgentSidebarOwner {
   connectionId: string | null
   profile: string
@@ -54,6 +54,35 @@ export const $portalAttentionSections = persistentAtom(
   'hermes.desktop.portalSidebar.attentionSections.global.v1',
   false,
   Codecs.bool
+)
+
+export const $portalAgentsSectionOpen = persistentAtom(
+  'hermes.desktop.portalSidebar.agentsOpen.global.v1',
+  true,
+  Codecs.bool
+)
+
+/** Empty means all. A device key includes future profiles; agent keys follow the backend target. */
+export const $portalOwnerFilter = persistentAtom(
+  'hermes.desktop.portalSidebar.ownerFilter.global.v1',
+  [],
+  Codecs.stringArray
+)
+
+export function sidebarDeviceKey(connectionId: string | null): string {
+  return `device:${machineOrderKey(connectionId)}`
+}
+
+export const $portalActiveRecentOnly = persistentAtom(
+  'hermes.desktop.portalSidebar.activeRecentOnly.global.v1',
+  true,
+  Codecs.bool
+)
+
+export const $portalPinnedPercent = persistentAtom(
+  'hermes.desktop.portalSidebar.pinnedPercent.global.v1',
+  50,
+  Codecs.json(value => (typeof value === 'number' && value >= 10 && value <= 90 ? value : 50))
 )
 
 export const $portalActiveSectionOpen = persistentAtom(
@@ -129,6 +158,16 @@ function rekeyAgentEntry<T>($record: WritableAtom<Record<string, T>>, from: stri
 
 // Every per-agent record: a rename carries each one, a deletion drops each one.
 function rekeyAgentEntries(from: string, to?: string): void {
+  const selected = $portalOwnerFilter.get()
+
+  if (selected.includes(from)) {
+    $portalOwnerFilter.set(
+      to === undefined
+        ? selected.filter(key => key !== from)
+        : [...new Set(selected.map(key => (key === from ? to : key)))]
+    )
+  }
+
   rekeyAgentEntry($sidebarAgentExpanded, from, to)
   rekeyAgentEntry($portalAgentChatOrder, from, to)
   rekeyAgentEntry($portalAgentShowAll, from, to)

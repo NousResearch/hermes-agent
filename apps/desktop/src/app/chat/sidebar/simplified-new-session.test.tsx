@@ -7,8 +7,11 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { $fleetRoster } from '@/store/fleet-roster'
 import * as metrics from '@/store/ia-metrics'
+import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentAvatars, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
+import { $pendingPortalProjectForNewChat, $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
 import * as profile from '@/store/profile'
+import { $startWorkSessionRequest } from '@/store/projects'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
@@ -40,7 +43,12 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  previewInterfaceMode(null)
   $portalAgentAvatars.set({})
+  $portalAgentProjects.set({})
+  $portalProjectExpanded.set({})
+  $pendingPortalProjectForNewChat.set(null)
+  $startWorkSessionRequest.set(null)
   $selectedStoredSessionId.set(null)
   $sessionTiles.set([])
   vi.restoreAllMocks()
@@ -62,6 +70,89 @@ it('starts directly with the sole agent, without a picker', () => {
   fireEvent.click(screen.getByRole('button', { name: 'New session' }))
   expect(screen.queryByRole('listbox')).toBeNull()
   expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+})
+
+it('offers active projects even for a sole agent and leaves ordinary chats unfiled', () => {
+  profile.$profiles.set([{ name: 'research', is_default: false }] as typeof profile.$profiles.value)
+  const owner = { connectionId: 'alpha', profile: 'research' }
+  const archived = { id: 'old', name: 'Archived', createdAt: 1, archived: true }
+  const key = agentSidebarKey(owner)
+  $portalAgentProjects.set({ [key]: { projects: [archived], sessionProject: {} } })
+  render(<SimplifiedNewSession sessions={[]} />)
+  expect(screen.queryByRole('combobox')).toBeNull()
+  act(() =>
+    $portalAgentProjects.set({
+      [key]: { projects: [archived, { id: 'notes', name: 'Notes', createdAt: 2 }], sessionProject: {} }
+    })
+  )
+  openPicker()
+  expect(screen.queryByRole('option', { name: /Archived/ })).toBeNull()
+  fireEvent.click(screen.getByRole('option', { name: /Notes/ }))
+  expect(profile.newSessionInAgent).toHaveBeenCalledExactlyOnceWith(owner)
+  expect($pendingPortalProjectForNewChat.get()).toMatchObject({ owner, projectId: 'notes', backend: false })
+  openPicker()
+  fireEvent.click(screen.getByRole('option', { name: /No project/ }))
+  expect($pendingPortalProjectForNewChat.get()).toBeNull()
+  expect(profile.newSessionInAgent).toHaveBeenCalledTimes(2)
+})
+
+it('routes a project through the listed remote alias but files under its served profile only', () => {
+  const owner = { connectionId: 'beta', profile: 'default' }
+  const route = { connectionId: 'beta', profile: 'research', targetProfile: 'default' }
+  const roster = (reachable: boolean, served = true): NonNullable<typeof $fleetRoster.value> => ({
+    primaryConnectionId: 'alpha',
+    sources: [{ connectionId: 'beta', kind: 'remote', label: 'Beta', reachable }],
+    agents: [
+      { ...route, connectionLabel: 'Beta', connectionKind: 'remote', handle: 'beta::research', reachable: served }
+    ]
+  })
+  $fleetRoster.set(roster(false))
+  const project = { id: 'shared', name: 'Lab', createdAt: 1, backend: true }
+  $portalAgentProjects.set({
+    [agentSidebarKey(owner)]: { projects: [{ ...project, path: '/srv/lab' }], sessionProject: {} },
+    [agentSidebarKey({ connectionId: 'alpha', profile: 'research' })]: { projects: [project], sessionProject: {} }
+  })
+  const sessions = [
+    makeSessionInfo({ id: 'remote', connection_id: 'beta', profile: 'default' }),
+    makeSessionInfo({ id: 'other', connection_id: 'alpha', profile: 'research' })
+  ]
+  const onSplit = vi.fn()
+  render(<SimplifiedNewSession onSplit={onSplit} sessions={sessions} />)
+  openPicker()
+  const remote = () => screen.getByRole('option', { name: /Lab · research · Beta/ })
+  expect(remote().getAttribute('aria-disabled')).toBe('true')
+  fireEvent.click(remote())
+  expect($pendingPortalProjectForNewChat.get()).toBeNull()
+  act(() => $fleetRoster.set(roster(true, false)))
+  expect(remote().getAttribute('aria-disabled')).toBe('true')
+  act(() => $fleetRoster.set(roster(true)))
+  fireEvent.click(remote())
+  expect($startWorkSessionRequest.get()).toMatchObject({ path: '/srv/lab', owner: route })
+  expect($pendingPortalProjectForNewChat.get()).toMatchObject({
+    backend: true,
+    baselineIds: new Set(['remote']),
+    owner,
+    projectId: 'shared'
+  })
+  expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+  act(() => {
+    requestSimplifiedNewSession()
+  })
+  expect($pendingPortalProjectForNewChat.get()).toBeNull()
+  expect(profile.newSessionInAgent).toHaveBeenCalledExactlyOnceWith({ connectionId: 'alpha', profile: 'research' })
+
+  act(() => {
+    previewInterfaceMode('advanced')
+    $selectedStoredSessionId.set('other')
+  })
+  openPicker()
+  fireEvent.keyDown(remote(), { key: 'Enter' })
+  expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', {
+    claimPendingProject: true,
+    cwd: '/srv/lab',
+    profile: 'research',
+    route
+  })
 })
 
 it('cancels without creating anything, and a pick opens a chat with exactly that gateway’s agent', () => {

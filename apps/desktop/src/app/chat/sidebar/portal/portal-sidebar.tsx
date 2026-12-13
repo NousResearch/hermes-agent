@@ -82,6 +82,7 @@ import { PortalAgentProjects } from './portal-agent-projects'
 import { usePortalAttentionCopy } from './portal-attention-copy'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
 import { countPortalTopLevelClusters } from './portal-branch-groups'
+import { PortalChatSplit } from './portal-chat-split'
 import { PortalCreateProjectDialog } from './portal-create-project-dialog'
 import { PortalActiveFilterBar } from './portal-filter-menu'
 import {
@@ -479,6 +480,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     rows,
     shared,
     agents,
+    roster,
     expanded,
     setExpanded,
     revealSession,
@@ -501,6 +503,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   useSidebarMessagingViewMetric()
   const attentionCopy = usePortalAttentionCopy()
   const { listedAbove } = attention
+  const canReorderPins = ordering === 'updated' || ordering === 'manual'
+  const resizable = pinned.length > 0 && attention.active.length > 0
 
   const searchBox = usePortalSidebarSearch(setQuery)
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
@@ -584,7 +588,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     return byOwner
   }, [all])
-  useSyncPortalBackendProjects(gatewayState, agents.agents, agents.sessionsByAgent, activeConnection, activeProfile)
+  useSyncPortalBackendProjects(gatewayState, roster.agents, roster.sessionsByAgent, activeConnection, activeProfile)
 
   // When a user clicked "+" / "New chat" inside a project:
   // - On `project_id`-capable backends with backend projects, `session.create(project_id)` binds
@@ -643,12 +647,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     const ownerKey = agentSidebarKey(pendingProjectNewChat.owner)
 
-    for (const agent of agents.agents) {
+    for (const agent of roster.agents) {
       if (agentSidebarKey(agentOwner(agent)) !== ownerKey) {
         continue
       }
 
-      const list = agents.sessionsByAgent.get(agentKey(agent)) ?? []
+      const list = roster.sessionsByAgent.get(agentKey(agent)) ?? []
       const fresh = pendingProjectClaimCandidate(list, pendingProjectNewChat.baselineIds)
 
       if (fresh) {
@@ -656,7 +660,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         break
       }
     }
-  }, [agents, all, backendSupport, pendingProjectNewChat, selectedStoredSessionId])
+  }, [all, backendSupport, pendingProjectNewChat, roster, selectedStoredSessionId])
   const botModeLoaded = useBotModeLoaded()
   useEffect(() => {
     if (!sectionsEl || typeof ResizeObserver === 'undefined') {
@@ -740,37 +744,39 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         <div
           aria-busy={snapshotRefreshing || undefined}
           className="portal-sidebar-sections"
+          data-docked={attention.enabled}
           hidden={nothingFound}
           onKeyDown={moveRowFocus}
           ref={setSectionsEl}
         >
-          {pinned.length > 0 ? (
-            <SimplifiedPinnedSessions
+          <PortalChatSplit
+            label={`${t.sidebar.pinned} / ${attentionCopy.active}`}
+            pinned={
+              pinned.length > 0 ? (
+                <SimplifiedPinnedSessions
+                  {...shared}
+                  identity={identity}
+                  onReorder={
+                    canReorderPins ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row))) : undefined
+                  }
+                  onResumeSession={resumePinned}
+                  sessions={canReorderPins ? pinned : sortPortalSessions(pinned, ordering, dotStates)}
+                />
+              ) : (
+                !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />
+              )
+            }
+            resizable={resizable}
+          >
+            <SimplifiedSessionSection
               {...shared}
               identity={identity}
-              onReorder={
-                ordering === 'updated' || ordering === 'manual'
-                  ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row)))
-                  : undefined
-              }
-              onResumeSession={resumePinned}
-              sessions={
-                ordering === 'updated' || ordering === 'manual'
-                  ? pinned
-                  : sortPortalSessions(pinned, ordering, dotStates)
-              }
+              label={attentionCopy.active}
+              open={$portalActiveSectionOpen}
+              sessions={sortPortalSessions(attention.active, ordering, dotStates)}
+              slot="active-section"
             />
-          ) : (
-            !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />
-          )}
-          <SimplifiedSessionSection
-            {...shared}
-            identity={identity}
-            label={attentionCopy.active}
-            open={$portalActiveSectionOpen}
-            sessions={sortPortalSessions(attention.active, ordering, dotStates)}
-            slot="active-section"
-          />
+          </PortalChatSplit>
           <SimplifiedSessionSection
             {...shared}
             identity={identity}
@@ -959,13 +965,19 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   return (
     <Sidebar className="portal-sidebar" collapsible="none" data-tour="sessions-sidebar">
       <SidebarContent className="portal-sidebar-content">
-        <PortalSidebarHead search={searchBox} />
+        <PortalSidebarHead agents={roster.agents} search={searchBox} />
         {/* One slot under the header: New chat's row, or the search field in its place while it is
             out — never both, so the sections below keep their place when search opens (HADESK-53).
             SimplifiedNewSession stays mounted (`hidden`) so its `session.new` agent claim survives
             while search is open (HADESK-78). */}
         {searchBox.open && (
-          <PortalSidebarSearchField onChange={setQuery} pending={search.pending} query={query} search={searchBox} />
+          <PortalSidebarSearchField
+            agents={roster.agents}
+            onChange={setQuery}
+            pending={search.pending}
+            query={query}
+            search={searchBox}
+          />
         )}
         <SimplifiedNewSession
           hidden={searchBox.open}
@@ -983,7 +995,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           sessions={all}
         />
         <SidebarStorageCorruptNotice />
-        <PortalActiveFilterBar />
+        <PortalActiveFilterBar agents={roster.agents} />
         {search.failed && (
           <p className="text-[length:var(--portal-type-meta-size)] text-destructive" role="alert">
             {t.errors.genericFailure}

@@ -13,12 +13,20 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
-import { $portalAttentionSections } from '@/store/agent-sidebar-preferences'
+import {
+  $portalActiveRecentOnly,
+  $portalAttentionSections,
+  $portalOwnerFilter,
+  sidebarDeviceKey
+} from '@/store/agent-sidebar-preferences'
 import { type DesktopActionVia } from '@/store/desktop-metrics'
 import {
   $sidebarOrdering,
@@ -36,6 +44,8 @@ import {
   $sidebarMessagingEligible,
   applySidebarHideMessagingChange
 } from '@/store/sidebar-messaging'
+
+import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { usePortalAttentionCopy } from './portal-attention-copy'
 import { effectivePortalOrdering, isPortalFilterViewCustomized } from './portal-session-filter'
@@ -59,6 +69,7 @@ function OptionGlyph({ option }: { option: FilterOption }) {
 
 /** Reset only the filter & sort options surfaced in the redesigned sidebar (preserving Classic manual drag order). */
 export function resetPortalSidebarFilters(via?: DesktopActionVia): void {
+  $portalOwnerFilter.set([])
   $sidebarStatusFilter.set([])
   setSidebarShowArchived(false)
   applySidebarHideMessagingChange(false, via)
@@ -75,12 +86,102 @@ export function usePortalFilterCustomized(): boolean {
   const showArchived = useStore($sidebarShowArchived)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
 
-  return isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
+  const owners = useStore($portalOwnerFilter)
+
+  return owners.length > 0 || isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
+}
+
+interface FilterProps {
+  agents?: readonly SimplifiedAgent[]
+}
+
+function toggleOwner(device: string, members: Map<string, string>, key: string) {
+  const next = new Set($portalOwnerFilter.get())
+
+  if (key === device) {
+    for (const member of members.keys()) {
+      next.delete(member)
+    }
+  } else if (next.delete(device)) {
+    // Unchecking one member of a whole device keeps its siblings selected.
+    for (const member of members.keys()) {
+      next.add(member)
+    }
+  }
+
+  if (!next.delete(key)) {
+    next.add(key)
+  }
+
+  $portalOwnerFilter.set([...next])
+}
+
+function OwnerFilter({ agents = [] }: FilterProps) {
+  const { t } = useI18n()
+  const copy = usePortalAttentionCopy()
+  const selected = new Set(useStore($portalOwnerFilter))
+  const devices = new Map<string, { label: string; members: Map<string, string> }>()
+
+  if (agents.length < 2 && !selected.size) {
+    return null
+  }
+
+  for (const agent of agents) {
+    const device = sidebarDeviceKey(agent.connectionId)
+    const group = devices.get(device) ?? { label: agent.gateway, members: new Map<string, string>() }
+    group.members.set(agentKey(agent), agent.label)
+    devices.set(device, group)
+  }
+
+  return (
+    <>
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger>
+          <Codicon aria-hidden name="device-desktop" size="0.8125rem" />
+          {copy.owners}
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent className="min-w-52 max-w-80">
+          <DropdownMenuCheckboxItem
+            checked={!selected.size}
+            onCheckedChange={() => $portalOwnerFilter.set([])}
+            onSelect={keepOpen}
+          >
+            {t.commandCenter.allAgents}
+          </DropdownMenuCheckboxItem>
+          {[...devices].map(([device, { label, members }]) => (
+            <DropdownMenuGroup key={device}>
+              <DropdownMenuSeparator />
+              <DropdownMenuCheckboxItem
+                checked={selected.has(device)}
+                className="font-medium"
+                onCheckedChange={() => toggleOwner(device, members, device)}
+                onSelect={keepOpen}
+              >
+                <span className="truncate">{label}</span>
+              </DropdownMenuCheckboxItem>
+              {[...members].map(([key, name]) => (
+                <DropdownMenuCheckboxItem
+                  aria-label={`${name} · ${label}`}
+                  checked={selected.has(device) || selected.has(key)}
+                  key={key}
+                  onCheckedChange={() => toggleOwner(device, members, key)}
+                  onSelect={keepOpen}
+                >
+                  <span className="ms-4 truncate">{name}</span>
+                </DropdownMenuCheckboxItem>
+              ))}
+            </DropdownMenuGroup>
+          ))}
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+      <DropdownMenuSeparator />
+    </>
+  )
 }
 
 /** Redesign sidebar filter & sort menu (HADESK-247): reuses the shared sidebar sort/status/archived
  *  stores and localized copy so choices stay consistent across Classic and Redesign. */
-export function PortalFilterMenu() {
+export function PortalFilterMenu({ agents }: FilterProps) {
   const { t } = useI18n()
   const f = t.sidebar.filter
   const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
@@ -91,6 +192,7 @@ export function PortalFilterMenu() {
   const hasCost = useStore($sessionsHaveCost)
   const customized = usePortalFilterCustomized()
   const attentionSections = useStore($portalAttentionSections)
+  const recentOnly = useStore($portalActiveRecentOnly)
   const attentionCopy = usePortalAttentionCopy()
 
   const orderings: FilterOption<SidebarOrdering>[] = [
@@ -127,6 +229,7 @@ export function PortalFilterMenu() {
       </Tip>
 
       <DropdownMenuContent align="end" className="min-w-52">
+        <OwnerFilter agents={agents} />
         <DropdownMenuGroup>
           <DropdownMenuLabel>{f.ordering}</DropdownMenuLabel>
           <DropdownMenuRadioGroup
@@ -184,6 +287,18 @@ export function PortalFilterMenu() {
             <Codicon aria-hidden className="text-muted-foreground" name="inbox" size="0.8125rem" />
             {attentionCopy.toggle}
           </DropdownMenuCheckboxItem>
+          {attentionSections && (
+            <DropdownMenuCheckboxItem
+              checked={recentOnly}
+              onSelect={event => {
+                keepOpen(event)
+                $portalActiveRecentOnly.set(!recentOnly)
+              }}
+            >
+              <Codicon aria-hidden className="text-muted-foreground" name="clock" size="0.8125rem" />
+              {attentionCopy.recent}
+            </DropdownMenuCheckboxItem>
+          )}
         </DropdownMenuGroup>
 
         {messagingEligible ? (
@@ -215,7 +330,7 @@ export function PortalFilterMenu() {
   )
 }
 
-export function PortalActiveFilterBar() {
+export function PortalActiveFilterBar({ agents = [] }: FilterProps) {
   const { t } = useI18n()
   const f = t.sidebar.filter
   const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
@@ -224,7 +339,10 @@ export function PortalActiveFilterBar() {
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
 
-  if (!isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)) {
+  const owners = useStore($portalOwnerFilter)
+  const copy = usePortalAttentionCopy()
+
+  if (!owners.length && !isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)) {
     return null
   }
 
@@ -247,6 +365,17 @@ export function PortalActiveFilterBar() {
 
   const parts: string[] = []
 
+  if (owners.length) {
+    const labels = new Map<string, string>()
+
+    for (const agent of agents) {
+      labels.set(sidebarDeviceKey(agent.connectionId), agent.gateway)
+      labels.set(agentKey(agent), `${agent.label} · ${agent.gateway}`)
+    }
+
+    parts.push(owners.map(key => labels.get(key) ?? copy.owners).join(', '))
+  }
+
   if (showArchived) {
     parts.push(f.archived)
   }
@@ -265,7 +394,9 @@ export function PortalActiveFilterBar() {
 
   return (
     <div className="portal-sidebar-filter-bar" data-slot="portal-sidebar-filter-bar" role="status">
-      <span className="portal-sidebar-filter-summary">{parts.join(' · ')}</span>
+      <span className="portal-sidebar-filter-summary truncate" title={parts.join(' · ')}>
+        {parts.join(' · ')}
+      </span>
       <Button
         className="portal-sidebar-filter-reset"
         onClick={() => resetPortalSidebarFilters('click')}

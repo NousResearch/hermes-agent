@@ -439,9 +439,87 @@
   min-height: 0;
 }
 
-.portal-sidebar [data-slot='agent-section'] {
+.portal-sidebar [data-slot='agent-section'][data-open='true'] {
   flex: 1 1 0%;
   min-height: 6rem;
+}
+
+.portal-chat-split {
+  display: contents;
+}
+
+/* The top pair takes all remaining height. Keep the lower sections independently
+   scrollable, with an outer scroll only when even the headers won't fit. */
+.portal-sidebar-sections[data-docked='true'] {
+  overflow-y: auto;
+  padding-inline: var(--portal-sidebar-machine-pad);
+  margin-inline: calc(-1 * var(--portal-sidebar-machine-pad));
+}
+
+.portal-sidebar-sections[data-docked='true'] > .portal-chat-split {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  gap: var(--portal-sidebar-section-gap);
+}
+
+.portal-sidebar-sections[data-docked='true'] .portal-chat-split > .portal-section[data-open='true'] {
+  flex: 1 0 0;
+  min-height: 5rem;
+  max-height: none;
+}
+
+.portal-sidebar-sections[data-docked='true'] > .portal-chat-split[data-split='true'] {
+  flex-basis: 11rem;
+  min-height: 11rem;
+  gap: 0;
+}
+
+.portal-sidebar .portal-chat-split[data-split='true'] > [data-slot='pinned-section'][data-open='true'] {
+  flex-grow: var(--portal-pinned-percent);
+}
+
+.portal-sidebar .portal-chat-split[data-split='true'] > [data-slot='active-section'][data-open='true'] {
+  flex-grow: calc(100 - var(--portal-pinned-percent));
+}
+
+.portal-sidebar-sections[data-docked='true'] .portal-section[data-open='false'] {
+  flex: none;
+}
+
+.portal-sidebar-sections[data-docked='true'] > .portal-section[data-open='true'] {
+  flex: 0 1 auto;
+  min-height: 5rem;
+  max-height: 18%;
+}
+
+.portal-sidebar-sections[data-docked='true'] > [data-slot='agent-section'][data-open='true'] {
+  flex-basis: 25%;
+  max-height: 25%;
+}
+
+.portal-chat-divider {
+  display: grid;
+  flex: none;
+  height: 1rem;
+  place-items: center;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.portal-chat-divider::after {
+  width: 2.5rem;
+  height: 0.1875rem;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-sidebar-label);
+  opacity: 0.45;
+  content: '';
+}
+
+.portal-chat-divider:is(:hover, :focus-visible, :active)::after {
+  background: var(--portal-text-brand);
+  opacity: 1;
 }
 
 /* A chat held over Pinned (session-pin-drag.ts): the section wears the focus ring, inset so the

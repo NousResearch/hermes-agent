@@ -588,10 +588,12 @@ def _load_resume_transcript(persistence, stored_id: str, *, max_resume_messages:
     from persistence_assembly import open_long_read
 
     with open_long_read(persistence) as reader:
-        return _read_resume_transcript(reader, stored_id, model_history_only=model_history_only)
+        return _read_resume_transcript(
+            reader, stored_id, max_resume_messages=max_resume_messages, model_history_only=model_history_only)
 
 
-def _read_resume_transcript(persistence, stored_id: str, *, model_history_only: bool) -> tuple[list, list, list]:
+def _read_resume_transcript(persistence, stored_id: str, *, max_resume_messages: int,
+                            model_history_only: bool) -> tuple[list, list, list]:
     from persistence.conversation.messages import ConversationRequest, ResumeTooLarge
     tip = ConversationRequest(repair_alternation=True, include_row_ids=True)
     if model_history_only:

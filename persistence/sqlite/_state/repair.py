@@ -828,6 +828,48 @@ def _retired_cjk_snapshot_health(db_path: Path, conn: sqlite3.Connection) -> Opt
     return reason
 
 
+# Integrity checks hold a phase-owned startup-watchdog lease renewed from a SQLite progress handler, so a full scan
+# of a multi-GB store is not killed mid-walk. Without a deadline the handler always returns 0 so it never aborts the
+# check, and the verdicts stay fail-closed. With a deadline the handler returns non-zero once it passes, so SQLite
+# aborts the scan and the caller can bound a pathological store.
+_INTEGRITY_CHECK_LEASE_S = 900.0
+# VM instructions between progress-handler invocations; each invocation is a
+# monotonic-clock compare, renewing at most every _INTEGRITY_CHECK_LEASE_RENEW_S.
+_INTEGRITY_CHECK_PROGRESS_OPS = 100_000
+_INTEGRITY_CHECK_LEASE_RENEW_S = 60.0
+_REPAIR_INTEGRITY_CHECK_LEASE_PHASE = "state_db_repair_integrity_check"
+
+
+def _install_integrity_check_lease(conn: sqlite3.Connection, *, phase: str,
+                                   deadline_at: Optional[float] = None) -> None:
+    """Claim *phase*'s integrity-check lease and renew it from a SQLite progress handler.
+
+    ``report_startup_progress`` is a no-op when no watchdog is armed and never raises.
+    Without ``deadline_at`` the handler always returns 0: it must never abort the verdict
+    PRAGMA. With ``deadline_at`` (a ``time.monotonic`` timestamp) it returns non-zero once
+    that instant is reached, so SQLite raises ``OperationalError: interrupted`` and the
+    caller can bound the scan. Synchronous by design: no checker worker thread can outlive
+    the check. The caller clears the handler with ``conn.set_progress_handler(None, 0)``.
+    """
+    # Looked up per call so a test's patched hermes_startup_watchdog.report_startup_progress is seen.
+    from hermes_startup_watchdog import report_startup_progress as renew
+
+    renew(_INTEGRITY_CHECK_LEASE_S, phase=phase)
+    last_renew = time.monotonic()
+
+    def _on_progress() -> int:
+        nonlocal last_renew
+        now = time.monotonic()
+        if now - last_renew >= _INTEGRITY_CHECK_LEASE_RENEW_S:
+            last_renew = now
+            renew(_INTEGRITY_CHECK_LEASE_S, phase=phase)
+        if deadline_at is not None and now >= deadline_at:
+            return 1
+        return 0
+
+    conn.set_progress_handler(_on_progress, _INTEGRITY_CHECK_PROGRESS_OPS)
+
+
 def _db_opens_cleanly(db_path: Path) -> Optional[str]:
     """Probe a DB on a fresh connection. Returns None if healthy, else a reason.
 
@@ -850,7 +892,11 @@ def _db_opens_cleanly(db_path: Path) -> Optional[str]:
             # Retirement must not hold the live write lock across a full integrity scan.
             if retired_cjk_index_present(conn.cursor()):
                 return _retired_cjk_snapshot_health(db_path, conn)
-            rows = conn.execute("PRAGMA integrity_check").fetchall()
+            _install_integrity_check_lease(conn, phase=_REPAIR_INTEGRITY_CHECK_LEASE_PHASE)
+            try:
+                rows = conn.execute("PRAGMA integrity_check").fetchall()
+            finally:
+                conn.set_progress_handler(None, 0)
             problems = [str(r[0]) for r in rows if r and str(r[0]).lower() != "ok"]
             if problems:
                 return "; ".join(problems[:3])

@@ -53,7 +53,8 @@ interface CardGeometry {
   visible: LaneWindow
 }
 
-/** Off-screen linked cards of the shown card in reading order (column, then top), and the source's place among them. */
+/** The linked cards of the shown card's drawn scope in reading order (column, then top), and the source's place
+ * among them. Empty when every member is on screen: no band. */
 interface NavList {
   ids: string[]
   place: number
@@ -302,8 +303,10 @@ interface ReadingPlace {
 const readsBefore = (a: ReadingPlace, b: ReadingPlace) => a.column - b.column || a.top - b.top
 
 /**
- * Cards of the drawn scope of `id` off screen (middle outside the band or the lane window), in reading
- * order, and the place of `id`. Derived from the measured geometry alone, so a scope switch costs no measure.
+ * The cards of the drawn scope of `id`, source excluded, in reading order, and the place of `id` among
+ * them. The list is empty when every member is on screen (middle inside the band and the lane window):
+ * a member off screen is what shows the band, and the band then lists the whole scope. Derived from the
+ * measured geometry alone, so a scope switch costs no measure.
  */
 function offScreenList(
   id: string,
@@ -320,7 +323,10 @@ function offScreenList(
 
   const from = geometry.visible.left
   const to = from + geometry.visible.width
+  const here = { column: me.column, top: me.rect.top }
   const found: (ReadingPlace & { id: string })[] = []
+  let offScreen = false
+  let place = 0
 
   for (const other of litCards(links, id, cluster, scope)) {
     // The source is always lit: it is never its own target.
@@ -336,21 +342,24 @@ function offScreenList(
 
     const middle = (box.rect.top + box.rect.bottom) / 2
     const x = (box.rect.left + box.rect.right) / 2
+    const at = { column: box.column, top: box.rect.top }
 
-    if (middle >= box.clip.top && middle <= box.clip.bottom && x >= from && x <= to) {
-      continue
+    if (!(middle >= box.clip.top && middle <= box.clip.bottom && x >= from && x <= to)) {
+      offScreen = true
     }
 
-    found.push({ id: other, column: box.column, top: box.rect.top })
+    if (readsBefore(at, here) < 0) {
+      place += 1
+    }
+
+    found.push({ id: other, ...at })
   }
 
   found.sort(readsBefore)
 
-  const here = { column: me.column, top: me.rect.top }
-
   return {
-    ids: found.map(item => item.id),
-    place: found.filter(item => readsBefore(item, here) < 0).length
+    ids: offScreen ? found.map(item => item.id) : [],
+    place
   }
 }
 

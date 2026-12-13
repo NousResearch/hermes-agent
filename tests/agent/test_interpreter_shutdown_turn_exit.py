@@ -18,6 +18,9 @@ no print, no traceback, no retry.
 
 from types import SimpleNamespace
 
+import httpx
+import openai
+
 def _text_response(text: str):
     return SimpleNamespace(
         choices=[
@@ -114,6 +117,36 @@ def test_shutdown_variant_without_interpreter_word_also_exits(monkeypatch):
 
     assert completions.calls == 1
     assert result["failed"] is True
+
+def test_provider_restart_500_retries_instead_of_abandoning_turn(monkeypatch):
+    # A provider restart can return CPython's executor shutdown text in its
+    # HTTP response even though the Hermes interpreter is still running.
+    message = "cannot schedule new futures after shutdown"
+    body = {"message": message}
+    response = httpx.Response(
+        500,
+        json=body,
+        request=httpx.Request("POST", "https://provider.example/v1/chat/completions"),
+    )
+
+    class Completions:
+        calls = 0
+
+        def create(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise openai.InternalServerError(message, response=response, body=body)
+            return _text_response("recovered")
+
+    completions = Completions()
+    agent = _make_agent(monkeypatch, completions)
+
+    result = agent.run_conversation("hello")
+
+    assert completions.calls == 2
+    assert result["completed"] is True
+    assert result["final_response"] == "recovered"
+
 
 def test_suppress_status_output_gates_error_print_for_ordinary_api_errors(
     monkeypatch, capsys

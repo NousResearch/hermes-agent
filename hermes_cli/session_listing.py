@@ -92,11 +92,13 @@ def query_session_listing(
 
     Source-scoped unless global is requested; unnamed hidden unless a full listing is asked for;
     current session hidden unless requested (then marked ``is_current_session``); ``session_key``
-    restricts gateway callers to one lane before the DB limit applies. With ``search_query`` rows
-    are filtered by title/id in SQL, ordered by recent activity, and unnamed sessions stay visible
-    since an id match may be the only handle; ``order_by_last_active`` ranks a browse by lineage
-    activity too (the messaging picker, #114271). Rows are read through ``persistence`` (a storage
-    interface handle) when given, else through ``session_db``.
+    restricts gateway callers to one lane before the DB limit applies. Rows are always ranked by
+    lineage activity, newest first — never by ``started_at``: a session started days ago but
+    continued today must not fall to the end of the page or past its limit, and the limit is
+    applied *after* ordering. ``order_by_last_active`` is accepted for caller compatibility but
+    no longer changes the order. With ``search_query`` rows are also filtered by title/id in SQL
+    and unnamed sessions stay visible since an id match may be the only handle. Rows are read
+    through ``persistence`` (a storage interface handle) when given, else through ``session_db``.
     """
     search = (search_query or "").strip()
     if persistence is not None:
@@ -107,7 +109,10 @@ def query_session_listing(
             session_key=session_key,
             exclude_sources=tuple(exclude_sources or ()),
             search_text=search or None,
-            order=SessionOrder.LAST_ACTIVE if search or order_by_last_active else SessionOrder.STARTED_AT,
+            # Always ranked by lineage activity: a session started days ago but continued today
+            # belongs at the top, and the page limit is applied after ordering, so STARTED_AT
+            # pushes it past the limit and out of the listing entirely.
+            order=SessionOrder.LAST_ACTIVE,
         ), SessionWindow(limit=max(limit * 4, limit)))
         rows = [entry.as_list_row() for entry in entries]
     else:
@@ -117,7 +122,7 @@ def query_session_listing(
             exclude_sources=exclude_sources,
             limit=max(limit * 4, limit),
             search_query=search or None,
-            order_by_last_active=bool(search) or order_by_last_active,
+            order_by_last_active=True,
         )
     result: list[dict[str, Any]] = []
     for row in rows:

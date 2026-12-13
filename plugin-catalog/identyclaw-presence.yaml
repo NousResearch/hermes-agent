@@ -1,9 +1,9 @@
 name: identyclaw-presence
 title: IdentyClaw Presence
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: 702635ddd09e04c09d8ff2ee0f6fb20f1780a777
+sha: 627dec354e15d7d1cb7b77cd4aa87b041ec14d4e
 subdir: packages/presence
-version: "0.1.3"
+version: "0.1.4"
 description: >-
   Optional agent presence for Hermes: LiveKit/Anam agent-face and Recall.ai
   Zoom/Teams/Google Meet join. Thin HTTP client to the worker control plane

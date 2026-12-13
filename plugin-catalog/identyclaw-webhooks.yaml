@@ -1,7 +1,7 @@
 name: identyclaw-webhooks
 title: IdentyClaw Webhooks + Passport A2A
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: 702635ddd09e04c09d8ff2ee0f6fb20f1780a777
+sha: 627dec354e15d7d1cb7b77cd4aa87b041ec14d4e
 subdir: packages/webhooks
 version: "0.3.3"
 description: >-
@@ -14,7 +14,7 @@ description: >-
   to the caller; cancel/push-config/subscribe stay trusted-only. Outbound
   identyclaw_a2a_call retries once on read timeout (same A2A messageId) and on
   HTTP 401 (clear JWT cache → remint → same messageId); peer timeout remains
-  config-bound (default 120s). Requires identyclaw-auth (>=0.4.11) with sidecar
+  config-bound (default 120s). Requires identyclaw-auth (>=0.4.12) with sidecar
   on :9910 (bearer token). Disclosure — opens a local HTTP listener for /hooks/*
   (default 127.0.0.1:9911; prefer profile config.extra host/port over env);
   verifies inbound signatures via the localhost auth sidecar (secret_scope then

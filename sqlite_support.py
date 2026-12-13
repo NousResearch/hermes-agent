@@ -907,9 +907,12 @@ def describe_holder_pid(pid: int) -> str:
     return f"PID {pid} ({who})"
 
 
-def secure_db_files(db_path: Path, *, create_main: bool = False) -> None:
+def secure_db_files(
+    db_path: Path, *, create_main: bool = False, best_effort_log: logging.Logger | None = None,
+) -> None:
     """Create/tighten a writable state database and its sidecars to 0600.
 
+    With ``best_effort_log``, log per-file inspection or ``chmod`` failures and continue to the remaining files.
     SQLite otherwise creates ``state.db``, ``-wal``, and ``-shm`` according to
     the process umask (commonly 0644 under 0022). Read-only store
     opens never call this helper and remain observational.
@@ -955,15 +958,16 @@ def secure_db_files(db_path: Path, *, create_main: bool = False) -> None:
         # locks of any live SQLite connection to the same database. chmod(2)
         # never opens the file, so it leaves the lock state untouched.
         try:
-            st = os.lstat(path)
-        except FileNotFoundError:
-            continue
-        if stat.S_ISLNK(st.st_mode):
-            # Refuse a planted symlink exactly like O_NOFOLLOW would.
-            continue
-        if not stat.S_ISREG(st.st_mode):
-            continue
-        os.chmod(path, 0o600)
+            try:
+                st = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(st.st_mode):  # lstat excludes symlinks here.
+                os.chmod(path, 0o600)
+        except OSError:
+            if best_effort_log is None:
+                raise
+            best_effort_log.debug("Failed to restrict SQLite file permissions", exc_info=True)
 
 
 def _rw_or_vanished(p: Path) -> bool:

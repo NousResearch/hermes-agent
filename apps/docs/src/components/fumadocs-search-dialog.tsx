@@ -10,7 +10,7 @@ import {
 export default function FumadocsDialog(props: SharedProps) {
   const { locale } = useI18n();
   const chinese = locale === 'zh-Hans';
-  const search = useAlgoliaSearch(fumadocsSearch.dialog(chinese ? 'zh-Hans' : 'en'));
+  const search = useAlgoliaSearch({ ...fumadocsSearch.options, tag: chinese ? 'zh-Hans' : 'en' });
   return (
     <SearchDialog {...props} {...search}>
       <SearchDialogOverlay />

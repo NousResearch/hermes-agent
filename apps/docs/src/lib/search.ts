@@ -12,7 +12,8 @@ export function publicSearchConfig() {
 /** Keep trusted docs hits on the preview origin; reject unrelated destinations. */
 export function transformResultUrl(url: string): string | null {
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(url, SITE_URL);
+    if (parsed.pathname.includes('//')) return null;
     if ((parsed.origin !== SITE_URL && parsed.origin !== LEGACY_SITE_URL)
       || (parsed.pathname !== DOCS_BASE_PATH && !parsed.pathname.startsWith(`${DOCS_BASE_PATH}/`))) return null;
     return parsed.pathname + parsed.search + parsed.hash;

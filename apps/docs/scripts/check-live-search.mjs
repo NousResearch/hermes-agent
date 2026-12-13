@@ -30,7 +30,7 @@ async function checkFumadocs(page) {
       searches.push(...response.request().postDataJSON().requests);
     };
     const verifySearch = (surface) => {
-      if (!searches.some((r) => r.indexName === FUMADOCS_INDEX && r.query === query && r.facetFilters?.includes(`tag:${locale}`))) {
+      if (!searches.some((r) => r.indexName === FUMADOCS_INDEX && r.query === query && r.filters === `tag:${locale}`)) {
         throw new Error(`${locale} ${surface} did not query the localized Fumadocs index`);
       }
       searches.length = 0;

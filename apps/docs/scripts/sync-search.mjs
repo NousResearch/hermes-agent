@@ -27,7 +27,8 @@ export async function searchIndex(source) {
     .map((page) => page.url));
   const localized = documents.map((doc) => {
     const url = publicHref(doc.url).replace(/\/+$/, '');
-    if ((url !== DOCS_BASE_PATH && !url.startsWith(`${DOCS_BASE_PATH}/`)) || splitLocalePath(url).locale !== doc.tag) {
+    if ((url !== DOCS_BASE_PATH && !url.startsWith(`${DOCS_BASE_PATH}/`))
+      || url.includes('//') || splitLocalePath(url).locale !== doc.tag) {
       throw new Error(`Invalid search path for ${doc.tag}: ${url}`);
     }
     const fallback = fallbacks.has(doc.url);

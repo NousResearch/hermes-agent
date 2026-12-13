@@ -3,7 +3,6 @@ import test from 'node:test';
 import { liteClient } from 'algoliasearch/lite';
 import { algoliaClient } from 'fumadocs-core/search/client/algolia';
 import { createDocsSearch } from '../src/lib/fumadocs-search.ts';
-import { publicHref } from '../src/lib/urls.ts';
 import { searchIndex } from '../scripts/sync-search.mjs';
 
 test('Fumadocs indexes page links and localized sections without losing oversized text', async () => {
@@ -37,17 +36,16 @@ test('modal and paged search filter by locale and open the same document and sec
     async send({ data }) {
       const [request] = JSON.parse(data).requests;
       assert.equal(request.indexName, 'hermes-docs-fumadocs-v1');
-      assert.deepEqual(request.facetFilters, ['tag:zh-Hans']);
-      const result = { hits: [hit], page: request.page, nbPages: 3, nbHits: 50 };
+      assert.equal(request.filters, 'tag:zh-Hans');
+      const hits = request.page === 1 ? [{ ...hit, url: '/docs/install' }, hit] : [hit];
+      const result = { hits, page: request.page, nbPages: 3, nbHits: 50 };
       return { status: 200, content: JSON.stringify({ results: [result] }) };
     },
   } });
   const search = createDocsSearch(client);
-  const items = await algoliaClient(search.dialog('zh-Hans')).search('安装');
-  assert.deepEqual(items.map((item) => publicHref(item.url)), ['/docs/zh-Hans/install', '/docs/zh-Hans/install#开始']);
+  const items = await algoliaClient({ ...search.options, tag: 'zh-Hans' }).search('安装');
+  assert.deepEqual(items.map((item) => item.url), ['/docs/zh-Hans/install', '/docs/zh-Hans/install#开始']);
   const result = await search.page('安装', 'zh-Hans', 1);
   assert.equal(result.page, 1);
-  assert.equal(result.hits[0].href, '/docs/zh-Hans/install#开始');
-  hit.url = '/docs/install';
-  await assert.rejects(search.page('错误', 'zh-Hans', 0));
+  assert.deepEqual(result.hits.map((item) => item.href), ['/docs/zh-Hans/install#开始']);
 });

@@ -16,6 +16,7 @@ import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-
 import { UserEditComposer } from '@/components/assistant-ui/thread/user-edit-composer'
 import { UserMessage } from '@/components/assistant-ui/thread/user-message'
 import { Intro, type IntroProps } from '@/components/chat/intro'
+import { ThreadTranscriptBoundary } from '@/components/thread-transcript-boundary'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -253,16 +254,18 @@ export const Thread = memo(function Thread({
       >
         {!signedOut && (
           <>
-            <ThreadMessageList
-              clampToComposer={clampToComposer}
-              components={messageComponents}
-              emptyPlaceholder={emptyPlaceholder}
-              loadingIndicator={loadingIndicator}
-              scrollProfile={scrollProfile}
-              sessionId={sessionId}
-              sessionKey={sessionKey}
-              sessionLoading={loading === 'session'}
-            />
+            <ThreadTranscriptBoundary>
+              <ThreadMessageList
+                clampToComposer={clampToComposer}
+                components={messageComponents}
+                emptyPlaceholder={emptyPlaceholder}
+                loadingIndicator={loadingIndicator}
+                scrollProfile={scrollProfile}
+                sessionId={sessionId}
+                sessionKey={sessionKey}
+                sessionLoading={loading === 'session'}
+              />
+            </ThreadTranscriptBoundary>
             {showSessionSpinner && <CenteredThreadSpinner />}
             <ThreadTimeline />
           </>

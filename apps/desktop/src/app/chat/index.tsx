@@ -5,7 +5,6 @@ import type * as React from 'react'
 import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 
-import { TranscriptErrorFallback } from '@/app/chat/transcript-error-fallback'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-actions/utils'
 import { Thread } from '@/components/assistant-ui/thread'
@@ -14,7 +13,6 @@ import { TranscriptWindowProvider } from '@/components/assistant-ui/thread/trans
 import { FreePlanLimitProvider, useFreePlanLimitOwner } from '@/components/assistant-ui/thread/use-free-plan-limit'
 import { Backdrop } from '@/components/Backdrop'
 import { ChatIdentityChip } from '@/components/chat-identity-chip'
-import { ErrorBoundary } from '@/components/error-boundary'
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { IntroCopy } from '@/components/onboarding/first-run/intro-copy'
 import { usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -751,28 +749,20 @@ const ChatViewContent = memo(function ChatViewContent({
           data-slot="composer-bounds"
           {...dropHandlers}
         >
-          <ErrorBoundary
-            fallback={({ error, reset }) => (
-              <TranscriptErrorFallback error={error} reset={reset} />
-            )}
-            label="chat:transcript"
-          >
-            <Thread
-              clampToComposer={showChatBar}
-              cwd={currentCwd}
-              gateway={gateway}
-              intro={landing.intro}
-              loading={threadLoading}
-              onBranchInNewChat={onBranchInNewChat}
-              onCancel={haltRun}
-              onDismissError={onDismissError}
-              onRestoreToMessage={onRestoreToMessage}
-              onRetryFailedTurn={onReload}
-              scrollProfile={modelOptionsProfile || activeGatewayProfile}
-              sessionId={activeSessionId}
-              sessionKey={threadKey}
-            />
-          </ErrorBoundary>
+          <Thread
+            clampToComposer={showChatBar}
+            cwd={currentCwd}
+            gateway={gateway}
+            intro={landing.intro}
+            loading={threadLoading}
+            onBranchInNewChat={onBranchInNewChat}
+            onCancel={haltRun}
+            onDismissError={onDismissError}
+            onRestoreToMessage={onRestoreToMessage} onRetryFailedTurn={onReload}
+            scrollProfile={modelOptionsProfile || activeGatewayProfile}
+            sessionId={activeSessionId}
+            sessionKey={threadKey}
+          />
           {classicPrimary && <IntroCopy />}
           <ChatDiscovery primary={isPrimary} routedSessionId={routedSessionId} />
           {resumeExhausted && routedSessionId && (

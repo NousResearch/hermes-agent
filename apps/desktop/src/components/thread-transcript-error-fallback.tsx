@@ -3,29 +3,29 @@ import { AlertTriangle, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 
-interface TranscriptErrorFallbackProps {
+interface ThreadTranscriptErrorFallbackProps {
   error: Error
   reset: () => void
 }
 
-/** The fallback for a crash INSIDE the transcript.
+/** The fallback for a crash inside the transcript.
  *
  *  The root boundary's fallback takes over the whole window, so a race that
  *  hits the transcript while the user is scrolling blanks the entire
  *  interface for a moment. A boundary around the transcript keeps the blast
- *  radius to the transcript itself: the sidebar, the composer and the rest of
- *  the interface stay on screen.
+ *  radius to the transcript itself: the sidebar, the composer and the rest
+ *  of the interface stay on screen.
  *
  *  The recovery is automatic, so this is deliberately quiet — a short notice
  *  in the transcript's own space rather than a full-screen page.
  */
-export function TranscriptErrorFallback({ error, reset }: TranscriptErrorFallbackProps) {
+export function ThreadTranscriptErrorFallback({ error, reset }: ThreadTranscriptErrorFallbackProps) {
   const { t } = useI18n()
 
   return (
     <div
       className="flex min-h-0 flex-1 items-center justify-center px-6 py-10"
-      data-slot="transcript-error-fallback"
+      data-slot="thread-transcript-error-fallback"
     >
       <div className="flex max-w-md flex-col items-center gap-3 text-center">
         <AlertTriangle aria-hidden className="size-5 text-(--ui-warning, #d29922)" />
@@ -35,7 +35,7 @@ export function TranscriptErrorFallback({ error, reset }: TranscriptErrorFallbac
         </div>
         <Button onClick={reset} size="sm" variant="outline">
           <RefreshCw aria-hidden className="size-3.5" />
-          {t.common.retry ?? 'Retry'}
+          {t.common.retry}
         </Button>
         <details className="w-full text-left">
           <summary className="cursor-pointer text-xs text-(--ui-muted-foreground)">

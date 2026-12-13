@@ -2,7 +2,9 @@
 
 A frozen asyncio loop takes every asyncio-based recovery path down with it, and launchd/systemd
 KeepAlive only restarts a *dead* process. Hence: (1) an OS-thread shutdown watchdog that dumps
-stacks and ``os._exit``s past ``restart_drain_timeout + grace``; (2) a heartbeat file at
+stacks and ``os._exit``s when the stop path goes silent on a phase for ``restart_drain_timeout +
+grace`` (with a ``ShutdownProgress`` marker: the budget is per-phase silence, and a slow stop that
+keeps completing phases survives until the supervisor's own stop wall, ``hard_deadline_s``); (2) a heartbeat file at
 ``<HERMES_HOME>/state/gateway.heartbeat`` so supervisors can tell "process alive" from "loop
 frozen"; (3) a lifetime thread watchdog that hard-exits when the loop is too frozen to run its
 own callbacks; (4) a self-rescheduling floor timer that keeps the selector timeout finite."""
@@ -346,6 +348,38 @@ def get_shutdown_watchdog_dump_path(home: Optional[Path] = None) -> Path:
     return _home(home).joinpath(*_WATCHDOG_DUMP_RELATIVE)
 
 
+class ShutdownProgress:
+    """Phase-progress marker for one gateway stop, pet by the stop path at each phase boundary.
+
+    Armed with one of these, the shutdown watchdog treats ``delay_s`` as a PER-PHASE SILENCE
+    budget instead of a wall-clock cap on the whole teardown: a stop that keeps completing
+    phases is slow, not wedged, and killing it costs the remaining teardown (SessionDB close,
+    clean-shutdown marker, exit stamp) while proving nothing. A stop that stops marking is
+    wedged in ``describe().phase`` and dies on schedule. The 2026-12-12 shutdown dumps fired at
+    exactly the total leash while the phase sequence was still advancing between boundaries — a
+    total-time cap cannot tell a progressing stop from a wedged one; phase silence can.
+    Thread-safe: pet from the event loop, read from the watchdog thread."""
+
+    def __init__(self, phase: str = "begin") -> None:
+        self._lock = threading.Lock()
+        self._phase = phase
+        self._since = time.monotonic()
+
+    def mark(self, phase: str) -> None:
+        """Record entry into ``phase`` (pets the watchdog)."""
+        with self._lock:
+            self._phase = phase
+            self._since = time.monotonic()
+
+    def last_progress(self) -> float:
+        with self._lock:
+            return self._since
+
+    def describe(self) -> dict[str, Any]:
+        with self._lock:
+            return {"phase": self._phase, "phase_silent_s": round(time.monotonic() - self._since, 3)}
+
+
 def _thread_name(ident: Optional[int]) -> Optional[str]:
     """Name of the live thread with this ident, or None once it has exited."""
     return next((thread.name for thread in threading.enumerate() if thread.ident == ident), None)
@@ -472,19 +506,40 @@ def _format_loop_thread_section(loop_thread_id: int) -> str:
 def arm_shutdown_watchdog(
     delay_s: float, *, done_event: Optional[threading.Event] = None,
     snapshot_fn: Optional[Callable[[], dict[str, Any]]] = None, exit_code: int = 1,
-    dump_path: Optional[Path] = None, name: str = "gateway-shutdown-watchdog") -> threading.Event:
+    dump_path: Optional[Path] = None, name: str = "gateway-shutdown-watchdog",
+    progress: Optional[ShutdownProgress] = None,
+    hard_deadline_s: Optional[float] = None) -> threading.Event:
     """Arm a daemon-thread hard-exit backstop for a wedged shutdown path: exits quietly if
-    ``done_event`` is set within ``delay_s``, else dumps diagnostics and ``os._exit(exit_code)``.
-    Never raises; returns ``done_event`` for disarming."""
+    ``done_event`` is set in time, else dumps diagnostics and ``os._exit``s (``exit_code`` = the
+    code this stop was heading for; 1 only for an unexpected-signal stop, so a planned stop that
+    overruns its watchdog never reads as a crash). Never raises; returns ``done_event``.
+
+    With ``progress``, ``delay_s`` is the budget for ONE phase to go silent: phase marks push the
+    deadline out, so a slow-but-progressing stop is not killed. ``hard_deadline_s`` (when set) is
+    the absolute cap — the supervisor's stop wall minus dump margin, which the dump and exit
+    stamp must beat. Without ``progress`` the old semantics stand: one fixed ``delay_s`` cap."""
     done = done_event if done_event is not None else threading.Event()
     delay = _coerce_float(delay_s, DEFAULT_SHUTDOWN_WATCHDOG_GRACE_S)
     if delay <= 0:
         return done
+    hard = _coerce_float(hard_deadline_s, 0.0) if hard_deadline_s is not None else 0.0
+
+    def _due(started: float) -> float:
+        deadline = (progress.last_progress() if progress is not None else started) + delay
+        if hard > 0:
+            deadline = min(deadline, started + hard)
+        return deadline
 
     def _watchdog() -> None:
-        deadline = time.monotonic() + delay  # chunked wait so a late disarm is observed within ~1s
-        while time.monotonic() < deadline:
-            if done.wait(timeout=min(deadline - time.monotonic(), 1.0)):
+        start = time.monotonic()
+        # Chunked wait so a late disarm is observed within ~1s; the due time moves with every
+        # phase mark, so petting the dog is what keeps a progressing stop alive.
+        while True:
+            due = _due(start)
+            now = time.monotonic()
+            if now >= due:
+                break
+            if done.wait(timeout=min(due - now, 1.0)):
                 return
         if done.is_set():
             return
@@ -492,20 +547,24 @@ def arm_shutdown_watchdog(
             snapshot = snapshot_fn() if snapshot_fn is not None else None
         except Exception as exc:
             snapshot = {"snapshot_error": repr(exc)}
+        if progress is not None:
+            info = progress.describe()
+            snapshot = {**(snapshot or {}), "progress": info}
+            silent = f" — phase '{info['phase']}' silent for {info['phase_silent_s']:.0f}s"
+        else:
+            silent = ""
         target = dump_path if dump_path is not None else get_shutdown_watchdog_dump_path()
         _write_watchdog_dump(target, delay_s=delay, snapshot=snapshot)
         with contextlib.suppress(Exception):
-            logger.critical("Shutdown watchdog fired after %.0fs — forcing process exit "
-                            "(asyncio drain path appears wedged; see %s)", delay, target)
+            logger.critical("Shutdown watchdog fired after %.0fs%s — forcing process exit "
+                            "(asyncio drain path appears wedged; see %s)", delay, silent, target)
         for stream in (sys.stdout, sys.stderr):
             with contextlib.suppress(Exception):
                 stream.flush()
         # Mirror _exit_after_graceful_shutdown: release PID file + runtime lock BEFORE the log drain
-        # (never strand locks), then drain the log queue so logger.critical lands before os._exit.
+        # (never strand locks), then drain the async log queue so the logger.critical above
+        # actually reaches the file before os._exit bypasses atexit. (#66892)
         with contextlib.suppress(Exception):
-            # Mirror _exit_after_graceful_shutdown: release PID file + runtime lock BEFORE the log drain
-            # (locks must never be stranded), then drain the async log queue so the logger.critical above
-            # actually reaches the file before os._exit bypasses atexit. (#66892)
             from gateway.status import remove_pid_file, release_gateway_runtime_lock
             remove_pid_file()
             release_gateway_runtime_lock()

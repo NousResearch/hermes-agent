@@ -203,6 +203,33 @@ def context_as_json(ctx: dict[str, Any]) -> str:
         return "{}"
 
 
+def _own_systemd_unit_name() -> Optional[str]:
+    """Unit name of THIS process from ``/proc/self/cgroup``
+    (``0::/user.slice/.../hermes-gateway.service``), None when not under systemd."""
+    if not os.environ.get("INVOCATION_ID"):
+        return None
+    with contextlib.suppress(OSError), open("/proc/self/cgroup", encoding="utf-8") as fh:
+        for line in fh:
+            parts = reversed(line.strip().split("/"))
+            unit_name = next((p for p in parts if p.endswith(".service")), None)
+            if unit_name:
+                return unit_name
+    return None
+
+
+def live_systemd_stop_envelope_s() -> Optional[float]:
+    """Live ``TimeoutStopSec`` of this process's own unit, in seconds — the SIGKILL wall a
+    signal-driven stop races. None when not under systemd, the unit is unknown, or ``systemctl
+    show`` fails (bounded subprocess; never raises). The shutdown watchdog sizes its hard
+    deadline from this, so it beats systemd to the exit even when the installed unit predates the
+    current ``resolve_systemd_timeout_stop_sec`` sizing (stale unit: smaller envelope wins)."""
+    unit_name = _own_systemd_unit_name()
+    if unit_name is None:
+        return None
+    timeout_us = _systemd_timeout_stop_us(unit_name)
+    return timeout_us / 1_000_000.0 if timeout_us else None
+
+
 def check_systemd_timing_alignment(
     drain_timeout: float, cron_drain_timeout: float = DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT
 ) -> Optional[dict[str, Any]]:
@@ -212,19 +239,12 @@ def check_systemd_timing_alignment(
     journal). ``None`` when aligned OR undeterminable (not under systemd, no ``systemctl``);
     otherwise a dict with ``timeout_stop_sec``/``drain_timeout``/``expected_min``/``mismatch``.
     """
-    if not os.environ.get("INVOCATION_ID"):
-        return None  # Not running under systemd (or at least not directly)
-    # /proc/self/cgroup: "0::/user.slice/.../hermes-gateway.service"
-    unit_name: Optional[str] = None
-    with contextlib.suppress(OSError), open("/proc/self/cgroup", encoding="utf-8") as fh:
-        for line in fh:
-            parts = reversed(line.strip().split("/"))
-            unit_name = next((p for p in parts if p.endswith(".service")), None)
-            if unit_name:
-                break
-    if (timeout_us := _systemd_timeout_stop_us(unit_name) if unit_name else None) is None:
+    unit_name = _own_systemd_unit_name()
+    if unit_name is None:
         return None
-    timeout_stop_sec = timeout_us / 1_000_000.0
+    timeout_stop_sec = live_systemd_stop_envelope_s()
+    if timeout_stop_sec is None:
+        return None
     expected = float(resolve_systemd_timeout_stop_sec(drain_timeout, cron_drain_timeout))
     return {"unit": unit_name, "timeout_stop_sec": timeout_stop_sec, "drain_timeout": drain_timeout,
             "cron_drain_timeout": cron_drain_timeout, "expected_min": expected,

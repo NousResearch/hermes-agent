@@ -92,6 +92,61 @@ def _keep_process_paths(monkeypatch):
 @pytest.mark.platforms("posix")
 @non_root
 @pytest.mark.parametrize("kind", sorted(GENERATIONS))
+@pytest.mark.parametrize("existing_parents", [False, True])
+def test_root_reader_leaves_new_leases_to_install_owner(install, monkeypatch, kind, existing_parents):
+    """A root docker exec can be the first reader of the gateway's next generation."""
+    _project, state = install
+    generation = _generation(state, kind, "next")
+    leases = state / "leases" / kind / generation.name
+    if existing_parents:
+        leases.parent.mkdir(parents=True)
+
+    # Exercise real creation and locking without requiring root on the test host.
+    owner = state.stat()
+    handed_back = {}
+
+    def record_owner(fd, uid, gid):
+        handed_back[os.fstat(fd).st_ino] = (uid, gid)
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "fchown", record_owner)
+    release = lease_directory(generation)
+    try:
+        assert leases_held(generation)
+        (lease,) = leases.iterdir()
+        created = [leases, lease]
+        if not existing_parents:
+            created.extend([leases.parent, leases.parent.parent])
+        assert handed_back == {path.stat().st_ino: (owner.st_uid, owner.st_gid) for path in created}
+    finally:
+        release()
+
+
+@pytest.mark.platforms("posix")
+@non_root
+@pytest.mark.parametrize("existing_generation_dir", [False, True])
+def test_denied_chown_does_not_leave_root_only_leases(install, monkeypatch, existing_generation_dir):
+    _project, state = install
+    generation = _generation(state, "environments", "next")
+    parent = state / "leases" / "environments"
+    if existing_generation_dir:
+        parent /= generation.name
+    parent.mkdir(parents=True)
+
+    def denied(*args):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "fchown", denied)
+    with pytest.raises(PermissionError) as error:
+        lease_directory(generation)
+    assert Path(error.value.filename).parent == parent
+    assert list(parent.iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
+@non_root
+@pytest.mark.parametrize("kind", sorted(GENERATIONS))
 def test_read_only_generation_is_leased_from_beside_it(install, kind):
     _project, state = install
     generation = _generation(state, kind, "gen")

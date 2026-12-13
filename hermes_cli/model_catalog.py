@@ -54,7 +54,7 @@ _catalog_cache_source_path: str = ""
 # ``monotonic()`` deadline before which a failed fetch is not retried (see FETCH_RETRY_DELAY_SECONDS),
 # keyed by (profile home key, "manifest" | "override", URL): one gateway process serves many profiles,
 # and a dead override must not skip the manifest's fallback chain when both share a URL. Pickers and
-# the gateway's refresh thread touch it concurrently, hence the lock.
+# the background refresh thread touch it concurrently, hence the lock.
 _fetch_retry_after: dict[tuple[str, str, str], float] = {}
 _fetch_retry_lock = threading.Lock()
 
@@ -290,31 +290,16 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
 
 
 def refresh_interval_seconds() -> float:
-    """Return the configured catalog TTL in seconds (the gateway poll cadence)."""
+    """Return the configured catalog TTL in seconds (also the OpenRouter curated list's disk TTL)."""
     return max(60.0, _load_catalog_config()["ttl_hours"] * 3600.0)
 
 
 def refresh_catalogs() -> bool:
-    """Force-refresh every remote catalog the picker reads (manifest, OpenRouter live list, and the
-    Nous Portal recommendations for a Nous account, the only reader), writing each disk cache so the
-    next ``/model`` open in ANY process sees them. Blocking; run it off the event loop."""
+    """Re-fetch the manifest now, retrying URLs that are backing off. Blocking."""
     if not _load_catalog_config()["enabled"]:
         return False
     clear_fetch_backoff()  # provider overrides are re-asked too, not only the forced manifest
-    catalog = get_catalog(force_refresh=True)
-    try:
-        from agent.secret_scope import get_secret
-        from hermes_cli.anon_auth import current_nous_state, is_guest_state
-        from hermes_cli.auth import read_credential_pool
-        from hermes_cli.models import _resolve_nous_portal_url, fetch_nous_recommended_models, fetch_openrouter_models
-
-        fetch_openrouter_models(force_refresh=True)
-        logins = [current_nous_state(), *read_credential_pool("nous")]
-        if any(e and not is_guest_state(e) for e in logins) or get_secret("NOUS_API_KEY"):
-            fetch_nous_recommended_models(_resolve_nous_portal_url(), force_refresh=True)
-    except Exception:
-        logger.debug("provider catalog refresh failed", exc_info=True)
-    return bool(catalog)
+    return bool(get_catalog(force_refresh=True))
 
 
 def _fetch_provider_override(provider: str) -> dict[str, Any] | None:

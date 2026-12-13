@@ -254,20 +254,19 @@ def test_rendition_latch_never_evicts_images_still_live_in_history_and_prunes_dr
     """Exceeding _MAX_FITTED_RENDITIONS must keep renditions still referenced in api_messages
     (whether original or already-swapped fitted URLs) and prune entries dropped by compaction."""
     from agent.conversation_compression_image_shrink import (
-        _MAX_FITTED_RENDITIONS, _active_image_digests, _fitted_store, _latch_rendition,
-        _prune_inactive_renditions, apply_fitted_renditions, fitted_renditions,
+        _MAX_FITTED_RENDITIONS, _latch_rendition, apply_fitted_renditions, fitted_renditions,
     )
 
     agent = _make_agent()
     total = _MAX_FITTED_RENDITIONS + 5
     originals = [f"data:image/png;base64,orig-{i:04d}-" + ("A" * 80) for i in range(total)]
     fitted = [f"data:image/jpeg;base64,fit-{i:04d}" for i in range(total)]
-    # Earlier turns carry their already-swapped fitted URLs.
-    history = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": f}}]} for f in fitted]
     for orig, fit in zip(originals, fitted):
         _latch_rendition(agent, orig, fit)
-    _prune_inactive_renditions(_fitted_store(agent), _active_image_digests(history))
 
+    # All 37 fitted URLs still live in history → apply_fitted_renditions evicts none.
+    history = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": f}}]} for f in fitted]
+    assert apply_fitted_renditions(agent, history) == 0
     assert len(fitted_renditions(agent)) == total
     replay = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}}]} for u in originals]
     assert apply_fitted_renditions(agent, replay) == total
@@ -276,6 +275,17 @@ def test_rendition_latch_never_evicts_images_still_live_in_history_and_prunes_dr
     trimmed = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": originals[-1]}}]}]
     assert apply_fitted_renditions(agent, trimmed) == 1
     assert len(fitted_renditions(agent)) == _MAX_FITTED_RENDITIONS
+
+
+def test_fit_turn_uploads_returns_none_when_pillow_missing(shots, monkeypatch):
+    """When Pillow itself is absent (_import_pillow_for_resize returns None), fit_turn_uploads
+    returns None with a warning instead of returning TURN_TOO_LARGE and stripping images."""
+    from agent.conversation_compression_image_shrink import fit_turn_uploads
+
+    monkeypatch.setattr("tools.vision_tools._import_pillow_for_resize", lambda: None)
+    agent = _make_agent()
+    msgs = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": shots[0]}}]}]
+    assert fit_turn_uploads(agent, msgs, f"limit is {_LIMIT} bytes") is None
 
 
 def test_strip_turn_uploads_clears_tui_list_persist_override(shots):

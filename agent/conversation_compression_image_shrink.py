@@ -256,20 +256,6 @@ def fitted_renditions(agent: Any) -> dict[str, str]:
     return {k: r.url for k, r in _fitted_store(agent).items()}
 
 
-def _active_image_digests(api_messages: list) -> set[str]:
-    """SHA-256 digests of every image URL currently present in ``api_messages`` (original or fitted)."""
-    digests: set[str] = set()
-    for msg in api_messages:
-        content = msg.get("content") if isinstance(msg, dict) else None
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            url = _part_image_url(part)
-            if url:
-                digests.add(_url_digest(url))
-    return digests
-
-
 def _prune_inactive_renditions(store: dict[str, _Rendition], active_digests: set[str]) -> None:
     """Evict oldest renditions no longer referenced in ``api_messages`` once over the cap.
     Live history entries (matched by either original or fitted digest) are never evicted."""
@@ -422,11 +408,16 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional
     if not plan.caps:
         return UploadFit(Fit.TEXT_BOUND, 0, before, before, limit)
     try:
-        from tools.vision_tools import _resize_image_for_vision
+        from tools.vision_tools import _import_pillow_for_resize, _resize_image_for_vision
     except ImportError as exc:
         logger.warning(
             "request-bytes fit: vision_tools unavailable (%s) — install Pillow to enable local image shrinking",
             exc,
+        )
+        return None
+    if _import_pillow_for_resize() is None:
+        logger.warning(
+            "request-bytes fit: Pillow unavailable — install Pillow to enable local image shrinking"
         )
         return None
 
@@ -462,8 +453,6 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional
     if verdict is not Fit.TURN_TOO_LARGE and latched_pairs:
         for url, new_url in latched_pairs:
             _latch_rendition(agent, url, new_url)
-        if len(store) > _MAX_FITTED_RENDITIONS:
-            _prune_inactive_renditions(store, _active_image_digests(api_messages))
     logger.info("request-bytes fit: %s, %d of %d upload(s) re-encoded, %d → %d bytes (limit %s)",
                 verdict.value, count, len(uploads), before, after, limit)
     return UploadFit(verdict, count, before, after, limit)

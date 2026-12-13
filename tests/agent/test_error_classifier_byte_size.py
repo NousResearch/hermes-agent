@@ -56,6 +56,9 @@ def test_request_body_byte_cap_compresses(message, status, body):
     ('Error code: 413 - {"error": "request too large", "max_tokens": 4096}', FailoverReason.payload_too_large),
     # A byte-cap 413 mentioning "tokens" in advice must still fit images rather than byte-blind compact.
     ("Request body too large (25MB > 20MB). Reduce images or tokens.", FailoverReason.payload_too_large),
+    # Bare (TPM) marker without "tokens per minute" and shorthand "8k tokens" still compact.
+    ("Request too large (TPM): Limit 6000, Requested 7934", FailoverReason.context_overflow),
+    ("Request body too large. Max size: 8k tokens.", FailoverReason.context_overflow),
 ])
 def test_413_is_three_way(message, reason):
     """A 413 names a size, not which one: a throttle backs off, a token cap compacts, bytes fit images."""

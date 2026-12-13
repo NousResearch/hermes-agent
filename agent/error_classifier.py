@@ -232,7 +232,7 @@ _BYTE_SIZE_SUBJECT = re.compile(
 )
 _BYTE_SIZE_OVERFLOW = re.compile(r"exceed|too large|too big|payload is below")
 # Token-cap / TPM wording (not a bare mention of "tokens" inside a byte cap like "Reduce images or tokens").
-_TOKEN_COUNT = re.compile(r"\b(?:\d[\d,]*\s*tokens?|tokens?\s*(?:per minute|/min)|\(tpm\)|prompt is too long|context length)\b")
+_TOKEN_COUNT = re.compile(r"\(tpm\)|\b(?:\d[\d,]*[km]?\s*tokens?|tokens?\s*(?:per minute|/min)|prompt is too long|context length)\b")
 _NON_BYTE_MAX_SIZE = re.compile(r"maximum size (?:allowed for\b|of \d+\s+(?!bytes?\b|[kmg]i?b\b))")
 _REQUEST_WORDS = {"request", "requestsize", "byte", "bytes"}
 

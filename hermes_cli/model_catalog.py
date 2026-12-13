@@ -311,25 +311,25 @@ def _revalidate(url: str, timeout: float, validator: _Validator | None,
     return outcome
 
 
-def _is_fresh(ttl_seconds: float, copy: _DiskCopy) -> bool:
-    """A server confirmed the cached manifest within the TTL: it was written, or last answered 304, then."""
+def _is_fresh(url: str, ttl_seconds: float, copy: _DiskCopy) -> bool:
+    """Only a source in the active fallback chain can confirm this copy. Untagged seeds use mtime."""
+    if copy.validator is not None and copy.validator.url not in (url, *DEFAULT_CATALOG_FALLBACK_URLS):
+        return False
     now = time.time()
     if now - copy.mtime < ttl_seconds:
         return True
     return copy.validator is not None and now - _confirmed_at(copy.validator) < ttl_seconds
 
 
-# Stale-while-revalidate: at most one background manifest refresh in flight per cache file (i.e.
-# per profile home — profile A's refresh must not suppress profile B's). The refreshed manifest
-# lands on disk; the NEXT get_catalog() call picks it up via the mtime check.
+# One profile's refresh must not suppress another profile or a newly configured URL.
 _catalog_swr_lock = threading.Lock()
-_catalog_swr_inflight: dict[str, threading.Thread] = {}
+_catalog_swr_inflight: dict[tuple[Path, str], threading.Thread] = {}
 
 
 def _spawn_catalog_swr_refresh(url: str) -> threading.Thread | None:
-    """Revalidate the catalog manifest off-thread, deduped per cache path. Returns the refresh thread
+    """Revalidate the catalog manifest off-thread, deduped per cache path and URL. Returns the refresh thread
     (the one already running, when there is one), or None while the URL is backing off."""
-    inflight_key = str(_cache_path())
+    inflight_key = (_cache_path(), url)
     with _catalog_swr_lock:
         if (running := _catalog_swr_inflight.get(inflight_key)) is not None:
             return running
@@ -380,7 +380,7 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
     copy = _read_disk_cache()
 
     if not force_refresh and copy is not None:
-        disk_fresh = _is_fresh(ttl_seconds, copy)
+        disk_fresh = _is_fresh(cfg["url"], ttl_seconds, copy)
         cached = _in_process_catalog()
         if disk_fresh and cached is not None and copy.mtime == _catalog_cache_source_mtime:
             return cached
@@ -409,7 +409,7 @@ def revalidate_if_stale(wait: float) -> None:
     if not cfg["enabled"]:
         return
     copy = _read_disk_cache()
-    if copy is None or _is_fresh(max(0.0, cfg["ttl_hours"] * 3600.0), copy):
+    if copy is None or _is_fresh(cfg["url"], max(0.0, cfg["ttl_hours"] * 3600.0), copy):
         return
     if (refresh := _spawn_catalog_swr_refresh(cfg["url"])) is not None:
         refresh.join(wait)

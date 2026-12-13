@@ -5,9 +5,11 @@ scripts/. `skills_list` returns name/description only; `skill_view` returns full
 linked files. Sibling modules (skills_tool_setup / _plugin / _dedup) re-export here."""
 
 import contextvars
+import hashlib
 import json
 import logging
 import os
+import sys
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -50,6 +52,7 @@ _SIGNATURE_MAX_DEPTH = 6
 def clear_skills_cache() -> None:
     """Drop the scanned catalog so the next listing re-scans (explicit reloads must not wait out the TTL)."""
     _SKILLS_CACHE.clear()
+    _PARSE_MEMO.clear()
 
 
 def _walk_dir_tree_signature(
@@ -284,11 +287,10 @@ def _get_category_from_path(skill_path: Path) -> Optional[str]:
     return None
 
 
-# Content-keyed parse memo: {(kind, path_str): (text, parsers, value)}. skill_view's lookup
+# Content-keyed parse memo: {(kind, path_str): (digest, parsers, value)}. skill_view's lookup
 # re-parses the frontmatter of EVERY SKILL.md under every root to match declared names, and a
 # catalog rescan re-parses every file it walks; YAML parsing was ~75% of a warm skill_view.
-# The file is still read on every call (fresh data); only the parse of byte-identical text is
-# skipped, so the result is exactly what a re-parse would return. ``parsers`` pins the parser
+# The file is still read on every call (fresh data); cache only the SHA-256 digest, not the skill body. ``parsers`` pins the parser
 # functions in effect so a monkeypatched parser never sees another parser's cached output.
 _PARSE_MEMO: dict = {}
 _PARSE_MEMO_MAX = 4096
@@ -299,21 +301,24 @@ def _parsers_in_effect() -> tuple:
 
 
 def _memo_parse(kind: str, path: Path, text: str, compute):
-    """``compute(text)`` memoized on ``(kind, path)`` and validated by exact text + parsers."""
+    """``compute(text)`` memoized on ``(kind, path)`` and validated by SHA-256 + parser identity."""
+    if sys.getsizeof(text) > 256 * 1024:
+        return compute(text)
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
     key = (kind, str(path))
     parsers = _parsers_in_effect()
     hit = _PARSE_MEMO.get(key)
-    if hit is not None and hit[0] == text and all(a is b for a, b in zip(hit[1], parsers)):
+    if hit is not None and hit[0] == digest and all(a is b for a, b in zip(hit[1], parsers)):
         return hit[2]
     value = compute(text)
     if len(_PARSE_MEMO) >= _PARSE_MEMO_MAX:
         _PARSE_MEMO.clear()
-    _PARSE_MEMO[key] = (text, parsers, value)
+    _PARSE_MEMO[key] = (digest, parsers, value)
     return value
 
 
 def _declared_skill_name(skill_md: Path):
-    """``_safe_frontmatter(skill_md).get("name")`` with the parse memoized on exact content."""
+    """``_safe_frontmatter(skill_md).get("name")`` with the parse memoized by content digest."""
     try:
         text = skills_tool_plugin._read_skill_text(skill_md)
     except (OSError, UnicodeError):

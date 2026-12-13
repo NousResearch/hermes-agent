@@ -51,6 +51,17 @@ def test_patched_parser_is_not_served_cached_result(skills_home, monkeypatch):
     assert st._declared_skill_name(skills_home / "cat/dir-a/SKILL.md") == "patched"
 
 
+def test_large_name_lookup_does_not_retain_body(skills_home):
+    md = _write(skills_home, "cat/a", "alpha")
+    assert st._declared_skill_name(md) == "alpha"
+    assert len(st._PARSE_MEMO[("name", str(md))][0]) == 32
+    md.write_text(md.read_text() + "x" * 262144)
+    assert st._declared_skill_name(md) == "alpha"
+    assert all(len(entry[0]) < 262144 for entry in st._PARSE_MEMO.values())
+    st.clear_skills_cache()
+    assert not st._PARSE_MEMO
+
+
 def test_memo_is_bounded(skills_home, monkeypatch):
     monkeypatch.setattr(st, "_PARSE_MEMO_MAX", 3)
     for i in range(5):

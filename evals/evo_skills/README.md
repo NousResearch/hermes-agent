@@ -1,8 +1,8 @@
 # evo_skills — skill lookup / catalog rescan benchmark
 
 Measures `skill_view` (through `registry.dispatch`, i.e. `_skill_view_with_bump`, the
-model-facing caller) and `skills_list` catalog rescans (`clear_skills_cache()` first: the
-path every TTL expiry / signature change takes) on public fixtures only:
+model-facing caller) and `skills_list` catalog rescans (drop catalog rows only to simulate TTL expiry;
+explicit `clear_skills_cache()` also purges the parse memo) on public fixtures only:
 
 - `bundled`: the repo's `skills/` as the profile dir; `optional-skills/` and an
   **overlapping** root (`<profile>/skills/research`) as `skills.external_dirs`.

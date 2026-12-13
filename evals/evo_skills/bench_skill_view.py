@@ -30,8 +30,7 @@ from pathlib import Path
 
 def build(out: Path, repo: Path, stress: int) -> None:
     hermes = out / ".hermes"
-    if out.exists():
-        shutil.rmtree(out)
+    out.mkdir(parents=True, exist_ok=False)
     shutil.copytree(repo / "skills", hermes / "skills", ignore=shutil.ignore_patterns("index-cache"))
     ext = out / "ext"
     shutil.copytree(repo / "optional-skills", ext / "optional")
@@ -70,7 +69,7 @@ def worker(home: str, op: str, name: str, reps: int) -> None:
     def call(i):
         if op == "view":
             return registry.dispatch("skill_view", {"name": name}, task_id=f"bench-{i}")
-        st.clear_skills_cache()  # catalog rescan: the per-session cache's TTL/expiry path
+        st._SKILLS_CACHE.clear()  # TTL-like rescan, not an explicit full cache purge
         return registry.dispatch("skills_list", {}, task_id=f"bench-{i}")
 
     first = call(-1)  # warm imports / caches like a live session's second call

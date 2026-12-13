@@ -208,7 +208,6 @@ const VOICE_PROMPT_POLL_MS = 300
 /** A reply is coming out of the speakers right now, not muted for a talk-over (voice-barge-in). */
 const replyAudible = () => isVoiceReplyAudible()
 
-
 export function useVoiceConversation({
   activeToolLabel,
   asideRows,

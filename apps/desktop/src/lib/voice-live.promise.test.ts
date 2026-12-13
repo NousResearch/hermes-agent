@@ -108,7 +108,10 @@ describe('GPT-Live: a promised hand-off it never opens', () => {
 
     call.session.speak(call.delegations[0].id, 'It is about minus 12 degrees and clear at the summit.')
     const said = call.sent.filter(event => event.type === 'session.commentary.append').at(-1)
-    expect(said).toMatchObject({ content: 'It is about minus 12 degrees and clear at the summit.', delegation_id: null })
+    expect(said).toMatchObject({
+      content: 'It is about minus 12 degrees and clear at the summit.',
+      delegation_id: null
+    })
 
     await vi.advanceTimersByTimeAsync(30_000)
     expect(call.delegations).toHaveLength(1)
@@ -289,7 +292,7 @@ const PROMISES = [
   "Got it, I'll search for that.",
   'Let me check the forecast for Tokyo.',
   'Hang on, checking.',
-  "I’ll fetch the latest scores.",
+  'I’ll fetch the latest scores.',
   "Sure thing, I'll get the time in Lisbon.",
   'Yeah, let me take a look.',
   'Looking into that now.',

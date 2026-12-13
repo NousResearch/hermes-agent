@@ -2,7 +2,12 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
-import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
+import type {
+  DesktopUpdatePrestagePreference,
+  DesktopUpdateStatus,
+  DesktopVersionInfo,
+  HermesConnection
+} from '@/global'
 import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
@@ -82,7 +87,9 @@ vi.mock('@/store/updates', async (): Promise<Record<string, unknown>> => {
     refreshDesktopVersion: vi.fn<() => Promise<DesktopVersionInfo | null>>().mockResolvedValue(null),
     refreshPrestagePreference: vi.fn<() => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
     setBackendUpdateChannel: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
-    setPrestagePreference: vi.fn<(enabled: boolean) => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
+    setPrestagePreference: vi
+      .fn<(enabled: boolean) => Promise<DesktopUpdatePrestagePreference | null>>()
+      .mockResolvedValue(null),
     setUpdateChannel: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
     openUpdateOverlayFor: vi.fn(),
     openUpdatesWindow: vi.fn(),
@@ -396,9 +403,23 @@ describe('AboutSettings', (): void => {
       $connectionsRegistry.set({ connections, primary: 'local', version: 2 } as never)
 
     const FLEET = [
-      { id: 'studio', kind: 'remote', label: 'Studio box', tokenPreview: null, tokenSet: true, url: 'http://studio:9119' },
+      {
+        id: 'studio',
+        kind: 'remote',
+        label: 'Studio box',
+        tokenPreview: null,
+        tokenSet: true,
+        url: 'http://studio:9119'
+      },
       { id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false },
-      { id: 'lab', kind: 'cloud', label: 'Cloud box', tokenPreview: null, tokenSet: true, url: 'https://lab.agents.nousresearch.com' }
+      {
+        id: 'lab',
+        kind: 'cloud',
+        label: 'Cloud box',
+        tokenPreview: null,
+        tokenSet: true,
+        url: 'https://lab.agents.nousresearch.com'
+      }
     ]
 
     const rowTitles = (container: HTMLElement) =>
@@ -450,7 +471,15 @@ describe('AboutSettings', (): void => {
       $connection.set({ ...connection('remote'), connectionId: 'studio' })
       // An earlier answer said current; the live check (say, after a channel switch) has a release waiting.
       $machineVersions.set({
-        studio: { behind: false, checked: true, cloud: false, current: '1.0.3', state: 'known', target: null, updatable: true }
+        studio: {
+          behind: false,
+          checked: true,
+          cloud: false,
+          current: '1.0.3',
+          state: 'known',
+          target: null,
+          updatable: true
+        }
       })
       $backendUpdateStatus.set({ supported: true, behind: 2, currentVersion: '1.0.3', latestTag: 'v1.0.4' })
       const { container } = render(<AboutSettings />)

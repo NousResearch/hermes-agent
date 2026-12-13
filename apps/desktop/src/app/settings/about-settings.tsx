@@ -140,7 +140,13 @@ interface RedesignAboutProps {
  *  and its own Update (This device's is the app's, with What's new), plus Update all; then the
  *  update channel and background-prepare rows, build details under Advanced, then uninstall.
  *  Applying an update still runs in the updates overlay. */
-function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, version }: RedesignAboutProps): ReactElement {
+function RedesignAbout({
+  clientOwned,
+  includeUninstall,
+  remote,
+  showBackend,
+  version
+}: RedesignAboutProps): ReactElement {
   const { t } = useI18n()
   const pages = useSettingsPagesCopy()
   const clientStatus = useStore($updateStatus)

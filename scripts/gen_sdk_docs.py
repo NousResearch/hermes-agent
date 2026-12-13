@@ -575,12 +575,20 @@ EVENT_FIELDS = {
 
 
 @dataclass(frozen=True)
+class NativeBinding:
+    activation: str
+    offline_test: str
+    discovery: str = "PluginManager"
+
+
+@dataclass(frozen=True)
 class Provider:
     interface: str
     legacy: str
     registration: str
     purpose: str
     protocol_members: str = ""
+    native: NativeBinding | None = None
 
 
 PROVIDERS = {
@@ -588,37 +596,62 @@ PROVIDERS = {
         "TTSProvider",
         "agent.tts_provider:TTSProvider",
         "register_tts_provider",
-        "Write speech to the supplied path and return that path. Raise on failure. `tts.provider` selects the backend; avoid built-in and command provider names.",
+        "Write speech to the supplied path and return that path. Raise on failure. Built-ins and command providers take precedence.",
+        native=NativeBinding(
+            "tts.provider",
+            "Stub the speech client. Call `synthesize` with text and a temporary output path; check the returned path and audio bytes.",
+        ),
     ),
     "transcription": Provider(
         "TranscriptionProvider",
         "agent.transcription_provider:TranscriptionProvider",
         "register_transcription_provider",
-        "Return a mapping with `success`, `transcript` and `provider`. Include `error` and an empty transcript on failure. Built-ins take precedence in `stt.provider`.",
+        "Return a mapping with `success`, `transcript` and `provider`. Built-ins take precedence.",
+        native=NativeBinding(
+            "stt.provider",
+            "Pass a local audio fixture to `transcribe` with a fake client. On client failure, assert `success` is false, `error` is set and `transcript` is empty.",
+        ),
     ),
     "browser": Provider(
         "BrowserProvider",
         "agent.browser_provider:BrowserProvider",
         "register_browser_provider",
-        "Supply a cloud browser for `browser.cloud_provider`. Keep the session ID under `bb_session_id` even for another vendor. Support normal close and emergency cleanup.",
+        "Supply a browser in cloud mode. Keep the session ID under `bb_session_id` even for another vendor.",
+        native=NativeBinding(
+            "browser.cloud_provider",
+            "Fake the remote service. Check `create_session` returns `cdp_url` and `bb_session_id`, then exercise `close_session` and `emergency_cleanup` with that ID.",
+        ),
     ),
     "delegation": Provider(
         "DelegationProvider",
         "agent.delegation_provider:DelegationProvider",
         "register_delegation_provider",
-        "Choose a route for each delegated task. An empty route inherits the parent route. Hermes owns spawning, limits and cancellation. Select with `delegation.backend`.",
+        "Choose a route for each delegated task. Hermes owns spawning, limits and cancellation.",
+        native=NativeBinding(
+            "delegation.backend",
+            "Call `route_task` with a sample task and profile settings. Check the returned overrides or `{}` to inherit the parent route.",
+        ),
     ),
     "terminal_env": Provider(
         "TerminalEnvironmentProvider",
         "agent.terminal_env_provider:TerminalEnvironmentProvider",
         "register_terminal_environment_provider",
-        "Create an environment for `terminal.backend`. Describe execution placement accurately and implement cleanup where the environment runs.",
+        "Choose a non-built-in name using lowercase letters, digits and underscores. Describe where commands run and clean up there.",
+        native=NativeBinding(
+            "terminal.backend",
+            "Use a fake runner. Call `create_environment` with `cwd`, `timeout` and `task_id`; check the working directory and cleanup without launching a shell.",
+        ),
     ),
     "memory": Provider(
         "MemoryProvider",
         "agent.memory_provider:MemoryProvider",
         "register_memory_provider",
-        "Create a fresh instance for each agent. Bind profile data during initialization, not at module scope. `memory.provider` selects the active backend.",
+        "Create a fresh instance for each agent. Bind profile data during initialization, not at module scope.",
+        native=NativeBinding(
+            "memory.provider",
+            "Register twice. Initialize the two instances with different session IDs and temporary profile directories, check that recall is isolated, then call `shutdown` on both.",
+            discovery="memory category loader",
+        ),
     ),
     "context_engine": Provider(
         "ContextEngineProtocol",
@@ -816,21 +849,25 @@ def provider_contracts(
             if role != "model_provider"
             else "register_provider(profile)"
         )
+        native = spec.native
+        availability = (
+            {"placement": "native provider", "discovery": native.discovery, "activation": native.activation}
+            if native else {"placement": "documented public API", "activation": "host selection"}
+        )
         providers[role] = {
             "id": f"plugins.providers.{role}",
             "role": role,
             "selector": f"hermes_sdk.providers.{spec.interface}",
             "sdk_provider_role": role,
             "kind": "protocol" if specialized else "abstract-base",
-            "factory_binding": None if specialized else f"bind_{role}",
+            "status": "ga" if native else "transitional",
+            "factory_binding": f"bind_{role}" if native else None,
+            "offline_test": native.offline_test if native else None,
             "members": sorted(spec.protocol_members.split())
             if specialized
             else abstract_members(legacy_type, definitions),
             "description": spec.purpose,
-            "availability": {
-                "placement": "category loader" if specialized else "native provider",
-                "activation": "host selection",
-            },
+            "availability": availability,
             "legacy": {
                 "type": spec.legacy,
                 "listed_import": module in public or spec.legacy in public,
@@ -912,6 +949,12 @@ def catalog(root: Path) -> dict:
         "hooks": callbacks("hooks", HOOKS),
         "middleware": callbacks("middleware", MIDDLEWARE),
         "providers": providers,
+        # Platform is a manifest kind, not an SDK role. Include both manifest aliases.
+        "transitional_kinds": sorted(
+            {role for role, entry in providers.items() if entry["status"] == "transitional"}
+            | {"platform", "model-provider", "web"}
+        ),
+        "transitional_policy": "Use the documented public API until concrete host adapters ship in a follow-up PR.",
         "provider_types": supporting,
         "legacy_bindings": {
             "ctx.register_tool": "plugin.tool",
@@ -1043,6 +1086,13 @@ register = plugin.register
 The types below are in `hermes_sdk.middleware`. The native host supplies
 projections, not live provider clients. Execution wrappers depend on a local
 continuation; registration alone does not establish support on another host.
+The out-of-process SDK worker and resolver are internal experiments, not a
+supported default deployment mode. They are separate from `plugins.isolation: host`.
+
+Use the `hermes_sdk` shipped by `hermes-agent` at runtime. Declare compatibility
+with `requires_hermes` in `plugin.yaml`, never a plugin runtime dependency on
+`nous-hermes-plugin-sdk`. Install that wheel only in a separate environment for
+development, type checking, offline tests or a separate worker.
 
 :::tip[Migrating a rewrite]
 A legacy `{"args": updated}` becomes `middleware.ReplaceArgs(updated)`. A
@@ -1052,8 +1102,10 @@ A legacy `{"args": updated}` becomes `middleware.ReplaceArgs(updated)`. A
 """
 
 PROVIDER_INTRO = """A provider implements a service that Hermes calls. Pick the **role** first,
-then the interface. Registration makes a provider discoverable; it does not
-select it for a profile or prove it can run on the current device.
+then the interface. Of the 14 roles in `hermes_sdk.providers.PROVIDER_ROLES`,
+[six have SDK-owned base classes](#ga) and [eight are transitional](#transitional).
+`platform` is also transitional, but it is a manifest kind, not a role key.
+Registration alone neither selects a provider nor proves it is available.
 
 ## Bind a factory
 
@@ -1085,14 +1137,43 @@ an ordinary `register(ctx)` function. Keep the plugin's installation name,
 provider's configuration name and interface role distinct. In the example,
 `delegation` is the role and `inherit-route` is the value for `delegation.backend`.
 
-## Declarative roles [#sdk_provider_role]
+### Test the binding offline
+
+In a separate test, import the example's `register` and give it a stand-in for
+its registrar. The binder submits an **instance**. A non-`None` handle signals
+acceptance (the memory collector can return `None`).
+
+```python
+from unittest.mock import Mock
+
+ctx = Mock(spec=["register_delegation_provider"])
+register(ctx)
+ctx.register_delegation_provider.assert_called_once()
+provider = ctx.register_delegation_provider.call_args.args[0]
+assert provider.name == "inherit-route"
+assert provider.route_task({"goal": "Review", "context": "", "index": 0}, {}) == {}
+```
+
+This exercises registration and one call, not discovery or profile selection.
+For other roles, substitute the registrar and first call listed below.
+
+## Discovery and selection [#sdk_provider_role]
+
+- **General backends** (`tts`, `transcription`, `browser`, `delegation`,
+  `terminal_env`): use `kind: backend` in `plugin.yaml` and export the matching
+  binder as `register` in `__init__.py`. `PluginManager` discovers bundled
+  backends automatically. For a user install under `$HERMES_HOME/plugins/`,
+  run `hermes plugins enable <plugin-key>`. Set the role's configuration key
+  in the active profile to the provider's `name`, then start a fresh session.
+- **Memory**: use `kind: exclusive`, `sdk_provider_role: memory` and
+  `register = bind_memory(MyMemory)`. The memory loader checks bundled
+  `plugins/memory/` before direct children of `$HERMES_HOME/plugins/`.
+  Match the directory and provider name and select it with `memory.provider`.
+  General plugin registration alone does not activate memory.
 
 `sdk_provider_role` identifies a contract by its exact role key, **not** a
-Python import path, class name or configured backend name. For example, the
-role declaration for a memory implementation is `sdk_provider_role: memory`,
-not `sdk_provider_role: MemoryProvider`. Use the matching category loader.
-A protocol describes the shape of an implementation;
-it does not turn a specialized loader into a general plugin registrar.
+Python import path, class name or configured backend name. It does not replace
+`kind`, registration or selection.
 
 ```python
 from hermes_sdk.providers import TTSProvider, MemoryProvider, PROVIDER_ROLES, type_id
@@ -1108,8 +1189,7 @@ a known logical ID or historical reference. Neither operation activates a provid
 
 :::tip[Keep existing registrations working]
 When moving a subclass to an SDK-owned base, change the import without changing
-its configuration key. For a structural protocol, keep the category's discovery
-and activation steps. Do not register a second copy through a generic entry point.
+its configuration key. Do not register a second copy through a generic entry point.
 :::
 """
 
@@ -1182,27 +1262,54 @@ def render_providers(data: dict) -> str:
         "Implement a provider interface, bind a factory and look up the role used by a category loader.",
         "Providers",
     )
-    sections = [title + PROVIDER_INTRO]
-    for kind, heading in (
-        ("abstract-base", "Provider base classes"),
-        ("protocol", "Specialized protocols"),
-    ):
-        sections.append(f"## {heading}\n")
-        for role, entry in data["providers"].items():
-            if entry["kind"] != kind:
-                continue
-            interface = entry["selector"].split(".")[-1]
-            binding = entry["factory_binding"]
-            route = f"`{binding}(factory)`" if binding else "Category loader"
-            sections.append(f"""### `{interface}` [#{role}]
+    sections = [title + PROVIDER_INTRO, "## GA SDK-owned roles [#ga]\n"]
+    for role, entry in data["providers"].items():
+        if entry["status"] != "ga":
+            continue
+        interface = entry["selector"].split(".")[-1]
+        availability = entry["availability"]
+        sections.append(f"""### `{interface}` [#{role}]
 
 {entry["description"]}
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `{role}` | {route} | `{entry["legacy"]["registration"]}` |
+| Role | Discovery | Set to provider name | Entry point |
+| --- | --- | --- | --- |
+| `{role}` | {availability["discovery"]} | `{availability["activation"]}` | `register = {entry["factory_binding"]}(factory)` |
 
 **Required members:** {code_list(entry["members"])}.
+
+**Offline test:** {entry["offline_test"]}
+
+Registrar: `{entry["legacy"]["registration"]}` · `{entry["id"]}`
+""")
+    sections.append(f"""## Transitional roles and kinds [#transitional]
+
+**{data["transitional_policy"]}** The SDK import requirement does not apply to
+these kinds. Private core imports, private SDK imports and private context
+access are still prohibited. See the [public plugin API](../public-api.md).
+
+For `kind: platform`, keep `ctx.register_platform(...)` and the gateway adapter.
+For `kind: model-provider` (role `model_provider`), register a profile through
+`providers.register_provider` at import time, not through `PluginManager`.
+The SDK check also recognizes `web` for `web_search`.
+
+The protocols below are **inspection views**, not complete implementations.
+Keep the existing loader and registration path. A protocol match alone cannot
+supply the context engine lifecycle, concrete secret-source result types or
+web and media provider defaults. Cron and computer use have their own loaders.
+Do not substitute a generic SDK registration for these paths.
+""")
+    for role, entry in data["providers"].items():
+        if entry["status"] != "transitional":
+            continue
+        interface = entry["selector"].split(".")[-1]
+        sections.append(f"""### `{interface}` [#{role}]
+
+{entry["description"]}
+
+Role: `{role}` · Existing registration: `{entry["legacy"]["registration"]}`
+
+**Protocol members only:** {code_list(entry["members"])}.
 
 `{entry["id"]}`
 """)

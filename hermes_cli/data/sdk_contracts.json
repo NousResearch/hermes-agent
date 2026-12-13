@@ -1331,10 +1331,11 @@
   "providers": {
     "browser": {
       "availability": {
-        "activation": "host selection",
+        "activation": "browser.cloud_provider",
+        "discovery": "PluginManager",
         "placement": "native provider"
       },
-      "description": "Supply a cloud browser for `browser.cloud_provider`. Keep the session ID under `bb_session_id` even for another vendor. Support normal close and emergency cleanup.",
+      "description": "Supply a browser in cloud mode. Keep the session ID under `bb_session_id` even for another vendor.",
       "factory_binding": "bind_browser",
       "id": "plugins.providers.browser",
       "kind": "abstract-base",
@@ -1344,14 +1345,16 @@
         "type": "agent.browser_provider:BrowserProvider"
       },
       "members": ["close_session", "create_session", "emergency_cleanup", "is_available", "name"],
+      "offline_test": "Fake the remote service. Check `create_session` returns `cdp_url` and `bb_session_id`, then exercise `close_session` and `emergency_cleanup` with that ID.",
       "role": "browser",
       "sdk_provider_role": "browser",
-      "selector": "hermes_sdk.providers.BrowserProvider"
+      "selector": "hermes_sdk.providers.BrowserProvider",
+      "status": "ga"
     },
     "computer_use": {
       "availability": {
         "activation": "host selection",
-        "placement": "category loader"
+        "placement": "documented public API"
       },
       "description": "Create the selected backend with the requested permission mode. Keep readiness checks separate from backend start and stop.",
       "factory_binding": null,
@@ -1363,14 +1366,16 @@
         "type": "tools.computer_use.backend:ComputerUseProvider"
       },
       "members": ["create_backend", "doctor", "is_available", "name"],
+      "offline_test": null,
       "role": "computer_use",
       "sdk_provider_role": "computer_use",
-      "selector": "hermes_sdk.providers.ComputerUseProviderProtocol"
+      "selector": "hermes_sdk.providers.ComputerUseProviderProtocol",
+      "status": "transitional"
     },
     "context_engine": {
       "availability": {
         "activation": "host selection",
-        "placement": "category loader"
+        "placement": "documented public API"
       },
       "description": "Track token usage and propose a shorter message history. Keep compression state independent between agents.",
       "factory_binding": null,
@@ -1382,14 +1387,16 @@
         "type": "agent.context_engine:ContextEngine"
       },
       "members": ["compress", "name", "should_compress", "update_from_response"],
+      "offline_test": null,
       "role": "context_engine",
       "sdk_provider_role": "context_engine",
-      "selector": "hermes_sdk.providers.ContextEngineProtocol"
+      "selector": "hermes_sdk.providers.ContextEngineProtocol",
+      "status": "transitional"
     },
     "cron_providers": {
       "availability": {
         "activation": "host selection",
-        "placement": "category loader"
+        "placement": "documented public API"
       },
       "description": "Trigger routines and respond to schedule changes. The host owns execution and delivery. Honor the stop signal.",
       "factory_binding": null,
@@ -1401,16 +1408,19 @@
         "type": "cron.scheduler_provider:CronScheduler"
       },
       "members": ["is_available", "name", "on_jobs_changed", "start", "stop"],
+      "offline_test": null,
       "role": "cron_providers",
       "sdk_provider_role": "cron_providers",
-      "selector": "hermes_sdk.providers.CronSchedulerProtocol"
+      "selector": "hermes_sdk.providers.CronSchedulerProtocol",
+      "status": "transitional"
     },
     "delegation": {
       "availability": {
-        "activation": "host selection",
+        "activation": "delegation.backend",
+        "discovery": "PluginManager",
         "placement": "native provider"
       },
-      "description": "Choose a route for each delegated task. An empty route inherits the parent route. Hermes owns spawning, limits and cancellation. Select with `delegation.backend`.",
+      "description": "Choose a route for each delegated task. Hermes owns spawning, limits and cancellation.",
       "factory_binding": "bind_delegation",
       "id": "plugins.providers.delegation",
       "kind": "abstract-base",
@@ -1420,14 +1430,16 @@
         "type": "agent.delegation_provider:DelegationProvider"
       },
       "members": ["name", "route_task"],
+      "offline_test": "Call `route_task` with a sample task and profile settings. Check the returned overrides or `{}` to inherit the parent route.",
       "role": "delegation",
       "sdk_provider_role": "delegation",
-      "selector": "hermes_sdk.providers.DelegationProvider"
+      "selector": "hermes_sdk.providers.DelegationProvider",
+      "status": "ga"
     },
     "image_gen": {
       "availability": {
         "activation": "host selection",
-        "placement": "category loader"
+        "placement": "documented public API"
       },
       "description": "Generate or edit an image. Advertise supported reference images and model capabilities before accepting a request.",
       "factory_binding": null,
@@ -1439,16 +1451,19 @@
         "type": "agent.image_gen_provider:ImageGenProvider"
       },
       "members": ["capabilities", "default_model", "generate", "is_available", "list_models", "name"],
+      "offline_test": null,
       "role": "image_gen",
       "sdk_provider_role": "image_gen",
-      "selector": "hermes_sdk.providers.ImageGenProviderProtocol"
+      "selector": "hermes_sdk.providers.ImageGenProviderProtocol",
+      "status": "transitional"
     },
     "memory": {
       "availability": {
-        "activation": "host selection",
+        "activation": "memory.provider",
+        "discovery": "memory category loader",
         "placement": "native provider"
       },
-      "description": "Create a fresh instance for each agent. Bind profile data during initialization, not at module scope. `memory.provider` selects the active backend.",
+      "description": "Create a fresh instance for each agent. Bind profile data during initialization, not at module scope.",
       "factory_binding": "bind_memory",
       "id": "plugins.providers.memory",
       "kind": "abstract-base",
@@ -1458,14 +1473,16 @@
         "type": "agent.memory_provider:MemoryProvider"
       },
       "members": ["get_tool_schemas", "initialize", "is_available", "name"],
+      "offline_test": "Register twice. Initialize the two instances with different session IDs and temporary profile directories, check that recall is isolated, then call `shutdown` on both.",
       "role": "memory",
       "sdk_provider_role": "memory",
-      "selector": "hermes_sdk.providers.MemoryProvider"
+      "selector": "hermes_sdk.providers.MemoryProvider",
+      "status": "ga"
     },
     "model_provider": {
       "availability": {
         "activation": "host selection",
-        "placement": "category loader"
+        "placement": "documented public API"
       },
       "description": "Describe a model route, aliases and client options. Preserve the existing profile discovery path, authentication behavior and transport defaults.",
       "factory_binding": null,
@@ -1477,14 +1494,16 @@
         "type": "providers.base:ProviderProfile"
       },
       "members": ["aliases", "api_mode", "base_url", "build_extra_body", "create_client", "name"],
+      "offline_test": null,
       "role": "model_provider",
       "sdk_provider_role": "model_provider",
-      "selector": "hermes_sdk.providers.ModelProviderProfileProtocol"
+      "selector": "hermes_sdk.providers.ModelProviderProfileProtocol",
+      "status": "transitional"
     },
     "secret_source": {
       "availability": {
         "activation": "host selection",
-        "placement": "category loader"
+        "placement": "documented public API"
       },
       "description": "Fetch values for the supplied profile. The host applies the result. Never include secret values in errors or logs.",
       "factory_binding": null,
@@ -1496,16 +1515,19 @@
         "type": "agent.secret_sources.base:SecretSource"
       },
       "members": ["api_version", "fetch", "name"],
+      "offline_test": null,
       "role": "secret_source",
       "sdk_provider_role": "secret_source",
-      "selector": "hermes_sdk.providers.SecretSourceProtocol"
+      "selector": "hermes_sdk.providers.SecretSourceProtocol",
+      "status": "transitional"
     },
     "terminal_env": {
       "availability": {
-        "activation": "host selection",
+        "activation": "terminal.backend",
+        "discovery": "PluginManager",
         "placement": "native provider"
       },
-      "description": "Create an environment for `terminal.backend`. Describe execution placement accurately and implement cleanup where the environment runs.",
+      "description": "Choose a non-built-in name using lowercase letters, digits and underscores. Describe where commands run and clean up there.",
       "factory_binding": "bind_terminal_env",
       "id": "plugins.providers.terminal_env",
       "kind": "abstract-base",
@@ -1515,16 +1537,19 @@
         "type": "agent.terminal_env_provider:TerminalEnvironmentProvider"
       },
       "members": ["create_environment", "is_available", "name"],
+      "offline_test": "Use a fake runner. Call `create_environment` with `cwd`, `timeout` and `task_id`; check the working directory and cleanup without launching a shell.",
       "role": "terminal_env",
       "sdk_provider_role": "terminal_env",
-      "selector": "hermes_sdk.providers.TerminalEnvironmentProvider"
+      "selector": "hermes_sdk.providers.TerminalEnvironmentProvider",
+      "status": "ga"
     },
     "transcription": {
       "availability": {
-        "activation": "host selection",
+        "activation": "stt.provider",
+        "discovery": "PluginManager",
         "placement": "native provider"
       },
-      "description": "Return a mapping with `success`, `transcript` and `provider`. Include `error` and an empty transcript on failure. Built-ins take precedence in `stt.provider`.",
+      "description": "Return a mapping with `success`, `transcript` and `provider`. Built-ins take precedence.",
       "factory_binding": "bind_transcription",
       "id": "plugins.providers.transcription",
       "kind": "abstract-base",
@@ -1534,16 +1559,19 @@
         "type": "agent.transcription_provider:TranscriptionProvider"
       },
       "members": ["name", "transcribe"],
+      "offline_test": "Pass a local audio fixture to `transcribe` with a fake client. On client failure, assert `success` is false, `error` is set and `transcript` is empty.",
       "role": "transcription",
       "sdk_provider_role": "transcription",
-      "selector": "hermes_sdk.providers.TranscriptionProvider"
+      "selector": "hermes_sdk.providers.TranscriptionProvider",
+      "status": "ga"
     },
     "tts": {
       "availability": {
-        "activation": "host selection",
+        "activation": "tts.provider",
+        "discovery": "PluginManager",
         "placement": "native provider"
       },
-      "description": "Write speech to the supplied path and return that path. Raise on failure. `tts.provider` selects the backend; avoid built-in and command provider names.",
+      "description": "Write speech to the supplied path and return that path. Raise on failure. Built-ins and command providers take precedence.",
       "factory_binding": "bind_tts",
       "id": "plugins.providers.tts",
       "kind": "abstract-base",
@@ -1553,14 +1581,16 @@
         "type": "agent.tts_provider:TTSProvider"
       },
       "members": ["name", "synthesize"],
+      "offline_test": "Stub the speech client. Call `synthesize` with text and a temporary output path; check the returned path and audio bytes.",
       "role": "tts",
       "sdk_provider_role": "tts",
-      "selector": "hermes_sdk.providers.TTSProvider"
+      "selector": "hermes_sdk.providers.TTSProvider",
+      "status": "ga"
     },
     "video_gen": {
       "availability": {
         "activation": "host selection",
-        "placement": "category loader"
+        "placement": "documented public API"
       },
       "description": "Generate video from a prompt and optional references. Report supported durations, aspect ratios and resolution options accurately.",
       "factory_binding": null,
@@ -1572,14 +1602,16 @@
         "type": "agent.video_gen_provider:VideoGenProvider"
       },
       "members": ["capabilities", "default_model", "generate", "is_available", "list_models", "name"],
+      "offline_test": null,
       "role": "video_gen",
       "sdk_provider_role": "video_gen",
-      "selector": "hermes_sdk.providers.VideoGenProviderProtocol"
+      "selector": "hermes_sdk.providers.VideoGenProviderProtocol",
+      "status": "transitional"
     },
     "web_search": {
       "availability": {
         "activation": "host selection",
-        "placement": "category loader"
+        "placement": "documented public API"
       },
       "description": "Advertise search and page extraction separately. A search-only backend should not claim extraction support.",
       "factory_binding": null,
@@ -1591,10 +1623,26 @@
         "type": "agent.web_search_provider:WebSearchProvider"
       },
       "members": ["extract", "is_available", "name", "search", "supports_extract", "supports_search"],
+      "offline_test": null,
       "role": "web_search",
       "sdk_provider_role": "web_search",
-      "selector": "hermes_sdk.providers.WebSearchProviderProtocol"
+      "selector": "hermes_sdk.providers.WebSearchProviderProtocol",
+      "status": "transitional"
     }
   },
-  "schema_version": 1
+  "schema_version": 1,
+  "transitional_kinds": [
+    "computer_use",
+    "context_engine",
+    "cron_providers",
+    "image_gen",
+    "model-provider",
+    "model_provider",
+    "platform",
+    "secret_source",
+    "video_gen",
+    "web",
+    "web_search"
+  ],
+  "transitional_policy": "Use the documented public API until concrete host adapters ship in a follow-up PR."
 }

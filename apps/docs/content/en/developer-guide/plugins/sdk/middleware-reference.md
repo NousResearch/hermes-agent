@@ -62,6 +62,13 @@ register = plugin.register
 The types below are in `hermes_sdk.middleware`. The native host supplies
 projections, not live provider clients. Execution wrappers depend on a local
 continuation; registration alone does not establish support on another host.
+The out-of-process SDK worker and resolver are internal experiments, not a
+supported default deployment mode. They are separate from `plugins.isolation: host`.
+
+Use the `hermes_sdk` shipped by `hermes-agent` at runtime. Declare compatibility
+with `requires_hermes` in `plugin.yaml`, never a plugin runtime dependency on
+`nous-hermes-plugin-sdk`. Install that wheel only in a separate environment for
+development, type checking, offline tests or a separate worker.
 
 :::tip[Migrating a rewrite]
 A legacy `{"args": updated}` becomes `middleware.ReplaceArgs(updated)`. A

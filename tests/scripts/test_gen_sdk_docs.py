@@ -80,6 +80,33 @@ def test_provider_roles_are_distinct_from_supporting_types():
         assert f"[#{role}]" in page
 
 
+def test_provider_support_matches_new_plugin_policy():
+    from hermes_cli.plugin_validate_sdk import _TRANSITIONAL_KINDS
+    from hermes_sdk.providers import PROVIDER_ROLES
+
+    data = json.loads((ROOT / MANIFEST).read_text(encoding="utf-8"))
+    roles = data["providers"]
+    assert roles.keys() == PROVIDER_ROLES.keys()
+    ga = {
+        "tts": "tts.provider", "transcription": "stt.provider",
+        "browser": "browser.cloud_provider", "delegation": "delegation.backend",
+        "terminal_env": "terminal.backend", "memory": "memory.provider",
+    }
+    for role, entry in roles.items():
+        if role in ga:
+            assert entry["status"] == "ga"
+            assert entry["factory_binding"] == f"bind_{role}"
+            assert entry["availability"]["discovery"]
+            assert entry["availability"]["activation"] == ga[role]
+            assert entry["offline_test"]
+        else:
+            assert entry["status"] == "transitional"
+            assert entry["factory_binding"] is None
+    assert set(data["transitional_kinds"]) == _TRANSITIONAL_KINDS == (
+        (roles.keys() - ga.keys()) | {"web", "platform", "model-provider"}
+    )
+
+
 def test_sidebar_pages_and_reference_links_resolve():
     docs = ROOT / DOCS
     meta = json.loads((docs / "meta.json").read_text(encoding="utf-8"))

@@ -183,6 +183,75 @@ def test_scanner_blocks_type_checking_and_vendor_test_import_bypasses(tmp_path):
     assert any("c._manager" in v for v in scan_plugin(d4).violations)
 
 
+def test_ordinary_register_methods_and_typed_helpers_are_not_contexts(tmp_path):
+    report = _check(tmp_path, """
+from hermes_sdk import Plugin
+register = Plugin('demo').register
+class Box:
+    def register(self, value): self._items.append(value)
+class Item: pass
+def read(ctx: Item): return ctx._size
+def nested():
+    def register(box): return box._items
+def lookup(ctx: ItemServices): return ctx._cache
+""")
+    assert report.ok, report.failures
+
+
+@pytest.mark.parametrize("param", [
+    "ctx", "ctx: Any", "ctx: typing.Any", "ctx: object", "c: PluginContext", "c: 'sdk.Services | None'",
+])
+def test_context_helpers_still_reject_private_access(tmp_path, param):
+    name = param.split(":")[0]
+    report = _check(tmp_path, f"import hermes_sdk\ndef helper({param}): return {name}._manager")
+    assert any(f"private context access: {name}._manager" in issue for issue in report.failures)
+
+
+def test_flow_manifest_uses_supplied_reader(tmp_path):
+    files = {
+        tmp_path / "plugin.yaml": "{name: demo, kind: platform}",
+        tmp_path / "__init__.py": "from gateway.platforms.base import BasePlatformAdapter",
+    }
+    scan = scan_plugin(tmp_path, paths=[tmp_path / "__init__.py"], read=files.__getitem__)
+    assert scan.violations == []
+    assert scan.transitional_kind == "platform"
+
+
+@pytest.mark.parametrize("manifest, role", [
+    ("kind: model-provider", "model-provider"),
+    ("sdk_provider_role: context_engine", "context_engine"),
+    ("kind: backend\nsdk_provider_role: web", "web"),
+    ("kind: standalone\nsdk_provider_role: web_search", "web_search"),
+])
+def test_transitional_report_names_public_api_exception(tmp_path, manifest, role):
+    _write(tmp_path / "plugin.yaml", f"name: demo\n{manifest}\n")
+    report = _check(tmp_path, "def register(ctx): pass")
+    assert ("Python SDK", True, f"transitional kind '{role}' uses documented public API") in report.checks
+
+
+def test_ga_provider_role_still_requires_sdk(tmp_path):
+    _write(tmp_path / "plugin.yaml", "kind: exclusive\nsdk_provider_role: memory")
+    report = _check(tmp_path, "from agent.memory_provider import MemoryProvider")
+    assert any("no runtime import of hermes_sdk" in issue for issue in report.failures)
+    assert any("Hermes core import" in issue for issue in report.failures)
+
+
+def test_transitional_roles_still_reject_private_references(tmp_path):
+    _write(tmp_path / "plugin.yaml", "sdk_provider_role: image_gen")
+    report = _check(tmp_path, "import run_agent, hermes_sdk._runner\ndef register(c): return c._manager")
+    failures = " ".join(report.failures)
+    assert "run_agent" in failures and "hermes_sdk._runner" in failures and "c._manager" in failures
+    assert "no runtime import" not in failures
+
+
+@pytest.mark.parametrize("content", [b"name: caf\xe9", b"name: ["])
+def test_bad_manifest_is_reported_by_validation(tmp_path, content):
+    (tmp_path / "plugin.yaml").write_bytes(content)
+    report = validate_plugin_dir(tmp_path)
+    assert not report.ok
+    assert report.failures[0].startswith("plugin.yaml failed to parse:")
+
+
 def test_scanner_avoids_ctx_local_and_non_entrypoint_false_positives(tmp_path):
     # Local variable named ctx inside a helper function is not a PluginContext.
     d1 = tmp_path / "f1"

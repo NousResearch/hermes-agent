@@ -32,6 +32,19 @@ an in-memory test host, without a model or an account.
 
 **[Build and test your first plugin →](./getting-started.md)**
 
+## One runtime owner
+
+`hermes-agent` ships `hermes_sdk`. Never add `nous-hermes-plugin-sdk` as a
+plugin runtime dependency: both distributions provide the same import. Declare
+the minimum compatible host with `requires_hermes` in `plugin.yaml`. Install
+the standalone wheel only in a separate development, type-checking, offline-test
+or worker environment.
+
+The SDK's out-of-process worker and resolver are internal experiments, not a
+default runtime deployment mode. Use the existing plugin loader. For new Python
+contributions, check the [migration policy](./migration-guide.md) and the
+[transitional provider kinds](./providers-reference.md#transitional).
+
 ## Choose an extension point
 
 | I want to… | Start with | What Hermes does |
@@ -68,4 +81,6 @@ explains which calls depend on a local continuation.
   Hermes source distribution. Look up `hooks`, `middleware` or `providers` by
   name. Store the stable `id` (for example, `plugins.hooks.pre_tool_call`),
   not a page title. `availability` describes execution constraints, not runtime
-  grants. `provider_types` lists supporting types that are not role keys.
+  grants. Read each provider's `status` (`ga` or `transitional`) and check
+  `transitional_kinds` for manifest spellings, including `platform`.
+  `provider_types` lists supporting types that are not role keys.

@@ -15,15 +15,30 @@ you write new Python plugins, not how users install or select existing ones.
 
 | Situation | What to do |
 | --- | --- |
-| Existing Python plugin | Keep the current release working. Migrate one behavior at a time and compare it with the old version. |
-| New bundled Python plugin or new Python catalog entry | Use the public SDK at runtime. Run `hermes plugins validate --require-sdk .` before opening a pull request. |
+| Existing bundled plugin or catalog repin | Grandfathered. No SDK retrofit is required. You can migrate one behavior at a time. |
+| New bundled Python plugin or new Python catalog entry, GA kind | Use `hermes_sdk` at runtime. This includes tools, hooks, middleware and the [six GA provider roles](./providers-reference.md#ga). |
+| New [transitional kind](./providers-reference.md#transitional) | Stay on the documented public API until concrete host adapters ship in a follow-up PR. No placeholder SDK import is needed. |
 | Skills, MCP configuration or UI only | No Python SDK import is required. Follow the package or UI contract for that surface. |
 
-The [public plugin API](../public-api.md) is the legacy import list generated
-from `plugin_api.json`. It remains a compatibility contract. A name on that
-list is **not** an exemption from the SDK check for new Python plugins.
-Default validation can warn about SDK migration; `--require-sdk` turns SDK
-violations into failures. Other validation errors still apply in both modes.
+The transitional kinds are `context_engine`, `secret_source`, `web_search`
+(also `web`), `image_gen`, `video_gen`, `cron_providers`, `computer_use`,
+`platform` and `model-provider` (role `model_provider`). The check reads
+`kind` and `sdk_provider_role` in `plugin.yaml`. Use the actual role and keep
+its existing loader. For example, a context engine can declare
+`sdk_provider_role: context_engine` without changing `kind`.
+
+The [public plugin API](../public-api.md) lists allowed legacy imports. It does
+not exempt GA plugins. Both groups must avoid private core imports, private
+SDK imports and private context attributes. Default validation can warn;
+`hermes plugins validate --require-sdk .` makes these checks mandatory. This
+static check cannot prove that a provider will activate or work on its first call.
+
+**Keep one runtime owner.** `hermes-agent` ships `hermes_sdk`. Use
+`requires_hermes` in `plugin.yaml`, not a plugin runtime dependency on
+`nous-hermes-plugin-sdk`. Install that wheel only in separate environments for
+development, type checking, offline tests or workers. The out-of-process SDK
+worker and resolver are internal experiments, not a default deployment mode.
+The new contribution policy does not change runtime loading.
 
 ## 1. Record the contract users depend on
 
@@ -128,8 +143,8 @@ a development profile with the same host mode you intend to support.
 
 1. Run `hermes plugins validate --require-sdk . --json` in your trusted plugin
    directory. Fix the first reported file and line. A test-only or type-only
-   import is not a runtime use of the SDK. Remove core imports and private
-   context or SDK access rather than adding an unused import.
+   import does not satisfy the GA requirement. Replace core imports with SDK
+   imports for GA kinds. For transitional kinds, keep only documented public APIs.
 2. For a bundled contribution, `scripts/check_plugin_sdk_usage.py` checks new
    Python plugins against the existing plugin baseline. New catalog entries
    are checked at their pinned revision. Do not edit the baseline to admit a

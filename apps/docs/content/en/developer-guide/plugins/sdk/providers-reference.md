@@ -9,8 +9,10 @@ sidebar_label: "Providers"
 # Provider reference
 
 A provider implements a service that Hermes calls. Pick the **role** first,
-then the interface. Registration makes a provider discoverable; it does not
-select it for a profile or prove it can run on the current device.
+then the interface. Of the 14 roles in `hermes_sdk.providers.PROVIDER_ROLES`,
+[six have SDK-owned base classes](#ga) and [eight are transitional](#transitional).
+`platform` is also transitional, but it is a manifest kind, not a role key.
+Registration alone neither selects a provider nor proves it is available.
 
 ## Bind a factory
 
@@ -42,14 +44,43 @@ an ordinary `register(ctx)` function. Keep the plugin's installation name,
 provider's configuration name and interface role distinct. In the example,
 `delegation` is the role and `inherit-route` is the value for `delegation.backend`.
 
-## Declarative roles [#sdk_provider_role]
+### Test the binding offline
+
+In a separate test, import the example's `register` and give it a stand-in for
+its registrar. The binder submits an **instance**. A non-`None` handle signals
+acceptance (the memory collector can return `None`).
+
+```python
+from unittest.mock import Mock
+
+ctx = Mock(spec=["register_delegation_provider"])
+register(ctx)
+ctx.register_delegation_provider.assert_called_once()
+provider = ctx.register_delegation_provider.call_args.args[0]
+assert provider.name == "inherit-route"
+assert provider.route_task({"goal": "Review", "context": "", "index": 0}, {}) == {}
+```
+
+This exercises registration and one call, not discovery or profile selection.
+For other roles, substitute the registrar and first call listed below.
+
+## Discovery and selection [#sdk_provider_role]
+
+- **General backends** (`tts`, `transcription`, `browser`, `delegation`,
+  `terminal_env`): use `kind: backend` in `plugin.yaml` and export the matching
+  binder as `register` in `__init__.py`. `PluginManager` discovers bundled
+  backends automatically. For a user install under `$HERMES_HOME/plugins/`,
+  run `hermes plugins enable <plugin-key>`. Set the role's configuration key
+  in the active profile to the provider's `name`, then start a fresh session.
+- **Memory**: use `kind: exclusive`, `sdk_provider_role: memory` and
+  `register = bind_memory(MyMemory)`. The memory loader checks bundled
+  `plugins/memory/` before direct children of `$HERMES_HOME/plugins/`.
+  Match the directory and provider name and select it with `memory.provider`.
+  General plugin registration alone does not activate memory.
 
 `sdk_provider_role` identifies a contract by its exact role key, **not** a
-Python import path, class name or configured backend name. For example, the
-role declaration for a memory implementation is `sdk_provider_role: memory`,
-not `sdk_provider_role: MemoryProvider`. Use the matching category loader.
-A protocol describes the shape of an implementation;
-it does not turn a specialized loader into a general plugin registrar.
+Python import path, class name or configured backend name. It does not replace
+`kind`, registration or selection.
 
 ```python
 from hermes_sdk.providers import TTSProvider, MemoryProvider, PROVIDER_ROLES, type_id
@@ -65,95 +96,119 @@ a known logical ID or historical reference. Neither operation activates a provid
 
 :::tip[Keep existing registrations working]
 When moving a subclass to an SDK-owned base, change the import without changing
-its configuration key. For a structural protocol, keep the category's discovery
-and activation steps. Do not register a second copy through a generic entry point.
+its configuration key. Do not register a second copy through a generic entry point.
 :::
 
-## Provider base classes
+## GA SDK-owned roles [#ga]
 
 ### `TTSProvider` [#tts]
 
-Write speech to the supplied path and return that path. Raise on failure. `tts.provider` selects the backend; avoid built-in and command provider names.
+Write speech to the supplied path and return that path. Raise on failure. Built-ins and command providers take precedence.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `tts` | `bind_tts(factory)` | `ctx.register_tts_provider(provider)` |
+| Role | Discovery | Set to provider name | Entry point |
+| --- | --- | --- | --- |
+| `tts` | PluginManager | `tts.provider` | `register = bind_tts(factory)` |
 
 **Required members:** `name`, `synthesize`.
 
-`plugins.providers.tts`
+**Offline test:** Stub the speech client. Call `synthesize` with text and a temporary output path; check the returned path and audio bytes.
+
+Registrar: `ctx.register_tts_provider(provider)` · `plugins.providers.tts`
 
 ### `TranscriptionProvider` [#transcription]
 
-Return a mapping with `success`, `transcript` and `provider`. Include `error` and an empty transcript on failure. Built-ins take precedence in `stt.provider`.
+Return a mapping with `success`, `transcript` and `provider`. Built-ins take precedence.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `transcription` | `bind_transcription(factory)` | `ctx.register_transcription_provider(provider)` |
+| Role | Discovery | Set to provider name | Entry point |
+| --- | --- | --- | --- |
+| `transcription` | PluginManager | `stt.provider` | `register = bind_transcription(factory)` |
 
 **Required members:** `name`, `transcribe`.
 
-`plugins.providers.transcription`
+**Offline test:** Pass a local audio fixture to `transcribe` with a fake client. On client failure, assert `success` is false, `error` is set and `transcript` is empty.
+
+Registrar: `ctx.register_transcription_provider(provider)` · `plugins.providers.transcription`
 
 ### `BrowserProvider` [#browser]
 
-Supply a cloud browser for `browser.cloud_provider`. Keep the session ID under `bb_session_id` even for another vendor. Support normal close and emergency cleanup.
+Supply a browser in cloud mode. Keep the session ID under `bb_session_id` even for another vendor.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `browser` | `bind_browser(factory)` | `ctx.register_browser_provider(provider)` |
+| Role | Discovery | Set to provider name | Entry point |
+| --- | --- | --- | --- |
+| `browser` | PluginManager | `browser.cloud_provider` | `register = bind_browser(factory)` |
 
 **Required members:** `close_session`, `create_session`, `emergency_cleanup`, `is_available`, `name`.
 
-`plugins.providers.browser`
+**Offline test:** Fake the remote service. Check `create_session` returns `cdp_url` and `bb_session_id`, then exercise `close_session` and `emergency_cleanup` with that ID.
+
+Registrar: `ctx.register_browser_provider(provider)` · `plugins.providers.browser`
 
 ### `DelegationProvider` [#delegation]
 
-Choose a route for each delegated task. An empty route inherits the parent route. Hermes owns spawning, limits and cancellation. Select with `delegation.backend`.
+Choose a route for each delegated task. Hermes owns spawning, limits and cancellation.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `delegation` | `bind_delegation(factory)` | `ctx.register_delegation_provider(provider)` |
+| Role | Discovery | Set to provider name | Entry point |
+| --- | --- | --- | --- |
+| `delegation` | PluginManager | `delegation.backend` | `register = bind_delegation(factory)` |
 
 **Required members:** `name`, `route_task`.
 
-`plugins.providers.delegation`
+**Offline test:** Call `route_task` with a sample task and profile settings. Check the returned overrides or `{}` to inherit the parent route.
+
+Registrar: `ctx.register_delegation_provider(provider)` · `plugins.providers.delegation`
 
 ### `TerminalEnvironmentProvider` [#terminal_env]
 
-Create an environment for `terminal.backend`. Describe execution placement accurately and implement cleanup where the environment runs.
+Choose a non-built-in name using lowercase letters, digits and underscores. Describe where commands run and clean up there.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `terminal_env` | `bind_terminal_env(factory)` | `ctx.register_terminal_environment_provider(provider)` |
+| Role | Discovery | Set to provider name | Entry point |
+| --- | --- | --- | --- |
+| `terminal_env` | PluginManager | `terminal.backend` | `register = bind_terminal_env(factory)` |
 
 **Required members:** `create_environment`, `is_available`, `name`.
 
-`plugins.providers.terminal_env`
+**Offline test:** Use a fake runner. Call `create_environment` with `cwd`, `timeout` and `task_id`; check the working directory and cleanup without launching a shell.
+
+Registrar: `ctx.register_terminal_environment_provider(provider)` · `plugins.providers.terminal_env`
 
 ### `MemoryProvider` [#memory]
 
-Create a fresh instance for each agent. Bind profile data during initialization, not at module scope. `memory.provider` selects the active backend.
+Create a fresh instance for each agent. Bind profile data during initialization, not at module scope.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `memory` | `bind_memory(factory)` | `ctx.register_memory_provider(provider)` |
+| Role | Discovery | Set to provider name | Entry point |
+| --- | --- | --- | --- |
+| `memory` | memory category loader | `memory.provider` | `register = bind_memory(factory)` |
 
 **Required members:** `get_tool_schemas`, `initialize`, `is_available`, `name`.
 
-`plugins.providers.memory`
+**Offline test:** Register twice. Initialize the two instances with different session IDs and temporary profile directories, check that recall is isolated, then call `shutdown` on both.
 
-## Specialized protocols
+Registrar: `ctx.register_memory_provider(provider)` · `plugins.providers.memory`
+
+## Transitional roles and kinds [#transitional]
+
+**Use the documented public API until concrete host adapters ship in a follow-up PR.** The SDK import requirement does not apply to
+these kinds. Private core imports, private SDK imports and private context
+access are still prohibited. See the [public plugin API](../public-api.md).
+
+For `kind: platform`, keep `ctx.register_platform(...)` and the gateway adapter.
+For `kind: model-provider` (role `model_provider`), register a profile through
+`providers.register_provider` at import time, not through `PluginManager`.
+The SDK check also recognizes `web` for `web_search`.
+
+The protocols below are **inspection views**, not complete implementations.
+Keep the existing loader and registration path. A protocol match alone cannot
+supply the context engine lifecycle, concrete secret-source result types or
+web and media provider defaults. Cron and computer use have their own loaders.
+Do not substitute a generic SDK registration for these paths.
 
 ### `ContextEngineProtocol` [#context_engine]
 
 Track token usage and propose a shorter message history. Keep compression state independent between agents.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `context_engine` | Category loader | `ctx.register_context_engine(provider)` |
+Role: `context_engine` · Existing registration: `ctx.register_context_engine(provider)`
 
-**Required members:** `compress`, `name`, `should_compress`, `update_from_response`.
+**Protocol members only:** `compress`, `name`, `should_compress`, `update_from_response`.
 
 `plugins.providers.context_engine`
 
@@ -161,11 +216,9 @@ Track token usage and propose a shorter message history. Keep compression state 
 
 Generate or edit an image. Advertise supported reference images and model capabilities before accepting a request.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `image_gen` | Category loader | `ctx.register_image_gen_provider(provider)` |
+Role: `image_gen` · Existing registration: `ctx.register_image_gen_provider(provider)`
 
-**Required members:** `capabilities`, `default_model`, `generate`, `is_available`, `list_models`, `name`.
+**Protocol members only:** `capabilities`, `default_model`, `generate`, `is_available`, `list_models`, `name`.
 
 `plugins.providers.image_gen`
 
@@ -173,11 +226,9 @@ Generate or edit an image. Advertise supported reference images and model capabi
 
 Generate video from a prompt and optional references. Report supported durations, aspect ratios and resolution options accurately.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `video_gen` | Category loader | `ctx.register_video_gen_provider(provider)` |
+Role: `video_gen` · Existing registration: `ctx.register_video_gen_provider(provider)`
 
-**Required members:** `capabilities`, `default_model`, `generate`, `is_available`, `list_models`, `name`.
+**Protocol members only:** `capabilities`, `default_model`, `generate`, `is_available`, `list_models`, `name`.
 
 `plugins.providers.video_gen`
 
@@ -185,11 +236,9 @@ Generate video from a prompt and optional references. Report supported durations
 
 Advertise search and page extraction separately. A search-only backend should not claim extraction support.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `web_search` | Category loader | `ctx.register_web_search_provider(provider)` |
+Role: `web_search` · Existing registration: `ctx.register_web_search_provider(provider)`
 
-**Required members:** `extract`, `is_available`, `name`, `search`, `supports_extract`, `supports_search`.
+**Protocol members only:** `extract`, `is_available`, `name`, `search`, `supports_extract`, `supports_search`.
 
 `plugins.providers.web_search`
 
@@ -197,11 +246,9 @@ Advertise search and page extraction separately. A search-only backend should no
 
 Fetch values for the supplied profile. The host applies the result. Never include secret values in errors or logs.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `secret_source` | Category loader | `ctx.register_secret_source(provider)` |
+Role: `secret_source` · Existing registration: `ctx.register_secret_source(provider)`
 
-**Required members:** `api_version`, `fetch`, `name`.
+**Protocol members only:** `api_version`, `fetch`, `name`.
 
 `plugins.providers.secret_source`
 
@@ -209,11 +256,9 @@ Fetch values for the supplied profile. The host applies the result. Never includ
 
 Trigger routines and respond to schedule changes. The host owns execution and delivery. Honor the stop signal.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `cron_providers` | Category loader | `ctx.register_cron_scheduler(provider)` |
+Role: `cron_providers` · Existing registration: `ctx.register_cron_scheduler(provider)`
 
-**Required members:** `is_available`, `name`, `on_jobs_changed`, `start`, `stop`.
+**Protocol members only:** `is_available`, `name`, `on_jobs_changed`, `start`, `stop`.
 
 `plugins.providers.cron_providers`
 
@@ -221,11 +266,9 @@ Trigger routines and respond to schedule changes. The host owns execution and de
 
 Create the selected backend with the requested permission mode. Keep readiness checks separate from backend start and stop.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `computer_use` | Category loader | `ctx.register_computer_use_provider(provider)` |
+Role: `computer_use` · Existing registration: `ctx.register_computer_use_provider(provider)`
 
-**Required members:** `create_backend`, `doctor`, `is_available`, `name`.
+**Protocol members only:** `create_backend`, `doctor`, `is_available`, `name`.
 
 `plugins.providers.computer_use`
 
@@ -233,11 +276,9 @@ Create the selected backend with the requested permission mode. Keep readiness c
 
 Describe a model route, aliases and client options. Preserve the existing profile discovery path, authentication behavior and transport defaults.
 
-| `sdk_provider_role` | Binding | Legacy registration |
-| --- | --- | --- |
-| `model_provider` | Category loader | `register_provider(profile)` |
+Role: `model_provider` · Existing registration: `register_provider(profile)`
 
-**Required members:** `aliases`, `api_mode`, `base_url`, `build_extra_body`, `create_client`, `name`.
+**Protocol members only:** `aliases`, `api_mode`, `base_url`, `build_extra_body`, `create_client`, `name`.
 
 `plugins.providers.model_provider`
 

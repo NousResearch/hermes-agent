@@ -11,11 +11,22 @@ names before the call and remember which greeting style the tool used, without
 saving the person's name. You'll test all three behaviors before installing
 anything.
 
-Use Python 3.11 or later in a development environment with the `hermes_sdk`
-package from the same Hermes release as your CLI. Check the import with
-`python -c "from hermes_sdk.testing import TestHost"`. If it fails, switch to
-the interpreter containing the SDK. Don't install an unrelated package based
-on the import name.
+Use Python 3.11 or later. In the Hermes runtime, `hermes-agent` already ships
+`hermes_sdk`. **Never add `nous-hermes-plugin-sdk` as a plugin runtime
+dependency.** Set `requires_hermes` in `plugin.yaml` to the minimum host
+version you have tested.
+
+For this tutorial, use the Hermes interpreter or install the matching standalone
+wheel in a fresh development environment. From the matching Hermes source tree,
+run `python scripts/build_sdk_wheel.py --out-dir dist` with setuptools 70.1 or
+later. In your separate environment, install the wheel from that directory:
+`python -m pip install --no-index --find-links dist nous-hermes-plugin-sdk`.
+Verify the installed copy outside the source tree with
+`python -c "from hermes_sdk.testing import TestHost"`.
+
+Use that wheel only for development, type checking, offline tests or a separate
+worker environment. The out-of-process SDK worker and resolver are internal
+experiments, not a default way to deploy plugins.
 
 ## 1. Create the manifest
 
@@ -47,6 +58,10 @@ config_schema:
 The manifest tells Hermes what the package provides. Keep its `name` identical
 to the plugin identifier in Python. `provides_tools` lists the tool name, not
 its parameters; the function signature supplies those.
+
+Placement does not change the declared name. For example, a plugin installed
+under `team/demo` still uses `name: demo` and `Plugin("demo")`. The host passes
+the nested registry key `team/demo` as `ctx.plugin_id` at registration.
 
 ## 2. Write a typed tool [#tool]
 

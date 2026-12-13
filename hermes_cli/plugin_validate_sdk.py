@@ -19,8 +19,10 @@ if TYPE_CHECKING:
 
 _GUIDANCE = "Import the public hermes_sdk API and use public ctx methods instead of Hermes internals."
 _VENDOR = frozenset({"vendor", "vendored", "_vendor", "third_party", "third-party"})
-_TRANSITIONAL_KINDS = frozenset({"platform", "model-provider"})
-_KIND_RE = re.compile(r"^\s*kind\s*:\s*['\"]?([A-Za-z0-9_-]+)['\"]?\s*(?:#.*)?$", re.MULTILINE)
+_TRANSITIONAL_KINDS = frozenset({
+    "platform", "model-provider", "model_provider", "context_engine", "secret_source",
+    "web_search", "web", "image_gen", "video_gen", "cron_providers", "computer_use",
+})
 
 
 def runtime_python_file(rel: Path) -> bool:
@@ -135,17 +137,24 @@ def _type_only(tree: ast.AST, aliases: dict[str, str]) -> set[ast.AST]:
     return skipped
 
 
-def _is_context_annotation(ann: ast.expr | None) -> bool:
+def _is_context_parameter(param: ast.arg) -> bool:
+    ann = param.annotation
     if ann is None:
-        return False
-    text = ast.unparse(ann)
-    return any(tok in text for tok in ("PluginContext", "Services"))
+        return param.arg == "ctx"
+    # Include quoted forward references and qualified or optional context types.
+    text = _literal(ann) or ast.unparse(ann)
+    if re.search(r"\b(?:PluginContext|Services)\b", text):
+        return True
+    return param.arg == "ctx" and text in {
+        "Any", "typing.Any", "typing_extensions.Any", "object", "builtins.object",
+    }
 
 
 def _private_context_accesses(tree: ast.AST, skipped: set[ast.AST]) -> Iterator[tuple[int, str]]:
     """Yield ``(line, target)`` for private attribute access on plugin context objects only."""
     body = getattr(tree, "body", ())
     top_assigned = _assigned_names(body)
+    module_statements = set(body)
 
     def _walk_scope(nodes: Iterable[ast.AST], ctx_names: set[str]) -> Iterator[tuple[int, str]]:
         stack = list(nodes)
@@ -154,15 +163,13 @@ def _private_context_accesses(tree: ast.AST, skipped: set[ast.AST]) -> Iterator[
             if node in skipped:
                 continue
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                params = list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs)
-                local_bound = _assigned_names(node.body)
-                child_ctx = {name for name in ctx_names if name not in local_bound}
-                if node.name == "register" and params:
+                params = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+                # Parameters shadow inherited names, including the implicit module-level ctx.
+                child_ctx = ctx_names.difference(p.arg for p in params)
+                if node in module_statements and node.name == "register" and params:
                     child_ctx.add(params[0].arg)
-                for p in params:
-                    if p.arg == "ctx" or _is_context_annotation(p.annotation):
-                        child_ctx.add(p.arg)
-                child_ctx -= local_bound
+                child_ctx.update(p.arg for p in params if _is_context_parameter(p))
+                child_ctx -= _assigned_names(node.body)
                 yield from _walk_scope(node.body, child_ctx)
                 continue
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
@@ -204,15 +211,22 @@ def _package(plugin_dir: Path) -> str:
 
 
 def _manifest_kind(plugin_dir: Path, read: Callable[[Path], str]) -> str:
+    import hermes_yaml
+
     for name in ("plugin.yaml", "plugin.yml"):
-        candidate = plugin_dir / name
         try:
-            text = read(candidate)
+            manifest = hermes_yaml.safe_load(read(plugin_dir / name))
         except OSError:
             continue
-        if match := _KIND_RE.search(text):
-            return match.group(1).strip().lower()
-        return "standalone"
+        except Exception:  # health: allow BLE001 -- validate_plugin_dir reports decoding and YAML errors
+            return ""
+        if not isinstance(manifest, dict):
+            return ""
+        kind = str(manifest.get("kind") or "standalone").strip().lower()
+        role = str(manifest.get("sdk_provider_role") or "").strip().lower()
+        if kind not in _TRANSITIONAL_KINDS and role in _TRANSITIONAL_KINDS:
+            return role
+        return kind
     return ""
 
 
@@ -243,10 +257,10 @@ class SDKScan:
     uses_sdk: bool = False
     private_sdk: list[str] = field(default_factory=list)
     violations: list[str] = field(default_factory=list)
+    transitional_kind: str = ""
 
     def record(
         self, loc: str, kind: str, target: str, package: str, depth: int,
-        *, allow_transitional_public: bool = False,
     ) -> None:
         top = target.partition(".")[0]
         if kind == "attribute":
@@ -261,7 +275,7 @@ class SDKScan:
                 self.violations.append(f"{loc} import outside the plugin: {target}")
         elif top in _hermes_packages() and target != package and not target.startswith(package + "."):
             mod, _, attr = target.rpartition(".") if "." in target else (target, "", "")
-            if allow_transitional_public and (
+            if self.transitional_kind and (
                 is_public_import(target, "") or (mod and is_public_import(mod, attr))
             ):
                 return
@@ -277,13 +291,12 @@ def scan_plugin(plugin_dir: Path, *, paths: Iterable[Path] | None = None,
     """Check one plugin as a unit. A git-backed caller can supply paths and a blob reader."""
     package = _package(plugin_dir)
     manifest_kind = _manifest_kind(plugin_dir, read)
-    transitional = manifest_kind in _TRANSITIONAL_KINDS
     raw_paths = sorted(plugin_dir.rglob("*.py") if paths is None else paths)
     all_files = {p.relative_to(plugin_dir): p for p in raw_paths}
     queue = [rel for rel in sorted(all_files) if runtime_python_file(rel)]
     root_entrypoints = [rel for rel in queue if len(rel.parts) == 1]
     scanned: set[Path] = set()
-    scan = SDKScan()
+    scan = SDKScan(transitional_kind=manifest_kind if manifest_kind in _TRANSITIONAL_KINDS else "")
     while queue:
         rel = queue.pop(0)
         if rel in scanned:
@@ -295,7 +308,6 @@ def scan_plugin(plugin_dir: Path, *, paths: Iterable[Path] | None = None,
             for line, kind, target in references(tree, runtime_only=True):
                 scan.record(
                     f"{rel.as_posix()}:{line}", kind, target, package, len(rel.parts),
-                    allow_transitional_public=transitional,
                 )
                 if kind == "import":
                     for linked in _resolve_local_import(rel, target, all_files):
@@ -304,7 +316,7 @@ def scan_plugin(plugin_dir: Path, *, paths: Iterable[Path] | None = None,
         except (OSError, SyntaxError, ValueError, RecursionError) as exc:
             line = getattr(exc, "lineno", None) or 1
             scan.violations.append(f"{rel.as_posix()}:{line} cannot inspect Python: {exc}")
-    if root_entrypoints and not scan.uses_sdk and not transitional:
+    if root_entrypoints and not scan.uses_sdk and not scan.transitional_kind:
         scan.violations.insert(0, f"{root_entrypoints[0].as_posix()}:1 no runtime import of hermes_sdk in this Python plugin")
     scan.violations.extend(f"{site} is private" for site in scan.private_sdk)
     return scan
@@ -317,7 +329,12 @@ def check_sdk_compliance(report: ValidationReport, plugin_dir: Path, *, require_
         for issue in scan.violations:
             report.add("Python SDK", False, f"{issue}. {_GUIDANCE}")
         if not scan.violations:
-            detail = "uses public hermes_sdk" if scan.uses_sdk else "no Python plugin entrypoint requiring hermes_sdk"
+            if scan.transitional_kind:
+                detail = f"transitional kind '{scan.transitional_kind}' uses documented public API"
+            elif scan.uses_sdk:
+                detail = "uses public hermes_sdk"
+            else:
+                detail = "no Python plugin entrypoint requiring hermes_sdk"
             report.add("Python SDK", True, detail)
     elif scan.violations:
         report.warn("Python SDK: " + "; ".join(scan.violations[:10]) + f". {_GUIDANCE}")

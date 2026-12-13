@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import signal
 import sys
+import threading
 import types
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -316,7 +317,6 @@ def test_cross_file_teardown_repoints_a_reexport_bound_to_a_test_double(monkeypa
         setup.get_env_value = gateway.get_env_value = real
 
 
-=======
 def test_cross_file_teardown_repoints_any_module_first_imported_under_a_patched_home(tmp_path):
     """``cron.jobs`` first imported while a test patched ``hermes_constants.get_hermes_home``
     keeps that test's dead home as its ambient cron store, so the next file's jobs are not found.
@@ -332,6 +332,20 @@ def test_cross_file_teardown_repoints_any_module_first_imported_under_a_patched_
         assert jobs.get_hermes_home is real
     finally:
         jobs.get_hermes_home = real
+
+
+def test_cross_file_teardown_drops_a_stop_left_on_the_main_thread():
+    """A file that left a Stop pending on the main thread (a by-design pending Stop) made the next
+    file's tool-activity heartbeat exit at once: it stops on its worker's interrupt bit."""
+    from tools import context
+
+    context.set_interrupt(True, threading.main_thread().ident, reason="left by an earlier file")
+    try:
+        reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/agent/test_a.py")),
+                                        types.SimpleNamespace(path=Path("tests/agent/test_b.py")))
+        assert not context.is_thread_interrupted(threading.main_thread().ident)
+    finally:
+        context.set_interrupt(False, threading.main_thread().ident)
 
 
 def test_cross_file_teardown_forgets_a_previous_files_process_sessions():

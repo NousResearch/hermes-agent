@@ -14,6 +14,8 @@ import { type MachineState, useMachineState } from '@/store/machine-status'
 import { $machineVersions, isCloudMachineRow, machineVersionFrom, refreshMachineVersions } from '@/store/machine-versions'
 import {
   $backendUpdateStatus,
+  $backendUpdateStatusScope,
+  backendStatusScopeKey,
   checkBackendUpdates,
   checkUpdates,
   openUpdateOverlayFor,
@@ -91,12 +93,17 @@ function MachineVersionRow({ connection, liveBackend, thisWindow }: MachineVersi
   const status = useI18n().t.shell.gatewayMenu
   // The window's own remote machine reads its whole row (version, status, badge) from the live
   // check its Update button follows, so a channel switch can't leave the two disagreeing.
+  // Only an answer for this machine (one from before a switch is the previous machine's), and a
+  // failed check keeps the version number the saved answer knows.
   const backendStatus = useStore($backendUpdateStatus)
+  const backendScope = useStore($backendUpdateStatusScope)
   const saved = useStore($machineVersions)[connection.id]
-  const version =
-    liveBackend && backendStatus?.supported
+  const live =
+    liveBackend && backendStatus?.supported && backendScope === backendStatusScopeKey()
       ? machineVersionFrom(backendStatus, isCloudMachineRow(connection))
-      : saved
+      : null
+  const version =
+    live && saved?.state === 'known' ? { ...live, current: live.current ?? saved.current } : (live ?? saved)
   const reach = STATUS_KEY[useMachineState(connection.id)]
   const current =
     version?.state === 'known' && version.checked && !version.behind && !version.cloud ? copy.upToDate : null

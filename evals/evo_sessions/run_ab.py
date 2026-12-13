@@ -22,7 +22,7 @@ def run(py, site, root, db, n, cpu, home):
     cmd = (["taskset", "-c", str(cpu)] if cpu is not None else []) + [
         py, str(HERE / "worker.py"), db, str(n)]
     out = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8", check=True,
-                         stdin=subprocess.DEVNULL)
+                         stdin=subprocess.DEVNULL, timeout=180)
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
@@ -64,7 +64,7 @@ def main():
             "speedup_median": statistics.median(ratios), "speedup_min": min(ratios),
             "cand_faster_cases": sum(r > 1 for r in ratios), "parity_all": all(p[2] for p in pairs)}
         print(name, json.dumps(result["summary"][name]), flush=True)
-    Path(a.out).write_text(json.dumps(result, indent=1))
+    Path(a.out).write_text(json.dumps(result, indent=1), encoding="utf-8")
 
 
 if __name__ == "__main__":

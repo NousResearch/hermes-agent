@@ -14,19 +14,18 @@ import sys
 from pathlib import Path
 
 
-def build(out: Path, n: int, receipts: int, receipt_kb: int, seed: int) -> Path:
-    from persistence.sqlite._holder import StoreHolder
-    from persistence.sqlite.conversation._store.local import POLICY_PREFIX
-    from persistence.sqlite.conversation._store.sessions import create_session
+from persistence_assembly import open_persistence, profile_scope
 
+POLICY_PREFIX = 'gateway.local_policy.v1:'
+
+
+def build(out: Path, n: int, receipts: int, receipt_kb: int, seed: int) -> Path:
     rng = random.Random(seed)
-    out.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=False)
     path = out / "state.db"
-    if path.exists():
-        path.unlink()
-    holder = StoreHolder(path)
-    create_session(holder, "bootstrap", source="cli")
-    holder.close()
+    open_persistence(profile_scope(home=out.resolve()), eager=True).close()
+    if not path.is_file():
+        raise RuntimeError("fixture schema not initialized")
     conn = sqlite3.connect(path)
     conn.execute("DELETE FROM sessions")
     cols = [r[1] for r in conn.execute("PRAGMA table_info(sessions)")]

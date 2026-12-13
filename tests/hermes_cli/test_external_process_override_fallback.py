@@ -12,21 +12,32 @@ from __future__ import annotations
 
 import pytest
 
-from providers import register_provider
 from providers.base import ProviderProfile
 
 _OVERRIDE_VAR = "HERMES_CLAUDE_OVERRIDE_ACP_COMMAND"
+_SLUG = "claude-cli-acp-override-test"
 
-register_provider(
-    ProviderProfile(
-        name="claude-cli-acp-override-test",
-        display_name="Claude CLI override (test)",
-        base_url="process://claude-cli-acp-override-test",
-        auth_type="external_process",
-        process_command="claude",
-        process_command_env_vars=(_OVERRIDE_VAR,),
-    )
-)
+
+@pytest.fixture(autouse=True)
+def _override_provider(request):
+    """Registered for each test and removed from every registry mirror afterwards, so no other module's
+    tests see a provider they never registered."""
+    import hermes_cli.auth
+    import providers
+    from hermes_cli import auth_plugin_providers
+
+    providers.register_provider(ProviderProfile(
+        name=_SLUG, display_name="Claude CLI override (test)", base_url=f"process://{_SLUG}",
+        auth_type="external_process", process_command="claude", process_command_env_vars=(_OVERRIDE_VAR,)))
+
+    def _unregister():
+        providers._REGISTRY.pop(_SLUG, None)
+        providers._SOURCES.pop(_SLUG, None)
+        providers._PROVIDER_LIST_CACHE = None
+        hermes_cli.auth.PROVIDER_REGISTRY.pop(_SLUG, None)
+        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(_SLUG)
+
+    request.addfinalizer(_unregister)
 
 
 def _install(directory) -> str:
@@ -61,9 +72,9 @@ def test_a_stale_override_falls_back_to_the_profile_command(default_claude, tmp_
 
     monkeypatch.setenv(_OVERRIDE_VAR, str(tmp_path / "moved-away" / "claude"))
 
-    creds = resolve_external_process_provider_credentials("claude-cli-acp-override-test")
+    creds = resolve_external_process_provider_credentials(_SLUG)
     assert creds["command"] == default_claude
-    status = get_external_process_provider_status("claude-cli-acp-override-test")
+    status = get_external_process_provider_status(_SLUG)
     assert (status["configured"], status["resolved_command"]) == (True, default_claude)
 
 
@@ -73,7 +84,7 @@ def test_a_resolving_override_still_wins(default_claude, tmp_path, monkeypatch):
 
     override = _install(tmp_path / "custom-bin")
     monkeypatch.setenv(_OVERRIDE_VAR, override)
-    assert resolve_external_process_provider_credentials("claude-cli-acp-override-test")["command"] == override
+    assert resolve_external_process_provider_credentials(_SLUG)["command"] == override
 
 
 @pytest.mark.platforms("posix")
@@ -86,6 +97,6 @@ def test_no_resolvable_command_still_raises(tmp_path, monkeypatch):
     monkeypatch.setenv(_OVERRIDE_VAR, stale)
 
     with pytest.raises(AuthError) as excinfo:
-        resolve_external_process_provider_credentials("claude-cli-acp-override-test")
+        resolve_external_process_provider_credentials(_SLUG)
     assert excinfo.value.code == "missing_external_process_cli"
     assert stale in str(excinfo.value)

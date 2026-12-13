@@ -908,7 +908,6 @@ def _model_flow_anthropic(config, current_model=""):
 def _external_process_login_gate(profile, status) -> bool:
     """Logged in → say so (with plan). Logged out → run the CLI's own login on a TTY (it is
     browser/device based, so it must own the terminal), else print the instruction and stop."""
-    import shlex
     import subprocess
     import sys
 
@@ -922,9 +921,10 @@ def _external_process_login_gate(profile, status) -> bool:
         return False
     # The profile's login may live outside the CLI's default place (its config directory): sign THAT one in.
     login_env = profile.login_env() if callable(getattr(profile, "login_env", None)) else {}
-    from agent.turn_failure_copy import render_login_command
+    from agent.turn_failure_copy import powershell_command_line, render_login_command
     from terminal_backends.local import build_subprocess_env
-    line = render_login_command(list(login), env=login_env) or shlex.join(login)
+    # "" only on Windows (no one line runs in both cmd.exe and PowerShell): show PowerShell's, never POSIX quotes.
+    line = render_login_command(list(login), env=login_env) or powershell_command_line(list(login), login_env)
     _say(f"  {status['detail'].split('.')[0]}.", f"  Starting `{line}` (press Ctrl-C to cancel)...", "")
     retry = (f"  Sign-in didn't finish. Run `{line}` in a terminal, then pick "
              f"{profile.display_name or profile.name} again in `hermes model`.")

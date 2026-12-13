@@ -278,6 +278,52 @@ def test_declared_login_command_runs_in_both_windows_shells():
     assert render_login_command([plain, "auth", "login"]) == plain + " auth login"
 
 
+def test_sign_in_line_keeps_the_login_env_on_every_platform():
+    """A profile whose login lives in its own config folder must sign THAT folder in: Windows renders
+    PowerShell's ``$env:`` form (``&`` runs the quoted path), never a POSIX line or one without the env."""
+    from agent.turn_failure_copy import login_command_line, powershell_command_line
+
+    exe = r"C:\Users\Jane Doe\.local\bin\claude.exe"
+    env = {"CLAUDE_CONFIG_DIR": r"C:\Users\Jane Doe\.claude-work"}
+    assert login_command_line([exe, "auth", "login"], env, windows=True) == (
+        r'$env:CLAUDE_CONFIG_DIR="C:\Users\Jane Doe\.claude-work"; & "C:\Users\Jane Doe\.local\bin\claude.exe" auth login')
+    assert powershell_command_line([exe, "auth", "login"]) == r'& "C:\Users\Jane Doe\.local\bin\claude.exe" auth login'
+    assert login_command_line(["/opt/claude", "auth", "login"], {"CLAUDE_CONFIG_DIR": "/a b"}, windows=False) == (
+        "CLAUDE_CONFIG_DIR='/a b' /opt/claude auth login")
+
+
+def test_a_cli_providers_rejected_login_gets_no_api_key_advice(monkeypatch, tmp_path):
+    """The reply already names the CLI's sign-in: the classic CLI must not add "Your API key was rejected…
+    Run: hermes setup" under it, since the provider never had a key."""
+    from types import SimpleNamespace
+
+    from agent.error_classifier import FailoverReason
+    from agent.turn_recovery import _print_nonretryable_auth_guidance
+
+    _declares_login(monkeypatch, tmp_path)
+    lines: list[str] = []
+    agent = SimpleNamespace(log_prefix="", _vprint=lambda line, **_: lines.append(line))
+    classified = SimpleNamespace(error_context={}, reason=FailoverReason.auth, billing_unverified=False, is_auth=True)
+    _print_nonretryable_auth_guidance(agent, classified, status_code=401, provider="cli-declares",
+                                      base_url="process://cli-declares", model="sonnet")
+    assert not any("API key" in line or "hermes setup" in line for line in lines), lines
+
+
+@pytest.mark.parametrize("code", ["missing_external_process_cli", "pool_signed_out"])
+def test_cli_and_tui_show_a_cli_providers_refusal_as_worded(code):
+    """No fallback answered, so the user reads the refusal: CLI (``format_auth_error``) and TUI (the agent-build
+    error event) print the provider's sentence alone; a trailing ``hermes model`` / ``hermes setup`` would
+    contradict the install or sign-in step it names."""
+    from hermes_cli.auth_constants import AuthError
+    from hermes_cli.auth import format_auth_error
+    from tui_gateway.user_messages import agent_init_failed_message
+
+    reason = "Every login in this profile's 'vendor-cli' pool is signed out. Sign one in again with `vendor login`."
+    exc = AuthError(reason, provider="vendor-cli", code=code, relogin_required=code == "pool_signed_out")
+    assert format_auth_error(exc) == reason
+    assert agent_init_failed_message(exc) == reason
+
+
 _CLI_STEPS_SOURCE = '''\
 from providers import register_provider
 from providers.base import ProviderProfile

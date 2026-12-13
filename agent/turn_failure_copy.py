@@ -537,21 +537,42 @@ def declared_login_command(profile: Any) -> str:
 
 
 def render_login_command(argv: list[str], env: Optional[dict] = None) -> str:
-    """``argv`` (after ``env`` assignments) as one line a user can paste into their shell, or "" when no
-    single line would run."""
+    """``argv`` (after ``env`` assignments) as one line a user can paste into this host's shell, or "" when
+    no single line would run (see ``login_command_line``)."""
     import sys
 
-    if sys.platform == "win32":
-        # No POSIX quotes on Windows, and a quoted path runs in cmd.exe but not PowerShell (it needs `&`): keep
-        # the fallback. Neither shell takes a `NAME=value cmd` prefix either.
-        import subprocess
+    return login_command_line(argv, env, windows=sys.platform == "win32")
 
-        line = subprocess.list2cmdline(argv)
-        return "" if line.startswith('"') or env else line
-    import shlex
 
-    prefix = "".join(f"{name}={shlex.quote(str(value))} " for name, value in (env or {}).items())
-    return prefix + shlex.join(argv)
+def login_command_line(argv: list[str], env: Optional[dict] = None, *, windows: bool) -> str:
+    """``render_login_command`` with the platform as data.
+
+    POSIX: ``NAME=value cmd args`` (shell-quoted). Windows: no POSIX quotes, and a quoted path runs in
+    cmd.exe but not PowerShell (it needs ``&``), so a spaced path with no env is "" (the caller's fallback,
+    valid in both shells). Env assignments exist in only one form per shell; Windows gets PowerShell's,
+    the default terminal shell there, because dropping them signs the CLI's default login in instead."""
+    if not windows:
+        import shlex
+
+        prefix = "".join(f"{name}={shlex.quote(str(value))} " for name, value in (env or {}).items())
+        return prefix + shlex.join(argv)
+    if env:
+        return powershell_command_line(argv, env)
+    import subprocess
+
+    line = subprocess.list2cmdline(argv)
+    return "" if line.startswith('"') else line
+
+
+def powershell_command_line(argv: list[str], env: Optional[dict] = None) -> str:
+    """``argv`` as one PowerShell line: ``$env:NAME="value"; & <exe> args`` (``&`` runs a quoted path)."""
+    import subprocess
+
+    def _quoted(value: object) -> str:
+        return '"' + "".join("`" + ch if ch in '`"$' else ch for ch in str(value)) + '"'
+
+    assignments = "".join(f"$env:{name}={_quoted(value)}; " for name, value in (env or {}).items())
+    return f"{assignments}& {subprocess.list2cmdline(argv)}"
 
 
 def external_cli_relogin_command(slug: str) -> str:

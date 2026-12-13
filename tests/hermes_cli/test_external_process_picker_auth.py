@@ -83,3 +83,23 @@ def test_external_hints_refresh_stale_flags_without_changing_other_auth_types(pi
     assert external["authenticated"] is True
     assert external["models"] == ["acme-model"]
     assert api["authenticated"] is False
+
+
+def test_a_signed_out_row_names_its_next_step_and_a_tcp_agent_stays_selectable(picker_profile, monkeypatch):
+    """A disabled picker row says how to enable it (the TUI ignores Enter on it); an ``acp+tcp://`` agent has
+    no local binary or token store to read, and stays selectable like a resolving binary."""
+    import providers
+
+    profile, _credential, _context = picker_profile
+    row = {"slug": profile.name, "models": ["acme-model"]}
+    _apply_picker_hints([row])
+    assert row["authenticated"] is False and "sign in" in row["warning"]
+
+    tcp = ProviderProfile(name="picker-tcp", auth_type="external_process", base_url="acp+tcp://127.0.0.1:9",
+                          process_command="not-installed-anywhere")
+    monkeypatch.setitem(providers._REGISTRY, tcp.name, tcp)
+    monkeypatch.setitem(auth.PROVIDER_REGISTRY, tcp.name, auth.ProviderConfig(
+        tcp.name, "Remote ACP", tcp.auth_type, inference_base_url=tcp.base_url))
+    tcp_row = {"slug": tcp.name, "models": ["remote-model"]}
+    _apply_picker_hints([tcp_row])
+    assert tcp_row["authenticated"] is True and "warning" not in tcp_row

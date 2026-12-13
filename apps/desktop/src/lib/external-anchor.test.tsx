@@ -107,8 +107,9 @@ describe('DocsLink and external anchor click routing', () => {
     expect(openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/device')
   })
 
-  it('opens a StatusbarItemView dropdown href item once and closes the menu on mouse click', () => {
+  it('opens a StatusbarItemView dropdown href item once, runs onSelect, and closes the menu on click', () => {
     const openExternal = vi.fn().mockResolvedValue(undefined)
+    const onSelect = vi.fn()
     Object.defineProperty(window, 'hermesDesktop', {
       configurable: true,
       value: { openExternal },
@@ -123,9 +124,10 @@ describe('DocsLink and external anchor click routing', () => {
             item={{
               id: 'docs-menu',
               label: 'Help',
-              menuItems: [{ href: url, id: 'open-docs', label: 'Hermes Docs' }],
+              menuItems: [{ href: url, id: 'open-docs', label: 'Hermes Docs', onSelect }],
               variant: 'menu'
             }}
+            navigate={vi.fn()}
           />
         </TooltipProvider>
       </MemoryRouter>
@@ -137,6 +139,7 @@ describe('DocsLink and external anchor click routing', () => {
 
     expect(openExternal).toHaveBeenCalledTimes(1)
     expect(openExternal).toHaveBeenCalledWith(url)
+    expect(onSelect).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('link', { name: 'Hermes Docs' })).toBeNull()
   })
 })

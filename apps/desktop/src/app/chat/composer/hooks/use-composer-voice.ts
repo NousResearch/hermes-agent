@@ -281,7 +281,10 @@ export function useComposerVoice({
     const running = last?.parts.findLast(part => part.type === 'tool-call' && part.result === undefined)
 
     return running && running.type === 'tool-call'
-      ? { args: running.args as Record<string, unknown> | undefined, name: running.toolName }
+      ? {
+          args: running.args as Record<string, unknown> | undefined,
+          name: running.toolName
+        }
       : null
   }
 
@@ -423,7 +426,10 @@ export function useComposerVoice({
     autoRefusedRef.current = [...autoRefusedRef.current, refused]
     const next = autoFallbackMode(status, autoRefusedRef.current)
     notify({
-      action: { label: t.notifications.actions.openKeys, onClick: () => requestRoute(engineKeyRoute(refused)) },
+      action: {
+        label: t.notifications.actions.openKeys,
+        onClick: () => requestRoute(engineKeyRoute(refused))
+      },
       detail: error instanceof Error ? error.message : undefined,
       id: 'voice-auto-fallback',
       kind: 'warning',
@@ -465,7 +471,10 @@ export function useComposerVoice({
                 notifyError(err, t.composer.voiceEngineChangeFailed)
               )
           }
-        : { label: t.notifications.actions.openKeys, onClick: () => requestRoute(engineKeyRoute(refused)) },
+        : {
+            label: t.notifications.actions.openKeys,
+            onClick: () => requestRoute(engineKeyRoute(refused))
+          },
       detail: error instanceof Error ? error.message : undefined,
       id: 'voice-subscription-refused',
       kind: 'warning',
@@ -489,13 +498,19 @@ export function useComposerVoice({
       return
     }
 
+    const engine = engineShortName(t.composer, mode)
+
     const copy =
       fallback.reason === 'quota' ? t.notifications.voice.authFallbackQuota : t.notifications.voice.authFallbackRefused
+
     notify({
       detail: fallback.detail || undefined,
       id: 'voice-auth-fallback',
       kind: 'warning',
-      message: copy(engineShortName(t.composer, mode), signIn.plan, LIVE_ENGINE_VENDOR[mode])
+      message:
+        fallback.to === 'nous'
+          ? t.notifications.voice.authFallbackNous(engine, signIn.plan)
+          : copy(engine, signIn.plan, LIVE_ENGINE_VENDOR[mode])
     })
   }
 

@@ -4,7 +4,7 @@ import type { ProfileScope } from '@/api/client'
 import { StatusLabel } from '@/app/redesign/status-label'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import {
   engineKeyRoute,
   fetchVoiceLiveStatus,
@@ -24,19 +24,34 @@ import { signInForLiveEngine } from '@/store/voice-live'
 import { settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
 import { useVoiceKindsCopy } from './voice-kinds-copy'
 
+/** What the profile holds for one engine (never the credentials); `nous` only for an engine with a
+ *  Nous route. */
+interface HeldCredentials {
+  apiKey: boolean
+  nous?: boolean
+  subscription: boolean
+}
+
+type LiveCredentialKind = 'api_key' | 'nous' | 'subscription'
+
 /** Which credential the next call on an engine uses, from what the profile holds and the
- *  preference being edited (the saved status lags the draft by the autosave). */
-export function nextLiveCredential(
-  auth: LiveAuthMode,
-  held: { apiKey: boolean; subscription: boolean }
-): 'api_key' | 'subscription' | null {
-  const order: Record<LiveAuthMode, readonly ('api_key' | 'subscription')[]> = {
+ *  preference being edited (the saved status lags the draft by the autosave). Mirrors
+ *  `speech/voice/live_auth.py` `_ORDER`: the user's own credentials before Nous credits. */
+export function nextLiveCredential(auth: LiveAuthMode, held: HeldCredentials): LiveCredentialKind | null {
+  const order: Record<LiveAuthMode, readonly LiveCredentialKind[]> = {
     api_key: ['api_key'],
-    auto: ['subscription', 'api_key'],
+    auto: ['subscription', 'api_key', 'nous'],
+    nous: ['nous'],
     subscription: ['subscription']
   }
 
-  return order[auth].find(kind => (kind === 'subscription' ? held.subscription : held.apiKey)) ?? null
+  const holds: Record<LiveCredentialKind, boolean> = {
+    api_key: held.apiKey,
+    nous: held.nous === true,
+    subscription: held.subscription
+  }
+
+  return order[auth].find(kind => holds[kind]) ?? null
 }
 
 /** Whose API key each engine reads, as the Keys page names it. */
@@ -126,7 +141,12 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
       {engines.map(mode => (
         <EngineAccessRow
           authFor={authFor}
-          held={status.engines[mode]?.credentials ?? { apiKey: false, subscription: false }}
+          held={
+            status.engines[mode]?.credentials ?? {
+              apiKey: false,
+              subscription: false
+            }
+          }
           key={mode}
           keysEditable={keysEditable}
           mode={mode}
@@ -141,7 +161,7 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
 
 interface EngineAccessRowProps {
   authFor: (key: string) => unknown
-  held: { apiKey: boolean; subscription: boolean }
+  held: HeldCredentials
   keysEditable: boolean
   mode: LiveEngineMode
   onAuthChange: (key: string, value: LiveAuthMode) => void
@@ -160,6 +180,29 @@ function EngineNeeds({ account, vendor }: { account?: string; vendor: string }) 
   )
 }
 
+/** The row's "Next call: …" line: the credential the next call uses, else why none can. */
+function nextCallLine(
+  c: Translations['composer'],
+  auth: LiveAuthMode,
+  held: HeldCredentials,
+  plan: string,
+  vendor: string
+): string {
+  const next = nextLiveCredential(auth, held)
+
+  const lines: Record<LiveCredentialKind, () => string> = {
+    api_key: () => c.voiceAccessNextApiKey(vendor),
+    nous: () => c.voiceAccessNextNous,
+    subscription: () => c.voiceAccessNextSubscription(plan, held.apiKey && auth === 'auto')
+  }
+
+  if (next) {
+    return lines[next]()
+  }
+
+  return held.apiKey || held.subscription || held.nous ? c.voiceAccessNextPinned : c.voiceAccessNextNone
+}
+
 function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, ready, scope }: EngineAccessRowProps) {
   const { t } = useI18n()
   const c = t.composer
@@ -168,12 +211,15 @@ function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, read
   const vendor = KEY_NAME[mode]
   const raw = signIn ? authFor(signIn.authKey) : 'api_key'
   const auth: LiveAuthMode = (LIVE_AUTH_MODES as readonly unknown[]).includes(raw) ? (raw as LiveAuthMode) : 'auto'
-  const next = nextLiveCredential(auth, held)
   const authLabels: Record<LiveAuthMode, string> = {
     api_key: c.voiceAccessApiKeyOnly(vendor),
     auto: c.voiceAccessAuto,
+    nous: c.voiceAccessNousOnly,
     subscription: c.voiceAccessSubscriptionOnly
   }
+
+  // `nous` is offered only where the Nous tool gateway serves the engine.
+  const authModes = LIVE_AUTH_MODES.filter(value => value !== 'nous' || signIn?.nous)
 
   return (
     <div className="grid gap-1 rounded-md border px-3 py-2 text-sm" data-engine={mode}>
@@ -191,7 +237,7 @@ function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, read
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {LIVE_AUTH_MODES.map(value => (
+              {authModes.map(value => (
                 <SelectItem key={value} value={value}>
                   {authLabels[value]}
                 </SelectItem>
@@ -225,15 +271,12 @@ function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, read
           </Button>
         )}
       </div>
-      <span className="text-xs">
-        {next === 'subscription'
-          ? c.voiceAccessNextSubscription(signIn?.plan ?? vendor, held.apiKey && auth === 'auto')
-          : next === 'api_key'
-            ? c.voiceAccessNextApiKey(vendor)
-            : held.apiKey || held.subscription
-              ? c.voiceAccessNextPinned
-              : c.voiceAccessNextNone}
-      </span>
+      {signIn?.nous ? (
+        <span className="text-muted-foreground" data-testid="voice-engine-nous">
+          {c.voiceAccessNous(held.nous === true)}
+        </span>
+      ) : null}
+      <span className="text-xs">{nextCallLine(c, auth, held, signIn?.plan ?? vendor, vendor)}</span>
     </div>
   )
 }

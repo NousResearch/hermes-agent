@@ -1,0 +1,254 @@
+"""GPT-Live on Nous credits: the Nous tool gateway's ``openai-live`` route as a third credential.
+
+The gateway takes the same ``POST /v1/live/sessions`` body as OpenAI, authenticated with the Nous
+access token, and ends a session (with exact billing) on ``POST /v1/live/sessions/{id}/close``.
+These tests drive the real credential resolution (account entitlement, gateway URL, token reader)
+and capture the HTTP requests, so the assertions are on what would reach the gateway.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import urllib.error
+
+import pytest
+
+from hermes_cli import nous_account
+from hermes_cli.nous_account import NousPortalAccountInfo
+from speech.voice import live, live_auth, live_engines, live_policy
+from speech.voice.live_engines import (LiveSessionRequest, create_live_session, release_live_session,
+                                       resolve_voice_live_status)
+from tools import managed_tool_gateway
+
+NOUS_TOKEN = "nous-access-token-0001"
+GATEWAY = "https://openai-live-gateway.gw.test"
+_CODEX_BASE = "https://chatgpt.com/backend-api/codex"
+
+
+class _Resp:
+    def __init__(self, payload):
+        self._raw = json.dumps(payload).encode()
+
+    def read(self, *_a):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+@pytest.fixture
+def creds(monkeypatch):
+    """Which GPT-Live credentials the profile holds: the ChatGPT sign-in, an OpenAI key, and a Nous
+    account (``paid``: entitled to the tool gateway; ``free``: signed in without paid access)."""
+    from hermes_cli import auth_codex
+    from hermes_cli.auth_constants import AuthError
+    from tools import tool_backend_helpers
+
+    state = type("Creds", (), {"api_key": "", "signed_in": False, "nous": None})()
+
+    def codex(**_kw):
+        if not state.signed_in:
+            raise AuthError("No Codex credentials stored", provider="openai-codex", code="codex_auth_missing")
+        return {"api_key": "chatgpt-token", "base_url": _CODEX_BASE, "provider": "openai-codex"}
+
+    def account(**_kw):
+        if state.nous is None:
+            return NousPortalAccountInfo(logged_in=False, source="none", fresh=False)
+        return NousPortalAccountInfo(logged_in=True, source="jwt", fresh=True,
+                                     paid_service_access=state.nous == "paid")
+
+    def token():
+        return NOUS_TOKEN if state.nous else None
+
+    monkeypatch.setattr(tool_backend_helpers, "resolve_openai_audio_api_key_source",
+                        lambda: (state.api_key, "OPENAI_API_KEY" if state.api_key else ""))
+    monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", codex)
+    monkeypatch.setattr(nous_account, "get_nous_portal_account_info", account)
+    monkeypatch.setattr(managed_tool_gateway, "read_nous_access_token", token)
+    monkeypatch.setattr(managed_tool_gateway, "peek_nous_access_token", token)
+    monkeypatch.setenv("TOOL_GATEWAY_DOMAIN", "gw.test")
+    monkeypatch.delenv("OPENAI_LIVE_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("TOOL_GATEWAY_SCHEME", raising=False)
+    monkeypatch.delenv("TOOL_GATEWAY_USER_TOKEN", raising=False)
+    return state
+
+
+def _use_config(monkeypatch, voice):
+    for module in (live_engines, live, live_policy):
+        monkeypatch.setattr(module, "voice_section", lambda: voice)
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    """Answer the gateway like the real one; record every request (url, headers, body)."""
+    seen: list[dict] = []
+    refuse: dict[str, tuple[int, str]] = {}
+
+    def call(req, timeout=0):
+        url = req.full_url
+        seen.append({"url": url, "headers": {k.lower(): v for k, v in req.header_items()},
+                     "body": json.loads(req.data) if req.data else None})
+        for fragment, (status, body) in refuse.items():
+            if fragment in url:
+                raise urllib.error.HTTPError(url, status, "Refused", {}, io.BytesIO(body.encode()))
+        if url.endswith("/close"):
+            return _Resp({"usage": {"seconds": 35, "active_seconds": 35, "paused_seconds": 0}})
+        return _Resp({"session": {"id": "olg_123"}, "transport": {"type": "webrtc", "sdp": "v=0 answer"}})
+
+    monkeypatch.setattr(live, "open_credentialed_url", call)
+    return type("Gateway", (), {"seen": seen, "refuse": refuse})()
+
+
+@pytest.mark.parametrize("auth, signed_in, api_key, nous, source", [
+    # The user's own credentials come first; Nous credits only when neither exists.
+    (None, True, "sk-env", "paid", "ChatGPT subscription"),
+    (None, False, "sk-env", "paid", "OpenAI API key"),
+    (None, False, "", "paid", "Nous subscription"),
+    ("auto", False, "", "paid", "Nous subscription"),
+    # A pinned preference never borrows Nous credits, and ``nous`` uses nothing else.
+    ("api_key", True, "", "paid", None),
+    ("subscription", False, "sk-env", "paid", None),
+    ("nous", True, "sk-env", "paid", "Nous subscription"),
+    ("nous", True, "sk-env", None, None),
+    # The gateway serves paid accounts only: a free Nous account holds no GPT-Live credential.
+    (None, False, "", "free", None),
+])
+def test_nous_credits_come_after_the_users_own_credentials(creds, auth, signed_in, api_key, nous, source):
+    creds.signed_in, creds.api_key, creds.nous = signed_in, api_key, nous
+    status = live.gpt_live_status({"gpt_live": {"auth": auth} if auth else {}})
+
+    assert (status["available"], status["source"]) == (source is not None, source)
+    assert status["credentials"] == {"subscription": signed_in, "api_key": bool(api_key), "nous": nous == "paid"}
+    assert NOUS_TOKEN not in json.dumps(status)
+    if source is None:
+        assert status["reason"]
+
+
+def test_a_nous_only_call_goes_to_the_gateway_with_the_nous_token(creds, gateway, monkeypatch):
+    creds.nous = "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"voice": "marin"}})
+    history = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}]
+
+    result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer\r\n", history=history))
+
+    [sent] = gateway.seen
+    assert sent["url"] == f"{GATEWAY}/v1/live/sessions"
+    assert sent["headers"]["authorization"] == f"Bearer {NOUS_TOKEN}"
+    # The API's model and voice catalog (never the ChatGPT call's), client delegation, WebRTC.
+    assert sent["body"]["session"]["model"] == "gpt-live-1.1"
+    assert sent["body"]["session"]["audio"] == {"output": {"voice": "marin"}}
+    assert sent["body"]["session"]["delegation"] == {"type": "client"}
+    assert sent["body"]["session"]["input"] == history
+    assert sent["body"]["transport"] == {"type": "webrtc", "sdp": "v=0 offer\r\n"}
+    assert result["transport"] == {"type": "webrtc", "sdp": "v=0 answer"}
+    # The renderer gets the gateway's opaque id to release the session with on hang-up.
+    assert result["release_id"] == "olg_123"
+    assert NOUS_TOKEN not in json.dumps(result)
+
+
+def test_hanging_up_closes_the_session_on_the_gateway_once(creds, gateway, monkeypatch):
+    creds.nous = "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+    release_id = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))["release_id"]
+
+    released = release_live_session("gpt-live", release_id)
+    again = release_live_session("gpt-live", release_id)
+
+    closes = [r for r in gateway.seen if r["url"].endswith("/close")]
+    assert [r["url"] for r in closes] == [f"{GATEWAY}/v1/live/sessions/olg_123/close"]
+    assert closes[0]["headers"]["authorization"] == f"Bearer {NOUS_TOKEN}"
+    assert released == {"released": True, "usage": {"seconds": 35, "active_seconds": 35, "paused_seconds": 0}}
+    assert again == {"released": False}
+
+
+def test_release_never_reaches_the_gateway_for_a_session_it_did_not_open(creds, gateway):
+    creds.nous = "paid"
+
+    assert release_live_session("gpt-live", "olg_someone_else") == {"released": False}
+    assert release_live_session("gpt-live", "../../admin") == {"released": False}
+    assert gateway.seen == []
+
+
+def test_another_profile_cannot_release_the_session(creds, gateway, monkeypatch, tmp_path):
+    creds.nous = "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+    monkeypatch.setattr(live, "get_hermes_home", lambda: tmp_path / "a")
+    release_id = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))["release_id"]
+
+    monkeypatch.setattr(live, "get_hermes_home", lambda: tmp_path / "b")
+    assert release_live_session("gpt-live", release_id) == {"released": False}
+    monkeypatch.setattr(live, "get_hermes_home", lambda: tmp_path / "a")
+    assert release_live_session("gpt-live", release_id)["released"] is True
+    assert [r["url"] for r in gateway.seen if r["url"].endswith("/close")] == [
+        f"{GATEWAY}/v1/live/sessions/olg_123/close"]
+
+
+def test_a_call_on_the_users_own_key_has_nothing_to_release(creds, gateway, monkeypatch):
+    creds.api_key, creds.nous = "sk-env", "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+
+    result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert gateway.seen[0]["url"] == "https://api.openai.com/v1/live/sessions"
+    assert gateway.seen[0]["headers"]["authorization"] == "Bearer sk-env"
+    assert "release_id" not in result
+
+
+@pytest.mark.parametrize("status, body, says", [
+    (402, '{"error": {"message": "Insufficient credits"}}', "out of Nous credits"),
+    (403, '{"error": {"message": "Live voice requires a paid plan"}}', "paid Nous subscription"),
+    (429, '{"error": {"message": "Too many concurrent sessions"}}', "too many live calls"),
+])
+def test_gateway_refusals_say_why_in_the_users_words(creds, gateway, monkeypatch, status, body, says):
+    creds.nous = "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+    gateway.refuse["/live/sessions"] = (status, body)
+
+    with pytest.raises(RuntimeError) as err:
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    message = str(err.value)
+    assert not isinstance(err.value, live_auth.KeyRejected)  # not "replace your OpenAI key"
+    assert says in message
+    assert str(status) in message and json.loads(body)["error"]["message"] in message
+    assert NOUS_TOKEN not in message
+
+
+def test_a_spent_chatgpt_plan_moves_to_nous_credits_under_auto(creds, gateway, monkeypatch):
+    creds.signed_in, creds.nous = True, "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+    gateway.refuse["/realtime/calls"] = (429, '{"detail": "Voice is unavailable until usage resets."}')
+
+    result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert [r["url"].split("?")[0] for r in gateway.seen] == [
+        f"{_CODEX_BASE}/realtime/calls", f"{GATEWAY}/v1/live/sessions"]
+    assert result["auth_fallback"]["reason"] == "quota"
+    assert result["auth_fallback"]["to"] == "nous"
+
+
+def test_auto_voice_mode_never_starts_billing_nous_credits_unasked(creds):
+    """Like ElevenLabs: Nous credits alone make GPT-Live available when chosen, but ``auto`` does
+    not mount it (and the renderer's auto fallback skips it too)."""
+    creds.nous = "paid"
+
+    auto = resolve_voice_live_status({"voice_chat_mode": "auto"})
+    chosen = resolve_voice_live_status({"voice_chat_mode": "gpt-live"})
+
+    assert auto["engines"]["gpt-live"]["available"] is True
+    assert auto["engines"]["gpt-live"]["picked_by_auto"] is False
+    assert auto["mode"] == "chained"
+    assert (chosen["mode"], chosen["available"], chosen["source"]) == ("gpt-live", True, "Nous subscription")
+
+
+def test_the_users_own_key_is_still_picked_by_auto(creds):
+    creds.api_key, creds.nous = "sk-env", "paid"
+
+    status = resolve_voice_live_status({"voice_chat_mode": "auto"})
+
+    assert status["engines"]["gpt-live"]["picked_by_auto"] is True
+    assert status["mode"] == "gpt-live"

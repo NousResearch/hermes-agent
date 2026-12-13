@@ -1012,20 +1012,22 @@
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-tools {
   grid-area: tools;
   display: flex;
-  flex-wrap: wrap;
+  /* One row, always: the expanded panel flows LEFT of this toggle, never wraps
+     under a second line (the clipped card would cut the button). No overflow-x
+     here — it would force overflow-y to auto and vertically clip the buttons;
+     the model pill shrinking (below) absorbs genuinely narrow cards. */
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: flex-end;
   gap: 2px;
   min-width: 0;
 }
 
-/* The model slot asks for a readable name (5.5rem) before anything else gives way, and grows up to
-   its full label. When even that does not fit beside the actions (a narrow card, or Steer · Queue ·
-   Stop during a turn), the actions wrap under it as one unit instead of squeezing the name to an
-   ellipsis or overlapping it. */
+/* The model slot yields first: it shrinks (and its label truncates) before any
+   action button gives up its seat, so the expanded row stays a single line. */
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-model {
   display: flex;
-  flex: 1 1 5.5rem;
+  flex: 0 1 auto;
   align-items: center;
   gap: 2px;
   min-width: 0;
@@ -1037,6 +1039,18 @@
   flex: 0 0 auto;
   align-items: center;
   gap: 2px;
+}
+
+/* The primary action (send / stop) is a stadium pill, not a circle: a circle
+   this size sits flush with the card's clip edge and reads cut off; the pill
+   keeps its full outline in the control lane and echoes the quiet rounded
+   controls beside it. Width mirrors the button's OWN size variable chain
+   (primary-size falling back to control-size, so every scale scope tracks),
+   height stays whatever the button utility sets. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-send,
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-stop {
+  width: calc(var(--composer-control-primary-size, var(--composer-control-size)) * 1.3) !important;
+  border-radius: 999px !important;
 }
 
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-voice {

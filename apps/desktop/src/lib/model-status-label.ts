@@ -176,10 +176,22 @@ function splitTrailingTags(base: string): { base: string; variant: string; quant
   return { base, variant, quant }
 }
 
+/** Display-only aliases for locally hosted models: the wire id may carry long
+ *  architecture/quantization suffixes; the UI shows a short label instead.
+ *  Pure presentation — the id sent to the model endpoint never changes.
+ *  Key = exact model id (with or without a `vendor/` prefix). */
+const DISPLAY_ALIASES: Readonly<Record<string, string>> = {
+  'Qwen4-35B-A3B-Uncensored-MLX-8bit': 'Local'
+}
+
 /** Split a model id into a clean display name plus an optional grayed variant
  *  tag, so distinct ids (e.g. `…-4.8` vs `…-4.8-fast`) don't collapse. */
 export function modelDisplayParts(model: string): { name: string; tag: string } {
-  let { base, variant, quant } = splitTrailingTags(modelBaseId(model))
+  const baseId = modelBaseId(model)
+  const alias = DISPLAY_ALIASES[model.trim()] ?? DISPLAY_ALIASES[baseId]
+
+  if (alias) return { name: alias, tag: '' }
+  let { base, variant, quant } = splitTrailingTags(baseId)
 
   const tags = [variant, quant].filter(Boolean)
 

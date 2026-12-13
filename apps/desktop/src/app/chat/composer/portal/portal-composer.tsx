@@ -2,13 +2,18 @@ import { useAui, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useState } from 'react'
 
+import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
+import { Tip } from '@/components/ui/tooltip'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
+import { AudioLines, iconSize } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $interfaceMode } from '@/store/interface-mode'
 
 import { AttachmentList } from '../attachments'
 import { COMPOSER_AREAS } from '../contrib'
+import { useVoiceLivePrewarm } from '../hooks/use-voice-live-prewarm'
 import { ModelPill } from '../model-pill'
 import { ReasoningPill } from '../reasoning-pill'
 import { type ComposerScope, useComposerScope } from '../scope'
@@ -22,6 +27,7 @@ import { PortalMoreMenu } from './portal-more-menu'
 import { PortalPlaceholder, useCyclingPlaceholder } from './portal-placeholder'
 import { PortalVoiceOptionsMenu } from './portal-voice-options-menu'
 import { PortalVoiceStrip, useAgentName } from './portal-voice-strip'
+import { PORTAL_TIP_DELAY } from './tip'
 import type { PortalComposerProps } from './types'
 import { usePortalAnnouncements } from './use-portal-announcements'
 import { usePortalComposerGrown } from './use-portal-composer-grown'
@@ -115,6 +121,10 @@ export function PortalComposer(props: PortalComposerProps) {
   const grown = usePortalComposerGrown(editorRef, attachments.length)
   const agent = useAgentName(effectiveProfile, effectiveConnectionId)
   const [touched, setTouched] = useState(false)
+  // The folded tools panel: the bottom row keeps only this toggle and the primary
+  // action; everything else (attach, model, voice, more) hides until expanded.
+  const [toolsOpen, setToolsOpen] = useState(false)
+  const prewarmVoice = useVoiceLivePrewarm(!disabled && !busy)
   const dictating = dictation.status !== 'idle'
   const { announce, region } = props
 
@@ -185,7 +195,7 @@ export function PortalComposer(props: PortalComposerProps) {
       )}
       {/* The dictation strip IS the card's row: `+` and the tool lane stand down (Yuna's
           prototype hides `.add` and `.tools` in both dictating modes). */}
-      {!dictating && (
+      {!dictating && toolsOpen && (
         <div className="portal-composer-add flex items-center" data-slot="composer-leading-actions">
           <PortalAttachMenu
             advanced={advanced}
@@ -211,35 +221,55 @@ export function PortalComposer(props: PortalComposerProps) {
       </div>
       {!dictating && (
         <div className="portal-composer-tools" data-slot="composer-tools">
-          {!hideModelPill && (
+          {toolsOpen && !hideModelPill && (
             <div className="portal-composer-model" data-slot="portal-composer-model-slot">
               <ModelPill disabled={disabled} model={model} />
               <ReasoningPill disabled={disabled} model={model} />
             </div>
           )}
-          {/* Mic · `…` · primary move as one unit: when the lane wraps, the model pill keeps a line
-              of its own instead of stranding Send under it. */}
+          {/* Mic · `…` · primary move as one unit. The lane is nowrap (portal-composer.css):
+              the model pill truncates before anything wraps under a second line. */}
           <div className="portal-composer-actions">
-            <div className="portal-composer-voice" data-slot="portal-composer-voice">
-              <PortalMicButton disabled={disabled} onDictate={() => { setTouched(true); onDictate() }} status={dictation.status} />
-              <PortalVoiceOptionsMenu
-                autoSpeak={autoSpeak}
-                disabled={disabled}
-                onToggleAutoSpeak={onToggleAutoSpeak}
-                profile={profile}
-              />
-            </div>
-            <div className="portal-composer-more-slot">
-              <PortalMoreMenu
-                autoSpeak={autoSpeak}
-                disabled={disabled}
-                model={model}
-                onToggleAutoSpeak={onToggleAutoSpeak}
-                profile={profile}
-              />
-            </div>
+            {toolsOpen && (
+              <div className="portal-composer-voice" data-slot="portal-composer-voice">
+                <PortalMicButton disabled={disabled} onDictate={() => { setTouched(true); onDictate() }} status={dictation.status} />
+                <PortalTalkButton disabled={disabled} onStart={() => { setTouched(true); onStartConversation() }} prewarm={prewarmVoice} />
+                <PortalVoiceOptionsMenu
+                  autoSpeak={autoSpeak}
+                  disabled={disabled}
+                  onToggleAutoSpeak={onToggleAutoSpeak}
+                  profile={profile}
+                />
+              </div>
+            )}
+            {toolsOpen && (
+              <div className="portal-composer-more-slot">
+                <PortalMoreMenu
+                  autoSpeak={autoSpeak}
+                  disabled={disabled}
+                  model={model}
+                  onToggleAutoSpeak={onToggleAutoSpeak}
+                  profile={profile}
+                />
+              </div>
+            )}
             <div className="portal-composer-trail flex items-center" data-slot="composer-trailing-actions">
               <ContribSlot area={COMPOSER_AREAS.actions} />
+              {/* The only door to the folded controls: expand/collapse the tools panel. */}
+              <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.moreOptions} placement="control">
+                <Button
+                  aria-expanded={toolsOpen}
+                  aria-label={c.moreOptions}
+                  className={cn(GHOST_ICON_BTN, 'portal-composer-tools-toggle')}
+                  disabled={disabled}
+                  onClick={() => setToolsOpen(value => !value)}
+                  size="icon"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Codicon name={toolsOpen ? 'chevron-right' : 'chevron-left'} size="1rem" />
+                </Button>
+              </Tip>
               <PortalPrimaryActions
                 busy={busy}
                 canSteer={canSteer}
@@ -277,5 +307,29 @@ export function PortalComposer(props: PortalComposerProps) {
       <ContribSlot area={COMPOSER_AREAS.bottom} />
       {region}
     </div>
+  )
+}
+
+/** Voice conversation entry — moved off the primary circle into the expanded tools panel. */
+function PortalTalkButton({ disabled, onStart, prewarm }: { disabled: boolean; onStart: () => void; prewarm: () => void }) {
+  const { t } = useI18n()
+  const c = t.composer
+
+  return (
+    <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.talkToHermes} placement="control">
+      <Button
+        aria-label={c.talkToHermes}
+        className={GHOST_ICON_BTN}
+        disabled={disabled}
+        onClick={onStart}
+        onFocus={prewarm}
+        onPointerEnter={prewarm}
+        size="icon"
+        type="button"
+        variant="ghost"
+      >
+        <AudioLines className={iconSize.sm} />
+      </Button>
+    </Tip>
   )
 }

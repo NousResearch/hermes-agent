@@ -74,10 +74,10 @@ def _transcode_audio_for_stt(file_path: str, work_dir: str) -> tuple[Optional[st
         return converted_path, None
     except subprocess.CalledProcessError as exc:
         details = _process_error_detail(exc)
-        logger.error("ffmpeg STT transcode failed for %s: %s", file_path, details)
+        logger.error("ffmpeg STT transcode failed (exit code %d)", exc.returncode)
         return None, f"failed to transcode audio for the STT API: {details}"
-    except Exception as exc:
-        logger.error("unexpected STT transcode failure for %s: %s", file_path, exc, exc_info=True)
+    except Exception as exc:  # health: allow BLE001 -- STT failures may include private audio data in tracebacks
+        logger.error("Unexpected STT transcode failure (%s)", type(exc).__name__)
         return None, f"failed to transcode audio for the STT API: {exc}"
 
 
@@ -134,9 +134,9 @@ def _prepare_audio_for_transcription(file_path: str) -> tuple[Optional[str], Opt
         if not Path(converted_path).is_file() or Path(converted_path).stat().st_size == 0:
             raise RuntimeError("pilk did not produce a readable WAV file")
         return converted_path, temp_dir, None
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- STT failures may include private audio data in tracebacks
         shutil.rmtree(temp_dir, ignore_errors=True)
-        logger.error("Failed to convert .silk audio %s: %s", file_path, exc, exc_info=True)
+        logger.error("Failed to convert .silk audio (%s)", type(exc).__name__)
         return None, None, _error_result(f"Failed to convert .silk audio for transcription: {exc}")
 
 
@@ -153,11 +153,11 @@ def _prepare_local_audio(file_path: str, work_dir: str) -> tuple[Optional[str], 
         _run_quiet([ffmpeg, "-y", "-i", file_path, converted_path], timeout=300)
         return converted_path, None
     except subprocess.TimeoutExpired:
-        logger.error("ffmpeg conversion timed out for %s", file_path)
+        logger.error("ffmpeg conversion timed out (TimeoutExpired)")
         return None, "Audio conversion for local STT timed out"
     except subprocess.CalledProcessError as e:
         details = _process_error_detail(e)
-        logger.error("ffmpeg conversion failed for %s: %s", file_path, details)
+        logger.error("ffmpeg conversion failed (exit code %d)", e.returncode)
         return None, f"Failed to convert audio for local STT: {details}"
 
 
@@ -176,7 +176,8 @@ def _convert_caf_to_wav(file_path: str, work_dir: str) -> Optional[str]:
             _run_quiet(command, timeout=300)
             return wav_path
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-            logger.warning("%s CAF to WAV failed for %s: %s", label, file_path, e)
+            reason = f"exit code {e.returncode}" if isinstance(e, subprocess.CalledProcessError) else type(e).__name__
+            logger.warning("%s CAF to WAV failed (%s)", label, reason)
     return None
 
 

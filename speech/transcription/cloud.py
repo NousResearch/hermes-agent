@@ -66,7 +66,7 @@ def _with_openai_client(api_key: str, base_url: Optional[str], file_path: str, l
             close = getattr(client, "close", None)
             if callable(close):
                 close()
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- STT failures may include private audio data in tracebacks
         try:
             # health: allow PLC0415 -- openai is an optional extra; callers gate on _HAS_OPENAI
             from openai import APIError, APIConnectionError, APIStatusError, APITimeoutError
@@ -85,7 +85,7 @@ def _with_openai_client(api_key: str, base_url: Optional[str], file_path: str, l
                            (APIError, "API error")):
             if isinstance(exc, cls):
                 return _error_result(f"{label}: {exc}")
-        logger.error("%s transcription failed: %s", log_label, exc, exc_info=True)
+        logger.error("%s transcription failed (%s)", log_label, type(exc).__name__)
         return _error_result(f"Transcription failed: {exc}")
 
 
@@ -113,7 +113,7 @@ def _cloud_failure(exc: BaseException, file_path: str, label: str, detail: Optio
         return _error_result(f"Permission denied: {file_path}")
     if isinstance(exc, STTResponseError):
         return _error_result(str(exc))
-    logger.error("%s failed: %s", label, exc, exc_info=exc)
+    logger.error("%s failed (%s)", label, type(exc).__name__)
     return _error_result(f"{label} failed: {exc if detail is None else detail}")
 
 
@@ -208,8 +208,8 @@ def _transcribe_openai(
                     if is_server_error:
                         raise
                     return _error_result(transcode_error)
-                logger.info("Retrying %s STT after transcoding %s to m4a (API rejected the original container)",
-                            provider_label, Path(file_path).name)
+                logger.info("Retrying %s STT after transcoding to m4a (API rejected the original container)",
+                            provider_label)
                 transcription = _create_transcription(converted_path)
         transcript_text = _extract_transcript_text(transcription)
         logger.info("Transcribed %s via %s (%s, %d chars)",
@@ -343,7 +343,7 @@ def _transcribe_xai(
                     response = _post_transcription(refreshed_key, _resolve_base_url(refreshed_creds))
             except Exception as retry_exc:
                 logger.warning("xAI STT OAuth refresh-and-retry after HTTP %d failed: %s",
-                               response.status_code, retry_exc)
+                               response.status_code, type(retry_exc).__name__)
         return response
 
     def _log(transcript_text: str, result: dict[str, Any]) -> None:

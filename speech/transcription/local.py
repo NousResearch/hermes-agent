@@ -144,7 +144,7 @@ def _try_lazy_install_stt() -> bool:
             "boot and a new one cannot take effect in-flight; otherwise the Hermes process user "
             "may not be able to write to the dependency environment. Run `hermes tools` as the "
             "Hermes installation owner and select Local Whisper under Speech-to-Text.",
-            exc)
+            type(exc).__name__)
     _install_failure = (time.monotonic(), reason)
     return False
 
@@ -176,8 +176,11 @@ def mark_cuda_unusable(exc: BaseException) -> None:
     if _cuda_unusable is not None:
         return
     _cuda_unusable = str(exc)
-    logger.warning("faster-whisper can't use CUDA here (%s); using CPU (int8) for the rest of this "
-                   "process. Install the NVIDIA CUDA runtime (cuBLAS/cuDNN) to use the GPU.", exc)
+    # Keep the known missing Windows library actionable without copying loader output.
+    library = " (cublas64_12.dll)" if "cublas64_12.dll" in _cuda_unusable else ""
+    logger.warning("faster-whisper can't use CUDA here: %s%s. Using CPU (int8) for the rest of this "
+                   "process. Install the NVIDIA CUDA runtime (cuBLAS/cuDNN) to use the GPU.",
+                   type(exc).__name__, library)
 
 
 def _sysctl_value(name: str) -> str:
@@ -388,8 +391,8 @@ def _transcribe_local_command(
         return _error_result(f"Invalid {LOCAL_STT_COMMAND_ENV} template, missing placeholder: {e}")
     except subprocess.CalledProcessError as e:
         details = _process_error_detail(e)
-        logger.error("Local STT command failed for %s: %s", file_path, details)
+        logger.error("Local STT command failed (exit code %d)", e.returncode)
         return _error_result(f"Local STT failed: {details}")
-    except Exception as e:
-        logger.error("Unexpected error during local command transcription: %s", e, exc_info=True)
+    except Exception as e:  # health: allow BLE001 -- STT failures may include private audio data in tracebacks
+        logger.error("Unexpected error during local command transcription (%s)", type(e).__name__)
         return _error_result(f"Local transcription failed: {e}")

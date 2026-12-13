@@ -454,8 +454,8 @@ def _transcribe_local(
         if idle_timeout > 0:
             _start_idle_unload_watcher(idle_timeout)
         return _ok_result(transcript, "local")
-    except Exception as e:
-        logger.error("Local transcription failed: %s", e, exc_info=True)
+    except Exception as e:  # health: allow BLE001 -- STT failures may include private audio data in tracebacks
+        logger.error("Local transcription failed (%s)", type(e).__name__)
         return _error_result(f"Local transcription failed: {e}")
 
 

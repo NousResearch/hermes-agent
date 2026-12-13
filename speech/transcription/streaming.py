@@ -171,7 +171,7 @@ class StreamingSession:
         try:
             self._finish(self._session())
         except Exception as exc:  # health: allow BLE001 -- worker boundary: every failure becomes the envelope
-            logger.warning("Live STT (%s) failed: %s", self.provider, exc, exc_info=True)
+            logger.warning("Live STT (%s) failed (%s)", self.provider, type(exc).__name__)
             self._finish(self._error(f"live transcription failed: {exc}"))
 
     def _session(self) -> dict[str, Any]:  # pragma: no cover - overridden
@@ -567,7 +567,7 @@ def open_streaming_session(on_partial: Optional[PartialCallback] = None,
             session = _builtin_session(provider, cfg, language, prompt, on_partial)
         else:
             session = _plugin_session(provider, language, prompt, on_partial)
-    except Exception:
-        logger.warning("Live STT session for %s could not open", provider, exc_info=True)
+    except Exception as exc:  # health: allow BLE001 -- STT failures may include private audio data in tracebacks
+        logger.warning("Live STT session for %s could not open (%s)", provider, type(exc).__name__)
         return None
     return session.start() if session is not None else None

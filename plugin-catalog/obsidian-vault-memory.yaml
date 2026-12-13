@@ -1,7 +1,7 @@
 name: obsidian-vault-memory
 title: Obsidian Vault Memory
 repo: https://github.com/Rizkijack/hermes-obsidian-vault-memory
-sha: 41958600c3b3c5263ec80e2844500a5fd6e34863
+sha: 51d36604daf693cd49fe124bb5bfd5134df9bf93
 description: >-
   Memory provider that serves MEMORY.md/USER.md and AGENTS contexts from an
   Obsidian vault folder (plain Markdown notes, multi-part §-delimited chains),
@@ -23,7 +23,7 @@ maintainer: Justshrimp
 tier: community
 category: memory
 docs_url: https://github.com/Rizkijack/hermes-obsidian-vault-memory#readme
-version: "1.3.1"
+version: "1.3.3"
 platforms:
   - linux
   - macos

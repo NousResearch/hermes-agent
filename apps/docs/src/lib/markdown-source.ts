@@ -2,21 +2,29 @@ import { replaceSource } from 'fumadocs-core/mdx-plugins/stringifier';
 import type { Root } from 'mdast';
 import type { Plugin } from 'unified';
 import { visit } from 'unist-util-visit';
+import { documentSlugs } from './content.mjs';
 import { documentHref } from './document-href.ts';
 import translations from './fragment-translations.json' with { type: 'json' };
 import { canonicalUrl } from './urls.ts';
 
 // Fumadocs stringifies the authored source, not the URLs resolved for HTML.
 export const remarkMarkdownSource: Plugin<[], Root> = () => (tree, file) => {
-  const locale = file.path?.split(/[\\/]/).includes('zh-Hans') ? 'zh-Hans' : 'en';
+  const parts = file.path?.split(/[\\/]/) ?? [];
+  const locale = parts.includes('zh-Hans') ? 'zh-Hans' : 'en';
+  const filename = parts.slice(parts.lastIndexOf(locale) + 1).join('/');
+  const { frontmatter } = file.data;
+  const slug = frontmatter instanceof Object && 'slug' in frontmatter ? frontmatter.slug : undefined;
+  const pathname = '/' + documentSlugs(filename, slug).join('/');
   function published(href: string) {
-    if (!href.startsWith('/') || href.startsWith('//')) return href;
-    return canonicalUrl(documentHref(href, locale, '/', translations));
+    if (!/^(?:#|\/(?!\/))/.test(href)) return href;
+    const target = documentHref(href, locale, pathname, translations);
+    return target.startsWith('#') ? target : canonicalUrl(target);
   }
 
   visit(tree, (node) => {
-    if (node.type === 'link' && node.url.startsWith('/')) {
-      replaceSource(file, node, (s) => `[${s.inner(node)}](${published(node.url)})`);
+    if (node.type === 'link') {
+      const url = published(node.url);
+      if (url !== node.url) replaceSource(file, node, (s) => `[${s.inner(node)}](${url})`);
     } else if (node.type === 'image' && node.url.startsWith('/')) {
       replaceSource(file, node, `![${node.alt ?? ''}](${canonicalUrl(node.url)})`);
     } else if (node.type === 'mdxJsxFlowElement' || node.type === 'mdxJsxTextElement') {

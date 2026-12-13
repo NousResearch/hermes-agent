@@ -56,6 +56,13 @@ test('custom anchors keep their identifier and hide their authoring suffix', asy
   assert.doesNotMatch(html, /\[#stable-id\]/);
 });
 
+test('Chinese Markdown links to the translated heading on the same page', async () => {
+  const { _markdown } = await evaluate({
+    path: 'content/zh-Hans/getting-started/learning-path.md', value: '[按经验水平](#by-experience-level)',
+  }, { ...options, ...runtime, format: 'md' });
+  assert.equal(decodeURIComponent(_markdown.trim()), '[按经验水平](#按经验水平)');
+});
+
 test('unrecognized code languages stay readable rather than breaking the page', async () => {
   const html = await render('```hermes-example-language\nkeep every byte\n```');
   assert.match(html, /keep every byte/);

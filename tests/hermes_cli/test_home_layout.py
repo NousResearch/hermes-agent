@@ -124,10 +124,53 @@ def test_for_profile_and_root_shared_profiles_dir(tmp_path, monkeypatch):
     assert work.root_home == root
     assert work.profiles_dir == root / "profiles"
 
+    # Explicit root different from process HERMES_HOME still identifies "default".
+    other_root = tmp_path / "other-install"
+    other_root.mkdir()
+    other_default = HomeLayout.for_profile("default", root=other_root)
+    assert other_default.home == other_root
+    assert other_default.root_home == other_root
+    assert other_default.profile_name == "default"
+    assert not other_default.is_named_profile
+    assert other_default.profiles_dir == other_root / "profiles"
+
     # Reject path traversal and invalid profile names fail-closed.
     for bad in ("", "../escape", "a/b", "bad name"):
         with pytest.raises(ValueError):
             HomeLayout.for_profile(bad, root=root)
+
+
+def test_evictable_cache_pairs_never_include_credential_or_protected_stores():
+    """CACHE_DIR_PAIRS must stay strictly disjoint from credential/protected subpaths."""
+    from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HERMES_PROTECTED_SUBPATHS
+
+    protected = set(CREDENTIAL_STORE_DIRS) | set(HERMES_PROTECTED_SUBPATHS)
+    for key, (new_subpath, old_name) in HomeLayout.CACHE_DIR_PAIRS.items():
+        assert new_subpath not in protected, f"CACHE_DIR_PAIRS[{key!r}] new_subpath is protected"
+        assert old_name not in protected, f"CACHE_DIR_PAIRS[{key!r}] old_name is protected"
+
+
+def test_migrated_facades_match_home_layout_and_honor_hermes_constants_monkeypatch(tmp_path, monkeypatch):
+    """Migrated facades stay in lockstep with HomeLayout and honor call-time monkeypatches."""
+    import hermes_constants
+    from hermes_cli import config as cfg, config_backups, web_server_messaging
+    from hermes_cli.web_routers.files import _chat_image_dir
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    layout = HomeLayout.for_home(home)
+
+    assert cfg.get_config_path() == layout.config_file
+    assert cfg.get_env_path() == layout.env_file
+    assert config_backups.backups_dir(layout.config_file) == layout.config_backups_dir
+    assert _chat_image_dir(home) == layout.image_cache_dir
+    assert web_server_messaging._whatsapp_session_path() == layout.whatsapp_session_dir
+
+    # Call-time lookup ensures patching hermes_constants.get_default_hermes_root takes effect.
+    alt_root = tmp_path / "alt-root"
+    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda *, home=None: alt_root)
+    assert ConfigStore.root().config_path == alt_root / "config.yaml"
 
 
 def test_legacy_dir_pairs_respect_populated_vs_empty_legacy_dirs(tmp_path):
@@ -161,14 +204,14 @@ def test_legacy_dir_pairs_respect_populated_vs_empty_legacy_dirs(tmp_path):
 
 
 def test_layout_and_config_store_composition(tmp_path, monkeypatch):
-    """HomeLayout.config_store() and ConfigStore.layout compose cleanly."""
+    """ConfigStore.layout binds cleanly to the store's home (one-directional dependency)."""
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     ConfigStore.clear_all_caches()
 
     layout = HomeLayout.for_home(home)
-    store = layout.config_store()
+    store = ConfigStore.for_home(home)
     assert store.layout == layout
 
     store.set_key("display.skin", "noir")

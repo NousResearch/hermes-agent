@@ -20,29 +20,22 @@ import {
 } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
 import { Globe, Loader2, Plus, RefreshCw, SearchIcon } from '@/lib/icons'
-import { confirm } from '@/store/confirm'
 import { $activeConnectionId, setConnectionsRegistry } from '@/store/connections'
 import { refreshFleetRoster } from '@/store/fleet-roster'
-import { recheckAfterUpdate, refreshMachineVersions, updateAllPlan } from '@/store/machine-versions'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
-
-import { connectionTargetKey } from '../../../electron/connection-target'
 
 import { useCloudRegistryWiring } from './cloud-machines-panel'
 import { ConnectionEditorFields } from './connection-editor'
 import { type ConnectionKindMeta, ConnectionRow, ConnectionsEmpty } from './connection-row'
 import { disconnectSavedConnection } from './disconnect-connection'
-import {
-  machineUpdatePlanLine,
-  notifyMachineUpdateResults,
-  notifyNothingToUpdate
-} from './machine-version'
-import { machinePlanCopy, useMachineVersionCopy } from './machine-version-copy'
+import { useUpdateAllMachines } from './machine-version'
 import { SettingsPageHeaderActions } from './page-header-slot'
 import { SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'
 import { SettingsAddRow, SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+
+const NO_CONNECTIONS: readonly DesktopRegistryConnection[] = []
 
 export interface EditorState {
   // null id → creating a new connection.
@@ -282,10 +275,9 @@ export function ConnectionsRegistrySection({
   compose
 }: ConnectionsRegistrySectionProps = {}) {
   const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const s = t.settings.connections
   const pages = useSettingsPagesCopy()
-  const versionCopy = useMachineVersionCopy()
   const redesign = usePortalShell()
   const activeConnectionId = useStore($activeConnectionId)
   const [registry, setRegistry] = useState<DesktopConnectionsRegistry | null>(null)
@@ -297,7 +289,6 @@ export function ConnectionsRegistrySection({
   const [removeTarget, setRemoveTarget] = useState<DesktopRegistryConnection | null>(null)
   const [plainTextConfirm, setPlainTextConfirm] = useState(false)
   const [launchModeBusy, setLaunchModeBusy] = useState(false)
-  const [updatingAll, setUpdatingAll] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const searchInputRef = useRef<HTMLInputElement>(null)
   const pendingSearchTopRef = useRef<null | number>(null)
@@ -582,63 +573,9 @@ export function ConnectionsRegistrySection({
     [s]
   )
 
-  // Fan out `hermes update` to the machines that are behind; per-connection results land as
-  // individual toasts so one dead box doesn't hide the others. The confirm names every machine
-  // with what happens to it (current → target, Up to date, or left alone when it could not be
-  // checked); only the ones behind are updated. Hermes Cloud updates its own machines.
-  const updateAll = useCallback(async () => {
-    if (!bridge?.updateAll) {
-      return
-    }
-
-    // The plan the dialog names is the plan Electron runs: each listed id rides with the endpoint it
-    // led to when the dialog drew. A machine added meanwhile is not in the plan, and a listed id
-    // pointed elsewhere meanwhile is refused, so nothing is updated without being named.
-    // Each machine is asked for its version right before the dialog draws, so the plan is what
-    // each backend says now, not what it said when the page opened.
-    setUpdatingAll(true)
-    // The plan reads these answers, not the shared cache a newer background probe may own.
-    const answers = await refreshMachineVersions({ interactive: true }).finally(() => setUpdatingAll(false))
-    const plan = updateAllPlan(registry?.connections ?? [], answers)
-    const planCopy = machinePlanCopy(locale, redesign, s)
-
-    if (plan.run.length === 0) {
-      notifyNothingToUpdate(plan, planCopy, s.updateAll)
-
-      return
-    }
-
-    const confirmed = await confirm({
-      cancelLabel: t.common.cancel,
-      confirmLabel: redesign ? versionCopy.updateAllConfirm(plan.run.length) : s.updateAll,
-      description: redesign ? versionCopy.updateAllDesc : s.updateAllConfirmDesc,
-      destructive: true,
-      details: plan.rows.map(({ connection, version }) => ({
-        label: connection.label,
-        value: machineUpdatePlanLine(version, planCopy)
-      })),
-      title: redesign ? versionCopy.updateAllTitle : s.updateAllConfirmTitle
-    })
-
-    if (!confirmed) {
-      return
-    }
-
-    setUpdatingAll(true)
-
-    try {
-      const { results } = await bridge.updateAll({
-        onlyTargets: plan.run.map(connection => ({ id: connection.id, target: connectionTargetKey(connection) }))
-      })
-
-      notifyMachineUpdateResults(results, s)
-      recheckAfterUpdate(plan.run)
-    } catch (err) {
-      notifyError(err, s.updateAllFailed)
-    } finally {
-      setUpdatingAll(false)
-    }
-  }, [bridge, locale, redesign, registry?.connections, s, t.common.cancel, versionCopy])
+  const { available: canUpdateAll, busy: updatingAll, run: updateAll } = useUpdateAllMachines(
+    registry?.connections ?? NO_CONNECTIONS
+  )
 
   const sortedConnections = useMemo(
     () => sortConnectionsForDisplay(registry?.connections ?? []),
@@ -810,7 +747,7 @@ export function ConnectionsRegistrySection({
             >
               <Plus className="size-3.5" /> {s.addConnection}
             </Button>
-            {bridge?.updateAll && (registry?.connections.length ?? 0) > 1 && (
+            {canUpdateAll && (
               <Button
                 disabled={updatingAll}
                 onClick={() => {
@@ -841,7 +778,7 @@ export function ConnectionsRegistrySection({
     )
   }
 
-  const updateAllRow = bridge.updateAll && (registry?.connections.length ?? 0) > 1 && (
+  const updateAllRow = canUpdateAll && (
     <SettingsAddRow
       disabled={updatingAll}
       icon="refresh"

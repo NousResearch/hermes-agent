@@ -196,7 +196,7 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
         <span className="flex min-w-0 items-center gap-2" data-slot="connection-title">
           <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
           <span className="truncate">{conn.label}</span>
-          {isCurrent && <Pill tone="primary">{s.currentPill}</Pill>}
+          {isCurrent && <Pill tone="primary">{versionCopy.thisWindow}</Pill>}
         </span>
       }
     />

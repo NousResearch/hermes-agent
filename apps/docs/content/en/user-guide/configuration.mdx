@@ -2484,7 +2484,7 @@ display:
                           # done, error) so terminals that track them show each Hermes tab's state; others ignore it
   program_resume: true    # CLI + TUI: OSC 7577 Program Resume reports (authenticated with OSC7577_TOKEN) so supporting
                           # terminals can restore the active Hermes session across restarts; cleared on explicit exit
-  show_reasoning: true    # Show model reasoning/thinking above each response (default: true; toggle with /reasoning show|hide). On a gateway reply that was streamed, it follows the answer as its own message
+  show_reasoning: true    # Show model reasoning/thinking above each response (default: true; toggle with /reasoning show|hide). On a messaging platform it sends the reasoning above the answer in one message, so that platform's replies are not streamed live (see Gateway Streaming)
   streaming: false        # Stream tokens to terminal as they arrive (real-time output)
   show_cost: false        # Show estimated $ cost in the CLI status bar
   vim_mode: false         # CLI only: vi/vim keybindings in the input composer (Esc → NORMAL, i → INSERT). The live NORMAL/INSERT/REPLACE mode shows at the right of the status bar. Config-only, read at startup.
@@ -2899,6 +2899,8 @@ streaming:
 When enabled, the bot sends a message on the first token, then progressively edits it as more tokens arrive. Platforms that don't support message editing (Signal, Email, Home Assistant) are auto-detected on the first attempt — streaming is gracefully disabled for that session with no flood of messages.
 
 For separate natural mid-turn assistant updates without progressive token editing, set `display.interim_assistant_messages: true`.
+
+**Reasoning display turns off answer streaming:** while `display.show_reasoning` is on for a messaging platform (set globally, or as `display.platforms.<platform>.show_reasoning`; Mattermost honours only the per-platform key), that platform's replies are not streamed, even with `streaming.enabled: true`. The 💭 reasoning block and the answer arrive together as one message when the turn ends, reasoning on top: the block is only complete at the end of the turn, and it cannot be placed above an answer that has already streamed out. This applies to every turn while the setting is on, including turns where the model writes no reasoning. Tool progress and interim assistant messages are not affected. To stream on a platform, turn reasoning display off there, for example `display.platforms.telegram.show_reasoning: false`.
 
 **Overflow handling:** If the streamed text exceeds the platform's message length limit (~4096 chars), the current message is finalized and a new one starts automatically.
 

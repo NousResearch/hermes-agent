@@ -55,6 +55,29 @@ def mixed_aux_pool(provider: str, normalized: str, loader: Any, base_url: Any, a
     return auxiliary_mixed_auth(normalized, pool, base_url=base_url or "", api_key=api_key, model=model)
 
 
+def cached_pool_api_key(provider: str, model: Any, base_url: Any, api_key: Any, runtime: Any) -> Any:
+    """Pick a cached route's key without bypassing pool rotation or passing OAuth as an explicit PAT."""
+    import contextlib
+
+    from agent import auxiliary_client as aux
+    from hermes_cli.runtime_provider import choose_pool_key
+
+    normalized = aux._normalize_aux_provider(provider)
+    if api_key or normalized == "anthropic":
+        return api_key
+    mode, pool = mixed_aux_pool(provider, normalized, lambda key: aux._load_pool_with_credentials(key, " (peek)"),
+                                base_url, api_key, model)
+    if mode == "oauth":
+        return api_key
+    with contextlib.suppress(Exception):  # An unreadable pool leaves the resolver's own key.
+        if (row := aux.main_pool_row(provider, runtime, pool)) is not None:
+            return aux._pool_runtime_api_key(row) or api_key
+        resolved = aux._normalize_resolved_model(model, provider) if model else None
+        if (key := choose_pool_key(pool, provider, model=resolved, mode="peek")) is not None:
+            return key.api_key.strip() or api_key
+    return api_key
+
+
 def mixed_cache_hint(normalized: str, pool: Any, *, base_url: Any, api_key: Any, from_main: bool,
                      model: Any) -> tuple[Any, Any]:
     """Ready cache hint for a mixed-auth pool, else (None, scoped pool) so the caller derives its own."""

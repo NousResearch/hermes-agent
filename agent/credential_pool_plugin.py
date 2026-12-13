@@ -53,6 +53,29 @@ def profile_pool_dict(pool: dict[str, Any], merged: dict[str, Any]) -> dict[str,
             for key, rows in merged.items()}
 
 
+def fallback_pool_api_key(provider_id: str, usable_secret: Callable[[str, Any, str], Any]) -> tuple[str, str]:
+    """Prefer the selected row, but a malformed credential must not hide another usable row."""
+    from agent.credential_pool import load_pool
+
+    source = f"credential_pool:{provider_id}"
+    try:
+        pool = load_pool(provider_id)
+        if pool and pool.has_credentials():
+            entry = pool.peek()
+            candidates = [entry] if entry is not None else []
+            with contextlib.suppress(Exception):
+                for extra in pool.entries():
+                    if extra is not None and all(extra is not candidate for candidate in candidates):
+                        candidates.append(extra)
+            for entry in candidates:
+                key = getattr(entry, "access_token", "") or getattr(entry, "runtime_api_key", "")
+                if value := usable_secret(provider_id, key, source):
+                    return value, source
+    except Exception:  # Credential discovery is best-effort; unreadable pools are not configured.
+        pass
+    return "", ""
+
+
 def oauth_pool_api_key(provider_id: str, usable_secret: Callable[[str, Any, str], Any]) -> tuple[str, str]:
     """First usable API-key row of a mixed-auth pool, or ("", "") — OAuth rows never become API keys."""
     from hermes_cli.auth import read_credential_pool
@@ -185,6 +208,31 @@ def refresh_for_lease(pool: CredentialPool, entry: PooledCredential, now: float,
         if state == "cooldown_until" and now < deadline:
             return current
     return None
+
+
+def refresh_single_use_row(
+    pool: CredentialPool, entry: PooledCredential, *, force: bool, failed_key: Optional[str], allow_post: bool,
+) -> Optional[PooledCredential]:
+    """Adopt a peer's rotation or post under the caller's single-use store lock."""
+    if pool.provider == "openai-codex":
+        synced = pool._sync_entry_from_pool_store(pool._sync_entry_from_auth_store(entry))
+        if synced is not entry and not force and not pool._entry_needs_refresh(synced):
+            return synced
+        return pool._refresh_entry_impl(synced, force=force) if allow_post else None
+    synced = pool._sync_entry_from_pool_store(entry)
+    # Claude Code grants live in one file (or Keychain) all profiles read. Re-read under its inner lock.
+    claude_code = pool.provider == "anthropic" and synced.source == "claude_code"
+    with pool._claude_code_credentials_lock() if claude_code else contextlib.nullcontext():
+        if claude_code:
+            synced = pool._sync_anthropic_entry_from_credentials_file(synced)
+        if failed_key and synced is entry:
+            adopt = pool._replaces_failed_key(entry, failed_key)
+        else:  # Only a new grant counts for Claude Code; a pool-owned row also counts a new bearer.
+            adopt = synced.refresh_token != entry.refresh_token or (
+                not claude_code and synced.access_token != entry.access_token)
+        if adopt:
+            return synced
+        return pool._refresh_entry_impl(synced, force=force) if allow_post else None
 
 
 def refresh_fenced_row(

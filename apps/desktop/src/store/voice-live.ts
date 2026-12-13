@@ -102,12 +102,19 @@ export function selectedVoiceChatMode(
 }
 
 /** Where Auto goes when the engines in `refused` would not start: the next engine in Auto's order
- *  that has a credential, else chained. Mirrors `speech/voice/live_engines.py::AUTO_ORDER`. */
+ *  that has a credential, else chained; never one that would bill Nous credits unasked
+ *  (`pickedByAuto: false`). Mirrors `speech/voice/live_engines.py::AUTO_ORDER`. */
 export function autoFallbackMode(
   status: null | VoiceLiveStatus,
   refused: readonly LiveEngineMode[]
 ): Exclude<VoiceChatMode, 'auto'> {
-  return LIVE_ENGINE_MODES.find(mode => !refused.includes(mode) && status?.engines[mode]?.available) ?? 'chained'
+  return (
+    LIVE_ENGINE_MODES.find(mode => {
+      const engine = status?.engines[mode]
+
+      return !refused.includes(mode) && engine?.available && engine.pickedByAuto !== false
+    }) ?? 'chained'
+  )
 }
 
 /** What the user picked (`auto` stays `auto`): the checked row in the engine menu. */
@@ -157,7 +164,11 @@ async function writeVoiceConfig(key: string, value: string): Promise<null | Voic
   // The profile rides in the params too: on a backend shared by several
   // profiles an unscoped write edits its launch profile.
   const profile = activeGatewayProfileKey()
-  await requestGatewayForActiveRoute(profile, 'config.set', { key, profile, value })
+  await requestGatewayForActiveRoute(profile, 'config.set', {
+    key,
+    profile,
+    value
+  })
 
   writeEpoch += 1
   // A prewarmed grant carries the old engine's persona/voice.

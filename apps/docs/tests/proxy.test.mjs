@@ -1,7 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import 'next/dist/server/node-environment-baseline.js';
+import { unstable_getResponseFromNextConfig } from 'next/experimental/testing/server';
 import { NextRequest } from 'next/server';
+import { redirects } from '../redirects.mjs';
 import { proxy } from '../src/proxy.ts';
+
+async function assertRedirect(from, to) {
+  const origin = 'https://hermesagent.com';
+  const response = await unstable_getResponseFromNextConfig({ url: `${origin}${from}?q=1`, nextConfig: { redirects } });
+  assert.equal(response.status, 301, from);
+  assert.equal(response.headers.get('location'), `${origin}${to}?q=1`, from);
+}
+
+test('static export bookmarks redirect to the page without index.html', async () => {
+  await assertRedirect('/docs/index.html', '/docs');
+  await assertRedirect('/docs/zh-Hans/getting-started/installation/index.html', '/docs/zh-Hans/getting-started/installation');
+});
 
 test('legacy articles move hosts, machine files stay put and articles negotiate Markdown', async () => {
   const legacy = 'hermes-agent.nousresearch.com';

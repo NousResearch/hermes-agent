@@ -43,6 +43,7 @@ const localized = [
 ];
 
 const aliases = [
+  ['/docs/:path*/index.html', '/docs/:path*'],
   ['/docs/ko/:rest*', '/docs/:rest*'],
   ['/docs/:lang(zh-Hans)?/user-guide/skills/bundled/media/media-spotify', '/marketplace/spotify'],
   ['/docs/:lang(zh-Hans)?/user-guide/skills/bundled/yuanbao/yuanbao-yuanbao', '/marketplace/yuanbao'],

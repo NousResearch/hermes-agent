@@ -104,6 +104,11 @@ del _hermes_ensure_own_tab
 _DEFAULT_TIMEOUT_S = 300
 _MIN_TIMEOUT_S = 5
 _MAX_TIMEOUT_S = 1800
+# Real-profile snapshot + Chromium launch + CDP readiness (and a small retry budget) must finish
+# inside this wall so a wedged handshake cannot burn the agent's 420s outer tool deadline (#168505).
+_SETUP_BUDGET_S = 90
+# How long a resolved BU_CDP_* endpoint may take to answer before browser_exec fails closed.
+_CDP_READY_WAIT_S = 15.0
 _STDERR_CAP_CHARS = 4000
 
 _TASK_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")  # filesystem-safe task ids
@@ -625,6 +630,66 @@ def _clamp_timeout(timeout_s: Any) -> int:
         return _DEFAULT_TIMEOUT_S
 
 
+def _browser_exec_deadline_floor(args: dict) -> float:
+    """Outer tool-executor floor: code budget + setup so a long timeout_s is not cut at 420s."""
+    return float(_clamp_timeout(args.get("timeout_s", _DEFAULT_TIMEOUT_S)) + _SETUP_BUDGET_S)
+
+
+def _call_with_deadline(fn: Callable[[], Any], deadline_s: float, what: str) -> tuple[Any, Optional[str]]:
+    """Run ``fn`` on a daemon worker; ``(result, None)`` or ``(None, error)`` if it outlives ``deadline_s``.
+
+    Used for session/CDP setup that can wedge outside the CLI's ``timeout_s`` (real-profile launch,
+    a silent CDP handshake). The abandoned worker may still hold a lock; real-profile's lock
+    acquisition is itself bounded so a later call fails closed instead of waiting another 420s.
+    """
+    box: list[Any] = []
+    err: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            box.append(fn())
+        except BaseException as exc:  # BaseException: propagate KeyboardInterrupt/SystemExit via err
+            err.append(exc)
+
+    worker = threading.Thread(target=run, name=f"browser-exec-{what}", daemon=True)
+    worker.start()
+    worker.join(deadline_s)
+    if worker.is_alive():
+        return None, (
+            f"{what} did not finish within {deadline_s:.0f}s. The browser CDP endpoint may be "
+            "unreachable (firewall/AV, a stuck real-profile Chrome, or a handshake that never "
+            "completes). Retry after quitting leftover Chrome/Edge processes, use "
+            "`/browser connect` with a working CDP URL, or set browser.use_real_profile: false."
+        )
+    if err:
+        raise err[0]
+    return box[0], None
+
+
+def _ensure_cdp_ready(env: dict, *, wait_s: float = _CDP_READY_WAIT_S) -> Optional[str]:
+    """Error string when a resolved local CDP URL never answers; None when ready or not a local URL."""
+    cdp = env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or ""
+    if not cdp:
+        return None
+    from agent.proxy_bypass import is_loopback_host
+    from hermes_cli.browser_connect import is_browser_debug_ready
+    from urllib.parse import urlparse
+    host = urlparse(cdp if "://" in cdp else f"http://{cdp}").hostname
+    if not is_loopback_host(host):
+        return None  # cloud / remote: readiness is the provider's job
+    deadline = time.monotonic() + max(0.5, float(wait_s))
+    while time.monotonic() < deadline:
+        if is_browser_debug_ready(cdp, timeout=min(1.0, max(0.1, deadline - time.monotonic()))):
+            return None
+        time.sleep(0.2)
+    return (
+        f"The browser CDP endpoint {cdp!r} did not become ready within {wait_s:.0f}s "
+        "(DevTools handshake never completed). Hermes will not wait for the agent's outer "
+        "420s tool deadline. Check firewall/AV loopback rules, stop a stuck real-profile "
+        "browser, or turn browser.use_real_profile off / attach via /browser connect."
+    )
+
+
 # After a whole-group SIGKILL, every pipe holder is dead, so the drain below is normally
 # instant; the deadline only guards against a process outside the group still holding a pipe.
 _POST_KILL_DRAIN_S = 10.0
@@ -879,10 +944,25 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
                               "dashes, or underscores (e.g. 'r7k2').")
         env["BU_NAME"] = session
-    env, route_err, local_sidecar, generation = _route_exec_current(
-        env, session, task_id, bool(local), local_sidecar, route_key)
+    timeout = _clamp_timeout(timeout_s)
+    started = time.time()
+    # Session/CDP resolution (real-profile launch, cloud create, packaged Chromium) sits OUTSIDE the
+    # CLI's timeout_s; bound it so a silent CDP hang cannot ignore timeout_s and burn 420s (#168505).
+    routed, setup_err = _call_with_deadline(
+        lambda: _route_exec_current(env, session, task_id, bool(local), local_sidecar, route_key),
+        float(_SETUP_BUDGET_S),
+        "Browser session / CDP setup",
+    )
+    if setup_err:
+        return tool_error(setup_err)
+    env, route_err, local_sidecar, generation = routed
     if route_err:
         return tool_error(route_err)
+    # Real-profile (and only that route) can hand back a registry CDP URL whose DevTools port
+    # never finishes the handshake; fail closed here so timeout_s is not ignored (#168505).
+    # Packaged-local launches already waited for a live /json/version in the launcher.
+    if env.get(_REAL_PROFILE_KEY_SENTINEL) and (cdp_err := _ensure_cdp_ready(env)):
+        return tool_error(cdp_err)
     if local_sidecar:
         env["BU_NAME"] = _sidecar_daemon_name(session)
     _exec_route_is_sidecar[route_key] = local_sidecar
@@ -909,9 +989,6 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # Chrome/CDP endpoint is reachable (their API key authenticates it)
     if "BU_AUTOSPAWN" not in env and is_legacy_browser_use_cloud_config(_read_browser_cfg()):
         env["BU_AUTOSPAWN"] = "1"
-
-    timeout = _clamp_timeout(timeout_s)
-    started = time.time()
 
     def dispatch() -> dict[str, Any]:
         _attach_vault_supervisor(env, task_id)
@@ -1128,6 +1205,7 @@ registry.register(
     handler=_handle_browser_exec,
     check_fn=browser_exec_available,
     dynamic_schema_overrides=_dynamic_schema_overrides,
+    deadline_floor=_browser_exec_deadline_floor,
     emoji="🌐",
     compat_args=("local",),  # advertised only when a local browser is on offer
 )

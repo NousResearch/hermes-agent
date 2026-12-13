@@ -338,10 +338,20 @@ def _log_tail(user_data_dir: str) -> str:
 
 
 def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: float) -> tuple[Optional[tuple[int, str]], Optional[str]]:
+    """Wait until Chromium writes ``DevToolsActivePort`` AND that port answers ``/json/version``.
+
+    The file alone is not enough: Chromium can write it before the listener accepts connections, and
+    on Windows a half-ready or firewalled port leaves the harness / CDP supervisor hanging on the
+    WebSocket handshake until the agent's outer 420s tool deadline (#168505). Fail closed with a
+    clear error when the process dies or the deadline passes without a live endpoint.
+    """
+    saw_file = False
     while True:
         found = _read_devtools_file(user_data_dir)
         if found:
-            return found, None
+            saw_file = True
+            if _devtools_endpoint_live(*found):
+                return found, None
         rc = proc.poll()
         if rc is not None:
             tail = _log_tail(user_data_dir)
@@ -349,6 +359,12 @@ def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: flo
                     if "sandbox" in tail.lower() else "")
             return None, f"Chromium exited with code {rc} during startup.{hint}" + (f"\n{tail}" if tail else "")
         if time.monotonic() >= deadline:
+            if saw_file:
+                return None, (
+                    "Chromium wrote DevToolsActivePort but its CDP endpoint never answered "
+                    f"(firewall/AV blocking loopback, or the debug port never finished opening). "
+                    f"See {os.path.join(user_data_dir, _LAUNCH_LOG)}."
+                )
             return None, "Chromium did not expose a DevTools endpoint in time."
         time.sleep(_POLL_INTERVAL_S)
 

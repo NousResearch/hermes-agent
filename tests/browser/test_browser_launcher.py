@@ -25,7 +25,7 @@ from browser.launcher_holders import ns_identity
 
 _FAKE_CHROMIUM = textwrap.dedent('''\
     #!{python}
-    import json, os, signal, subprocess, sys, time
+    import http.server, json, os, signal, subprocess, sys, threading, time
     udd = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--user-data-dir="))
     os.makedirs(udd, exist_ok=True)
     log = os.path.join(udd, "order.log")
@@ -44,9 +44,25 @@ _FAKE_CHROMIUM = textwrap.dedent('''\
         open(log, "a").write("parent\\n")
         sys.exit(0)  # leaves the child running, as a browser mid-shutdown would
     signal.signal(signal.SIGTERM, on_term)
-    with open(os.path.join(udd, "DevToolsActivePort"), "w") as f:
-        f.write("45678\\n/devtools/browser/fake-id\\n")
-    time.sleep(600)
+    browser_path = "/devtools/browser/fake-id"
+    class Version(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({{"webSocketDebuggerUrl": f"ws://127.0.0.1:{{port}}{{browser_path}}"}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Version)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    tmp = os.path.join(udd, "DevToolsActivePort.tmp")
+    with open(tmp, "w") as f:
+        f.write(f"{{port}}\\n{{browser_path}}\\n")
+    os.replace(tmp, os.path.join(udd, "DevToolsActivePort"))
+    while True:
+        time.sleep(600)
 ''')
 
 
@@ -80,8 +96,9 @@ def _argv(browser) -> list[str]:
 def test_launch_reads_devtools_port_and_runs_headless_on_an_ephemeral_home_profile(fake_chromium):
     browser, err = launcher.launch_chromium("task-a", env=dict(os.environ))
     assert err is None
-    assert browser.cdp_url == "ws://127.0.0.1:45678/devtools/browser/fake-id"
-    assert browser.http_url == "http://127.0.0.1:45678"
+    assert browser.cdp_url.startswith("ws://127.0.0.1:")
+    assert browser.cdp_url.endswith("/devtools/browser/fake-id")
+    assert browser.http_url.startswith("http://127.0.0.1:")
     assert browser.owned and browser.ephemeral
     from hermes_constants import get_hermes_home
     assert Path(browser.user_data_dir).parent == Path(get_hermes_home()) / "cache" / "browser" / "chromium"
@@ -547,3 +564,25 @@ def test_an_interrupted_verify_never_leaves_the_unverified_browser_registered(fa
         os.waitpid(seen[0], os.WNOHANG)
     with pytest.raises(ProcessLookupError):
         os.kill(seen[0], 0)
+
+
+def test_wait_for_devtools_requires_a_live_json_version_endpoint(tmp_path):
+    """#168505: DevToolsActivePort without a live /json/version must not be treated as ready.
+
+    Chromium can write the file before the listener accepts; returning that URL left the harness /
+    CDP supervisor hanging on the WebSocket handshake until the agent's 420s outer tool deadline.
+    """
+    import time
+
+    udd = tmp_path / "udd"
+    udd.mkdir()
+    (udd / "DevToolsActivePort").write_text("1\n/devtools/browser/half-ready\n", encoding="utf-8")
+
+    class _StillRunning:
+        def poll(self):
+            return None
+
+    found, err = launcher._wait_for_devtools(_StillRunning(), str(udd), time.monotonic() + 0.8)
+    assert found is None
+    assert err is not None
+    assert "DevToolsActivePort" in err and "never answered" in err

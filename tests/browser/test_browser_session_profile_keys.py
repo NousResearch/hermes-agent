@@ -15,12 +15,28 @@ pytestmark = pytest.mark.platforms("posix")
 
 _FAKE_CHROMIUM = textwrap.dedent('''\
     #!{python}
-    import os, sys, time
+    import http.server, json, os, sys, threading, time
     udd = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--user-data-dir="))
     os.makedirs(udd, exist_ok=True)
-    with open(os.path.join(udd, "DevToolsActivePort"), "w") as f:
-        f.write("{port}\\n/devtools/browser/{{}}\\n".format(os.getpid()))
-    time.sleep(600)
+    browser_path = "/devtools/browser/{{}}".format(os.getpid())
+    class Version(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({{"webSocketDebuggerUrl": f"ws://127.0.0.1:{{port}}{{browser_path}}"}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Version)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    tmp = os.path.join(udd, "DevToolsActivePort.tmp")
+    with open(tmp, "w") as f:
+        f.write(f"{{port}}\\n{{browser_path}}\\n")
+    os.replace(tmp, os.path.join(udd, "DevToolsActivePort"))
+    while True:
+        time.sleep(600)
 ''')
 
 
@@ -28,7 +44,7 @@ _FAKE_CHROMIUM = textwrap.dedent('''\
 def two_profiles(tmp_path, monkeypatch):
     from browser import launcher
     script = tmp_path / "chromium"
-    script.write_text(_FAKE_CHROMIUM.format(python=sys.executable, port=45679))
+    script.write_text(_FAKE_CHROMIUM.format(python=sys.executable))
     script.chmod(0o755)
     monkeypatch.setattr(launcher, "_resolve_executable", lambda: str(script))
     monkeypatch.setattr(launcher, "chromium_ready", lambda: (True, ""))

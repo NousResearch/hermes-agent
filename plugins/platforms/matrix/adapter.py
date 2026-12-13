@@ -97,7 +97,7 @@ from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, downloa
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
-from plugins.platforms.matrix import ask_ledger as _ask_ledger, echo_guard as _echo_guard, mautrix_compat as _mc
+from plugins.platforms.matrix import ask_ledger as _ask_ledger, drop_marker as _drop_marker, echo_guard as _echo_guard, mautrix_compat as _mc
 
 logger = logging.getLogger(__name__)
 
@@ -2142,10 +2142,8 @@ class MatrixAdapter(BasePlatformAdapter):
             self._requests_deaf and bool(self._requests_room_id) and room_id == self._requests_room_id)
         if strict_requests_room and not is_dm:
             if not self._requests_room_may_hear(sender, thread_id, source_content):
-                logger.info(
-                    "Matrix: requests-room drop %s from %s%s — that room hears only its authority "
-                    "(requests-room contract, t_ead14519)",
-                    event_id, sender, f" in thread {thread_id}" if thread_id else "")
+                # Drop log (t_ead14519) + never-silent floor for authority drops (t_e50efda9).
+                _drop_marker.note_drop(self, room_id, sender, event_id, thread_id, source_content)
                 if voice_gate is not None:  # a parked/armed voice can never be heard here
                     self._parked_voices.release(room_id, sender, voice_gate)
                 return None

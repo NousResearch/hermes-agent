@@ -4697,6 +4697,8 @@ export const zhOverrides = {
     readOnlyTranscriptBody:
       '尚无已连接的后端认领这个较早的会话，因此它以只读记录方式打开。历史记录完好；在有后端认领之前无法发送消息。',
     readOnlyTranscriptSendBlocked: '该会话目前以只读记录方式打开——发送已禁用。',
+    kanbanWorkerWatchTitle: '正在观察看板工作器',
+    kanbanWorkerWatchBody: '该会话是正在运行的看板工作器任务，由看板调度器拥有，因此以只读记录方式打开。你可以查看进度；任务结束前发送已禁用。',
     resumeStrandedTitle: '无法加载此会话',
     resumeStrandedBody: '与此会话的连接失败，自动重试已停止。请确认网关正在运行，然后重试。',
     poolSlotTimeoutBody:

@@ -5498,6 +5498,9 @@ export const deOverrides = {
       'Noch kein verbundenes Backend beansprucht diesen älteren Chat, also wurde er als schreibgeschütztes Transkript geöffnet. Seine Historie ist intakt; Senden ist deaktiviert, bis ein Backend ihn beansprucht.',
     readOnlyTranscriptSendBlocked:
       'Dieser Chat ist als schreibgeschütztes Transkript geöffnet — Senden ist deaktiviert.',
+    kanbanWorkerWatchTitle: 'Ein Kanban-Worker wird beobachtet',
+    kanbanWorkerWatchBody:
+      'Dieser Chat ist ein aktiver Kanban-Worker-Durchlauf im Besitz des Board-Dispatchers, daher wurde er als schreibgeschütztes Transkript geöffnet. Du kannst seinen Fortschritt verfolgen; Senden ist deaktiviert, bis der Durchlauf endet.',
     resumeStrandedTitle: 'Diese Session konnte nicht geladen werden',
     resumeStrandedBody:
       'Die Verbindung zu dieser Session ist fehlgeschlagen, und automatische Wiederholungen wurden eingestellt. Prüfen Sie, ob das Gateway läuft, und versuchen Sie es erneut.',

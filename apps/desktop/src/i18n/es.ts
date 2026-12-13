@@ -5481,6 +5481,9 @@ export const esOverrides = {
       'Ningún backend conectado reclama todavía este chat antiguo, así que se abrió como transcripción de solo lectura. Su historial está intacto; el envío está desactivado hasta que un backend lo reclame.',
     readOnlyTranscriptSendBlocked:
       'Este chat está abierto como transcripción de solo lectura: el envío está desactivado.',
+    kanbanWorkerWatchTitle: 'Observando un worker de kanban',
+    kanbanWorkerWatchBody:
+      'Este chat es una ejecución activa de un worker de kanban propiedad del despachador del tablero, así que se abrió como transcripción de solo lectura. Puedes seguir su progreso; el envío está desactivado hasta que termine la ejecución.',
     resumeStrandedTitle: 'No se pudo cargar esta sesión',
     resumeStrandedBody:
       'No se pudo conectar con esta sesión y se agotaron los reintentos automáticos. Comprueba que el gateway esté en ejecución y vuelve a intentarlo.',

@@ -2745,6 +2745,7 @@ button.portal-section-title:hover {
 }
 
 .portal-device-detail-label {
+  flex: none;
   color: var(--portal-text-secondary);
   font-size: var(--portal-type-compact-size);
   font-weight: var(--portal-sidebar-row-weight);
@@ -2769,7 +2770,14 @@ button.portal-section-title:hover {
   color: var(--portal-status-pending);
 }
 
+/* Long hostnames have no spaces, so the value never shrank: it pushed past the
+   card edge and wrapped right-aligned at the hyphen. Let it shrink inside the
+   row and wrap anywhere, left-aligned, so the whole address stays readable. */
 .portal-device-address {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: start;
   padding: 0.125rem 0.375rem;
   border: 1px solid var(--portal-stroke-hairline);
   border-radius: var(--portal-radius-control);

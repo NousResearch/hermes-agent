@@ -18,7 +18,11 @@ export const arSettings = {
     connections: {
       updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',
       updateAllConfirmDesc: 'يُحدَّث Hermes ويُعاد تشغيله على كل واحد من هذه. تتوقف الأدوار الجارية حتى يعود.',
-      updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته'
+      updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته',
+      updateUpToDate: 'محدّث',
+      updateAvailableShort: 'يتوفر تحديث',
+      updateAllNothing: 'كل النسخ محدّثة.',
+      updateAllUnknown: 'تعذّر التحقق، فيبقى كما هو'
     },
     memoryLayers: arMemoryLayers,
     personalities: arPersonalities,
@@ -490,6 +494,22 @@ export const arSettings = {
       }
     },
     fieldLabels: {
+      'voice.voiceChatMode': 'نوع المكالمة',
+      'voice.gptLive.voice': 'صوت GPT-Live',
+      'voice.gptLive.instructions': 'شخصية GPT-Live',
+      'voice.clientDirect': 'الاتصال بمزوّدي الصوت مباشرة',
+      'stt.streaming': 'التفريغ المباشر',
+      'stt.openai.streamingModel': 'نموذج OpenAI للتفريغ المباشر',
+      'stt.xai.model': 'نموذج xAI STT',
+      'stt.deepinfra.model': 'نموذج DeepInfra STT',
+      'stt.echoTranscripts': 'إعادة نشر التفريغ النصي',
+      'tts.deepinfra.model': 'نموذج DeepInfra TTS',
+      'tts.deepinfra.voice': 'صوت DeepInfra',
+      'tts.xai.autoSpeechTags': 'وسوم الكلام التلقائية في xAI',
+      'tts.xai.bitRate': 'معدل البت في xAI',
+      'tts.xai.optimizeStreamingLatency': 'تحسين زمن البث في xAI',
+      'tts.xai.sampleRate': 'معدل العينة في xAI',
+      'tts.xai.speed': 'سرعة التشغيل في xAI',
       model: 'النموذج الافتراضي',
       modelContextLength:
         'يتجاوز نافذة السياق المكتشفة لنموذج المحادثة الرئيسي فقط (بالرموز). اتركه 0 لاستخدام القيمة المكتشفة للنموذج المحدد. لا يؤثر على النماذج المساعدة أو نماذج MoA.',
@@ -535,6 +555,9 @@ export const arSettings = {
       'voice.grokLive.model': 'نموذج Grok Voice',
       'voice.grokLive.voice': 'صوت Grok Voice',
       'voice.grokLive.instructions': 'شخصية Grok Voice',
+      'voice.elevenlabsLive.model': 'نموذج ElevenLabs Realtime',
+      'voice.elevenlabsLive.voice': 'صوت ElevenLabs Realtime',
+      'voice.elevenlabsLive.instructions': 'شخصية ElevenLabs Realtime',
       'voice.geminiLive.model': 'نموذج Gemini Live',
       'voice.geminiLive.voice': 'صوت Gemini Live',
       'voice.geminiLive.instructions': 'شخصية Gemini Live',
@@ -592,6 +615,20 @@ export const arSettings = {
       'updates.nonInteractiveLocalChanges': 'تغييرات التحديث داخل التطبيق'
     },
     fieldDescriptions: {
+      'voice.clientDirect':
+        'عند اتصال هذا التطبيق بجهاز بعيد، يتصل بنفسه بمزوّدي تحويل الكلام إلى نص وتحويل النص إلى كلام باستخدام إعدادات ذلك الجهاز ومفتاحه، بدل تمرير الصوت عبر الجهاز. عند الإيقاف يمر كل الصوت عبر الجهاز.',
+      'stt.streaming': 'يعرض النص أثناء حديثك (OpenAI وxAI وElevenLabs). عند أي خطأ يعود إلى التسجيل.',
+      'stt.echoTranscripts': 'ينشر التفريغ النصي الخام 🎙️ للرسائل الصوتية في المحادثة.',
+      'tts.xai.autoSpeechTags': 'يتيح لنموذج لغوي إدراج وسوم صوتية معبّرة ([laughing]، [sighs]) في النص قبل التوليف.',
+      'tts.xai.bitRate': 'معدل بت MP3 بوحدة bps. يُطبَّق فقط عندما يكون الترميز mp3.',
+      'tts.xai.optimizeStreamingLatency': 'الموازنة بين زمن الاستجابة والجودة. 0 = أفضل جودة، 2 = أقل زمن.',
+      'tts.xai.sampleRate': 'معدل عينة الصوت بالهرتز. الأعلى = جودة أفضل وملفات أكبر.',
+      'tts.xai.speed': 'سرعة التشغيل. 0.7 = أبطأ، 1.0 = عادية، 1.5 = أسرع.',
+      'voice.gptLive.instructions':
+        'جمل إضافية لشخصية الصوت المباشر (النبرة والسرعة واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
+      'voice.gptLive.voice': 'الصوت المستخدم في وضع GPT-Live. تُقبل معرّفات الأصوات المخصصة.',
+      'voice.voiceChatMode':
+        'يختار «تلقائي» أول صوت مباشر أدناه يمكنه البدء (GPT-Live ثم Grok Voice ثم Gemini Live)، وإلا فالوضع المتسلسل. يحوّل الوضع المتسلسل كلامك إلى نص لـ Hermes ثم يقرأ الرد بصوت عالٍ عبر المزوّدين أدناه. تتحدث GPT-Live وGrok Voice وGemini Live عبر نموذج صوت مباشر واحد يسلّم المهام الفعلية إلى Hermes. يعمل GPT-Live بتسجيل دخول ChatGPT أو بمفتاح OpenAI API (0.05 دولار للدقيقة لطبقة الصوت)، وGrok Voice بتسجيل دخول SuperGrok / X Premium+ أو بمفتاح xAI API، وGemini Live بمفتاح Gemini API؛ وتحدد الحسابات أدناه ما يستخدمه كل منها. لا يُستخدم ElevenLabs Realtime إلا إذا اخترته: يعمل بمفتاح ElevenLabs API ورصيد خطتك (0.08 دولار للدقيقة إضافةً إلى رموز النموذج).',
       model: 'يستخدم في المحادثات الجديدة ما لم تختر نموذجاً مختلفاً من محرر الرسائل.',
       modelContextLength: 'اتركه 0 لاستخدام نافذة السياق المكتشفة للنموذج المحدد.',
       fallbackProviders: 'إدخالات احتياطية بصيغة provider:model لتجربتها إذا فشل النموذج الافتراضي.',
@@ -627,6 +664,9 @@ export const arSettings = {
       'voice.grokLive.model': 'نموذج الصوت الفوري من xAI المستخدم في المحادثة الصوتية المباشرة.',
       'voice.grokLive.voice': 'الصوت المستخدم لوضع Grok Voice.',
       'voice.grokLive.instructions': 'جمل إضافية لشخصية Grok Voice (النبرة والسرعة واللغة). يحتفظ Hermes بموجه النظام الخاص به.',
+      'voice.elevenlabsLive.model': 'نموذج ElevenLabs Realtime: ‏Mini الأسرع والأرخص، وMax يفكّر قبل أن يجيب.',
+      'voice.elevenlabsLive.voice': 'الصوت لوضع ElevenLabs Realtime (اسم صوت من ElevenLabs Realtime).',
+      'voice.elevenlabsLive.instructions': 'جمل إضافية لشخصية صوت ElevenLabs (النبرة والسرعة واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
       'voice.geminiLive.model': 'نموذج الصوت الأصلي لـ Gemini Live المستخدم في المحادثة الصوتية المباشرة.',
       'voice.geminiLive.voice': 'الصوت المستخدم لوضع Gemini Live.',
       'voice.geminiLive.instructions':
@@ -866,7 +906,7 @@ export const arSettings = {
         title: 'التنفيذ على هذا الحاسوب',
         description:
           'اسمح لهذا الوكيل الذي يعمل على جهاز آخر بتشغيل الأوامر وقراءة الملفات وتعديلها واستخدام التطبيقات على هذا الحاسوب. لكل وكيل إعداده الخاص. تظل موافقات الأوامر في Hermes سارية.',
-        modes: { off: 'إيقاف', ask: 'السؤال في كل مرة', always: 'السماح دائمًا' },
+        overviewDescription: 'تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات على هذا الحاسوب',
         status: (os, shell) => `${os} · ${shell}`,
         noGitBash:
           'يلزم Git for Windows لتشغيل الأوامر هنا. ثبّته من git-scm.com ثم أعد تشغيل Hermes.',

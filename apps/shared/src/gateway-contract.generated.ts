@@ -3301,8 +3301,10 @@ export interface VoiceRecordResult {
   reason?: string | null
 }
 export type VoiceRecordStatus = 'recording' | 'stopped' | 'busy'
+/** ``text`` is spoken; ``stop`` cuts what this host is reading instead (read-aloud turned off). */
 export interface VoiceTtsParams {
-  text: string
+  text?: string
+  stop?: boolean
   profile?: string | null
 }
 export interface VoiceTtsResult {
@@ -3660,6 +3662,7 @@ export interface SessionTitleParams {
   session_id: string
   profile?: string | null
   title?: string | null
+  voice_chat?: boolean | null
 }
 export interface SessionTitleResult {
   title: string
@@ -5085,7 +5088,7 @@ export interface PromptResolveUnknownParams {
   admission_id: string
   execution_generation: number
 }
-/** ``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``; ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace. ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy`` (``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes). */
+/** ``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``; ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace. ``rename`` (``{title}``, plus ``voice_chat: true`` for a Desktop voice-only chat: derived title, listed with no message) and ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy`` (``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes). */
 export interface SessionMutateParams {
   session_id: string
   request_id: string

@@ -600,6 +600,7 @@ gateway:
   voice:
     enabled_voice_only: "음성 모드가 활성화되었습니다.\n음성 메시지를 보내시면 음성으로 답변하겠습니다.\n모든 메시지에 대해 음성으로 응답받으려면 /voice tts를 사용하세요."
     disabled_text: "음성 모드가 비활성화되었습니다. 텍스트로만 응답합니다."
+    reply_failed: "음성 답장 실패: {error}"
     tts_enabled: "자동 TTS가 활성화되었습니다.\n모든 응답에 음성 메시지가 포함됩니다."
     status_mode: "음성 모드: {label}"
     status_channel: "음성 채널: #{channel}"

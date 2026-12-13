@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { hudTargetSessionId } from '@/app/hud/handoff'
+import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { useSidebarEdges } from '@/app/shell/titlebar-controls'
@@ -14,6 +15,7 @@ import type { ZoneHeaderHook } from '@/components/pane-shell/tree/renderer/zone-
 import {
   $layoutTree,
   $narrowViewport,
+  $paneVisible,
   activateTreePane,
   closeTabPane
 } from '@/components/pane-shell/tree/store'
@@ -542,12 +544,15 @@ export function PortalSidePanelToggle() {
   )
 }
 
-/** Engineer mode compact ⌄ "View" menu next to the side-panel toggle (Figma J3). */
+/** Engineer mode compact ⌄ "View" menu next to the side-panel toggle (Figma J3). It carries the
+ *  Terminal toggle the classic bottom bar had: the redesign's status bar leaves the terminal to the
+ *  side panel's `+` menu, and a phone gets neither the bar nor that menu (HADESK-665). */
 function PortalViewMenu() {
   const { t } = useI18n()
   const navigate = useNavigate()
   const { right } = useSidebarEdges()
   const compact = useStore($widthClass) === 'compact'
+  const terminalOpen = useStore($paneVisible('terminal'))
   const hud = canUseHud()
 
   return (
@@ -571,6 +576,11 @@ function PortalViewMenu() {
           <Codicon name="layout-sidebar-right" />
           <span className="flex-1">{t.titlebar.showRightSidebar.replace(/^Show\s+/i, '')}</span>
           {right.open && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => toggleTerminalPane()}>
+          <Codicon name="terminal" />
+          <span className="flex-1">{t.sidebar.terminal}</span>
+          {terminalOpen && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
         </DropdownMenuItem>
         {(!compact || hud) && <DropdownMenuSeparator />}
         {!compact && (

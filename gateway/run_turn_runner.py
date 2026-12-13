@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import os
 import queue
 import re
 import threading
@@ -24,7 +25,7 @@ from agent.interrupt_compat import _accepts_keyword
 from agent.replay_cleanup import canonicalize_replay_history
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
-from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import ea_default_reason_text
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
@@ -225,6 +226,7 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
+    from hermes_cli.auth_constants import CLI_LOGIN_REFUSAL_CODES
     from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
     from persistence.core.errors import AuthorityRefusal
     auth_permanent = FailoverReason.auth_permanent.value
@@ -243,6 +245,13 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # Nothing is selected, so the generic "use /login" reply misleads a named profile whose login
         # is shared but whose provider choice is its own: the resolver's sentence names the fix (#88609).
         return f"⚠️ {no_provider}", auth_permanent, False
+    own_login = next((link for link in _cause_chain(exc)
+                      if isinstance(link, AuthError) and link.code in CLI_LOGIN_REFUSAL_CODES), None)
+    if own_login is not None:
+        # The provider's CLI isn't installed where the gateway runs (or a pinned path points nowhere), or every
+        # pooled login is signed out: "/login" fixes neither, and the resolver's sentence names the install or
+        # sign-in step.
+        return f"⚠️ {own_login}", auth_permanent, False
     if isinstance(exc, AuthorityRefusal) and exc.reason == 'launch_credentials_unavailable':
         # The session's launch key is gone (a restart revoked a CLI --api-key, a route key changed):
         # the shared refusal copy names /new, never a resend.
@@ -1372,7 +1381,20 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         the secondary guard — and the sole one when mid-run compression shrank the list."""
         from gateway.run_media_append import _collect_auto_append_media_tags
         if "MEDIA:" in final_response:
-            return final_response
+            # The model restated its own MEDIA: tag, so no tag is appended (that would send the file
+            # twice), but when it restated THIS turn's undelivered TTS file the [[audio_as_voice]]
+            # still applies; an unrelated restated file stays a file card.
+            if "[[audio_as_voice]]" in final_response:
+                return final_response
+            tags, has_voice_directive = _collect_auto_append_media_tags(
+                result.get("messages", []), history_offset=len(agent_history),
+                history_media_paths=history_media_paths)
+            # Compare parsed paths, not raw tag text: extract_media() accepts spaced and quoted forms.
+            restated = {os.path.expanduser(path) for path, _ in BasePlatformAdapter.extract_media(final_response)[0]}
+            tts_audio = {os.path.expanduser(tag[len("MEDIA:"):]) for tag in tags
+                         if os.path.splitext(tag)[1].lower() in _AUDIO_EXTS}
+            restated_tts = has_voice_directive and bool(restated & tts_audio)
+            return "[[audio_as_voice]]\n" + final_response if restated_tts else final_response
         # Scan tool results for MEDIA:<path> tags that need to be delivered as native audio/file
         # attachments. The TTS tool embeds MEDIA: tags in its JSON response, but the model's final text
         # reply usually doesn't include them. We collect unique tags from tool results and append any that

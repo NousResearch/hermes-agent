@@ -110,12 +110,21 @@ export const arDiagnostics = {
       speechFailed: p => `تعذّر نطق الردود: فشل ${p}. تبقى الردود في المحادثة؛ راجع الإعدادات > الصوت.`,
       speechKeyRejected: p => `تعذّر نطق الردود: رفض ${p} المفتاح. أصلحه من الإعدادات > الصوت.`,
       speechProviderUnknown: 'مزوّد الصوت',
+      speechUnavailable: 'تعذّر نطق الردود: لم يُعدّ صوت لهذا الوكيل. تبقى الردود في المحادثة.',
       recordingFailed: 'فشل التسجيل',
       sayStopToEnd: phrase => `قل "${phrase}" لإنهاء المحادثة الصوتية.`,
       transcriptionFailed: 'فشل التفريغ النصي',
       transcriptionUnavailable: 'التفريغ النصي غير متاح.',
       tryRecordingAgain: 'حاول التسجيل مرة أخرى.',
-      unavailable: 'الصوت غير متاح'
+      unavailable: 'الصوت غير متاح',
+      liveEnded: 'انتهت جلسة الصوت المباشر',
+      liveEndedConnectionLost: 'فقدت جلسة الصوت المباشر اتصالها.',
+      liveEndedClosed: 'أغلقت الخدمة جلسة الصوت المباشر.',
+      liveEndedSessionLimit: 'بلغت المكالمة الصوتية المباشرة حد الخدمة البالغ 10 دقائق.',
+      liveCallAgain: 'اتصل مجددًا',
+      liveError: 'الصوت المباشر',
+      liveDelegationFailed: 'تعذّر تسليم الطلب إلى Hermes',
+      liveUnavailable: reason => `المحادثة الصوتية المباشرة غير متاحة: ${reason}. يُستخدم تحويل الكلام إلى نص بدلًا منها.`
     },
     native: {
       approvalTitle: 'مطلوب موافقة',

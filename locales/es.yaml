@@ -600,6 +600,7 @@ gateway:
   voice:
     enabled_voice_only: "Modo de voz activado.\nResponderé con voz cuando envíes mensajes de voz.\nUsa /voice tts para recibir respuestas de voz en todos los mensajes."
     disabled_text: "Modo de voz desactivado. Respuestas solo de texto."
+    reply_failed: "Falló la respuesta de voz: {error}"
     tts_enabled: "Auto-TTS activado.\nTodas las respuestas incluirán un mensaje de voz."
     status_mode: "Modo de voz: {label}"
     status_channel: "Canal de voz: #{channel}"

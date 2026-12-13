@@ -80,11 +80,14 @@ def test_silence_is_never_sent_and_noise_tails_are_dropped():
         calls.append(path)
         return {"success": True, "transcript": "Hey there, the weather // // //"}
 
-    session = tp.RetranscribeSession("local", partials.append, transcribe=transcribe, interval_s=0.0).start()
+    quiet = tp.RetranscribeSession("local", partials.append, transcribe=transcribe, interval_s=0.0).start()
     for _ in range(3):
-        session.push_audio(QUIET)
-    threading.Event().wait(0.3)
+        quiet.push_audio(QUIET)
+    quiet.finalize(timeout=5)
     assert calls == []  # Whisper turns silence into "You": nothing is sent before speech
+
+    session = tp.RetranscribeSession("local", partials.append, transcribe=transcribe, interval_s=0.0).start()
+    session.push_audio(QUIET)
     session.push_audio(SECOND)
     for _ in range(40):
         if partials:

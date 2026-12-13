@@ -516,7 +516,13 @@ export function useComposerVoice({
     seedHistory: seedLiveHistory
   })
 
-  const conversation = liveEngineActive ? liveConversation : chainedConversation
+  // Chained Voice Chat's waveform is the shared mic's level; its live words are the turn's live STT.
+  const chainedView = {
+    ...chainedConversation,
+    micLevelStore: chainedConversation.levelStore,
+    wordsStore: chainedConversation.liveTranscript
+  }
+  const conversation = liveEngineActive ? liveConversation : chainedView
 
   useEffect(() => {
     if (!voiceConversationActive) {

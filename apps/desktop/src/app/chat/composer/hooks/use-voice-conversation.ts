@@ -32,7 +32,12 @@ import { useComposerScope } from '../scope'
 
 import { type MicRecording, useMicRecorder } from './use-mic-recorder'
 import { useVoiceAcknowledgement } from './use-voice-acknowledgement'
-import { type ConversationListener, createConversationListener, type ListenTake } from './voice-conversation-listener'
+import {
+  type ConversationListener,
+  createConversationListener,
+  type ListenTake,
+  transcribeListenTake
+} from './voice-conversation-listener'
 import { owedNothing, submitSaid, userBeingHeard, waitsForUnheardAnswer } from './voice-conversation-owed'
 import {
   boundVoiceResponse,
@@ -475,37 +480,8 @@ export function useVoiceConversation({
   /** The take's transcript: the live-STT final when it streamed, else the
    *  recorded clip through batch STT. null = the conversation ended meanwhile. */
   const transcribeTake = useCallback(
-    async (
-      audio: Blob,
-      take: ListenTake | null,
-      conversation: Conversation,
-      live: () => boolean
-    ): Promise<null | string> => {
-      try {
-        let transcript = take ? await take.finish() : null
-
-        if (transcript === null) {
-          // Readiness first: let the listening-start warm-up settle before
-          // handing the clip to transcription (#105955) — a cold model load
-          // must not run inside the transcription request's decode budget.
-          // syncSttLease never rejects.
-          await conversation.warmup
-
-          if (!live() || !onTranscribeAudio) {
-            return null
-          }
-
-          transcript = await onTranscribeAudio(audio, conversation.owner)
-        }
-
-        timing.mark('stt_final')
-
-        return live() ? transcript.trim() : null
-      } finally {
-        // The live words stay on screen until the final transcript replaces them (display only).
-        listener.liveTranscript.set('')
-      }
-    },
+    (audio: Blob, take: ListenTake | null, conversation: Conversation, live: () => boolean) =>
+      transcribeListenTake({ audio, conversation, listener, live, onTranscribeAudio, take, timing }),
     [listener, onTranscribeAudio, timing]
   )
 
@@ -1741,17 +1717,5 @@ export function useVoiceConversation({
     wasEnabledRef.current = enabled
   }, [enabled, end, start])
 
-  return {
-    end,
-    levelStore,
-    liveTranscript: listener.liveTranscript,
-    // The call strip's waveform and live words: the shared mic's level, the turn's live STT words.
-    micLevelStore: levelStore,
-    muted,
-    start,
-    status,
-    stopTurn,
-    toggleMute,
-    wordsStore: listener.liveTranscript
-  }
+  return { end, levelStore, liveTranscript: listener.liveTranscript, muted, start, status, stopTurn, toggleMute }
 }

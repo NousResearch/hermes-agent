@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanStores } from 'nanostores'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -22,7 +23,7 @@ import { makeCwdSession } from '@/test/session-info'
 import type { PortalWorktreeTags } from './portal/portal-project-worktree-tags'
 import { closeSubagentPopover, PortalSubagentPopoverHost } from './portal/portal-subagent-popover'
 import { clearTypeTransitions } from './portal/portal-type-label'
-import { SimplifiedSessionList } from './simplified-session-list'
+import { $rowMetaShowsTokens, SimplifiedSessionList } from './simplified-session-list'
 
 const noop = () => {}
 
@@ -817,6 +818,52 @@ describe('active running indicators (HADESK-284)', () => {
       expect(container.querySelector('.portal-type-slot.is-transitioning')).toBeNull()
     } finally {
       document.documentElement.removeAttribute('data-renderer-animations-paused')
+    }
+  })
+
+  it('alternates a resting row between its age and the chat token total on one shared beat', () => {
+    // An earlier test's list may still hold the beat (nanostores unmounts lazily) on a real timer.
+    cleanStores($rowMetaShowsTokens)
+    vi.useFakeTimers()
+    document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+
+    try {
+      const withTokens = makeCwdSession('/www/app', {
+        connection_id: 'local',
+        id: 'tok-1',
+        input_tokens: 12_000,
+        output_tokens: 300,
+        profile: 'default',
+        title: 'Token chat'
+      })
+      const noTokens = makeCwdSession('/www/app', {
+        connection_id: 'local',
+        id: 'tok-2',
+        input_tokens: 0,
+        output_tokens: 0,
+        profile: 'default',
+        title: 'Empty chat'
+      })
+
+      $sessions.set([withTokens, noTokens])
+      const { container, unmount } = mount([withTokens, noTokens])
+      const metas = () => [...container.querySelectorAll('time')].map(el => el.textContent ?? '')
+
+      expect(metas().some(text => text.includes('tok'))).toBe(false)
+      expect(container.querySelector('time')?.getAttribute('aria-label')).toContain('12.3k tok')
+
+      act(() => vi.advanceTimersByTime(5_000))
+      expect(metas().filter(text => text.includes('12.3k tok'))).toHaveLength(1)
+      expect(metas().some(text => text.includes('0 tok'))).toBe(false)
+
+      act(() => vi.advanceTimersByTime(5_000))
+      expect(metas().some(text => text.includes('tok'))).toBe(false)
+
+      unmount()
+      act(() => vi.advanceTimersByTime(2_000))
+    } finally {
+      document.documentElement.removeAttribute('data-renderer-animations-paused')
+      vi.useRealTimers()
     }
   })
 

@@ -1,6 +1,8 @@
 import { PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove } from '@dnd-kit/sortable'
+import { compactNumber } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
+import { atom, onMount } from 'nanostores'
 import {
   Fragment,
   type HTMLAttributes,
@@ -464,6 +466,27 @@ function BranchArrow({ branchParent }: { branchParent?: SessionInfo | null }) {
   )
 }
 
+/** A resting row's meta alternates its age with the chat's token total, on one beat shared by every
+ *  row (one timer, only while a row listens). PortalTypeLabel animates each swap. */
+const ROW_META_ALTERNATE_MS = 5_000
+/** Exported for tests only (`cleanStores`), so a beat left mounted by an earlier list resets. */
+export const $rowMetaShowsTokens = atom(false)
+
+onMount($rowMetaShowsTokens, () => {
+  const timer = window.setInterval(() => $rowMetaShowsTokens.set(!$rowMetaShowsTokens.get()), ROW_META_ALTERNATE_MS)
+
+  return () => {
+    window.clearInterval(timer)
+    $rowMetaShowsTokens.set(false)
+  }
+})
+
+function formatRowTokens(row: SessionInfo, t: Translations): null | string {
+  const total = (Number(row.input_tokens) || 0) + (Number(row.output_tokens) || 0)
+
+  return total > 0 ? t.agents.tokens(compactNumber(total)) : null
+}
+
 function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute: string; age: string; iso: string } {
   const timestamp = new Date((row.last_active || row.started_at) * 1000)
   const { unit, value } = coarseElapsed(now - timestamp.getTime())
@@ -528,7 +551,10 @@ function SessionRowTrailingMeta({
   const { t } = useI18n()
   const { absolute, age, iso } = formatRowAge(row, now, t)
   const live = hasLiveTurn(dotState)
-  const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
+  const showsTokens = useStore($rowMetaShowsTokens)
+  const tokens = formatRowTokens(row, t)
+  const restingText = showsTokens && tokens ? tokens : age
+  const segments = buildRowStatusSegments(dotState, activeSubagents, mode, restingText, t.sidebar.row)
   const profile =
     showAgent && agentDetails && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
   const messagingSource = messagingSessionSource(row.source)
@@ -561,7 +587,11 @@ function SessionRowTrailingMeta({
       {live ? (
         label
       ) : (
-        <time aria-label={`${age}, ${absolute}`} dateTime={iso} title={absolute}>
+        <time
+          aria-label={tokens ? `${age}, ${absolute}, ${tokens}` : `${age}, ${absolute}`}
+          dateTime={iso}
+          title={tokens ? `${absolute} · ${tokens}` : absolute}
+        >
           {label}
         </time>
       )}

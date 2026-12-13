@@ -30,7 +30,6 @@ export function newSessionTabKey(target?: TabTarget): string {
     route?.connectionId ?? null,
     normalizeProfileKey(route?.targetProfile || route?.profile || target.profile) ?? null,
     target.cwd ?? null,
-    Boolean(target.claimPendingProject),
     target.anchor ?? null,
     target.before ?? null
   ])
@@ -100,10 +99,22 @@ export function openNewSessionTab(openNewSessionTile: OpenNewSessionTile): void 
 }
 
 /**
- * A sidebar New chat that stacks a tab (an agent card's or project's "+" while main holds a
- * chat, or a center drop): the same unlisted draft tab, single-flight per target like the
- * tab-strip "+", so a second click during a slow `session.create` does not open a twin.
+ * A sidebar New chat that stacks a tab (an agent card's "+" while main holds a chat, or a center
+ * drop): the same unlisted draft tab, single-flight per target like the tab-strip "+", so a
+ * second click during a slow `session.create` does not open a twin.
+ *
+ * A project's "+" is not latched: each click arms its own pending project claim before it gets
+ * here, and only the create that carries a claim clears it, so a joined click would strand its
+ * claim (a phantom "New chat" row), and folderless projects of one agent share a key.
  */
 export function openNewSessionTabFor(openNewSessionTile: OpenNewSessionTile, target?: TabTarget): void {
-  singleFlight(newSessionTabKey(target), () => openNewSessionTile('center', { ...target, listed: false }))
+  const create = () => openNewSessionTile('center', { ...target, listed: false })
+
+  if (target?.claimPendingProject) {
+    void create()
+
+    return
+  }
+
+  singleFlight(newSessionTabKey(target), create)
 }

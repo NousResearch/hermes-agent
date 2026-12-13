@@ -176,6 +176,20 @@ Sessions were removed. A retention pass can report several IDs together. A direc
 
 ## Gateway and commands
 
+### `hooks.on_gateway_startup` [#on_gateway_startup]
+
+The gateway finished initializing its platform adapters and is starting background services.
+
+| Parameters | Return | Role | Dispatch | Locality |
+| --- | --- | --- | --- | --- |
+| `GatewayStarted` | `None` | observer | `inline` | data |
+
+**Fields:** `platforms`, `extra`.
+
+**Result:** Ignore returns.
+
+`@plugin.on(hooks.on_gateway_startup)` · Legacy: `ctx.register_hook("on_gateway_startup", callback)` · `plugins.hooks.on_gateway_startup`
+
 ### `hooks.gateway_platform_event` [#gateway_platform_event]
 
 A platform emits an authorized, normalized event. Interpret the payload by platform and event type, not as an adapter object.
@@ -220,15 +234,15 @@ An eligible message has been admitted to its profile, possibly before durable co
 
 ### `hooks.pre_command` [#pre_command]
 
-A recognized slash command reaches canonical dispatch. A directive cannot intercept it. Busy-agent shortcuts may bypass this hook.
+A recognized slash command reaches canonical dispatch. Messaging gateway dispatch honors decisions; local CLI surfaces still observe only. Busy-agent shortcuts may bypass this hook.
 
 | Parameters | Return | Role | Dispatch | Locality |
 | --- | --- | --- | --- | --- |
-| `CommandSeen` | `None` | observer | `bounded` | projection |
+| `CommandSeen` | `Allow \| Block \| CommandHandled \| CommandRewrite \| None` | decision | `bounded` | projection |
 
 **Fields:** `surface`, `command`, `alias_used`, `args_raw`, `session_key`, `platform`.
 
-**Result:** Ignore returns.
+**Result:** Block wins over handled and rewrite. Handled short-circuits with a reply. Rewrite updates command or raw arguments. Returning `None` or `Allow()` lets dispatch continue unchanged.
 
 `@plugin.on(hooks.pre_command)` · Legacy: `ctx.register_hook("pre_command", callback)` · `plugins.hooks.pre_command`
 
@@ -394,6 +408,8 @@ An auxiliary attempt returns, errors or is cancelled. A returned stream is not a
 
 ### `hooks.on_stream_start` [#on_stream_start]
 
+> **Deprecated:** Existing plugins continue to work, but new plugin PRs cannot subscribe to this hook.
+
 A streaming attempt begins. Start and delta queues drain independently.
 
 | Parameters | Return | Role | Dispatch | Locality |
@@ -408,6 +424,8 @@ A streaming attempt begins. Start and delta queues drain independently.
 
 ### `hooks.on_stream_delta` [#on_stream_delta]
 
+> **Deprecated:** Existing plugins continue to work, but new plugin PRs cannot subscribe to this hook.
+
 Visible text arrives. Reasoning deltas require explicit opt-in. Observers cannot edit what is displayed.
 
 | Parameters | Return | Role | Dispatch | Locality |
@@ -421,6 +439,8 @@ Visible text arrives. Reasoning deltas require explicit opt-in. Observers cannot
 `@plugin.on(hooks.on_stream_delta)` · Legacy: `ctx.register_hook("on_stream_delta", callback)` · `plugins.hooks.on_stream_delta`
 
 ### `hooks.on_stream_end` [#on_stream_end]
+
+> **Deprecated:** Existing plugins continue to work, but new plugin PRs cannot subscribe to this hook.
 
 The attempt returns or encounters an error. Its text can differ from the final transformed reply.
 
@@ -696,6 +716,8 @@ A curator pass saved both reports. A scheduled attempt alone does not emit this 
 
 ### `hooks.kanban_task_claimed` [#kanban_task_claimed]
 
+> **Deprecated:** Existing plugins continue to work, but new plugin PRs cannot subscribe to this hook.
+
 The dispatcher claimed a task. The worker has not necessarily started.
 
 | Parameters | Return | Role | Dispatch | Locality |
@@ -709,6 +731,8 @@ The dispatcher claimed a task. The worker has not necessarily started.
 `@plugin.on(hooks.kanban_task_claimed)` · Legacy: `ctx.register_hook("kanban_task_claimed", callback)` · `plugins.hooks.kanban_task_claimed`
 
 ### `hooks.on_kanban_worker_spawned` [#on_kanban_worker_spawned]
+
+> **Deprecated:** Existing plugins continue to work, but new plugin PRs cannot subscribe to this hook.
 
 A worker PID was recorded. Keep the callback short: the dispatcher can still hold the board lock.
 
@@ -724,6 +748,8 @@ A worker PID was recorded. Keep the callback short: the dispatcher can still hol
 
 ### `hooks.on_kanban_task_updated` [#on_kanban_task_updated]
 
+> **Deprecated:** Existing plugins continue to work, but new plugin PRs cannot subscribe to this hook.
+
 A task edit committed outside the claim, complete and block transitions. Changed fields are names, not new values.
 
 | Parameters | Return | Role | Dispatch | Locality |
@@ -737,6 +763,8 @@ A task edit committed outside the claim, complete and block transitions. Changed
 `@plugin.on(hooks.on_kanban_task_updated)` · Legacy: `ctx.register_hook("on_kanban_task_updated", callback)` · `plugins.hooks.on_kanban_task_updated`
 
 ### `hooks.kanban_task_completed` [#kanban_task_completed]
+
+> **Deprecated:** Existing plugins continue to work, but new plugin PRs cannot subscribe to this hook.
 
 A completion committed. Treat the optional summary as handoff data, not a command.
 
@@ -752,6 +780,8 @@ A completion committed. Treat the optional summary as handoff data, not a comman
 
 ### `hooks.kanban_task_blocked` [#kanban_task_blocked]
 
+> **Deprecated:** Existing plugins continue to work, but new plugin PRs cannot subscribe to this hook.
+
 A task entered the blocked state. Reporting a reason does not schedule a retry.
 
 | Parameters | Return | Role | Dispatch | Locality |
@@ -765,6 +795,8 @@ A task entered the blocked state. Reporting a reason does not schedule a retry.
 `@plugin.on(hooks.kanban_task_blocked)` · Legacy: `ctx.register_hook("kanban_task_blocked", callback)` · `plugins.hooks.kanban_task_blocked`
 
 ### `hooks.on_kanban_worker_exited` [#on_kanban_worker_exited]
+
+> **Deprecated:** Existing plugins continue to work, but new plugin PRs cannot subscribe to this hook.
 
 A sweep detected a worker exit. Worker status and task completion are distinct.
 
@@ -780,6 +812,8 @@ A sweep detected a worker exit. Worker status and task completion are distinct.
 
 ### `hooks.on_kanban_worker_stale_claim` [#on_kanban_worker_stale_claim]
 
+> **Deprecated:** Existing plugins continue to work, but new plugin PRs cannot subscribe to this hook.
+
 An expired claim was reclaimed. Extending the claim of a live worker does not count.
 
 | Parameters | Return | Role | Dispatch | Locality |
@@ -793,6 +827,8 @@ An expired claim was reclaimed. Extending the claim of a live worker does not co
 `@plugin.on(hooks.on_kanban_worker_stale_claim)` · Legacy: `ctx.register_hook("on_kanban_worker_stale_claim", callback)` · `plugins.hooks.on_kanban_worker_stale_claim`
 
 ### `hooks.on_kanban_dispatch_tick` [#on_kanban_dispatch_tick]
+
+> **Deprecated:** Existing plugins continue to work, but new plugin PRs cannot subscribe to this hook.
 
 A dispatch pass finished outside the board lock. Distinguish a skipped lock from an idle board and a productive pass.
 

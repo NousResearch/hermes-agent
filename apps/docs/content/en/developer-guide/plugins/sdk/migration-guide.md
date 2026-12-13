@@ -108,13 +108,21 @@ Do that **instead of** assigning `register = plugin.register`, not in addition.
 | `ctx.register_middleware("tool_execution", ...)` | `@plugin.around(middleware.tool_execution)` | Return the exact result of `call()` or an explicit `middleware.Return(value)`. Never replay the continuation. |
 | Provider base import | `from hermes_sdk.providers import TTSProvider, MemoryProvider` | Keep the configured name and use a fresh instance per load. Check the [role and loader](./providers-reference.md#sdk_provider_role). |
 
-Do not translate every `pre_` hook into a veto. For example,
-[`pre_command`](./hooks-reference.md#pre_command) ignores returns. A
+Do not assume every `pre_` hook uses the same reducer.
+[`pre_command`](./hooks-reference.md#pre_command) accepts `Allow`, `Block`,
+`CommandHandled` or `CommandRewrite` on messaging gateway dispatch while
+existing observer handlers returning `None` stay compatible. A
 [`pre_tool_call`](./hooks-reference.md#pre_tool_call) patch is applied after
 callbacks run, whereas [request middleware](./middleware-reference.md) passes
 the next handler an updated payload. An empty terminal replacement is valid;
 a [final reply transform](./hooks-reference.md#transform_llm_output) should
 return `None` to decline.
+
+Existing plugins that subscribe to legacy `kanban_*` / `on_stream_*` hooks or
+user `~/.hermes/hooks/*/HOOK.yaml` handlers keep working after upgrading Hermes.
+New plugin PRs must use active `hermes_sdk.hooks.*` selectors (such as
+`hooks.on_gateway_startup` and `hooks.pre_command`) instead of `HOOK.yaml`,
+`gateway.hooks`, or deprecated hook names.
 
 ## 4. Compare results before publishing
 

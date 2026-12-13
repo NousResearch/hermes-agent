@@ -42,7 +42,7 @@ def test_committed_contracts_are_current():
 
 @pytest.mark.parametrize(
     "kind, names, count",
-    [("hooks", VALID_HOOKS, 51), ("middleware", VALID_MIDDLEWARE, 4)],
+    [("hooks", VALID_HOOKS, 52), ("middleware", VALID_MIDDLEWARE, 4)],
 )
 def test_every_host_selector_has_a_stable_reference(kind, names, count):
     catalog = json.loads((ROOT / MANIFEST).read_text(encoding="utf-8"))[kind]
@@ -105,6 +105,15 @@ def test_provider_support_matches_new_plugin_policy():
     assert set(data["transitional_kinds"]) == _TRANSITIONAL_KINDS == (
         (roles.keys() - ga.keys()) | {"web", "platform", "model-provider"}
     )
+
+
+def test_deprecated_hooks_stay_in_sync_across_sdk_linter_and_docs():
+    from hermes_cli.plugin_validate_sdk import DEPRECATED_HOOKS as LINT_DEPRECATED
+    from hermes_sdk.hooks import DEPRECATED_HOOKS as SDK_DEPRECATED
+
+    data = json.loads((ROOT / MANIFEST).read_text(encoding="utf-8"))
+    assert set(data["deprecated_hooks"]) == SDK_DEPRECATED == LINT_DEPRECATED
+    assert len(SDK_DEPRECATED) == 11
 
 
 def test_sidebar_pages_and_reference_links_resolve():

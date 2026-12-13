@@ -30,6 +30,7 @@ class Callback:
     result: str = "None"
     reducer: str = "Ignore returns."
     continuation: str | None = None
+    deprecated: bool = False
 
 
 # In lifecycle order within a phase, not a guarantee of cross-hook ordering.
@@ -82,6 +83,12 @@ HOOKS = {
         ),
     },
     "Gateway and commands": {
+        "on_gateway_startup": Callback(
+            "GatewayStarted",
+            "inline",
+            "data",
+            "The gateway finished initializing its platform adapters and is starting background services.",
+        ),
         "gateway_platform_event": Callback(
             "PlatformEvent",
             "inline",
@@ -110,7 +117,10 @@ HOOKS = {
             "CommandSeen",
             "bounded",
             "projection",
-            "A recognized slash command reaches canonical dispatch. A directive cannot intercept it. Busy-agent shortcuts may bypass this hook.",
+            "A recognized slash command reaches canonical dispatch. Messaging gateway dispatch honors decisions; local CLI surfaces still observe only. Busy-agent shortcuts may bypass this hook.",
+            "decision",
+            "Allow | Block | CommandHandled | CommandRewrite | None",
+            "Block wins over handled and rewrite. Handled short-circuits with a reply. Rewrite updates command or raw arguments. Returning `None` or `Allow()` lets dispatch continue unchanged.",
         ),
         "agent_loop_stopped": Callback(
             "LoopStopped",
@@ -201,18 +211,21 @@ HOOKS = {
             "stream-queue",
             "data",
             "A streaming attempt begins. Start and delta queues drain independently.",
+            deprecated=True,
         ),
         "on_stream_delta": Callback(
             "StreamDelta",
             "stream-queue",
             "projection",
             "Visible text arrives. Reasoning deltas require explicit opt-in. Observers cannot edit what is displayed.",
+            deprecated=True,
         ),
         "on_stream_end": Callback(
             "StreamEnded",
             "stream-queue",
             "projection",
             "The attempt returns or encounters an error. Its text can differ from the final transformed reply.",
+            deprecated=True,
         ),
         "on_interim_message": Callback(
             "InterimMessage",
@@ -347,48 +360,56 @@ HOOKS = {
             "transition",
             "data",
             "The dispatcher claimed a task. The worker has not necessarily started.",
+            deprecated=True,
         ),
         "on_kanban_worker_spawned": Callback(
             "WorkerSpawned",
             "transition",
             "projection",
             "A worker PID was recorded. Keep the callback short: the dispatcher can still hold the board lock.",
+            deprecated=True,
         ),
         "on_kanban_task_updated": Callback(
             "TaskUpdated",
             "transition",
             "data",
             "A task edit committed outside the claim, complete and block transitions. Changed fields are names, not new values.",
+            deprecated=True,
         ),
         "kanban_task_completed": Callback(
             "TaskCompleted",
             "transition",
             "projection",
             "A completion committed. Treat the optional summary as handoff data, not a command.",
+            deprecated=True,
         ),
         "kanban_task_blocked": Callback(
             "TaskBlocked",
             "transition",
             "projection",
             "A task entered the blocked state. Reporting a reason does not schedule a retry.",
+            deprecated=True,
         ),
         "on_kanban_worker_exited": Callback(
             "WorkerExited",
             "transition",
             "data",
             "A sweep detected a worker exit. Worker status and task completion are distinct.",
+            deprecated=True,
         ),
         "on_kanban_worker_stale_claim": Callback(
             "StaleClaim",
             "transition",
             "data",
             "An expired claim was reclaimed. Extending the claim of a live worker does not count.",
+            deprecated=True,
         ),
         "on_kanban_dispatch_tick": Callback(
             "DispatchTick",
             "transition",
             "owner-local",
             "A dispatch pass finished outside the board lock. Distinguish a skipped lock from an idle board and a productive pass.",
+            deprecated=True,
         ),
     },
 }
@@ -451,6 +472,7 @@ EVENT_FIELDS = {
     "SessionClosing": "session_id platform reason",
     "SessionReset": "session_id platform reason old_session_id new_session_id",
     "SessionsDeleted": "session_id reason profile deleted_ids",
+    "GatewayStarted": "platforms extra",
     "PlatformEvent": "platform event_type payload_view",
     "Inbound": "ingress_variant source_view message_id text kind media_descriptors reply_ref",
     "Admitted": "session_key platform source_view message_id text",
@@ -901,6 +923,7 @@ def callbacks(kind: str, groups: dict[str, dict[str, Callback]]) -> dict:
                 "selector": selector,
                 "binding": f"@plugin.{method}({selector})",
                 "role": spec.role,
+                "deprecated": spec.deprecated,
                 "dispatch": spec.dispatch,
                 "event_type": spec.event,
                 "parameters": [spec.event, spec.continuation]
@@ -943,10 +966,12 @@ def catalog(root: Path) -> dict:
     )
     public = {entry for group in api["groups"] for entry in group["entries"]}
     providers, supporting = provider_contracts(root, context, public)
+    hooks_map = callbacks("hooks", HOOKS)
     return {
         "schema_version": 1,
         "namespace": "hermes_sdk",
-        "hooks": callbacks("hooks", HOOKS),
+        "hooks": hooks_map,
+        "deprecated_hooks": sorted(name for name, item in hooks_map.items() if item["deprecated"]),
         "middleware": callbacks("middleware", MIDDLEWARE),
         "providers": providers,
         # Platform is a manifest kind, not an SDK role. Include both manifest aliases.
@@ -1215,8 +1240,13 @@ def code_list(items: list[str]) -> str:
 def render_callback(name: str, entry: dict) -> str:
     availability = entry["availability"]
     result = entry["result_type"].replace("|", r"\|")
+    note = (
+        "\n> **Deprecated:** Existing plugins continue to work, but new plugin PRs cannot subscribe to this hook.\n"
+        if entry.get("deprecated")
+        else ""
+    )
     return f"""### `{entry["selector"]}` [#{name}]
-
+{note}
 {entry["description"]}
 
 | Parameters | Return | Role | Dispatch | Locality |

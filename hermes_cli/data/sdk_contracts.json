@@ -1,4 +1,5 @@
 {
+  "deprecated_hooks": ["kanban_task_blocked", "kanban_task_claimed", "kanban_task_completed", "on_kanban_dispatch_tick", "on_kanban_task_updated", "on_kanban_worker_exited", "on_kanban_worker_spawned", "on_kanban_worker_stale_claim", "on_stream_delta", "on_stream_end", "on_stream_start"],
   "hooks": {
     "agent_loop_stopped": {
       "availability": {
@@ -7,6 +8,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.agent_loop_stopped)",
+      "deprecated": false,
       "description": "The gateway interrupts a running agent. This is not a guarantee that all background work has stopped.",
       "dispatch": "inline",
       "event_fields": ["session_key", "platform", "reason", "invalidation_reason"],
@@ -30,6 +32,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.api_request_error)",
+      "deprecated": false,
       "description": "Hermes reports an attempt error or refusal before recovery. A response and a later refusal may concern the same attempt.",
       "dispatch": "bounded",
       "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "api_request_id", "provider", "api_mode", "api_call_count", "started_at", "ended_at", "api_duration", "status_code", "retry_count", "max_retries", "retryable", "reason", "error", "request_preview"],
@@ -53,6 +56,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.gateway_platform_event)",
+      "deprecated": false,
       "description": "A platform emits an authorized, normalized event. Interpret the payload by platform and event type, not as an adapter object.",
       "dispatch": "inline",
       "event_fields": ["platform", "event_type", "payload_view"],
@@ -76,6 +80,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.kanban_task_blocked)",
+      "deprecated": true,
       "description": "A task entered the blocked state. Reporting a reason does not schedule a retry.",
       "dispatch": "transition",
       "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id", "reason"],
@@ -99,6 +104,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.kanban_task_claimed)",
+      "deprecated": true,
       "description": "The dispatcher claimed a task. The worker has not necessarily started.",
       "dispatch": "transition",
       "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id"],
@@ -122,6 +128,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.kanban_task_completed)",
+      "deprecated": true,
       "description": "A completion committed. Treat the optional summary as handoff data, not a command.",
       "dispatch": "transition",
       "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id", "summary"],
@@ -138,6 +145,30 @@
       "role": "observer",
       "selector": "hooks.kanban_task_completed"
     },
+    "on_gateway_startup": {
+      "availability": {
+        "callback": "sync or async",
+        "locality": "data",
+        "placement": "native"
+      },
+      "binding": "@plugin.on(hooks.on_gateway_startup)",
+      "deprecated": false,
+      "description": "The gateway finished initializing its platform adapters and is starting background services.",
+      "dispatch": "inline",
+      "event_fields": ["platforms", "extra"],
+      "event_type": "GatewayStarted",
+      "id": "plugins.hooks.on_gateway_startup",
+      "legacy": {
+        "name": "on_gateway_startup",
+        "registration": "ctx.register_hook(\"on_gateway_startup\", callback)"
+      },
+      "parameters": ["GatewayStarted"],
+      "phase": "Gateway and commands",
+      "reducer": "Ignore returns.",
+      "result_type": "None",
+      "role": "observer",
+      "selector": "hooks.on_gateway_startup"
+    },
     "on_human_input_request": {
       "availability": {
         "callback": "sync or async",
@@ -145,6 +176,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_human_input_request)",
+      "deprecated": false,
       "description": "Hermes starts waiting for a person. Track this wait by its own request ID, not an approval or prompt ID.",
       "dispatch": "inline",
       "event_fields": ["request_id", "kind", "session_id", "session_key", "platform", "prompt"],
@@ -168,6 +200,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_human_input_resolved)",
+      "deprecated": false,
       "description": "A wait ends. The outcome describes how it ended, not what the person entered.",
       "dispatch": "inline",
       "event_fields": ["request_id", "kind", "session_id", "session_key", "platform", "prompt", "outcome"],
@@ -191,6 +224,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_interim_message)",
+      "deprecated": false,
       "description": "An interim message is selected for delivery. Check whether it already streamed before displaying it again.",
       "dispatch": "stream-queue",
       "event_fields": ["session_id", "turn_id", "iteration", "model", "provider", "surface", "text", "already_streamed"],
@@ -214,6 +248,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_kanban_dispatch_tick)",
+      "deprecated": true,
       "description": "A dispatch pass finished outside the board lock. Distinguish a skipped lock from an idle board and a productive pass.",
       "dispatch": "transition",
       "event_fields": ["profile_name", "board", "dry_run", "outcome", "result"],
@@ -237,6 +272,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_kanban_task_updated)",
+      "deprecated": true,
       "description": "A task edit committed outside the claim, complete and block transitions. Changed fields are names, not new values.",
       "dispatch": "transition",
       "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id", "changed_fields"],
@@ -260,6 +296,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_kanban_worker_exited)",
+      "deprecated": true,
       "description": "A sweep detected a worker exit. Worker status and task completion are distinct.",
       "dispatch": "transition",
       "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id", "worker_pid", "exit_kind", "exit_code", "outcome", "retry_status"],
@@ -283,6 +320,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_kanban_worker_spawned)",
+      "deprecated": true,
       "description": "A worker PID was recorded. Keep the callback short: the dispatcher can still hold the board lock.",
       "dispatch": "transition",
       "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id", "worker_pid"],
@@ -306,6 +344,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_kanban_worker_stale_claim)",
+      "deprecated": true,
       "description": "An expired claim was reclaimed. Extending the claim of a live worker does not count.",
       "dispatch": "transition",
       "event_fields": ["profile_name", "board", "task_id", "assignee", "run_id", "worker_pid", "heartbeat_stale", "retry_status"],
@@ -329,6 +368,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_room_member_activity)",
+      "deprecated": false,
       "description": "A room member emits a live message, tool, request or error event. Correlate by room, thread and member; this is not the durable room log.",
       "dispatch": "stream-queue",
       "event_fields": ["room_id", "thread_id", "member_id", "turn_id", "task_id", "execution_generation", "kind", "seq", "payload_view"],
@@ -352,6 +392,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_session_delete)",
+      "deprecated": false,
       "description": "Sessions were removed. A retention pass can report several IDs together. A directory label is not permission to read files.",
       "dispatch": "inline",
       "event_fields": ["session_id", "reason", "profile", "deleted_ids"],
@@ -375,6 +416,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_session_end)",
+      "deprecated": false,
       "description": "A turn ends or an interrupted session is cleaned up. The `InterruptedCleanup` variant may lack a turn ID. Do not count these as unique sessions.",
       "dispatch": "bounded",
       "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "completed", "failed", "interrupted", "turn_exit_reason", "reason"],
@@ -398,6 +440,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_session_finalize)",
+      "deprecated": false,
       "description": "A session reaches a boundary or closes. Gateway delivery is best effort.",
       "dispatch": "inline",
       "event_fields": ["session_id", "platform", "reason"],
@@ -421,6 +464,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_session_open)",
+      "deprecated": false,
       "description": "A local session opens for creation or resume. Overlapping opens can coalesce; the first turn has its own wait budget.",
       "dispatch": "bounded",
       "event_fields": ["session_id", "platform", "reason"],
@@ -444,6 +488,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_session_prompt)",
+      "deprecated": false,
       "description": "The session owner opens a prompt for viewers. Parameters are redacted. Observing an ID does not grant permission to answer.",
       "dispatch": "prompt-queue",
       "event_fields": ["session_id", "kind", "prompt_id", "execution_generation", "redacted_params"],
@@ -467,6 +512,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_session_prompt_settled)",
+      "deprecated": false,
       "description": "The owner removes or settles a prompt. Match by prompt ID and session; the answer is not included.",
       "dispatch": "prompt-queue",
       "event_fields": ["session_id", "kind", "prompt_id", "execution_generation", "reason"],
@@ -490,6 +536,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_session_reset)",
+      "deprecated": false,
       "description": "A new session replaces the previous one. Not every reset reports both old and new IDs.",
       "dispatch": "inline",
       "event_fields": ["session_id", "platform", "reason", "old_session_id", "new_session_id"],
@@ -513,6 +560,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_session_start)",
+      "deprecated": false,
       "description": "Hermes builds a fresh prompt with persistence enabled. Reconnecting to a session need not rebuild its prompt.",
       "dispatch": "bounded",
       "event_fields": ["session_id", "model", "platform"],
@@ -536,6 +584,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_skill_lifecycle)",
+      "deprecated": false,
       "description": "A skill operation such as loading, creating, patching or archiving succeeds. This is not a filesystem watch.",
       "dispatch": "inline",
       "event_fields": ["action", "skill_name", "provenance", "task_id", "session_id", "use_count", "reused", "reuse_after_patch"],
@@ -559,6 +608,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_stream_delta)",
+      "deprecated": true,
       "description": "Visible text arrives. Reasoning deltas require explicit opt-in. Observers cannot edit what is displayed.",
       "dispatch": "stream-queue",
       "event_fields": ["session_id", "turn_id", "iteration", "model", "provider", "surface", "kind", "delta"],
@@ -582,6 +632,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_stream_end)",
+      "deprecated": true,
       "description": "The attempt returns or encounters an error. Its text can differ from the final transformed reply.",
       "dispatch": "stream-queue",
       "event_fields": ["session_id", "turn_id", "iteration", "model", "provider", "surface", "final_text", "finished", "error"],
@@ -605,6 +656,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_stream_start)",
+      "deprecated": true,
       "description": "A streaming attempt begins. Start and delta queues drain independently.",
       "dispatch": "stream-queue",
       "event_fields": ["session_id", "turn_id", "iteration", "model", "provider", "surface"],
@@ -628,6 +680,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.on_tool_start)",
+      "deprecated": false,
       "description": "An authorized call is about to run. Use this instead of a guard for metrics. It does not guarantee completion.",
       "dispatch": "bounded",
       "event_fields": ["tool_name", "args", "task_id", "session_id", "tool_call_id", "turn_id", "api_request_id", "conversation_id", "middleware_trace"],
@@ -651,6 +704,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.post_api_request)",
+      "deprecated": false,
       "description": "A main response has been normalized. Read usage when present; absence does not mean zero tokens.",
       "dispatch": "bounded",
       "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "api_request_id", "provider", "api_mode", "api_call_count", "started_at", "ended_at", "first_chunk_at", "api_duration", "finish_reason", "message_count", "response_model", "response_preview", "usage", "context_length", "assistant_message", "assistant_content_chars", "assistant_tool_call_count", "moa_references"],
@@ -674,6 +728,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.post_approval_response)",
+      "deprecated": false,
       "description": "An approval outcome is reported, including timeouts or cancellation. Do not assume one response per request notification.",
       "dispatch": "inline",
       "event_fields": ["session_key", "surface", "command", "description", "pattern_key", "pattern_keys", "session_id", "turn_id", "tool_call_id", "coalesced", "request_id", "choice", "decided_by", "cancelled"],
@@ -697,6 +752,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.post_auxiliary_call)",
+      "deprecated": false,
       "description": "An auxiliary attempt returns, errors or is cancelled. A returned stream is not a final token; usage may still be unavailable.",
       "dispatch": "bounded",
       "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "api_request_id", "provider", "api_mode", "api_call_count", "started_at", "aux_task", "retry_count", "streaming", "message_count", "plugin_id", "ended_at", "api_duration", "error", "error_type", "finish_reason", "response_model", "usage", "response_preview", "assistant_content_chars", "assistant_tool_call_count"],
@@ -720,6 +776,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.post_compaction)",
+      "deprecated": false,
       "description": "History compaction committed. Use the live session ID; a previous ID is present only after rotation. Token counts can be absent.",
       "dispatch": "bounded",
       "event_fields": ["session_id", "old_session_id", "kind", "reason", "before_tokens", "after_tokens", "messages_removed"],
@@ -743,6 +800,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.post_curator_run)",
+      "deprecated": false,
       "description": "A curator pass saved both reports. A scheduled attempt alone does not emit this event.",
       "dispatch": "inline",
       "event_fields": ["dry_run"],
@@ -766,6 +824,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.post_gateway_admission)",
+      "deprecated": false,
       "description": "An eligible message has been admitted to its profile, possibly before durable commit.",
       "dispatch": "awaited-bounded",
       "event_fields": ["session_key", "platform", "source_view", "message_id", "text"],
@@ -789,6 +848,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.post_llm_call)",
+      "deprecated": false,
       "description": "A nonempty, uninterrupted reply reaches finalization after transformation with persistence enabled. This is not an API attempt counter.",
       "dispatch": "bounded",
       "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "user_message", "assistant_response", "conversation_history", "review_signals"],
@@ -812,6 +872,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.post_tool_call)",
+      "deprecated": false,
       "description": "A call produced an outcome. Blocked or failed calls can arrive without a start. Use the result transform to change text.",
       "dispatch": "bounded",
       "event_fields": ["tool_name", "args", "task_id", "session_id", "tool_call_id", "turn_id", "api_request_id", "conversation_id", "middleware_trace", "result", "duration_ms", "status", "error_type", "error_message"],
@@ -835,6 +896,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.pre_api_request)",
+      "deprecated": false,
       "description": "A main request has passed request middleware. An execution wrapper can still change what reaches the provider.",
       "dispatch": "bounded",
       "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "api_request_id", "provider", "api_mode", "api_call_count", "started_at", "user_message", "conversation_history", "retry_count", "request_messages", "system_prompt", "message_count", "tool_count", "approx_input_tokens", "request_char_count", "max_tokens", "middleware_trace", "request_preview"],
@@ -858,6 +920,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.pre_approval_request)",
+      "deprecated": false,
       "description": "An approval is being evaluated. Automatic and coalesced decisions need not display a prompt.",
       "dispatch": "inline",
       "event_fields": ["session_key", "surface", "command", "description", "pattern_key", "pattern_keys", "session_id", "turn_id", "tool_call_id", "coalesced", "request_id"],
@@ -881,6 +944,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.pre_auxiliary_call)",
+      "deprecated": false,
       "description": "An auxiliary task such as titling starts a physical attempt. Scheduled work may have no parent turn.",
       "dispatch": "bounded",
       "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "api_request_id", "provider", "api_mode", "api_call_count", "started_at", "aux_task", "retry_count", "streaming", "message_count", "plugin_id", "request_messages", "system_prompt", "tool_count", "approx_input_tokens", "request_char_count", "max_tokens", "request_preview"],
@@ -904,7 +968,8 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.pre_command)",
-      "description": "A recognized slash command reaches canonical dispatch. A directive cannot intercept it. Busy-agent shortcuts may bypass this hook.",
+      "deprecated": false,
+      "description": "A recognized slash command reaches canonical dispatch. Messaging gateway dispatch honors decisions; local CLI surfaces still observe only. Busy-agent shortcuts may bypass this hook.",
       "dispatch": "bounded",
       "event_fields": ["surface", "command", "alias_used", "args_raw", "session_key", "platform"],
       "event_type": "CommandSeen",
@@ -915,9 +980,9 @@
       },
       "parameters": ["CommandSeen"],
       "phase": "Gateway and commands",
-      "reducer": "Ignore returns.",
-      "result_type": "None",
-      "role": "observer",
+      "reducer": "Block wins over handled and rewrite. Handled short-circuits with a reply. Rewrite updates command or raw arguments. Returning `None` or `Allow()` lets dispatch continue unchanged.",
+      "result_type": "Allow | Block | CommandHandled | CommandRewrite | None",
+      "role": "decision",
       "selector": "hooks.pre_command"
     },
     "pre_gateway_dispatch": {
@@ -927,6 +992,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.pre_gateway_dispatch)",
+      "deprecated": false,
       "description": "A message arrives. Messaging ingress can run before sender authorization; do not assume a trusted identity or session.",
       "dispatch": "awaited",
       "event_fields": ["ingress_variant", "source_view", "message_id", "text", "kind", "media_descriptors", "reply_ref"],
@@ -950,6 +1016,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.pre_llm_call)",
+      "deprecated": false,
       "description": "Hermes assembles turn input, not each provider retry. Context accompanies the user message rather than editing the system prompt.",
       "dispatch": "bounded",
       "event_fields": ["session_id", "task_id", "turn_id", "model", "platform", "user_message", "conversation_history", "is_first_turn", "parent_session_id", "sender_id"],
@@ -973,6 +1040,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.pre_tool_call)",
+      "deprecated": false,
       "description": "A proposed call reaches policy evaluation. Each callback sees the proposal, not earlier returned patches.",
       "dispatch": "guard",
       "event_fields": ["tool_name", "args", "task_id", "session_id", "tool_call_id", "turn_id", "api_request_id", "conversation_id", "middleware_trace"],
@@ -996,6 +1064,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.pre_transcription)",
+      "deprecated": false,
       "description": "The speech provider is selected but has not yet run. The recording and provider are fixed.",
       "dispatch": "inline",
       "event_fields": ["provider", "model", "language", "prompt", "source"],
@@ -1019,6 +1088,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.pre_verify)",
+      "deprecated": false,
       "description": "The agent edited code and is about to finish, below the verification nudge limit.",
       "dispatch": "bounded",
       "event_fields": ["session_id", "platform", "model", "coding", "attempt", "final_response", "changed_paths"],
@@ -1042,6 +1112,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.subagent_start)",
+      "deprecated": false,
       "description": "The parent requests a child run after attaching it. Execution and a matching stop are not guaranteed.",
       "dispatch": "inline",
       "event_fields": ["parent_session_id", "parent_turn_id", "child_session_id", "child_role", "parent_subagent_id", "child_subagent_id", "child_goal"],
@@ -1065,6 +1136,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.subagent_stop)",
+      "deprecated": false,
       "description": "The parent finalizes a child result. Tool history summarizes activity rather than exposing a raw trace.",
       "dispatch": "inline",
       "event_fields": ["parent_session_id", "parent_turn_id", "child_session_id", "child_role", "child_summary", "child_status", "tool_call_history", "duration_ms"],
@@ -1088,6 +1160,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.transform_api_error_classification)",
+      "deprecated": false,
       "description": "A failed call needs a recovery classification. Keep provider error details out of logs.",
       "dispatch": "inline",
       "event_fields": ["provider", "model", "status_code", "error_type", "error_code", "message", "body_preview", "approx_tokens", "context_length", "num_messages"],
@@ -1111,6 +1184,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.transform_llm_output)",
+      "deprecated": false,
       "description": "A final reply is ready for persistence or recovery. Only this selector supports `hold_stream=True`.",
       "dispatch": "bounded",
       "event_fields": ["response_text", "session_id", "turn_id", "model", "platform"],
@@ -1134,6 +1208,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.transform_terminal_output)",
+      "deprecated": false,
       "description": "Terminal output has been annotated but not yet truncated.",
       "dispatch": "bounded",
       "event_fields": ["command", "output", "returncode", "env_type", "task_id", "tool_call_id"],
@@ -1157,6 +1232,7 @@
         "placement": "native"
       },
       "binding": "@plugin.on(hooks.transform_tool_result)",
+      "deprecated": false,
       "description": "A result is headed for model context after outcome observers. Early returns can bypass this step.",
       "dispatch": "bounded",
       "event_fields": ["tool_name", "args", "task_id", "session_id", "tool_call_id", "turn_id", "api_request_id", "conversation_id", "result", "duration_ms", "status", "error_type", "error_message"],
@@ -1188,6 +1264,7 @@
         "placement": "native"
       },
       "binding": "@plugin.around(middleware.llm_execution)",
+      "deprecated": false,
       "description": "Wrap a single model attempt, not a turn. A retry receives its own continuation. Native clients stay with the provider.",
       "dispatch": "sync-nested",
       "event_fields": ["task_id", "session_id", "turn_id", "api_request_id", "middleware_trace", "request", "original_request", "platform", "model", "provider", "endpoint_label", "api_mode", "api_call_count"],
@@ -1214,6 +1291,7 @@
         "placement": "native"
       },
       "binding": "@plugin.rewrite(middleware.llm_request)",
+      "deprecated": false,
       "description": "Adjust one model request before attempt accounting and `pre_api_request`. Treat provider-specific options as optional.",
       "dispatch": "sync-chain",
       "event_fields": ["task_id", "session_id", "turn_id", "api_request_id", "middleware_trace", "request", "original_request", "platform", "model", "provider", "endpoint_label", "api_mode", "api_call_count"],
@@ -1237,6 +1315,7 @@
         "placement": "native"
       },
       "binding": "@plugin.around(middleware.tool_execution)",
+      "deprecated": false,
       "description": "Wrap one tool dispatch. The managed route can run authorization inside the continuation; direct calls can run it before entry.",
       "dispatch": "sync-nested",
       "event_fields": ["task_id", "session_id", "turn_id", "api_request_id", "middleware_trace", "tool_name", "args", "original_args", "tool_call_id", "conversation_id", "route"],
@@ -1263,6 +1342,7 @@
         "placement": "native"
       },
       "binding": "@plugin.rewrite(middleware.tool_request)",
+      "deprecated": false,
       "description": "Shape effective arguments before tool checks. Compare `args` with `original_args` to distinguish a prior rewrite from model input.",
       "dispatch": "sync-chain",
       "event_fields": ["task_id", "session_id", "turn_id", "api_request_id", "middleware_trace", "tool_name", "args", "original_args", "tool_call_id", "conversation_id"],

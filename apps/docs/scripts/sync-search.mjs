@@ -82,7 +82,9 @@ if (import.meta.main) {
     console.log(`${locale}: ${new Set(rows.map((o) => o.page_id)).size} pages, ${rows.length} records, ${rows.filter((o) => o.section_id).length} anchored`);
   }
   if (publish) {
-    await publish(index).catch(() => { throw new Error(`Algolia failed to publish ${index.indexName}`); });
+    await publish(index).catch((cause) => {
+      throw new Error(`Algolia failed to publish ${index.indexName}: ${cause.message}`, { cause });
+    });
     console.log('Search published');
   } else {
     console.log('Dry run: no Algolia requests');

@@ -31,27 +31,21 @@ const feeds = {
 };
 export const feedFiles = Object.keys(feeds);
 
-function parseJson(input, schema) {
-  try {
-    return schema.safeParse(JSON.parse(input));
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    return null;
-  }
-}
-
-function readFeed(dir, name, fail) {
+function readFeed(dir, name) {
   const file = path.join(dir, name);
   if (!existsSync(file)) {
-    fail(`api/${name} is missing. Run prepare-catalogs.mjs (extract-skills.py, extract-plugins.py and blueprints).`);
-    return;
+    throw new Error(`api/${name} is missing. Run prepare-catalogs.mjs (extract-skills.py, extract-plugins.py and blueprints).`);
   }
   const input = readFileSync(file, 'utf8');
-  const parsed = parseJson(input, feeds[name]);
-  if (!parsed) return fail(`api/${name} is not valid JSON`);
-  if (parsed.success) return parsed.data;
-  const issue = parsed.error.issues[0];
-  fail(`api/${name} ${issue.path.join('.')}: ${issue.message}`);
+  try {
+    const parsed = feeds[name].safeParse(JSON.parse(input));
+    if (parsed.success) return parsed.data;
+    const issue = parsed.error.issues[0];
+    throw new Error(`api/${name} ${issue.path.join('.')}: ${issue.message}`);
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error(`api/${name} is not valid JSON`, { cause: error });
+    throw error;
+  }
 }
 
 function tally(rows, key, initial = []) {
@@ -59,74 +53,66 @@ function tally(rows, key, initial = []) {
   return Object.fromEntries([...initial, ...Object.keys(groups)].map(name => [name, groups[name]?.length ?? 0]));
 }
 
-function checkSkills(dir, fail) {
-  const skills = readFeed(dir, 'skills.json', fail);
-  const meta = readFeed(dir, 'skills-meta.json', fail);
-  if (!skills || !meta) return;
+function checkSkills(dir) {
+  const skills = readFeed(dir, 'skills.json');
+  const meta = readFeed(dir, 'skills-meta.json');
   if (meta.totalSkills !== skills.length || meta.localSkills + meta.externalSkills !== skills.length) {
-    fail('api/skills-meta.json totalSkills or local/external counts disagree with skills.json');
+    throw new Error('api/skills-meta.json totalSkills or local/external counts disagree with skills.json');
   }
-  if (!isDeepStrictEqual(meta.bySource, tally(skills, 'source'))) fail('api/skills-meta.json bySource disagrees with skills.json');
-  const index = readFeed(dir, 'skills-index.json', fail);
-  if (!index) return;
-  if (index.skill_count !== index.skills.length) fail('api/skills-index.json skill_count disagrees with skills');
-  validateIndex(index, meta, fail);
+  if (!isDeepStrictEqual(meta.bySource, tally(skills, 'source'))) throw new Error('api/skills-meta.json bySource disagrees with skills.json');
+  const index = readFeed(dir, 'skills-index.json');
+  if (index.skill_count !== index.skills.length) throw new Error('api/skills-index.json skill_count disagrees with skills');
+  validateIndex(index, meta);
 }
 
 const indexEntry = z.object({ source: text, identifier: text });
 
-function validateIndex(index, meta, fail) {
-  if (index.skills.length < 1500) fail('skills-index.json contains fewer than 1500 skills');
+function validateIndex(index, meta) {
+  if (index.skills.length < 1500) throw new Error('skills-index.json contains fewer than 1500 skills');
   const invalid = index.skills.findIndex(entry => !indexEntry.safeParse(entry).success);
-  if (invalid !== -1) fail(`skills-index.json entry ${invalid} lacks a source or identifier`);
-  if (Date.now() - Date.parse(index.generated_at) > 26 * 3600000) fail('skills-index.json is older than 26 hours');
+  if (invalid !== -1) throw new Error(`skills-index.json entry ${invalid} lacks a source or identifier`);
+  if (Date.now() - Date.parse(index.generated_at) > 26 * 3600000) throw new Error('skills-index.json is older than 26 hours');
   const external = index.skills.filter(entry => entry.source.toLowerCase() !== 'official').length;
   if (meta.localSkills < 1 || !external || meta.externalSkills !== external || meta.indexSkillCount !== index.skill_count
       || meta.indexGeneratedAt !== index.generated_at) {
-    fail('skills-meta.json does not describe local skills and this unified index');
+    throw new Error('skills-meta.json does not describe local skills and this unified index');
   }
 }
 
-function checkPlugins(dir, fail) {
-  const plugins = readFeed(dir, 'plugins.json', fail);
-  const meta = readFeed(dir, 'plugins-meta.json', fail);
-  const raw = readFeed(dir, 'plugin-catalog.json', fail);
-  if (!plugins) return;
-  if (!plugins.length) fail('api/plugins.json is empty (extract-plugins.py, plugin-catalog/)');
-  if (!meta || !raw) return;
-  if (plugins.length !== meta.total) fail('api/plugins-meta.json total disagrees with plugins.json');
-  if (raw.removed.length !== meta.removedCount) fail('api/plugins-meta.json removedCount disagrees with plugin-catalog.json');
-  if (!isDeepStrictEqual(meta.byTier, tally(plugins, 'tier', tiers))) fail('api/plugins-meta.json byTier disagrees with plugins.json');
-  if (!isDeepStrictEqual(meta.byCategory, tally(plugins, 'category'))) fail('api/plugins-meta.json byCategory disagrees with plugins.json');
+function checkPlugins(dir) {
+  const plugins = readFeed(dir, 'plugins.json');
+  const meta = readFeed(dir, 'plugins-meta.json');
+  const raw = readFeed(dir, 'plugin-catalog.json');
+  if (!plugins.length) throw new Error('api/plugins.json is empty (extract-plugins.py, plugin-catalog/)');
+  if (plugins.length !== meta.total) throw new Error('api/plugins-meta.json total disagrees with plugins.json');
+  if (raw.removed.length !== meta.removedCount) throw new Error('api/plugins-meta.json removedCount disagrees with plugin-catalog.json');
+  if (!isDeepStrictEqual(meta.byTier, tally(plugins, 'tier', tiers))) throw new Error('api/plugins-meta.json byTier disagrees with plugins.json');
+  if (!isDeepStrictEqual(meta.byCategory, tally(plugins, 'category'))) throw new Error('api/plugins-meta.json byCategory disagrees with plugins.json');
   const pins = new Map(raw.entries.map(entry => [entry.name, entry]));
   const seen = new Set();
   for (const { name, repo, sha } of plugins) {
-    if (seen.has(name)) fail(`api/plugins.json has duplicate entries for ${name}`);
+    if (seen.has(name)) throw new Error(`api/plugins.json has duplicate entries for ${name}`);
     const pin = pins.get(name);
     if (!pin || pin.repo.trim() !== repo || pin.sha.trim().toLowerCase() !== sha) {
-      fail(`api/plugin-catalog.json is missing the matching raw catalog entry for '${name}'`);
+      throw new Error(`api/plugin-catalog.json is missing the matching raw catalog entry for '${name}'`);
     }
     seen.add(name);
   }
-  const stars = readFeed(dir, 'plugin-stars.json', fail);
+  const stars = readFeed(dir, 'plugin-stars.json');
   if (!Object.keys(stars.stars).length || meta.starsFetchedAt !== stars.fetched_at) {
-    fail('plugin-stars.json is empty or disagrees with plugins-meta.json');
+    throw new Error('plugin-stars.json is empty or disagrees with plugins-meta.json');
   }
-}
-
-function checkFeeds(dir, fail) {
-  checkSkills(dir, fail);
-  checkPlugins(dir, fail);
-  readFeed(dir, 'automation-blueprints-index.json', fail);
-  const catalog = readFeed(dir, 'model-catalog.json', fail);
-  if (catalog && !Object.keys(catalog.providers).length) fail('api/model-catalog.json has no providers');
 }
 
 export function validateFeeds(dir) {
   for (const file of readdirSync(dir, { withFileTypes: true })) {
     if (!file.isFile() || !feedFiles.includes(file.name)) throw new Error(`Unexpected catalog file: ${file.name}`);
   }
-  checkFeeds(dir, message => { throw new Error(message); });
+  checkSkills(dir);
+  checkPlugins(dir);
+  readFeed(dir, 'automation-blueprints-index.json');
+  const catalog = readFeed(dir, 'model-catalog.json');
+  if (!Object.keys(catalog.providers).length) throw new Error('api/model-catalog.json has no providers');
 }
 
 if (import.meta.main) {

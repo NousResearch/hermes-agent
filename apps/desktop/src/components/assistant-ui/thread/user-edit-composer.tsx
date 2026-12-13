@@ -53,7 +53,7 @@ import { detectTrigger, openDirectiveScope, textBeforeCaret, type TriggerState }
 import { composerTextEntryProps, touchTapFocusHandlers } from '@/app/chat/composer/touch-text-entry'
 import { ComposerTriggerPopover } from '@/app/chat/composer/trigger-popover'
 import { isRedoShortcut, isUndoShortcut } from '@/app/chat/composer/undo-history'
-import { chipTypedUrlOnSpace, linkifyUrls } from '@/app/chat/composer/url-refs'
+import { chipTypedUrlOnSpace, linkifyUrlsIfChips } from '@/app/chat/composer/url-refs'
 import { type DropFailure, dropWarning } from '@/app/chat/hooks/drop-warning'
 import {
   extractDroppedFiles,
@@ -681,7 +681,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     // in front of the chip.
     insertComposerContentsAtCaret(
       event.currentTarget,
-      pathifyRefs(linkifyUrls(pastedText)),
+      pathifyRefs(linkifyUrlsIfChips(pastedText)),
       openDirectiveScope(event.currentTarget)
     )
     syncDraftFromEditor(event.currentTarget)

@@ -851,6 +851,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "background_process_notifications": "concise",
         "streaming": False,
         "timestamps": False,      # message timestamps (CLI labels, TUI rows, desktop transcript)
+        # A pasted or typed link becomes an `@url:` chip: a compact reference the gateway
+        # resolves. False keeps it as the plain text the user pasted, for anyone reading the
+        # URL back or sending it to a skill that wants the literal string. "+ -> Add URL" still
+        # inserts a chip, since that is an explicit request for one. Desktop only.
+        "url_chips": True,
         "timestamp_format": "%H:%M",  # strftime format, e.g. "%b-%d %H:%M"
         "final_response_markdown": "strip",  # render | strip | raw
         # Preserve recent classic-CLI output across Ctrl+L, /redraw and resize clears; disable if an

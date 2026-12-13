@@ -3,8 +3,14 @@
  * same thing the "+ → Add URL" dialog inserts, so it becomes an `@url:`
  * directive: a chip that truncates instead of a wall of URL text, and a
  * reference the gateway resolves.
+ *
+ * `display.url_chips: false` turns the automatic half off: pasting and typing
+ * leave the link as plain text, while the dialog still inserts a chip when the
+ * user asks for one. See store/url-chips.ts.
  */
 import type { KeyboardEvent } from 'react'
+
+import { $urlChips } from '@/store/url-chips'
 
 import { quoteRefValue, REF_RE, refChipElement, replaceBeforeCaret } from './rich-editor'
 import { textBeforeCaret } from './text-utils'
@@ -200,6 +206,13 @@ export const hasHttpUrlHost = (url: string) => {
   }
 }
 
+/** `linkifyUrls`, unless `display.url_chips` is off: then a pasted link stays
+ *  the exact text the user pasted. Every paste path goes through here rather
+ *  than calling `linkifyUrls` directly, so the setting has one home. */
+export function linkifyUrlsIfChips(text: string) {
+  return $urlChips.get() ? linkifyUrls(text) : text
+}
+
 /** Rewrite bare links in `text` as `@url:` directives, leaving links that are
  *  already part of a directive alone. Returns `text` unchanged when there are
  *  none. */
@@ -303,6 +316,12 @@ export function markdownLinkFor(label: string, url: string): string {
  *  whatever punctuation ended it, then the space). Returns whether it ran, so a
  *  keydown handler can fall through on anything else. */
 export function chipTypedUrlOnSpace(event: KeyboardEvent<HTMLDivElement>) {
+  // `display.url_chips: false` means a link is prose to the user, not a
+  // reference to resolve, so there is nothing to commit here.
+  if (!$urlChips.get()) {
+    return false
+  }
+
   if (event.key !== ' ' || event.metaKey || event.ctrlKey || event.altKey) {
     return false
   }

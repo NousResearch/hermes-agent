@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail when a test file fakes macOS without carrying ``@pytest.mark.platforms("macos")``.
 
-The OS lanes are marker-driven: ``.github/workflows/tests-os.yml`` selects the
+The OS lanes are marker-driven: the marked-OS lane selects the
 files the macOS job imports via ``scripts/ci/list_os_marked_tests.py platforms("macos")``
 and then runs ``-m platforms("macos")``. A file whose tests only pass because they make
 the interpreter believe it is on macOS (``is_macos`` patched to ``True``,

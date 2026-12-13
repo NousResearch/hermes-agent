@@ -8,12 +8,14 @@
  * about which combinations CI can drive. Every combination is dispatched to
  * its OS's run workflow, and THAT workflow natively skips the method pairs
  * its driver cannot run yet -- capability knowledge lives next to each
- * driver (install-e2e-run.yml for linux, install-e2e-macos-run.yml,
- * and install-e2e-windows-run.yml). Correctness here is enforced by the type
+ * driver (separate run workflows for linux, macOS and windows; the
+ * install-e2e GitHub workflow family that drove them is retired on this
+ * fork). Correctness here is enforced by the type
  * unions below (checked via `tsc --checkJs`), not by runtime validation --
  * anything the types can't catch is self-evident on the next CI run.
  *
- * Used by .github/workflows/install-e2e.yml, which runs it with the picked
+ * Consumed by tests/install/e2e-assets/bundle-plan.mjs, and historically by
+ * the retired install-e2e workflow, which ran it with the picked
  * release tags (annotated at pick time with what each tag's tree ships):
  *
  *   node scripts/sandbox/generate-e2e-matrix.mjs \
@@ -72,7 +74,7 @@ import { fileURLToPath } from 'node:url';
  *
  * @typedef {{ref: string, desktop: boolean}} TagAnnotation
  *   A picked release tag plus what its own tree ships (annotated by
- *   pick-releases in install-e2e.yml).
+ *   the retired install-e2e workflow's pick-releases step).
  *
  * @typedef {'HEAD' | 'NEXT'} UpdateTarget
  *   HEAD is the commit under test. NEXT is not a git ref: the drivers mint

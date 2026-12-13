@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fail when a PR-infographic image is tracked in git.
 
-Run by the ``Reject committed PR-infographic images`` step of
-``.github/workflows/repo-guards.yml``. PR infographics are rendered to an image-provider URL and
+Run through ``scripts/ci/local_step.sh`` (``just check-repo-guards``), the local runner for the
+infographic step of the retired repo-guards lane. PR infographics are rendered to an image-provider URL and
 embedded in the PR *description*; the binary never belongs in git history. This leaked twice
 (#48261, #54564) and ``.gitignore`` cannot stop ``git add -f`` or a differently-spelled
 directory (#70552), so this check, not an ignore rule, enforces the policy.

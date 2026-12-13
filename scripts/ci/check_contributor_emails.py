@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fail when a commit since the merge base with origin/main has an unmapped author email.
 
-Run by the ``Check for unmapped contributor emails`` step of
-``.github/workflows/repo-guards.yml``. An email is mapped if it has a file in
+Run through ``scripts/ci/local_step.sh`` (``just check-repo-guards``), the local runner for the
+contributor-email step of the retired repo-guards lane. An email is mapped if it has a file in
 ``contributors/emails/`` (one file per email, conflict-free) or an entry in the frozen legacy
 AUTHOR_MAP in ``scripts/releases/authors_legacy.py``. Maintainer, bot and GitHub id+login
 noreply emails are skipped. Writes the ``contributor-check`` review status

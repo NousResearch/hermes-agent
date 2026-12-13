@@ -1,7 +1,6 @@
 """Host-binary gates for tests that drive an external tool in a full-suite lane.
 
-Doctrine (see ``tests/ci/test_e2e_tmux_required.py`` and
-``.github/workflows/tests.yml``): a skip is green over zero coverage. On a
+Doctrine (see ``tests/ci/test_e2e_tmux_required.py``): a skip is green over zero coverage. On a
 developer box a missing binary may skip, but in a CI run it must fail — every
 CI full-suite lane (the GitHub ``test`` job, Woodpecker ``nmm-suite``)
 promises to run the tests that call this, and each commits to the binaries

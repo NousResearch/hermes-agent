@@ -1,5 +1,10 @@
 # Install and Update E2E Tests
 
+> **Retirement note.** This document describes the GitHub Actions install-e2e
+> system as upstream runs it. This fork retired GitHub Actions (Woodpecker-only,
+> card t_f19ab9cf): the workflow files named below do not exist on this fork's
+> `main`, and the drivers under `tests/install/` run only when invoked manually.
+
 These tests answer one question: can a user on a released version get to this commit?
 
 Each leg installs a released version and updates it through the real user
@@ -13,8 +18,8 @@ or headless proxy for a native GUI flow.
 The test family has four layers. Each layer has one job.
 
 1. `scripts/sandbox/generate-e2e-matrix.mjs` declares the support matrix. It lists every {os, install-method, update-method} pair. It expands the pairs against the sampled release tags. It knows nothing about which pairs CI can run.
-2. `.github/workflows/install-e2e.yml` is the primary workflow. It picks the release tags, runs the generator, and fans out one matrix job per OS. It also writes the plan chart and the result chart on the run summary.
-3. The run workflows own the capability knowledge. `install-e2e-run.yml` serves linux. `install-e2e-windows-run.yml` serves windows. `install-e2e-macos-run.yml` selects either the shared script driver or the macOS GUI driver. Job-level `if:` gates select the supported pairs. All other pairs skip natively and show as grey.
+2. `.github/workflows/install-e2e.yml` (retired on this fork) is the primary workflow. It picks the release tags, runs the generator, and fans out one matrix job per OS. It also writes the plan chart and the result chart on the run summary.
+3. The run workflows own the capability knowledge (all retired on this fork). `install-e2e-run.yml` serves linux. `install-e2e-windows-run.yml` serves windows. `install-e2e-macos-run.yml` selects either the shared script driver or the macOS GUI driver. Job-level `if:` gates select the supported pairs. All other pairs skip natively and show as grey.
 4. The drivers do the work. `tests/install/installer-script-e2e.sh` handles POSIX script installs, `tests/install/macos-desktop-e2e.sh` handles macOS dmg installs, and `tests/install/windows-e2e.ps1` handles Windows installs. Install and update methods are separate axes, subject to each workflow's capability gates.
 
 To declare a new method, edit the generator. To implement a method, flip the gate in the run workflow and extend a driver.
@@ -97,7 +102,7 @@ preserves unrelated settings, including the controlled update feed.
 ## Post-build artifact smoke
 
 `desktop-bundled-release.yml` calls `desktop-bundle-smoke.yml` on fresh native
-Windows and macOS runners. It downloads the admitted commit's receipt-bound
+Windows and macOS runners (both retired on this fork). It downloads the admitted commit's receipt-bound
 bytes through the public archive and installs the actual artifact before chat:
 
 | Native target | Independently installed formats |
@@ -169,11 +174,12 @@ The result chart on the run summary shows each leg as passed, failed, or skipped
 
 The matrix never runs on pull requests or pushes to main: one leg installs real toolchains and takes more than 10 minutes. The triggers are:
 
-- A reusable workflow call from Stable Release (`route=all`, for both stable claims and daily canary runs; `stable-release.yml`'s `track-canary-red` job keeps one `install-e2e-red` issue in step with the latest `Canary release` run).
-- An on-demand manual dispatch of `.github/workflows/canary-e2e.yml` for a single commit SHA without cutting a canary tag.
+- A reusable workflow call from Stable Release (`route=all`, for both stable claims and daily canary runs; `stable-release.yml`'s `track-canary-red` job keeps one `install-e2e-red` issue in step with the latest `Canary release` run). Both workflows are retired on this fork.
+- An on-demand manual dispatch of `.github/workflows/canary-e2e.yml` (retired on this fork) for a single commit SHA without cutting a canary tag.
 - Manual dispatch. You can select the route and the tag count:
 
 ```
+# upstream dispatch; the workflow is retired on this fork (drivers run manually)
 gh workflow run install-e2e.yml --ref <branch> -f route=all -f tag-count=2
 ```
 

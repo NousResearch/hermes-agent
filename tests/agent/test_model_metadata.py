@@ -2016,6 +2016,20 @@ class TestOpenRouterRoutingVariantContextLength:
         assert variant_ctx != DEFAULT_CONTEXT_LENGTHS.get("grok")
         assert get_model_context_length("thinkingmachines/inkling:free", provider="openrouter") == 64_000
 
+    @patch("agent.model_metadata.get_cached_context_length", return_value=None)
+    @patch("agent.models_dev.lookup_models_dev_context", return_value=None)
+    @patch("agent.model_metadata.fetch_model_metadata")
+    def test_preset_matches_base_and_preserves_real_sku(
+        self, mock_fetch, mock_models_dev, mock_cache
+    ):
+        mock_fetch.return_value = self._CATALOG
+        assert get_model_context_length("x-ai/grok-4.6@preset/fable-google", provider="openrouter") == 2_000_000
+        assert get_model_context_length("x-ai/grok-4.6:nitro@preset/fable-google", provider="openrouter") == 2_000_000
+        assert get_model_context_length("thinkingmachines/inkling:free@preset/fable-google", provider="openrouter") == 64_000
+        # Bare and malformed presets do not match catalog entries.
+        assert get_model_context_length("@preset/fable-google", provider="openrouter") != 2_000_000
+        assert get_model_context_length("x-ai/grok-4.6@preset/a/b", provider="openrouter") != 2_000_000
+
 
 def test_endpoint_pricing_already_per_million_is_not_inflated():
     """#112018 / #34256 / #79174: a /models catalog quoting USD per 1M tokens (with or without an explicit

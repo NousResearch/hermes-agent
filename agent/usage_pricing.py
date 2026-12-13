@@ -9,6 +9,7 @@ from typing import Any, Dict, Literal, Optional
 
 from agent.model_metadata import fetch_endpoint_model_metadata, fetch_model_metadata, strip_codex_context_variant_suffix
 from agent.reasoning_effort import GPT62_MODEL_IDS
+from hermes_constants import openrouter_preset_base
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
 
 logger = logging.getLogger(__name__)
@@ -567,8 +568,19 @@ def _anthropic_fast_mode_entry(model: str) -> Optional[PricingEntry]:
 
 
 def _openrouter_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
+    metadata = fetch_model_metadata()
+    model_id = route.model
+    # Explicit `<model>@preset/<slug>` suffixes never appear in OpenRouter's public
+    # /models catalog, so fall back to the underlying catalog model (preserving real
+    # SKUs like `:batch` or `:free`). Bare `@preset/<slug>` and routing variants
+    # (`:nitro`/`:floor`/`:exacto`/`:online`) intentionally fail closed here because
+    # they can route to a different model, service tier, or paid plugin.
+    if model_id not in metadata:
+        preset_base = openrouter_preset_base(model_id)
+        if preset_base is not None:
+            model_id = preset_base
     return _pricing_entry_from_metadata(
-        fetch_model_metadata(), route.model,
+        metadata, model_id,
         source_url="https://openrouter.ai/docs/api/api-reference/models/get-models",
         pricing_version="openrouter-models-api",
     )

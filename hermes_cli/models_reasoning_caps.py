@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from hermes_constants import openrouter_catalog_base
+
 
 logger = logging.getLogger("hermes_cli.models")
 
@@ -303,7 +305,13 @@ def openrouter_model_reasoning_capabilities(
 ) -> Optional[dict[str, Any]]:
     """Live-catalog reasoning capabilities for an OpenRouter model (tri-state, see module doc).
     CACHE-ONLY by default — safe on per-request hot paths (never blocks on HTTP)."""
-    return _model_caps(_OPENROUTER_CAPS, model_id, timeout=timeout, allow_fetch=allow_fetch)
+    caps = _model_caps(_OPENROUTER_CAPS, model_id, timeout=timeout, allow_fetch=allow_fetch)
+    if caps is not None:
+        return caps
+    base = openrouter_catalog_base(str(model_id or "").strip())
+    if base is not None:
+        return _model_caps(_OPENROUTER_CAPS, base, timeout=timeout, allow_fetch=False)
+    return None
 
 
 def nous_model_reasoning_capabilities(

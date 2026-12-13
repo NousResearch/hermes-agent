@@ -1688,6 +1688,60 @@ def openrouter_variant_base(model_id: str) -> str | None:
     return None
 
 
+OPENROUTER_PRESET_MARKER = "@preset/"
+_OPENROUTER_PRESET_SLUG_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
+
+
+def openrouter_preset_base(model_id: str) -> str | None:
+    """Return the base model id when ``model_id`` carries an explicit OpenRouter
+    preset suffix (``<model>@preset/<slug>`` → ``<model>``), else ``None``.
+
+    Matches the validation grammar in :func:`hermes_cli.models_validate._parse_openrouter_preset`:
+    exact lowercase ``@preset/`` marker appearing once, non-empty base model, and a
+    URL-safe slug matching ``[A-Za-z0-9._~-]+``. Bare presets (``@preset/<slug>``)
+    and malformed preset ids return ``None`` so callers fail closed instead of
+    guessing an underlying model.
+
+    >>> openrouter_preset_base("anthropic/claude-fable-5.2@preset/fable-google")
+    'anthropic/claude-fable-5.2'
+    >>> openrouter_preset_base("@preset/fable-google") is None
+    True
+    >>> openrouter_preset_base("anthropic/claude-fable-5.2@preset/a/b") is None
+    True
+    """
+    raw = (model_id or "").strip()
+    if OPENROUTER_PRESET_MARKER not in raw or raw.count(OPENROUTER_PRESET_MARKER) != 1:
+        return None
+    base, slug = raw.split(OPENROUTER_PRESET_MARKER, 1)
+    if not base or base != base.strip() or _OPENROUTER_PRESET_SLUG_RE.fullmatch(slug) is None:
+        return None
+    return base
+
+
+def openrouter_catalog_base(model_id: str) -> str | None:
+    """Return the catalog base model id after stripping OpenRouter request-time
+    modifiers (explicit ``<model>@preset/<slug>`` and/or recognized routing variants
+    ``:nitro`` / ``:floor`` / ``:exacto`` / ``:online``), or ``None`` if unchanged.
+
+    Intended for context-window and capability lookups where the underlying catalog
+    model is unchanged. Pricing lookups must NOT strip routing variants because
+    ``:nitro`` / ``:floor`` / ``:online`` can change served-tier pricing or add
+    web-search fees; pricing uses :func:`openrouter_preset_base` directly.
+    """
+    raw = (model_id or "").strip()
+    if not raw:
+        return None
+    candidate = raw
+    if OPENROUTER_PRESET_MARKER in candidate:
+        preset_base = openrouter_preset_base(candidate)
+        if preset_base is None:
+            return None
+        candidate = preset_base
+    while (stripped := openrouter_variant_base(candidate)) is not None:
+        candidate = stripped
+    return candidate if candidate != raw else None
+
+
 AI_GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh/v1"
 
 

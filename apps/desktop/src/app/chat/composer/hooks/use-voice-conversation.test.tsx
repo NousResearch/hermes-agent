@@ -456,6 +456,10 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     // Specs share module state (isolate: false): close any span another file's call left open,
     // or its never-ended audio overlaps every later echo window.
     endAudibleSpeech()
+    // clearAllMocks keeps queued *Once implementations; a case that never consumed its
+    // playback stub must not hand it to the next (shuffled) case.
+    playSpeechTextMock.mockReset().mockImplementation(async () => true)
+    startSpeechStreamMock.mockReset().mockImplementation(async () => null)
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date'] })
     clock += 3_600_000
     vi.setSystemTime(clock)

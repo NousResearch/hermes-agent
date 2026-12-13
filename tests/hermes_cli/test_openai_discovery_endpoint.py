@@ -151,3 +151,28 @@ class TestRegionalCatalogFiltering:
         ):
             ids = models_mod.provider_model_ids("openai-api", force_refresh=True)
         assert ids == self._RAW_DUMP
+
+
+@pytest.mark.parametrize("provider", ["openai", "openai-api"])
+@pytest.mark.parametrize("base", ["https://api.openai.com/v1", "https://eu.api.openai.com/v1"])
+@pytest.mark.parametrize("advertised", [False, True])
+def test_official_openai_picker_requires_live_discovery_for_astra63(monkeypatch, provider, base, advertised):
+    model = "gpt-6.3-astra"
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", base)
+    curated = models_mod.static_catalog(provider)
+    assert model not in curated
+    live = [curated[0], "text-embedding-ada-002", "gpt-6.3-astra-900k",
+            "gpt-6.3-astra-healthcare", *([model] if advertised else [])]
+    with mock_patch.object(models_mod, "fetch_api_models", return_value=live):
+        ids = models_mod.provider_model_ids(provider, force_refresh=True)
+    assert ids == [curated[0], *([model] if advertised else [])]
+
+
+@pytest.mark.parametrize("provider", ["openai", "openai-api"])
+def test_custom_openai_proxy_retains_astra63_variants(monkeypatch, provider):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.corp.test/v1")
+    live = ["gpt-6.3-astra", "gpt-6.3-astra-900k", "gpt-6.3-astra-healthcare"]
+    with mock_patch.object(models_mod, "fetch_api_models", return_value=live):
+        assert models_mod.provider_model_ids(provider, force_refresh=True) == live

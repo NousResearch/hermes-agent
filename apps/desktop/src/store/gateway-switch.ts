@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import { bumpGatewaySwitchEpoch } from '@/api/client'
 import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import { resetLiveRuntimeTracking } from '@/app/contrib/hooks/use-background-sync'
 import { resetSidebarBatchCapability } from '@/hermes'
@@ -98,6 +99,24 @@ export function registerGatewaySwitchLifecycle(lifecycle: GatewaySwitchLifecycle
   }
 }
 
+const gatewayScopedResets = new Map<string, () => void>()
+
+/**
+ * Self-declare gateway-scoped cleanup without editing this file. `id` is the
+ * ownership slot: registering again replaces the handler (HMR re-evaluation is
+ * idempotent), and the disposer only removes the handler it registered, never a
+ * newer one under the same id.
+ */
+export function registerGatewayScopedReset(id: string, reset: () => void): () => void {
+  gatewayScopedResets.set(id, reset)
+
+  return () => {
+    if (gatewayScopedResets.get(id) === reset) {
+      gatewayScopedResets.delete(id)
+    }
+  }
+}
+
 /**
  * Commit point of a connection-mode apply: raise the barrier and sever every
  * binding to the outgoing backend in ONE synchronous step, BEFORE the next
@@ -109,6 +128,10 @@ export function registerGatewaySwitchLifecycle(lifecycle: GatewaySwitchLifecycle
 export function beginGatewaySwitch(): GatewaySwitchToken {
   const token = ++latestSwitchToken
   let wipeStarted = false
+
+  // A GET already in flight belongs to the outgoing gateway; fence it so it
+  // cannot coalesce with one made after this point.
+  bumpGatewaySwitchEpoch()
 
   $gatewaySwitching.set(true)
 
@@ -319,4 +342,11 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // PR and Linear issue link previews hold another gateway's answers (private ones included): drop them.
   resetGithubPrPreviews()
   resetLinearIssuePreviews()
+  for (const reset of [...gatewayScopedResets.values()]) {
+    try {
+      reset()
+    } catch (error) {
+      console.error('[gateway-switch] registered reset handler failed:', error)
+    }
+  }
 }

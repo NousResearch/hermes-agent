@@ -30,6 +30,10 @@ on:
         description: Python changed. A frontend-only PR runs just the code-health ratchet (TS).
         type: boolean
         default: true
+      frontend:
+        description: Frontend changed. A frontend-only push still runs the desktop design tokens.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -41,8 +45,9 @@ concurrency:
 jobs:
   lint:
     name: Python lints
-    # A frontend-only push has nothing to check here (the ratchet is PR-only).
-    if: inputs.python || inputs.event_name == 'pull_request'
+    # A frontend-only push still runs the desktop design-token/stability guard; every other check
+    # here is Python-only or PR-only.
+    if: inputs.python || inputs.frontend || inputs.event_name == 'pull_request'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
     steps:

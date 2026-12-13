@@ -72,13 +72,20 @@ export default defineConfig(
             }
           ],
           'hermes-desktop/no-atom-mirrored-ref': 'error',
-          'hermes-desktop/no-inline-render': 'error'
+          'hermes-desktop/no-inline-render': 'error',
+          'hermes-desktop/no-new-classic-shell-branch': 'error'
         }
       },
       {
         files: ['src/**/*.test.{ts,tsx}'],
         rules: {
           'no-restricted-properties': 'off'
+        }
+      },
+      {
+        files: ['src/**/*.test.{ts,tsx}', 'src/**/*.spec.{ts,tsx}', 'src/test/**', 'src/**/__tests__/**'],
+        rules: {
+          'hermes-desktop/no-new-classic-shell-branch': 'off'
         }
       },
       {

@@ -2,6 +2,7 @@
 reads, classic CSS, tokens/ and exempted declarations are not; the ratchet only goes down."""
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -423,3 +424,139 @@ def test_tailwind_has_variants_are_flagged_outside_comments():
     tsx = "// group-has-[x]:hidden is banned\nconst c = 'flex group-has-[[data-open]]:hidden'\n"
     found = GUARD.tailwind_has_variant_findings("app/chat/x.tsx", tsx)
     assert [(f.line, f.kind) for f in found] == [(2, "editor-ancestor-has")]
+
+
+# ── CSS stability guardrails ─────────────────────────────────────────────────────────────────
+
+def _css(tmp_path, rel: str, css: str) -> Path:
+    path = tmp_path / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(css, encoding="utf-8")
+    return path
+
+
+STABILITY_OFFENDERS = [
+    ("css-important", ".x { display: block !important; }"),
+    ("css-nested-has", ".x:not(:has(.y)) { margin: 0; }"),
+    ("css-nested-has", ":root:has(.modal) { overflow: hidden; }"),
+    ("css-nested-has", ":root[data-shell='portal']:has(.modal) { overflow: hidden; }"),
+    ("css-utility-sniff", ".x[class~='border-0'] { border: 0; }"),
+    ("css-utility-sniff", ".x[class*='rounded-'] { border-radius: 0; }"),
+    ("css-raw-z-index", ".x { z-index: 10; }"),
+]
+
+
+@pytest.mark.parametrize(("kind", "css"), STABILITY_OFFENDERS, ids=[kind for kind, _css in STABILITY_OFFENDERS])
+def test_stability_guardrails_flag_browser_work_footguns(tmp_path, kind, css):
+    _css(tmp_path, "app/redesign/portal-shell.css", css)
+    assert [f.kind for f in GUARD.stability_findings(tmp_path)] == [kind]
+
+
+@pytest.mark.parametrize(
+    "css",
+    [
+        # A :has() anchored on a small subject (not root, not nested) only restyles that subject.
+        ".x:has(.y) { margin: 0; }",
+        ":root[data-shell='portal'] .x:has(.y) { margin: 0; }",
+        ".x { z-index: 1; }",
+        ".x { z-index: var(--z-modal); }",
+        ".x { z-index: -1; }",
+        ".x[class='border-0'] { border: 0; }",
+        ".x { display: block; }",
+    ],
+)
+def test_stability_guardrails_accept_scoped_and_tokenized_forms(tmp_path, css):
+    _css(tmp_path, "app/redesign/portal-shell.css", css)
+    assert GUARD.stability_findings(tmp_path) == []
+
+
+def test_stability_guardrails_judge_classic_stylesheets_but_not_tokens(tmp_path):
+    _css(tmp_path, "components/ui/tooltip.css", ".x { display: block !important; }")
+    _css(tmp_path, "app/redesign/tokens/raw.css", ".x { display: block !important; }")
+    [finding] = GUARD.stability_findings(tmp_path)
+    assert (finding.file, finding.kind) == ("components/ui/tooltip.css", "css-important")
+
+
+def test_stability_exemptions_cover_rules_and_declarations(tmp_path):
+    css = """
+/* css-stability-exempt: vendor rule kept whole */
+.x { display: block !important; z-index: 10; }
+.y {
+  /* css-stability-exempt: legacy stacking */
+  z-index: 10;
+  display: block !important; /* css-stability-exempt: intentional */
+}
+/* css-stability-exempt: classic :has */
+.z:not(:has(.y)) { margin: 0; }
+.w { z-index: 10; }
+"""
+    _css(tmp_path, "components/ui/tooltip.css", css)
+    [finding] = GUARD.stability_findings(tmp_path)
+    assert (finding.kind, finding.line) == ("css-raw-z-index", 11)
+
+
+def test_a_token_exempt_declaration_is_not_also_a_raw_z_index(tmp_path):
+    # portal-page-header.css:520 pins its bar with `token-exempt`; the stability guard must not
+    # report the same declaration a second time.
+    css = ".x {\n  /* token-exempt: pins above scrolling catalog cards */\n  z-index: 20;\n}\n"
+    _css(tmp_path, "app/redesign/portal-page-header.css", css)
+    assert GUARD.stability_findings(tmp_path) == []
+
+
+def test_unclassified_css_fails_unlisted_ungated_stylesheets(tmp_path, monkeypatch):
+    monkeypatch.setattr(GUARD, "_SHARED_UNJUDGED_CSS", frozenset({"components/ui/sheet.css"}))
+    _css(tmp_path, "app/redesign/portal-shell.css", ".x { color: red; }")  # redesign-only
+    _css(tmp_path, "app/chat/stage.css", ".x { color: red; }")  # redesign-only
+    _css(tmp_path, "components/legacy.css", ":root[data-shell='portal'] .x { color: red; }")
+    _css(tmp_path, "components/ui/sheet.css", ".x { color: red; }")
+    _css(tmp_path, "app/new/thing.css", ".x { color: red; }")
+    unclassified, stale = GUARD.unclassified_css(tmp_path)
+    assert [(f.file, f.kind) for f in unclassified] == [("app/new/thing.css", "unclassified-css")]
+    assert stale == []
+
+
+def test_stale_shared_css_entries_are_reported_after_delete_or_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        GUARD, "_SHARED_UNJUDGED_CSS", frozenset({"components/ui/sheet.css", "gone.css", "now-gated.css"})
+    )
+    _css(tmp_path, "components/ui/sheet.css", ".x { color: red; }")
+    _css(tmp_path, "now-gated.css", ":root[data-shell='portal'] .x { color: red; }")
+    unclassified, stale = GUARD.unclassified_css(tmp_path)
+    assert unclassified == []
+    assert stale == ["gone.css", "now-gated.css"]
+
+
+def _bare_tree(tmp_path, monkeypatch) -> tuple[Path, Path]:
+    src = tmp_path / "src"
+    _css(src, "app/redesign/tokens/space.css", ":root[data-shell='portal'] { --portal-gap: 1rem; }\n")
+    _css(src, "app/redesign/portal-shell.css", ".x { display: block !important; }\n")
+    design = tmp_path / "DESIGN.md"
+    design.write_text(f"intro\n{GUARD.DOCS_BEGIN}\n\n{GUARD.DOCS_END}\noutro\n", encoding="utf-8")
+    for attr, value in {
+        "SRC": src,
+        "DESIGN_MD": design,
+        "BASELINE": tmp_path / "design.json",
+        "STABILITY_BASELINE": tmp_path / "stability.json",
+    }.items():
+        monkeypatch.setattr(GUARD, attr, value)
+    return src, tmp_path / "stability.json"
+
+
+def test_stability_baseline_ratchets_each_file_and_new_files_start_at_zero(tmp_path, monkeypatch):
+    src, baseline = _bare_tree(tmp_path, monkeypatch)
+    rc, out = GUARD.run_check(write_stability_baseline=True, write_docs=True)
+    assert rc == 0, out
+    assert json.loads(baseline.read_text(encoding="utf-8")) == {"files": {"app/redesign/portal-shell.css": 1}}
+
+    rc, out = GUARD.run_check()
+    assert rc == 0, out
+
+    _css(src, "app/redesign/portal-shell.css", ".x { display: block; }\n")
+    rc, out = GUARD.run_check()
+    assert rc == 0, out
+    assert "lock it in with --write-stability-baseline" in out
+
+    _css(src, "app/redesign/portal-pages.css", ".y { display: grid !important; }\n")
+    rc, out = GUARD.run_check()
+    assert rc == 1
+    assert "app/redesign/portal-pages.css: 1 CSS-stability findings, baseline 0" in out

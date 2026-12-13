@@ -5678,6 +5678,7 @@ export interface CanonicalCorrectionParams {
 /** ``session.steer`` / ``session.redirect``: the correction verdict, or ``{voice_stopped: true}`` when the busy-time text was a bare stop phrase that ended the LOCAL voice chat. */
 export type CanonicalCorrectionResult = CanonicalCorrectionAck | CanonicalVoiceStopped
 export interface CanonicalCorrectionAck {
+  correction_id?: string | null
   status: 'queued' | 'redirected' | 'rejected'
   text: string
   execution_generation: number
@@ -6629,6 +6630,9 @@ export interface SessionControlUpdatePayload {
 export interface BillingStepUpVerificationPayload {
   verification_url: string
   user_code: string
+}
+export interface CorrectionAppliedPayload {
+  correction_ids: string[]
 }
 /** ``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``. */
 export interface SideAgentCompletePayload {
@@ -7886,6 +7890,8 @@ export interface BackendGatewayEventMap {
   'connection.request': ConnectionRequestPayload
   /** One transition or the settlement of an open connection operation. */
   'connection.update': ConnectionUpdatePayload
+  /** Corrections added to the live conversation at a checkpoint; not a provider acknowledgement. */
+  'correction.applied': CorrectionAppliedPayload
   /** cron/jobs.json moved; refetch the cron list. */
   'cron.changed': ChangeSignalPayload
   /** The install ended (0 ok, -1 cancelled, -2 no sudo: the command to run by hand was streamed). */
@@ -8039,6 +8045,7 @@ export const GATEWAY_EVENT_TYPES = [
   'btw.complete',
   'connection.request',
   'connection.update',
+  'correction.applied',
   'cron.changed',
   'display.install.done',
   'display.install.log',

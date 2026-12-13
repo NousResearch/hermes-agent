@@ -162,10 +162,11 @@ describe('ComposerControls shortcut tooltips', () => {
     expect((screen.getByLabelText('Send') as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('shows Stop only when the composer is empty mid-turn', async () => {
+  it('never advertises Enter as a Stop shortcut', async () => {
     renderControls({ busy: true, busyAction: 'stop', canSubmit: true, hasComposerPayload: false })
 
-    await expectShortcutTooltip('Stop', '↵')
+    fireEvent.pointerMove(screen.getByLabelText('Stop'), { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Stop')
   })
 
   it('answers a waiting classic setup card with Send and offers no Queue', () => {

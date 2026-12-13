@@ -1,5 +1,16 @@
 /** The simplified composer's copy contract (HADESK-378), kept out of the line-capped `types.ts`. */
 export interface PortalComposerCopy {
+  followUp: {
+    group: string
+    steer: string
+    queue: string
+    aside: string
+    interrupt: string
+    interruptHint: string
+    queueHint: string
+    pending: string
+    applied: string
+  }
   messageHermes: string
   /** The rotating starter lines, each rendered with this chat's agent display name. */
   portalPlaceholders: readonly ((agent: string) => string)[]

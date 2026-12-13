@@ -13,7 +13,7 @@ import type { AppendMessage, ThreadMessage } from '@assistant-ui/react'
 import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 
 import { agentOnlyNoteFor } from '@/app/chat/composer/contrib'
-import type { ClientSessionState, ImageAttachResponse } from '@/app/types'
+import type { ClientSessionState, ImageAttachResponse, SessionRedirectResponse } from '@/app/types'
 import { unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
 import { PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import {
@@ -755,16 +755,37 @@ function sealKeepingRunningTools(messages: ChatMessage[], streamId: null | strin
 
 /** An accepted correction's reserved bubble becomes the arrival boundary: the
  *  output already on screen stays above it, everything after streams below. */
-export function sealAcceptedCorrection<State extends LiveStreamState>(
-  state: State,
+export function sealAcceptedCorrection(
+  state: ClientSessionState,
   messageId: string | undefined,
-  { keepRunningTools = false } = {}
-): State {
+  mode: 'interrupt' | 'steer',
+  result: SessionRedirectResponse
+): ClientSessionState {
   const index = state.messages.findIndex(candidate => candidate.id === messageId)
 
-  // A newer reply may precede this ACK; it already owns its boundary.
-  if (index < 0 || !state.streamId || state.messages.slice(index + 1).some(row => row.role === 'assistant')) {
+  if (index < 0) {
     return state
+  }
+
+  const messages = state.messages.slice()
+  const keepRunningTools = mode === 'steer'
+  const queued = !keepRunningTools && result.status === 'queued'
+
+  messages[index] = {
+    ...messages[index],
+    followUp: queued ? 'queue' : keepRunningTools ? 'steer' : 'redirect',
+    ...correctionReceipt(state, result.correction_id)
+  }
+
+  if (queued) {
+    messages.push(...messages.splice(index, 1))
+
+    return { ...state, messages }
+  }
+
+  // A newer reply may precede this ACK; it already owns its boundary.
+  if (!state.streamId || messages.slice(index + 1).some(row => row.role === 'assistant')) {
+    return { ...state, messages }
   }
 
   const sealed = sealLiveStream(
@@ -772,7 +793,11 @@ export function sealAcceptedCorrection<State extends LiveStreamState>(
     { keepRunningTools }
   )
 
-  return { ...sealed, messages: [...sealed.messages, state.messages[index]] }
+  return { ...sealed, messages: [...sealed.messages, messages[index]] }
+}
+
+export function correctionReceipt(state: ClientSessionState, correctionId?: string): Pick<ChatMessage, 'correctionId' | 'applied'> {
+  return correctionId ? { correctionId, ...(state.recentCorrections?.includes(correctionId) && { applied: true }) } : {}
 }
 
 // ---------------------------------------------------------------------------

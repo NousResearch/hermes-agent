@@ -409,13 +409,8 @@ export function useComposerSubmit({
 
   // Returns false when the submit was refused and must not refocus the input.
   const submitWhileBusy = (text: string, payloadPresent: boolean, blockingPrompt: boolean) => {
-    // Slash commands should execute immediately even while the agent is
-    // busy — they're client-side operations (/yolo, /skin, /new, /help,
-    // etc.) or self-contained gateway RPCs (/status, /compress).  onSubmit
-    // routes them to executeSlashCommand, which has its own per-command
-    // busy guard for commands that genuinely need an idle session (skill
-    // /send directives).  Queuing them would make every slash command wait
-    // for the current turn to finish, which is how the TUI never behaves.
+    // executeSlashCommand owns the per-command busy guard. Like the TUI,
+    // dispatch immediately rather than queuing even a /status or /btw.
     if (isSlashCommandText(text)) {
       if (attachments.length) {
         // Slash commands cannot ride alongside attachments — warn the user
@@ -473,23 +468,9 @@ export function useComposerSubmit({
   // 'answered': the draft was a parked card's answer. 'yielded': a card closed for it, so it runs as
   // the next turn.
   const answerParkedCardWithDraft = (text: string, payloadPresent: boolean): 'answered' | 'yielded' | null => {
-    // A card parked on this session owns the turn: the agent is blocked inside
-    // its tool batch, so a steer or queued follow-up would sit undelivered until
-    // the card's own timeout. Plain text answers the card instead (a clarify
-    // takes it as its next question's answer) and is not sent again.
-    //
-    // A slash command or attachments cannot be an answer: the card is skipped
-    // and the draft routes normally. An onboarding setup card the message
-    // moves past instead closes as unanswered and its turn ends there, so the
-    // message runs as the next turn. The skip is fire-and-forget, not awaited:
-    // it clears the card synchronously and both RPCs ride the same socket in
-    // call order, so the gateway resolves the clarify before it sees the
-    // follow-up. Awaiting first would leave the draft live for a tick, long
-    // enough for a second Enter to send it twice.
-    //
-    // /btw and /bg run beside the turn (snapshot / separate session) and touch
-    // no parked card. With attachments the draft isn't routed as a slash
-    // command, so it falls back to the ordinary-message behavior.
+    // A parked card takes plain text as its answer. Slash commands and attachments
+    // skip it, except /btw and /bg, which run beside it. Skip synchronously: both
+    // RPCs ride the same socket in order, and awaiting leaves a double-send window.
     const isSideQuestion = !attachments.length && isSideTaskSlashCommand(text)
 
     if (!payloadPresent || queueEdit || isSideQuestion) {
@@ -574,14 +555,7 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
-  // Source the text from the DOM editor, not React state. The AUI composer
-  // state (`draft`) and the derived `hasComposerPayload` lag the DOM by a
-  // render, so on fast typing or IME composition the final keystroke(s) may
-  // not have synced yet — reading state here drops the message (Enter looks
-  // like it does nothing; typing a trailing space only "fixes" it because the
-  // extra input event forces a state sync). draftRef is updated on every
-  // input event; refresh it from the editor once more to also cover an
-  // in-flight keystroke that hasn't fired its input event yet.
+  // The DOM can be a frame ahead of both AUI and draftRef on fast typing or IME.
   const readDraftText = () => {
     const editor = editorRef.current
 
@@ -802,5 +776,25 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
-  return { dispatchSubmit, queueDraft, steerDraft, submitDraft }
+  const sendFollowUp = (action: BusyInputMode | 'aside') => {
+    const text = readDraftText()
+
+    if (isSlashCommandText(text) || (!text.trim() && !attachments.length)) {
+      return
+    }
+
+    if (action === 'queue') {
+      queueDraft()
+    } else if (action === 'aside') {
+      const command = `/btw ${text.trim()}`
+      const focused = editorHasFocus()
+      if (!refusedDuringSetup(command) && submitWhileBusy(command, true, false)) {
+        refocusAfterSend(focused)
+      }
+    } else {
+      steerDraft(action)
+    }
+  }
+
+  return { dispatchSubmit, queueDraft, sendFollowUp, steerDraft, submitDraft }
 }

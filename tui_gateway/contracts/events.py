@@ -647,6 +647,13 @@ event("billing.step_up.verification", BillingStepUpVerificationPayload,
       doc="Device-flow URL + code for the billing scope step-up; the client opens the browser.")
 
 
+class CorrectionAppliedPayload(Payload):
+    correction_ids: list[str]
+
+
+event('correction.applied', CorrectionAppliedPayload, doc='Corrections added to the live conversation at a checkpoint; not a provider acknowledgement.')
+
+
 # ── side agents (methods_prompt._spawn_side_agent) ────────────────────────────────────────────
 
 

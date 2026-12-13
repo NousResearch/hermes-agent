@@ -8862,6 +8862,18 @@
       "CanonicalCorrectionAck": {
         "additionalProperties": false,
         "properties": {
+          "correction_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Correction Id"
+          },
           "status": {
             "enum": [
               "queued",
@@ -16833,6 +16845,23 @@
           "status"
         ],
         "title": "ContextFileSource",
+        "type": "object"
+      },
+      "CorrectionAppliedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "correction_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Correction Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "correction_ids"
+        ],
+        "title": "CorrectionAppliedPayload",
         "type": "object"
       },
       "CorrectionStatus": {
@@ -32704,7 +32733,6 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
-        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -55399,6 +55427,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ConnectionUpdatePayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "correction.applied",
+      "summary": "Corrections added to the live conversation at a checkpoint; not a provider acknowledgement.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/CorrectionAppliedPayload"
           }
         }
       ]

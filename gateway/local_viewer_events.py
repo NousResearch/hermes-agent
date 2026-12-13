@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 # Attributes ``wire`` may overwrite on the cached agent for one local-viewer turn.
 _TURN_ATTRS = ("tool_gen_callback", "_print_fn", "thinking_callback", "reaction_callback", "reasoning_callback",
-               *local_desktop_ui.CALLBACK_ATTRS)
+               "_correction_applied", *local_desktop_ui.CALLBACK_ATTRS)
 # Private key in ``wire``'s return value: the desktop window bridge registration ``restore`` releases.
 _DESKTOP_UI_TOKEN = "__desktop_ui_token__"
 # MoA facade progress (agent/moa_loop._RELAY_EVENTS) -> the payload tui_gateway/tool_progress emits.
@@ -35,6 +35,7 @@ def wire(turn, agent) -> dict:
     """Install this turn's local-viewer sinks on ``agent``; returns what ``restore`` needs."""
     previous = {name: getattr(agent, name, None) for name in _TURN_ATTRS}
     publish = turn._publish_execution
+    agent._correction_applied = lambda ids: publish("correction.applied", {"correction_ids": ids})
     agent.tool_gen_callback = lambda name: publish("tool.generating", {"name": str(name or "")})
 
     def print_fn(*args, **kwargs):

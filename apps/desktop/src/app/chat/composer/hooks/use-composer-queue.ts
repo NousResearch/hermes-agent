@@ -631,12 +631,8 @@ export function useComposerQueue({
     [activeQueueSessionKey, backendSwitching, busy, onCancel, queueEdit, runDrain, sessionLoading]
   )
 
-  // Deliver a queued entry as a mid-turn redirect — the queue-panel sibling of
-  // the composer's steer-on-Enter. No interrupt, no drain lock: a redirect
-  // rides the live turn (the gateway either restarts the active request with
-  // its displayed context or waits for the current tool boundary), so the turn
-  // keeps flowing and the remaining queue is untouched. Only meaningful while
-  // busy — idle has no turn to redirect, and `sendQueuedNow` already covers it.
+  // Ask for a checkpoint explicitly: omitting the mode defaults to a redirect,
+  // which can restart the request even when the queue action said Steer.
   const steerQueuedNow = useCallback(
     async (id: string): Promise<boolean> => {
       // Not into a reply on a backend in a planned transition: the entry waits in the queue (runDrain).
@@ -671,11 +667,11 @@ export function useComposerQueue({
 
       triggerHaptic('submit')
 
-      const accepted = await Promise.resolve(onSteer(resolved.transportText))
+      const accepted = await onSteer(resolved.transportText, 'steer')
 
       // Rejected (turn already settling, gateway said no): leave the entry
       // queued exactly where it was — the settle drain picks it up, so the
-      // words are never lost. Only a delivered redirect consumes the entry.
+      // words are never lost. Only an accepted steer consumes the entry.
       if (!accepted) {
         return false
       }
@@ -705,24 +701,15 @@ export function useComposerQueue({
     [activeQueueSessionKey, sessionId, steerQueuedNow]
   )
 
-  // Double-Enter while busy. The entry usually sits in the queue because the
-  // first Enter's steer didn't land, so retry that: the words join the live
-  // turn as a bubble, with no interrupt and no settle wait. A payload a steer
-  // can't carry (attachments, hidden notes, expanded skills) or a refused
-  // steer falls back to send-now's interrupt.
-  const busyRef = useRef(busy)
-  busyRef.current = busy
+  // Only the explicit Send now action may interrupt. A second Enter can retry
+  // a local steer, but never promote or cancel if it cannot land.
   const steeringIdsRef = useRef(new Set<string>())
 
   const deliverQueuedNow = useCallback(
     async (id: string) => {
-      if (sessionLoading) {
-        return false
-      }
-
       const entry = activeQueueSessionKey ? getQueuedPrompts(activeQueueSessionKey).find(e => e.id === id) : undefined
-      if (!busy || !entry || entry.displayKind || entry.displayText || !isSteerableEntry(entry)) {
-        return sendQueuedUnlessPaused(id)
+      if (!entry || entry.displayKind || entry.displayText || entry.serverStatus) {
+        return false
       }
 
       // A repeat Enter mid-steer must not interrupt the turn about to take it.
@@ -731,17 +718,9 @@ export function useComposerQueue({
       }
 
       steeringIdsRef.current.add(id)
-      const steered = await steerQueuedUnlessPaused(id).finally(() => steeringIdsRef.current.delete(id))
-
-      // Settled while we asked: the idle auto-drain already owns the entry.
-      return (
-        steered ||
-        (busyRef.current &&
-          getQueuedPrompts(activeQueueSessionKey!).some(e => e.id === id) &&
-          sendQueuedUnlessPaused(id))
-      )
+      return steerQueuedUnlessPaused(id).finally(() => steeringIdsRef.current.delete(id))
     },
-    [activeQueueSessionKey, busy, sendQueuedUnlessPaused, sessionLoading, steerQueuedUnlessPaused]
+    [activeQueueSessionKey, steerQueuedUnlessPaused]
   )
 
   // Edge-independent auto-drain: send the head whenever the session is idle and

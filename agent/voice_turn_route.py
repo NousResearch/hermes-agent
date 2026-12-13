@@ -159,9 +159,20 @@ def spoken_mode(modes: Any) -> Optional[str]:
     return next(iter(found)) if len(found) == 1 and None not in found else None
 
 
-def framed_steer_text(parts: Any) -> str:
-    """The model's copy of a joined steer: each spoken part behind its mode's note, typed parts bare."""
-    return "\n".join(f"{VOICE_ASIDE_MODES[mode].note}\n{text}" if mode else text for text, mode in parts)
+def _tag_corrections(agent: Any, row: dict, ids: list) -> None:
+    # Joined inputs share one row. Keep each receipt out of the provider's text.
+    receipts = [value for value in ids if value]
+    if receipts:
+        modes = {value.partition(':')[0] for value in receipts}
+        row.setdefault('display_metadata', {}).update(
+            correction_ids=receipts, follow_up=next(iter(modes)) if len(modes) == 1 else 'mixed', applied=True)
+        # This row joins the live context and may be persisted immediately.
+        # A buffer drain alone can still be requeued. This is not a provider ACK.
+        if applied := getattr(agent, '_correction_applied', None):
+            try:
+                applied(receipts)
+            except Exception:
+                logger.debug('Could not publish correction receipt', exc_info=True)
 
 
 def spoken_steer_row(agent: Any, steer_text: str) -> dict[str, Any]:
@@ -171,10 +182,12 @@ def spoken_steer_row(agent: Any, steer_text: str) -> dict[str, Any]:
     from agent.prompt_builder import format_steer_marker, steer_user_row
     row = steer_user_row(steer_text)
     parts = last_drained_steer_parts(agent, steer_text)
-    if any(mode for _, mode in parts):
-        row["api_content"] = format_steer_marker(framed_steer_text(parts)).lstrip()
-    if spoken_mode(mode for _, mode in parts):
+    if any(part.voice for part in parts):
+        framed = '\n'.join(f'{VOICE_ASIDE_MODES[p.voice].note}\n{p.text}' if p.voice else p.text for p in parts)
+        row["api_content"] = format_steer_marker(framed).lstrip()
+    if spoken_mode(part.voice for part in parts):
         row["display_metadata"] = {VOICE_ASIDE_DISPLAY_METADATA_KEY: True}
+    _tag_corrections(agent, row, [part.correction_id for part in parts])
     return row
 
 
@@ -183,6 +196,7 @@ def flag_spoken_redirect(agent: Any, row: dict[str, Any]) -> dict[str, Any]:
     every joined correction was said aloud. A live voice restates the change itself: no note is added."""
     if spoken_mode(vars(agent).get("_redirect_last_drain_voices") or [None]):
         row["display_metadata"] = {VOICE_ASIDE_DISPLAY_METADATA_KEY: True}
+    _tag_corrections(agent, row, vars(agent).get('_redirect_last_drain_ids', []))
     return row
 
 

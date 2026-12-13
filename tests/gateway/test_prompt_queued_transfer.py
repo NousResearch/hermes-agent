@@ -470,6 +470,8 @@ async def test_a_replacement_retry_naming_another_admission_is_a_conflict(tmp_pa
         edit = {'submission_id': 'edit', 'text': 'same words'}
         first = await _call(conn, 'prompt.replace_queued', admission_id=a.admission_id, **edit)
         assert 'error' not in first, first
+        edited = authority.persistence.admissions.get(admission_id=first['result']['admission_id'])
+        assert edited.payload['display_v1'] == {'queued': True}
         # An exact retry (same old admission) answers the same replacement.
         again = await _call(conn, 'prompt.replace_queued', admission_id=a.admission_id, **edit)
         assert again.get('result', {}).get('admission_id') == first['result']['admission_id'], again

@@ -478,10 +478,13 @@ function footerGates(message: ChatMessage): { branchRowSessions?: string[]; inte
 // A prompt's send identity, which outlives its live → stored re-key (voice captions anchor on it),
 // and whether the row is words said to Voice Chat while a turn worked (captions said after it
 // follow it).
-function submissionMeta(message: ChatMessage): { submissionId?: string; voiceAside?: true } {
+function submissionMeta(message: ChatMessage) {
   return {
     ...(message.submissionId ? { submissionId: message.submissionId } : {}),
-    ...(message.voiceAside ? { voiceAside: true as const } : {})
+    ...(message.voiceAside ? { voiceAside: true as const } : {}),
+    ...(message.followUp && { followUp: message.followUp }),
+    ...(message.correctionId && { correctionId: message.correctionId }),
+    ...(message.applied && { applied: true })
   }
 }
 
@@ -532,6 +535,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       metadata: {
         custom: {
           ...timelineMeta,
+          ...submissionMeta(message),
           ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
           ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
           ...pluginCardMeta(message),

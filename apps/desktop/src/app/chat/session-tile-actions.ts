@@ -12,7 +12,7 @@ import type { AppendMessage, ThreadMessage } from '@assistant-ui/react'
 import { isUndeliveredCorrectionRefusal } from '@hermes/shared'
 import { useCallback, useMemo, useRef } from 'react'
 
-import type { ClientSessionState } from '@/app/types'
+import type { ClientSessionState, SessionRedirectResponse } from '@/app/types'
 import type { WorkspaceMode } from '@/contrib/types'
 import { useI18n } from '@/i18n'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
@@ -485,21 +485,12 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           messages: state.messages.filter(message => message.id !== messageId)
         }))
 
-      const moveOptimisticMessageToEnd = () =>
-        mutate(state => {
-          const message = state.messages.find(candidate => candidate.id === messageId)
-
-          return message
-            ? { ...state, messages: [...state.messages.filter(candidate => candidate.id !== messageId), message] }
-            : state
-        })
-
       try {
         const { result } = await withSessionNotFoundResume(
           sessionId,
           storedIdRef.current,
           liveId =>
-            requestSessionGateway<{ status?: string }>(mode === 'steer' ? 'session.steer' : 'session.redirect', {
+            requestSessionGateway<SessionRedirectResponse>(mode === 'steer' ? 'session.steer' : 'session.redirect', {
               session_id: liveId,
               text,
               ...(voiceAside && { voice_aside: voiceAside })
@@ -510,27 +501,9 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           }
         )
 
-        if (result?.status === 'redirected') {
-          if (mode === 'interrupt') {
-            flushStreamDeltas(sessionId)
-            mutate(state => sealAcceptedCorrection(state, messageId))
-          }
-
-          triggerHaptic('submit')
-
-          return true
-        }
-
-        if (result?.status === 'queued') {
-          // A redirect queued in the build window is the next turn; an
-          // accepted steer joins this one after its running tool.
-          if (mode === 'steer') {
-            flushStreamDeltas(sessionId)
-            mutate(state => sealAcceptedCorrection(state, messageId, { keepRunningTools: true }))
-          } else {
-            moveOptimisticMessageToEnd()
-          }
-
+        if (result?.status === 'redirected' || result?.status === 'queued') {
+          flushStreamDeltas(sessionId)
+          mutate(state => sealAcceptedCorrection(state, messageId, mode, result))
           triggerHaptic('submit')
 
           return true

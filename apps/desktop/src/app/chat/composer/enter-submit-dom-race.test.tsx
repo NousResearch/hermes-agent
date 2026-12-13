@@ -208,7 +208,7 @@ describe('composer Enter submit — live DOM vs stale composer state (#39630)', 
     expect(onSendNow).not.toHaveBeenCalled()
   })
 
-  it('double-send: an empty Enter while busy with a queued turn sends that turn now', async () => {
+  it('an empty Enter while busy delegates the head to the guarded queue handler', async () => {
     const onCancel = vi.fn()
     const onSendNow = vi.fn()
 
@@ -231,7 +231,7 @@ describe('composer Enter submit — live DOM vs stale composer state (#39630)', 
       fireEvent.keyDown(editor, { key: 'Enter' })
     })
 
-    // Head of the queue, and NOT a bare cancel — send-now promotes + interrupts.
+    // Delegate to the guarded queue handler; empty Enter never means Stop.
     expect(onSendNow).toHaveBeenCalledWith('queued-1')
     expect(onCancel).not.toHaveBeenCalled()
   })

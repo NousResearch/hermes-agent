@@ -66,11 +66,14 @@ def test_turn_sinks_publish_and_restore_on_the_shared_agent():
     agent = SimpleNamespace(tool_gen_callback=sentinel, _print_fn=None)
     previous = local_viewer_events.wire(turn, agent)
     agent.tool_gen_callback('terminal')
+    agent._correction_applied(['steer:one', 'steer:two'])
     agent._print_fn('  ✓ [1/2]', 'done')
     assert published == [('tool.generating', {'name': 'terminal'}),
+                         ('correction.applied', {'correction_ids': ['steer:one', 'steer:two']}),
                          ('agent.print', {'text': '  ✓ [1/2] done'})]
     local_viewer_events.restore(agent, previous)
     assert agent.tool_gen_callback is sentinel and agent._print_fn is None
+    assert agent._correction_applied is None
 
 
 def test_status_lines_the_agent_prints_reach_the_viewer():

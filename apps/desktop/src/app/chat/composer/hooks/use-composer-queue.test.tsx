@@ -414,8 +414,6 @@ describe('useComposerQueue park integration', () => {
     }
   })
 
-  // A second Enter falls back to send-now's interrupt when its steer is refused. The reply can pause while that
-  // steer is still being answered, and the interrupt would then stop the continuation.
   it('does not interrupt the continuation when a steer asked before the pause is refused', async () => {
     const entry = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'after the continuation' })!
 
@@ -497,7 +495,7 @@ describe('useComposerQueue park integration', () => {
       expect(await hook.result.current.steerQueuedNow(entry!.id)).toBe(true)
     })
 
-    expect(onSteer).toHaveBeenCalledWith('steer me')
+    expect(onSteer).toHaveBeenCalledWith('steer me', 'steer')
     // A redirect rides the live turn: no interrupt, no submit.
     expect(onCancel).not.toHaveBeenCalled()
     expect(onSubmit).not.toHaveBeenCalled()
@@ -596,13 +594,13 @@ describe('useComposerQueue park integration', () => {
         expect(await hook.result.current.deliverQueuedNow(entry.id)).toBe(true)
       })
 
-      expect(onSteer).toHaveBeenCalledWith('fix the header too')
+      expect(onSteer).toHaveBeenCalledWith('fix the header too', 'steer')
       expect(onCancel).not.toHaveBeenCalled()
       expect(onSubmit).not.toHaveBeenCalled()
       expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(0)
     })
 
-    it('falls back to send-now (interrupt) when the live turn refuses the steer', async () => {
+    it('keeps the queue in order without interrupting when the live turn refuses the steer', async () => {
       const other = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'older' })!
       const entry = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'refused' })!
       const onSteer = vi.fn(async () => false)
@@ -613,11 +611,26 @@ describe('useComposerQueue park integration', () => {
       })
 
       expect(onSteer).toHaveBeenCalledTimes(1)
-      expect(onCancel).toHaveBeenCalledTimes(1)
-      expect(getQueuedPrompts(SESSION_KEY).map(e => e.id)).toEqual([entry.id, other.id])
+      expect(onCancel).not.toHaveBeenCalled()
+      expect(getQueuedPrompts(SESSION_KEY).map(e => e.id)).toEqual([other.id, entry.id])
     })
 
-    it('interrupts directly for a payload a steer cannot carry', async () => {
+    it('leaves a gateway admission with its owner on empty Enter', async () => {
+      reconcilePendingSubmissions(SESSION_KEY, [{ admission_id: 'adm-1', status: 'queued', user: 'next' }])
+      const onSteer = vi.fn(async () => true)
+      const { hook, onCancel } = renderQueueHook({ busy: true, onSteer })
+      const [entry] = getQueuedPrompts(SESSION_KEY)
+
+      await act(async () => {
+        expect(await hook.result.current.deliverQueuedNow(entry.id)).toBe(false)
+      })
+
+      expect(onCancel).not.toHaveBeenCalled()
+      expect(onSteer).not.toHaveBeenCalled()
+      expect(getQueuedPrompts(SESSION_KEY)).toEqual([entry])
+    })
+
+    it('leaves a payload a steer cannot carry queued without interrupting', async () => {
       const entry = enqueueQueuedPrompt(SESSION_KEY, {
         attachments: [{ id: 'shot', kind: 'image', label: 'shot.png' }],
         text: 'look at this'
@@ -631,7 +644,8 @@ describe('useComposerQueue park integration', () => {
       })
 
       expect(onSteer).not.toHaveBeenCalled()
-      expect(onCancel).toHaveBeenCalledTimes(1)
+      expect(onCancel).not.toHaveBeenCalled()
+      expect(getQueuedPrompts(SESSION_KEY)).toEqual([entry])
     })
 
     it('a repeat Enter while the steer is in flight never escalates to an interrupt', async () => {

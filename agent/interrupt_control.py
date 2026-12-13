@@ -130,6 +130,7 @@ class SteerPart(NamedTuple):
     ticket: Any
     text: str
     voice: Optional[str] = None
+    correction_id: Optional[str] = None
 
 
 def _steer_parts(agent) -> list:
@@ -147,13 +148,13 @@ def _set_steer_parts(agent, parts: list) -> None:
     agent._pending_steer = "\n".join(part.text for part in parts) or None
 
 
-def last_drained_steer_parts(agent, steer_text: str) -> list:
-    """``(text, voice)`` per part of the text the last ``_drain_pending_steer`` returned; one typed part
+def last_drained_steer_parts(agent, steer_text: str) -> list[SteerPart]:
+    """Parts of the text the last ``_drain_pending_steer`` returned; one typed part
     when *steer_text* is not that drain's (a stand-in agent, a text another writer built)."""
     drained, parts = vars(agent).get("_steer_last_drain", (None, None))
     if drained != steer_text or not parts:
-        return [(steer_text, None)]
-    return [(part.text, part.voice) for part in parts]
+        return [SteerPart(None, steer_text)]
+    return parts
 
 
 def _steer_fates(agent) -> dict:
@@ -393,7 +394,7 @@ class InterruptControlMixin:
                 _drop_pending_steers(self)
         return TurnEndSettlement(leftover, user_stop)
 
-    def steer(self, text: str, *, ticket=None, voice: Optional[str] = None) -> bool:
+    def steer(self, text: str, *, ticket=None, voice: Optional[str] = None, correction_id: str | None = None) -> bool:
         """Queue user text for delivery as its own user row after the current tool batch finishes (no
         interrupt); multiple calls concatenate with newlines. Returns False for empty text. ``ticket``
         names the submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry.
@@ -402,12 +403,12 @@ class InterruptControlMixin:
             return False
         cleaned = text.strip()
         with _ic_lock(self, "_pending_steer_lock"):
-            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice)])
+            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice, correction_id)])
         # The turn no longer ran on its own (first-task-done detection reads this off the result).
         self._turn_user_intervened = True
         return True
 
-    def redirect(self, text: str, *, voice: Optional[str] = None) -> bool:
+    def redirect(self, text: str, *, voice: Optional[str] = None, correction_id: str | None = None) -> bool:
         """Redirect the active turn without converting it into a new task: during a model request only that
         request is cancelled (completed messages kept, partial reasoning becomes assistant context, the
         correction is appended as a real user message, the loop retries); during tool execution it degrades
@@ -435,7 +436,7 @@ class InterruptControlMixin:
         # `sleep` poller, a build), so ask the tool workers to YIELD: terminal hands the live
         # process to the background registry and returns; tools that don't yield are unaffected.
         if getattr(self, "_executing_tools", False):
-            accepted = self.steer(cleaned, voice=voice)
+            accepted = self.steer(cleaned, voice=voice, correction_id=correction_id)
             if accepted:
                 tracker = getattr(self, "_tool_worker_threads", None)
                 tracker_lock = getattr(self, "_tool_worker_threads_lock", None)
@@ -459,6 +460,8 @@ class InterruptControlMixin:
             # How each joined correction was given (voice_turn_route.spoken_mode reads them at apply).
             earlier = (vars(self).get("_pending_redirect_voices") or []) if existing else []
             self._pending_redirect_voices = [*earlier, voice]
+            prior_ids = vars(self).get('_pending_redirect_ids', []) if existing else []
+            self._pending_redirect_ids = [*prior_ids, correction_id]
             self._interrupt_requested = True
             self._interrupt_message = None
             self._turn_user_intervened = True
@@ -485,6 +488,7 @@ class InterruptControlMixin:
             self._pending_redirect = None
             # Read by voice_turn_route (the correction row's voice flag, an unapplied one's re-steer).
             self._redirect_last_drain_voices = vars(self).pop("_pending_redirect_voices", None) or []
+            self._redirect_last_drain_ids = vars(self).pop('_pending_redirect_ids', [])
         return text
 
     def _drain_pending_steer(self) -> Optional[str]:

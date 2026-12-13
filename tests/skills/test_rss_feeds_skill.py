@@ -65,5 +65,17 @@ def test_page_url_discovers_advertised_feed_then_reads_it():
     assert candidates and all(c.startswith("https://plain.example/") for c in candidates)
 
 
+def test_rss_one_reads_channel_title_and_sibling_items():
+    data = b"""<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                        xmlns="http://purl.org/rss/1.0/">
+      <channel rdf:about="https://example.org/feed"><title>Research &amp; Notes</title></channel>
+      <item rdf:about="https://example.org/post"><title>First post</title></item>
+    </rdf:RDF>"""
+
+    parsed = feed.parse_feed(data)
+    assert parsed["title"] == "Research & Notes"
+    assert [entry["title"] for entry in parsed["entries"]] == ["First post"]
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))

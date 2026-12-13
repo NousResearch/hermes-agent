@@ -1,7 +1,12 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { describe, expect, it } from 'vitest'
 
-import { isMissingPendingPromptRequest, isMissingRpcMethod, isOfflineMaintenance } from './gateway-rpc'
+import {
+  isKanbanWorkerResumeRefusal,
+  isMissingPendingPromptRequest,
+  isMissingRpcMethod,
+  isOfflineMaintenance
+} from './gateway-rpc'
 
 describe('isMissingRpcMethod', () => {
   it('trusts the JSON-RPC code over the message when the frame survived', () => {
@@ -45,5 +50,35 @@ describe('isMissingPendingPromptRequest', () => {
   it('ignores unrelated gateway failures', () => {
     expect(isMissingPendingPromptRequest(new Error('gateway not connected'), 'password')).toBe(false)
     expect(isMissingPendingPromptRequest(new Error('no pending value request'), 'password')).toBe(false)
+  })
+})
+
+describe('isKanbanWorkerResumeRefusal (4132 transcript-ownership guard, #68779)', () => {
+  it('trusts the refusal code when the JSON-RPC frame survived', () => {
+    expect(
+      isKanbanWorkerResumeRefusal(
+        new JsonRpcGatewayError('⛔ Session kb-1 is a Kanban worker transcript.', { code: 4132 })
+      )
+    ).toBe(true)
+    // The sibling resume guards must NOT be swept in: 4130 is the runaway-
+    // transcript guard, 4007 a plain miss — both are ordinary error UX.
+    expect(isKanbanWorkerResumeRefusal(new JsonRpcGatewayError('resume too large', { code: 4130 }))).toBe(false)
+    expect(isKanbanWorkerResumeRefusal(new JsonRpcGatewayError('session not found', { code: 4007 }))).toBe(false)
+    // A code is a verdict; the message never overrides it.
+    expect(isKanbanWorkerResumeRefusal(new JsonRpcGatewayError('mentions a kanban worker transcript', { code: -32603 }))).toBe(false)
+  })
+
+  it('falls back to the refusal sentence for codeless (IPC-flattened) errors', () => {
+    expect(
+      isKanbanWorkerResumeRefusal(
+        new Error(
+          '⛔ Session kb-1 is a Kanban worker transcript. Resuming it here would create a writer the Kanban board cannot observe or supervise.'
+        )
+      )
+    ).toBe(true)
+    expect(isKanbanWorkerResumeRefusal('Error invoking remote method: 4132: ⛔ Session kb-1 is a Kanban worker transcript.')).toBe(true)
+    expect(isKanbanWorkerResumeRefusal(new Error('backend exploded'))).toBe(false)
+    // Bare 'kanban' mentions (a board title in a tool result) are not a refusal.
+    expect(isKanbanWorkerResumeRefusal(new Error('the kanban card mentions a worker'))).toBe(false)
   })
 })

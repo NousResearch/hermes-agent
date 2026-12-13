@@ -7,12 +7,16 @@ import json
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from hermes_cli import auth_device_flow as device
 from hermes_cli import auth_oauth_pkce_plugin as pkce
-from hermes_cli.auth_constants import AuthError, httpx
+from hermes_cli.auth_constants import AuthError
+
+if TYPE_CHECKING:
+    import httpx
 
 PROVIDER = "kilocode"
 ISSUER = "https://uts.kiloapps.io"
@@ -37,9 +41,10 @@ def _error(message: str, code: str = "oauth_kilo_request_failed") -> AuthError:
 
 
 def _client() -> httpx.Client:
-    from hermes_cli.auth import _default_verify
+    import httpx
+    from hermes_cli.auth import default_httpx_verify
 
-    return httpx.Client(follow_redirects=False, trust_env=False, verify=_default_verify(), timeout=12.0)
+    return httpx.Client(follow_redirects=False, trust_env=False, verify=default_httpx_verify(), timeout=12.0)
 
 
 def _post_form(client: httpx.Client, path: str, fields: dict[str, str]) -> httpx.Response:
@@ -47,6 +52,8 @@ def _post_form(client: httpx.Client, path: str, fields: dict[str, str]) -> httpx
 
 
 def _post(client: httpx.Client, path: str, fields: dict[str, str]) -> httpx.Response:
+    import httpx
+
     try:
         return _post_form(client, path, fields)
     except httpx.HTTPError:
@@ -196,9 +203,9 @@ def sign_in(args: Any):
 
 
 def refresh_credential(entry) -> dict[str, Any]:
+    import httpx
     from agent.credential_pool_plugin import UnspentRefreshToken
     from agent.retry_utils import parse_retry_after_seconds
-    from hermes_cli.auth import _utc_now_z
 
     previous = _token(entry.refresh_token)
     with _client() as client:
@@ -214,10 +221,12 @@ def refresh_credential(entry) -> dict[str, Any]:
         raise _grant_error(response, payload)
     grant = _grant(payload, previous_refresh=previous)
     return {"access_token": grant.access_token, "refresh_token": grant.refresh_token,
-            "expires_at_ms": int((time.time() + grant.expires_in) * 1000), "last_refresh": _utc_now_z()}
+            "expires_at_ms": int((time.time() + grant.expires_in) * 1000),
+            "last_refresh": datetime.now(UTC).isoformat().replace("+00:00", "Z")}
 
 
 def disconnect_account(*, mode: str = "disconnect", sub: str | None = None) -> dict[str, Any]:
+    import httpx
     from agent.credential_pool_plugin import owns_oauth_store
     from hermes_cli import auth
 
@@ -303,7 +312,8 @@ def classify_api_error(error: Exception, *, status_code: int | None, **_: Any) -
 
 
 def _gateway_http(bearer: str, row_id: str, *, async_mode: bool = False) -> Any:
-    from hermes_cli.auth import _default_verify
+    import httpx
+    from hermes_cli.auth import default_httpx_verify
 
     target = httpx.URL(GATEWAY)
 
@@ -328,7 +338,7 @@ def _gateway_http(bearer: str, row_id: str, *, async_mode: bool = False) -> Any:
     async def arefuse_redirect(response: httpx.Response) -> None:
         refuse_redirect(response)
 
-    kwargs = {"trust_env": False, "follow_redirects": False, "verify": _default_verify()}
+    kwargs = {"trust_env": False, "follow_redirects": False, "verify": default_httpx_verify()}
     if async_mode:
         return httpx.AsyncClient(**kwargs, event_hooks={"request": [aguard], "response": [arefuse_redirect]})
     return httpx.Client(**kwargs, event_hooks={"request": [guard], "response": [refuse_redirect]})
@@ -341,10 +351,9 @@ def _gateway_client_type():
     class GatewayClient(OpenAI):
         @staticmethod
         def HERMES_ASYNC_CLIENT(sync_client):
-            from agent.auxiliary_async_rebuild import configured_default_headers
             return AsyncOpenAI(
                 api_key=sync_client.api_key, base_url=GATEWAY, timeout=sync_client.timeout,
-                max_retries=0, default_headers=configured_default_headers(sync_client),
+                max_retries=0, default_headers=sync_client.kilo_default_headers,
                 http_client=_gateway_http(sync_client.api_key, sync_client.kilo_row_id, async_mode=True),
             )
 
@@ -373,4 +382,5 @@ def create_client(*, api_key: Any = "", base_url: str = "", **kwargs: Any) -> An
     kwargs["max_retries"] = 0
     client = _gateway_client_type()(api_key=api_key, base_url=GATEWAY, http_client=_gateway_http(api_key, credential.id), **kwargs)
     client.kilo_row_id = credential.id
+    client.kilo_default_headers = dict(kwargs.get("default_headers") or {})
     return client

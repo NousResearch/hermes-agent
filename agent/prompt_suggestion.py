@@ -48,10 +48,9 @@ class _Backoff:
     skipped: int = 0  # eligible turns since the back-off began
 
 PROMPT = (
-    "[Composer prediction] Predict the next message the user is most likely to type into this chat, "
-    "in their own words and style. Reply with only that message: one short line of 2 to 12 words, "
-    "no quotes, no explanation, no tools. Never write in your own voice and never praise or thank. "
-    "Reply NONE only if the conversation is clearly finished with no plausible follow-up."
+    "Predict the next message the user will type in this chat, in their own voice. "
+    "Reply with only that message: one line of 2 to 12 words, no quotes, no tools. "
+    "Reply NONE only if there is no plausible follow-up."
 )
 
 _LABEL = re.compile(r"^(?:suggestion|prediction|next|user|me)\s*:\s*", re.IGNORECASE)
@@ -216,7 +215,8 @@ def predict(capture: Any) -> Optional[str]:
     ``capture.context`` so the request runs under the turn's profile."""
     from agent.side_question_request import ask_text_only
 
-    answer = ask_text_only(capture, PROMPT, timeout=_TIMEOUT_SECONDS, task=TASK, reasoning_effort=_EFFORT)
+    answer = ask_text_only(capture, PROMPT, timeout=_TIMEOUT_SECONDS, task=TASK,
+                           reasoning_effort=_EFFORT, skip_cache_write=True)
     suggestion, why = _rejection(answer, capture.messages)
     if why:
         logger.info("prompt suggestion dropped (%s, %d chars)", why, len(answer or ""))

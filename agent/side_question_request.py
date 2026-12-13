@@ -166,8 +166,24 @@ def _append_effort_update(fork: Any, api_kwargs: dict[str, Any], effort: str) ->
     return True
 
 
+def _strip_trailing_cache_control(api_kwargs: dict[str, Any]) -> bool:
+    """Drop ``cache_control`` from the final (throwaway) user message so the provider reads the
+    cached prefix without paying a cache-write surcharge on a prompt no future turn will send."""
+    messages = api_kwargs.get("messages")
+    if not isinstance(messages, list) or not messages or not isinstance(messages[-1], dict):
+        return False
+    tail = messages[-1]
+    removed = tail.pop("cache_control", None) is not None
+    content = tail.get("content")
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and part.pop("cache_control", None) is not None:
+                removed = True
+    return removed
+
+
 def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
-          reasoning_effort: Optional[str] = None) -> Any:
+          reasoning_effort: Optional[str] = None, skip_cache_write: bool = False) -> Any:
     """Assemble, build and perform ONE request on the fork; the normalized reply, or None on
     refusal / a cancelled call."""
     from agent import relay_llm
@@ -207,6 +223,8 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
     if has_server_side_tools(built.api_kwargs):
         audit.outcome = "refused:server_side_tools"
         return None
+    if skip_cache_write:
+        _strip_trailing_cache_control(built.api_kwargs)
     if reasoning_effort:
         _append_effort_update(fork, built.api_kwargs, reasoning_effort)
     hooks = start_aux_call_hooks(
@@ -272,6 +290,7 @@ def _log_audit(audit: _Audit) -> None:
 def ask_text_only(
     capture: SideQuestionCapture, prompt: str, *, plugin_id: str = "", timeout: float = 15.0,
     task: str = PLUGIN_SIDE_QUESTION_TASK, reasoning_effort: Optional[str] = None,
+    skip_cache_write: bool = False,
 ) -> Optional[str]:
     """Ask the session's own agent ``prompt`` after the captured turn; its text answer or None.
     ``task`` names the request in the auxiliary hooks, the audit line and the session's usage
@@ -321,7 +340,7 @@ def ask_text_only(
             return None
         # Plugin side questions skip run_conversation(), but still fire auxiliary hooks.
         with bind_detached_fork_origin(SIDE_QUESTION_ORIGIN):
-            assistant_message = _send(fork, capture, prompt, audit, reasoning_effort)
+            assistant_message = _send(fork, capture, prompt, audit, reasoning_effort, skip_cache_write)
         if assistant_message is None:
             return None
         answer = _answer_text(fork, assistant_message)

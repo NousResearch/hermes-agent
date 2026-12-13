@@ -1652,10 +1652,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 await self._hermes_release_refresh_fence()
 
     def _hermes_refreshes_on(self, response) -> bool:
-        """Whether a resource answer means "refresh and send again", not the SDK's new sign-in: a 401 while
-        metadata is owed, or once another request has marked the same token as due for that reason."""
-        return (getattr(response, "status_code", None) == 401 and self.context.can_refresh_token()
-                and (self._hermes_metadata_owed() or not self.context.is_token_valid()))
+        """Whether a resource answer means "refresh and send again", not the SDK's new sign-in: a 401 (never a 403)
+        while there is a refresh token. Servers refuse a token before the expiry they gave it (#165799)."""
+        return getattr(response, "status_code", None) == 401 and self.context.can_refresh_token()
 
     def _hermes_token_due_soon(self) -> bool:
         """Whether a token request is due, or will be within ``_SET_ASIDE_RECHECK_MARGIN_SECONDS``."""

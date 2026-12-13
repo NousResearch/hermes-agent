@@ -1158,4 +1158,21 @@ def lock_and_sync(
         manifest.write_text(_without_release_age(manifest.read_text(encoding="utf-8-sig")), encoding="utf-8")
         frozen = True
 
-    environment.sync(root, extras=extras, frozen=frozen, upgrade=() if frozen else upgrade)
+    try:
+        environment.sync(root, extras=extras, frozen=frozen, upgrade=() if frozen else upgrade)
+    except InstallError as exc:
+        # When the seed generation has no CORE_LOCK_RECORD, core_lock_upgrades() cannot tell
+        # whether core moved a pin since that seed or a plugin's upper bound already held it
+        # below core's lock (#157146). Retry without -P overrides so the seed's compatible pin
+        # survives instead of evicting the plugin.
+        if (
+            not frozen
+            and upgrade
+            and seed_lock is not None
+            and not seed_lock.with_name(CORE_LOCK_RECORD).is_file()
+            and ("No solution found" in str(exc) or "unsatisfiable" in str(exc) or "incompatible" in str(exc))
+        ):
+            (root / "uv.lock").write_bytes(seed_lock.read_bytes())
+            environment.sync(root, extras=extras, frozen=False, upgrade=())
+        else:
+            raise

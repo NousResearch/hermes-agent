@@ -66,6 +66,10 @@ export function useCatalogFilters(_kind: CatalogKind, onChange: () => void) {
     () => update(current => ({ ...current, updatesOnly: !current.updatesOnly })),
     [update]
   )
+  const toggleLocked = useCallback(
+    () => update(current => ({ ...current, lockedOnly: !current.lockedOnly })),
+    [update]
+  )
   // Cards and "See all" drill into one category rather than toggling it. A merged skills
   // category arrives as every raw key it folds, so the drill's chip reads checked.
   const chooseCategory = useCallback(
@@ -88,6 +92,7 @@ export function useCatalogFilters(_kind: CatalogKind, onChange: () => void) {
     toggleTag,
     toggleInstalled,
     toggleUpdates,
+    toggleLocked,
     chooseCategory,
     clear,
     restore

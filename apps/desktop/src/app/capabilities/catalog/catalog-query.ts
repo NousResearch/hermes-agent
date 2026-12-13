@@ -26,9 +26,17 @@ export interface CatalogFacets {
   tags: string[]
   installedOnly: boolean
   updatesOnly: boolean
+  lockedOnly: boolean
 }
 
-export const EMPTY_FACETS: CatalogFacets = { sources: [], categories: [], tags: [], installedOnly: false, updatesOnly: false }
+export const EMPTY_FACETS: CatalogFacets = {
+  sources: [],
+  categories: [],
+  tags: [],
+  installedOnly: false,
+  updatesOnly: false,
+  lockedOnly: false
+}
 
 /** Facet value an entry files under: the normalized tier for plugins, the registry for skills. */
 export const facetSource = (entry: CatalogEntry, kind: CatalogKind) => (kind === 'plugins' ? pluginTier(entry) : entry.source)
@@ -87,10 +95,10 @@ export function filterCatalog(
   isInstalled: (entry: CatalogEntry) => boolean,
   kind: CatalogKind
 ) {
-  const { sources, categories, tags, installedOnly, updatesOnly } = facets
+  const { sources, categories, tags, installedOnly, updatesOnly, lockedOnly } = facets
 
   // Nothing narrows: the same list, so what derives from it downstream stays memoized.
-  if (!sources.length && !categories.length && !tags.length && !installedOnly && !updatesOnly && !query) {
+  if (!sources.length && !categories.length && !tags.length && !installedOnly && !updatesOnly && !lockedOnly && !query) {
     return entries
   }
 
@@ -103,6 +111,7 @@ export function filterCatalog(
       (!tags.length || tags.some(tag => entry.tags.includes(tag))) &&
       (!installedOnly || isInstalled(entry)) &&
       (!updatesOnly || Boolean(entry.updateAvailable)) &&
+      (!lockedOnly || (entry.locked === true && isInstalled(entry))) &&
       (!query || words.every(word => entry.search.includes(word)))
   )
 }

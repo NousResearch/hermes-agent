@@ -8,8 +8,11 @@ the install/update/dashboard-triggered source build path.
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 
+from hermes_cli import source_build
 from hermes_cli.web_build_limits import (
     apply_web_build_limits,
     web_build_limits,
@@ -96,8 +99,6 @@ class TestBuildSourceWebPropagatesLimits:
     """The install/update/``hermes dashboard`` build path must apply the caps."""
 
     def test_build_source_web_applies_limits(self, tmp_path, monkeypatch):
-        from hermes_cli import source_build
-
         captured: dict = {}
 
         def fake_run_source_script(project_root, script, *args, env, label):
@@ -115,6 +116,24 @@ class TestBuildSourceWebPropagatesLimits:
         # original env keys untouched
         assert captured["env"]["PATH"] == "/bin"
         assert captured["label"] == "Building the web UI"
+
+
+@pytest.mark.parametrize("env, node_options, threads", [
+    ({"HERMES_WEB_BUILD_LIGHT": "1"}, "--max-old-space-size=1024", "1"),
+    ({}, None, None),
+    ({"HERMES_WEB_BUILD_LIGHT": "0"}, None, None),
+    ({"HERMES_WEB_BUILD_LIGHT": "1", "NODE_OPTIONS": "--max-old-space-size=1280",
+      "RAYON_NUM_THREADS": "2"}, "--max-old-space-size=1280", "2"),
+])
+def test_webapp_build_light_mode(tmp_path, env, node_options, threads):
+    original = env.copy()
+    with patch.object(source_build, "run_source_script") as run:
+        source_build.build_source_webapp(tmp_path, env=env)
+
+    assert env == original
+    build_env = run.call_args.kwargs["env"]
+    assert build_env.get("NODE_OPTIONS") == node_options
+    assert build_env.get("RAYON_NUM_THREADS") == threads
 
 
 class TestPackageJsonBuildScriptCapped:

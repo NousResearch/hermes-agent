@@ -2,6 +2,7 @@ import { capabilityScoped, type OwnerScope, ownerScoped, type ProfileScope, prof
 import { hermesApi } from '@/hermes'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
+import { decodeServerEvent, encodeClientEvent, type LiveWireProtocol, parseWireProtocol } from '@/lib/voice-live-wire'
 import { openTalkOverTap, TalkOverHold, type TalkOverTap } from '@/lib/voice-talk-over'
 
 /**
@@ -488,6 +489,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private started = false
   /** `voice.greeting` from the session response; said once on the first `session.started`. */
   private greeting = ''
+  /** The call's data-channel dialect, named by the backend when it opened the call. */
+  private wireProtocol: LiveWireProtocol = 'live'
   private eventCounter = 0
   private transcript: LiveTranscriptFragment[] = []
   private speakingProbe: null | number = null
@@ -556,7 +559,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       return false
     }
 
-    this.events.send(JSON.stringify(event))
+    for (const frame of encodeClientEvent(this.wireProtocol, event)) {
+      this.events.send(JSON.stringify(frame))
+    }
 
     return true
   }
@@ -653,6 +658,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       auth_fallback?: unknown
       greeting?: string
       ok: boolean
+      protocol?: string
       session?: { id: string }
       transport?: { sdp: string; type: string }
     }>({
@@ -672,6 +678,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
 
     this.sessionId = response.session?.id ?? null
+    this.wireProtocol = parseWireProtocol(response.protocol)
     this.greeting = response.greeting?.trim() ?? ''
     const fallback = parseAuthFallback(response.auth_fallback)
 
@@ -738,7 +745,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     let event: LiveServerEvent
 
     try {
-      event = JSON.parse(raw) as LiveServerEvent
+      event = decodeServerEvent(JSON.parse(raw) as Record<string, unknown>) as unknown as LiveServerEvent
     } catch {
       return
     }

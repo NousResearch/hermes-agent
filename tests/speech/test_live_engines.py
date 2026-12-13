@@ -503,6 +503,9 @@ def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypa
 
     assert result["transport"] == {"type": "webrtc", "sdp": "v=0\r\nanswer"}
     assert result["session"] == {"id": "rtc_sub123"}
+    # The subscription call speaks Codex's frameless dialect, not the Live API's session.* events:
+    # the renderer must be told, or every append it sends is rejected and no caption arrives.
+    assert result["protocol"] == "frameless_bidi"
     assert seen["url"].startswith(f"{_CODEX_BASE}/realtime/calls?")
     assert seen["headers"]["authorization"] == f"Bearer {_SIGN_IN}"
     assert seen["headers"]["chatgpt-account-id"] == "acct-live-test"
@@ -541,6 +544,7 @@ def test_auto_moves_a_spent_or_refused_chatgpt_plan_to_the_api_key(openai_creds,
 
     assert dialled == [f"{_CODEX_BASE}/realtime/calls", "https://api.openai.com/v1/live/sessions"]
     assert result["transport"]["sdp"] == "answer"
+    assert "protocol" not in result  # the API key's call speaks the Live API's own events
     assert result["auth_fallback"] == {"reason": reason, "status": chatgpt_status,
                                        "detail": "Voice is unavailable until usage resets."}
 

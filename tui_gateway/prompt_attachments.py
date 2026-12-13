@@ -148,11 +148,12 @@ def _profile_attachments_storage(profile_home) -> str:
         with _contextlib.suppress(Exception):
             from hermes_cli.config_backend import config_exists
             from hermes_cli.config_effective import load_user_config_effective
+            from hermes_cli.config_schema import AttachmentsSection
             cfg_path = home / "config.yaml"
             if config_exists(cfg_path):
                 attachments_cfg = load_user_config_effective(cfg_path).get("attachments")
                 if isinstance(attachments_cfg, dict):
-                    return str(attachments_cfg.get("storage") or "").strip().lower()
+                    return AttachmentsSection.parse(attachments_cfg).storage
     except ConfigBackendUnavailable as exc:
         logger.warning("attachments.storage for %s unavailable (%s); staging in the profile home", home, exc.code)
     return ""

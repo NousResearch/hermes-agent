@@ -253,6 +253,7 @@ export const jaOverrides = {
       speechFailed: p => `返答を読み上げられません: ${p} でエラーが発生しました。返答はチャットに残ります。設定 > 音声 を確認してください。`,
       speechKeyRejected: p => `返答を読み上げられません: ${p} がキーを拒否しました。設定 > 音声 で修正してください。`,
       speechProviderUnknown: '音声プロバイダー',
+      speechUnavailable: '返答を読み上げられません: このエージェントには音声が設定されていません。返答はチャットに残ります。',
       recordingFailed: '音声録音に失敗しました',
       sayStopToEnd: phrase => `「${phrase}」と言うと音声チャットを終了できます。`,
       transcriptionFailed: '音声文字起こしに失敗しました',
@@ -349,7 +350,11 @@ export const jaOverrides = {
     connections: {
       updateAllConfirmTitle: 'すべての場所で Hermes を更新しますか？',
       updateAllConfirmDesc: 'これらすべてで Hermes が更新・再起動されます。実行中のターンは復帰するまで停止します。',
-      updateSkippedTargetChanged: '更新されていません: 確認したアドレスとは別のアドレスを指しています'
+      updateSkippedTargetChanged: '更新されていません: 確認したアドレスとは別のアドレスを指しています',
+      updateUpToDate: '最新',
+      updateAvailableShort: 'アップデートあり',
+      updateAllNothing: 'すべてのインスタンスが最新です。',
+      updateAllUnknown: '確認できないため、そのままにします'
     },
     memoryLayers: jaMemoryLayers,
     personalities: jaPersonalities,
@@ -783,7 +788,7 @@ export const jaOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
-      'voice.voiceChatMode': '音声チャットモード',
+      'voice.voiceChatMode': '通話の種類',
       'voice.gptLive.voice': 'GPT-Live の音声',
       'voice.gptLive.instructions': 'GPT-Live ペルソナ',
       'voice.clientDirect': '音声プロバイダーに直接接続',

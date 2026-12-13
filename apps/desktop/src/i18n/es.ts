@@ -550,6 +550,7 @@ export const esOverrides = {
       speechFailed: p => `No se pueden leer las respuestas: ${p} falló. Las respuestas siguen en el chat; revisa Ajustes > Voz.`,
       speechKeyRejected: p => `No se pueden leer las respuestas: ${p} rechazó la clave. Corrígelo en Ajustes > Voz.`,
       speechProviderUnknown: 'el proveedor de voz',
+      speechUnavailable: 'No se pueden leer las respuestas: este agente no tiene una voz configurada. Las respuestas siguen en el chat.',
       recordingFailed: 'Falló la grabación de voz',
       sayStopToEnd: phrase => `Di "${phrase}" para terminar el chat de voz.`,
       transcriptionFailed: 'Falló la transcripción de voz',
@@ -1328,7 +1329,7 @@ export const esOverrides = {
         conciseResponses: 'Respuestas habladas breves',
         maxRecordingSeconds: 'Duración máxima de grabación',
         autoTts: 'Leer respuestas en voz alta',
-        voiceChatMode: 'Modo de chat de voz',
+        voiceChatMode: 'Tipo de llamada',
         gptLive: {
           voice: 'Voz de GPT-Live',
           instructions: 'Personalidad de GPT-Live'
@@ -1824,6 +1825,10 @@ export const esOverrides = {
         'Hermes se actualiza y reinicia en cada uno de estos. Los turnos en curso se detienen hasta que vuelva.',
       updateSkippedCloud: 'Administrado por Hermes Cloud',
       updateSkippedTargetChanged: 'No actualizado: ahora apunta a una dirección distinta de la que confirmaste',
+      updateUpToDate: 'Al día',
+      updateAvailableShort: 'Actualización disponible',
+      updateAllNothing: 'Todas las instancias están al día.',
+      updateAllUnknown: 'No se pudo comprobar, se deja como está',
       kindLocal: 'Local',
       kindRemote: 'Gateway remoto',
       kindCloud: 'Hermes Cloud',

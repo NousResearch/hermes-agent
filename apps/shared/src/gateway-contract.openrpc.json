@@ -36022,6 +36022,64 @@
         "title": "PromptCancelParams",
         "type": "object"
       },
+      "PromptHistoryAddParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "PromptHistoryAddParams",
+        "type": "object"
+      },
+      "PromptHistoryAddResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "PromptHistoryAddResult",
+        "type": "object"
+      },
+      "PromptHistoryListResult": {
+        "additionalProperties": false,
+        "description": "Newest first, unique, at most 1000: the owner's typed prompts from every surface.",
+        "properties": {
+          "entries": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "PromptHistoryListResult",
+        "type": "object"
+      },
       "PromptReceiptParams": {
         "additionalProperties": false,
         "properties": {
@@ -54372,6 +54430,42 @@
       }
     },
     {
+      "name": "prompt.history.add",
+      "summary": "Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PromptHistoryAddParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptHistoryAddResult"
+        }
+      }
+    },
+    {
+      "name": "prompt.history.list",
+      "summary": "The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptHistoryListResult"
+        }
+      }
+    },
+    {
       "name": "prompt.receipt",
       "summary": "Current receipt of one admission the caller submitted (or controls).",
       "params": [
@@ -55627,6 +55721,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/MoaReferencePayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "model_catalog.changed",
+      "summary": "A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ChangeSignalPayload"
           }
         }
       ]

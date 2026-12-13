@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import Mapping, NamedTuple, NoReturn, Sequence
@@ -651,10 +652,61 @@ def _honours_no_lazy_fetch(version: tuple[int, int, int]) -> bool:
     return version >= _NO_LAZY_FETCH_SINCE or (major == 2 and patch >= _NO_LAZY_FETCH_BACKPORTS.get(minor, 1 << 30))
 
 
+# (git path, version) -> measured by _probe_no_lazy_fetch, once per process.
+_LAZY_FETCH_PROBED: dict[tuple[str, tuple[int, int, int]], bool] = {}
+
+
+def _lazy_fetch_honoured(git: str, version: tuple[int, int, int], env: Mapping[str, str]) -> bool:
+    """Whether *git* honours GIT_NO_LAZY_FETCH. An upstream release with the fix is trusted by its
+    version; any other git is measured, because distributions backport the fix without changing
+    ``git --version`` (Ubuntu 24.04's 2.43.0 carries it)."""
+    if _honours_no_lazy_fetch(version):
+        return True
+    key = (git, version)
+    if key not in _LAZY_FETCH_PROBED:
+        _LAZY_FETCH_PROBED[key] = _probe_no_lazy_fetch(git, env)
+    return _LAZY_FETCH_PROBED[key]
+
+
+def _probe_no_lazy_fetch(git: str, env: Mapping[str, str]) -> bool:
+    """Clone a one-file local repository with ``--filter=blob:none`` and read the missing blob with
+    GIT_NO_LAZY_FETCH set: a git that honours it fails the read and the blob stays missing. Any
+    other outcome (a step failing, the blob fetched) reads as not honoured."""
+    env = {**env, "GIT_NO_LAZY_FETCH": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        with tempfile.TemporaryDirectory(prefix="hermes-lazy-fetch-") as tmp:
+            src, dst = Path(tmp, "src"), Path(tmp, "dst")
+
+            def git_ok(*args: str) -> subprocess.CompletedProcess | None:
+                proc = bounded_probe_run([git, *args], timeout=10, env=env)
+                return proc if proc is not None and proc.returncode == 0 else None
+
+            if git_ok("init", "-q", str(src)) is None:
+                return False
+            (src / "f").write_text("probe\n", encoding="utf-8")
+            blob = None
+            if (git_ok("-C", str(src), "add", "f")
+                    and git_ok("-C", str(src), "-c", "user.name=hermes", "-c", "user.email=hermes@localhost",
+                               "-c", "commit.gpgsign=false", "commit", "-q", "-m", "probe")
+                    and git_ok("-C", str(src), "config", "uploadpack.allowFilter", "true")):
+                blob = git_ok("-C", str(src), "rev-parse", "HEAD:f")
+            if blob is None or git_ok("-c", "protocol.file.allow=always", "clone", "-q", "--bare",
+                                      "--filter=blob:none", src.as_uri(), str(dst)) is None:
+                return False
+            sha = blob.stdout.strip()
+            read = bounded_probe_run([git, "-C", str(dst), "cat-file", "-p", sha], timeout=10, env=env)
+            listed = git_ok("-C", str(dst), "rev-list", "--objects", "--missing=print", "--all")
+            return (read is not None and read.returncode != 0 and listed is not None
+                    and f"?{sha}" in listed.stdout.split())
+    except OSError:  # a full or unwritable temp dir: unmeasured, so not honoured
+        return False
+
+
 def supports_no_lazy_fetch(git: str, env: Mapping[str, str]) -> bool:
     """Can this exact executable safely operate on a newly created partial clone?"""
     version = _read_git_version(git, env)
-    return version is not None and _honours_no_lazy_fetch(version)
+    return version is not None and _lazy_fetch_honoured(git, version, env)
 
 
 def workspace_git_requirement(cwd: str | os.PathLike[str], base: Mapping[str, str] | None = None) -> str | None:
@@ -665,7 +717,7 @@ def workspace_git_requirement(cwd: str | os.PathLike[str], base: Mapping[str, st
     if resolved is None or resolved[1] < _MIN_WORKSPACE_GIT:
         return "git 2.31 or newer"
     git, version = resolved
-    if _honours_no_lazy_fetch(version):
+    if _lazy_fetch_honoured(git, version, env):
         return None
     probe = _discovery_probe(git, ["-C", str(cwd), "config", "--get-regexp",
                               r"^(extensions\.partialclone|remote\..*\.promisor)$"], env)
@@ -920,8 +972,9 @@ def _guarded_workspace(
         if len(keys) + len(hooks) > _MAX_FILTER_KEYS:
             return None
     # A lazy fetch does not inherit the callers' --upload-pack pin; older git ignores
-    # GIT_NO_LAZY_FETCH, so automatic git in a partial clone (or one of its submodules) is refused there.
-    if partial and not _honours_no_lazy_fetch(version):
+    # GIT_NO_LAZY_FETCH, so automatic git in a partial clone (or one of its submodules) is refused there
+    # unless the probe shows this binary carries a backport of it.
+    if partial and not _lazy_fetch_honoured(git, version, env):
         return None
 
     start = int(env["GIT_CONFIG_COUNT"])  # always set by noninteractive_git_env

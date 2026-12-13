@@ -15,9 +15,9 @@ import { type ComposerScope, useComposerScope } from '../scope'
 
 import { PortalPrimaryActions } from './portal-actions'
 import { PortalAttachMenu } from './portal-attach-menu'
-import { PortalDictationStrip } from './portal-dictation-strip'
 import { PortalDictationTranscript } from './portal-dictation-transcript'
 import { PortalMicButton } from './portal-mic-button'
+import { PortalLiveWords } from './portal-mic-waveform'
 import { PortalMoreMenu } from './portal-more-menu'
 import { PortalPlaceholder, useCyclingPlaceholder } from './portal-placeholder'
 import { PortalVoiceOptionsMenu } from './portal-voice-options-menu'
@@ -37,14 +37,15 @@ function composerView(state: {
   queued: boolean
 }) {
   return {
-    showAttachments: state.attachments > 0 && !state.dictating,
+    // Dictation keeps the whole card: chips, the queued line and every control stay put.
+    showAttachments: state.attachments > 0,
     // Any typed character takes the hint down, a space included, as in the classic editor
     // (`markEditorEmptiness`); only line breaks, which the editor's scaffolding can leave in an
     // emptied draft, keep it. An IME keeps its preedit in the editor before committing it to
     // composer state, so the text stays empty the whole time; the cycling headline must not
     // paint over that text either (#164399).
     showPlaceholder: !state.hasTypedChar && !state.dictating && !state.composing,
-    showQueued: state.queued && !state.dictating
+    showQueued: state.queued
   }
 }
 
@@ -155,6 +156,8 @@ export function PortalComposer(props: PortalComposerProps) {
   if (conversation.active) {
     return (
       <div className="portal-composer-body" data-slot="portal-composer-body" data-voice-active>
+        {/* What the caller is saying, until the chat shows it (a "You said" line or their prompt). */}
+        <PortalLiveWords wordsStore={conversation.wordsStore} />
         <PortalVoiceStrip
           connectionId={effectiveConnectionId}
           conversation={conversation}
@@ -183,10 +186,7 @@ export function PortalComposer(props: PortalComposerProps) {
       {view.showAttachments && (
         <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} portal />
       )}
-      {/* The dictation strip IS the card's row: `+` and the tool lane stand down (Yuna's
-          prototype hides `.add` and `.tools` in both dictating modes). */}
-      {!dictating && (
-        <div className="portal-composer-add flex items-center" data-slot="composer-leading-actions">
+      <div className="portal-composer-add flex items-center" data-slot="composer-leading-actions">
           <PortalAttachMenu
             advanced={advanced}
             disabled={disabled}
@@ -199,7 +199,6 @@ export function PortalComposer(props: PortalComposerProps) {
           />
           <ContribSlot area={COMPOSER_AREAS.leading} />
         </div>
-      )}
       <div
         className={cn('portal-composer-field')}
         onInputCapture={() => setTouched(true)}
@@ -209,7 +208,11 @@ export function PortalComposer(props: PortalComposerProps) {
         {input}
         {view.showPlaceholder && <PortalPlaceholder {...placeholder} />}
       </div>
-      {!dictating && (
+      {/* Dictation on: the words stream in under the draft as they are spoken, and stay until the
+          transcript takes their place in it (dictation off). Every control stays where it was. */}
+      {dictating && (
+        <PortalDictationTranscript live={dictation.status === 'recording'} partial={dictation.activity.partial} />
+      )}
         <div className="portal-composer-tools" data-slot="composer-tools">
           {!hideModelPill && (
             <div className="portal-composer-model" data-slot="portal-composer-model-slot">
@@ -221,7 +224,15 @@ export function PortalComposer(props: PortalComposerProps) {
               of its own instead of stranding Send under it. */}
           <div className="portal-composer-actions">
             <div className="portal-composer-voice" data-slot="portal-composer-voice">
-              <PortalMicButton disabled={disabled} onDictate={() => { setTouched(true); onDictate() }} status={dictation.status} />
+              <PortalMicButton
+                disabled={disabled}
+                levelStore={dictation.activity.levelStore}
+                onDictate={() => {
+                  setTouched(true)
+                  onDictate()
+                }}
+                status={dictation.status}
+              />
               <PortalVoiceOptionsMenu
                 autoSpeak={autoSpeak}
                 disabled={disabled}
@@ -258,22 +269,6 @@ export function PortalComposer(props: PortalComposerProps) {
             </div>
           </div>
         </div>
-      )}
-      {/* The streamed words ride in above the strip; the draft stays in the editor above them. */}
-      {dictating && (
-        <>
-          <PortalDictationTranscript live={dictation.status === 'recording'} partial={dictation.activity.partial} />
-          <PortalDictationStrip
-            activity={dictation.activity}
-            cancel={() => {
-              announce(c.dictationCanceled)
-              dictation.cancel()
-            }}
-            onStop={dictation.stop}
-            onStopAndSend={dictation.stopAndSend}
-          />
-        </>
-      )}
       <ContribSlot area={COMPOSER_AREAS.bottom} />
       {region}
     </div>

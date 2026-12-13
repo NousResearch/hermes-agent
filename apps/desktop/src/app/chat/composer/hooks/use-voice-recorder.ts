@@ -71,6 +71,8 @@ export function useVoiceRecorder({
   // unmount clears it, so a warm-up or transcript settling afterwards cannot
   // transcribe, insert text or move focus.
   const dictationRef = useRef<Dictation | null>(null)
+  // The take being turned off: its transcript is still on the way into the draft.
+  const settlingRef = useRef<null | Promise<void>>(null)
 
   const clearTimers = () => {
     if (intervalRef.current) {
@@ -108,7 +110,19 @@ export function useVoiceRecorder({
     []
   )
 
-  const stop = async (andSend = false) => {
+  const stop = (andSend = false, quiet = false): Promise<void> => {
+    const settling = stopTake(andSend, quiet)
+    settlingRef.current = settling
+
+    return settling.finally(() => {
+      if (settlingRef.current === settling) {
+        settlingRef.current = null
+      }
+    })
+  }
+
+  // `quiet`: a take turned off for another reason (a call starting) says nothing about silence.
+  const stopTake = async (andSend: boolean, quiet: boolean) => {
     clearTimers()
     const dictation = dictationRef.current
 
@@ -168,7 +182,7 @@ export function useVoiceRecorder({
         return
       }
 
-      if (!transcript) {
+      if (!transcript && !quiet) {
         notify({ kind: 'warning', title: voiceCopy.noSpeechDetected, message: voiceCopy.tryRecordingAgain })
       }
 
@@ -308,7 +322,12 @@ export function useVoiceRecorder({
     const open = (sampleRate: number) => {
       opening = (async () => {
         const config = await fetchVoiceClientConfigFor(owner).catch(() => null)
-        const opened = config?.stt.streaming ? await openDictationStream(owner, sampleRate, onPartial) : null
+        // No live wire: the host's re-transcribe preview still shows the words (the clip stays the text).
+        const stt = config?.stt
+        const opened =
+          stt?.streaming || stt?.preview
+            ? await openDictationStream(owner, sampleRate, onPartial, 'dictation', !stt.streaming)
+            : null
         for (const chunk of opened ? buffered : []) {
           opened!.pushAudio(chunk)
         }
@@ -350,12 +369,23 @@ export function useVoiceRecorder({
     }
   }
 
+  // Dictation is one on/off switch: on streams the words in, off leaves the transcript in the draft.
   const dictate = () => {
     if (recording) {
       void stop()
     } else if (voiceStatus === 'idle') {
       void start()
     }
+  }
+
+  /** Turn dictation off for a hand-off (a call starting): resolves once the mic is released and the
+   *  take's transcript is in the draft, or at once when nothing is being dictated. Never sends. */
+  const finishDictation = (): Promise<void> => {
+    if (dictationRef.current && !dictationRef.current.stopping) {
+      return stop(false, true)
+    }
+
+    return settlingRef.current ?? Promise.resolve()
   }
 
   const stopAndSend = () => {
@@ -371,7 +401,7 @@ export function useVoiceRecorder({
     status: voiceStatus
   }
 
-  return { cancel, dictate, stopAndSend, voiceActivityState, voiceStatus }
+  return { cancel, dictate, finishDictation, stopAndSend, voiceActivityState, voiceStatus }
 }
 
 /** The dictation owner's cap. Bot tiles can outlive foreground profile changes, so it comes from

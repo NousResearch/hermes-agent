@@ -226,6 +226,7 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
+    from hermes_cli.auth_constants import CLI_LOGIN_REFUSAL_CODES
     from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
     from persistence.core.errors import AuthorityRefusal
     auth_permanent = FailoverReason.auth_permanent.value
@@ -244,6 +245,13 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # Nothing is selected, so the generic "use /login" reply misleads a named profile whose login
         # is shared but whose provider choice is its own: the resolver's sentence names the fix (#88609).
         return f"⚠️ {no_provider}", auth_permanent, False
+    own_login = next((link for link in _cause_chain(exc)
+                      if isinstance(link, AuthError) and link.code in CLI_LOGIN_REFUSAL_CODES), None)
+    if own_login is not None:
+        # The provider's CLI isn't installed where the gateway runs (or a pinned path points nowhere), or every
+        # pooled login is signed out: "/login" fixes neither, and the resolver's sentence names the install or
+        # sign-in step.
+        return f"⚠️ {own_login}", auth_permanent, False
     if isinstance(exc, AuthorityRefusal) and exc.reason == 'launch_credentials_unavailable':
         # The session's launch key is gone (a restart revoked a CLI --api-key, a route key changed):
         # the shared refusal copy names /new, never a resend.

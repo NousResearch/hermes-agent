@@ -21,7 +21,11 @@ export const zhHantSettings = {
     connections: {
       updateAllConfirmTitle: '要在所有地方更新 Hermes 嗎？',
       updateAllConfirmDesc: 'Hermes 會在以下每一項上更新並重新啟動。正在執行的回合會停止，直到它恢復。',
-      updateSkippedTargetChanged: '未更新：它現在指向的位址與你確認的不同'
+      updateSkippedTargetChanged: '未更新：它現在指向的位址與你確認的不同',
+      updateUpToDate: '已是最新',
+      updateAvailableShort: '有可用更新',
+      updateAllNothing: '所有實例都已是最新。',
+      updateAllUnknown: '無法檢查，維持不變'
     },
     memoryLayers: zhHantMemoryLayers,
     personalities: zhHantPersonalities,
@@ -1153,7 +1157,7 @@ export const zhHantSettings = {
         title: '在此電腦上執行',
         description:
           '允許這個在另一台機器上執行的代理在這台電腦上執行命令、讀取和編輯檔案以及使用應用程式。每個代理都有各自的設定。Hermes 的命令核准仍然適用。',
-        modes: { off: '關閉', ask: '每次詢問', always: '一律允許' },
+        overviewDescription: '在這台電腦上執行命令、編輯檔案和使用應用程式',
         status: (os, shell) => `${os} · ${shell}`,
         noGitBash:
           '需要 Git for Windows 才能在此執行命令。請從 git-scm.com 安裝，然後重新啟動 Hermes。',

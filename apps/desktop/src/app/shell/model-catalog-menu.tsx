@@ -561,13 +561,12 @@ export function ModelCatalogMenu({
 
   useModelPickerSearchTelemetry({ pickerOpenId, portal, resultCount: kbRows.length, search })
 
-  // The row the arrows (or a Shift+Enter star) last put the highlight on,
-  // held by KEY: a starred row moves into or out of Favorites, and the
-  // highlight follows it rather than staying on the old index.
   const [kbOverride, setKbOverride] = useState<null | string>(null)
-  // Searchable DropdownMenu rows already cancel Radix's hover-to-focus while
-  // the search owns focus (#53980). Keep rows hit-testable so the first
-  // deliberate click works even before the pointer has moved (#123040).
+
+  // A refresh can reorder matches before the first arrow press. Never let Enter pick a replacement.
+  if (q && kbOverride === null && kbRows.length > 0) {
+    setKbOverride(kbRows[0].key)
+  }
 
   const rowIsCurrent = (row: KbRow) =>
     row.kind === 'moa'
@@ -577,11 +576,9 @@ export function ModelCatalogMenu({
         : catalogProviderMatches(row.provider, current.provider) &&
           familyModelIds(row.family).includes(current.model)
 
-  const autoIndex = q ? (kbRows.length > 0 ? 0 : -1) : kbRows.findIndex(row => rowIsCurrent(row))
-
-  const overrideIndex = kbOverride === null ? -1 : kbRows.findIndex(row => row.key === kbOverride)
-  const kbIndex = overrideIndex >= 0 ? overrideIndex : autoIndex
-  const kbActiveKey = kbIndex >= 0 ? kbRows[kbIndex].key : null
+  const overrideIndex = kbRows.findIndex(row => row.key === kbOverride)
+  const kbIndex = q || overrideIndex >= 0 ? overrideIndex : kbRows.findIndex(rowIsCurrent)
+  const kbActiveKey = kbRows[kbIndex]?.key
 
   const stepKb = (delta: -1 | 1) => {
     if (kbRows.length === 0) {
@@ -724,8 +721,9 @@ export function ModelCatalogMenu({
     if (followKb) {
       listRef.current?.querySelector('[data-kb-active]')?.scrollIntoView({ block: 'nearest' })
     }
-  }, [followKb, kbActiveKey])
+  }, [followKb, kbActiveKey, kbIndex])
 
+  // Search owns focus. Rows must accept a click before the first pointer move (#53980, #123040).
   const kbRowProps = (key: string) => {
     const active = kbActiveKey === key
 

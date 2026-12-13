@@ -140,6 +140,28 @@ canonical_method("session.prune", params=SessionPruneParams, result=SessionPrune
                      "bulk delete of named sessions, or its sweep of empty ones.")
 
 
+
+class PromptHistoryListResult(Result):
+    """Newest first, unique, at most 1000: the owner's typed prompts from every surface."""
+
+    entries: list[str]
+
+
+class PromptHistoryAddParams(ProfileParams):
+    text: str
+
+
+class PromptHistoryAddResult(Result):
+    ok: bool
+
+
+canonical_method("prompt.history.list", params=ProfileParams, result=PromptHistoryListResult,
+                 doc="The machine owner's prompt history (`<profile home>/.hermes_history`, the file the "
+                     "classic CLI and the TUI complete from), for Desktop's composer suggestions.")
+canonical_method("prompt.history.add", params=PromptHistoryAddParams, result=PromptHistoryAddResult,
+                 doc="Append one prompt the owner sent from Desktop to the profile's prompt history "
+                     "(skipped when it repeats the newest entry).")
+
 class CommandObserveParams(Params):
     session_id: str
     name: str

@@ -77,6 +77,8 @@ export interface ElevenLabsVoicesResponse {
 
 export interface OAuthProviderStatus {
   account_email?: null | string
+  /** External CLI providers: whether a login is actually there (`logged_in` only says the CLI is installed). */
+  auth_verified?: boolean
   /** Nous only: the tier name the token resolves to, when the backend knows
    *  one. Null for a free-tier identity and for older backends. */
   account_tier?: null | string
@@ -108,6 +110,11 @@ export interface OAuthProviderLink {
 
 export interface OAuthProvider {
   cli_command: string
+  /** The app can run this external CLI's own sign-in (`login_args`); `accounts` when it can also add more
+   *  accounts to the profile's pool (`login_dir_env_var`). */
+  cli_login?: { accounts: boolean }
+  // The install sentence when this external provider's CLI resolves nowhere on the gateway host: setup stops here.
+  cli_missing?: string
   /** "I've signed in": `provider` sets this card's provider; `saved_model` keeps what `cli_command` saved. */
   completion?: 'provider' | 'saved_model'
   connections_label?: string
@@ -134,6 +141,17 @@ export interface OAuthProvider {
   subtitle?: string
 }
 
+/** One pooled account of an external CLI provider (`GET /api/providers/oauth/{id}/accounts`). */
+export interface CliLoginAccount {
+  /** The app can sign this account in again (Hermes knows its sign-in folder). */
+  can_sign_in: boolean
+  id: string
+  label: string
+  /** Rate-limited only: when it rejoins (epoch seconds). */
+  reset_at: null | number
+  state: 'active' | 'rate_limited' | 'ready' | 'signed_out'
+}
+
 export interface OAuthProvidersResponse {
   providers: OAuthProvider[]
 }
@@ -154,6 +172,14 @@ export type OAuthStartResponse =
       user_code: string
       verification_url: string
     }
+  | {
+      /** `primary` (the profile's own login), `new` (another account) or a pool row id. */
+      account: string
+      expires_in: number
+      flow: 'cli_login'
+      poll_interval: number
+      session_id: string
+    }
 
 export interface OAuthSubmitResponse {
   account_email?: null | string
@@ -166,6 +192,12 @@ export interface OAuthPollResponse {
   /** Approved sign-ins only: the account the tokens now belong to. Null when
    *  the backend has no address for it. */
   account_email?: null | string
+  /** CLI sign-ins: the page the CLI printed (works from any machine; may ask for a code back). */
+  auth_url?: null | string
+  /** CLI sign-ins: the page the CLI meant to open (finishes on its own, only from the CLI's machine). */
+  callback_url?: null | string
+  /** CLI sign-ins: what the CLI answered to the last pasted code (it keeps waiting after a bad one). */
+  cli_message?: null | string
   error_message?: null | string
   expires_at?: null | number
   /** Approved Nous sign-ins only: the free tier's handoff the sign-in ran
@@ -825,10 +857,8 @@ export interface SessionMessage {
   display_metadata?: string | TimelineDisplayMetadata
   role: 'assistant' | 'system' | 'tool' | 'user'
   /**
-   * Durable `messages.id` from the backend. The renderer's own message ids are
-   * ephemeral (derived from timestamp+index, and a different shape for live vs
-   * rehydrated vs optimistic rows), so anything addressing a specific persisted
-   * message — reactions — keys off this. Absent on a backend older than this app.
+   * Durable `messages.id` from the backend. Reactions address this row, not
+   * the renderer id (one bubble can represent several stored rows).
    *
    * The gateway resume path names it `row_id`; the REST transcript path
    * (`SELECT *`) ships the same value as a numeric `id`. Read both.
@@ -839,6 +869,7 @@ export interface SessionMessage {
   active?: boolean | number
   compacted?: boolean | number
   session_id?: string
+  message_uid?: string | null
   text?: unknown
   timestamp?: number
   tool_call_id?: null | string

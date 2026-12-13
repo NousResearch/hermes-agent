@@ -262,10 +262,12 @@ export function useSelectModelFamily({
 /** The catalog's provider rows, custom models merged in, resolved once. */
 export function usePickerProviders({
   customModels,
+  includeMoa,
   localModelsShown,
   providers
 }: {
   customModels: Parameters<typeof withCustomModels>[1]
+  includeMoa: boolean
   localModelsShown: boolean
   providers: readonly ModelOptionProvider[] | undefined
 }): readonly ModelOptionProvider[] {
@@ -275,7 +277,7 @@ export function usePickerProviders({
       [...withCustomModels(
         providers?.filter(
           provider =>
-            provider.slug.toLowerCase() !== 'moa' &&
+            (includeMoa || provider.slug.toLowerCase() !== 'moa') &&
             // Strict --local gate on native Desktop: staged local models exist
             // on disk, but without the flag the GUI doesn't offer them. The
             // Webapp has no flag and offers what the backend advertises.
@@ -283,7 +285,7 @@ export function usePickerProviders({
         ) ?? [],
         customModels
       )].sort(compareCatalogProviders),
-    [providers, localModelsShown, customModels]
+    [providers, includeMoa, localModelsShown, customModels]
   )
 
   useEffect(() => setWebTelemetryProviderCount(resolved.length), [resolved.length])
@@ -305,7 +307,8 @@ export function useCustomSlugProviders({
     () =>
       customSlug
         ? providers
-            .filter(provider => (provider.models ?? []).length > 0)
+            // A MoA preset name is not a model id: no custom slug goes there.
+            .filter(provider => (provider.models ?? []).length > 0 && provider.slug.toLowerCase() !== 'moa')
             .sort(
               (a, b) =>
                 Number(catalogProviderMatches(b, currentProvider)) -

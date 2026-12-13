@@ -438,6 +438,34 @@ describe('useVoiceConversation full-duplex barge-in', () => {
   })
 })
 
+// A conversation unmounted mid-turn (chat closed while the agent works) must go
+// quiet: its acknowledgement gate polls on a timer, and a gate left armed said
+// "Checking that now." ~700 ms later from a composer that no longer exists. In
+// this file that stray line also took the next case's queued playback stub.
+describe('useVoiceConversation unmounted mid-turn', () => {
+  beforeEach(() => {
+    monitorCalls.length = 0
+    vi.clearAllMocks()
+    playSpeechTextMock.mockReset().mockImplementation(async () => true)
+    micHandle.start.mockResolvedValue(undefined)
+    micHandle.stop.mockResolvedValue(null)
+  })
+
+  afterEach(cleanup)
+
+  it('says no acknowledgement after the hook unmounts', async () => {
+    const { hook } = renderConversation()
+
+    await enterThinking(hook)
+    hook.unmount()
+
+    // Past the acknowledgement delay (VOICE_ACK_DELAY_MS, measured on performance.now).
+    await new Promise(resolve => setTimeout(resolve, 1_000))
+
+    expect(playSpeechTextMock).not.toHaveBeenCalled()
+  })
+})
+
 // #126708 — over speakers the reply bleeds into the mic and trips the
 // playback-phase barge. The CLI drops a capture that matches what it was
 // speaking (speech/voice_mode_transcript.is_tts_echo); the desktop loop must

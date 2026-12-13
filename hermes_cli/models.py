@@ -1422,9 +1422,9 @@ def _anthropic_catalog(normalized: str, force_refresh: bool) -> list[str]:
     return live if route["base_url"] else _merge_unique(curated, live)
 
 
-def _is_openai_astra63_model(model: str) -> bool:
-    """The public OpenAI API slug, without Codex-only picker aliases."""
-    return model.strip().lower().rsplit("/", 1)[-1] == "gpt-6.3-astra"
+def _is_openai_astra63_model(model: Optional[str]) -> bool:
+    """Match the public API slug for discovery, without changing transport behavior."""
+    return (model or "").strip().lower().rsplit("/", 1)[-1] == "gpt-6.3-astra"
 
 
 def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:

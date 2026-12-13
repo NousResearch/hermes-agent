@@ -19,8 +19,12 @@ admission's own adapter task already brackets it):
 """
 import asyncio
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from functools import partial
 
+from gateway.config import Platform
 from gateway.platforms.event import ProcessingOutcome
+from gateway.platforms.helpers import typing_metadata_for_turn, typing_pause_key
 
 
 def _turns(authority):
@@ -52,7 +56,6 @@ def _observed(authority):
 class _Bracket:
     def __init__(self, adapter, event, hooks):
         from gateway.platforms.base import _reply_anchor_for_event, _thread_metadata_for_event
-        from gateway.platforms.helpers import typing_metadata_for_turn
         self.adapter, self.event, self.hooks = adapter, event, hooks
         # The status anchor is this turn's: a message that reaches the chat later must not move it.
         self.metadata = typing_metadata_for_turn(
@@ -60,6 +63,11 @@ class _Bracket:
         self.stop = asyncio.Event()
         self.typing = None
         self.closed = False
+
+    def pause_stream_typing(self):
+        # A delayed consumer can outlive its admission and the same anchor can be reused.
+        if self.typing is not None and not self.typing.done():
+            self.adapter._typing_paused.add(typing_pause_key(self.event.source.chat_id, self.metadata))
 
     async def stop_typing(self):
         task, self.typing = self.typing, None
@@ -74,6 +82,27 @@ class _Bracket:
         await self.stop_typing()
         if self.hooks:
             await self.adapter._run_processing_hook('on_processing_complete', self.event, outcome)
+
+
+_active_producer: ContextVar[_Bracket | None] = ContextVar('active_producer', default=None)
+
+
+def stream_typing_pause(source, adapter):
+    """Capture this turn's refresh owner when constructing the stream, before delivery."""
+    pause = getattr(adapter, 'pause_typing_for_chat', None)
+    if not callable(pause):
+        return None
+    if getattr(source, 'delivered_via_upstream_relay', False) is True:
+        # Managed refreshes use the exact status anchor resolved at admission. Their
+        # existing cleanup clears that key. Adapters owning their own loop expose only pause.
+        if hasattr(adapter, '_typing_paused'):
+            owner = _active_producer.get()
+            if owner is None or owner.adapter is not adapter or owner.event.source.chat_id != source.chat_id:
+                return None
+            return owner.pause_stream_typing
+    elif source.platform != Platform.TELEGRAM:
+        return None
+    return partial(pause, source.chat_id)
 
 
 async def _open(authority, row, event):
@@ -125,17 +154,18 @@ def _executed_outcome(captured):
 async def producer_turn(authority, row, event, captured):
     """Around ``execute_admission``'s run of *row*: ``captured`` is its ``execution_result``."""
     bracket = await _open(authority, row, event)
-    if bracket is None:
-        yield
-        return
+    token = _active_producer.set(bracket)
     outcome = ProcessingOutcome.FAILURE
     try:
         yield
-        outcome = _executed_outcome(captured)
+        if bracket is not None:
+            outcome = _executed_outcome(captured)
     finally:
-        await bracket.stop_typing()
-        if outcome is not ProcessingOutcome.SUCCESS:
-            await close_producer_turn(authority, row['admission_id'], outcome)
+        _active_producer.reset(token)
+        if bracket is not None:
+            await bracket.stop_typing()
+            if outcome is not ProcessingOutcome.SUCCESS:
+                await close_producer_turn(authority, row['admission_id'], outcome)
 
 
 async def close_producer_turn(authority, admission_id, outcome):

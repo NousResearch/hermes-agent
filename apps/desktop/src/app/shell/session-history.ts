@@ -177,24 +177,27 @@ export function noteSessionVisit(
  * gone (deleted, or an id this window cannot see) leaves the view alone instead of opening a dead
  * route.
  *
- * `route` is the entry's destination — the wiring passes the router's OWN pathname because the
- * `$workspaceIsPage` mirror is published by a later effect and still describes the old entry here.
+ * A tile can sit in front of a workspace page: replay runs after `syncWorkspaceRoute` fronts the
+ * page, re-fronting a still-open tile without arming a main-chat selection restore on a route that
+ * resumes no chat (a closed tile leaves the page alone).
  */
 export function replaySessionVisit(
   navigate: SessionHistoryNavigate,
   visit: SessionHistoryVisit,
   route: string = liveRoute()
 ): boolean {
-  if (isWorkspacePageRoute(route)) {
-    // Pages cover the chat; the page this entry recorded is what the user should see.
-    return false
-  }
-
   const scope: SessionTileWorkspaceScope = {
     ...(visit.scope.ownerRoute ? { ownerRoute: visit.scope.ownerRoute } : {}),
     workspaceMode: visit.scope.workspaceMode,
     ...(visit.scope.workspaceOwnerKey ? { workspaceOwnerKey: visit.scope.workspaceOwnerKey } : {}),
     ...(visit.scope.workspaceTabTitle ? { workspaceTabTitle: visit.scope.workspaceTabTitle } : {})
+  }
+
+  if (isWorkspacePageRoute(route)) {
+    return (
+      $sessionTiles.get().some(tile => tile.storedSessionId === visit.sessionId) &&
+      focusOpenSession(visit.sessionId, scope) === 'tile'
+    )
   }
 
   const focused = focusOpenSession(visit.sessionId, scope)
@@ -261,9 +264,8 @@ export function useSessionHistoryReplay(navigate: NavigateFunction): void {
       return
     }
 
-    // A chat entry with no visit is the chat MAIN holds. When a session tab still has focus the
-    // route change alone changes nothing on screen, so Back looked dead; front the workspace.
-    if (!isWorkspacePageRoute(location.pathname) && $focusedSessionIsTile.get()) {
+    // A plain entry names the workspace itself — either main's chat or a page behind a tile.
+    if ($focusedSessionIsTile.get()) {
       // Same front a primary navigation does: show the chat tab and drop the tracker to the primary.
       revealTreePane('workspace')
       noteActiveTreeGroup(null)

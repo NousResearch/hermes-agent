@@ -1517,6 +1517,24 @@ describe('reopenLastClosedTile focuses the restored tab', () => {
     expect(states.sessionTileOwnerRoute('closed')).toEqual(ownerRoute)
   })
 
+  it('replays a palette visit recorded over a workspace page', async () => {
+    const { $focusedStoredSessionId } = await setup()
+    const { ARTIFACTS_ROUTE, syncWorkspaceRoute } = await import('@/app/routes')
+    const { openSession } = await import('@/app/open-session')
+    const { replaySessionVisit, sessionVisitFromState } = await import('@/app/shell/session-history')
+    const navigate = vi.fn()
+    window.history.replaceState(null, '', `/#${ARTIFACTS_ROUTE}`)
+    syncWorkspaceRoute(ARTIFACTS_ROUTE)
+    openSession('palette-result', navigate, 'stack')
+    expect($focusedStoredSessionId.get()).toBe('palette-result')
+    const visit = sessionVisitFromState(navigate.mock.calls[0]?.[1].state)
+    expect(visit).not.toBeNull()
+    openSession('closed', navigate, 'stack')
+    expect($focusedStoredSessionId.get()).toBe('closed')
+    expect(replaySessionVisit(navigate, visit!, ARTIFACTS_ROUTE)).toBe(true)
+    expect($focusedStoredSessionId.get()).toBe('palette-result')
+  })
+
   it('fronts a palette-opened tab from sidebar focus without replacing main', async () => {
     const { $focusedStoredSessionId, tree } = await setup()
     const { openSession } = await import('@/app/open-session')

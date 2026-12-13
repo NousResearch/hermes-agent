@@ -253,6 +253,7 @@ export const jaOverrides = {
       speechFailed: p => `返答を読み上げられません: ${p} でエラーが発生しました。返答はチャットに残ります。設定 > 音声 を確認してください。`,
       speechKeyRejected: p => `返答を読み上げられません: ${p} がキーを拒否しました。設定 > 音声 で修正してください。`,
       speechProviderUnknown: '音声プロバイダー',
+      speechUnavailable: '返答を読み上げられません: このエージェントには音声が設定されていません。返答はチャットに残ります。',
       recordingFailed: '音声録音に失敗しました',
       sayStopToEnd: phrase => `「${phrase}」と言うと音声チャットを終了できます。`,
       transcriptionFailed: '音声文字起こしに失敗しました',

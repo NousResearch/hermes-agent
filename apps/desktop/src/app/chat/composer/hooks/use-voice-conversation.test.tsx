@@ -5,6 +5,7 @@ import { markSpeechAudible } from '@/lib/voice-audible-speech'
 import type { BargeMonitorCallbacks } from '@/lib/voice-barge-in'
 import { $voicePlayback } from '@/store/voice-playback'
 import { $autoSpeakReplies, $bargeInEnabled } from '@/store/voice-prefs'
+import { $voiceSpeechFailure } from '@/store/voice-speech-failure'
 
 import type { MicRecording } from './use-mic-recorder'
 import { useVoiceConversation } from './use-voice-conversation'
@@ -45,6 +46,14 @@ vi.mock('@/lib/voice-playback', () => ({
 vi.mock('@/lib/thinking-sound', () => ({
   startThinkingSound: vi.fn(),
   stopThinkingSound: vi.fn()
+}))
+
+// The agent's voice config as GET /api/audio/voice-config answers it (null = unreachable).
+const voiceConfig = vi.hoisted(() => ({ value: null as unknown }))
+
+vi.mock('@/lib/voice-client-direct', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  fetchVoiceClientConfigFor: async () => voiceConfig.value
 }))
 
 const micHandle = {
@@ -772,6 +781,23 @@ describe('useVoiceConversation honors the read-aloud toggle (#44263)', () => {
     // The mocked stream session resolves null, so the loop falls back to
     // per-sentence playback — that too is TTS for the reply.
     await waitFor(() => expect(playSpeechTextMock).toHaveBeenCalled())
+  })
+
+  it('says at call start that the agent has no voice, and answers in text without trying TTS', async () => {
+    $autoSpeakReplies.set(true)
+    voiceConfig.value = { stt: { mode: 'relay' }, tts: { mode: 'relay', available: false } }
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    try {
+      await driveOneTurn()
+      await waitFor(() => expect($voiceSpeechFailure.get()?.reason).toBe('unavailable'))
+
+      expect(startSpeechStreamMock).not.toHaveBeenCalled()
+      expect(playSpeechTextMock).not.toHaveBeenCalled()
+    } finally {
+      voiceConfig.value = null
+      $voiceSpeechFailure.set(null)
+    }
   })
 })
 

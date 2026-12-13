@@ -68,7 +68,8 @@ export interface VoiceClientConfig {
     streaming?: boolean
     streaming_conversation?: boolean
   }
-  tts: DirectTtsConfig | RelayConfig
+  /** `available`: the agent can speak at all (its text_to_speech check); absent on older backends. */
+  tts: (DirectTtsConfig | RelayConfig) & { available?: boolean }
 }
 
 // ---------------------------------------------------------------------------

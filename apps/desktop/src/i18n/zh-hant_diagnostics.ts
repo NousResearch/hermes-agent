@@ -90,6 +90,7 @@ export const zhHantDiagnostics = {
       speechFailed: p => `無法朗讀回覆：${p} 發生錯誤。回覆仍保留在聊天中；請檢查 設定 > 語音。`,
       speechKeyRejected: p => `無法朗讀回覆：${p} 拒絕了金鑰。請在 設定 > 語音 中修復。`,
       speechProviderUnknown: '語音服務商',
+      speechUnavailable: '無法朗讀回覆：此代理程式未設定語音。回覆會保留在聊天中。',
       recordingFailed: '語音錄製失敗',
       sayStopToEnd: phrase => `說「${phrase}」即可結束語音對話。`,
       transcriptionFailed: '語音轉寫失敗',

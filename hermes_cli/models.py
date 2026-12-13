@@ -22,7 +22,7 @@ import urllib.request
 import urllib.error
 import time
 from pathlib import Path
-from typing import Any, Optional, TYPE_CHECKING
+from typing import Any, NamedTuple, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import TypeGuard
@@ -137,13 +137,9 @@ def _custom_provider_ssl_context(base_url: str):
     return verify
 
 
-# Process-lifetime picker lists refreshed from the live catalogs (see fetch_*_models).
-_openrouter_catalog_cache: list[tuple[str, str]] | None = None
-
-# The in-memory ``_openrouter_catalog_cache`` is per-process, so without a disk cache every cold
-# picker open re-downloads the full ~686KB /api/v1/models catalog. The *curated* result
-# (post-filter) is persisted under the same TTL the catalog manifest uses, so both layers go
-# stale together.
+# The curated OpenRouter list (the manifest's picks filtered by the live ~686KB /api/v1/models
+# catalog) is persisted so a picker open does not re-download that catalog. It records the manifest
+# it was filtered from: a replaced manifest makes it stale at once, whatever its age.
 
 
 def _openrouter_catalog_disk_ttl() -> float:
@@ -159,30 +155,33 @@ def _openrouter_catalog_disk_path() -> Path:
     return get_hermes_home() / "cache" / "openrouter_curated_catalog.json"
 
 
-def _read_openrouter_catalog_disk(*, allow_stale: bool = False) -> list[tuple[str, str]] | None:
-    """Fresh curated catalog from disk, or None (missing, corrupt, expired, or empty).
+class _OpenRouterSnapshot(NamedTuple):
+    curated: list[tuple[str, str]]
+    fresh: bool  # inside the TTL and filtered from the manifest now on disk
 
-    ``allow_stale`` ignores the TTL — the cache-only read path prefers a stale copy over a live GET."""
+
+def _read_openrouter_catalog_disk() -> _OpenRouterSnapshot | None:
+    """The persisted curated list, or None (missing, corrupt or empty)."""
+    from hermes_cli.model_catalog import manifest_written_at
+
     obj = _read_json_cache(_openrouter_catalog_disk_path())
-    if obj is None:
+    if obj is None or not isinstance(items := obj.get("curated"), list):
+        return None
+    curated = [(str(it[0]), str(it[1])) for it in items if isinstance(it, (list, tuple)) and len(it) == 2]
+    if not curated:
         return None
     try:
-        if not allow_stale and time.time() - float(obj.get("fetched_at", 0)) > _openrouter_catalog_disk_ttl():
-            return None
+        in_ttl = time.time() - float(obj.get("fetched_at", 0)) <= _openrouter_catalog_disk_ttl()
     except (TypeError, ValueError):
-        return None
-    items = obj.get("curated")
-    if not isinstance(items, list):
-        return None
-    out = [(str(it[0]), str(it[1])) for it in items if isinstance(it, (list, tuple)) and len(it) == 2]
-    return out or None
+        in_ttl = False
+    return _OpenRouterSnapshot(curated, in_ttl and obj.get("manifest_at") == manifest_written_at())
 
 
-def _write_openrouter_catalog_disk(curated: list[tuple[str, str]]) -> None:
+def _write_openrouter_catalog_disk(curated: list[tuple[str, str]], manifest_at: float) -> None:
     try:
         _write_json_cache(
             _openrouter_catalog_disk_path(),
-            {"fetched_at": time.time(), "curated": [list(c) for c in curated]})
+            {"fetched_at": time.time(), "manifest_at": manifest_at, "curated": [list(c) for c in curated]})
     except Exception as exc:
         logger.debug("openrouter curated catalog disk write failed: %s", exc)
 _ai_gateway_catalog_cache: list[tuple[str, str]] | None = None
@@ -649,39 +648,32 @@ def fetch_openrouter_models(
     timeout: float = 8.0, *, force_refresh: bool = False, cache_only: bool = False) -> list[tuple[str, str]]:
     """Return the curated OpenRouter picker list, refreshed from the live catalog when possible.
 
-    ``cache_only`` never opens a socket: memory, then disk (stale accepted), then the in-repo snapshot."""
-    # The curated list is filtered from this profile's manifest (``model_catalog.*`` config, its
-    # ``<home>/cache`` copy), so a routed profile keeps its own slot instead of the module one.
-    from hermes_cli.models_profile_cache import profile_slot_get, profile_slot_set
-    _me = sys.modules[__name__]
-    cached = profile_slot_get(_me, "_openrouter_catalog_cache")
-
-    if cached is not None and not force_refresh:
-        return list(cached)
-
-    # Cold process: serve from the persisted disk cache when fresh so the
-    # picker doesn't re-download the full ~686KB catalog on every open.
-    if not force_refresh:
-        disk = _read_openrouter_catalog_disk(allow_stale=cache_only)
-        if disk:
-            if not cache_only:  # a stale copy is served, never memoized as fresh
-                profile_slot_set(_me, "_openrouter_catalog_cache", disk)
-            return list(disk)
+    ``cache_only`` never opens a socket: the persisted list (an out-of-date one is served while a
+    background refresh replaces it), then the in-repo snapshot."""
+    snapshot = _read_openrouter_catalog_disk()
+    if snapshot is not None and not force_refresh:
+        if snapshot.fresh:
+            return list(snapshot.curated)
+        if cache_only:
+            _spawn_swr_refresh("openrouter")
+            return list(snapshot.curated)
     if cache_only:
         return list(OPENROUTER_MODELS)
 
     # Remote catalog manifest first, in-repo snapshot when unreachable; the live /v1/models filter
     # (tool support, free pricing) is applied on top either way.
+    from hermes_cli.model_catalog import get_curated_openrouter_models, manifest_written_at
     try:
-        from hermes_cli.model_catalog import get_curated_openrouter_models
         remote = get_curated_openrouter_models()
     except Exception:
         remote = None
+    manifest_at = manifest_written_at()
     fallback = list(remote) if remote else list(OPENROUTER_MODELS)
+    previous = list(snapshot.curated) if snapshot is not None else None
 
     live = _fetch_live_catalog_index(_OPENROUTER_CATALOG_URL, timeout, _urlopen_model_catalog_request)
     if live is None:
-        return list(cached or fallback)
+        return previous or fallback
     live_items, live_by_id = live
 
     # Free warm-up for the reasoning-capability cache: same payload the caps fetch would pull.
@@ -707,11 +699,10 @@ def fetch_openrouter_models(
         curated.append((preferred_id, desc))
 
     if not curated:
-        return list(cached or fallback)
+        return previous or fallback
     if not curated[0][1]:
         curated[0] = (curated[0][0], "recommended")
-    profile_slot_set(_me, "_openrouter_catalog_cache", curated)
-    _write_openrouter_catalog_disk(curated)
+    _write_openrouter_catalog_disk(curated, manifest_at)
     return list(curated)
 
 
@@ -2081,6 +2072,8 @@ def clear_provider_models_cache(provider: Optional[str] = None) -> None:
                 _save_provider_models_cache(cache)
 
         write_under_cache_lock(path, clear_file)
+        if provider is None or _normalized_cache_slug(provider) == "openrouter":
+            _openrouter_catalog_disk_path().unlink(missing_ok=True)
     except Exception:
         pass
 

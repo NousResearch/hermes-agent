@@ -699,9 +699,12 @@ def _projects_changed_payload(before: dict, after: dict) -> dict | None:
 
 
 def _model_catalog_sig() -> tuple:
-    """mtime of each watched profile's cached model catalog manifest. It moves only when a fetch
-    replaces the manifest; a 304 renews the sidecar's clock and leaves the file alone."""
-    return tuple(sorted((profile, _watcher_mtime_ns(root / "cache" / "model_catalog.json"))
+    """mtimes of each watched profile's cached model catalog manifest and of the OpenRouter list
+    filtered from it. The manifest moves only when a fetch replaces it (a 304 renews a sidecar and
+    leaves the file alone); the OpenRouter list is rebuilt in the background after that, so an open
+    picker re-reads twice."""
+    return tuple(sorted((profile, *(_watcher_mtime_ns(root / "cache" / name)
+                                    for name in ("model_catalog.json", "openrouter_curated_catalog.json")))
                         for profile, root in _watched_profile_homes().items()))
 
 

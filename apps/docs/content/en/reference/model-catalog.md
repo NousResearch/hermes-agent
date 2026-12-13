@@ -61,7 +61,7 @@ Field notes:
 | No picker open | No network hit. Nothing refreshes the catalog on a timer |
 | Picker opened, disk cache fresh (younger than `ttl_minutes`, default 20) | No network hit |
 | Picker opened, disk cache stale | The saved list shows at once and one conditional request (`If-None-Match`) asks whether it changed. A `304` keeps the list and restarts the TTL; a `200` replaces it |
-| A replaced list lands while a picker is open | The TUI and Desktop pickers update in place and keep the highlighted model. The classic CLI `/model` waits up to 1.5 s for the answer before it draws. Messaging pickers (Telegram, Discord, Slack) show the new list on the next open |
+| A replaced list lands while a picker is open | The TUI and Desktop pickers update in place and keep the highlighted model. OpenRouter's row follows a moment later, once its list is re-filtered against OpenRouter's live catalog in the background. The classic CLI `/model` waits up to 1.5 s for the answer before it draws. Messaging pickers (Telegram, Discord, Slack) show the new list on the next open |
 | `/model --refresh`, `hermes model --refresh`, **Refresh models** | Revalidates the manifest now and re-probes every provider |
 | Network failure with cache | Silent fallback to cache, one log line; that URL is not retried for 5 minutes |
 | Network failure, no cache | Silent fallback to in-repo snapshot |

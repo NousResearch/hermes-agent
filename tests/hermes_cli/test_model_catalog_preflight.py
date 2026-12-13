@@ -16,16 +16,25 @@ from gateway.run import GatewayRunner
 
 
 def _manifest(*model_ids: str) -> dict:
-    return {"version": 1, "providers": {"nous": {"models": [{"id": mid} for mid in model_ids]}}}
+    return {"version": 1, "providers": {slug: {"models": [{"id": mid} for mid in model_ids]}
+                                        for slug in ("nous", "openrouter")}}
 
 
 @pytest.fixture
 def catalog(tmp_path, monkeypatch):
-    """A catalog host that honours ``If-None-Match`` and records every request it gets."""
-    state = {"body": _manifest("vendor/a"), "etag": '"v1"', "requests": []}
+    """A catalog host that honours ``If-None-Match`` and records every request it gets. It also
+    serves OpenRouter's live model list (every id tool-capable) at ``/openrouter/models``."""
+    state = {"body": _manifest("vendor/a"), "etag": '"v1"', "requests": [], "openrouter": []}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path == "/openrouter/models":
+                state["openrouter"].append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"data": [
+                    {"id": f"vendor/{c}", "supported_parameters": ["tools"]} for c in "abc"]}).encode())
+                return
             sent = self.headers.get("If-None-Match")
             status = 304 if sent == state["etag"] else 200
             state["requests"].append((self.path, sent, status))
@@ -45,8 +54,9 @@ def catalog(tmp_path, monkeypatch):
     home.mkdir()
     (home / "config.yaml").write_text(f"model_catalog:\n  url: {url}\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
-    from hermes_cli import model_catalog
+    from hermes_cli import model_catalog, models
     monkeypatch.setattr(model_catalog, "DEFAULT_CATALOG_FALLBACK_URLS", ())
+    monkeypatch.setattr(models, "_OPENROUTER_CATALOG_URL", url.replace("/model-catalog.json", "/openrouter/models"))
     model_catalog.reset_cache()
     yield state
     httpd.shutdown()
@@ -63,13 +73,17 @@ def clock(monkeypatch):
     return lambda seconds: offset.__setitem__(0, offset[0] + seconds)
 
 
+def _join_background_refreshes() -> None:
+    for thread in threading.enumerate():
+        if thread.name in ("model-catalog-swr", "model-cache-swr-openrouter"):
+            thread.join(10)
+
+
 def _open_picker() -> list[str]:
     """What a /model open reads: the catalog, served at once, with any background revalidation let finish."""
     from hermes_cli import model_catalog
     ids = model_catalog.get_curated_nous_models() or []
-    for thread in threading.enumerate():
-        if thread.name == "model-catalog-swr":
-            thread.join(10)
+    _join_background_refreshes()
     return ids
 
 
@@ -98,6 +112,27 @@ def test_a_stale_open_answered_200_replaces_the_list_and_revalidates_with_the_ne
     _open_picker()
 
     assert catalog["requests"][-1] == ("/model-catalog.json", '"v2"', 304)
+
+
+def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openrouter_models(catalog, clock):
+    """What an open TUI picker reads on ``model_catalog.changed``: the cache-only OpenRouter row."""
+    from hermes_cli.models import fetch_openrouter_models
+
+    def openrouter_row() -> list[str]:
+        ids = [mid for mid, _ in fetch_openrouter_models(cache_only=True)]
+        _join_background_refreshes()
+        return ids
+
+    _open_picker()
+    fetch_openrouter_models()
+    assert openrouter_row() == ["vendor/a"]
+    catalog["body"], catalog["etag"] = _manifest("vendor/a", "vendor/b"), '"v2"'
+
+    clock(PAST_TTL)
+    _open_picker()
+    openrouter_row()
+
+    assert openrouter_row() == ["vendor/a", "vendor/b"]
 
 
 @pytest.mark.asyncio

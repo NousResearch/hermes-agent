@@ -130,6 +130,15 @@ def _cache_path() -> Path:
     return get_hermes_home() / "cache" / "model_catalog.json"
 
 
+def manifest_written_at() -> float:
+    """mtime of the cached manifest (0 when there is none): lists derived from it record this to
+    notice a replaced manifest."""
+    try:
+        return _cache_path().stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def _confirmed_path() -> Path:
     return _cache_path().with_suffix(".confirmed.json")
 

@@ -13,7 +13,7 @@ async def test_primary_startup_connect_binds_awareness_and_background_worker_sco
 ):
     from agent import secret_scope
     from gateway.config import Platform, PlatformConfig
-    from gateway.platforms.signal import SignalAdapter
+    from plugins.platforms.signal.adapter import SignalAdapter
     import gateway.platforms.signal_reaction_awareness_runtime as awareness_runtime
     from gateway.run import _resolve_gateway_model, _resolve_runtime_agent_kwargs
     from gateway.run_startup import GatewayStartupMixin
@@ -96,7 +96,13 @@ async def test_primary_startup_connect_binds_awareness_and_background_worker_sco
         assert (primary / "signal-reaction-awareness.sqlite3").is_file()
         return True
 
-    adapter = SimpleNamespace(connect=connect)
+    class _FakeAdapter:
+        """Hashable identity-keyed stand-in: the startup path tracks connecting adapters in a set."""
+
+        def __init__(self, connect):
+            self.connect = connect
+
+    adapter = _FakeAdapter(connect)
 
     from gateway.run_adapters import GatewayAdapterLifecycleMixin
 

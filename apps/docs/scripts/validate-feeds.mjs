@@ -26,7 +26,8 @@ const feeds = {
   'plugin-stars.json': z.object({ fetched_at: timestamp, stars: counts }),
   'automation-blueprints-index.json': z.array(z.object({ key: text, title: text, command: text, appUrl: text })).min(1),
   'model-catalog.json': z.object({
-    providers: z.record(text, z.object({ models: z.array(z.object({ id: text })).min(1) })),
+    version: z.literal(1),
+    providers: z.record(text, z.object({ models: z.array(z.object({ id: z.string().trim().min(1) })).min(1) })),
   }),
 };
 export const feedFiles = Object.keys(feeds);

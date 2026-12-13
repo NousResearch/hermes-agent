@@ -34,7 +34,7 @@ const validFeeds = () => ({
   'plugin-catalog.json': { entries: plugins.map(({ name, repo, sha }) => ({ name, repo, sha })), removed: [{ name: 'gone' }] },
   'plugin-stars.json': { fetched_at: fetchedAt, stars: { 'acme/alpha': 3 } },
   'automation-blueprints-index.json': [{ key: 'digest', title: 'Digest', command: '/jobs add digest', appUrl: 'hermes://x' }],
-  'model-catalog.json': { providers: { openrouter: { models: [{ id: 'org/model' }] } } },
+  'model-catalog.json': { version: 1, providers: { openrouter: { models: [{ id: 'org/model' }] } } },
 });
 
 const stale = new Date(Date.now() - 27 * 3600000).toISOString();
@@ -67,6 +67,7 @@ const corruptions = {
   'empty star counts': (f) => { f['plugin-stars.json'].stars = {}; },
   'star counts from another probe': (f) => { f['plugin-stars.json'].fetched_at = stale; },
   'no blueprints': (f) => { f['automation-blueprints-index.json'] = []; },
+  'a future model catalog': (f) => { f['model-catalog.json'].version = 2; },
   'a provider without models': (f) => { f['model-catalog.json'].providers.openrouter.models = []; },
 };
 

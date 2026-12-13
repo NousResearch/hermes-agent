@@ -192,15 +192,18 @@ _VIDEO_PART_TYPES = {"video", "video_url", "input_video"}
 _AUDIO_MEDIA_TYPES = {
     "wav": "audio/wav", "x-wav": "audio/wav", "wave": "audio/wav", "vnd.wave": "audio/wav",
     "mp3": "audio/mpeg", "mpeg": "audio/mpeg", "m4a": "audio/mp4", "x-m4a": "audio/mp4", "mp4": "audio/mp4",
-    "webm": "audio/webm", "ogg": "audio/ogg", "pcm": "audio/pcm",
+    "webm": "audio/webm", "ogg": "audio/ogg",
 }
 _MAX_INLINE_AUDIO_URL_CHARS = 50 * 1024 * 1024
 _BASE64_RE = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 _AUDIO_ROLE_OMISSIONS = {
     "assistant": "only user messages can carry audio",
-    "developer": "only user messages can carry audio",
     "tool": "this endpoint takes audio only in user messages",
 }
+
+
+class CodexUnsupportedVideoError(ValueError):
+    """Raised when a raw video content part reaches the Codex Responses adapter."""
 _OUTPUT_TEXT_TYPES = {"output_text", "text"}
 _ASSISTANT_IMAGE_PLACEHOLDER = "[Assistant image omitted during replay]"
 # Inline data-URL subtypes the Responses backends accept as ``input_image``. Anything else
@@ -360,7 +363,7 @@ def _input_image_part(part: dict[str, Any], role: str = "user", *, keep_empty_ur
 
 def _inline_audio_wire_part(mime: Optional[str], data: str) -> tuple[Optional[dict[str, Any]], str]:
     if mime is None:
-        return None, "unsupported audio format (send wav, mp3, m4a, webm, ogg or pcm)"
+        return None, "unsupported audio format (send wav, mp3, m4a, webm, or ogg)"
     if len(data) + len(mime) + len("data:;base64,") > _MAX_INLINE_AUDIO_URL_CHARS:
         return None, "inline audio is over the 50 MiB limit"
     if not data or len(data) % 4 or _BASE64_RE.fullmatch(data) is None:
@@ -385,14 +388,18 @@ def _input_audio_part(part: dict[str, Any], role: str = "user") -> dict[str, Any
     src_key = sources[0]
     val = part[src_key]
     if src_key == "file_id":
-        return {"type": "input_audio", "file_id": str(val).strip()}
+        if not isinstance(val, str) or not val.strip():
+            return {"type": _text_type_for(role), "text": "[audio omitted: the clip has no data]"}
+        return {"type": "input_audio", "file_id": val.strip()}
     if src_key == "input_audio":
         if not isinstance(val, dict) or not _nonblank(val.get("data")):
             return {"type": _text_type_for(role), "text": "[audio omitted: the clip has no data]"}
         mime = _AUDIO_MEDIA_TYPES.get(str(val.get("format") or "").strip().lower())
         wire, reason = _inline_audio_wire_part(mime, str(val["data"]).strip())
     else:
-        url = str(val).strip()
+        if not isinstance(val, str):
+            return {"type": _text_type_for(role), "text": "[audio omitted: the clip has no data]"}
+        url = val.strip()
         header, _, data = url.partition(",")
         if not header.lower().startswith("data:"):
             return {"type": _text_type_for(role), "text": "[audio omitted: remote audio URLs are not supported; send the clip inline]"}
@@ -411,7 +418,7 @@ def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> lis
     fail closed instead of silently turning a video request into a text-only request."""
     for part in _as_list(content):
         if isinstance(part, dict) and (ptype := _part_type(part)) in _VIDEO_PART_TYPES:
-            raise ValueError(
+            raise CodexUnsupportedVideoError(
                 f"Codex Responses does not support {ptype} input; use a video-capable provider."
             )
     text_type = _text_type_for(role)
@@ -732,7 +739,7 @@ def _tool_output_items(msg: dict[str, Any], *, wire_ids: Optional[_WireCallIds] 
     # ``output`` may be a string or an ``input_text``/``input_image`` array.
     tool_content = msg.get("content")
     is_parts = isinstance(tool_content, list)
-    output_value: Any = (_chat_content_to_responses_parts(tool_content) or "") if is_parts else str(tool_content or "")
+    output_value: Any = (_chat_content_to_responses_parts(tool_content, role="tool") or "") if is_parts else str(tool_content or "")
     wire_call_id = wire_ids.for_output(call_id) if wire_ids else _clamp_responses_call_id(call_id)
     return [{"type": "function_call_output", "call_id": wire_call_id, "output": output_value}]
 

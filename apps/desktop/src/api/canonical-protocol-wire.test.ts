@@ -15,7 +15,8 @@ test('named canonical prompt listeners receive replay-safe IDs before answering 
       sent.push(frame)
       socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { status: 'resolved' } }))
     })
-    socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'approval.request', session_id: 's', payload: { prompt_id: 'p', execution_generation: 4, choices: ['once', 'deny'] } } }))
+    socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'session.info', session_id: 's', payload: { execution_generation: 5 } } }))
+    socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'approval.request', session_id: 's', payload: { prompt_id: 'p', execution_generation: 4, lifetime: 'dispatch', choices: ['once', 'deny'] } } }))
   })
   const client = new HermesGateway()
   let projected: any

@@ -103,6 +103,7 @@ export interface ApprovalJob {
 }
 
 export interface ApprovalReq {
+  lifetime?: 'dispatch'
   sharedControl?: SharedControl
   // false when the backend won't honor a permanent allow → hide "Always allow".
   allowPermanent?: boolean

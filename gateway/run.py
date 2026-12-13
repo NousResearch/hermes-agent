@@ -4176,11 +4176,25 @@ def _start_gateway_housekeeping(
         housekeeping_media_caches, housekeeping_paste_sweep, housekeeping_settled_results,
         housekeeping_scratch_prune, maybe_post_auto_prune_prompt)
     from hermes_cli.plugins_idle_tasks import IdleTaskFence
+    plugin_worker = None
+
+    def check_profile_plugins() -> None:
+        if not stop_event.is_set():
+            _housekeeping_plugin_update_check()
+
+    check_plugins = profile_scoped_chore(runner, check_profile_plugins)
+
+    def schedule_plugin_check() -> None:
+        nonlocal plugin_worker
+        if stop_event.is_set() or (plugin_worker is not None and plugin_worker.is_alive()):
+            return
+        plugin_worker = threading.Thread(
+            target=copy_context().run, args=(_housekeeping_chore, "Plugin update check", check_plugins),
+            name="gateway-plugin-update-check", daemon=True)
+        plugin_worker.start()
+
     chores: list[tuple[int, str, Any]] = [
-        # First every tick: re-stamp ``updated_at`` in gateway_state.json so it is a real heartbeat.
-        # ``hermes gateway status`` / ``/api/status`` warn when it ages past 2x ``interval`` with the
-        # PID alive — the thread (or a chore blocked on the loop) wedged (#113372). Runs first so a
-        # wedged chore stops the NEXT stamp instead of a slow one delaying this tick's.
+        # Stamp first so any inline chore stalls the next heartbeat, not this one (#113372).
         (1, "Runtime heartbeat", _write_runtime_status_quiet)]
     if adapters is not None or runner is not None:
         # Restart-safe cron workers run outside the gateway cgroup and queue their final send for
@@ -4206,10 +4220,8 @@ def _start_gateway_housekeeping(
             # Default-bound now, i.e. OUTSIDE any profile scope: this is the launch home's override.
             lambda _launch=_launch_sessions_dir(getattr(runner, "config", None)):
                 _housekeeping_state_db_maintenance(_launch))),
-        # Due-gated inside: the first tick after startup runs an overdue check, not tick 60.
-        # Per served profile: plugins dir, last-run marker and plugins.auto_apply are all the
-        # profile's own (get_hermes_home()/load_config_readonly() bind to the scope).
-        (1, "Plugin update check", profile_scoped_chore(runner, _housekeeping_plugin_update_check)),
+        # Due-gated per profile from tick one; network checks and re-pins must not stall heartbeats.
+        (1, "Schedule plugin update check", schedule_plugin_check),
         (1, "Deferred FTS retry tick", _housekeeping_deferred_fts_retry),
         (1, "Settled result compaction tick", housekeeping_settled_results),
         (1, "gateway housekeeping memory trim", _housekeeping_memory_trim),
@@ -4238,7 +4250,12 @@ def _start_gateway_housekeeping(
             if tick_count % every == 0:
                 _housekeeping_chore(label, fn)
         wait_for_next_tick(stop_event, interval, queue_watch, _housekeeping_chore)
-    logger.info("Gateway housekeeping stopped (idle-task runs settled: %s)", idle_fence.close())
+    idle_settled = idle_fence.close()
+    if plugin_worker is not None:
+        plugin_worker.join(timeout=4)
+        if plugin_worker.is_alive():
+            logger.warning("Plugin update check still running at gateway shutdown")
+    logger.info("Gateway housekeeping stopped (idle-task runs settled: %s)", idle_settled)
 
 
 def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, interval: int = 60):

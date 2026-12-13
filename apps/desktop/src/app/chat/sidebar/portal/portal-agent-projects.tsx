@@ -87,6 +87,14 @@ const DROP_TARGET = [
 /** The dragged row's dimmed state, so the source reads as lifted. */
 const DRAGGING = 'opacity-60'
 
+/** The project's backend paging, handed to the chat list so a compact preview can carry the
+ *  control inside its own fold bar instead of duplicating the row under it. */
+export interface ProjectChatPaging {
+  hasMore: boolean
+  loadingMore: boolean
+  onLoadOlder?: () => void
+}
+
 interface ProjectRowProps {
   agent: SimplifiedAgent
   allAgentSessionIds: readonly string[]
@@ -106,7 +114,9 @@ interface ProjectRowProps {
   /** Create the project's New chat as its own tab when main already holds a chat (classic's
    *  rule); a ⌘/⌃-click always stacks (HADESK-437). */
   onNewSessionSplit?: NewSessionSplitHandler
-  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
+  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags, paging?: ProjectChatPaging) => ReactNode
+  /** A compact preview list carries the project's paging in its own fold bar. */
+  compactChats?: boolean
   /** Reorder state/handlers; absent for a lone project and while the row renames. */
   dragging?: boolean
   dropHover?: boolean
@@ -425,9 +435,12 @@ interface ProjectChatsProps {
   onLoadOlder?: () => void
   onStartChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
   open: boolean
-  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
+  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags, paging?: ProjectChatPaging) => ReactNode
   sessions: SessionInfo[]
   worktreeTags?: PortalWorktreeTags
+  /** A compact preview list carries the project's paging in its own fold bar, so the standalone
+   *  load-older row under it stands down. */
+  compactChats?: boolean
 }
 
 /** The expanded project's chats, or its loading/empty states. */
@@ -444,11 +457,17 @@ function ProjectChats({
   open,
   renderChats,
   sessions,
-  worktreeTags
+  worktreeTags,
+  compactChats = false
 }: ProjectChatsProps) {
   if (!open) {
     return null
   }
+
+  // In the compact preview the list's own fold bar carries Load older; rendering the standalone
+  // row too would put two paging controls one under the other.
+  const listOwnsPaging = compactChats && sessions.length > 0
+  const paging: ProjectChatPaging = { hasMore, loadingMore, onLoadOlder }
 
   // The armed draft's own row already renders here once its folder files it into
   // this project; the placeholder only stands in until then.
@@ -475,8 +494,8 @@ function ProjectChats({
       )}
       {sessions.length > 0 ? (
         <>
-          {renderChats(sessions, worktreeTags)}
-          {hasMore && onLoadOlder && (
+          {renderChats(sessions, worktreeTags, paging)}
+          {hasMore && onLoadOlder && !listOwnsPaging && (
             <button
               className="portal-session-more w-full justify-start"
               data-slot="portal-project-load-older"
@@ -515,6 +534,7 @@ function ProjectChats({
 function PortalProjectRow({
   agent,
   allAgentSessionIds,
+  compactChats = false,
   count,
   failed,
   gatewayOpen,
@@ -747,6 +767,7 @@ function PortalProjectRow({
 
 
       <ProjectChats
+        compactChats={compactChats}
         hasDraftHere={hasDraftHere}
         hasMore={hasMore}
         loading={loading}
@@ -782,13 +803,16 @@ export interface PortalAgentProjectsProps {
   projectLoadingMore?: ReadonlyMap<string, boolean>
   sessionsByProject: ReadonlyMap<string, SessionInfo[]>
   searching: boolean
-  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
+  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags, paging?: ProjectChatPaging) => ReactNode
+  /** Compact project previews fold their chats and carry paging inside the list. */
+  compactChats?: boolean
 }
 
 /** Projects nested inside an expanded agent block, above its loose chats (Figma 1701:9935). */
 export function PortalAgentProjects({
   agent,
   allAgentSessionIds,
+  compactChats = false,
   gatewayOpen,
   onLoadOlderProject,
   onNewSessionSplit,
@@ -965,6 +989,7 @@ export function PortalAgentProjects({
           <PortalProjectRow
             agent={agent}
             allAgentSessionIds={allAgentSessionIds}
+            compactChats={compactChats}
             count={count}
             dragging={order.dragging}
             dropHover={order.dropHover}

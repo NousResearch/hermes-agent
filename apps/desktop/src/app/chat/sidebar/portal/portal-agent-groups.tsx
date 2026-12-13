@@ -677,6 +677,37 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
 
   const isHidden = (agent: SimplifiedAgent) => hidden.has(agentKey(agent))
 
+  // The agent scope chooser: with several agents listed, narrowing the whole roster to one agent
+  // keeps its projects and chats in reach without scrolling past its siblings. With five or more
+  // it starts scoped to the focused chat's agent when that agent spans several projects — the
+  // context the user is already working in; All agents is always one pick away.
+  const [scope, setScope] = useState<null | string>(null)
+  const available = agents.filter(agent => !isHidden(agent))
+  // The auto-scope reads the focused chat only when several agents crowd the roster AND its agent
+  // spans several projects. Anything else selects a constant here, so a click between ordinary
+  // chats leaves this key unchanged and never re-renders the roster (portal-sidebar-click-renders).
+  const autoScopeAgents =
+    available.length >= 5
+      ? new Set(
+          available
+            .filter(
+              agent =>
+                activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length > 1
+            )
+            .map(agent => agentKey(agent))
+        )
+      : null
+  const focusedKey = useStoreSelector($focusedStoredSessionId, focused => {
+    const key = viewedAgentKeyOf(focused)
+
+    return autoScopeAgents?.has(key) ? key : ''
+  })
+  const autoKey = focusedKey
+  const scopeKey =
+    !query && !props.filtering && available.length > 1 && available.some(agent => agentKey(agent) === (scope ?? autoKey))
+      ? (scope ?? autoKey)
+      : ''
+
   const hiddenAgents = agents.filter(isHidden)
 
   // The collapsed row counts the machine's listed agents, never their chats.
@@ -821,13 +852,64 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     })
   }
 
+  const chooseScope = (id: string) => {
+    setScope(id)
+
+    if (!id) {
+      return
+    }
+
+    // A scoped-down roster would hide a collapsed card entirely: open the picked agent and its
+    // machine first, so narrowing always lands on open chats. `onToggle` flips the state it is
+    // handed, so a collapsed entry (explicitly false) is opened by passing that false.
+    if (props.expanded[id] === false) {
+      props.onToggle(id, false)
+    }
+
+    const agent = available.find(candidate => agentKey(candidate) === id)
+
+    if (agent) {
+      const gatewayId = JSON.stringify(['gateway', machineOrderKey(agent.connectionId)])
+
+      if (props.expanded[gatewayId] === false) {
+        props.onToggle(gatewayId, false)
+      }
+    }
+  }
+
   return (
     <>
+      {!query && !props.filtering && available.length > 1 && (
+        <div className="portal-agent-scope-row">
+          <select
+            aria-label={t.simplifiedAgents.agents}
+            className="portal-agent-scope"
+            data-slot="portal-agent-scope"
+            onChange={event => chooseScope(event.currentTarget.value)}
+            value={scopeKey}
+          >
+            <option value="">{t.commandCenter.allAgents}</option>
+            {available.map(agent => (
+              <option key={agentRowKey(agent)} value={agentKey(agent)}>
+                {agent.gateway} · {agent.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <FadeScroll className="portal-section-scroll" maxHeight="none" ref={props.scrollRef}>
-        {orderedGroups.map(([machineKey, { connectionId, agents: group, total }]) => {
+        {orderedGroups.map(([machineKey, { connectionId, agents: siblings, total }]) => {
           // All-hidden machines, and machines a search matched nothing on, keep no orphan heading:
           // Hidden agents below the list (or clearing search) is the way back.
           if (!shownMachines.has(machineKey)) {
+            return null
+          }
+
+          // The scope chooser narrows every machine to the picked agent; a machine it is not on
+          // keeps nothing, heading included.
+          const group = scopeKey ? siblings.filter(agent => agentKey(agent) === scopeKey) : siblings
+
+          if (scopeKey && group.length === 0) {
             return null
           }
 

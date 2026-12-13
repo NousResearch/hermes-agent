@@ -69,3 +69,7 @@ class AgentRuntime(ABC):
 
     def interrupt(self, agent: Any) -> None:
         """Stop this runtime's own work in flight (the host has already raised its interrupt flags)."""
+
+    def release_binding(self, agent: Any) -> None:
+        """Another runtime is about to run a turn of this session, which anything this runtime kept would miss:
+        release it, so a return here starts from the transcript."""

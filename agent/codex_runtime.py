@@ -832,6 +832,15 @@ def steer_turn(agent, text: str) -> bool:
         return False
 
 
+def release_thread(agent) -> None:
+    """The session's turns move to another runtime: close the app-server and drop the stored thread binding. That
+    thread would miss those turns, so the next codex turn starts a thread seeded from the transcript instead."""
+    if getattr(agent, "_codex_session", None) is not None:
+        _close_codex_session(agent)
+    if _stored_codex_thread_id(agent):
+        _store_codex_thread_id(agent, None)
+
+
 def interrupt_turn(agent) -> None:
     """Signal the running codex turn to stop; codex watches a private interrupt event rather than Hermes'
     per-thread flag."""

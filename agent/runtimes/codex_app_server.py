@@ -38,5 +38,8 @@ class CodexAppServerRuntime(AgentRuntime):
     def interrupt(self, agent: Any) -> None:
         codex_runtime.interrupt_turn(agent)
 
+    def release_binding(self, agent: Any) -> None:
+        codex_runtime.release_thread(agent)
+
 
 CODEX_APP_SERVER = CodexAppServerRuntime()

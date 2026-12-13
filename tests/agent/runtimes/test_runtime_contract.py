@@ -119,10 +119,11 @@ class _Agent:
     api_mode = "chat_completions"
 
 
-def test_start_turn_runs_the_runtime_of_the_api_mode(monkeypatch):
-    ran = []
+def test_start_turn_runs_the_runtime_of_the_api_mode_and_releases_the_others_once(monkeypatch):
+    ran, released = [], []
     for each in RUNTIMES.values():
         monkeypatch.setattr(each, "run_turn", lambda a, turn, rt=each: ran.append(rt.name) or {"final_response": rt.name})
+        monkeypatch.setattr(each, "release_binding", lambda a, rt=each: released.append(rt.name))
     agent, turn = _Agent(), PreparedTurn(user_message="hi", original_user_message="hi", messages=[],
                                          effective_task_id="t", turn_id=1)
 
@@ -134,6 +135,8 @@ def test_start_turn_runs_the_runtime_of_the_api_mode(monkeypatch):
     start_turn(agent, turn)
 
     assert ran == ["hermes", "hermes", "codex_app_server", "hermes"]
+    # Each change of runtime releases the other one's hold on the session, once.
+    assert released == ["codex_app_server", "hermes", "codex_app_server"]
 
 
 @pytest.mark.parametrize("api_mode", ["codex_app_server", "chat_completions"], ids=["on_codex", "route_moved_by_fallback"])

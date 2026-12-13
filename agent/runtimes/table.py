@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import weakref
 from typing import Any, Optional
 
 from agent.runtimes.base import AgentRuntime, Fate, Handoff, PreparedTurn
@@ -9,6 +10,9 @@ from agent.runtimes.codex_app_server import CODEX_APP_SERVER
 from agent.runtimes.hermes import HERMES
 
 RUNTIMES: dict[str, AgentRuntime] = {runtime.name: runtime for runtime in (HERMES, CODEX_APP_SERVER)}
+
+# The runtime that last claimed each live agent's session (``start_turn``); weak, so a closed agent drops out.
+_claimed: weakref.WeakKeyDictionary[Any, AgentRuntime] = weakref.WeakKeyDictionary()
 
 
 def runtime_for_api_mode(api_mode: Any) -> AgentRuntime:
@@ -22,10 +26,25 @@ def turn_runtime(agent: Any) -> AgentRuntime:
     return runtime_for_api_mode(getattr(agent, "api_mode", None))
 
 
+def _claim(agent: Any, runtime: AgentRuntime) -> None:
+    """``runtime`` is about to run a turn of ``agent``'s session: every other runtime releases what it holds for the
+    session, which would miss this turn. Once per agent and runtime change (an agent built or switched onto a
+    runtime), so later turns on the same runtime pay nothing."""
+    if _claimed.get(agent) is runtime:
+        return
+    for other in RUNTIMES.values():
+        if other is not runtime:
+            other.release_binding(agent)
+    _claimed[agent] = runtime
+
+
 def start_turn(agent: Any, turn: PreparedTurn,
                runtime: Optional[AgentRuntime] = None) -> dict[str, Any] | Handoff:
-    """The one entry point for a host-prepared turn: ``runtime`` (default: the agent's) runs it."""
-    return (runtime or turn_runtime(agent)).run_turn(agent, turn)
+    """The one entry point for a host-prepared turn: ``runtime`` (default: the agent's) claims the session and runs
+    it."""
+    runtime = runtime or turn_runtime(agent)
+    _claim(agent, runtime)
+    return runtime.run_turn(agent, turn)
 
 
 def send(agent: Any, text: str, *, redirect: bool = False, ticket: Any = None, voice: Optional[str] = None) -> Fate:

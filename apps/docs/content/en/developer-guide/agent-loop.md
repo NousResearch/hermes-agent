@@ -68,6 +68,7 @@ A turn's preparation (prompt, history, persistence of the user row) is shared; w
 - **`start_turn(agent, PreparedTurn)`** runs a host-prepared turn on the runtime of `agent.api_mode` (the resolver stamps a runtime on the route as its api_mode; any other api_mode is a provider transport, which Hermes runs). A runtime whose failure activates a configured fallback returns a `Handoff`, and the same user turn continues on Hermes.
 - **`send(agent, text, *, redirect=False)`** takes text into the running turn and reports its `Fate` (`DELIVERED`, `QUEUED` or `MISSED`, never what the model made of it). `AIAgent.steer()` sends the user's guidance as is, `AIAgent.redirect()` with `redirect=True` (replacement input, which may cut the work in flight short); Hermes queues a steer for its next step and cancels only the model request for a redirect, Codex takes both through `turn/steer`.
 - **`interrupt(agent)`** stops the runtime's own work after the host raised its interrupt flags (Codex: `turn/interrupt`).
+- Before a runtime runs a turn of a session, every other runtime releases what it holds for it (`release_binding`): the first Hermes turn after Codex closes the app-server and drops the stored `codex_thread_id`, so a later Codex turn starts a thread seeded from the transcript instead of resuming one that missed the Hermes turns.
 
 ## Turn Lifecycle
 

@@ -1,7 +1,7 @@
 """Whole-turn agent runtimes, dispatched as peers through one contract.
 
 - ``base``: the ``AgentRuntime`` contract (``run_turn`` over a ``PreparedTurn``, ``send`` into a running turn,
-  ``interrupt``) and its value types.
+  ``interrupt``, ``release_binding``) and its value types.
 - ``hermes``: ordinary Hermes, the model/tool loop of ``agent/conversation_loop.py``.
 - ``codex_app_server``: the opt-in ``codex app-server`` subprocess (``agent/codex_runtime.py``).
 - ``table``: the built-ins by name, the runtime that owns an agent's turns, and the host's entry points

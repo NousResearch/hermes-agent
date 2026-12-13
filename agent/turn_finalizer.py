@@ -13,6 +13,7 @@ from contextlib import suppress
 from typing import Any, Callable, List, Optional, Tuple
 
 from agent.codex_responses_adapter import _summarize_user_message_for_log
+from agent.control_token_codec import codec_enabled, encode as _encode_control_tokens
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
@@ -543,6 +544,13 @@ def apply_llm_output_transform(
         return final_response, transformed, pre_transform
     if not final_response:
         return final_response, False, None
+    # Protect display egress AND the durable store from raw chat-template control tokens.
+    # This runs before the first assistant-row flush, so the persisted row and every replay
+    # carry inert sentinels instead of literal turn-boundary strings that would make the
+    # local harness re-parse them as real turns. encode() is idempotent and a no-op on text
+    # with no control tokens, so ordinary turns are byte-for-byte unchanged.
+    if isinstance(final_response, str) and codec_enabled():
+        final_response = _encode_control_tokens(final_response)
     if platform is None:
         platform = getattr(agent, "platform", None) or ""
     transformed, pre_transform = False, None
@@ -556,6 +564,10 @@ def apply_llm_output_transform(
         rewrite = next((r for r in _invoke_hook_safely("transform_llm_output", logger, **payload)
                         if isinstance(r, str) and r), None)
     if rewrite:
+        # A plugin rewrite is new text too: encode it so a control token a plugin reintroduces
+        # cannot reach the user or the store either.
+        if isinstance(rewrite, str) and codec_enabled():
+            rewrite = _encode_control_tokens(rewrite)
         pre_transform, final_response, transformed = final_response, rewrite, True
     agent._llm_output_transform = (turn_id, transformed, pre_transform)
     return final_response, transformed, pre_transform

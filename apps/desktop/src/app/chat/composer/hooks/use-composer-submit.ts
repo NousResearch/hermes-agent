@@ -339,7 +339,16 @@ export function useComposerSubmit({
           }
         }
       }),
-    [activeQueueSessionKeyRef, backendTransition, inputDisabled, paneVisible, scope.target, sessionId, sessionLoading, surfaceId]
+    [
+      activeQueueSessionKeyRef,
+      backendTransition,
+      inputDisabled,
+      paneVisible,
+      scope.target,
+      sessionId,
+      sessionLoading,
+      surfaceId
+    ]
   )
 
   // A phone keyboard the user put away stays down after a send, so the reply
@@ -781,7 +790,12 @@ export function useComposerSubmit({
 
   const queueDraft = () => {
     // A paused reply's chat queues like a busy one (see submitDraft).
-    if (sessionLoading || (disabled && !replyPaused) || !(busy || replyPaused) || refusedDuringSetup(draftRef.current)) {
+    if (
+      sessionLoading ||
+      (disabled && !replyPaused) ||
+      !(busy || replyPaused) ||
+      refusedDuringSetup(draftRef.current)
+    ) {
       return
     }
 

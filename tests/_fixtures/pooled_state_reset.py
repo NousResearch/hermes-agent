@@ -12,10 +12,12 @@ singletons are cleared.
 from __future__ import annotations
 
 import concurrent.futures
+import logging
 import os
 import queue
 import ssl
 import sys
+import time
 import types
 from unittest.mock import MagicMock
 
@@ -37,8 +39,23 @@ EVERY_SCRATCH_ROOT_PRUNED = _EveryScratchRootPruned()
 _ORIG_IMPORTORSKIP = pytest.importorskip
 _VERSION_INFO_SEED: object | None = None
 _WEB_SERVER_INITIAL_SESSION_TOKEN: str | None = None
+_UVICORN_NAMES = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
+_uvicorn_before_file: dict[str, tuple[list[logging.Handler], int, bool, bool]] = {}
 _INITIAL_CWD = os.getcwd()
 _SESSION_SSL_CONTEXT = ssl.SSLContext
+# Production modules that bind a ``hermes_cli.config`` function at import and that the setup
+# wizard tests patch at the source: (importer, name, source). A file that first imports the
+# importer under the patch leaves it holding the double after undo.
+_SOURCE_BOUND_REEXPORTS = (
+    ("hermes_cli.setup", "get_env_value", "hermes_cli.config"),
+    ("hermes_cli.gateway", "get_env_value", "hermes_cli.config"),
+)
+# agent.model_metadata's in-process per-endpoint verdicts (probe path, TCP blackhole, local
+# context probe, Bedrock probe failure, endpoint catalog memo): each answers the next file.
+_MODEL_METADATA_VERDICT_CACHES = (
+    "_endpoint_probe_path_cache", "_endpoint_blackhole_cache", "_LOCAL_CTX_PROBE_CACHE",
+    "_BEDROCK_PROBE_FAILURE_CACHE", "_endpoint_model_metadata_cache", "_endpoint_model_metadata_cache_time",
+)
 
 _LEAKED_ENV_VARS_TO_CLEAR = (
     "HERMES_CONFIG_BACKEND",
@@ -95,10 +112,26 @@ def register_seeded_version_info(seed: object) -> None:
 def capture_initial_singletons_before_test() -> None:
     """Snapshot import-time defaults before a test can mutate them."""
     global _WEB_SERVER_INITIAL_SESSION_TOKEN
+    if not _uvicorn_before_file:
+        for name in _UVICORN_NAMES:
+            logger = logging.getLogger(name)
+            _uvicorn_before_file[name] = (list(logger.handlers), logger.level, logger.propagate, logger.disabled)
     if _WEB_SERVER_INITIAL_SESSION_TOKEN is None:
         ws = sys.modules.get("hermes_cli.web_server")
         if ws is not None and isinstance(getattr(ws, "_SESSION_TOKEN", None), str):
             _WEB_SERVER_INITIAL_SESSION_TOKEN = ws._SESSION_TOKEN
+
+
+def _restore_uvicorn_logging() -> None:
+    # Both real test servers and the Hermes listener configure these process-wide loggers.
+    # A handler that outlives its file points at the previous capture stream.
+    for name, (handlers, level, propagate, disabled) in _uvicorn_before_file.items():
+        logger = logging.getLogger(name)
+        logger.handlers[:] = handlers
+        logger.setLevel(level)
+        logger.propagate = propagate
+        logger.disabled = disabled
+    _uvicorn_before_file.clear()
 
 
 def _reset_web_server() -> None:
@@ -367,7 +400,7 @@ def _reset_relay_and_pools() -> None:
             envs = getattr(tt, name, None)
             if isinstance(envs, dict):
                 envs.clear()
-    ft = sys.modules.get("tools.file_tools")
+    ft = sys.modules.get("tools.builtin.files.tool")
     if ft is not None:
         # The file-ops wrapper cached for those envs outlives them: the next file's first file tool call
         # finds it orphaned and "rescues" its cwd (a directory of the previous file's tmp_path, often
@@ -429,17 +462,34 @@ def _reset_retirement_and_receipts() -> None:
             os.chdir(_INITIAL_CWD)
 
 
-def _reset_completion_queue() -> None:
-    """Start the next file on an empty ``process_registry.completion_queue``, as a solo process does.
+def _reset_process_registry() -> None:
+    """Start the next file on an empty ``process_registry``, as a solo process does.
 
     Background delegations, cron ``run`` dispatches and watched processes push their completion
     events onto this process-wide queue; most tests that dispatch one never drain it, so the next
-    file's ``completion_queue.empty()`` assertions read another file's events.
+    file's ``completion_queue.empty()`` assertions read another file's events. Sessions linger
+    the same way: a killed process stays in ``_finished`` (the CLI dock lists it for
+    ``RETAIN_SECONDS``) and a hand-injected fake stays in ``_running``, so the next file's dock
+    paints another file's Processes block. Cleared in place: tests hold the registry by import.
+
+    ``kill_process`` returns before the killed session's reader thread drains; that reader's own
+    ``_move_to_finished`` writes ``_finished`` unconditionally, so it is joined (bounded, outside
+    the registry lock it needs) before the clear. A live leaked process's reader is not waited on.
     """
     pr = sys.modules.get("terminal_backends.process_registry")
     registry = getattr(pr, "process_registry", None) if pr is not None else None
     if registry is not None:
+        with registry._lock:
+            sessions = [*registry._running.values(), *registry._finished.values()]
+        deadline = time.monotonic() + 2.0
+        for session in sessions:
+            reader = session._reader_thread
+            if session.exited and reader is not None:
+                reader.join(max(0.0, deadline - time.monotonic()))
         registry.completion_queue = queue.Queue()
+        with registry._lock:
+            registry._running.clear()
+            registry._finished.clear()
 
 
 def _reset_update_attempt() -> None:
@@ -522,6 +572,19 @@ def _reset_speech_interrupt_latch() -> None:
         streaming._interrupted_at = None
 
 
+def _restore_source_bound_reexports() -> None:
+    """Re-bind each ``_SOURCE_BOUND_REEXPORTS`` importer to its source's function.
+
+    ``from hermes_cli.config import get_env_value`` binds whatever the source holds at the
+    importer's FIRST import. By the file boundary every monkeypatch is undone, so the source holds
+    the real function again; an importer first imported under the patch still holds the double.
+    """
+    for importer_name, name, source_name in _SOURCE_BOUND_REEXPORTS:
+        importer, source = sys.modules.get(importer_name), sys.modules.get(source_name)
+        if importer is not None and source is not None:
+            setattr(importer, name, getattr(source, name))
+
+
 def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:
     """Reset leaked process singletons after *item*'s fixtures have torn down."""
     is_e2e = "e2e" in item.path.parts
@@ -536,12 +599,19 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
     if crossing_file:
         for env_key in _LEAKED_ENV_VARS_TO_CLEAR:
             os.environ.pop(env_key, None)
+        metadata = sys.modules.get("agent.model_metadata")
+        if metadata is not None:
+            # A failed localhost probe in one file must not answer the next file's HTTP probe.
+            for cache in _MODEL_METADATA_VERDICT_CACHES:
+                getattr(metadata, cache).clear()
+        _restore_source_bound_reexports()
+        _restore_uvicorn_logging()
         _reset_web_server()
         _reset_gateway_runner()
         _reset_plugins_and_persistence()
         _reset_relay_and_pools()
         _reset_approval_state()
         _reset_retirement_and_receipts()
-        _reset_completion_queue()
+        _reset_process_registry()
         _reset_contextvars()
         _reset_truststore_injection()

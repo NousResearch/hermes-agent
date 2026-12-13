@@ -337,6 +337,12 @@ def _refuse(host, status_code: int, code: str, message: str, **extra: Any) -> JS
     return _respond({"ok": False, "error": code, "message": message, **extra}, host, status_code)
 
 
+def _already_running(host, target: Target, message: str, *, detail: str = "", **extra: Any) -> JSONResponse:
+    status = target.command("--status")
+    return _refuse(host, 409, "already_running", message, detail=detail or f"Watch it with: {status}",
+                   status_command=status, **extra)
+
+
 def _unfinished(host, target: Target) -> Optional[JSONResponse]:
     """409 while a run is live or an earlier one died mid-way (its rollback belongs in a terminal:
     the CLI runs it in the foreground, and it may restart the process answering this request). First of
@@ -353,8 +359,7 @@ def _unfinished(host, target: Target) -> Optional[JSONResponse]:
     if m is None or m.get("state") not in ("running", "failed"):
         return None
     if _in_progress(host, m):
-        return _refuse(host, 409, "already_running", "A move is already running.", step=m.get("step"),
-                       status_command=target.command("--status"))
+        return _already_running(host, target, "A move is already running.", step=m.get("step"))
     command = target.command("--apply")
     return _refuse(host, 409, "unfinished_run",
                    f"An earlier move did not finish (state {m.get('state')}, step {m.get('step')}). "
@@ -562,8 +567,8 @@ def _launched(host, target: Target, launch: Launch, what: str, **started: Any) -
     409 another run holds the lock."""
     from hermes_cli.gateway_migrate_backends_lock import busy_message
     if launch.outcome == "busy":
-        return _refuse(host, 409, "already_running", f"A {what} is already running for this home.",
-                       detail=busy_message(Path(host.home)), status_command=target.command("--status"))
+        return _already_running(host, target, f"A {what} is already running for this home.",
+                                detail=busy_message(Path(host.home)))
     if launch.outcome == "refused":
         return _refuse(host, 409, "not_started", launch.message or f"The {what} could not be started; nothing "
                        "changed.", status_command=target.command("--status"))
@@ -606,8 +611,7 @@ async def backend_migration_apply(body: Optional[ApplyBody] = None, profile: Opt
         return _unknown_profile(str(exc))
     host = _host(target.home)
     if _launcher_busy(target.home):
-        return _refuse(host, 409, "already_running", "A move is already starting.",
-                       status_command=target.command("--status"))
+        return _already_running(host, target, "A move is already starting.")
     if (refusal := await _off_loop(target, lambda: _unfinished(host, target))) is not None:
         return refusal
     plan = await _off_loop(target, lambda: _build_plan(host, body))
@@ -660,8 +664,7 @@ async def backend_migration_restore(profile: Optional[str] = None):
         return _unknown_profile(str(exc))
     host = _host(target.home)
     if _launcher_busy(target.home):
-        return _refuse(host, 409, "already_running", "A move is already starting.",
-                       status_command=target.command("--status"))
+        return _already_running(host, target, "A move is already starting.")
     if (refusal := await _off_loop(target, lambda: _unfinished(host, target))) is not None:
         return refusal
     m = await asyncio.to_thread(read_manifest, host.home)

@@ -17,6 +17,7 @@ import { sameBackendPeerLabel } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
 import { Check, Cloud, Globe, Loader2, Monitor, MoreHorizontal, Pencil, RefreshCw, Terminal, Trash2 } from '@/lib/icons'
 import { $cloudDialFailures } from '@/store/cloud-dial-failure'
+import { $connectionSockets } from '@/store/connection-sockets'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { machineRowFacts } from '@/store/machine-status'
@@ -144,13 +145,14 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
   const gatewayState = useStore($gatewayState)
   const activeConnectionId = useStore($activeConnectionId)
   const failures = useStore($cloudDialFailures)
+  const sockets = useStore($connectionSockets)
   const { conn, isPrimary } = actions
   const Icon = KIND_ICONS[conn.kind]
   const status = connectionStatus(conn.id, {
     activeConnectionId,
     gatewayState,
     roster,
-    row: machineRowFacts(conn.id, { connections: [conn] }, failures)
+    row: machineRowFacts(conn.id, { connections: [conn] }, failures, sockets)
   })
   const agents = connectionAgentCount(conn.id, roster)
 

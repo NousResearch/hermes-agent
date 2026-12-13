@@ -351,7 +351,15 @@
 }
 
 :root[data-shell='portal'] [data-portal-group-header] .portal-group-header-stop {
+  width: auto;
+  gap: 0.25rem;
+  padding: 0 0.5rem;
   color: var(--portal-text-brand);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1;
+  white-space: nowrap;
 }
 
 :root[data-shell='portal'] [data-portal-group-header] .portal-group-header-stop > svg {

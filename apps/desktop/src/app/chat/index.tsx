@@ -8,6 +8,7 @@ import { useLocation } from 'react-router'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-actions/utils'
 import { Thread } from '@/components/assistant-ui/thread'
+import { BranchTipProvider } from '@/components/assistant-ui/thread/branch-tip'
 import { TranscriptWindowProvider } from '@/components/assistant-ui/thread/transcript-window'
 import { FreePlanLimitProvider, useFreePlanLimitOwner } from '@/components/assistant-ui/thread/use-free-plan-limit'
 import { Backdrop } from '@/components/Backdrop'
@@ -19,10 +20,11 @@ import { $hoveredTreeGroup, $sessionTileDragging, $sessionTileEdgeHover } from '
 import { PromptOverlays } from '@/components/prompt-overlays'
 import { type HermesGateway, type ResolvedOwner } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { type ChatMessage, retireSupersededErrorCards } from '@/lib/chat-messages'
+import { type ChatMessage, retireSupersededErrorCards, transcriptTipSession } from '@/lib/chat-messages'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import type { VoiceAside } from '@/lib/voice-aside'
 import { parkQueuedPrompts } from '@/store/composer-queue'
 import { $introSplash } from '@/store/intro-splash'
 import { $activeGatewayProfile, $gatewaySwapTarget, $hydrationSyncProfile } from '@/store/profile'
@@ -101,8 +103,7 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
   onAddContextRef: (refText: string, label?: string, detail?: string) => void
   onAddUrl: (url: string) => void
-  onBranchInNewChat?: (messageId: string) => void
-  maxVoiceRecordingSeconds?: number
+  onBranchInNewChat?: (messageId: string, historyRowId?: null | number) => void
   onAttachImageBlob: (blob: Blob, isCurrent?: () => boolean) => Promise<boolean | void> | boolean | void
   onAttachDroppedItems: (candidates: DroppedFile[]) => Promise<boolean | void> | boolean | void
   onAttachPastedText?: (text: string) => Promise<boolean> | boolean
@@ -112,8 +113,8 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onPickFolders: () => void
   onPickImages: () => void
   onRemoveAttachment: (id: string) => void
-  onSteer: (text: string, mode?: 'interrupt' | 'steer') => Promise<boolean> | boolean
-  onSteerHidden?: (text: string) => Promise<boolean> | boolean
+  onSteer: (text: string, mode?: 'interrupt' | 'steer', voiceAside?: VoiceAside) => Promise<boolean> | boolean
+  onSteerHidden?: (text: string, voiceAside?: VoiceAside) => Promise<boolean> | boolean
   onSubmit: (text: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   onThreadMessagesChange: (messages: readonly ThreadMessage[]) => void
   onEdit: (message: AppendMessage) => Promise<void>
@@ -252,6 +253,8 @@ export function ChatRuntimeBoundary({
   // no delta subscribes/reconverts this historical runtime until return.
   const storeMessages = useMessagesWhileVisible(view.$messages, !history.page)
   const messages = suppressMessages ? NO_MESSAGES : storeMessages
+  // The live tail's newest stored row names the chat's current segment; a history page never does.
+  const branchTip = useMemo(() => transcriptTipSession(messages), [messages])
 
   const [windowPages, setWindowPages] = useState(1)
   const [windowSessionKey, setWindowSessionKey] = useState(runtimeId)
@@ -318,50 +321,55 @@ export function ChatRuntimeBoundary({
         return history.revealOlder(beforePrepend)
       }
 
-      // Network latency is not scroll intent. Capture at arrival, immediately
-      // before the store prepend, and only grow a window that has a page to show.
-      if (
-        !windowStateRef.current.get(runtimeIdRef.current ?? '')?.state.window.windowed &&
-        runtimeId &&
-        storedId &&
-        transcriptBackfillAvailable(storedId, tailProfile)
-      ) {
-        let grew = false
-        await backfillOlderTranscriptPage({
-          storedSessionId: storedId,
-          profile: tailProfile,
-          // Stale-response guard: a session switch remounts/re-keys this view;
-          // checking the live atoms (not captured props) discards a page that
-          // resolves after the user moved on — same pattern as isCurrentResume.
-          isCurrent: () => view.$storedId.get() === storedId && view.$runtimeId.get() === runtimeId,
-          heldMessages: () => view.$messages.get(),
-          applyOlderPage: olderPage => {
-            const current = view.$messages.get()
+      // The materialized window hides older store rows: reveal them, no I/O.
+      if (windowStateRef.current.get(runtimeIdRef.current ?? '')?.state.window.windowed) {
+        beforePrepend?.()
+        setWindowPages(pages => pages + 1)
 
-            if (mergeOlderTranscriptPage(current, olderPage) === current) {
-              return false
-            }
-
-            beforePrepend?.()
-            setWindowPages(pages => pages + 1)
-            sessionTileDelegate()?.updateSession(runtimeId, state => {
-              const merged = mergeOlderTranscriptPage(state.messages, olderPage)
-              grew = merged !== state.messages
-
-              return grew ? { ...state, messages: merged } : state
-            })
-          }
-        })
-
-        // Exhaustion and overlapping-only pages have no structural publication.
-        // Do not leave the list waiting for a commit that will never arrive.
-        return grew
+        return true
       }
 
-      beforePrepend?.()
-      setWindowPages(pages => pages + 1)
+      // Older rows exist only on the server. The REST tail arms Show earlier
+      // as soon as the first page lands, before session.resume binds the
+      // runtime that receives older pages. Growing the window then publishes
+      // nothing, and the list would wait for that commit forever, ignoring
+      // every later click. Report no growth; the next click retries.
+      if (!runtimeId || !storedId || !transcriptBackfillAvailable(storedId, tailProfile)) {
+        return false
+      }
 
-      return true
+      // Network latency is not scroll intent. Capture at arrival, immediately
+      // before the store prepend, and only grow a window that has a page to show.
+      let grew = false
+      await backfillOlderTranscriptPage({
+        storedSessionId: storedId,
+        profile: tailProfile,
+        // Stale-response guard: a session switch remounts/re-keys this view;
+        // checking the live atoms (not captured props) discards a page that
+        // resolves after the user moved on — same pattern as isCurrentResume.
+        isCurrent: () => view.$storedId.get() === storedId && view.$runtimeId.get() === runtimeId,
+        heldMessages: () => view.$messages.get(),
+        applyOlderPage: olderPage => {
+          const current = view.$messages.get()
+
+          if (mergeOlderTranscriptPage(current, olderPage) === current) {
+            return false
+          }
+
+          beforePrepend?.()
+          setWindowPages(pages => pages + 1)
+          sessionTileDelegate()?.updateSession(runtimeId, state => {
+            const merged = mergeOlderTranscriptPage(state.messages, olderPage)
+            grew = merged !== state.messages
+
+            return grew ? { ...state, messages: merged } : state
+          })
+        }
+      })
+
+      // Exhaustion and overlapping-only pages have no structural publication.
+      // Do not leave the list waiting for a commit that will never arrive.
+      return grew
     },
     [runtimeId, storedId, tailProfile, view, history.page, history.revealOlder]
   )
@@ -435,7 +443,9 @@ export function ChatRuntimeBoundary({
     <ComposerScopeProvider value={composerScope}>
       <TranscriptWindowProvider value={transcriptWindow}>
         <FreePlanLimitProvider value={freeLimit}>
-          <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>
+          <BranchTipProvider value={branchTip}>
+            <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>
+          </BranchTipProvider>
         </FreePlanLimitProvider>
       </TranscriptWindowProvider>
     </ComposerScopeProvider>
@@ -476,7 +486,6 @@ const ChatViewContent = memo(function ChatViewContent({
   onAttachDroppedItems,
   onAttachPastedText,
   onBranchInNewChat,
-  maxVoiceRecordingSeconds,
   onPasteClipboardImage,
   onPickFiles, onPickFilesOrPhotos, onPickFolders, onPickImages,
   onRemoveAttachment,
@@ -778,7 +787,6 @@ const ChatViewContent = memo(function ChatViewContent({
                 freshDraftKey={freshDraftKey}
                 gateway={gateway}
                 landing={composerLanding.around}
-                maxRecordingSeconds={maxVoiceRecordingSeconds}
                 onAddContextRef={onAddContextRef}
                 onAddUrl={onAddUrl}
                 onAttachDroppedItems={onAttachDroppedItems}

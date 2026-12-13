@@ -49,7 +49,7 @@ What you'll see:
 
 1. **Goal accepted** — `⊙ Goal set (20-turn budget): <your goal>`
 2. **Turn 1 runs** — Hermes starts working as if you'd sent the goal as a normal message.
-3. **Judge runs** — after the turn, the judge model decides `done`, `continue`, or `blocked`.
+3. **Judge runs** — after the turn, the judge model decides `done`, `continue`, `needs_user`, or `blocked`.
 4. **Loop fires if needed** — if `continue`, you'll see `↻ Continuing toward goal (1/20): <judge's reason>` and Hermes takes the next step automatically.
 5. **Terminates** — eventually you see either `✓ Goal achieved: <reason>` or `⏸ Goal paused — N/20 turns used`.
 
@@ -146,7 +146,7 @@ A completion contract makes the judge stricter, but the judge is still an LLM re
 How it works, each turn:
 
 1. **Gates run before the judge.** If any gate fails, the judge is *not called* — a red gate is deterministic evidence the goal isn't done. The gate's exit code and output tail (last ~3 KB) become the continuation prompt, so the agent iterates against the actual failure instead of a vibe.
-2. **All gates pass → normal judging.** The LLM judge then decides done/blocked/continue/wait exactly as before.
+2. **All gates pass → normal judging.** The LLM judge then decides done/blocked/needs_user/continue/wait exactly as before.
 3. **Every boundary re-runs a failed gate.** The command executes against the current inputs each time; a stale result is never replayed, so a gate whose input you just repaired passes on the next boundary. The retry cap bounds a genuinely stuck red suite.
 4. **Retries are bounded.** Each gate defaults to 3 retries and a 5-minute timeout. When a gate exhausts its retries the goal auto-pauses (like the turn budget) with a message telling you to fix it manually, remove the gate, or `/goal resume`.
 
@@ -206,9 +206,14 @@ After every turn, Hermes calls an auxiliary model with:
 
 - The standing goal text
 - The agent's most recent final response (last ~4 KB of text)
-- A system prompt telling the judge to reply with strict one-line JSON: `{"verdict": "done" | "blocked" | "continue" | "wait", "reason": "<one-sentence rationale>"}` (wait verdicts add `wait_on_session` / `wait_on_pid` / `wait_for_seconds`; the legacy `{"done": <bool>, "reason": "..."}` shape is still accepted)
+- A system prompt telling the judge to reply with strict one-line JSON: `{"verdict": "done" | "blocked" | "needs_user" | "continue" | "wait", "reason": "<one-sentence rationale>"}` (wait verdicts add `wait_on_session` / `wait_on_pid` / `wait_for_seconds`; the legacy `{"done": <bool>, "reason": "..."}` shape is still accepted)
 
-The judge is deliberately conservative: it marks a goal `done` only when the response **explicitly** confirms the goal is complete, when the final deliverable is clearly produced. A goal the agent explains is **unachievable** (impossible, out of scope, needs user input) gets a `blocked` verdict instead — never `done`: the goal **pauses** with the judge's reason (`🚫 Goal judged unachievable — paused`), so you can re-scope it with `/goal <text>` or override with `/goal resume` rather than burning budget or having an impossible task waved through as complete.
+The judge is deliberately conservative: it marks a goal `done` only when the response **explicitly** confirms the goal is complete, when the final deliverable is clearly produced. When the agent can't go on, the judge says why, and the goal **pauses** instead of burning budget or being waved through as complete:
+
+- **`needs_user`** — the agent is waiting on something only you can do or answer (sign in over VNC, paste a key, pick an option). The goal pauses with `⏸ Goal waiting on you`, and the status line reads `⏸ Goal (waiting on you — resumes when you reply that it is done, or /goal resume, N/M turns — <blocker>)`. Each reply you send afterwards gets one judge call asking whether the blocker is cleared. In the classic CLI the goal also checks on its own about 2, 5 and 10 minutes later: each check is one short goal turn (`⟳ Checking whether the blocker is cleared (1/3)…`) in which the agent tests the blocker with its tools (say, tries the sign-in) and takes no other action, and the judge reads its report. Those turns count against the goal's turn budget, and one that fails or is interrupted counts as a check that didn't find the blocker cleared. When a check finds the blocker cleared you see `▶ Blocker cleared, resuming the goal.` and the goal carries on with its turn budget where it left off. After three automatic checks that don't find it cleared, it stops checking and holds until `/goal resume` (the status line switches to `/goal resume to continue`). In the classic CLI only those timed check turns count toward the three; in the TUI, Desktop and messaging platforms, which have no timed checks, each reply's check counts instead.
+- **`blocked`** — the goal is **unachievable** as stated (impossible, out of scope). It pauses with `🚫 Goal judged unachievable — paused` and stays paused until you `/goal resume` or replace it with `/goal <text>`: replying never restarts it.
+
+Pausing with `/goal pause` (or Ctrl+C) also holds until `/goal resume`.
 
 ### Fail-open semantics
 

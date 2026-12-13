@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, type Mock, vi } from 'vitest'
 
-import { useMicRecorder } from '@/app/chat/composer/hooks/use-mic-recorder'
+import { openSharedMic, useMicRecorder } from '@/app/chat/composer/hooks/use-mic-recorder'
 import { en } from '@/i18n/en'
 
 import { monitorSpeechDuringPlayback } from './voice-barge-in'
@@ -11,6 +11,7 @@ class CaptureContext extends EventTarget {
   static initiallySuspended = false
   state: AudioContextState = CaptureContext.initiallySuspended ? 'suspended' : 'running'
   currentTime = 0
+  sampleRate = 48_000
   destination = {}
   loading = Promise.withResolvers<void>()
   audioWorklet = { addModule: () => this.loading.promise }
@@ -246,4 +247,53 @@ it('preserves live PCM after module failure in an initially suspended context', 
   await act(async () => {
     expect(await result.current.handle.stop()).toMatchObject({ meterFailed: true })
   })
+})
+
+it('records successive takes from one shared mic and lets only the conversation release the device', async () => {
+  const { result } = renderHook(() => useMicRecorder(en.notifications.voice))
+  let opening!: ReturnType<typeof openSharedMic>
+  act(() => {
+    opening = openSharedMic(en.notifications.voice, () => true)
+  })
+  await flush()
+  CaptureContext.instances[0].loading.resolve()
+  const mic = await act(async () => opening)
+  const node = CaptureNode.instances[0]
+  const context = CaptureContext.instances[0]
+
+  // Audio before the take opens is still in the pre-roll ring.
+  context.tap.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array([0.5]) } })
+  expect(mic.preRoll()).toHaveLength(1)
+
+  for (let take = 0; take < 2; take += 1) {
+    const onSilence = vi.fn()
+    const pcm: ArrayBuffer[] = []
+    await act(async () => {
+      await result.current.handle.start({
+        mic,
+        onPcm: chunk => pcm.push(chunk),
+        onSilence,
+        silenceLevel: 0.075,
+        silenceMs: () => 300
+      })
+    })
+    context.tap.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array([0.25]) } })
+    act(() => node.audio(0.3, 400))
+    act(() => node.audio(0, 400))
+    expect(onSilence).toHaveBeenCalledOnce()
+    expect(pcm).toHaveLength(1)
+    await act(async () => {
+      expect(await result.current.handle.stop()).toMatchObject({ heardSpeech: true })
+    })
+  }
+
+  expect(tracks).toHaveLength(1)
+  expect(CaptureContext.instances).toHaveLength(1)
+  expect(tracks[0].stop).not.toHaveBeenCalled()
+  expect(context.state).toBe('running')
+
+  mic.release()
+  await flush()
+  expect(tracks[0].stop).toHaveBeenCalledOnce()
+  expect(context.state).toBe('closed')
 })

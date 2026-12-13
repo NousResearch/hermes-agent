@@ -26,10 +26,14 @@ export interface DictationStreamSession {
 
 const OPEN_TIMEOUT_MS = 5_000
 
+/** `conversation` asks the host to gate the wire by voice.streaming_stt instead of stt.streaming. */
+export type LiveSttPurpose = 'conversation' | 'dictation'
+
 export async function openDictationStream(
   owner: ResolvedOwner,
   sampleRate: number,
-  onPartial?: (text: string) => void
+  onPartial?: (text: string) => void,
+  purpose: LiveSttPurpose = 'dictation'
 ): Promise<DictationStreamSession | null> {
   let url: URL
 
@@ -42,6 +46,10 @@ export async function openDictationStream(
   // A registry-minted URL may already carry the backend-namespace profile; keep it.
   if (owner.profile && !url.searchParams.has('profile')) {
     url.searchParams.set('profile', owner.profile)
+  }
+
+  if (purpose === 'conversation') {
+    url.searchParams.set('purpose', purpose)
   }
 
   const ws = openGatewaySocket(url.toString())

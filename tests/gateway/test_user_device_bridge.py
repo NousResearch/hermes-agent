@@ -168,7 +168,7 @@ def _turn(chat):
 
 
 def _call(chat, name, args):
-    import tools.file_tools  # registers the file tools
+    import tools.builtin.files.tool  # registers the file tools
     import tools.terminal_tool
     from approval.context import reset_current_session_key, set_current_session_key
     from gateway.session_authorities import owner_scope

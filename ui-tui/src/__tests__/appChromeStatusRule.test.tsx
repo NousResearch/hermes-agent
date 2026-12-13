@@ -435,6 +435,20 @@ describe('StatusRule idle-since read-out', () => {
   })
 })
 
+describe('StatusRule pinned essentials order', () => {
+  it('renders context usage before the model name', () => {
+    const element = StatusRule({ ...baseProps, cols: 120 })
+    const rendered = textContent(element)
+
+    const contextIndex = rendered.indexOf('50k/200k')
+    const modelIndex = rendered.indexOf('opus 4.8')
+
+    expect(contextIndex).toBeGreaterThanOrEqual(0)
+    expect(modelIndex).toBeGreaterThanOrEqual(0)
+    expect(contextIndex).toBeLessThan(modelIndex)
+  })
+})
+
 describe('StatusRule perf read-outs (cache hit / latency / tps)', () => {
   const perfUsage = {
     ...baseProps.usage,

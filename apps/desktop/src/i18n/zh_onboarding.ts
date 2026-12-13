@@ -74,5 +74,27 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
   price: (input, output) => `${input} 输入 / ${output} 输出每 Mtok`,
   change: '更改',
   startChatting: '开始',
-  docs: provider => `${provider} 文档`
+  docs: provider => `${provider} 文档`,
+  cliSignIn: {
+    intro: provider => `Hermes 会替你运行 ${provider} 自己的登录流程，并在浏览器中打开。`,
+    runYourself: '或者自己在终端中运行',
+    starting: provider => `正在启动 ${provider} 登录…`,
+    opened: provider => `已在浏览器中打开 ${provider} 登录页面。在那里确认后，Hermes 会自动继续。`,
+    codeLabel: '如果页面显示了代码，请粘贴到这里',
+    codePlaceholder: '粘贴代码',
+    reopen: '重新打开登录页面',
+    waiting: '正在等待你在浏览器中完成…',
+    accountAdded: provider => `已添加另一个 ${provider} 账号。某个账号达到套餐上限时，Hermes 会切换到下一个。`,
+    signedInAgain: provider => `${provider} 账号已重新登录。`,
+    accountsTitle: '账号',
+    accountsIntro: 'Hermes 一次使用一个账号，达到套餐上限时切换到下一个。',
+    addAccount: provider => `添加另一个 ${provider} 账号`,
+    stateActive: '使用中',
+    stateReady: '就绪',
+    stateSignedOut: '已退出登录',
+    stateRateLimited: time => `限额至 ${time}`,
+    signInAgain: '重新登录',
+    remove: label => `移除 ${label}`,
+    removeDetail: 'Hermes 将不再使用此账号。Hermes 为它创建的登录文件夹会被删除；账号本身不受影响。'
+  }
 }

@@ -80,5 +80,27 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
   price: (input, output) => `${input} 入力 / ${output} 出力 per Mtok`,
   change: '変更',
   startChatting: '始める',
-  docs: provider => `${provider} ドキュメント`
+  docs: provider => `${provider} ドキュメント`,
+  cliSignIn: {
+    intro: provider => `Hermes が ${provider} 自身のサインインを実行し、ブラウザで開きます。`,
+    runYourself: '自分でターミナルで実行する',
+    starting: provider => `${provider} のサインインを開始しています…`,
+    opened: provider => `${provider} のサインインページをブラウザで開きました。そこで承認すると、Hermes が自動で続行します。`,
+    codeLabel: 'ページにコードが表示されたら、ここに貼り付けてください',
+    codePlaceholder: 'コードを貼り付け',
+    reopen: 'サインインページを再度開く',
+    waiting: 'ブラウザでの完了を待っています…',
+    accountAdded: provider => `${provider} のアカウントをもう 1 つ追加しました。プランの上限に達すると、Hermes は次のアカウントに切り替えます。`,
+    signedInAgain: provider => `${provider} のアカウントに再度サインインしました。`,
+    accountsTitle: 'アカウント',
+    accountsIntro: 'Hermes は一度に 1 つのアカウントを使い、プランの上限に達すると次に切り替えます。',
+    addAccount: provider => `${provider} のアカウントを追加`,
+    stateActive: '使用中',
+    stateReady: '待機中',
+    stateSignedOut: 'サインアウト済み',
+    stateRateLimited: time => `${time} まで上限到達`,
+    signInAgain: '再度サインイン',
+    remove: label => `${label} を削除`,
+    removeDetail: 'Hermes はこのアカウントを使わなくなります。Hermes が作成したサインイン用フォルダは削除されますが、アカウント自体には影響しません。'
+  }
 }

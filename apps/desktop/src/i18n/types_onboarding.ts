@@ -61,4 +61,26 @@ export interface OnboardingTranslations {
   change: string
   startChatting: string
   docs: (provider: string) => string
+  cliSignIn: {
+    intro: (provider: string) => string
+    runYourself: string
+    starting: (provider: string) => string
+    opened: (provider: string) => string
+    codeLabel: string
+    codePlaceholder: string
+    reopen: string
+    waiting: string
+    accountAdded: (provider: string) => string
+    signedInAgain: (provider: string) => string
+    accountsTitle: string
+    accountsIntro: string
+    addAccount: (provider: string) => string
+    stateActive: string
+    stateReady: string
+    stateSignedOut: string
+    stateRateLimited: (time: string) => string
+    signInAgain: string
+    remove: (label: string) => string
+    removeDetail: string
+  }
 }

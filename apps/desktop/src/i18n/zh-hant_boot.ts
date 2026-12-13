@@ -373,7 +373,29 @@ export const zhHantBoot = {
     docs: provider => `${provider} 文件`,
     setupSlowTitle: '設定花費的時間比平常久。',
     setupSlowBody: 'Hermes 仍在背景中啟動。',
-    continueWithoutSetup: '略過設定並繼續'
+    continueWithoutSetup: '略過設定並繼續',
+    cliSignIn: {
+      intro: provider => `Hermes 會替你執行 ${provider} 自己的登入流程，並在瀏覽器中開啟。`,
+      runYourself: '或者自己在終端機中執行',
+      starting: provider => `正在啟動 ${provider} 登入…`,
+      opened: provider => `已在瀏覽器中開啟 ${provider} 登入頁面。在那裡確認後，Hermes 會自動繼續。`,
+      codeLabel: '如果頁面顯示了代碼，請貼到這裡',
+      codePlaceholder: '貼上代碼',
+      reopen: '重新開啟登入頁面',
+      waiting: '正在等待你在瀏覽器中完成…',
+      accountAdded: provider => `已新增另一個 ${provider} 帳號。某個帳號達到方案上限時，Hermes 會切換到下一個。`,
+      signedInAgain: provider => `${provider} 帳號已重新登入。`,
+      accountsTitle: '帳號',
+      accountsIntro: 'Hermes 一次使用一個帳號，達到方案上限時切換到下一個。',
+      addAccount: provider => `新增另一個 ${provider} 帳號`,
+      stateActive: '使用中',
+      stateReady: '就緒',
+      stateSignedOut: '已登出',
+      stateRateLimited: time => `限額至 ${time}`,
+      signInAgain: '重新登入',
+      remove: label => `移除 ${label}`,
+      removeDetail: 'Hermes 將不再使用此帳號。Hermes 為它建立的登入資料夾會被刪除；帳號本身不受影響。'
+    }
   }
 } satisfies Pick<
   TranslationOverrides,

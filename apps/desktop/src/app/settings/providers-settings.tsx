@@ -35,6 +35,7 @@ import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 import type { EnvVarInfo, OAuthProvider } from '@/types/hermes'
 
+import { CliLoginAccounts } from './cli-login-accounts'
 import { isKeyVar, type KeyRowProps, ProviderKeyRows } from './credential-key-ui'
 import { CustomEndpointsSettings } from './custom-endpoints-settings'
 import { SettingsCategoryHeading, useEnvCredentials } from './env-credentials'
@@ -253,6 +254,7 @@ function PortalOAuthPicker({
               onRemove={onRemove}
               onSelect={select}
               onTerminalDisconnect={onTerminalDisconnect}
+              profile={profile}
               provider={provider}
             />
           </div>
@@ -413,6 +415,7 @@ function OAuthPicker({
               onRemove={onRemove}
               onSelect={select}
               onTerminalDisconnect={onTerminalDisconnect}
+              profile={profile}
               provider={p}
             />
           ))}
@@ -517,6 +520,7 @@ function ConnectedProviderRow({
   onRemove,
   onSelect,
   onTerminalDisconnect,
+  profile,
   provider
 }: {
   disconnecting: boolean
@@ -524,6 +528,7 @@ function ConnectedProviderRow({
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onSelect: (provider: OAuthProvider) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
+  profile?: ProfileScope
   provider: OAuthProvider
 }) {
   const { t } = useI18n()
@@ -646,6 +651,11 @@ function ConnectedProviderRow({
         onRemove={onRemove}
         provider={provider}
       />
+      {provider.cli_login?.accounts ? (
+        <div className={cn(!redesign && 'px-3')}>
+          <CliLoginAccounts profile={profile} provider={provider} />
+        </div>
+      ) : null}
     </div>
   )
 }

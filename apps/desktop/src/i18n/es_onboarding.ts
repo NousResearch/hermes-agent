@@ -97,5 +97,27 @@ export const esOnboarding: TranslationOverrides['onboarding'] = {
   price: (input, output) => `${input} entrada / ${output} salida por Mtok`,
   change: 'Cambiar',
   startChatting: 'Empezar',
-  docs: provider => `Docs de ${provider}`
+  docs: provider => `Docs de ${provider}`,
+  cliSignIn: {
+    intro: provider => `Hermes ejecuta por ti el inicio de sesión de ${provider} y lo abre en tu navegador.`,
+    runYourself: 'O ejecútalo tú en una terminal',
+    starting: provider => `Iniciando el inicio de sesión de ${provider}…`,
+    opened: provider => `Abrimos la página de inicio de sesión de ${provider} en tu navegador. Apruébala allí; Hermes continúa solo.`,
+    codeLabel: 'Si la página muestra un código, pégalo aquí',
+    codePlaceholder: 'Pega el código',
+    reopen: 'Volver a abrir la página de inicio de sesión',
+    waiting: 'Esperando a que termines en el navegador…',
+    accountAdded: provider => `Se añadió otra cuenta de ${provider}. Hermes pasa a la siguiente cuando una alcanza el límite de su plan.`,
+    signedInAgain: provider => `La cuenta de ${provider} volvió a iniciar sesión.`,
+    accountsTitle: 'Cuentas',
+    accountsIntro: 'Hermes usa una cuenta a la vez y pasa a la siguiente cuando alcanza el límite de su plan.',
+    addAccount: provider => `Añadir otra cuenta de ${provider}`,
+    stateActive: 'En uso',
+    stateReady: 'Lista',
+    stateSignedOut: 'Sesión cerrada',
+    stateRateLimited: time => `Límite alcanzado hasta ${time}`,
+    signInAgain: 'Volver a iniciar sesión',
+    remove: label => `Quitar ${label}`,
+    removeDetail: 'Hermes deja de usar esta cuenta. Se borra la carpeta de inicio de sesión que Hermes creó para ella; la cuenta no se ve afectada.'
+  }
 }

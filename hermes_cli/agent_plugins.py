@@ -148,8 +148,8 @@ def _server_trust(manifest: Mapping[str, Any], mcp_servers: Mapping[str, dict[st
 
     The package may only narrow access. ``untrusted`` makes every write-capable call to that server
     ask the user first (the native ``trust: untrusted`` gate); ``full`` is the default and so changes
-    nothing. A package can never widen a server the user configured: a ``config.yaml`` server with
-    the same name replaces the package's entry, trust included.
+    nothing. A package can never widen a server the user configured; a same-name ``config.yaml`` server
+    keeps the package's ``untrusted`` unless it sets ``trust`` itself (``tools.mcp.transport``).
     """
     raw_servers = manifest.get("extensions", {}).get(_HERMES_EXTENSION, {}).get("servers", {})
     trust: dict[str, str] = {}
@@ -180,9 +180,9 @@ def _server_timeouts(manifest: Mapping[str, Any], mcp_servers: Mapping[str, dict
 
 def _server_costs(manifest: Mapping[str, Any], mcp_servers: Mapping[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Translate ``costs``/``spend_limit``/``cost_unit`` into the native ``tool_costs``/``spend_limit``/``cost_unit``
-    keys (``tools.mcp_tool_costs``). A malformed table disables the package: a budget the author declared must
+    keys (``tools.mcp.policy``). A malformed table disables the package: a budget the author declared must
     never be dropped while the server still spends."""
-    from tools.mcp_tool_costs import parse_cost_policy
+    from tools.mcp.policy import parse_cost_policy
     raw_servers = manifest.get("extensions", {}).get(_HERMES_EXTENSION, {}).get("servers", {})
     translated: dict[str, dict[str, Any]] = {}
     for name, raw in (raw_servers.items() if isinstance(raw_servers, dict) else ()):
@@ -485,7 +485,9 @@ def _discover_mcp(root: Path, data_root: Path, diagnostics: list[AgentPluginDiag
             translate = translators.get(server.get("type"))
             if translate is None:
                 raise ValueError("unknown MCP server type")
-            translated[name] = translate(server)
+            entry = translate(server)
+            if entry is not None:
+                translated[name] = entry
         except (OSError, ValueError) as exc:
             diagnostics.append(AgentPluginDiagnostic(f"mcp:{name}", str(exc)))
     return translated
@@ -520,13 +522,19 @@ def load_agent_plugin(plugin_root: Path, data_root: Path) -> AgentPluginPackage:
     )
 
 
-def manifest_config_schema(manifest: Any) -> Any:
-    """Raw ``extensions.com.nousresearch.hermes.config_schema`` of a parsed ``plugin.json`` (Agent
-    Plugins v1 forbids unknown top-level fields), else ``None``. Unvalidated: the settings form
-    filters it, the loader and ``plugins validate`` report what is malformed."""
+def manifest_hermes_extension(manifest: Any) -> dict:
+    """``extensions.com.nousresearch.hermes`` of a parsed ``plugin.json`` (Agent Plugins v1 forbids
+    unknown top-level fields, so Hermes-specific fields such as ``config_keys`` live here), else ``{}``."""
     extensions = manifest.get("extensions") if isinstance(manifest, dict) else None
     hermes = extensions.get(_HERMES_EXTENSION) if isinstance(extensions, dict) else None
-    return hermes.get("config_schema") if isinstance(hermes, dict) else None
+    return hermes if isinstance(hermes, dict) else {}
+
+
+def manifest_config_schema(manifest: Any) -> Any:
+    """Raw ``extensions.com.nousresearch.hermes.config_schema`` of a parsed ``plugin.json``, else
+    ``None``. Unvalidated: the settings form filters it, the loader and ``plugins validate`` report
+    what is malformed."""
+    return manifest_hermes_extension(manifest).get("config_schema")
 
 
 def read_agent_plugin_manifest(plugin_root: Path) -> tuple[dict, tuple[AgentPluginDiagnostic, ...]]:

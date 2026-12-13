@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 
@@ -22,7 +23,7 @@ import {
   requestComposerSetDraft,
   requestModelMenuToggle
 } from './focus'
-import { RICH_INPUT_SLOT } from './rich-editor'
+import { caretOffsetInEditor, placeCaretEnd, RICH_INPUT_SLOT } from './rich-editor'
 
 /**
  * Inactive tabs keep their composer mounted, so an unscoped lookup can blur a
@@ -93,6 +94,48 @@ describe('focusComposerInput', () => {
 
     expect(document.activeElement).toBe(visible)
   })
+
+  it('queued composer retries yield to newer tab focus while a fresh explicit request still wins', () => {
+    vi.useFakeTimers()
+
+    try {
+      const input = mountInput()
+      focusComposerInput(input)
+      const tab = document.createElement('div')
+      tab.setAttribute('role', 'tab')
+      tab.tabIndex = 0
+      document.body.append(tab)
+      tab.focus()
+      vi.runAllTimers()
+      expect(document.activeElement).toBe(tab)
+
+      focusComposerInput(input)
+      expect(document.activeElement).toBe(input)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('puts the caret after a draft painted while the editor was detached (#140142)', () => {
+    // A remounted composer paints its draft before the portal host is attached,
+    // so the paint's caret placement is dropped.
+    const input = document.createElement('div')
+    input.dataset.slot = RICH_INPUT_SLOT
+    input.contentEditable = 'true'
+    input.tabIndex = 0
+    input.textContent = 'half-typed draft'
+    placeCaretEnd(input)
+    document.body.append(input)
+
+    focusComposerInput(input)
+
+    const selection = window.getSelection()!
+
+    expect(document.activeElement).toBe(input)
+    expect(selection.isCollapsed).toBe(true)
+    expect(input.contains(selection.anchorNode)).toBe(true)
+    expect(caretOffsetInEditor(input)).toBe(input.textContent.length)
+  })
 })
 
 describe('blurComposerInput', () => {
@@ -133,12 +176,12 @@ describe('releaseActiveComposer', () => {
     document.body.append(root)
 
     markActiveComposer('edit')
-    expect(getActiveComposer()).toBe('edit')
+    expect(getActiveComposer('focus')).toBe('edit')
 
     root.remove()
     releaseActiveComposer('edit')
 
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
   })
 
   it('leaves the key with the live claimant when a stale composer releases late', () => {
@@ -147,7 +190,7 @@ describe('releaseActiveComposer', () => {
 
     releaseActiveComposer('edit')
 
-    expect(getActiveComposer()).toBe('tile:abc')
+    expect(getActiveComposer('focus')).toBe('tile:abc')
   })
 
   it('prefers the visible chat surface over a hard main default', () => {
@@ -160,7 +203,7 @@ describe('releaseActiveComposer', () => {
     root.remove()
     releaseActiveComposer('edit')
 
-    expect(getActiveComposer()).toBe('tile:visible')
+    expect(getActiveComposer('focus')).toBe('tile:visible')
   })
 
   it('routes an active-target request to the main composer once the edit composer closes', async () => {
@@ -200,7 +243,7 @@ describe('resolveActive / keep-alive tab heal', () => {
     mountSurface('main')
     markActiveComposer('tile:buried')
 
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
 
     const mainSaw: string[] = []
     const tileSaw: string[] = []
@@ -222,7 +265,7 @@ describe('resolveActive / keep-alive tab heal', () => {
     expect(mainSaw).toEqual(['main'])
     expect(tileSaw).toEqual([])
     // Cache stays honest so dict/insert/Esc path all agree thereafter.
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
   })
 
   it('keeps a live tile claim while that tile is the visible surface', () => {
@@ -230,14 +273,14 @@ describe('resolveActive / keep-alive tab heal', () => {
     mountSurface('tile:front')
     markActiveComposer('tile:front')
 
-    expect(getActiveComposer()).toBe('tile:front')
+    expect(getActiveComposer('focus')).toBe('tile:front')
   })
 
   it('heals an edit claim once the edit root is gone (no release site needed)', async () => {
     mountSurface('main')
     markActiveComposer('edit')
     // No edit root in the document → claim is dead. getActiveComposer heals.
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
 
     const mainSaw: string[] = []
 
@@ -261,7 +304,7 @@ describe('resolveActive / keep-alive tab heal', () => {
     mountSurface('main')
     markActiveComposer('edit')
 
-    expect(getActiveComposer()).toBe('edit')
+    expect(getActiveComposer('focus')).toBe('edit')
   })
 })
 

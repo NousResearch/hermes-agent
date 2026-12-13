@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import json
 import re
-from typing import List, Optional
+from typing import Optional
 
-from tools import write_approval as wa
+from approval import write_approval as wa
 
 
 def _fmt_state(subsystem: str) -> str:
@@ -28,7 +28,8 @@ def _fmt_all_pending_list(subsystem: str) -> str:
 
 
 def _fmt_pending_list_inner(subsystem: str, show_all: bool) -> str:
-    records = wa.list_pending(subsystem)
+    # Reverse only the display; bulk approvals must retain staging order.
+    records = wa.list_pending(subsystem)[::-1]
     if not records:
         return f"No pending {subsystem} writes."
     total = len(records)
@@ -197,7 +198,7 @@ def _apply_one(subsystem: str, rec, memory_store):
             result = apply_memory_pending(payload, memory_store)
         else:
             from tools.skill_manager_tool import apply_skill_pending
-            result = json.loads(apply_skill_pending(payload))
+            result = json.loads(apply_skill_pending(payload, origin=rec.get("origin", "foreground")))
         return bool(result.get("success")), result.get("error", ""), result
     except Exception as e:
         return False, str(e), {}
@@ -243,7 +244,8 @@ def _set_approval(subsystem: str, rest: list[str], set_mode_fn) -> str:
         return (f"To change the {subsystem} approval gate, run:\n"
                 f"  hermes config set {subsystem}.write_approval {val}")
     try:
-        set_mode_fn(enabled)
+        if set_mode_fn(enabled) is False:  # the setter already said why
+            return f"{subsystem}.write_approval was not changed."
     except Exception as e:
         return f"Failed to set {subsystem}.write_approval: {e}"
     return f"{subsystem}.write_approval set to '{'on' if enabled else 'off'}'."

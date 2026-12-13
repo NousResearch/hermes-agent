@@ -1,35 +1,44 @@
 // IPC surface for local filesystem operations the renderer's project/file
 // surfaces use: directory reads, reveal/open in the OS file manager, plugin
-// roots + git installs, rename/write/trash. Extracted from main.ts; path
-// hardening, HERMES_HOME resolution, and the git binary stay injected.
+// roots + git installs, rename/write/trash, and the plugin SDK's folder-scoped
+// file door. Extracted from main.ts; path hardening, HERMES_HOME resolution,
+// and the git binary stay injected.
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 
-import { installDesktopPluginFromGit, probePluginRepo } from './desktop-plugin-install'
-import { removeDesktopPlugin } from './desktop-plugin-remove'
+import { PLUGIN_CATALOG_NAME_RE } from '../../shared/src/desktop-plugin-files'
+
+import { realSaveTarget, writeTextFileSafe } from './atomic-text-write'
+import { platformDefaultHermesHome } from './data-paths'
 import {
+  adoptDesktopHalf,
   DESKTOP_PLUGINS_DIR,
   ensureDir,
   migrateProfileScopedDesktopPlugins,
+  reconcileDesktopHalvesReport,
   reconcileUnifiedDesktopHalves
 } from './desktop-plugins-root'
 import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
 import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
+import { registerPluginFilesIpc } from './plugin-files-ipc'
 
 export interface FsIpcDeps {
   hermesHome: string
+  /** A profile a plugin's launcher runs: its home never feeds the plugin root. */
+  isLaunchedProfile: (profile: string) => boolean
   readActiveDesktopProfile: () => null | string
   expandUserPath: (value: string) => string
   resolveRequestedPathForIpc: (value: string, options: { purpose: string }) => string
   directoryExists: (value: string) => boolean
-  resolveGitBinary: () => string
+  resolveGitBinary: () => string | null
 }
 
 export function registerFsIpc({
   hermesHome,
+  isLaunchedProfile,
   readActiveDesktopProfile,
   expandUserPath,
   resolveRequestedPathForIpc,
@@ -37,6 +46,27 @@ export function registerFsIpc({
   resolveGitBinary
 }: FsIpcDeps) {
   ipcMain.handle('hermes:fs:readDir', async (_event, dirPath) => readDirForIpc(dirPath))
+
+  // `ctx.files`: a plugin's own data folder plus folders the user grants it.
+  // The legacy `~/.hermes` stays protected beside the resolved and default homes.
+  registerPluginFilesIpc({
+    ipcMain,
+    dialog,
+    windowFor: event => BrowserWindow.fromWebContents(event.sender),
+    // App windows only: preview guests and webviews never hear about grants.
+    broadcastChange: change => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        window.webContents.send('hermes:pluginFiles:changed', change)
+      }
+    },
+    userDataDir: () => app.getPath('userData'),
+    hermesHomes: () => [
+      hermesHome,
+      platformDefaultHermesHome(app.getPath('home')),
+      path.join(app.getPath('home'), '.hermes')
+    ],
+    trashItem: target => shell.trashItem(target)
+  })
 
   ipcMain.handle('hermes:fs:gitRoot', async (_event, startPath) => gitRootForIpc(startPath))
 
@@ -120,8 +150,8 @@ export function registerFsIpc({
   // moved up once so it does not silently vanish on a profile switch.
   async function desktopPluginsRoot(): Promise<string> {
     const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
-    await migrateProfileScopedDesktopPlugins(hermesHome, root)
-    await reconcileUnifiedDesktopHalves(hermesHome, root)
+    await migrateProfileScopedDesktopPlugins(hermesHome, root, isLaunchedProfile)
+    await reconcileUnifiedDesktopHalves(hermesHome, root, isLaunchedProfile)
 
     return root
   }
@@ -130,11 +160,26 @@ export function registerFsIpc({
 
   // Re-run the unified-half reconcile on demand (after an agent-plugin install /
   // update / uninstall through the gateway) so the app-level copy tracks the
-  // package without waiting for the next root resolution.
+  // package without waiting for the next root resolution. Answers which
+  // packages' halves it refused too, so the install dialog can say so.
   ipcMain.handle('hermes:fs:reconcileDesktopPlugins', async () => {
     const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
 
-    return reconcileUnifiedDesktopHalves(hermesHome, root)
+    return reconcileDesktopHalvesReport(hermesHome, root, isLaunchedProfile)
+  })
+
+  // "Use vX in the app": make the app's one copy of a package the desktop half from that agent's
+  // installed package. The user's explicit pick; later reconciles keep following it.
+  ipcMain.handle('hermes:fs:adoptDesktopHalf', async (_event, payload) => {
+    const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
+
+    return adoptDesktopHalf(
+      hermesHome,
+      root,
+      String(payload?.profile ?? ''),
+      String(payload?.name ?? ''),
+      isLaunchedProfile
+    )
   })
 
   // The LOCAL logs root (`<HERMES_HOME>/logs`, profile-aware) — the error
@@ -153,7 +198,11 @@ export function registerFsIpc({
       return { ok: false, error: 'identifier is required', agent: false, desktop: false, warnings: [] }
     }
 
-    return probePluginRepo(resolveGitBinary(), identifier)
+    const { probePluginRepo } = await import('./desktop-plugin-install')
+
+    return probePluginRepo(resolveGitBinary(), identifier, {
+      ref: typeof payload?.ref === 'string' ? payload.ref : undefined
+    })
   })
 
   ipcMain.handle('hermes:plugin:installDesktop', async (_event, payload) => {
@@ -163,19 +212,24 @@ export function registerFsIpc({
       return { ok: false, error: 'identifier is required' }
     }
 
-    return installDesktopPluginFromGit(
-      resolveGitBinary(),
-      identifier,
-      await desktopPluginsRoot(),
-      Boolean(payload?.force)
-    )
+    const catalogName = typeof payload?.catalogName === 'string' ? payload.catalogName.trim() : ''
+    const { installDesktopPluginFromGit } = await import('./desktop-plugin-install')
+
+    return installDesktopPluginFromGit(resolveGitBinary(), identifier, await desktopPluginsRoot(), {
+      force: Boolean(payload?.force),
+      sha: typeof payload?.sha === 'string' ? payload.sha : undefined,
+      // Recorded on disk as the plugin's catalog entry: only a name the catalog could carry.
+      catalogName: PLUGIN_CATALOG_NAME_RE.test(catalogName) ? catalogName : undefined
+    })
   })
 
   // Uninstall a standalone desktop plugin by FOLDER NAME under the app-level
   // root. The renderer never passes a path; containment is re-checked inside.
-  ipcMain.handle('hermes:plugin:removeDesktop', async (_event, payload) =>
-    removeDesktopPlugin(path.join(hermesHome, DESKTOP_PLUGINS_DIR), payload?.name)
-  )
+  ipcMain.handle('hermes:plugin:removeDesktop', async (_event, payload) => {
+    const { removeDesktopPlugin } = await import('./desktop-plugin-remove')
+
+    return removeDesktopPlugin(path.join(hermesHome, DESKTOP_PLUGINS_DIR), payload?.name)
+  })
 
   // Rename a file/folder in place. The renderer passes the existing path + a new
   // base name; the destination is resolved in the SAME parent dir so a rename can
@@ -226,7 +280,17 @@ export function registerFsIpc({
       throw new Error('Parent directory does not exist')
     }
 
-    await fs.promises.writeFile(resolved, text, 'utf8')
+    // Staged in a temp file first, so a save onto a full disk keeps the old text
+    // instead of emptying the file; then written in place, so hard links, ACLs
+    // and xattrs survive. A symlink keeps its link; the real file is written.
+    const target = await realSaveTarget(resolved)
+    const existing = await fs.promises.stat(target).catch(() => null)
+
+    if (existing && !existing.isFile()) {
+      throw new Error(existing.isDirectory() ? 'Path points to a directory' : 'Only regular files can be written')
+    }
+
+    await writeTextFileSafe(target, text)
 
     return { path: resolved }
   })

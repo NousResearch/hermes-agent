@@ -1,0 +1,24 @@
+name: intelligence-feed
+repo: https://github.com/bit-RGB/briefnest
+sha: 602573b2d3c702be172bc373a17dc8c914ea75b4
+description: "BriefNest (讯集), a multi-channel news dashboard for Hermes Desktop with search, bookmarks, source controls, and webpage previews. Disclosure — BriefNest fetches headlines over HTTPS from about 20 fixed third-party news sites (including Weibo's hot-search endpoint with a browser-like User-Agent and Referer) when you press update or schedule its collector, stores article metadata and bookmarks in a local SQLite database in your Hermes profile, and opens article pages from those sites in a sandboxed preview or your external browser."
+maintainer: bit-RGB
+tier: community
+category: desktop
+title: BriefNest · 讯集
+version: "0.1.1"
+docs_url: https://github.com/bit-RGB/briefnest#readme
+platforms:
+  - windows
+readme: true
+known_issues:
+  - Websites that block embedded previews must be opened in an external browser.
+  - Validated primarily on Windows; other platforms have not been verified.
+  - News source availability depends on website structure and network access.
+  - Local English-to-Chinese title translation is optional and requires a separately installed model and dependencies.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - LASTFM_API_KEY

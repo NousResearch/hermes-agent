@@ -1,7 +1,7 @@
 import type { ModelOptionProvider } from '@hermes/shared/gateway-events'
 import { describe, expect, it } from 'vitest'
 
-import { providerIndexAfterClearingFilter, reanchorCursor } from '../components/modelPicker.js'
+import { providerIndexAfterClearingFilter, reanchorCursor } from '../components/modelPickerCatalog.js'
 
 const provider = (slug: string, name = slug, models: string[] = []): ModelOptionProvider => ({ models, name, slug })
 

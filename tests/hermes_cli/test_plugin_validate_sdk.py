@@ -112,3 +112,44 @@ def test_non_python_plugins(tmp_path):
     _write(tmp_path / "desktop" / "plugin.js", "export default {}")
     report = validate_plugin_dir(tmp_path, require_sdk=True)
     assert report.ok, report.failures
+
+
+def test_fixed_name_sdk_plugin_validates_with_no_private_import_warnings(tmp_path):
+    _write(
+        tmp_path / "plugin.yaml",
+        "name: fixed-sdk-demo\nversion: 1.0.0\ndescription: SDK plugin\n"
+        "provides_tools: [greet]\nprovides_hooks: [on_tool_start]\n",
+    )
+    _write(
+        tmp_path / "__init__.py",
+        "from hermes_sdk import Plugin, hooks\n\n"
+        "plugin = Plugin('fixed-sdk-demo')\n\n"
+        "@plugin.tool\n"
+        "def greet(name: str) -> str:\n"
+        "    return f'hi {name}'\n\n"
+        "@plugin.on(hooks.on_tool_start)\n"
+        "def observe(event: hooks.ToolStarted) -> None:\n"
+        "    _ = event.tool_name\n\n"
+        "register = plugin.register\n",
+    )
+    report = validate_plugin_dir(tmp_path, require_sdk=True)
+    assert report.ok, report.failures
+    assert not any("hermes_sdk" in w for w in report.warnings), report.warnings
+
+
+def test_private_sdk_submodule_still_warns_and_fails_strict(tmp_path):
+    from hermes_cli.plugin_validate_private_imports import private_import_findings
+
+    _write(tmp_path / "plugin.yaml", "name: sneaky\nversion: 1.0.0\ndescription: demo\n")
+    _write(
+        tmp_path / "__init__.py",
+        "from hermes_sdk import Plugin\n"
+        "from hermes_sdk._runner import audit\n"
+        "plugin = Plugin('sneaky')\n"
+        "register = plugin.register\n",
+    )
+    findings = private_import_findings(tmp_path)
+    assert any("hermes_sdk._runner" in hit for hit in findings), findings
+    report = validate_plugin_dir(tmp_path, require_sdk=True)
+    assert not report.ok
+    assert any("hermes_sdk._runner" in failure for failure in report.failures), report.failures

@@ -256,7 +256,7 @@ def _registration(method, key=""):
 class RecordingContext:
     plugin_config = {}
     profile_name = "default"
-    plugin_id = "hermes_validate_probe_plugin"
+    plugin_id = options.get("plugin_id") or "hermes_validate_probe_plugin"
 
     def register_tool(self, name, *args, **kwargs):
         recorded["tools"].append(str(name))
@@ -425,6 +425,7 @@ def _probe_options(manifest: dict) -> dict:
     public = [n for n in dir(PluginContext) if not n.startswith("_")]
     return {
         "kind": str(manifest.get("kind") or ""),
+        "plugin_id": str(manifest.get("name") or "hermes_validate_probe_plugin"),
         # Exclusive computer-use and cron-scheduler plugins are loaded with their family's collector,
         # not PluginContext, so its registrar is part of the surface they run against.
         "context_methods": sorted({

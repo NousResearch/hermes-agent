@@ -1,31 +1,36 @@
 """Tool analytics read the canonical tool-result history without writing telemetry."""
 
-import pytest
+from contextlib import closing
 import hashlib
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 
+import pytest
 
-from hermes_state import SessionDB
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession
+from persistence.core.identity import SessionId
+from persistence_assembly import open_persistence, profile_scope
 from tools.tool_usage import tool_summary
 from utils import fast_safe_load
 
 
 @pytest.fixture
 def db(tmp_path):
-    database = SessionDB(db_path=tmp_path / "state.db")
-    database.create_session("session-1", source="cli")
-    database.create_session("session-2", source="cli")
+    database = open_persistence(profile_scope(home=tmp_path))
+    database.sessions.create(NewSession(SessionId("session-1"), source="cli"))
+    database.sessions.create(NewSession(SessionId("session-2"), source="cli"))
     yield database
     database.close()
 
 
 def test_usage_counts_success_failure_and_output_estimate(db):
-    db.append_message("session-1", "tool", content='{"ok": true}', tool_name="terminal")
-    db.append_message("session-2", "tool", content='{"error": "failed"}', tool_name="terminal")
-    db.append_message("session-2", "tool", content="[TOOL_ERROR] refused", tool_name="todo")
+    db.messages.append(SessionId("session-1"), NewMessage("tool", content='{"ok": true}', tool_name="terminal"))
+    db.messages.append(SessionId("session-2"), NewMessage("tool", content='{"error": "failed"}', tool_name="terminal"))
+    db.messages.append(SessionId("session-2"), NewMessage("tool", content="[TOOL_ERROR] refused", tool_name="todo"))
 
     report = tool_summary(db)
 
@@ -38,10 +43,10 @@ def test_usage_counts_success_failure_and_output_estimate(db):
     assert next(row for row in report["tools"] if row["tool"] == "todo")["failures"] == 1
 
 
-def test_compressed_away_results_still_count_as_historical_usage(db):
-    db.append_message("session-1", "tool", content="result", tool_name="terminal")
-    db._conn.execute("UPDATE messages SET active = 0 WHERE role = 'tool'")
-    db._conn.commit()
+def test_compressed_away_results_still_count_as_historical_usage(db, tmp_path):
+    db.messages.append(SessionId("session-1"), NewMessage("tool", content="result", tool_name="terminal"))
+    with closing(sqlite3.connect(tmp_path / "state.db")) as conn, conn:
+        conn.execute("UPDATE messages SET active = 0 WHERE role = 'tool'")
     assert tool_summary(db)["total_calls"] == 1
 
 
@@ -73,15 +78,15 @@ def test_prune_includes_never_called_enabled_tools_and_supported_config(db, tmp_
     (tmp_path / "config.yaml").write_text("platform_toolsets:\n  cli: [terminal, file, future-toolset]\n", encoding="utf-8")
     for index in range(10):
         sid = f"used-{index}"
-        db.create_session(sid, source="cli" if source == "legacy" else source)
-        db._conn.execute("UPDATE sessions SET created_source = 'cli' WHERE id = ?", (sid,))
-        db._conn.commit()
-        db.append_message(sid, "tool", content="ok", tool_name="terminal")
+        db.sessions.create(NewSession(SessionId(sid), source="cli" if source == "legacy" else source))
+        with closing(sqlite3.connect(tmp_path / "state.db")) as conn, conn:
+            conn.execute("UPDATE sessions SET created_source = 'cli' WHERE id = ?", (sid,))
+        db.messages.append(SessionId(sid), NewMessage("tool", content="ok", tool_name="terminal"))
 
     if source == "legacy":
-        db._conn.execute("DROP INDEX idx_sessions_local_created_started")
-        db._conn.execute("ALTER TABLE sessions DROP COLUMN created_source")
-        db._conn.commit()
+        with closing(sqlite3.connect(tmp_path / "state.db")) as conn, conn:
+            conn.execute("DROP INDEX idx_sessions_local_created_started")
+            conn.execute("ALTER TABLE sessions DROP COLUMN created_source")
     report = generate_prune_diff(db)
     assert {"tool": "read_file", "sessions": 0} in report["suggestions"]
     assert "file" in report["toolsets"]
@@ -92,11 +97,23 @@ def test_prune_includes_never_called_enabled_tools_and_supported_config(db, tmp_
     assert ".disabled" not in report["diff_hint"]
 
 
+def test_call_id_survives_transcript_page_boundary(db):
+    sid = SessionId("session-1")
+    db.messages.append_batch(sid, [NewMessage("user", "filler") for _ in range(255)])
+    db.messages.append(sid, NewMessage("assistant", None, tool_calls=(
+        {"id": "boundary", "function": {"name": "terminal", "arguments": "{}"}},)))
+    db.messages.append(sid, NewMessage("tool", '{"success": false}', tool_call_id="boundary"))
+
+    report = tool_summary(db)
+    assert report["total_calls"] == 1
+    assert report["tools"][0]["failures"] == 1
+
+
 def test_unnamed_cli_results_resolve_calls_without_double_counting(db):
     for session, name in [("session-1", "terminal"), ("session-2", "todo")]:
-        db.append_message(session, "assistant", tool_calls=[
-            {"id": "same-id", "type": "function", "function": {"name": name, "arguments": "{}"}}])
-        db.append_message(session, "tool", content='{"error": "failed"}', tool_call_id="same-id")
+        db.messages.append(SessionId(session), NewMessage("assistant", None, tool_calls=(
+            {"id": "same-id", "type": "function", "function": {"name": name, "arguments": "{}"}},)))
+        db.messages.append(SessionId(session), NewMessage("tool", content='{"error": "failed"}', tool_call_id="same-id"))
     report = tool_summary(db)
     assert report["total_calls"] == 2
     assert {row["tool"] for row in report["tools"]} == {"terminal", "todo"}
@@ -105,9 +122,9 @@ def test_unnamed_cli_results_resolve_calls_without_double_counting(db):
 
 def test_assistant_only_and_named_result_histories_reconcile_per_session(db):
     for session in ["session-1", "session-2"]:
-        db.append_message(session, "assistant", tool_calls=[
-            {"id": "call-1", "function": {"name": "terminal", "arguments": "{}"}}])
-    db.append_message("session-1", "tool", content="ok", tool_name="terminal", tool_call_id="call-1")
+        db.messages.append(SessionId(session), NewMessage("assistant", None, tool_calls=(
+            {"id": "call-1", "function": {"name": "terminal", "arguments": "{}"}},)))
+    db.messages.append(SessionId("session-1"), NewMessage("tool", content="ok", tool_name="terminal", tool_call_id="call-1"))
     report = tool_summary(db)
     assert report["total_calls"] == 2
     assert report["tools"][0]["sessions"] == 2
@@ -126,13 +143,13 @@ def test_prune_does_not_treat_an_empty_history_as_evidence(db, tmp_path, monkeyp
 @pytest.mark.parametrize("command", ["analytics", "prune"])
 def test_cli_reads_seeded_history_without_changing_database(tmp_path, command):
     path = tmp_path / "state.db"
-    database = SessionDB(db_path=path)
-    database.create_session("cli-seed", source="cli")
+    database = open_persistence(profile_scope(home=tmp_path))
+    database.sessions.create(NewSession(SessionId("cli-seed"), source="cli"))
     for index in range(10):
-        database.create_session(f"prior-{index}", source="cli")
-    database.append_message("cli-seed", "assistant", tool_calls=[
-        {"id": "seed-call", "function": {"name": "terminal", "arguments": "{}"}}])
-    database.append_message("cli-seed", "tool", content='{"success": false}', tool_call_id="seed-call")
+        database.sessions.create(NewSession(SessionId(f"prior-{index}"), source="cli"))
+    database.messages.append(SessionId("cli-seed"), NewMessage("assistant", None, tool_calls=(
+        {"id": "seed-call", "function": {"name": "terminal", "arguments": "{}"}},)))
+    database.messages.append(SessionId("cli-seed"), NewMessage("tool", content='{"success": false}', tool_call_id="seed-call"))
     database.close()
     (tmp_path / "config.yaml").write_text(
         "tools:\n  analytics: true\nplatform_toolsets:\n  cli: [terminal, file]\n", encoding="utf-8")

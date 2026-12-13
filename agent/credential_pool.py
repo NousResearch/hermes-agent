@@ -27,8 +27,10 @@ from hermes_cli.config import load_env
 from agent.secret_scope import get_secret as _get_secret, get_secret_str
 from hermes_cli.auth_plugin_providers import plugin_refresh_hook
 from hermes_cli.auth_codex import _record_codex_quota_exhausted
+from hermes_cli.auth_oauth_pool import owns_oauth_store
+
 from agent.credential_pool_plugin import (
-    apply_plugin_refresh_result, oauth_entry_leasable, owns_oauth_store, plugin_row_is_expiring, recover_failed_plugin_refresh,
+    apply_plugin_refresh_result, oauth_entry_leasable, plugin_row_is_expiring, recover_failed_plugin_refresh,
     refresh_fenced_row, refresh_for_lease, strict_lease_candidate, strict_lease_rows,
     strict_recheck_available, strict_refresh_enabled,
 )

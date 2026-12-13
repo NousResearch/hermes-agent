@@ -773,7 +773,8 @@ def auth_refresh_command(args) -> None:
             f"{provider} credential #{index} ({matched.label}) is stored under the alias pool {provider!r}, "
             f"which only the {canonical} pool can refresh. Sign in again with "
             f"`hermes auth add {canonical} --type oauth`.")
-    from agent.credential_pool_plugin import refresh_fence_state, strict_refresh_enabled
+    from agent.credential_pool_plugin import strict_refresh_enabled
+    from hermes_cli.auth_oauth_pool import refresh_fence_state
 
     def stop_if_fenced(entry: PooledCredential) -> None:
         if entry.auth_type != AUTH_TYPE_OAUTH or not strict_refresh_enabled(provider):

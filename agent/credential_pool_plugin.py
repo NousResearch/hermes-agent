@@ -22,13 +22,13 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import stat
 import time
 from dataclasses import fields, replace
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, Tuple
 
 from hermes_cli.auth import _OAUTH_GRANT_DEAD_CODES
 from hermes_cli.auth_constants import AuthError
+from hermes_cli.auth_oauth_pool import REFRESH_FENCE, UnspentRefreshToken, owns_oauth_store, refresh_fence_state
 
 if TYPE_CHECKING:  # pragma: no cover
     from agent.credential_pool import CredentialPool, PooledCredential
@@ -38,19 +38,6 @@ logger = logging.getLogger(__name__)
 _UNREADABLE_EXPIRY_WARNED: set[tuple[str, str]] = set()
 
 _EXPIRY_SKEW_MS = 120_000
-
-REFRESH_FENCE = "refresh_fence"
-
-
-def owns_oauth_store() -> bool:
-    from hermes_cli.auth import _auth_file_path, _global_auth_file_path
-
-    try:
-        info = _auth_file_path().lstat()
-    except FileNotFoundError:
-        return True
-    return stat.S_ISREG(info.st_mode) and (info.st_nlink == 1 or _global_auth_file_path() is None)
-
 
 def profile_pool_rows(provider: str, rows: Any, *, inherited: bool = False) -> list[Any]:
     if not isinstance(rows, list) or not rows:
@@ -137,35 +124,11 @@ def strict_lease_row(
     return stored
 
 
-class UnspentRefreshToken(Exception):
-    """The issuer explicitly reports that the submitted token was not spent."""
-
-    def __init__(self, retry_after: float):
-        super().__init__("OAuth refresh temporarily unavailable")
-        self.retry_after = retry_after
-
-
 def strict_refresh_enabled(provider: str) -> bool:
     from providers import get_provider_profile
 
     profile = get_provider_profile(provider)
     return bool(profile and profile.strict_refresh_fence)
-
-
-def refresh_fence_state(entry: PooledCredential) -> tuple[str, int, float]:
-    fence = entry.extra.get(REFRESH_FENCE)
-    if not isinstance(fence, dict):
-        return ("reconnect_required" if REFRESH_FENCE in entry.extra else "ready"), 0, 0
-    generation = fence.get("generation")
-    if type(generation) is not int or generation < 0:
-        return "reconnect_required", 0, 0
-    state = fence.get("state")
-    if state in ("ready", "posting", "in_flight", "reconnect_required"):
-        return state, generation, 0
-    deadline = fence.get("deadline")
-    if state == "cooldown_until" and type(deadline) in (float, int) and 0 < deadline < float("inf"):
-        return state, generation, deadline
-    return "reconnect_required", generation, 0
 
 
 def strict_refresh_availability(entry: PooledCredential, strict: bool, now: float, refresh: bool) -> tuple[bool, bool]:

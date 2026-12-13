@@ -5,15 +5,14 @@ from __future__ import annotations
 import base64
 import json
 import time
-import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
-from hermes_cli import auth_device_flow as device
 from hermes_cli import auth_oauth_pkce_plugin as pkce
 from hermes_cli.auth_constants import AuthError
+from hermes_cli.auth_oauth_pool import ProfileOAuthStore, UnspentRefreshToken, browser_login_available
 
 if TYPE_CHECKING:
     import httpx
@@ -25,7 +24,7 @@ RESOURCE = "https://ai-gateway.kilo.ai"
 GATEWAY = f"{RESOURCE}/api/v1"
 INFERENCE = "kilo-gateway:inference"
 APPS_URL = f"{ISSUER}/signin/apps"
-SOURCE = "manual:kilo_uts"
+_STORE = ProfileOAuthStore(PROVIDER, "manual:kilo_uts", GATEWAY)
 _SIGN_IN = "hermes auth add kilocode --type oauth"
 
 
@@ -161,15 +160,10 @@ def _device_login(client: httpx.Client, *, timeout: float | None = None) -> Gran
 
 
 def sign_in(args: Any):
-    from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
-    from agent.credential_pool_plugin import REFRESH_FENCE, owns_oauth_store
-    from hermes_cli import auth
-
-    if not owns_oauth_store():
-        raise _error("Use a separate auth.json for this profile before signing in to Kilo.")
+    _STORE.require_owned()
     try:
         with _client() as client:
-            if getattr(args, "no_browser", False) or device._is_remote_session() or not device._can_open_graphical_browser():
+            if getattr(args, "no_browser", False) or not browser_login_available():
                 grant = _device_login(client, timeout=getattr(args, "timeout", None))
             else:
                 try:
@@ -184,27 +178,17 @@ def sign_in(args: Any):
     except KeyboardInterrupt:
         print("\nKilo sign-in canceled. Existing credentials were kept unchanged.")
         raise SystemExit(130) from None
-    with auth._auth_store_lock():
-        if not owns_oauth_store():
-            raise _error("Use a separate auth.json for this profile before signing in to Kilo.")
-        pool = load_pool(PROVIDER)
-        entry = pool.add_entry(PooledCredential(
-            provider=PROVIDER, id=uuid.uuid4().hex[:12], label=getattr(args, "label", None) or "Kilo account",
-            auth_type=AUTH_TYPE_OAUTH, priority=0, source=SOURCE, base_url=GATEWAY,
-            access_token=grant.access_token, refresh_token=grant.refresh_token,
-            expires_at_ms=int((time.time() + grant.expires_in) * 1000),
-            extra={REFRESH_FENCE: {"state": "ready", "generation": 0}},
-        ))
-        auth.mark_provider_active_if_unset(PROVIDER)
-        if (priority := getattr(args, "priority", None)) is not None:
-            pool.move_entry(entry.id, priority)
+    entry = _STORE.add(
+        label=getattr(args, "label", None) or "Kilo account", access_token=grant.access_token,
+        refresh_token=grant.refresh_token, expires_at_ms=int((time.time() + grant.expires_in) * 1000),
+        priority=getattr(args, "priority", None),
+    )
     print(f"Signed in to Kilo as {entry.label} (credential {entry.id}).")
     return entry
 
 
 def refresh_credential(entry) -> dict[str, Any]:
     import httpx
-    from agent.credential_pool_plugin import UnspentRefreshToken
     from agent.retry_utils import parse_retry_after_seconds
 
     previous = _token(entry.refresh_token)
@@ -227,40 +211,23 @@ def refresh_credential(entry) -> dict[str, Any]:
 
 def disconnect_account(*, mode: str = "disconnect", sub: str | None = None) -> dict[str, Any]:
     import httpx
-    from agent.credential_pool_plugin import owns_oauth_store
-    from hermes_cli import auth
 
-    with auth._auth_store_lock(timeout_seconds=20):
-        if not owns_oauth_store():
-            return {"removed": 0, "revoked": None}
-        store = auth._load_auth_store()
-        pools = auth._store_section(store, "credential_pool")
-        rows = pools.get(PROVIDER, [])
-        matches = [row for row in rows if isinstance(row, dict) and row.get("source") == SOURCE
-                   and row.get("auth_type") == "oauth"] if isinstance(rows, list) else []
-        if sub:
-            labels = [row for row in matches if row.get("label") == sub]
-            matches = ([row for row in matches if row.get("id") == sub]
-                       or (labels if mode != "remove" and len(labels) == 1 else []))
-        if not matches:
-            return {"removed": 0, "revoked": None}
-        pools[PROVIDER] = [row for row in rows if row not in matches]
-        auth._save_auth_store(store)
-    if mode == "sign_out":
-        return {"removed": len(matches), "removed_pool_entries": len(matches), "revoked": None}
+    tokens = _STORE.detach(target=sub, match_label=mode != "remove")
+    removed = len(tokens)
+    if not removed or mode == "sign_out":
+        return {"removed": removed, "removed_pool_entries": removed, "revoked": None}
     revoked = True
     try:
         with _client() as client:
-            for row in matches:
+            for token in tokens:
                 try:
-                    token = _token(row.get("refresh_token") or row.get("revoke_refresh_token"))
-                    response = _post(client, "/revoke", {"token": token})
+                    response = _post(client, "/revoke", {"token": _token(token)})
                     revoked &= response.status_code == 200
                 except AuthError:
                     revoked = False
     except (httpx.HTTPError, OSError, KeyboardInterrupt):
         revoked = False
-    outcome = {"removed": len(matches), "removed_pool_entries": len(matches), "revoked": revoked}
+    outcome = {"removed": removed, "removed_pool_entries": removed, "revoked": revoked}
     if not revoked:
         outcome["message"] = f"Local sign-in removed; remote revocation was not confirmed. Manage access at {APPS_URL}."
     return outcome
@@ -361,26 +328,16 @@ def _gateway_client_type():
 
 
 def create_client(*, api_key: Any = "", base_url: str = "", **kwargs: Any) -> Any:
-    from agent.credential_pool_plugin import refresh_fence_state
-    from agent.credential_pool import PooledCredential
-    from hermes_cli.auth import read_credential_pool
-
     if not isinstance(api_key, str) or not api_key:
         return None
-    row = next((row for row in read_credential_pool(PROVIDER) if isinstance(row, dict) and row.get("source") == SOURCE
-                and row.get("auth_type") == "oauth" and row.get("access_token") == api_key), None)
-    if row is None:
+    row_id = _STORE.bearer_row_id(api_key, base_url)
+    if row_id is None:
         if oauth_bearer_claims(api_key):
             raise RuntimeError(f"Stale Kilo OAuth bearer. Resolve the saved sign-in again or run `{_SIGN_IN}`.")
         return None
-    credential = PooledCredential.from_dict(PROVIDER, row)
-    if base_url.rstrip("/") != GATEWAY or refresh_fence_state(credential)[0] not in ("ready", "cooldown_until") or (
-        credential.last_status == "dead" or (credential.expires_at_ms or 0) <= time.time() * 1000
-    ):
-        raise RuntimeError("Refusing an unavailable or incorrectly routed Kilo OAuth credential.")
     kwargs.pop("http_client", None)
     kwargs["max_retries"] = 0
-    client = _gateway_client_type()(api_key=api_key, base_url=GATEWAY, http_client=_gateway_http(api_key, credential.id), **kwargs)
-    client.kilo_row_id = credential.id
+    client = _gateway_client_type()(api_key=api_key, base_url=GATEWAY, http_client=_gateway_http(api_key, row_id), **kwargs)
+    client.kilo_row_id = row_id
     client.kilo_default_headers = dict(kwargs.get("default_headers") or {})
     return client

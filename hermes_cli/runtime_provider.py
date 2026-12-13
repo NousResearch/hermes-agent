@@ -1011,7 +1011,7 @@ def oauth_provider_labels(provider: str) -> tuple[str, str]:
 
 
 def mixed_auth_cache_stamp(pool: Optional[CredentialPool]) -> tuple:
-    from agent.credential_pool_plugin import refresh_fence_state
+    from hermes_cli.auth_oauth_pool import refresh_fence_state
 
     now = time.time()
     return tuple((row.id, row.expires_at_ms, (row.expires_at_ms or 0) <= now * 1000,

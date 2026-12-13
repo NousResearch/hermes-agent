@@ -7,6 +7,7 @@ import {
 } from '@hermes/shared'
 
 import type { ScopedServerRequest } from '@/store/gateway'
+import { forgetServerRequest, hasOpenServerRequest, rememberServerRequest } from '@/store/server-requests'
 import { isThisDevice, loadUserDevice, userDeviceBridge } from '@/store/user-device'
 
 import { declineIfSessionStopped, type Handler } from './server-request-context'
@@ -71,11 +72,54 @@ const relayed =
     })
   }
 
-/** A stopped chat's request is declined; otherwise main answers it at once (Off: denied, On: a grant). */
+/**
+ * Main answers at once (Off: denied, On: a grant). A chat stopped, or a request withdrawn, while the bridge
+ * round trips were out never receives the grant: its tool must not start after Stop.
+ */
 const deviceAuthorize: Handler = ctx => {
-  if (!declineIfSessionStopped(ctx)) {
-    relayed((bridge, request) => bridge.authorize(params(request), agentOf(request)))(ctx)
+  const { request } = ctx
+
+  if (declineIfSessionStopped(ctx)) {
+    return
   }
+
+  // Open before the bridge round trips, so a `request.cancel` during them forgets it.
+  rememberServerRequest(request)
+
+  const gone = () => {
+    if (!hasOpenServerRequest(request.id)) {
+      return true
+    }
+
+    if (declineIfSessionStopped(ctx)) {
+      forgetServerRequest(request.id)
+
+      return true
+    }
+
+    return false
+  }
+
+  void bridgeFor(request).then(async bridge => {
+    if (!bridge) {
+      forgetServerRequest(request.id)
+
+      return
+    }
+
+    if (gone()) {
+      return
+    }
+
+    const answer = await bridge.authorize(params(request), agentOf(request))
+
+    if (gone()) {
+      return
+    }
+
+    forgetServerRequest(request.id)
+    relay(request, answer)
+  })
 }
 
 export const DEVICE_REQUEST_HANDLERS: Record<string, Handler> = {

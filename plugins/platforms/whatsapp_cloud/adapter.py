@@ -1102,6 +1102,8 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 if path not in media_urls:
                     media_urls.append(path)
                     media_types.append(mime)
+                    if media_text_inlined:
+                        media_text_inlined.append(False)
         return MessageEvent(
             text=body, message_type=_MESSAGE_TYPE_BY_KIND.get(msg_type_str, MessageType.TEXT),
             source=self.build_source(

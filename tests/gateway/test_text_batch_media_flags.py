@@ -1,5 +1,6 @@
 """Text batching must preserve attachment semantics at native admission."""
 import asyncio
+from copy import deepcopy
 from unittest.mock import AsyncMock
 
 import pytest
@@ -58,3 +59,23 @@ async def test_attachment_after_text_only_chunk_retains_its_flag(adapter, inline
     assert batch.media_filenames == ["reply.txt"]
     assert batch.media_text_inlined == [inlined]
     assert batch.text == "first chunk\nattachment chunk"
+
+
+@pytest.mark.asyncio
+async def test_malformed_inline_flags_leave_pending_text_batch_unchanged(adapter):
+    batch = MessageEvent(text="first chunk")
+    BasePlatformAdapter._enqueue_text_event(adapter, batch)
+    baseline = deepcopy(batch)
+    task = adapter._pending_text_batch_tasks["chat"]
+    malformed = MessageEvent(
+        text="attachment chunk", media_urls=["first.txt", "second.txt"],
+        media_types=["text/plain", "text/plain"], media_text_inlined=[True],
+    )
+
+    with pytest.raises(ValueError, match="media_text_inlined_length"):
+        BasePlatformAdapter._enqueue_text_event(adapter, malformed)
+
+    assert adapter._pending_text_batch_tasks["chat"] is task
+    await asyncio.gather(task)
+    await adapter._flush_text_batch_now("chat")
+    assert adapter.handle_message.call_args.args[0] == baseline

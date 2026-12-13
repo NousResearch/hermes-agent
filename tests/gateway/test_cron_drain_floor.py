@@ -183,12 +183,13 @@ class TestResolveSystemdTimeoutStopSec:
 
 
     def test_configured_drain_still_extends_the_deadline_directly(self):
-        assert resolve_systemd_timeout_stop_sec(60.0, 30.0) == 90
-        assert resolve_systemd_timeout_stop_sec(180.0, 30.0) == 210
+        # headroom 60 (sized from the 2026-12-12 post-drain phase spans, see gateway/restart.py)
+        assert resolve_systemd_timeout_stop_sec(60.0, 30.0) == 120
+        assert resolve_systemd_timeout_stop_sec(180.0, 30.0) == 240
 
     def test_larger_cron_floor_raises_timeout_stop_sec(self):
-        # 60s cron + 10s reserve + 30s headroom = 100s
-        assert resolve_systemd_timeout_stop_sec(0.0, 60.0) == 100
+        # 60s cron + 10s reserve + 60s headroom = 130s
+        assert resolve_systemd_timeout_stop_sec(0.0, 60.0) == 130
 
     def test_zero_cron_floor_is_an_opt_out_not_a_hidden_default(self):
         assert resolve_systemd_timeout_stop_sec(0.0, 0.0) == 60

@@ -60,7 +60,12 @@ CRON_DRAIN_CLEANUP_RESERVE_S = 10.0
 # systemd TimeoutStopSec headroom after the stop-path drain budget, and the floor when that
 # budget is still the default immediate (0s) chat drain. Keep in lockstep with generate_systemd_unit().
 # See #94759.
-SYSTEMD_STOP_HEADROOM_S = 30.0
+# Sized from the 2026-12-12 shutdown traces, not guessed: with the default 0s chat drain and 4-5
+# active agents, the post-drain phases alone (mark_resume_pending ~20-28s twice under state.db writer
+# contention, interrupt+unwind grace 5s, the off-loop tool kill ~7s, adapter teardown) took 46-60s
+# before SessionDB close even started. 30s of headroom therefore SIGKILLed or watchdog-killed a
+# PLANNED stop mid-teardown every time; 60s covers the observed post-drain span.
+SYSTEMD_STOP_HEADROOM_S = 60.0
 SYSTEMD_TIMEOUT_STOP_SEC_FLOOR = 60.0
 
 # launchd is the one supervisor whose stop budget the gateway cannot size:
@@ -77,6 +82,13 @@ LAUNCHD_STOP_CLEANUP_RESERVE_S = 10.0
 # stack dump + os._exit actually land. The dump is normally sub-second; the
 # margin covers a slow disk, not a stderr pipe nobody reads (that blocks it).
 LAUNCHD_WATCHDOG_DUMP_MARGIN_S = 2.0
+# Same idea for a systemd stop: how far before the unit's live TimeoutStopSec
+# (SIGKILL wall) the shutdown watchdog fires when the stop is still progressing.
+# Wider than the launchd margin because the systemd wall is read live at arm
+# time and must also cover the faulthandler dump + bounded log drain + stamps on
+# a thrashing host (the dumps this replaces had a 10s effective margin: 60s leash
+# inside a 70s TimeoutStopSec).
+STOP_KILL_WALL_MARGIN_S = 5.0
 
 _LAUNCHD_EXIT_TIMEOUT_RE = re.compile(r"^\s*exit timeout\s*=\s*(\d+)\s*$", re.MULTILINE)
 
@@ -218,6 +230,62 @@ def effective_stop_watchdog_delay(runner: object, watchdog_delay: float) -> floa
     return resolve_launchd_capped_drain(
         leash, getattr(runner, "_launchd_exit_timeout_s", None), cleanup_reserve_s=LAUNCHD_WATCHDOG_DUMP_MARGIN_S,
     )
+
+
+def resolve_stop_watchdog_exit_code(runner: object) -> int:
+    """Exit code the shutdown watchdog stamps when it forces THIS stop's exit.
+
+    A planned stop (``hermes gateway stop``, service restart, --replace takeover) that overruns
+    its watchdog is a wedge, not a crash: the ledger still records ``exit_reason=shutdown_watchdog``,
+    but the code must stay the one a completed stop would have produced, or every audit reads the
+    wedge as a crash (2026-12-12, host hermes: nine planned stops logged as ``prior_exit_code=1``).
+    Only a signal Hermes did NOT plan (docker restart, external kill) keeps the failure verdict of
+    1. Same duck-typing rules as :func:`effective_stop_drain_timeout`."""
+    if getattr(runner, "_restart_requested", False) and getattr(runner, "_restart_via_service", False):
+        return GATEWAY_SERVICE_RESTART_EXIT_CODE
+    if getattr(runner, "_signal_initiated_shutdown", False):
+        return 1
+    return 0
+
+
+def resolve_stop_kill_wall_s(runner: object) -> float | None:
+    """Seconds from ``stop()`` start until the supervisor SIGKILLs us, minus
+    ``STOP_KILL_WALL_MARGIN_S`` — the hard deadline the shutdown watchdog must beat with its
+    dump+stamp when teardown keeps progressing. ``None`` when no supervisor times this stop
+    (in-band restart, bare process). Read at arm time: the launchd value was measured at boot,
+    the systemd read is one bounded ``systemctl show``; neither runs on the watchdog fire path.
+    A stale unit (smaller TimeoutStopSec than the current sizing) is honoured — the live wall
+    wins, so we always dump+exit before the SIGKILL that is actually armed."""
+    if not getattr(runner, "_stop_requested_by_signal", False):
+        return None
+    launchd_budget = getattr(runner, "_launchd_exit_timeout_s", None)
+    if isinstance(launchd_budget, (int, float)) and launchd_budget > 0:
+        return max(0.0, float(launchd_budget) - STOP_KILL_WALL_MARGIN_S)
+    # Deferred: shutdown_forensics imports this module (cycle guard).
+    from gateway.shutdown_forensics import live_systemd_stop_envelope_s
+    envelope = live_systemd_stop_envelope_s()
+    return None if envelope is None else max(0.0, envelope - STOP_KILL_WALL_MARGIN_S)
+
+
+def stop_diagnostics(runner: object, *, watchdog_delay_s: float, elapsed_s: float | None,
+                     deferred_workers: int) -> dict:
+    """State the thread watchdog dumps when teardown hangs mid-stop on ``runner``. Duck-typed
+    like the other stop-path policies; called from the watchdog thread, so it must stay cheap
+    and raise nothing the caller hasn't already guarded."""
+    return {
+        "restart_requested": bool(getattr(runner, "_restart_requested", False)),
+        "draining": bool(getattr(runner, "_draining", False)),
+        "running": bool(getattr(runner, "_running", False)),
+        "active_agents": getattr(runner, "_running_agent_count", lambda: -1)(),
+        "active_cron_jobs": getattr(runner, "_active_cron_job_count", lambda: -1)(),
+        "active_api_runs": getattr(runner, "_active_api_run_count", lambda: -1)(),
+        "active_deferred_agent_workers": deferred_workers,
+        "restart_drain_timeout": getattr(runner, "_restart_drain_timeout", None),
+        "effective_drain_timeout": effective_stop_drain_timeout(runner),
+        "launchd_exit_timeout_s": getattr(runner, "_launchd_exit_timeout_s", None),
+        "watchdog_delay_s": watchdog_delay_s,
+        "phase_elapsed_s": elapsed_s,
+    }
 
 
 _TRUTHY = {"1", "true", "yes", "on"}

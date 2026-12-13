@@ -2786,9 +2786,9 @@ class TestTimeoutStopSecCoversCronFloor:
             monkeypatch,
             "agent:\n  restart_drain_timeout: 60\n",
         )
-        # An explicit restart drain above the default cron floor keeps the old
-        # formula's result — no regression for restart-drain-dominated installs.
-        assert "TimeoutStopSec=90" in unit  # 60s drain + 30s cleanup: same as the pre-cron formula
+        # Drain-dominated shape holds: drain + headroom, now 60s (t_3ad993af sized it from
+        # observed post-drain phase spans; the old 30s killed planned stops mid-teardown).
+        assert "TimeoutStopSec=120" in unit  # 60s drain + 60s headroom
 
     def test_env_override_extends_the_leash(self, tmp_path, monkeypatch):
         unit = self._unit_with_config(

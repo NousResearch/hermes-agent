@@ -1,16 +1,16 @@
 import { PassThrough } from 'stream'
 
 import { renderSync } from '@hermes/ink'
-import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared/gateway-events'
+import type { ModelOptionProvider } from '@hermes/shared/gateway-events'
 import React from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { ModelPicker } from '../components/modelPicker.js'
-import { providerIndexAfterClearingFilter, reanchorCursor, useModelOptions } from '../components/modelPickerCatalog.js'
+import { providerIndexAfterClearingFilter, useModelOptions } from '../components/modelPickerCatalog.js'
 import { GatewayClient } from '../gatewayClient.js'
 import { DEFAULT_THEME } from '../theme.js'
 
-const provider = (slug: string, name = slug, models: string[] = []): ModelOptionProvider => ({ models, name, slug })
+const provider = (slug: string, name = slug): ModelOptionProvider => ({ name, slug })
 
 describe('ModelPicker provider filtering', () => {
   it('keeps the selected provider when clearing the provider filter', () => {
@@ -54,37 +54,6 @@ describe('ModelPicker provider filtering', () => {
   })
 })
 
-describe('ModelPicker list replaced while open', () => {
-  it('keeps the cursor on the same model when rows are inserted above it and reordered', () => {
-    const next = [
-      provider('anthropic', 'Anthropic', ['claude-new']),
-      provider('openrouter', 'OpenRouter', ['vendor/new', 'vendor/y', 'vendor/x']),
-      provider('nous', 'Nous Portal', ['hermes-4'])
-    ]
-
-    expect(
-      reanchorCursor(next, { modelFilter: '', modelId: 'vendor/x', providerFilter: '', providerSlug: 'openrouter' })
-    ).toEqual({ modelIdx: 2, providerIdx: 1 })
-  })
-
-  it('keeps the cursor on the same provider inside a filtered provider list', () => {
-    const next = [
-      provider('openrouter', 'OpenRouter', ['vendor/x']),
-      provider('ollama-cloud', 'Ollama Cloud', ['qwen']),
-      provider('nous', 'Nous Portal', ['hermes-4'])
-    ]
-
-    const at = reanchorCursor(next, {
-      modelFilter: '',
-      modelId: '',
-      providerFilter: 'ollama',
-      providerSlug: 'ollama-cloud'
-    })
-
-    expect(at.providerIdx).toBe(0)
-  })
-})
-
 describe('ModelPicker catalog re-reads', () => {
   function mount(element: React.ReactElement) {
     const stream = () => Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 })
@@ -99,44 +68,52 @@ describe('ModelPicker catalog re-reads', () => {
       stdout: stdout as unknown as NodeJS.WriteStream
     })
 
-    return { frames, ink }
+    onTestFinished(() => {
+      ink.unmount()
+      ink.cleanup()
+    })
+
+    const waitForText = (text: string) => vi.waitFor(() => expect(frames.join('')).toContain(text))
+
+    return { stdin, waitForText }
   }
 
   it('shows the updated rows when the catalog changes before the opening reply', async () => {
     const gw = new GatewayClient()
+    const onSelect = vi.fn()
+    const openrouter = {
+      ...provider('openrouter', 'OpenRouter'),
+      models: ['vendor/x'],
+      capabilities: { 'vendor/x': { fast: false, reasoning: false } }
+    }
     const request = vi
       .spyOn(gw, 'request')
-      .mockImplementationOnce(async () => {
-        await new Promise(resolve => setImmediate(resolve))
-
-        return { providers: [provider('old-provider')] }
-      })
-      .mockResolvedValue({ providers: [provider('new-provider')] })
-    const { frames, ink } = mount(
-      React.createElement(ModelPicker, {
-        gw,
-        onCancel: vi.fn(),
-        onSelect: vi.fn(),
-        sessionId: null,
-        t: DEFAULT_THEME
-      })
+      .mockResolvedValueOnce({ providers: [provider('old-provider')] })
+      .mockResolvedValueOnce({ providers: [openrouter] })
+      .mockResolvedValue({ providers: [provider('other'), { ...openrouter, models: ['vendor/new', 'vendor/x'] }] })
+    const { stdin, waitForText } = mount(
+      React.createElement(ModelPicker, { gw, onCancel: vi.fn(), onSelect, sessionId: null, t: DEFAULT_THEME })
     )
 
-    try {
-      gw.emit('event', { type: 'model_catalog.changed', payload: {} })
-      gw.emit('event', { type: 'model_catalog.changed', payload: {} })
-      await vi.waitFor(() => expect(frames.join('')).toContain('new-provider'))
-      expect(request).toHaveBeenCalledTimes(2)
-    } finally {
-      ink.unmount()
-      ink.cleanup()
-    }
+    gw.emit('event', { type: 'model_catalog.changed', payload: {} })
+    gw.emit('event', { type: 'model_catalog.changed', payload: {} })
+    await waitForText('OpenRouter')
+    expect(request).toHaveBeenCalledTimes(2)
+
+    stdin.write('\r')
+    await waitForText('vendor/x')
+    gw.emit('event', { type: 'model_catalog.changed', payload: {} })
+    await waitForText('vendor/new')
+    stdin.write('\r')
+    await vi.waitFor(() => expect(onSelect).toHaveBeenCalledWith('vendor/x --provider openrouter --tui-session'))
   })
 
   it('drops a reply that started before the list was changed locally', async () => {
     const gw = new GatewayClient()
-    const replies: ((r: ModelOptionsResult) => void)[] = []
-    vi.spyOn(gw, 'request').mockImplementation(() => new Promise<ModelOptionsResult>(resolve => replies.push(resolve)))
+    vi.spyOn(gw, 'request')
+      .mockResolvedValueOnce({ providers: [] })
+      .mockResolvedValueOnce({ providers: [provider('before-save')] })
+      .mockResolvedValue({ providers: [provider('after-save')] })
     const applied: string[][] = []
     const state = React.createRef<ReturnType<typeof useModelOptions>>()
 
@@ -157,22 +134,13 @@ describe('ModelPicker catalog re-reads', () => {
       return null
     }
 
-    const { ink } = mount(React.createElement(Harness))
-    const changed = async (providers: ModelOptionProvider[]) => {
-      gw.emit('event', { type: 'model_catalog.changed', payload: {} })
-      replies.shift()?.({ providers })
-      await new Promise(resolve => setTimeout(resolve, 0))
-    }
-
-    replies.shift()?.({ providers: [] })
+    mount(React.createElement(Harness))
     await vi.waitFor(() => expect(state.current?.loading).toBe(false))
     gw.emit('event', { type: 'model_catalog.changed', payload: {} })
     state.current?.supersede()
-    replies.shift()?.({ providers: [provider('before-save')] })
-    await new Promise(resolve => setTimeout(resolve, 0))
-    await changed([provider('after-save')])
-    ink.unmount()
-    ink.cleanup()
+    await new Promise(resolve => setImmediate(resolve))
+    gw.emit('event', { type: 'model_catalog.changed', payload: {} })
+    await new Promise(resolve => setImmediate(resolve))
 
     expect(applied).toEqual([['after-save']])
   })

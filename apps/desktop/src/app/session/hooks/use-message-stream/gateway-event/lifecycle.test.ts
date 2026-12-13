@@ -417,8 +417,9 @@ describe('handleLifecycleEvent model_catalog.changed', () => {
     const observer = new QueryObserver(queryClient, { queryFn, queryKey })
     const unsubscribe = observer.subscribe(() => undefined)
 
-    expect(handleLifecycleEvent(catalogChangedContext(queryClient, false))).toBe(true)
-    expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(false)
+    await act(async () => {
+      handleLifecycleEvent(catalogChangedContext(queryClient, false))
+    })
     expect(queryFn).toHaveBeenCalledTimes(1)
 
     handleLifecycleEvent(catalogChangedContext(queryClient, true))

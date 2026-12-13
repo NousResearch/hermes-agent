@@ -1,5 +1,4 @@
-"""The /model catalog is fetched only when a picker opens on a stale copy, as one conditional request,
-and an idle gateway never asks for it. A real loopback server stands in for the catalog host."""
+"""Exercise /model against a loopback catalog and OpenRouter endpoint."""
 
 from __future__ import annotations
 
@@ -15,17 +14,11 @@ import pytest
 from gateway.run import GatewayRunner
 
 
-def _manifest(*model_ids: str) -> dict:
-    return {"version": 1, "providers": {slug: {"models": [{"id": mid} for mid in model_ids]}
-                                        for slug in ("nous", "openrouter")}}
-
-
 @pytest.fixture
 def catalog(tmp_path, monkeypatch):
-    """A catalog host that honours ``If-None-Match`` and records every request it gets. It also
-    serves OpenRouter's live model list (every id tool-capable) at ``/openrouter/models``. Setting
-    ``hold`` to an Event makes it answer the manifest only once that Event is set."""
-    state = {"body": _manifest("vendor/a"), "etag": '"v1"', "requests": [], "available": "abc", "hold": None}
+    from hermes_cli import model_catalog, models
+
+    state = {"models": ["vendor/a"], "etag": '"v1"', "requests": [], "available": "ab"}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -35,33 +28,32 @@ def catalog(tmp_path, monkeypatch):
                 self.wfile.write(json.dumps({"data": [
                     {"id": f"vendor/{c}", "supported_parameters": ["tools"]} for c in state["available"]]}).encode())
                 return
-            if state["hold"] is not None:
-                state["hold"].wait(10)
+            if hold := state.get("hold"):
+                hold.wait(5)
             sent = self.headers.get("If-None-Match")
             status = 304 if sent == state["etag"] else 200
-            state["requests"].append((self.path, sent, status))
+            state["requests"].append((sent, status))
             self.send_response(status)
             self.send_header("ETag", state["etag"])
             self.end_headers()
             if status == 200:
-                self.wfile.write(json.dumps(state["body"]).encode())
+                rows = {"models": [{"id": mid} for mid in state["models"]]}
+                body = {"version": 1, "providers": {"nous": rows, "openrouter": rows}}
+                self.wfile.write(json.dumps(body).encode())
 
         def log_message(self, *_args):
             pass
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{httpd.server_address[1]}/model-catalog.json"
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / "config.yaml").write_text(f"model_catalog:\n  url: {url}\n", encoding="utf-8")
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    from hermes_cli import model_catalog, models
-    monkeypatch.setattr(model_catalog, "DEFAULT_CATALOG_FALLBACK_URLS", ())
-    monkeypatch.setattr(models, "_OPENROUTER_CATALOG_URL", url.replace("/model-catalog.json", "/openrouter/models"))
+    url = f"http://127.0.0.1:{httpd.server_port}"
+    (tmp_path / "config.yaml").write_text(f"model_catalog:\n  url: {url}/model-catalog.json\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(models, "_OPENROUTER_CATALOG_URL", f"{url}/openrouter/models")
     model_catalog.reset_cache()
     yield state
     httpd.shutdown()
+    httpd.server_close()
     model_catalog.reset_cache()
 
 
@@ -92,28 +84,20 @@ def _open_picker() -> list[str]:
 PAST_TTL = 21 * 60
 
 
-def test_a_stale_open_answered_304_makes_one_request_and_keeps_the_list(catalog, clock):
+def test_stale_opens_keep_the_list_on_304_and_use_the_new_list_and_etag_after_200(catalog, clock):
     assert _open_picker() == ["vendor/a"]
-    catalog["requests"].clear()
-
     clock(PAST_TTL)
     assert _open_picker() == ["vendor/a"]
     assert _open_picker() == ["vendor/a"]
+    assert catalog["requests"] == [(None, 200), ('"v1"', 304)]
 
-    assert catalog["requests"] == [("/model-catalog.json", '"v1"', 304)]
-
-
-def test_a_stale_open_answered_200_replaces_the_list_and_revalidates_with_the_new_etag(catalog, clock):
-    assert _open_picker() == ["vendor/a"]
-    catalog["body"], catalog["etag"] = _manifest("vendor/a", "vendor/b"), '"v2"'
-
+    catalog.update(models=["vendor/a", "vendor/b"], etag='"v2"')
     clock(PAST_TTL)
     _open_picker()
     assert _open_picker() == ["vendor/a", "vendor/b"]
     clock(PAST_TTL)
     _open_picker()
-
-    assert catalog["requests"][-1] == ("/model-catalog.json", '"v2"', 304)
+    assert catalog["requests"][2:] == [('"v1"', 200), ('"v2"', 304)]
 
 
 def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openrouter_models(catalog, clock, monkeypatch):
@@ -132,7 +116,7 @@ def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openroute
 
     openrouter_row()
     assert openrouter_row() == ["vendor/a"]
-    catalog["body"], catalog["etag"] = _manifest("vendor/a", "vendor/b"), '"v2"'
+    catalog.update(models=["vendor/a", "vendor/b"], etag='"v2"')
 
     clock(PAST_TTL)
     _open_picker()
@@ -147,7 +131,7 @@ def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openroute
     assert model_catalog.manifest_written_at() == written
     clock(PAST_TTL)
     _open_picker()
-    assert catalog["requests"][-1] == ("/model-catalog.json", '"redeployed"', 304)
+    assert catalog["requests"][-1] == ('"redeployed"', 304)
 
     monkeypatch.setattr("hermes_cli.models.time", model_catalog.time)
     catalog["available"] = "b"
@@ -162,25 +146,23 @@ def test_the_cli_preflight_shows_a_quick_answer_and_draws_within_its_wait_when_t
     only up to ``wait``: a slower answer lands for the next open."""
     from hermes_cli import model_catalog
     _open_picker()
-    catalog["body"], catalog["etag"] = _manifest("vendor/a", "vendor/b"), '"v2"'
+    catalog.update(models=["vendor/a", "vendor/b"], etag='"v2"')
     clock(PAST_TTL)
     model_catalog.revalidate_if_stale(wait=5)
     assert model_catalog.get_curated_nous_models() == ["vendor/a", "vendor/b"]
 
-    catalog["body"], catalog["etag"], catalog["hold"] = _manifest("vendor/c"), '"v3"', threading.Event()
-    release = threading.Timer(5, catalog["hold"].set)
-    release.start()
+    catalog.update(models=["vendor/c"], etag='"v3"', hold=threading.Event())
     clock(PAST_TTL)
     started = time.monotonic()
     model_catalog.revalidate_if_stale(wait=0.3)
     waited = time.monotonic() - started
     shown = model_catalog.get_curated_nous_models()
     catalog["hold"].set()
-    release.cancel()
     _join_background_refreshes()
 
     assert waited < 2
     assert shown == ["vendor/a", "vendor/b"]
+    assert _open_picker() == ["vendor/c"]
 
 
 @pytest.mark.asyncio

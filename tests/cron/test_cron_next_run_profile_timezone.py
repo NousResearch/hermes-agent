@@ -82,3 +82,45 @@ def test_foreign_process_tick_persists_owning_profile_offset(
     )
     # And the wall clock honors the cron expression in the profile's zone.
     assert (next_run.hour, next_run.minute) == (14, 0)
+
+
+@pytest.mark.parametrize("launch_zone,owner_zone,owner_hour,offset", [
+    ("UTC", "Asia/Bangkok", 13, "+07:00"),
+    ("Asia/Taipei", "Asia/Tokyo", 15, "+09:00"),
+])
+def test_host_clock_does_not_consume_a_routed_profiles_due_slots(
+    tmp_path, monkeypatch, fake_clock, launch_zone, owner_zone, owner_hour, offset
+):
+    """A host without multiplexed adapters still ticks other profiles (#167961)."""
+    from cron.jobs import claim_job_for_fire, create_job, get_due_jobs, get_job, mark_job_run
+    from cron.scheduler_provider import _profile_cron_scope
+
+    host = tmp_path / "host"
+    profile = host / "profiles" / "worker"
+    profile.mkdir(parents=True)
+    (host / "config.yaml").write_text("timezone: America/New_York\n", encoding="utf-8")
+    (profile / "config.yaml").write_text(f"timezone: {owner_zone}\n", encoding="utf-8")
+    fake_clock.freeze("2026-12-11T05:59:38+00:00")
+
+    # Schedule as the owning profile, then scan from a host launched with a different zone.
+    with monkeypatch.context() as standalone:
+        standalone.setenv("HERMES_HOME", str(profile))
+        job_id = create_job(name="every minute", prompt="x", schedule="* * * * *")["id"]
+        job = get_job(job_id)
+        assert job is not None
+        assert job["next_run_at"] == f"2026-12-11T{owner_hour}:00:00{offset}"
+
+    monkeypatch.setenv("HERMES_HOME", str(host))
+    monkeypatch.setenv("HERMES_TIMEZONE", launch_zone)
+    assert hermes_time.get_timezone_name() == launch_zone
+    for minute in (1, 2):
+        fake_clock.advance(60)
+        with _profile_cron_scope(profile):
+            assert [job["id"] for job in get_due_jobs()] == [job_id]
+            assert hermes_time.get_timezone_name() == owner_zone
+            assert claim_job_for_fire(job_id)
+            assert mark_job_run(job_id, success=True)
+            job = get_job(job_id)
+            assert job is not None
+            assert job["next_run_at"] == f"2026-12-11T{owner_hour}:{minute:02d}:00{offset}"
+        assert hermes_time.get_timezone_name() == launch_zone

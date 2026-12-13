@@ -126,11 +126,14 @@ def ab(args) -> None:
         print(f"{idx:3d} {order} {rec['home']:>14} {op:4} {name:28} base {ma/1e6:8.2f}ms "
               f"cand {mb/1e6:8.2f}ms x{ma/mb:5.2f} parity={rec['parity']}", flush=True)
     summary = {}
-    for key in sorted({(r["home"], r["op"]) for r in records}):
-        sp = [r["speedup"] for r in records if (r["home"], r["op"]) == key]
+    groups: dict[tuple[str, str], list[float]] = {}
+    for row in records:
+        key = (str(row["home"]), str(row["op"]))
+        groups.setdefault(key, []).append(float(row["speedup"]))
+    for key, sp in sorted(groups.items()):
         summary["/".join(key)] = {"n": len(sp), "geomean_speedup": statistics.geometric_mean(sp),
                                   "min": min(sp), "max": max(sp)}
-    allsp = [r["speedup"] for r in records]
+    allsp = [speed for group in groups.values() for speed in group]
     out = {"base": args.base, "cand": args.cand, "core": args.core, "reps": args.reps,
            "seed": args.seed, "n_cases": len(records),
            "all_parity": all(r["parity"] for r in records),

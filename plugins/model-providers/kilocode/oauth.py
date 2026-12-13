@@ -335,9 +335,10 @@ def create_client(*, api_key: Any = "", base_url: str = "", **kwargs: Any) -> An
         if oauth_bearer_claims(api_key):
             raise RuntimeError(f"Stale Kilo OAuth bearer. Resolve the saved sign-in again or run `{_SIGN_IN}`.")
         return None
-    kwargs.pop("http_client", None)
-    kwargs["max_retries"] = 0
-    client = _gateway_client_type()(api_key=api_key, base_url=GATEWAY, http_client=_gateway_http(api_key, row_id), **kwargs)
+    options = {name: kwargs[name] for name in ("timeout", "default_headers", "default_query") if name in kwargs}
+    client = _gateway_client_type()(
+        api_key=api_key, base_url=GATEWAY, http_client=_gateway_http(api_key, row_id), max_retries=0, **options,
+    )
     client.kilo_row_id = row_id
     client.kilo_default_headers = dict(kwargs.get("default_headers") or {})
     return client

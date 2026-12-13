@@ -65,7 +65,7 @@ export const enGatewayHost: GatewayHostTranslations = {
     title: 'Remote execution',
     description:
       'Let remote and Cloud agents run commands, edit files, and use apps on this computer. Command approvals still apply.',
-    modes: { off: 'Off', ask: 'Ask every time', always: 'Always allow' },
+    overviewDescription: 'Run commands, edit files and use apps on this computer',
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:
       'Git for Windows is needed to run commands here. Install it from git-scm.com, then restart Hermes.',

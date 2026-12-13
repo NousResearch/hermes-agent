@@ -640,6 +640,35 @@ export function ActiveSessionSwitcher({
     void load(true)
   }, [load])
 
+  const cronFilter = () => {
+    if (!gw.isCanonical) {
+      return null
+    }
+    return (
+      <Box
+        flexDirection="row"
+        onClick={(event: { stopImmediatePropagation?: () => void }) => {
+          event.stopImmediatePropagation?.()
+          if (!deletePending() && confirmDelete === null) {
+            toggleIncludeCron()
+          }
+        }}
+      >
+        <Text color={includeCron ? t.color.label : t.color.muted}>
+          {includeCron ? '[x] ' : '[ ] '}
+          {S.includeCron}
+        </Text>
+        <Text color={t.color.muted}>{' · '}</Text>
+        <Text color={orchestratorHintSegmentColor(t, 'hotkey')}>Alt+C</Text>
+      </Box>
+    )
+  }
+
+  const shouldArmDelete = (lower: string, ctrl: boolean, kind: string) => lower === 'd' && !ctrl && kind === 'history'
+
+  const isCronToggle = (ch: string, key: { meta: boolean; ctrl: boolean }) =>
+    gw.isCanonical && key.meta && !key.ctrl && ch?.toLowerCase() === 'c'
+
   useInput((ch, key, event) => {
     if (pickingModel || deletePending()) {
       return
@@ -663,7 +692,7 @@ export function ActiveSessionSwitcher({
 
     // Alt+C (hermes-ink reports Alt as `meta`). Consumed here: the New row's prompt mounts after this
     // listener, so stopping the event keeps the `c` out of the draft.
-    if (gw.isCanonical && key.meta && !key.ctrl && lower === 'c') {
+    if (isCronToggle(ch, key)) {
       event.stopImmediatePropagation()
 
       return toggleIncludeCron()
@@ -701,7 +730,7 @@ export function ActiveSessionSwitcher({
 
     // `d` arms deletion on a resumable history row. (On the New row `d` is
     // captured by the prompt's TextInput, so it never reaches here.)
-    if (lower === 'd' && !key.ctrl && selectedKind === 'history') {
+    if (shouldArmDelete(lower, key.ctrl, selectedKind)) {
       setConfirmDelete(history[sel - 1 - items.length]?.id ?? null)
 
       return
@@ -778,25 +807,7 @@ export function ActiveSessionSwitcher({
       </Text>
       <Text color={t.color.muted}>{sessionsCountLabel(items.length, history.length)}</Text>
 
-      {gw.isCanonical && (
-        <Box
-          flexDirection="row"
-          onClick={(event: { stopImmediatePropagation?: () => void }) => {
-            event.stopImmediatePropagation?.()
-
-            if (!deletePending()) {
-              toggleIncludeCron()
-            }
-          }}
-        >
-          <Text color={includeCron ? t.color.label : t.color.muted}>
-            {includeCron ? '[x] ' : '[ ] '}
-            {S.includeCron}
-          </Text>
-          <Text color={t.color.muted}>{' · '}</Text>
-          <Text color={orchestratorHintSegmentColor(t, 'hotkey')}>Alt+C</Text>
-        </Box>
-      )}
+      {cronFilter()}
 
       {(actionErr || err) && <Text color={t.color.label}>{C.error(actionErr || err)}</Text>}
 

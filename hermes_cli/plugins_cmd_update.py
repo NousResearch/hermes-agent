@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from hermes_cli.plugin_catalog import refresh_catalog_once
+
 
 def _pc():
     """The facade, read at call time: tests patch ``plugins_cmd.<name>`` and sibling calls must see it."""
@@ -44,7 +46,8 @@ def _pull_plugin_update(target: Path, pinned_msg, not_git_msg, before_pull=None,
         if before_pull is not None:
             before_pull()
         return _reclone_plugin_update(target, source, install_record.get("revision"),
-                                      force=force, scan_decision_cb=scan_decision_cb, surface_gate=surface_gate)
+                                      force=force, scan_decision_cb=scan_decision_cb, surface_gate=surface_gate,
+                                      allow_removed=install_record.get("allow_removed") is True)
     if before_pull is not None:
         before_pull()
     from hermes_cli.plugins_transaction import update_plugin
@@ -54,13 +57,14 @@ def _pull_plugin_update(target: Path, pinned_msg, not_git_msg, before_pull=None,
 
 
 def _reclone_plugin_update(target: Path, source: str, previous_revision: object, *, force: bool = False,
-                           scan_decision_cb=None, surface_gate=None) -> str:
+                           scan_decision_cb=None, surface_gate=None, allow_removed: bool = False) -> str:
     """Update a subdirectory install by re-cloning its source and atomically replacing the tree.
 
     These installs carry no local ``.git``, so the staged replacement also carries user-owned
     config/data from *target* before publication instead of silently deleting it (#122006).
     Replacing the tree needs the install core's ``force``; accepting a caution scan is a separate
-    decision (*force* / *scan_decision_cb*), the same as the git-pull path.
+    decision (*force* / *scan_decision_cb*), the same as the git-pull path. *allow_removed* is the
+    install record's saved ``--allow-removed`` exemption; the core re-records it on publication.
     """
     from hermes_cli.plugins_cmd_catalog import _carry_user_files
 
@@ -74,6 +78,7 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
         force=True,
         accept_caution=force,
         scan_decision_cb=scan_decision_cb,
+        allow_removed=allow_removed,
         before_swap=_before_swap,
     )
     revision = str(_pc()._read_install_metadata().get(new_target.name, {}).get("revision") or "")
@@ -150,19 +155,26 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
     return True
 
 
+@refresh_catalog_once()
 def cmd_update(name: str, *, interactive: bool = True, force: bool = False) -> None:
     """``hermes plugins update <name> [--force]``: :func:`update_one`, exit 1 on a refusal."""
+    from rich.markup import escape
+
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired
     console = _pc()._console()
     target = _pc()._require_installed_plugin(name, _pc()._plugins_dir(), console)
     try:
-        update_one(name, target, console, interactive=interactive, force=force)
+        if update_one(name, target, console, interactive=interactive, force=force):
+            # Like install/enable: load it in the running gateway and say what is live (#153300).
+            from hermes_cli.plugins_activation import report_activation
+            report_activation(console, target.name)
     except RepinConsentRequired as exc:
         _pc()._fail(console, f"[yellow]Update of {name} not applied:[/yellow] {exc}")
     except _pc().PluginScanBlocked as exc:
-        _pc()._fail(console, f"[red]Blocked:[/red] {exc}")
+        # The report quotes plugin and catalog text (findings, a reviewed reason): never parsed as markup.
+        _pc()._fail(console, f"[red]Blocked:[/red] {escape(str(exc))}")
     except _pc().PluginOperationError as exc:
-        _pc()._fail(console, f"[red]Error:[/red] {exc}")
+        _pc()._fail(console, f"[red]Error:[/red] {escape(str(exc))}")
 
 
 def _post_pull_housekeeping(target: Path, console) -> None:
@@ -282,9 +294,11 @@ def cmd_trust_update_url(name: str) -> None:
     )
 
 
+@refresh_catalog_once()
 def cmd_check_updates(args: Any | None = None) -> None:
     """Read-only: is any installed plugin outdated? NEVER mutates."""
     from rich.console import Console
+    from rich.markup import escape
     from rich.table import Table
 
     console = Console()
@@ -318,7 +332,7 @@ def cmd_check_updates(args: Any | None = None) -> None:
         elif r.update_available is False:
             status = "[dim]up to date[/dim]"
         else:
-            status = f"[yellow]unknown[/yellow]\n[dim]{r.reason}[/dim]"
+            status = f"[yellow]unknown[/yellow]\n[dim]{escape(r.reason or '')}[/dim]"
         table.add_row(
             r.name, r.klass, (r.current or "-")[:12], r.latest or "-", status
         )
@@ -329,6 +343,7 @@ def cmd_check_updates(args: Any | None = None) -> None:
                   "hermes plugins update to update them all[/dim]")
 
 
+@refresh_catalog_once()
 def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False, force: bool = False,
                                  unattended: bool = False) -> dict[str, Any]:
     """The one non-interactive update for the dashboard and Desktop: ``git pull`` inside

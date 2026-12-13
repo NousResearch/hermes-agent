@@ -138,7 +138,7 @@ def test_prepare_video_extracts_frame_for_subsecond_clip(tmp_path: Path):
 
 
 def test_prepare_video_raises_clear_error_without_ffmpeg(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(vp, "_resolve_tool", lambda _name: None)
     with pytest.raises(RuntimeError, match="FFmpeg is required"):
         asyncio.run(vp.prepare_video_for_responses(tmp_path / "clip.mp4"))
 

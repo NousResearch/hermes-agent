@@ -8,13 +8,14 @@ import asyncio
 import base64
 import json
 import logging
-import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 from agent.codex_responses_adapter import CodexUnsupportedVideoError
+from hermes_platform.resolver import locate_command
+from terminal_backends.local import build_subprocess_env
 
 logger = logging.getLogger(__name__)
 
@@ -67,9 +68,13 @@ def is_audio_unsupported_error(exc: Exception) -> bool:
 
 
 async def _run_cancellable_subprocess(cmd: list[str], *, timeout: float) -> tuple[int, bytes, bytes]:
-    """Run a subprocess asynchronously and kill + reap it immediately on cancellation or timeout."""
+    """Run a subprocess asynchronously with sanitized env, null stdin, and cancel/timeout reap."""
     proc = await asyncio.create_subprocess_exec(
-        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        *cmd,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=build_subprocess_env(),
     )
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
@@ -103,9 +108,14 @@ def _read_wav_bytes(wav_path: Path) -> Optional[bytes]:
     return wav_path.read_bytes() if wav_path.exists() else None
 
 
+def _resolve_tool(name: str) -> Optional[str]:
+    cmd = locate_command(name).command
+    return cmd[0] if cmd else None
+
+
 async def _probe_video(video_path: Path) -> tuple[Optional[float], Optional[bool]]:
     """Return ``(duration_seconds, has_audio)`` via ``ffprobe``; ``(None, None)`` if unavailable."""
-    ffprobe = shutil.which("ffprobe")
+    ffprobe = _resolve_tool("ffprobe")
     if not ffprobe:
         return None, None
     try:
@@ -137,7 +147,7 @@ async def prepare_video_for_responses(
 ) -> PreparedVideoMedia:
     """Extract JPEG frames (bounded to 768px on both axes, uniformly sampled when duration is
     known) plus optional mono 16kHz WAV audio using cancellable FFmpeg subprocesses."""
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = _resolve_tool("ffmpeg")
     if not ffmpeg:
         raise RuntimeError(
             "FFmpeg is required to analyze video on Codex Responses routes. "

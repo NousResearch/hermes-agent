@@ -424,6 +424,10 @@ def maybe_run_gateway_check(
     by ``plugins.auto_update_check_hours`` (0 disables); a network error
     costs one warning and a stamped marker — never an apply.
     """
+    from hermes_cli.config_offline import offline_mode_enabled
+
+    if offline_mode_enabled():  # agent.offline: `hermes plugins check-updates` still works on demand
+        return None
     if plugins_dir is None:
         from hermes_cli import plugins_cmd
 

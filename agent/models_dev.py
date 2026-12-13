@@ -498,10 +498,11 @@ def fetch_models_dev(force_refresh: bool = False, *, allow_network: bool = True)
     ``force_refresh=True`` bypasses the cache fast paths and the backoff, falling back to cached data
     only if the call fails. ``allow_network=False`` returns any memory/disk cache and never makes a request."""
     global _models_dev_cache, _models_dev_cache_time, _models_dev_retry_after
-    from hermes_cli.config_offline import offline_mode_enabled
+    fresh = bool(_models_dev_cache) and (time.time() - _models_dev_cache_time) < _MODELS_DEV_CACHE_TTL
+    if allow_network and not force_refresh and not fresh:
+        from hermes_cli.config_offline import offline_mode_enabled
 
-    if offline_mode_enabled():  # agent.offline: live off the memory/disk caches
-        allow_network = False
+        allow_network = not offline_mode_enabled()  # agent.offline: live off the memory/disk caches
     if not allow_network:
         if not _models_dev_cache and (disk_data := _load_disk_cache()):
             _models_dev_cache = disk_data

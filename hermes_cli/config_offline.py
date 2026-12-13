@@ -6,10 +6,6 @@ from utils import is_truthy_value
 
 def offline_mode_enabled(config: dict | None = None) -> bool:
     """Whether ``agent.offline`` is on in ``config`` (default: the active config.yaml, read live and
-    mtime-cached, so a running gateway picks up an edit without a restart). Never raises: an
-    unreadable config means off."""
-    try:
-        cfg = load_config_readonly() if config is None else config
-        return is_truthy_value(cfg_get(cfg, "agent", "offline", default=False))
-    except Exception:
-        return False
+    mtime-cached, so a running gateway picks up an edit without a restart)."""
+    cfg = load_config_readonly() if config is None else config
+    return is_truthy_value(cfg_get(cfg, "agent", "offline", default=False))

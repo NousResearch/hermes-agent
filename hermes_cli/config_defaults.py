@@ -62,14 +62,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "storage": "hermes-home",
     },
     "agent": {
-        # Air-gapped / intranet mode: Hermes never opens a network connection on its own
-        # (models.dev registry, passive update checks); see config_offline.offline_mode_enabled.
-        "offline": False,
+        "offline": False,  # air-gapped: no request Hermes starts on its own (config_offline.py)
         # Turn cap. null = unlimited (default; caps caused silent mid-task truncation). Positive int
         # caps; "none"/"unlimited"/"inf"/0/-1 also mean unlimited (resolve_turn_limit).
         "max_turns": None,
-        # Optional one-time model-visible checkpoint warning before a finite turn cap is exhausted.
-        # null = off; set a ratio strictly between 0 and 1 (for example, 0.75).
+        # One-time model-visible warning before a finite turn cap runs out. null = off; else 0 < r < 1.
         "budget_warning_ratio": None,
         # Wall-clock budget (seconds) per run. null = off. When set: one-time wrap-up notice at 80%
         # elapsed; implicit provider stale timeouts capped to remaining budget. CLI equivalent:

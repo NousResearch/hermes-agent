@@ -224,6 +224,28 @@ Update button) always fetches fresh and invalidates the cached answer. Explicit
 checks — `hermes update --check`, the desktop's "Check for Updates…" menu item,
 Settings → About → "Check now" — bypass the cache.
 
+### Offline mode
+
+On intranet or air-gapped networks, set `agent.offline: true` and Hermes stops opening network
+connections on its own:
+
+```yaml
+agent:
+  offline: true   # default: false
+```
+
+| Background request | With `agent.offline: true` |
+|---|---|
+| models.dev model registry (context lengths, pricing) | memory/disk cache only |
+| Passive update check (CLI banner, TUI badge, dashboard) | skipped |
+| Remote model-catalog manifest + the gateway's catalog refresh | disk cache, else the in-repo list |
+| Live plugin catalog (`hermes plugins list`, installs) | cached copy, else the in-tree catalog |
+| Gateway plugin update check (`plugins.auto_update_check_hours`) | skipped |
+
+Anything you ask for still goes out: model provider requests, web and browser tools, skills hub
+commands, `hermes update`, `hermes update --check`, `hermes plugins install|update|check-updates`.
+Hermes reads the setting live, so a running gateway follows an edit without a restart.
+
 ### SSH authentication
 
 The startup update check reads the origin URL with the same isolated Git

@@ -104,6 +104,25 @@ delegation:
 
 不设置这些值将保持旧版默认值（`HERMES_API_TIMEOUT=1800`s、`HERMES_API_CALL_STALE_TIMEOUT=90`s、原生 Anthropic 900s）。隐式的非流式 stale 检测会在本地端点上自动禁用，并且会在超大上下文下自动放宽。目前不适用于 AWS Bedrock（`bedrock_converse` 和 AnthropicBedrock SDK 路径均使用 boto3 及其自身的超时配置）。请参阅 [`cli-config.yaml.example`](https://github.com/NousResearch/hermes-agent/blob/main/cli-config.yaml.example) 中的注释示例。
 
+## 离线模式
+
+在内网或物理隔离网络中，设置 `agent.offline: true` 后，Hermes 不再主动发起任何网络连接：
+
+```yaml
+agent:
+  offline: true   # 默认：false
+```
+
+| 后台请求 | `agent.offline: true` 时 |
+|---|---|
+| models.dev 模型注册表（上下文长度、价格） | 仅使用内存/磁盘缓存 |
+| 被动更新检查（CLI 横幅、TUI 标记、仪表盘） | 跳过 |
+| 远程模型目录清单 + 网关的目录刷新 | 使用磁盘缓存，否则使用仓库内置列表 |
+| 在线插件目录（`hermes plugins list`、安装） | 使用缓存副本，否则使用仓库内置目录 |
+| 网关插件更新检查（`plugins.auto_update_check_hours`） | 跳过 |
+
+你主动发起的请求照常联网：模型提供商请求、网页与浏览器工具、技能中心命令、`hermes update`、`hermes update --check`、`hermes plugins install|update|check-updates`。该设置实时读取，运行中的网关无需重启即可生效。
+
 ## 终端后端配置
 
 Hermes 支持七种终端后端。每种后端决定 agent 的 shell 命令实际在哪里执行 —— 本地机器、Docker 容器、通过 SSH 的远程服务器、Modal 云沙箱（直接或通过 Nous 托管的 gateway）、Daytona 工作区、Vercel Sandbox，或 Singularity/Apptainer 容器。

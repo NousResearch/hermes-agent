@@ -260,6 +260,10 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
         return {}
     ttl_seconds = max(0.0, cfg["ttl_hours"] * 3600.0)
     disk_data, disk_mtime = _read_disk_cache()
+    from hermes_cli.config_offline import offline_mode_enabled
+
+    if not force_refresh and offline_mode_enabled():  # agent.offline: cached copy or in-repo fallback
+        return _remember(disk_data, disk_mtime) if disk_data is not None else {}
     now = time.time()
     disk_fresh = disk_data is not None and (now - disk_mtime) < ttl_seconds
 
@@ -298,7 +302,9 @@ def refresh_catalogs() -> bool:
     """Force-refresh every remote catalog the picker reads (manifest, OpenRouter live list, and the
     Nous Portal recommendations for a Nous account, the only reader), writing each disk cache so the
     next ``/model`` open in ANY process sees them. Blocking; run it off the event loop."""
-    if not _load_catalog_config()["enabled"]:
+    from hermes_cli.config_offline import offline_mode_enabled
+
+    if not _load_catalog_config()["enabled"] or offline_mode_enabled():
         return False
     clear_fetch_backoff()  # provider overrides are re-asked too, not only the forced manifest
     catalog = get_catalog(force_refresh=True)
@@ -319,8 +325,10 @@ def refresh_catalogs() -> bool:
 
 def _fetch_provider_override(provider: str) -> dict[str, Any] | None:
     """If ``model_catalog.providers.<name>.url`` is set, fetch that instead."""
+    from hermes_cli.config_offline import offline_mode_enabled
+
     cfg = _load_catalog_config()
-    if not cfg["enabled"]:
+    if not cfg["enabled"] or offline_mode_enabled():
         return None
     provider_cfg = cfg["providers"].get(provider)
     if not isinstance(provider_cfg, dict):

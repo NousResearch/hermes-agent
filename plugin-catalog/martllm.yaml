@@ -1,0 +1,18 @@
+name: martllm
+title: "MartLLM"
+repo: https://github.com/al-global-tech/martllm-hermes
+sha: 38e549d206752b46e3bd1acac61b0da790793578
+version: "1.1.1"
+description: "Make and edit pictures, start videos and music, make voice-overs, and price any request with a MartLLM account (Seedance, Kling, Veo, Nano Banana, Seedream and more), plus a price catalog that needs no account and the MartLLM skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, no Python. Disclosure: hosted-only connector; every tool call goes to MartLLM's MCP servers at api.martllm.com (/mcp/connect after an OAuth sign-in through hermes mcp login, Hermes keeps the token; /mcp/public with no account). Tools on the signed-in server spend from the user's prepaid MartLLM balance, so the package marks that server untrusted and Hermes asks before each call and refuses them in unattended runs. Requests are served by third-party providers. No hooks, file access, shell commands or background processes. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: MartLLM
+tier: community
+category: tools
+docs_url: https://martllm.com/docs/hermes
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

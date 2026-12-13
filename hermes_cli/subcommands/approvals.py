@@ -22,10 +22,10 @@ def build_approvals_parser(subparsers, *, cmd_approvals: Callable) -> None:
     suggest_parser = approvals_subparsers.add_parser(
         "suggest", help="Propose command_allowlist entries from past approvals",
         description="Scan the session database for dangerous-classified commands "
-            "that ran with user approval, rank the recurring patterns, and "
+            "you approved at the prompt, rank the recurring patterns, and "
             "print a numbered allowlist proposal. Nothing is written unless "
-            "--apply is given. Destructive classes (recursive delete, sudo, "
-            "disk writes, credential edits, ...) are never proposed.")
+            "--apply is given. Only reviewed routine patterns (docker "
+            "restart/stop/kill) are ever proposed.")
     suggest_parser.add_argument(
         "--apply", dest="apply_indices", metavar="N[,M...]",
         help="Merge the numbered proposals (from a prior run) into "
@@ -50,13 +50,13 @@ def build_approvals_parser(subparsers, *, cmd_approvals: Callable) -> None:
             "detection, allowlist, yolo/off bypass — and print the verdict, "
             "the matching rule, and the normalized-command trace, without "
             "executing the command, prompting anyone, or persisting anything. "
-            "Exit codes: 0 allow, 2 ask-approval, 3 deny (hardline or user "
-            "deny rule). Tip: use `--` before the command so its own flags "
+            "Exit codes: 0 allow, 2 ask-approval, 3 deny (hardline, user "
+            "deny rule, or a command too complex to scan under yolo/off). Tip: use `--` before the command so its own flags "
             "aren't parsed: hermes approvals test -- rm -rf ./build")
     test_parser.add_argument(
         "--env-type", dest="env_type", default="local",
         help="Terminal backend type to evaluate against (default: local; "
-        "isolated container backends like docker skip the guards)")
+        "isolated sandboxes skip the guards; docker does only without host bind mounts)")
     add_json_flag(test_parser, "Emit machine-readable JSON instead of human-readable text")
     test_parser.add_argument(
         "command_words",

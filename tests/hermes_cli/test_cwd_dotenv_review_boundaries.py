@@ -15,6 +15,22 @@ def _write_config(home, trusted_cwds):
     )
 
 
+def test_elsewhere_home_cannot_supply_values_or_authorize_project(tmp_path, monkeypatch):
+    home = tmp_path / "profile"
+    project = tmp_path / "project"
+    project.mkdir()
+    _write_config(home, [str(project)])
+    monkeypatch.delenv("EXAMPLE_PROFILE_VALUE", raising=False)
+    monkeypatch.delenv("EXAMPLE_PROJECT_VALUE", raising=False)
+    (home / ".env").write_text("EXAMPLE_PROFILE_VALUE=profile\n")
+    (project / ".env").write_text("EXAMPLE_PROJECT_VALUE=project\n")
+
+    load_hermes_dotenv(hermes_home=home, home_elsewhere=True, cwd_env=True, cwd_path=project)
+
+    assert "EXAMPLE_PROFILE_VALUE" not in os.environ
+    assert "EXAMPLE_PROJECT_VALUE" not in os.environ
+
+
 @pytest.mark.parametrize(
     "name",
     [

@@ -134,6 +134,12 @@ def test_shell_code_reached_from_interpreter_code_keeps_run_checks(tmp_path):
         command = f"cat > generated.sh <<'EOF'\n{body}\nEOF\n./notes.py; bash ./generated.sh"
         assert scan_gateway_lifecycle(command, cwd=str(tmp_path), gateway_pid=pid)[0] is True, body
 
+    # A later overwrite decides too: a python-shebang version first, then a shell version.
+    _script(tmp_path / "hand.py", 'import os\nos.system("./gen")\n')
+    command = (f"cat > gen <<'EOF'\n#!/usr/bin/env python3\nEOF\ncat > gen <<'EOF'\nkill {pid}\nEOF\n"
+               "chmod +x gen; ./hand.py")
+    assert scan_gateway_lifecycle(command, cwd=str(tmp_path), gateway_pid=pid)[0] is True
+
 
 def test_data_files_interpreter_code_reads_are_not_run_as_shell(tmp_path):
     # A file list python reads is data: an oversized path listed in it is nothing to scan. An

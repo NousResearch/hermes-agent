@@ -15,7 +15,7 @@ import type { CliLoginAccount, OAuthProvider } from '@/types/hermes'
 
 const STATE_TONE: Record<CliLoginAccount['state'], string> = {
   active: 'bg-primary/10 text-primary',
-  rate_limited: 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
+  rate_limited: 'bg-ds-warning/10 text-ds-warning',
   ready: 'bg-(--ui-control-hover-background) text-muted-foreground',
   signed_out: 'bg-destructive/10 text-destructive'
 }

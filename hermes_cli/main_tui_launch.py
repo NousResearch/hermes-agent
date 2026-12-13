@@ -405,6 +405,23 @@ def _run_tui(argv: list[str], cwd: Path, env: dict, notices: list[str]) -> int:
     return code
 
 
+def _worktree_requested(flag: bool) -> bool:
+    """Whether this launch wants a session worktree: the flag first, then the config key.
+
+    ``worktree: true`` in config.yaml was read only on the classic CLI path, so the documented key
+    did nothing on the TUI/desktop surface — only ``-w`` made a tree there. One resolver for both,
+    with ``--worktree`` still the explicit override over a key left false.
+    """
+    if flag:
+        return True
+    try:
+        from hermes_cli.config import load_config_readonly
+        from utils import is_truthy_value
+        return is_truthy_value(load_config_readonly().get("worktree", False))
+    except Exception:  # health: allow BLE001 -- a config read that fails must not change the launch
+        return False
+
+
 def _launch_tui(
     resume_session_id: Optional[str] = None, tui_dev: bool = False, native_mode: Optional[bool] = None,
     model: Optional[str] = None,
@@ -454,7 +471,7 @@ def _launch_tui(
     env["HERMES_TUI_NATIVE"] = "1" if native_mode else "0"
 
     wt_info = None
-    if worktree:
+    if _worktree_requested(worktree):
         from hermes_cli.session_worktree import create
         wt_info = create()
         if not wt_info:

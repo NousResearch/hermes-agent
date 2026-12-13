@@ -175,6 +175,50 @@ def test_paste_whose_reads_continue_past_the_quiet_window_never_submits(clock):
     assert _submitted(shell) == []
 
 
+def _type_read(shell, buf, clock, text, *, gap=0.0):
+    """One ConPTY read: every character dispatched within the same loop tick (gap ~0
+    between characters), the read itself arriving ``gap`` after the previous change."""
+    clock.advance(gap)
+    for ch in text:
+        buf.insert_text(ch)
+
+
+def test_enter_coalesced_behind_fast_typing_then_typed_ahead_submits(clock):
+    """ConPTY coalescing makes a whole word arrive back-to-back (gap ~0), exactly the gap a
+    relay chunk has. Typing a sentence, hitting Enter microseconds behind the last character,
+    and typing on at human cadence must still SUBMIT the first sentence: per-character gap
+    classification misreads the coalesced words as paste content and leaves the provisional
+    newline forever -- the stray newline that then desyncs the cursor from the painted rows.
+    The follow-up arrival has the last word; a burst is relay only while it never pauses.
+    """
+    shell, buf, loop, app = _rig(clock)
+    _type_read(shell, buf, clock, "please check the log")
+    _enter(shell, app, more_keys_in_read=False)   # Enter coalesced right behind the text
+    assert buf.text.endswith("\n")                # provisional newline, quiet window open
+    _type_read(shell, buf, clock, " and", gap=0.04)
+    _type_read(shell, buf, clock, " the", gap=0.05)
+    _type_read(shell, buf, clock, " config", gap=0.04)
+    loop.run_scheduled()
+    assert _submitted(shell) == ["please check the log"]
+    assert buf.text == " and the config"          # typed ahead: already the next draft
+
+
+def test_sustained_relay_flood_cancels_the_held_enter(clock):
+    """Counterpart to the typed-ahead ruling: a paste continuing through the quiet window at
+    relay speed (reads 2 ms apart, characters microseconds apart, sustained beyond any
+    coalesced keystroke burst) keeps the newline and never submits."""
+    shell, buf, loop, app = _rig(clock)
+    _type_read(shell, buf, clock, "chunk one")
+    _enter(shell, app, more_keys_in_read=False)
+    for word in (" chunk", " two", " three"):     # 20 back-to-back characters
+        clock.advance(0.002)
+        for ch in word:
+            buf.insert_text(ch)
+    loop.run_scheduled()
+    assert buf.text == "chunk one\n chunk two three"
+    assert _submitted(shell) == []
+
+
 class _StallingSelector(selectors.DefaultSelector):
     """One select() returns no events after the loop stalled past its deadline, as CPython does
     when a signal handler interrupts the wait and the deadline has passed by the time it returns."""
@@ -249,7 +293,7 @@ def test_fast_typist_enter_submits_and_typing_ahead_starts_the_next_draft(clock)
 
 
 def test_terminal_response_queued_behind_enter_is_not_paste_content(clock):
-    """A CPR reply — the renderer's own ESC[6n, provoked by wrap redraws — queued behind Enter
+    """A CPR reply -- the renderer's own ESC[6n, provoked by wrap redraws -- queued behind Enter
     in the same read is a terminal response, not the next chunk of a paste; Enter still submits."""
     shell, buf, loop, app = _rig(clock)
     buf.insert_text("one")

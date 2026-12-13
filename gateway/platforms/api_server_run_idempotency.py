@@ -112,7 +112,7 @@ class RunIdempotencyStore:
     def _tighten_permissions(self) -> None:
         if not self._db_path:
             return
-        secure_db_files(Path(self._db_path))
+        secure_db_files(Path(self._db_path), best_effort_log=logger)
 
     @contextmanager
     def _immediate_txn(self):

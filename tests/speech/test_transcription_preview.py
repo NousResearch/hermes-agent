@@ -32,7 +32,7 @@ def test_partials_re_transcribe_the_growing_utterance_and_the_clip_stays_the_tex
 
     def on_partial(text: str) -> None:
         partials.append(text)
-        if len(partials) >= 2:
+        if text == "3 seconds of words":
             grew.set()
 
     session = tp.RetranscribeSession("local", on_partial, transcribe=transcribe, interval_s=0.05).start()
@@ -42,6 +42,7 @@ def test_partials_re_transcribe_the_growing_utterance_and_the_clip_stays_the_tex
             break
         threading.Event().wait(0.05)
     _push_seconds(session, 2)
+    # A pass may run between the two pushes (2 s); the session keeps passing until one covers all 3 s.
     assert grew.wait(5), "a later partial must cover the audio heard since the first"
     result = session.finalize(timeout=5)
 
@@ -50,6 +51,33 @@ def test_partials_re_transcribe_the_growing_utterance_and_the_clip_stays_the_tex
     # The preview never supplies the transcript: the caller transcribes its recorded clip.
     assert result["success"] is False and result["error"] == tp.PREVIEW_ONLY
     assert session.stats["runs"] == len(heard)
+
+
+def test_a_pass_reads_every_chunk_queued_behind_a_slow_run():
+    release = threading.Event()
+    started = threading.Event()
+    heard: list[float] = []
+
+    def slow(path: str) -> dict:
+        import wave
+        with wave.open(path, "rb") as clip:
+            heard.append(clip.getnframes() / clip.getframerate())
+        started.set()
+        release.wait(5)
+        return {"success": True, "transcript": "words"}
+
+    session = tp.RetranscribeSession("local", None, transcribe=slow, interval_s=0.0).start()
+    _push_seconds(session, 1)
+    assert started.wait(5)
+    _push_seconds(session, 3)  # queued while the first run is still transcribing
+    release.set()
+    for _ in range(100):
+        if len(heard) >= 2:
+            break
+        threading.Event().wait(0.02)
+    session.cancel()
+
+    assert heard[:2] == [1.0, 4.0]  # the next pass takes the whole backlog, not one chunk of it
 
 
 def test_a_run_that_finishes_after_cancel_shows_nothing():
@@ -130,6 +158,8 @@ def test_past_the_cap_no_audio_is_kept_or_sent(monkeypatch):
     def spy(**kwargs):
         chunk = real_take(**kwargs)
         frame = __import__("sys")._getframe(1)
+        while "heard" not in frame.f_locals:
+            frame = frame.f_back
         retained.append(len(frame.f_locals["heard"]))
         return chunk
 

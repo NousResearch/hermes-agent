@@ -1,9 +1,7 @@
 // Behaviour tests for the read-only static-export validator
 // (apps/docs/scripts/validate-output.mjs).
 //
-// The validator is the CI gate invoked after `npm run build`
-// (.github/workflows/docs-site-checks.yml, "Validate static export output"),
-// so every test drives the real CLI / callable against filesystem fixtures
+// Each case drives the Pages validator against filesystem fixtures
 // shaped like the export: a temp repo root with apps/docs/{content,public,out,.next}.
 // The fixture's sitemap and legacy-alias pages are produced by the REAL
 // postbuild script, so the validator is checked against the producer recipe
@@ -305,6 +303,7 @@ test("the CLI default anchors to its own apps/docs, not the working directory", 
   const scripts = path.join(appDir, "scripts");
   mkdirSync(scripts);
   cpSync(validatorCli, path.join(scripts, "validate-output.mjs"));
+  cpSync(path.join(docsAppDir, "scripts/validate-feeds.mjs"), path.join(scripts, "validate-feeds.mjs"));
   cpSync(postbuildCli, path.join(scripts, "postbuild.mjs"));
   cpSync(path.join(docsAppDir, "scripts/opensearch.mjs"), path.join(scripts, "opensearch.mjs"));
   cpSync(path.join(docsAppDir, "scripts/check-export-links.mjs"), path.join(scripts, "check-export-links.mjs"));
@@ -634,7 +633,7 @@ test("rejects an empty plugins.json when the source catalog has valid entries", 
   rewriteArtifact(appDir, path.join("api", "plugins.json"), "[]");
   rewriteArtifact(appDir, path.join("api", "plugins-meta.json"), JSON.stringify({
     generatedAt: "2026-11-02T00:00:00Z", total: 0,
-    byTier: { official: 0, verified: 0, community: 0 },
+    byTier: { official: 0, verified: 0, community: 0 }, byCategory: {},
     removedCount: 0, starsFetchedAt: null,
   }));
   rewriteArtifact(appDir, path.join("api", "plugin-catalog.json"), JSON.stringify({
@@ -709,6 +708,12 @@ test("rejects a malformed search-config.json without printing its key", (t) => {
   assert.ok(result.stderr.includes("search-config.json"), result.stderr);
   assert.ok(result.stderr.includes("apiKey"), result.stderr);
   assert.ok(!result.stderr.includes("0123456789abcdef0123456789abcdef"), result.stderr);
+});
+
+test("rejects a blueprint generator's empty fallback even when both locales agree", (t) => {
+  const { appDir } = buildExport(t);
+  rewriteArtifact(appDir, "api/automation-blueprints-index.json", "[]");
+  assert.equal(validateOutput(appDir).ok, false);
 });
 
 test("rejects malformed blueprint catalog entries", (t) => {

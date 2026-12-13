@@ -8,7 +8,9 @@
 import { type PluginLocaleBundles, type PluginTranslate, usePluginI18n } from '@hermes/plugin-sdk'
 import { useMemo } from 'react'
 
-type KanbanMessages = {
+import { fr } from './i18n.fr'
+
+export type KanbanMessages = {
   nav: string
   openBoard: string
   /** Command label — shows in the ⌘K palette AND as the keybind panel row,
@@ -337,12 +339,12 @@ export const en: KanbanMessages = {
   dependencyNavBackLabel: (source: string, pos: number, total: number) =>
     `Back to the source card: ${source} (${pos} of ${total})`,
   dependencyNavAnnounce: (pos: number, total: number, title: string) => `${pos} of ${total}: ${title}`,
-  dependencyNavGroupLabel: () => 'Linked cards off screen',
+  dependencyNavGroupLabel: () => 'Linked cards',
   dependencyNavPrevLabel: (pos: number, total: number) => `Previous linked card (${pos} of ${total})`,
   dependencyNavNextLabel: (pos: number, total: number) => `Next linked card (${pos} of ${total})`,
-  dependencyNavTotalTip: (total: number) => `${total} linked cards off screen`,
-  dependencyNavPositionTip: (pos: number, total: number) => `${pos} of ${total} linked cards off screen`,
-  dependencyStepKeysHelp: (prev: string, next: string) => `${prev}/${next}: step through linked cards off screen`,
+  dependencyNavTotalTip: (total: number) => `${total} linked cards`,
+  dependencyNavPositionTip: (pos: number, total: number) => `${pos} of ${total} linked cards`,
+  dependencyStepKeysHelp: (prev: string, next: string) => `${prev}/${next}: step through linked cards`,
   dependencyPreviousShortcutLabel: 'Previous linked card',
   dependencyNextShortcutLabel: 'Next linked card',
   nSelected: n => `${n} selected`,
@@ -602,12 +604,12 @@ const ja: KanbanMessages = {
   dependencyNavBackLabel: (source: string, pos: number, total: number) =>
     `移動元カードに戻る: ${source}（${pos} / ${total}）`,
   dependencyNavAnnounce: (pos: number, total: number, title: string) => `${pos} / ${total}: ${title}`,
-  dependencyNavGroupLabel: () => '画面外の連結カード',
+  dependencyNavGroupLabel: () => '連結カード',
   dependencyNavPrevLabel: (pos: number, total: number) => `前の連結カード（${pos}/${total}）`,
   dependencyNavNextLabel: (pos: number, total: number) => `次の連結カード（${pos}/${total}）`,
-  dependencyNavTotalTip: (total: number) => `画面外にある連結カード：${total}件`,
-  dependencyNavPositionTip: (pos: number, total: number) => `画面外にある連結カード：${total}件中${pos}件目`,
-  dependencyStepKeysHelp: (prev: string, next: string) => `${prev}/${next}：画面外の連結カードを順にたどる`,
+  dependencyNavTotalTip: (total: number) => `連結カード：${total}件`,
+  dependencyNavPositionTip: (pos: number, total: number) => `連結カード：${total}件中${pos}件目`,
+  dependencyStepKeysHelp: (prev: string, next: string) => `${prev}/${next}：連結カードを順にたどる`,
   dependencyPreviousShortcutLabel: '前の連結カード',
   dependencyNextShortcutLabel: '次の連結カード',
   nSelected: n => `${n} 件選択中`,
@@ -865,12 +867,12 @@ const zh: KanbanMessages = {
   dependencyNavBackLabel: (source: string, pos: number, total: number) =>
     `返回来源卡片：${source}（${pos} / ${total}）`,
   dependencyNavAnnounce: (pos: number, total: number, title: string) => `${pos} / ${total}：${title}`,
-  dependencyNavGroupLabel: () => '屏幕外的关联卡片',
+  dependencyNavGroupLabel: () => '关联卡片',
   dependencyNavPrevLabel: (pos: number, total: number) => `上一张关联卡片（${pos}/${total}）`,
   dependencyNavNextLabel: (pos: number, total: number) => `下一张关联卡片（${pos}/${total}）`,
-  dependencyNavTotalTip: (total: number) => `屏幕外有 ${total} 张关联卡片`,
-  dependencyNavPositionTip: (pos: number, total: number) => `屏幕外的关联卡片：第 ${pos} 张，共 ${total} 张`,
-  dependencyStepKeysHelp: (prev: string, next: string) => `${prev}/${next}：依次切换屏幕外的关联卡片`,
+  dependencyNavTotalTip: (total: number) => `有 ${total} 张关联卡片`,
+  dependencyNavPositionTip: (pos: number, total: number) => `关联卡片：第 ${pos} 张，共 ${total} 张`,
+  dependencyStepKeysHelp: (prev: string, next: string) => `${prev}/${next}：依次切换关联卡片`,
   dependencyPreviousShortcutLabel: '上一张关联卡片',
   dependencyNextShortcutLabel: '下一张关联卡片',
   nSelected: n => `已选择 ${n} 个`,
@@ -1126,12 +1128,12 @@ const zhHant: KanbanMessages = {
   dependencyNavBackLabel: (source: string, pos: number, total: number) =>
     `返回來源卡片：${source}（${pos} / ${total}）`,
   dependencyNavAnnounce: (pos: number, total: number, title: string) => `${pos} / ${total}：${title}`,
-  dependencyNavGroupLabel: () => '螢幕外的關聯卡片',
+  dependencyNavGroupLabel: () => '關聯卡片',
   dependencyNavPrevLabel: (pos: number, total: number) => `上一張關聯卡片（${pos}/${total}）`,
   dependencyNavNextLabel: (pos: number, total: number) => `下一張關聯卡片（${pos}/${total}）`,
-  dependencyNavTotalTip: (total: number) => `螢幕外有 ${total} 張關聯卡片`,
-  dependencyNavPositionTip: (pos: number, total: number) => `螢幕外的關聯卡片：第 ${pos} 張，共 ${total} 張`,
-  dependencyStepKeysHelp: (prev: string, next: string) => `${prev}/${next}：依序切換螢幕外的關聯卡片`,
+  dependencyNavTotalTip: (total: number) => `有 ${total} 張關聯卡片`,
+  dependencyNavPositionTip: (pos: number, total: number) => `關聯卡片：第 ${pos} 張，共 ${total} 張`,
+  dependencyStepKeysHelp: (prev: string, next: string) => `${prev}/${next}：依序切換關聯卡片`,
   dependencyPreviousShortcutLabel: '上一張關聯卡片',
   dependencyNextShortcutLabel: '下一張關聯卡片',
   nSelected: n => `已選取 ${n} 個`,
@@ -1313,7 +1315,7 @@ const zhHant: KanbanMessages = {
 }
 
 /** Registered via `ctx.i18n.register` at plugin load (disposer tracked). */
-export const KANBAN_LOCALES: PluginLocaleBundles = { en, ja, zh, 'zh-hant': zhHant }
+export const KANBAN_LOCALES: PluginLocaleBundles = { en, ja, zh, 'zh-hant': zhHant, fr }
 
 // Bind the message SHAPE to a plugin translator: string leaves resolve now,
 // function leaves forward their args through t(path, …). One tiny generic

@@ -1,6 +1,6 @@
 import type { LiveTranscriptFragment } from '@/lib/voice-live'
 import { promisesWork } from '@/lib/voice-live-promise'
-import { isVoiceStatusQuestion, isVoiceStopCommand } from '@/lib/voice-stop-word'
+import { isVoiceRequestWords } from '@/lib/voice-stop-word'
 
 /**
  * What a live voice call does with the user's corrections to the task Hermes is on: which answer a
@@ -20,8 +20,6 @@ export interface PendingVoiceResponse {
   text: string
 }
 
-/** "Okay." / "Thanks!" said over a result is a reaction, not a change to the task. */
-const ASIDE_MIN_WORDS = 3
 /** GPT-Live stops talking when the user breaks in, before their words transcribe: an utterance
  *  starting this soon after the voice went quiet on a result broke into it. */
 const OVER_RESULT_GRACE_MS = 1_500
@@ -203,9 +201,7 @@ export class LiveVoiceCorrections {
    *  judgement newer speech or a newer delegation overtook while it waited for the voice's reply is
    *  dropped: that reply answers them. */
   async concernsTask(text: string, view: AsideView): Promise<boolean> {
-    const words = text.split(/\s+/).filter(Boolean).length
-
-    if (words < ASIDE_MIN_WORDS || isVoiceStopCommand(text) || isVoiceStatusQuestion(text)) {
+    if (!isVoiceRequestWords(text)) {
       return false
     }
 

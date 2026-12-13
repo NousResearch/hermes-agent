@@ -1,5 +1,6 @@
 import type { LiveTranscriptFragment, VoiceLiveDelegationOptions } from '@/lib/voice-live'
 import { promisesWork } from '@/lib/voice-live-promise'
+import { isVoiceRequestWords } from '@/lib/voice-stop-word'
 
 /** Quiet after the user's last transcript fragment before their utterance counts as finished:
  *  GPT-Live opens a delegation for it within ~0.5 s when it hands it off at all. */
@@ -14,8 +15,8 @@ const DELEGATION_HOLD_MAX_MS = 8_000
 /** GPT-Live opens its delegation within ~1-5 s of its hand-off line (live takes). A line that
  *  promised work and is followed by this much quiet with no delegation was never handed off. */
 export const PROMISE_RECOVERY_MS = 3_000
-/** A hand-off GPT-Live opens this soon after a recovery, while that is still the task, is the
- *  request the recovery already submitted (user words in between included), never a new turn. */
+/** A hand-off GPT-Live opens this soon after a recovery, while that is still the task and the user
+ *  has said nothing new since ("Thanks." is not new), is the request the recovery already submitted. */
 const RECOVERY_JOIN_MS = 5_000
 /** The id a recovered hand-off runs under: the vendor never opened it, so it never goes on the wire. */
 const RECOVERED_DELEGATION_PREFIX = 'recovered_'
@@ -62,8 +63,9 @@ export class LiveUtteranceHold {
   private replySinceUser = ''
   private recoveryTimer: null | number = null
   private recovered = 0
-  /** The last recovery and when it fired: vendor hand-offs inside RECOVERY_JOIN_MS join it. */
-  private recoveredJoin: null | { at: number; id: string } = null
+  /** The last recovery, when it fired and what the user said since: vendor hand-offs inside
+   *  RECOVERY_JOIN_MS join it until the user says something new. */
+  private recoveredJoin: null | { at: number; id: string; said: string } = null
   /** A recovered hand-off GPT-Live opened late → its vendor id. */
   private readonly recoveredWire = new Map<string, string>()
   /** A delegation held while the user may still be talking: the newest id, the user utterance it
@@ -104,6 +106,10 @@ export class LiveUtteranceHold {
 
     this.clearRecovery()
     this.utterance += text
+
+    if (this.recoveredJoin) {
+      this.recoveredJoin.said += text
+    }
 
     if (this.utteranceTimer !== null) {
       window.clearTimeout(this.utteranceTimer)
@@ -153,7 +159,7 @@ export class LiveUtteranceHold {
       this.unclaimed = null
       this.recovered += 1
       const id = `${RECOVERED_DELEGATION_PREFIX}${this.recovered}`
-      this.recoveredJoin = { at: Date.now(), id }
+      this.recoveredJoin = { at: Date.now(), id, said: '' }
 
       if (!this.host.finalized()) {
         this.host.delegationRecovered(id)
@@ -170,15 +176,16 @@ export class LiveUtteranceHold {
   }
 
   /** GPT-Live opened, late, the hand-off a recovery already submitted (within RECOVERY_JOIN_MS,
-   *  while it is still the task): the running turn answers it, and its result now goes out under
-   *  `id`. A second late one in the window joins too. */
+   *  while it is still the task and the user said nothing new): the running turn answers it, and its
+   *  result now goes out under `id`. A second late one in the window joins too. */
   joinsRecovery(id: string): boolean {
     const recovered = this.recoveredJoin
 
     if (
       !recovered ||
       Date.now() - recovered.at > RECOVERY_JOIN_MS ||
-      this.host.activeDelegationId() !== recovered.id
+      this.host.activeDelegationId() !== recovered.id ||
+      isVoiceRequestWords(recovered.said)
     ) {
       return false
     }

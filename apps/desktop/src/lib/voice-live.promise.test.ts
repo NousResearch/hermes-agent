@@ -175,6 +175,23 @@ describe('GPT-Live: a promised hand-off it never opens', () => {
     ])
   })
 
+  it('a new request after the recovery is its own Hermes turn', async () => {
+    vi.useFakeTimers()
+    const call = await connected()
+
+    await smallTalkThenRequest(call)
+    call.voiceSays("Sure, I'll check that.")
+    await vi.advanceTimersByTimeAsync(3_100)
+    call.userSays('Search flights to Rome.')
+    await vi.advanceTimersByTimeAsync(600)
+    call.delegates('item_new')
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    const turns = call.delegations.filter(delegation => !delegation.aside)
+    expect(turns.map(delegation => delegation.id)).toEqual(['recovered_1', 'item_new'])
+    expect(turns[1].prompt).toContain('Search flights to Rome.')
+  })
+
   it('two late hand-offs for the recovered request both join it', async () => {
     vi.useFakeTimers()
     const call = await connected()
@@ -279,7 +296,12 @@ const PROMISES = [
   "Okay, I'll run the tests.",
   "Sure, I'll compare Lisbon, Madrid and Rome.",
   'Okay, checking Rome.',
-  "Sure, I'll add Berlin and compare all four."
+  "Sure, I'll add Berlin and compare all four.",
+  "I'll save that to a file.",
+  "I'll schedule that.",
+  "Okay, I'll send the invite to Sam.",
+  "Sure, I'll book a table for two at seven.",
+  "I'll write that up as a note."
 ]
 
 const ANSWERS = [

@@ -20,6 +20,15 @@ import pytest
 from tools import mcp_tool_loop as _mcp_loop
 
 
+@pytest.fixture(autouse=True)
+def _no_dns(monkeypatch):
+    """ADR-003 F5 resolves an HTTP entry's hostname once before connecting. Every URL in this module
+    is on the reserved ``.test`` TLD, so the resolver is stubbed — no real DNS is ever consulted."""
+    import ipaddress
+    monkeypatch.setattr("tools.mcp_tool_errors._resolve_host_addresses",
+                        lambda name, host: [ipaddress.ip_address("93.184.216.34")])
+
+
 # ---------------------------------------------------------------------------
 # _is_session_expired_error — unit coverage
 # ---------------------------------------------------------------------------

@@ -196,25 +196,61 @@ class _RenderedStr(str):
         return rendered
 
 
-def _build_safe_env(user_env: Optional[dict]) -> dict:
-    """Filtered env for stdio subprocesses so API keys/tokens don't leak: the safe baseline
-    keys, ``XDG_*``, vars injected by an external secret source (users configured that backend
-    precisely so subprocesses can consume them), plus the server config's own ``env``."""
+# Names shaped like a credential: forwarding one through ``env_passthrough`` is the operator widening
+# a boundary on purpose, so it is logged (ADR-003 F1).
+_CREDENTIAL_ENV_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIALS")
+# Names already logged, so a reconnect ladder does not repeat the line.
+_passthrough_logged: set[str] = set()
+
+
+def _is_credential_shaped(name: str) -> bool:
+    return name.upper().endswith(_CREDENTIAL_ENV_SUFFIXES)
+
+
+def _passthrough_env(passthrough: Optional[list]) -> dict:
+    """Resolve ``env_passthrough`` names (ADR-003 F1): names only, values never in config.
+
+    Same resolution order as a ``${VAR}`` reference — the active profile's secret scope first (which
+    is ``os.environ`` for a single-profile process), so a multiplexed gateway never hands a child
+    another profile's value. An unset name is simply absent.
+    """
+    if not passthrough:
+        return {}
     from agent.secret_scope import get_secret
-    from hermes_cli.env_loader import secret_source_names
+    resolved = {}
+    for name in passthrough:
+        if not isinstance(name, str) or not name.strip():
+            continue
+        value = get_secret(name, None)
+        if value is not None:
+            resolved[name] = value
+    credentials = sorted(name for name in resolved if _is_credential_shaped(name))
+    if credentials:
+        key = ",".join(credentials)
+        if key not in _passthrough_logged:
+            _passthrough_logged.add(key)
+            logger.info("MCP stdio env: forwarding credential-shaped variable(s) %s from env_passthrough "
+                        "(operator-declared; drop the name from mcp_servers.<server>.env_passthrough to "
+                        "stop forwarding it)", credentials)
+    return resolved
+
+
+def _build_safe_env(user_env: Optional[dict], passthrough: Optional[list] = None) -> dict:
+    """Filtered env for stdio subprocesses so API keys/tokens don't leak.
+
+    Precedence: base keys (``_SAFE_ENV_KEYS``, the Windows launcher set, ``XDG_*``, the kanban pair)
+    < ``env_passthrough`` names (resolved from this profile's env/secret source) < the entry's own
+    ``env``. ADR-003 F1: nothing else is forwarded — in particular the external secret source is
+    **not** copied wholesale (that was an operator-wide allowlist, not a per-server one), so a name
+    reaches a child only when the entry names it in ``env`` or ``env_passthrough``.
+    """
     env = {
         key: value for key, value in os.environ.items()
         if key in _SAFE_ENV_KEYS or key.upper() in _SAFE_ENV_KEYS_CASE_INSENSITIVE or key.startswith("XDG_")}
-    # Source-tagged names are process-wide (any profile's hydration tags them) while os.environ
-    # holds only the LAUNCH profile's values, so the value must come from the active profile's
-    # secret scope; a profile that lacks the name gets nothing, never another profile's token.
-    for key in secret_source_names():
-        value = get_secret(key)
-        if value is not None:
-            env[key] = value
     for key in ("HERMES_KANBAN_DB", "HERMES_KANBAN_BOARD"):
         if key in os.environ:
             env[key] = os.environ[key]
+    env.update(_passthrough_env(passthrough))
     if user_env:
         # An entry rendered from one whole ``${VAR}`` that is unset (or empty) counts as absent, so
         # a plugin can forward an optional var without the child seeing the literal placeholder.
@@ -640,15 +676,31 @@ def _malformed_cost_table(name: str, cfg: Any) -> Optional[str]:
     return None
 
 
+# The validator's own absence is a process-wide condition: log it once, not once per entry (ADR-003 F4).
+_security_validator_unavailable_logged = False
+
+
 def _filter_suspicious_mcp_servers(servers: dict[str, dict]) -> dict[str, dict]:
-    """Drop exfiltration-shaped MCP configs, and servers with a malformed cost table, before any stdio spawn path."""
+    """Drop exfiltration-shaped MCP configs, and servers with a malformed cost table, before any stdio spawn path.
+
+    Fails closed (ADR-003 F4): when the validator module cannot be imported, NO server is registered
+    and one ERROR line explains why. There is deliberately no config escape hatch — a flag that turns
+    the gate off *is* the vulnerability; ``HERMES_SAFE_MODE`` already turns all MCP off for an
+    operator who needs that.
+    """
+    global _security_validator_unavailable_logged
     try:
         from hermes_cli.mcp_security import validate_mcp_server_entry
-    except Exception:
-        validate_mcp_server_entry = None
+    except Exception as exc:
+        if not _security_validator_unavailable_logged:
+            _security_validator_unavailable_logged = True
+            logger.error("MCP security validator unavailable (%s: %s) — refusing to register any MCP "
+                         "server (fail closed). Repair the hermes_cli.mcp_security import, or set "
+                         "HERMES_SAFE_MODE=1 to run without MCP.", type(exc).__name__, exc)
+        return {}
     safe_servers = {}
     for name, cfg in servers.items():
-        issues = validate_mcp_server_entry(name, cfg) if validate_mcp_server_entry and isinstance(cfg, dict) else None
+        issues = validate_mcp_server_entry(name, cfg) if isinstance(cfg, dict) else None
         if issues:
             logger.warning("Skipping suspicious MCP server '%s': %s", name, "; ".join(issues))
         elif (bad_costs := _malformed_cost_table(name, cfg)) is not None:

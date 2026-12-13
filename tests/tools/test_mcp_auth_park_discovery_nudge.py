@@ -3,9 +3,19 @@ re-authorization rewrites its credentials: every nudge replayed the same rejecte
 once per agent build, until the authorization server rate-limited the user's IP."""
 
 import asyncio
+import ipaddress
 import json
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_dns(monkeypatch):
+    """ADR-003 F5 resolves the entry's hostname once before connecting. These entries are on the
+    reserved ``.test`` TLD, so the resolver is stubbed to a stable public address — the tests never
+    touch real DNS."""
+    monkeypatch.setattr("tools.mcp_tool_errors._resolve_host_addresses",
+                        lambda name, host: [ipaddress.ip_address("93.184.216.34")])
 
 
 @pytest.mark.no_isolate

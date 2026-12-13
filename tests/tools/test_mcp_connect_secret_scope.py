@@ -49,7 +49,10 @@ def spawn_env(monkeypatch):
 
         async def start(self, config):
             captured["config"] = config
-            captured["env"] = _build_safe_env(config.get("env"))
+            # ADR-003 F1: a secret-source name reaches the child only when the entry declares it in
+            # ``env_passthrough``; the tests below declare it, so the scope resolution this module
+            # is about is still the behaviour under test.
+            captured["env"] = _build_safe_env(config.get("env"), config.get("env_passthrough"))
 
         async def shutdown(self):
             pass
@@ -65,7 +68,7 @@ def test_connect_resolves_the_owning_profiles_secret(profile_home, spawn_env, mo
     monkeypatch.setenv(TOKEN_NAME, "launch-env-value")
     assert current_secret_scope() is None  # discovery runs unscoped
 
-    asyncio.run(discovery._connect_server("demo", {"command": "true"}))
+    asyncio.run(discovery._connect_server("demo", {"command": "true", "env_passthrough": [TOKEN_NAME]}))
 
     assert spawn_env["env"][TOKEN_NAME] == TOKEN_VALUE
     assert current_secret_scope() is None
@@ -77,7 +80,7 @@ def test_single_profile_process_binds_nothing(tmp_path, monkeypatch, spawn_env):
     monkeypatch.setenv(TOKEN_NAME, "process-env-value")
     set_multiplex_active(False)
 
-    asyncio.run(discovery._connect_server("demo", {"command": "true"}))
+    asyncio.run(discovery._connect_server("demo", {"command": "true", "env_passthrough": [TOKEN_NAME]}))
 
     assert spawn_env["env"][TOKEN_NAME] == "process-env-value"
     assert current_secret_scope() is None

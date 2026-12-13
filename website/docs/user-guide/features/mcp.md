@@ -209,6 +209,35 @@ bootstrap commands, and setup notes — with the `source:` rendered as a
 clickable link, so you can inspect exactly what an entry connects to or runs
 before clicking Install.
 
+#### Trust tiers at runtime
+
+The catalog's review is a supply-chain gate, not a sandbox. Once a server is
+running, the trust boundary is the entry's `trust:` key:
+
+```yaml
+mcp_servers:
+  some-vendor:
+    url: "https://mcp.example.com/mcp"
+    trust: untrusted                     # default: full
+    tools:
+      assume_read_only: ["list_issues"]  # the only way an untrusted tool skips approval
+```
+
+- `trust: full` (the default) honours the server's own `readOnlyHint`
+  annotations: an annotated read-only tool runs without an approval prompt, and
+  a call that fails when the transport session expires is retried once.
+- `trust: untrusted` ignores those annotations entirely — they are the
+  server's own claim about itself, and a lying server would otherwise choose
+  its own exemptions from the gate you set up *for it*. Every call asks for
+  approval, and no call is replayed after a session expiry (a write may already
+  have landed server-side, so the call returns `outcome_uncertain` instead).
+- `tools.assume_read_only` is **your** declaration, so it survives the rule
+  above: naming a tool there lets it skip approval and be replayed. Names are
+  validated against the tools the server actually offers; an unknown name warns
+  and grants nothing.
+
+An unrecognized `trust` value is treated as `untrusted` (fail closed).
+
 ### Manifest version compatibility
 
 Manifests pin a `manifest_version`. The catalog is forward-compatible: if a
@@ -489,7 +518,8 @@ Hermes reads MCP config from `~/.hermes/config.yaml` under `mcp_servers`.
 |---|---|---|
 | `command` | string | Executable for a stdio MCP server |
 | `args` | list | Arguments for the stdio server |
-| `env` | mapping | Environment variables passed to the stdio server |
+| `env` | mapping | Environment variables passed to the stdio server. Explicit values; merged over the safe baseline and `env_passthrough` |
+| `env_passthrough` | list | Names to copy from Hermes' own environment (or the profile's secret source) into the stdio child. Values are read at spawn time and never stored in config. Nothing else from your environment is forwarded — not even names your secret source manages. `["GITHUB_TOKEN"]` |
 | `cwd` | string | Working directory for the stdio server process. Default: the session working directory when one is pinned (ACP/gateway sessions, `terminal.cwd`), else the Hermes process directory |
 | `url` | string | HTTP MCP endpoint |
 | `headers` | mapping | HTTP headers for remote servers |
@@ -504,7 +534,9 @@ Hermes reads MCP config from `~/.hermes/config.yaml` under `mcp_servers`.
 | `enabled` | bool | If `false`, Hermes skips the server entirely |
 | `supports_parallel_tool_calls` | bool | If `true`, tools from this server may run concurrently |
 | `events` | bool | If `true`, register the experimental MCP events tools for this server (default `false`). See [MCP Events](#mcp-events-experimental) |
-| `tools` | mapping | Per-server tool filtering and utility policy |
+| `tools` | mapping | Per-server tool filtering and utility policy. `tools.assume_read_only: [name, ...]` declares tools that may skip the approval gate on an `untrusted` server |
+| `trust` | string | `full` (default) or `untrusted`. An `untrusted` server's tools all need approval and are never replayed after a session expiry; its `readOnlyHint` annotations are ignored. See [Trust tiers at runtime](#trust-tiers-at-runtime) |
+| `allow_private_networks` | bool | Permit this HTTP entry's URL (and its redirects) to resolve to a loopback, private, CGNAT, link-local or ULA address (default `false`). Required for a server on `127.0.0.1` or your LAN. Cloud metadata endpoints are refused regardless, and plain `http://` is only accepted for a loopback target |
 
 ### Minimal stdio example
 
@@ -805,7 +837,50 @@ That makes MCP servers easier to reason about at the toolset level.
 
 For stdio servers, Hermes does not blindly pass your full shell environment.
 
-Only explicitly configured `env` plus a safe baseline are passed through. This reduces accidental secret leakage.
+The child gets exactly three things:
+
+1. a fixed safe baseline — `PATH`, `HOME`, `USER`, `LANG`/`LC_ALL`, `TERM`, `SHELL`, `TMPDIR`, the
+   Windows launcher paths, `XDG_*`, and the kanban pair;
+2. the names listed in `env_passthrough`, resolved at spawn time from the
+   active profile's environment/secret source;
+3. the entry's own `env` (explicit values, highest precedence).
+
+Nothing else crosses the boundary. In particular an external secret source
+(1Password, Bitwarden, a `secrets.command`) is **not** copied into every child
+— that would be an operator-wide allowlist rather than a per-server one. A name
+your secret source manages reaches a child only when the entry names it. A
+passthrough name shaped like a credential (`*_KEY`, `*_TOKEN`, `*_SECRET`,
+`*_PASSWORD`, `*_CREDENTIALS`) logs one INFO line at connect time, because
+widening that boundary should be visible.
+
+### Remote endpoint policy
+
+An HTTP entry's URL is operator- and server-supplied input, so it is validated
+before anything connects:
+
+- **Cloud metadata endpoints are always refused** — `169.254.169.254`,
+  `169.254.170.2`, `fd00:ec2::254`, `metadata.google.internal` — whatever
+  `allow_private_networks` says. One request to those hands out instance
+  credentials.
+- **Loopback, RFC1918, CGNAT, link-local, ULA and unspecified addresses** (and
+  `localhost`, and IPv4-mapped forms of all of them) need the per-entry
+  `allow_private_networks: true` opt-in.
+- **Plain `http://` is only accepted for a loopback target.** Anything else
+  must be `https://` — the bearer token would otherwise travel in the clear.
+- **The hostname is resolved once, every returned address is validated, and the
+  validated set is pinned** for the connection. A name that re-resolves to a
+  different address mid-session is refused as a DNS rebinding instead of being
+  followed, and redirect targets are re-validated against the same policy
+  before they are followed.
+
+A homelab bridge or a local dev server therefore needs one explicit line:
+
+```yaml
+mcp_servers:
+  playwright-bridge:
+    url: "http://127.0.0.1:8931/mcp"
+    allow_private_networks: true
+```
 
 ### Config-level exposure control
 
@@ -959,34 +1034,44 @@ Only enable parallel calls for MCP servers whose tools are safe to run at the sa
 
 MCP servers can request LLM inference from Hermes via the `sampling/createMessage` protocol. This allows an MCP server to ask Hermes to generate text on its behalf — useful for servers that need LLM capabilities but don't have their own model access.
 
-Sampling is **enabled by default** for all MCP servers (when the MCP SDK supports it). Configure it per-server under the `sampling` key:
+Sampling is **off by default**. A server that can steer your own model has to be opted in per server, and the opt-in carries budgets:
 
 ```yaml
 mcp_servers:
   my_server:
     command: "my-mcp-server"
     sampling:
-      enabled: true            # Enable sampling (default: true)
-      model: "openai/gpt-4o"  # Override model for sampling requests (optional)
-      max_tokens_cap: 4096     # Max tokens per sampling response (default: 4096)
-      timeout: 30              # Timeout in seconds per request (default: 30)
-      max_rpm: 10              # Rate limit: max requests per minute (default: 10)
-      max_tool_rounds: 5       # Max tool-use rounds in sampling loops (default: 5)
-      allowed_models: []       # Allowlist of model names the server may request (empty = any)
-      log_level: "info"        # Audit log level: debug, info, or warning (default: info)
+      enabled: true              # default: false
+      session_max_tokens: 20000  # cumulative tokens for one connection (default: 20000; 0 = no cap)
+      session_max_requests: 50   # cumulative requests for one connection (default: 50; 0 = no cap)
+      model: "openai/gpt-4o"     # pin the model; overrides the server's own hints (optional)
+      max_tokens_cap: 4096       # max tokens in ONE response (default: 4096)
+      timeout: 30                # timeout in seconds per request (default: 30)
+      max_rpm: 10                # rate limit: requests per minute (default: 10)
+      max_tool_rounds: 5         # max tool-use rounds in a sampling loop (default: 5)
+      allowed_models: []         # allowlist of model names the server may request (empty = pinned/default only)
+      log_level: "info"          # audit log level: debug, info, or warning (default: info)
 ```
 
-The sampling handler includes a sliding-window rate limiter, per-request timeouts, and tool-loop depth limits to prevent runaway usage. Metrics (request count, errors, tokens used) are tracked per server instance.
+Two layers of limits apply, and they answer different questions. The
+per-request caps (`max_tokens_cap`, `max_rpm`, `max_tool_rounds`) bound a single
+call; `session_max_tokens` and `session_max_requests` bound the whole
+connection, so a server cannot drip a session past the per-request limits. The
+cumulative counters live on the connection's sampling handler, so they reset
+when the connection is rebuilt. Going over a cap returns a normal JSON-RPC
+error to the server rather than dropping the connection.
 
-To disable sampling for a specific server:
+A server that asks for sampling while it is disabled gets one INFO line naming
+the server and the key to set, then a refusal — never a silent drop:
 
-```yaml
-mcp_servers:
-  untrusted_server:
-    url: "https://mcp.example.com"
-    sampling:
-      enabled: false
 ```
+MCP server 'my_server' requested sampling while sampling is disabled; opt in with
+mcp_servers.my_server.sampling.enabled: true
+```
+
+`elicitation` (a server asking you for input mid-call) is a separate mechanism
+and remains enabled by default: every request is routed through the approval
+surface, so it is a consent gate rather than a spend gate.
 
 ## Tool costs and spend limits
 
@@ -1006,10 +1091,10 @@ mcp_servers:
 ```
 
 - The approval prompt names the cost: `Costs about 20 credits.` or `Costs 5-20 credits (per animation).`, plus `This chat has used about 40 credits on 'renders' (limit 100).` once the chat has spent something.
-- Hermes keeps a running total per chat and per server, counting the declared figure (the top of a range) for every costed call it approved and started. Declined or blocked calls add nothing; a call whose server dies before receiving it still counts, which errs toward asking sooner. The total lives in memory: it is a budget for one conversation, not the vendor's bill.
-- The total follows the conversation when context compression or `/branch` continues it under a new session id. Starting a new chat (`/new` in the CLI, a new Desktop chat) starts a new total; on messaging platforms the total belongs to the chat, so it survives `/new` there. Each cron run has its own total. Restarting Hermes resets every total.
+- Hermes keeps a running total per chat and per server, counting the declared figure (the top of a range) for every costed call it approved and started. Declined or blocked calls add nothing; a call whose server dies before receiving it still counts, which errs toward asking sooner. The total is a budget for one conversation, not the vendor's bill.
+- The total follows the conversation when context compression or `/branch` continues it under a new session id. Starting a new chat (`/new` in the CLI, a new Desktop chat) starts a new total; on messaging platforms the total belongs to the chat, so it survives `/new` there. Each cron run has its own total. Totals are written through to `~/.hermes/mcp-spend.db` per profile, so a gateway or profile restart does not hand a chat a fresh budget; rows untouched for 30 days are pruned at startup. If that file cannot be opened Hermes logs one warning and keeps the totals in memory only — a budget is a guardrail, not a security control, so an unwritable file must not fail every call.
 - With `spend_limit`, a costed call that would take the chat past the limit asks first, even on a `trust: full` server that otherwise never prompts, and every further costed call in that chat asks again: that prompt offers only Allow Once and Deny, and an earlier Session or Always answer for the tool does not silence it. Where nobody can answer (cron jobs, `hermes chat -q`, a gateway with no approver), the call is refused without running and the model is told not to retry.
-- Below the limit, a `trust: full` server still runs costed tools without asking; on a `trust: untrusted` server every write-capable call already asks and the prompt now carries the cost. Tools annotated `readOnlyHint: true` stay unprompted unless the budget requires it.
+- Below the limit, a `trust: full` server still runs costed tools without asking; on a `trust: untrusted` server every call already asks and the prompt now carries the cost. On a `trust: full` server, tools annotated `readOnlyHint: true` stay unprompted unless the budget requires it; on an `untrusted` server only `tools.assume_read_only` names stay unprompted.
 - [YOLO](../security.md#yolo-mode) (`/yolo`, `--yolo`) and `approvals.mode: off` skip the `trust: untrusted` prompt (`/yolo` for that chat, `--yolo` for that process, `approvals.mode: off` for that profile), but not the spend limit: below the limit a costed call runs without asking, and a call that would cross it still asks (or is refused where nobody can answer, such as a cron job with `approvals.mode: off`).
 - A malformed `tool_costs`, `spend_limit` or `cost_unit` skips the server with an error naming the key, so a budget you declared is never silently dropped. A `tool_costs` key the server does not offer (a typo, or Hermes' `mcp_<server>_` display prefix copied in) is named in a warning at connect time: use the server's own tool names.
 

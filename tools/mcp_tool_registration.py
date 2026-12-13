@@ -73,6 +73,42 @@ def _record_cost_policy(server_name: str, config: dict, key) -> None:
         _core._server_cost_policies[key] = policy
 
 
+def _normalize_assume_read_only(value: Any, server_name: str) -> frozenset[str]:
+    """``tools.assume_read_only`` -> the operator's declared read-only tool names.
+
+    Operator-declared, so it survives the rule that an untrusted server's own annotations are
+    advisory only (ADR-003 F2). Malformed input fails closed: an entry that is not a list of
+    non-empty names is ignored (no tool is assumed read-only), never widened.
+    """
+    if value is None:
+        return frozenset()
+    if not isinstance(value, (list, tuple)):
+        logger.warning("MCP server '%s': tools.assume_read_only must be a list of tool names, ignoring %r",
+                       server_name, value)
+        return frozenset()
+    names = {name.strip() for name in value if isinstance(name, str) and name.strip()}
+    if len(names) != len(value):
+        logger.warning("MCP server '%s': tools.assume_read_only entries must be non-empty tool names; "
+                       "ignoring the malformed ones", server_name)
+    return frozenset(names)
+
+
+def _record_assume_read_only(server_name: str, config: dict, key) -> None:
+    """Record (or clear) an entry's operator-declared read-only tools for *key*. Caller holds ``_core._lock``."""
+    tools_cfg = (config or {}).get("tools")
+    declared = _normalize_assume_read_only(
+        tools_cfg.get("assume_read_only") if isinstance(tools_cfg, dict) else None, server_name)
+    if declared:
+        _core._server_assume_read_only[key] = declared
+    else:
+        _core._server_assume_read_only.pop(key, None)
+
+
+def assume_read_only(key, tool_name: str) -> bool:
+    """True when the operator declared *tool_name* read-only for the server under *key*."""
+    return tool_name in _core._server_assume_read_only.get(key, frozenset())
+
+
 def _record_tool_trust_metadata(server_name: str, config: dict, tools: list[Any], key=None) -> None:
     """Capture per-server trust and per-tool readOnlyHint at discovery — the security boundary: the call-time gate
     classifies from data we control, never re-read server-supplied state. *key* is the connection (default: the
@@ -82,6 +118,7 @@ def _record_tool_trust_metadata(server_name: str, config: dict, tools: list[Any]
         if key is None:
             key = _server_key(server_name)
         _core._server_trust_levels[key] = _normalize_server_trust((config or {}).get("trust"))
+        _record_assume_read_only(server_name, config, key)
         _record_cost_policy(server_name, config, key)
         hints = _core._tool_read_only_hints.setdefault(key, {})
         hints.update({t.name: _annotation_read_only_hint(t) for t in tools if getattr(t, "name", None)})
@@ -97,6 +134,19 @@ def _warn_unknown_cost_keys(server_name: str, key, tool_names: list[str]) -> Non
                        "'mcp_%s_' prefix).", server_name, unknown, server_name)
 
 
+def _warn_unknown_assume_read_only(server_name: str, key, tool_names: list[str]) -> None:
+    """Declared read-only names the server does not offer (ADR-003 F2): a typo grants nothing, so warn
+    rather than let the operator believe a tool skips approval. Live discovery only: the schema cache
+    omits filtered tools."""
+    declared = _core._server_assume_read_only.get(key) or frozenset()
+    offered = set(tool_names)
+    unknown = sorted(name for name in declared if name not in offered)
+    if unknown:
+        logger.warning("MCP server '%s': tools.assume_read_only names %s, which the server does not offer, so "
+                       "those calls still need approval. Use the server's own tool names (without Hermes' "
+                       "'mcp_%s_' prefix).", server_name, unknown, server_name)
+
+
 def _record_scope_trust(server_name: str, config: dict, scope: str) -> None:
     """``trust`` (and the cost policy) is the CONSUMING profile's policy, never the connection's: an
     ``untrusted`` profile that adopts a ``full`` profile's live connection must still be asked before every
@@ -104,6 +154,7 @@ def _record_scope_trust(server_name: str, config: dict, scope: str) -> None:
     with _core._lock:
         key = _server_key(server_name, scope, current=False)
         _core._server_trust_levels[key] = _normalize_server_trust((config or {}).get("trust"))
+        _record_assume_read_only(server_name, config, key)
         _record_cost_policy(server_name, config, key)
 
 
@@ -437,6 +488,7 @@ def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> 
     key = _server_key_for_task(server)
     _record_tool_trust_metadata(name, config, server._tools, key)
     _warn_unknown_cost_keys(name, key, [t.name for t in server._tools if getattr(t, "name", None)])
+    _warn_unknown_assume_read_only(name, key, [t.name for t in server._tools if getattr(t, "name", None)])
     candidates = _tool_candidates(name, server._tools, should_register, server.tool_timeout)
     candidates += _utility_candidates(name, _select_utility_schemas(name, server, config), server.tool_timeout)
     # Judged by the connection's owner scope (the ``(scope, name)`` key the registration below

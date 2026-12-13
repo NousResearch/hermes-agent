@@ -314,6 +314,7 @@ class MCPServerTask(MCPServerRunMixin, MCPServerTransportMixin, MCPServerHealthM
     keepalive/liveness live in the three mixins."""
 
     __slots__ = (
+        "_allow_private_networks",
         "_auth_park",
         "_auth_type",
         "_config",
@@ -332,6 +333,7 @@ class MCPServerTask(MCPServerRunMixin, MCPServerTransportMixin, MCPServerHealthM
         "_pending_refresh_tasks",
         "_permanent_grace_used",
         "_ping_unsupported",
+        "_pinned_addresses",
         "_ready",
         "_reconnect_event",
         "_reconnect_retries",
@@ -372,6 +374,10 @@ class MCPServerTask(MCPServerRunMixin, MCPServerTransportMixin, MCPServerHealthM
         self._error: Optional[Exception] = None
         self._sampling: Optional[SamplingHandler] = None
         self._elicitation: Optional[ElicitationHandler] = None
+        # Remote-endpoint policy (ADR-003 F5): the validated address set and the private-network
+        # opt-in, both set by ``_prepare_run`` before any transport is built.
+        self._pinned_addresses: Optional[frozenset] = None
+        self._allow_private_networks = False
         self._reconnect_retries: int = 0
         # Rapid-drop budget: a session is UNPROVEN until it survives a keepalive interval or a
         # successful call; only a proven session clears the budget, so a post-handshake flapper
@@ -525,6 +531,10 @@ _CIRCUIT_BREAKER_THRESHOLD, _CIRCUIT_BREAKER_COOLDOWN_SEC = 3, 60.0
 # ``_tool_read_only_hints`` by the connection key (the server's own tool annotations).
 _server_trust_levels: dict[Any, str] = {}
 _tool_read_only_hints: dict[Any, dict[str, bool]] = {}
+# Operator-declared read-only tools for an UNTRUSTED server (``tools.assume_read_only``). The only
+# way an untrusted server's call skips approval: an annotation from that server is advisory only
+# (ADR-003 F2), so the classification must come from config, never from the server's own claim.
+_server_assume_read_only: dict[Any, frozenset[str]] = {}
 # Declared per-tool costs + per-chat spend limit (``tools.mcp_tool_costs.CostPolicy``), keyed like
 # ``_server_trust_levels``: the consuming profile's policy. Absent = no costs, behaviour unchanged.
 _server_cost_policies: dict[Any, Any] = {}

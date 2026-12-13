@@ -16,6 +16,7 @@ from tools.mcp_tool_errors import _MCP_HTTP_MAX_BODY_BYTES, NonMcpEndpointError,
 from tools.mcp_tool_lifecycle import _filter_mcp_children, _leader_start_time, _orphan_stdio_pid_servers, _orphan_stdio_pids, _stdio_pgids, _stdio_pids, _stdio_starttimes
 from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
 from tools.mcp_tool_common import _core
+from tools import mcp_tool_errors as _errors
 from tools.mcp_tool_node_abi import node_abi_error
 from tools import mcp_tool_config as _config
 from tools import mcp_tool_events as _events
@@ -126,7 +127,8 @@ def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
 
 def _stdio_launch(config: dict) -> tuple:
     """(command, env, cwd) a stdio child is spawned with, resolved in the current profile's scope."""
-    command, env = _config._resolve_stdio_command(config["command"], _config._build_safe_env(config.get("env")))
+    command, env = _config._resolve_stdio_command(
+        config["command"], _config._build_safe_env(config.get("env"), config.get("env_passthrough")))
     # A stdio child inherits this process's cwd when none is configured. Hosted sessions (ACP,
     # gateway) pin a logical cwd via agent.runtime_cwd; without it the child resolves relative
     # paths against the daemon's launch dir, not the session workspace. Explicit config always
@@ -460,10 +462,12 @@ class MCPServerTransportMixin:
         # Same redirect boundary as the transport client too: httpx strips Authorization on a
         # cross-origin hop natively, but forwards every other configured header verbatim — under
         # strict_redirect_headers those must not leave the configured origin on the probe either.
-        probe_transport = _httpx.AsyncHTTPTransport(verify=ssl_verify, **_present(cert=client_cert))
+        probe_transport = self._address_guard(
+            _httpx, _httpx.AsyncHTTPTransport(verify=ssl_verify, **_present(cert=client_cert)), url)
         _build_client = _make_redirect_header_stripper(
             _httpx, _httpx.URL(url), strict=strict_redirect_headers,
-            configured_header_names={key.lower() for key in probe_headers})
+            configured_header_names={key.lower() for key in probe_headers},
+            url_policy=self._redirect_url_policy())
         try:
             async with _build_client(
                     follow_redirects=True, timeout=_httpx.Timeout(timeout), transport=probe_transport,
@@ -529,6 +533,31 @@ class MCPServerTransportMixin:
             logger.warning("MCP OAuth setup failed for '%s': %s", self.name, exc)
             raise
 
+    def _redirect_url_policy(self):
+        """Callable that refuses a redirect target violating the remote-endpoint policy (ADR-003 F5)."""
+        allow_private = bool(getattr(self, "_allow_private_networks", False))
+
+        def _policy(target) -> None:
+            _errors._validate_remote_mcp_url(self.name, str(target), allow_private_networks=allow_private)
+        return _policy
+
+    def _address_guard(self, httpx_mod, inner_transport, url: str = ""):
+        """*inner_transport* behind the address policy + pinned-address check (ADR-003 F5).
+
+        *url* is the entry's own URL: the DNS-rebinding pin only applies to that host, so an OAuth
+        flow's cross-origin token request is policy-checked but not compared against our addresses.
+        """
+        host = None
+        try:
+            host = urllib.parse.urlparse(url).hostname or None
+        except Exception:
+            host = None
+        return _errors._make_address_guard_transport(
+            httpx_mod, inner_transport, server_name=self.name,
+            pinned_addresses=getattr(self, "_pinned_addresses", None),
+            allow_private_networks=bool(getattr(self, "_allow_private_networks", False)),
+            server_host=host)
+
     def _sse_transport(self, url: str, headers: dict, connect_timeout: float,
                        ssl_verify, client_cert, oauth_auth, strict_cfg_headers: bool):
         """``sse_client`` context manager for ``transport: sse`` entries."""
@@ -553,7 +582,7 @@ class MCPServerTransportMixin:
             return _httpx_mod.AsyncClient(
                 follow_redirects=True,
                 timeout=timeout if timeout is not None else _httpx_mod.Timeout(30.0, read=300.0),
-                transport=_make_mcp_body_cap_transport(_httpx_mod, inner_transport),
+                transport=_make_mcp_body_cap_transport(_httpx_mod, self._address_guard(_httpx_mod, inner_transport, url)),
                 **_present(mounts=_mcp_proxy_mounts(_httpx_mod, url, ssl_verify, client_cert, self.name),
                            headers=headers, auth=auth))
         sse_kwargs["httpx_client_factory"] = _sse_client_factory
@@ -575,14 +604,15 @@ class MCPServerTransportMixin:
         # SDK's httpx (httpx2 on mcp >= 2.0) since the SDK sends its own Requests through it.
         httpx = _core.sdk_httpx()
         _build_client = _make_redirect_header_stripper(
-            httpx, httpx.URL(url), strict=strict_cfg_headers, configured_header_names=configured_header_names)
+            httpx, httpx.URL(url), strict=strict_cfg_headers, configured_header_names=configured_header_names,
+            url_policy=self._redirect_url_policy())
         # verify/cert live on the inner transport: a custom transport= makes client-level TLS kwargs
         # inert — and suppresses httpx's own proxy auto-detection, hence the explicit mounts=.
         inner_transport = httpx.AsyncHTTPTransport(verify=ssl_verify, **_present(cert=client_cert))
         client_kwargs: dict = {"follow_redirects": True, "timeout": httpx.Timeout(float(connect_timeout), read=300.0),
                                **({"headers": headers} if headers else {}),
                                "event_hooks": {"response": [_make_http_rejection_recorder(self._http_rejection)]},
-                               "transport": _make_mcp_body_cap_transport(httpx, inner_transport),
+                               "transport": _make_mcp_body_cap_transport(httpx, self._address_guard(httpx, inner_transport, url)),
                                **_present(mounts=_mcp_proxy_mounts(httpx, url, ssl_verify, client_cert, self.name),
                                           auth=oauth_auth)}
 

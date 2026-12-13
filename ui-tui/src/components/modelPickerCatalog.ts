@@ -3,7 +3,7 @@ import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared/gat
 import type { AnyGatewayEvent } from '@hermes/shared/gateway-types'
 import { modelSearchText } from '@hermes/shared/model-search-text'
 import { providerDisplayNames } from '@hermes/shared/provider-names'
-import { useEffect, useEffectEvent } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef } from 'react'
 
 import type { GatewayClient } from '../gatewayClient.js'
 import { asRpcResult } from '../lib/rpc.js'
@@ -99,25 +99,32 @@ export function modelOptionsParams(sessionId: string | null, refresh = false): M
 }
 
 /** While mounted, re-reads `model.options` on every `model_catalog.changed` and hands the reply to
- *  `apply`. A failed re-read keeps the list already on screen. */
+ *  `apply`; a failed re-read keeps the list already on screen. Only the newest request's reply is
+ *  applied. The returned `supersede` drops every reply still in flight: call it after changing the
+ *  list locally (a saved key, a disconnect), since a reply begun earlier would undo that change. */
 export function useCatalogChanges(
   gw: GatewayClient,
   sessionId: string | null,
   apply: (next: ModelOptionsResult) => void
-) {
+): () => void {
   const onReply = useEffectEvent(apply)
+  const generation = useRef(0)
 
   useEffect(() => {
+    const replies = generation
+
     const onEvent = (ev: AnyGatewayEvent) => {
       if (ev.type !== 'model_catalog.changed') {
         return
       }
 
+      const asked = ++replies.current
+
       gw.request<ModelOptionsResult>('model.options', modelOptionsParams(sessionId))
         .then(raw => {
           const r = asRpcResult<ModelOptionsResult>(raw)
 
-          if (r) {
+          if (r && asked === replies.current) {
             onReply(r)
           }
         })
@@ -127,7 +134,12 @@ export function useCatalogChanges(
     gw.on('event', onEvent)
 
     return () => {
+      replies.current++
       gw.off('event', onEvent)
     }
   }, [gw, sessionId])
+
+  return useCallback(() => {
+    generation.current++
+  }, [])
 }

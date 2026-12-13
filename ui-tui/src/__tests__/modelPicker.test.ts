@@ -1,7 +1,17 @@
-import type { ModelOptionProvider } from '@hermes/shared/gateway-events'
+import { EventEmitter } from 'events'
+import { PassThrough } from 'stream'
+
+import { renderSync } from '@hermes/ink'
+import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared/gateway-events'
+import React from 'react'
 import { describe, expect, it } from 'vitest'
 
-import { providerIndexAfterClearingFilter, reanchorCursor } from '../components/modelPickerCatalog.js'
+import {
+  providerIndexAfterClearingFilter,
+  reanchorCursor,
+  useCatalogChanges
+} from '../components/modelPickerCatalog.js'
+import type { GatewayClient } from '../gatewayClient.js'
 
 const provider = (slug: string, name = slug, models: string[] = []): ModelOptionProvider => ({ models, name, slug })
 
@@ -70,5 +80,45 @@ describe('ModelPicker list replaced while open', () => {
     const at = reanchorCursor(next, { filter: 'ollama', modelId: '', providerSlug: 'ollama-cloud', stage: 'provider' })
 
     expect(at.providerIdx).toBe(0)
+  })
+})
+
+describe('ModelPicker catalog re-reads', () => {
+  it('drops a reply that started before the list was changed locally', async () => {
+    const gw = new EventEmitter()
+    const replies: ((r: ModelOptionsResult) => void)[] = []
+    Object.assign(gw, { request: () => new Promise<ModelOptionsResult>(resolve => replies.push(resolve)) })
+    const applied: string[][] = []
+    let supersede = () => {}
+
+    const Harness = () => {
+      supersede = useCatalogChanges(gw as unknown as GatewayClient, null, r =>
+        applied.push((r.providers ?? []).map(p => p.slug))
+      )
+
+      return null
+    }
+
+    const stream = () => Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 })
+    const ink = renderSync(React.createElement(Harness), {
+      patchConsole: false,
+      stderr: stream() as unknown as NodeJS.WriteStream,
+      stdin: stream() as unknown as NodeJS.ReadStream,
+      stdout: stream() as unknown as NodeJS.WriteStream
+    })
+    const changed = async (providers: ModelOptionProvider[]) => {
+      gw.emit('event', { type: 'model_catalog.changed', payload: {} })
+      replies.shift()?.({ providers })
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+
+    gw.emit('event', { type: 'model_catalog.changed', payload: {} })
+    supersede()
+    replies.shift()?.({ providers: [provider('before-save')] })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await changed([provider('after-save')])
+    ink.unmount()
+
+    expect(applied).toEqual([['after-save']])
   })
 })

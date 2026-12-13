@@ -222,7 +222,7 @@ export function ModelPicker({
     setModelIdx(at.modelIdx)
   }
 
-  useCatalogChanges(gw, sessionId, applyCatalogChange)
+  const supersedeCatalogReplies = useCatalogChanges(gw, sessionId, applyCatalogChange)
 
   // Keep the active selection within the (possibly filtered) list bounds.
   useEffect(() => {
@@ -313,6 +313,7 @@ export function ModelPicker({
               return
             }
 
+            supersedeCatalogReplies()
             // Update the provider in our list with fresh data
             setProviders(prev => prev.map(p => (p.slug === r.provider!.slug ? r.provider! : p)))
             setKeyInput('')
@@ -366,6 +367,7 @@ export function ModelPicker({
             const r = asRpcResult<{ disconnected?: boolean }>(raw)
 
             if (r?.disconnected) {
+              supersedeCatalogReplies()
               // Mark provider as unauthenticated in local state
               setProviders(prev =>
                 prev.map(p =>

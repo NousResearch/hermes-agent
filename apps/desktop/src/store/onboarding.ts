@@ -24,6 +24,14 @@ import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { evaluateRuntimeReadiness, type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { readKey, writeKey } from '@/lib/storage'
 import {
+  $cliSignInAttempt,
+  attachCliSession,
+  beginCliAttempt,
+  type CliSignInAttempt,
+  endCliAttempt,
+  isCurrentCliAttempt
+} from '@/store/cli-sign-in-attempt'
+import {
   $freeTierStatus,
   ackFreeTierNotice,
   freeTierReadyPending,
@@ -46,16 +54,15 @@ import type { AppHandoffStatus, OAuthPollResponse, OAuthProvider, OAuthStartResp
 
 type PkceStart = Extract<OAuthStartResponse, { flow: 'pkce' }>
 type DeviceStart = Extract<OAuthStartResponse, { flow: 'device_code' }>
-type CliStart = Extract<OAuthStartResponse, { flow: 'cli_login' }>
 
 /** Hermes runs the provider CLI's own sign-in: the page it opened, a code the user pastes back, and what the
- *  CLI said to the last code. `opened` is the page the app opened (null until the CLI printed one). */
+ *  CLI said to the last code. `opened` is the page the app opened (null until the CLI printed one). Which account
+ *  and which backend session it is live only in `$cliSignInAttempt`. */
 export interface CliLoginFlow {
   code: string
   message: null | string
   opened: null | string
   provider: OAuthProvider
-  start: CliStart
   status: 'cli_login'
   submitting: boolean
 }
@@ -106,15 +113,7 @@ export type OnboardingFlow =
       signedIn?: OnboardingSignedIn
       status: 'confirming_model'
     }
-  | {
-      // A failed CLI sign-in keeps the account it was for, so Try again signs that one in again.
-      cliAccount?: string
-      detail?: string
-      message: string
-      provider?: OAuthProvider
-      start?: OAuthStartResponse
-      status: 'error'
-    }
+  | { detail?: string; message: string; provider?: OAuthProvider; start?: OAuthStartResponse; status: 'error' }
 
 export interface DesktopOnboardingState {
   /** null until the first runtime check resolves. Seeded from localStorage so
@@ -828,13 +827,21 @@ export function startManualLocalEndpoint(reason: null | string = null, profile?:
 // Module-level (not store state) because it's consumed immediately on the next
 // overlay render and never needs to persist or re-render anything itself.
 let pendingProviderOAuthId: null | string = null
-// The account a Settings action asked to sign in (`new`, or a pool row id) for the pending provider.
-let pendingCliAccount: null | string = null
 
+/** `cliAccount`: the pool account a Settings action signs in (`new`, or a row id); it becomes the attempt the
+ *  overlay starts, and closing or replacing setup ends it like any other. */
 export function startManualProviderOAuth(providerId: string, profile?: ProfileScope, cliAccount?: string) {
   pendingProviderOAuthId = providerId
-  pendingCliAccount = cliAccount ?? null
   startManualOnboarding(null, profile)
+
+  if (cliAccount) {
+    beginCliAttempt({
+      account: cliAccount,
+      phase: 'requested',
+      provider: providerId,
+      scope: $desktopOnboarding.get().targetScope
+    })
+  }
 }
 
 /** Where a Hermes Cloud sign-in lands: the Nous login is the install's (one grant every profile
@@ -1087,10 +1094,12 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
   flowScope = ctx.scope
   clearPoll()
 
-  if (provider.flow === 'external') {
-    const account = pendingCliAccount
-    pendingCliAccount = null
+  // The account Settings asked this provider's sign-in for; any other attempt is replaced by this pick.
+  const attempt = $cliSignInAttempt.get()
+  const account = attempt?.phase === 'requested' && attempt.provider === provider.id ? attempt.account : null
+  endCliAttempt()
 
+  if (provider.flow === 'external') {
     // Its CLI is not installed where Hermes runs: stop at the pick with the install sentence, nothing saved.
     if (provider.cli_missing) {
       setFlow({ status: 'error', provider, message: provider.cli_missing })
@@ -1305,6 +1314,7 @@ export async function submitOnboardingCode(ctx: OnboardingContext) {
 export function cancelOnboardingFlow() {
   flowGeneration++
   clearPoll()
+  endCliAttempt()
   const sessionId = sessionIdFor($desktopOnboarding.get().flow)
 
   if (sessionId) {
@@ -1385,49 +1395,52 @@ export async function startCliSignIn(provider: OAuthProvider, ctx: OnboardingCon
   const generation = ++flowGeneration
   flowScope = ctx.scope
   clearPoll()
+  let attempt = beginCliAttempt({ account, phase: 'starting', provider: provider.id, scope: ctx.scope })
   setFlow({ status: 'starting', provider })
 
   try {
     const start = await startOAuthLogin(provider.id, ctx.scope, account)
 
-    if (generation !== flowGeneration) {
-      void cancelOAuthSession(start.session_id, ctx.scope).catch(() => undefined)
+    if (generation !== flowGeneration && isCurrentCliAttempt(attempt)) {
+      endCliAttempt()
+    }
 
+    // An attempt that ended while the CLI was starting gets that CLI cancelled here.
+    const running = attachCliSession(attempt, start.session_id, ctx.scope)
+
+    if (!running) {
       return
     }
+
+    attempt = running
 
     if (start.flow !== 'cli_login') {
       throw new Error(`Unexpected sign-in flow ${start.flow}`)
     }
 
-    setFlow({
-      status: 'cli_login',
-      provider,
-      start,
-      code: '',
-      message: null,
-      opened: null,
-      submitting: false
-    })
-    void pollCliSignIn(provider, start, ctx, generation)
+    setFlow({ status: 'cli_login', provider, code: '', message: null, opened: null, submitting: false })
+    void pollCliSignIn(provider, running, ctx)
   } catch (error) {
-    if (generation === flowGeneration) {
-      setFlow({
-        status: 'error',
-        provider,
-        cliAccount: account,
-        ...signInDidNotFinish(provider, error)
-      })
-    }
+    failCliAttempt(generation === flowGeneration ? attempt : null, provider, error)
   }
+}
+
+// A CLI sign-in that stopped: its CLI is cancelled, its account kept for Try again.
+function failCliAttempt(attempt: CliSignInAttempt | null, provider: OAuthProvider, raw: unknown) {
+  if (!attempt || !isCurrentCliAttempt(attempt)) {
+    return
+  }
+
+  endCliAttempt('failed')
+  setFlow({ status: 'error', provider, ...signInDidNotFinish(provider, raw) })
 }
 
 /** Try again after a failed sign-in: a CLI sign-in repeats for the account it was for, anything else restarts. */
 export async function retryFailedSignIn(provider: OAuthProvider, ctx: OnboardingContext) {
-  const { flow } = $desktopOnboarding.get()
+  const attempt = $cliSignInAttempt.get()
 
-  if (flow.status === 'error' && flow.cliAccount) {
-    await startCliSignIn(provider, ctx, flow.cliAccount)
+  if (attempt?.phase === 'failed' && attempt.provider === provider.id) {
+    await startCliSignIn(provider, ctx, attempt.account)
 
     return
   }
@@ -1435,48 +1448,38 @@ export async function retryFailedSignIn(provider: OAuthProvider, ctx: Onboarding
   await startProviderOAuth(provider, ctx)
 }
 
-function liveCliFlow(sessionId: string, generation: number): CliLoginFlow | null {
+function liveCliFlow(attempt: CliSignInAttempt): CliLoginFlow | null {
   const { flow } = $desktopOnboarding.get()
 
-  return generation === flowGeneration && flow.status === 'cli_login' && flow.start.session_id === sessionId
-    ? flow
-    : null
+  return isCurrentCliAttempt(attempt) && flow.status === 'cli_login' ? flow : null
 }
 
-async function pollCliSignIn(provider: OAuthProvider, start: CliStart, ctx: OnboardingContext, generation: number) {
+async function pollCliSignIn(provider: OAuthProvider, attempt: CliSignInAttempt, ctx: OnboardingContext) {
   const local = cliGatewayIsLocal(ctx.scope)
+  const sessionId = attempt.sessionId!
   let printedAt = 0
 
   try {
     for (;;) {
       const askedAt = Date.now()
       // Short holds until a page is open, so the local grace for the CLI's own page is honoured.
-      const opened = liveCliFlow(start.session_id, generation)?.opened
-      const result = await pollOAuthSession(
-        provider.id,
-        start.session_id,
-        ctx.scope,
-        opened ? OAUTH_LONG_POLL_SECONDS : 1
-      )
-      const flow = liveCliFlow(start.session_id, generation)
+      const opened = liveCliFlow(attempt)?.opened
+      const result = await pollOAuthSession(provider.id, sessionId, ctx.scope, opened ? OAUTH_LONG_POLL_SECONDS : 1)
+      const flow = liveCliFlow(attempt)
 
       if (!flow) {
         return
       }
 
       if (result.status === 'approved') {
-        await finishCliSignIn(provider, start, ctx)
+        endCliAttempt('finished')
+        await finishCliSignIn(provider, attempt.account, ctx)
 
         return
       }
 
       if (result.status !== 'pending') {
-        setFlow({
-          status: 'error',
-          provider,
-          cliAccount: start.account,
-          ...signInDidNotFinish(provider, result.error_message || result.status)
-        })
+        failCliAttempt(attempt, provider, result.error_message || result.status)
 
         return
       }
@@ -1491,7 +1494,7 @@ async function pollCliSignIn(provider: OAuthProvider, start: CliStart, ctx: Onbo
       const message = result.cli_message ?? null
 
       if (page || message !== flow.message) {
-        const current = liveCliFlow(start.session_id, generation)
+        const current = liveCliFlow(attempt)
 
         // Cancelled (or replaced) while the page was opening: never restore the stale flow.
         if (!current) {
@@ -1509,20 +1512,13 @@ async function pollCliSignIn(provider: OAuthProvider, start: CliStart, ctx: Onbo
       await restOfLongPollGap(askedAt)
     }
   } catch (error) {
-    if (liveCliFlow(start.session_id, generation)) {
-      setFlow({
-        status: 'error',
-        provider,
-        cliAccount: start.account,
-        ...signInDidNotFinish(provider, error)
-      })
-    }
+    failCliAttempt(liveCliFlow(attempt) ? attempt : null, provider, error)
   }
 }
 
-async function finishCliSignIn(provider: OAuthProvider, start: CliStart, ctx: OnboardingContext) {
-  if (start.account !== 'primary') {
-    setFlow({ status: 'cli_account_done', provider, account: start.account })
+async function finishCliSignIn(provider: OAuthProvider, account: string, ctx: OnboardingContext) {
+  if (account !== 'primary') {
+    setFlow({ status: 'cli_account_done', provider, account })
 
     return
   }
@@ -1549,19 +1545,20 @@ export function setCliSignInCode(code: string) {
 export async function submitCliSignInCode(ctx: OnboardingContext) {
   ctx = captureContext(ctx)
   const { flow } = $desktopOnboarding.get()
+  const attempt = $cliSignInAttempt.get()
 
-  if (flow.status !== 'cli_login' || !flow.code.trim() || flow.submitting) {
+  if (flow.status !== 'cli_login' || !attempt?.sessionId || !flow.code.trim() || flow.submitting) {
     return
   }
 
   setFlow({ ...flow, message: null, submitting: true })
 
   try {
-    await submitOAuthCode(flow.provider.id, flow.start.session_id, flow.code.trim(), ctx.scope)
+    await submitOAuthCode(flow.provider.id, attempt.sessionId, flow.code.trim(), ctx.scope)
   } catch (error) {
-    const current = $desktopOnboarding.get().flow
+    const current = liveCliFlow(attempt)
 
-    if (current.status === 'cli_login' && current.start.session_id === flow.start.session_id) {
+    if (current) {
       setFlow({ ...current, message: errMessage(error), submitting: false })
     }
   }

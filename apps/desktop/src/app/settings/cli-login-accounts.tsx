@@ -1,6 +1,8 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 
+import { getApiRequestConnection, getApiRequestProfile, profileScopeKey } from '@/api/client'
 import { providerTitle } from '@/components/onboarding/providers'
 import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
@@ -9,8 +11,10 @@ import { useI18n } from '@/i18n'
 import { Loader2, Plus, Trash2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { confirm } from '@/store/confirm'
+import { $activeConnectionId } from '@/store/connections'
 import { notifyError } from '@/store/notifications'
 import { $desktopOnboarding, startManualProviderOAuth } from '@/store/onboarding'
+import { $activeProfile } from '@/store/profile'
 import type { CliLoginAccount, OAuthProvider } from '@/types/hermes'
 
 const STATE_TONE: Record<CliLoginAccount['state'], string> = {
@@ -19,6 +23,16 @@ const STATE_TONE: Record<CliLoginAccount['state'], string> = {
   ready: 'bg-(--ui-control-hover-background) text-muted-foreground',
   signed_out: 'bg-destructive/10 text-destructive'
 }
+
+// One pool per provider, profile and connection. A re-read cancels the one still out, so only the newest reply
+// is ever shown: an older read finishing late can't restore a removed account or hide a new one.
+const accountsQueryKey = (providerId: string, profile?: ProfileScope) =>
+  [
+    'cli-login-accounts',
+    providerId,
+    profileScopeKey(profile ?? getApiRequestProfile()),
+    getApiRequestConnection() ?? 'local'
+  ] as const
 
 interface CliLoginAccountsProps {
   /** A provider not connected here: show nothing until its pool holds an account. */
@@ -33,24 +47,35 @@ export function CliLoginAccounts({ hideWhenEmpty = false, profile, provider }: C
   const { t } = useI18n()
   const c = t.onboarding.cliSignIn
   const title = providerTitle(provider)
-  // The overlay that runs a sign-in owns the change; re-read once it closes.
-  const signingIn = useStore($desktopOnboarding).manual
-  const [accounts, setAccounts] = useState<CliLoginAccount[]>([])
+  useStore($activeProfile)
+  useStore($activeConnectionId)
+  const queryClient = useQueryClient()
+  const queryKey = accountsQueryKey(provider.id, profile)
   const [removing, setRemoving] = useState<null | string>(null)
 
-  const refresh = useCallback(async () => {
-    try {
-      setAccounts((await listCliLoginAccounts(provider.id, profile)).accounts)
-    } catch {
-      setAccounts([])
-    }
-  }, [profile, provider.id])
+  const { data, isError } = useQuery({
+    queryKey,
+    queryFn: async () => (await listCliLoginAccounts(provider.id, profile)).accounts,
+    retry: false,
+    staleTime: 0
+  })
 
+  const accounts = (!isError && data) || []
+
+  const refresh = () => queryClient.invalidateQueries({ queryKey })
+
+  // The overlay that runs a sign-in owns the change; re-read once it closes.
   useEffect(() => {
-    if (!signingIn) {
-      void refresh()
-    }
-  }, [refresh, signingIn])
+    let signingIn = $desktopOnboarding.get().manual
+
+    return $desktopOnboarding.listen(({ manual }) => {
+      if (signingIn && !manual) {
+        void queryClient.invalidateQueries({ queryKey: ['cli-login-accounts', provider.id] })
+      }
+
+      signingIn = manual
+    })
+  }, [provider.id, queryClient])
 
   const remove = async (account: CliLoginAccount) => {
     if (

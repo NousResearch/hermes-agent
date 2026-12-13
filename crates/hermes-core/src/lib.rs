@@ -351,6 +351,12 @@ mod tests {
             "core",
             "delegation",
             "mcp",
+            "browser",
+            "computer_use",
+            "speech",
+            "media",
+            "code_execution",
+            "kanban",
         ] {
             assert!(cfg.toolsets.is_enabled(name), "{name} should default on");
         }

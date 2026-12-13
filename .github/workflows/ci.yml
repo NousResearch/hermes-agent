@@ -1,4 +1,4 @@
-name: Rust CI
+name: CI
 
 on:
   push:
@@ -13,7 +13,7 @@ env:
 
 jobs:
   check:
-    name: Format, Clippy, Test & Release Build
+    name: Rust Format, Clippy, Test & Release Build
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -38,3 +38,35 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release --locked --bin hermes
+
+  web:
+    name: Web Dashboard Lint, Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: Run Biome lint
+        run: npm run lint
+
+      - name: Run TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Run Vitest test suite
+        run: npm run test
+
+      - name: Build production web bundle
+        run: npx vite build

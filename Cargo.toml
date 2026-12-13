@@ -111,6 +111,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
 clap.workspace = true
 chrono.workspace = true
 serde.workspace = true
@@ -125,10 +126,16 @@ hermes-providers.workspace = true
 hermes-skills.workspace = true
 hermes-terminal.workspace = true
 hermes-tools.workspace = true
+hermes-browser.workspace = true
+hermes-media.workspace = true
+hermes-sandbox.workspace = true
+hermes-ecosystem.workspace = true
 hermes-agent.workspace = true
 hermes-cron.workspace = true
 hermes-gateway.workspace = true
+hermes-platforms.workspace = true
 hermes-tui.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+zeroize.workspace = true

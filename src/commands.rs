@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,7 +14,6 @@ use hermes_providers::{ModelCatalog, ModelInfo};
 use hermes_security::PairingGate;
 use hermes_skills::SkillFrontmatter;
 use hermes_storage::{MemoryEntry, StateStore};
-use hermes_tools::build_default_registry;
 use hermes_tui::Palette;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -21,14 +21,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::app::{
-    AgentJobExecutor, Environment, ensure_session, initial_tui_state, resolve_home, selected_theme,
+    AgentJobExecutor, Environment, build_full_native_registry, ensure_session, initial_tui_state,
+    resolve_home, resolve_web_dist_dir, selected_theme,
 };
 use crate::driver::{AgentTuiDriver, InteractiveApprovalHandler};
 use crate::output::{Printer, redact_display_text, redact_value, redacted_config_value};
 use crate::{
     ChatArguments, Cli, Command, ConfigCommand, CronCommand, GatewayCommand, McpCommand,
     MemoryCommand, ModelCommand, SessionsCommand, SkillsCommand, ThemeCommand, ToolsCommand,
-    doctor,
+    commands_extra, doctor,
 };
 
 /// Execute parsed CLI arguments using `output` for all normal command output.
@@ -38,15 +39,25 @@ pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<(
         None => run_chat(cli, None, &mut printer).await,
         Some(Command::Chat(arguments)) => run_chat(cli, Some(arguments), &mut printer).await,
         Some(Command::Model(command)) => run_model(cli, command, &mut printer),
-        Some(Command::Tools(command)) => run_tools(command, &mut printer),
+        Some(Command::Tools(command)) => run_tools(cli, command, &mut printer),
         Some(Command::Config(command)) => run_config(cli, command, &mut printer),
         Some(Command::Sessions(command)) => run_sessions(cli, command, &mut printer),
-        Some(Command::Skills(command)) => run_skills(cli, command, &mut printer),
+        Some(Command::Skills(command)) => run_skills(cli, command, &mut printer).await,
         Some(Command::Memory(command)) => run_memory(cli, command, &mut printer),
         Some(Command::Cron(command)) => run_cron(cli, command, &mut printer),
         Some(Command::Gateway(command)) => run_gateway(cli, command, &mut printer).await,
         Some(Command::Acp) => run_acp(cli).await,
         Some(Command::Mcp(command)) => run_mcp(cli, command, &mut printer),
+        Some(Command::Auth(command)) => commands_extra::run_auth(cli, command, &mut printer),
+        Some(Command::Plugins(command)) => commands_extra::run_plugins(cli, command, &mut printer),
+        Some(Command::Kanban(command)) => commands_extra::run_kanban(cli, command, &mut printer),
+        Some(Command::Worktree(command)) => {
+            commands_extra::run_worktree(cli, command, &mut printer).await
+        }
+        Some(Command::Eval(command)) => commands_extra::run_eval(cli, command, &mut printer).await,
+        Some(Command::Update(command)) => commands_extra::run_update(command, &mut printer).await,
+        Some(Command::Voice(command)) => commands_extra::run_voice(cli, command, &mut printer),
+        Some(Command::Web(command)) => commands_extra::run_web(cli, command, &mut printer).await,
         Some(Command::Doctor) => doctor::execute(cli, &mut printer),
         Some(Command::Setup) => run_setup(cli, &mut printer),
         Some(Command::Theme(command)) => run_theme(cli, command, &mut printer),
@@ -239,10 +250,18 @@ fn print_model_info(model: &ModelInfo, printer: &mut Printer<'_>) -> HermesResul
     ))
 }
 
-fn run_tools(command: &ToolsCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+fn run_tools(cli: &Cli, command: &ToolsCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
     match command {
         ToolsCommand::List => {
-            let registry = build_default_registry();
+            let home = resolve_home(cli)?;
+            let kernel_root = if home.root().exists() {
+                home.cache_dir().join("kernel")
+            } else {
+                std::env::temp_dir().join("hermes-kernel-inspect")
+            };
+            let kanban_path = home.root().join("kanban.json");
+            let secrets = SecretScope::in_memory();
+            let registry = build_full_native_registry(&kernel_root, &kanban_path, &secrets, None)?;
             let mut tools = Vec::new();
             let mut toolsets = BTreeSet::new();
             for name in registry.names() {
@@ -258,22 +277,36 @@ fn run_tools(command: &ToolsCommand, printer: &mut Printer<'_>) -> HermesResult<
                     "parameters": tool.parameters_schema(),
                 }));
             }
+            let terminal_backends = [
+                "local",
+                "docker",
+                "ssh",
+                "kubernetes",
+                "modal",
+                "daytona",
+                "vercel",
+            ];
             if printer.json {
                 printer.value(&json!({
                     "count": tools.len(),
                     "tools": tools,
                     "toolsets": toolsets.into_iter().collect::<Vec<_>>(),
+                    "terminal_backends": terminal_backends,
                 }))
             } else {
                 for tool in &tools {
                     printer.line(&format!(
-                        "{:<20} [{:<12}] {}",
+                        "{:<20} [{:<14}] {}",
                         tool["name"].as_str().unwrap_or(""),
                         tool["toolset"].as_str().unwrap_or(""),
                         tool["description"].as_str().unwrap_or("")
                     ))?;
                 }
-                printer.line(&format!("{} tools registered.", tools.len()))
+                printer.line(&format!(
+                    "{} tools registered; terminal/sandbox backends: {}.",
+                    tools.len(),
+                    terminal_backends.join(", ")
+                ))
             }
         }
     }
@@ -423,7 +456,14 @@ fn require_session(
         .ok_or_else(|| HermesError::NotFound(format!("session {id}")))
 }
 
-fn run_skills(cli: &Cli, command: &SkillsCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+async fn run_skills(
+    cli: &Cli,
+    command: &SkillsCommand,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    if let SkillsCommand::Hub(hub_command) = command {
+        return commands_extra::run_skills_hub(cli, hub_command, printer).await;
+    }
     let environment = Environment::load(cli)?;
     let skills = environment.skills();
     match command {
@@ -478,6 +518,7 @@ fn run_skills(cli: &Cli, command: &SkillsCommand, printer: &mut Printer<'_>) -> 
             }
             mutation_result(printer, "removed", name)
         }
+        SkillsCommand::Hub(_) => Ok(()),
     }
 }
 
@@ -686,71 +727,101 @@ async fn run_gateway(
 ) -> HermesResult<()> {
     match command {
         GatewayCommand::Health => gateway_health(cli, printer).await,
-        GatewayCommand::Serve { bind, port } => {
-            let environment = Environment::load(cli)?;
-            let runtime = environment.build_agent(cli).await?;
-            let mut config = runtime.config.gateway.clone();
-            if let Some(bind) = bind {
-                if bind.trim().is_empty() {
-                    return Err(HermesError::Validation(
-                        "gateway bind address must not be empty".to_owned(),
-                    ));
-                }
-                config.bind = bind.clone();
-            }
-            if let Some(port) = port {
-                config.port = *port;
-            }
-            config_port_is_valid(config.port)?;
-            let cron = Arc::new(
-                CronScheduler::new(Arc::clone(&runtime.store), 4, MissedRunPolicy::RunOnce)?
-                    .with_secret_scope((*environment.secrets).clone()),
-            );
-            let state = Arc::new(GatewayState {
-                agent: Arc::clone(&runtime.agent),
-                store: Arc::clone(&runtime.store),
-                cron: Arc::clone(&cron),
-                coordinator: Arc::new(SessionTurnCoordinator::new()),
-                pairing: Arc::new(Mutex::new(build_pairing_gate(&environment)?)),
-                bearer_token: environment.secrets.get("HERMES_GATEWAY_BEARER_TOKEN"),
-                webhook_secret: environment.secrets.get("HERMES_GATEWAY_WEBHOOK_SECRET"),
-                config: config.clone(),
+        GatewayCommand::Platforms => commands_extra::run_gateway_platforms(cli, printer),
+        GatewayCommand::Serve {
+            bind,
+            port,
+            web_dist_dir,
+        } => {
+            let resolved = web_dist_dir.clone().or_else(|| {
+                let candidate = resolve_web_dist_dir(None);
+                candidate.join("index.html").is_file().then_some(candidate)
             });
-            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-            let cron_task = tokio::spawn({
-                let cron = Arc::clone(&cron);
-                let shutdown = shutdown_rx.clone();
-                let executor = Arc::new(AgentJobExecutor::new(&runtime));
-                async move {
-                    cron.run_loop(executor, Duration::from_secs(5), shutdown)
-                        .await
-                }
-            });
-
-            if !printer.json {
-                printer.line(&format!(
-                    "Starting Hermes gateway on {}:{}; press Ctrl+C to stop.",
-                    config.bind, config.port
-                ))?;
-            }
-            let server = hermes_gateway::serve(state, shutdown_rx);
-            tokio::pin!(server);
-            let result = tokio::select! {
-                result = &mut server => result,
-                signal = tokio::signal::ctrl_c() => {
-                    signal?;
-                    let _ = shutdown_tx.send(true);
-                    server.await
-                }
-            };
-            let _ = shutdown_tx.send(true);
-            let cron_result = cron_task.await.map_err(|error| {
-                HermesError::Protocol(format!("cron scheduler task failed: {error}"))
-            })?;
-            result?;
-            cron_result
+            serve_gateway(cli, bind.as_deref(), *port, resolved, printer).await
         }
     }
+}
+
+/// Start the shared HTTP/WebSocket/Webhook gateway and cron scheduler until Ctrl+C.
+pub(crate) async fn serve_gateway(
+    cli: &Cli,
+    bind: Option<&str>,
+    port: Option<u16>,
+    web_dist_dir: Option<PathBuf>,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let environment = Environment::load(cli)?;
+    let runtime = environment.build_agent(cli).await?;
+    let mut config = runtime.config.gateway.clone();
+    if let Some(bind) = bind {
+        if bind.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "gateway bind address must not be empty".to_owned(),
+            ));
+        }
+        config.bind = bind.to_owned();
+    }
+    if let Some(port) = port {
+        config.port = port;
+    }
+    config_port_is_valid(config.port)?;
+    let cron = Arc::new(
+        CronScheduler::new(Arc::clone(&runtime.store), 4, MissedRunPolicy::RunOnce)?
+            .with_secret_scope((*environment.secrets).clone()),
+    );
+    let state = Arc::new(GatewayState {
+        agent: Arc::clone(&runtime.agent),
+        store: Arc::clone(&runtime.store),
+        cron: Arc::clone(&cron),
+        coordinator: Arc::new(SessionTurnCoordinator::new()),
+        pairing: Arc::new(Mutex::new(build_pairing_gate(&environment)?)),
+        bearer_token: environment.secrets.get("HERMES_GATEWAY_BEARER_TOKEN"),
+        webhook_secret: environment.secrets.get("HERMES_GATEWAY_WEBHOOK_SECRET"),
+        web_dist_dir: web_dist_dir.clone(),
+        config: config.clone(),
+    });
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let cron_task = tokio::spawn({
+        let cron = Arc::clone(&cron);
+        let shutdown = shutdown_rx.clone();
+        let executor = Arc::new(AgentJobExecutor::new(&runtime));
+        async move {
+            cron.run_loop(executor, Duration::from_secs(5), shutdown)
+                .await
+        }
+    });
+
+    if !printer.json {
+        if let Some(dir) = &web_dist_dir {
+            printer.line(&format!(
+                "Starting Hermes gateway + Web Dashboard ({}) on {}:{}; press Ctrl+C to stop.",
+                dir.display(),
+                config.bind,
+                config.port
+            ))?;
+        } else {
+            printer.line(&format!(
+                "Starting Hermes gateway on {}:{}; press Ctrl+C to stop.",
+                config.bind, config.port
+            ))?;
+        }
+    }
+    let server = hermes_gateway::serve(state, shutdown_rx);
+    tokio::pin!(server);
+    let result = tokio::select! {
+        result = &mut server => result,
+        signal = tokio::signal::ctrl_c() => {
+            signal?;
+            let _ = shutdown_tx.send(true);
+            server.await
+        }
+    };
+    let _ = shutdown_tx.send(true);
+    let cron_result = cron_task
+        .await
+        .map_err(|error| HermesError::Protocol(format!("cron scheduler task failed: {error}")))?;
+    result?;
+    cron_result
 }
 
 fn config_port_is_valid(port: u16) -> HermesResult<()> {
@@ -1037,7 +1108,7 @@ fn run_version(printer: &mut Printer<'_>) -> HermesResult<()> {
     Ok(())
 }
 
-fn workspace_crates() -> [(&'static str, &'static str); 11] {
+fn workspace_crates() -> [(&'static str, &'static str); 17] {
     [
         ("hermes-core", hermes_core::CRATE_VERSION),
         ("hermes-storage", hermes_storage::CRATE_VERSION),
@@ -1046,10 +1117,16 @@ fn workspace_crates() -> [(&'static str, &'static str); 11] {
         ("hermes-skills", hermes_skills::CRATE_VERSION),
         ("hermes-terminal", hermes_terminal::CRATE_VERSION),
         ("hermes-tools", hermes_tools::CRATE_VERSION),
+        ("hermes-browser", hermes_browser::CRATE_VERSION),
+        ("hermes-media", hermes_media::CRATE_VERSION),
+        ("hermes-sandbox", hermes_sandbox::CRATE_VERSION),
+        ("hermes-ecosystem", hermes_ecosystem::CRATE_VERSION),
         ("hermes-agent", hermes_agent::CRATE_VERSION),
         ("hermes-cron", hermes_cron::CRATE_VERSION),
         ("hermes-gateway", hermes_gateway::CRATE_VERSION),
+        ("hermes-platforms", hermes_platforms::CRATE_VERSION),
         ("hermes-tui", hermes_tui::CRATE_VERSION),
+        ("hermes", env!("CARGO_PKG_VERSION")),
     ]
 }
 

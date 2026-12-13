@@ -4,16 +4,28 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use chrono::Utc;
 use hermes_agent::{
     AIAgent, AgentConfig, AllowAllApprovalHandler, ApprovalHandler, DenyAllApprovalHandler,
 };
+use hermes_browser::{
+    BrowserDesktopBackend, BrowserSessionManager, BrowserTool, BrowserUrlPolicy, CdpClient,
+    CdpConfig, ComputerUseTool, DesktopBackend, MouseButton, Viewport,
+};
 use hermes_core::{
     AgentEvent, ApprovalMode, DEFAULT_PROFILE, HermesConfig, HermesError, HermesHome, HermesResult,
-    Role, SecretScope, SessionId, SessionMetadata, ThemeName, TokenUsage,
+    Role, SecretScope, SessionId, SessionMetadata, TerminalBackendKind, ThemeName, TokenUsage,
+    ToolsetsConfig,
 };
 use hermes_cron::{JobDispatchResult, JobExecutor, JobFuture};
+use hermes_ecosystem::KanbanTool;
+use hermes_media::{ImageGenerationTool, SpeakTool, TranscribeTool, VideoGenerationTool};
 use hermes_providers::ProviderRouter;
+use hermes_sandbox::{
+    CodeExecutionKernel, CodeExecutionTool, DaytonaConfig, DaytonaTerminal, KernelLimits,
+    ModalConfig, ModalTerminal, VercelSandboxConfig, VercelSandboxTerminal,
+};
 use hermes_skills::{SkillManager, SkillSource};
 use hermes_storage::{CronJobRecord, StateStore};
 use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend, backend_from_config};
@@ -21,6 +33,7 @@ use hermes_tools::{
     McpClient, McpHttpClient, McpToolAdapter, ToolPinStore, ToolRegistry, build_default_registry,
 };
 use hermes_tui::{AppState, ToolCard, TranscriptEntry};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::Cli;
 
@@ -123,13 +136,20 @@ impl Environment {
         let provider_router = ProviderRouter::from_config(&config, self.secrets.as_ref(), false)?;
         let context_window = provider_router.catalog().context_window_for(&config.model);
         let provider = provider_router.primary();
-        let terminal: Arc<dyn TerminalBackend> =
-            backend_from_config(&config.terminal, workspace_root.clone())?.into();
+        let terminal =
+            build_terminal_backend(&config, self.secrets.as_ref(), workspace_root.clone())?;
         let background = Arc::new(BackgroundProcessRegistry::with_limits(
             workspace_root.clone(),
             config.terminal.max_output_bytes,
         ));
-        let mut registry = build_default_registry().filtered(&config.toolsets);
+        let kernel_root = self.home.cache_dir().join("kernel");
+        let kanban_path = self.home.root().join("kanban.json");
+        let mut registry = build_full_native_registry(
+            &kernel_root,
+            &kanban_path,
+            self.secrets.as_ref(),
+            Some(&config.toolsets),
+        )?;
         register_mcp_tools(&config, &mut registry).await;
         let tool_names = registry.names();
         let agent = Arc::new(AIAgent::new(
@@ -173,6 +193,211 @@ pub(crate) struct AgentRuntime {
     /// diagnostics.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) tool_names: Vec<String>,
+}
+
+/// Lazily connects to a configured CDP browser endpoint on first computer-use action.
+struct LazyCdpDesktopBackend {
+    config: CdpConfig,
+    inner: AsyncMutex<Option<BrowserDesktopBackend>>,
+}
+
+impl LazyCdpDesktopBackend {
+    fn new(config: CdpConfig) -> Self {
+        Self {
+            config,
+            inner: AsyncMutex::new(None),
+        }
+    }
+
+    async fn backend(&self) -> HermesResult<BrowserDesktopBackend> {
+        let mut guard = self.inner.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let client = CdpClient::connect(self.config.clone()).await?;
+        let connected = BrowserDesktopBackend::new(Arc::new(client));
+        *guard = Some(connected.clone());
+        Ok(connected)
+    }
+}
+
+#[async_trait]
+impl DesktopBackend for LazyCdpDesktopBackend {
+    async fn mouse_move(&self, x: f64, y: f64) -> HermesResult<()> {
+        self.backend().await?.mouse_move(x, y).await
+    }
+
+    async fn click(
+        &self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        click_count: u8,
+    ) -> HermesResult<()> {
+        self.backend().await?.click(x, y, button, click_count).await
+    }
+
+    async fn type_text(&self, text: &str) -> HermesResult<()> {
+        self.backend().await?.type_text(text).await
+    }
+
+    async fn key(&self, key: &str) -> HermesResult<()> {
+        self.backend().await?.key(key).await
+    }
+
+    async fn scroll(&self, x: f64, y: f64, delta_x: f64, delta_y: f64) -> HermesResult<()> {
+        self.backend().await?.scroll(x, y, delta_x, delta_y).await
+    }
+
+    async fn screenshot(&self, full_page: bool) -> HermesResult<String> {
+        self.backend().await?.screenshot(full_page).await
+    }
+
+    async fn annotate_preview(&self, annotation: &str, full_page: bool) -> HermesResult<String> {
+        self.backend()
+            .await?
+            .annotate_preview(annotation, full_page)
+            .await
+    }
+}
+
+/// Build the full 22-tool native registry, optionally filtered by `toolsets`.
+pub(crate) fn build_full_native_registry(
+    kernel_root: &Path,
+    kanban_path: &Path,
+    secrets: &SecretScope,
+    toolsets: Option<&ToolsetsConfig>,
+) -> HermesResult<ToolRegistry> {
+    let mut registry = match toolsets {
+        Some(cfg) => build_default_registry().filtered(cfg),
+        None => build_default_registry(),
+    };
+    let enabled = |toolset: &str| toolsets.is_none_or(|cfg| cfg.is_enabled(toolset));
+
+    if enabled("browser") {
+        let sessions = Arc::new(BrowserSessionManager::default());
+        registry.register(Arc::new(BrowserTool::new(
+            sessions,
+            BrowserUrlPolicy::new(),
+        )));
+    }
+    if enabled("computer_use") {
+        let cdp_config = secrets
+            .get("HERMES_CDP_ENDPOINT")
+            .map_or_else(CdpConfig::default, |endpoint| {
+                CdpConfig::new(endpoint.as_str())
+            });
+        let desktop = Arc::new(LazyCdpDesktopBackend::new(cdp_config));
+        registry.register(Arc::new(ComputerUseTool::new(desktop, Viewport::default())));
+    }
+    if enabled("speech") {
+        registry.register(Arc::new(SpeakTool::new()));
+        registry.register(Arc::new(TranscribeTool::new()));
+    }
+    if enabled("media") {
+        registry.register(Arc::new(ImageGenerationTool::new()));
+        registry.register(Arc::new(VideoGenerationTool::new()));
+    }
+    if enabled("code_execution") {
+        let kernel = CodeExecutionKernel::new(kernel_root, KernelLimits::default())?;
+        registry.register(Arc::new(CodeExecutionTool::new(kernel)));
+    }
+    if enabled("kanban") {
+        registry.register(Arc::new(KanbanTool::open(kanban_path)?));
+    }
+    Ok(registry)
+}
+
+/// Construct any of the 7 supported terminal/cloud-sandbox backends.
+pub(crate) fn build_terminal_backend(
+    config: &HermesConfig,
+    secrets: &SecretScope,
+    workspace_root: PathBuf,
+) -> HermesResult<Arc<dyn TerminalBackend>> {
+    match config.terminal.backend {
+        TerminalBackendKind::Local
+        | TerminalBackendKind::Docker
+        | TerminalBackendKind::Ssh
+        | TerminalBackendKind::Kubernetes => {
+            Ok(backend_from_config(&config.terminal, workspace_root)?.into())
+        }
+        TerminalBackendKind::Modal => {
+            let api_base = secrets
+                .get("HERMES_MODAL_API_URL")
+                .map_or_else(|| "https://api.modal.com".to_owned(), |v| v.to_string());
+            let workspace = secrets
+                .get("HERMES_MODAL_WORKSPACE")
+                .map_or_else(|| "default".to_owned(), |v| v.to_string());
+            let app_name = secrets
+                .get("HERMES_MODAL_APP")
+                .map_or_else(|| "hermes".to_owned(), |v| v.to_string());
+            let mut modal_cfg = ModalConfig::new(api_base, workspace, app_name)
+                .with_timeout_secs(config.terminal.timeout_secs);
+            if let (Some(id), Some(secret)) = (
+                secrets.get("MODAL_TOKEN_ID"),
+                secrets.get("MODAL_TOKEN_SECRET"),
+            ) {
+                modal_cfg = modal_cfg.with_modal_keys(id.as_str(), secret.as_str());
+            } else if let Some(token) = secrets.get("MODAL_BEARER_TOKEN") {
+                modal_cfg = modal_cfg.with_bearer_token(token.as_str());
+            }
+            Ok(Arc::new(ModalTerminal::new(modal_cfg)?))
+        }
+        TerminalBackendKind::Daytona => {
+            let api_base = secrets.get("HERMES_DAYTONA_API_URL").map_or_else(
+                || "https://app.daytona.io/api".to_owned(),
+                |v| v.to_string(),
+            );
+            let sandbox_id = secrets
+                .get("HERMES_DAYTONA_SANDBOX_ID")
+                .map_or_else(|| "hermes-default".to_owned(), |v| v.to_string());
+            let mut daytona_cfg = DaytonaConfig::new(api_base, sandbox_id)
+                .with_timeout_secs(config.terminal.timeout_secs);
+            if let Some(token) = secrets.get("DAYTONA_API_KEY") {
+                daytona_cfg = daytona_cfg.with_bearer_token(token.as_str());
+            }
+            Ok(Arc::new(DaytonaTerminal::new(daytona_cfg)?))
+        }
+        TerminalBackendKind::Vercel => {
+            let api_base = secrets
+                .get("HERMES_VERCEL_API_URL")
+                .map_or_else(|| "https://api.vercel.com".to_owned(), |v| v.to_string());
+            let project_id = secrets
+                .get("HERMES_VERCEL_PROJECT_ID")
+                .map_or_else(|| "hermes".to_owned(), |v| v.to_string());
+            let team_id = secrets
+                .get("HERMES_VERCEL_TEAM_ID")
+                .map_or_else(|| "default".to_owned(), |v| v.to_string());
+            let mut vercel_cfg = VercelSandboxConfig::new(api_base, project_id, team_id)
+                .with_timeout_secs(config.terminal.timeout_secs);
+            if let Some(token) = secrets.get("VERCEL_TOKEN") {
+                vercel_cfg = vercel_cfg.with_bearer_token(token.as_str());
+            }
+            Ok(Arc::new(VercelSandboxTerminal::new(vercel_cfg)?))
+        }
+    }
+}
+
+/// Resolve the React 19 dashboard static bundle directory from CLI override, environment, or defaults.
+pub(crate) fn resolve_web_dist_dir(explicit: Option<&Path>) -> PathBuf {
+    if let Some(dir) = explicit {
+        return dir.to_path_buf();
+    }
+    if let Some(dir) = std::env::var_os("HERMES_WEB_DIST_DIR")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        return dir;
+    }
+    let local_dist = PathBuf::from("web/dist");
+    if local_dist.join("index.html").is_file() {
+        return local_dist;
+    }
+    let container_dist = PathBuf::from("/usr/share/hermes/web");
+    if container_dist.join("index.html").is_file() {
+        return container_dist;
+    }
+    local_dist
 }
 
 /// Discover and register tools from enabled HTTP MCP servers, best-effort.

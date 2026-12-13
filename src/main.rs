@@ -4,6 +4,7 @@
 
 mod app;
 mod commands;
+mod commands_extra;
 mod doctor;
 mod driver;
 mod output;
@@ -118,6 +119,30 @@ pub(crate) enum Command {
     /// List configured Model Context Protocol servers.
     #[command(subcommand)]
     Mcp(McpCommand),
+    /// Manage OAuth 2.0 PKCE authorization and stored provider tokens.
+    #[command(subcommand)]
+    Auth(AuthCommand),
+    /// Manage local capability-guarded plugins.
+    #[command(subcommand)]
+    Plugins(PluginsCommand),
+    /// Manage persistent profile Kanban cards.
+    #[command(subcommand)]
+    Kanban(KanbanCommand),
+    /// Manage isolated Git worktrees.
+    #[command(subcommand)]
+    Worktree(WorktreeCommand),
+    /// Inspect and execute JSONL evaluation suites.
+    #[command(subcommand)]
+    Eval(EvalCommand),
+    /// Check for signed release updates with downgrade protection.
+    #[command(subcommand)]
+    Update(UpdateCommand),
+    /// Inspect voice/media runtime readiness and streaming TTS chunking.
+    #[command(subcommand)]
+    Voice(VoiceCommand),
+    /// Inspect and serve the React 19 mad-core-ux Web Dashboard.
+    #[command(subcommand)]
+    Web(WebCommand),
     /// Check the health of the active profile without exposing secrets.
     Doctor,
     /// Initialize the profile layout, default configuration, and database.
@@ -255,6 +280,63 @@ pub(crate) enum SkillsCommand {
         /// Skill name.
         name: String,
     },
+    /// Search, audit, and install skills from the remote Skills Hub.
+    #[command(subcommand)]
+    Hub(SkillsHubCommand),
+}
+
+/// Remote Skills Hub commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum SkillsHubCommand {
+    /// Search remote Skills Hub indices.
+    Search {
+        /// Case-insensitive search query.
+        query: String,
+        /// Restrict results to one upstream Skills Hub source.
+        #[arg(long, value_enum)]
+        source: Option<SkillHubSourceArgument>,
+    },
+    /// Run the static security scanner over a local skill file or directory.
+    Audit {
+        /// Path to a `SKILL.md` file or skill directory.
+        path: PathBuf,
+    },
+    /// Download, verify, audit, and atomically install a skill from the Skills Hub.
+    Install {
+        /// Exact skill slug to install.
+        name: String,
+        /// Restrict lookup to one upstream Skills Hub source.
+        #[arg(long, value_enum)]
+        source: Option<SkillHubSourceArgument>,
+    },
+}
+
+/// CLI selector for remote Skills Hub sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum SkillHubSourceArgument {
+    /// Official curated Hermes registry.
+    Official,
+    /// GitHub community registry.
+    #[value(name = "github")]
+    GitHub,
+    /// ClawHub ecosystem registry.
+    #[value(name = "clawhub")]
+    ClawHub,
+    /// skills.sh public index.
+    #[value(name = "skillssh")]
+    SkillsSh,
+}
+
+impl SkillHubSourceArgument {
+    /// Convert into the ecosystem source enum.
+    pub(crate) const fn as_ecosystem(self) -> hermes_ecosystem::SkillHubSource {
+        match self {
+            Self::Official => hermes_ecosystem::SkillHubSource::Official,
+            Self::GitHub => hermes_ecosystem::SkillHubSource::GitHub,
+            Self::ClawHub => hermes_ecosystem::SkillHubSource::ClawHub,
+            Self::SkillsSh => hermes_ecosystem::SkillHubSource::SkillsSh,
+        }
+    }
 }
 
 /// Durable memory commands.
@@ -345,9 +427,14 @@ pub(crate) enum GatewayCommand {
         /// Override the configured TCP port.
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
         port: Option<u16>,
+        /// Optional built React 19 dashboard directory to serve as SPA fallback.
+        #[arg(long, env = "HERMES_WEB_DIST_DIR", value_name = "DIR")]
+        web_dist_dir: Option<PathBuf>,
     },
     /// Query the configured gateway's `/healthz` endpoint.
     Health,
+    /// List supported chat platforms, pairing status, and delivery ledger telemetry.
+    Platforms,
 }
 
 /// Model Context Protocol commands.
@@ -355,6 +442,240 @@ pub(crate) enum GatewayCommand {
 pub(crate) enum McpCommand {
     /// List configured servers without exposing arguments or credentials.
     List,
+}
+
+/// OAuth 2.0 authentication commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum AuthCommand {
+    /// Build an SSRF-validated PKCE S256 authorization URL and CSRF state token.
+    PkceUrl {
+        /// Logical provider name (e.g. `github`, `openai`).
+        provider: String,
+        /// Provider OAuth authorization endpoint URL.
+        #[arg(long, value_name = "URL")]
+        authorize_url: String,
+        /// Provider OAuth token endpoint URL.
+        #[arg(long, value_name = "URL")]
+        token_url: String,
+        /// Public OAuth client identifier.
+        #[arg(long, value_name = "ID")]
+        client_id: String,
+        /// Optional OAuth redirect URI.
+        #[arg(long, value_name = "URL")]
+        redirect_uri: Option<String>,
+        /// Optional requested OAuth scopes (repeatable).
+        #[arg(long = "scope", value_name = "SCOPE")]
+        scopes: Vec<String>,
+    },
+    /// Show persisted OAuth token metadata without exposing secrets.
+    Status {
+        /// Optional logical provider name to inspect.
+        provider: Option<String>,
+    },
+    /// Remove persisted OAuth tokens for a provider from the active profile.
+    Logout {
+        /// Logical provider name to clear.
+        provider: String,
+    },
+}
+
+/// Local plugin lifecycle commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum PluginsCommand {
+    /// List installed plugins tracked in `plugins.lock.json`.
+    List,
+    /// Install a plugin from a local directory after manifest and SHA-256 verification.
+    Install {
+        /// Source plugin directory containing `plugin.json` or `plugin.yaml`.
+        path: PathBuf,
+    },
+    /// Re-verify an installed plugin against its manifest and lockfile digest.
+    Verify {
+        /// Installed plugin slug.
+        name: String,
+    },
+    /// Re-verify and enable an installed plugin.
+    Enable {
+        /// Installed plugin slug.
+        name: String,
+    },
+    /// Disable an installed plugin in `plugins.lock.json`.
+    Disable {
+        /// Installed plugin slug.
+        name: String,
+    },
+    /// Remove an installed plugin from disk and `plugins.lock.json`.
+    Uninstall {
+        /// Installed plugin slug.
+        name: String,
+    },
+}
+
+/// Persistent Kanban board commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum KanbanCommand {
+    /// List cards on the profile Kanban board.
+    List {
+        /// Optional column filter (`backlog`, `in_progress`, `review`, `done`).
+        #[arg(long, value_name = "COLUMN")]
+        column: Option<String>,
+    },
+    /// Create a new card on the profile Kanban board.
+    Create {
+        /// Card title.
+        title: String,
+        /// Detailed card description.
+        #[arg(long, default_value = "")]
+        description: String,
+        /// Initial column (`backlog`, `in_progress`, `review`, `done`).
+        #[arg(long, default_value = "backlog")]
+        column: String,
+        /// Priority tier (`low`, `medium`, `high`, `critical`).
+        #[arg(long, default_value = "medium")]
+        priority: String,
+        /// Optional assignee handle.
+        #[arg(long)]
+        assignee: Option<String>,
+        /// Optional categorization labels (repeatable).
+        #[arg(long = "label", value_name = "LABEL")]
+        labels: Vec<String>,
+    },
+    /// Move an existing card to another workflow column.
+    Move {
+        /// Card UUID.
+        id: String,
+        /// Target column (`backlog`, `in_progress`, `review`, `done`).
+        column: String,
+    },
+    /// Delete a card by ID.
+    Delete {
+        /// Card UUID.
+        id: String,
+    },
+}
+
+/// Isolated Git worktree commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum WorktreeCommand {
+    /// List Git worktrees enriched with Hermes registry metadata.
+    List {
+        /// Optional Git repository root (defaults to the current workspace).
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+    },
+    /// Create an isolated Git worktree on a new branch.
+    Create {
+        /// Logical worktree identifier.
+        name: String,
+        /// New branch name (defaults to `name`).
+        #[arg(long, value_name = "BRANCH")]
+        branch: Option<String>,
+        /// Optional starting Git ref (defaults to `HEAD`).
+        #[arg(long, value_name = "REF")]
+        base: Option<String>,
+        /// Optional Git repository root (defaults to the current workspace).
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+    },
+    /// Remove an isolated Git worktree.
+    Remove {
+        /// Worktree identifier to remove.
+        name: String,
+        /// Pass `--force` to `git worktree remove`.
+        #[arg(long, action = ArgAction::SetTrue)]
+        force: bool,
+        /// Optional Git repository root (defaults to the current workspace).
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+    },
+    /// Prune stale worktree metadata and reconcile the registry.
+    Prune {
+        /// Optional Git repository root (defaults to the current workspace).
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+    },
+}
+
+/// Evaluation suite commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum EvalCommand {
+    /// Load and execute a JSONL evaluation suite.
+    Run {
+        /// Path to the JSONL evaluation suite.
+        suite: PathBuf,
+        /// Maximum concurrent evaluation tasks.
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(usize))]
+        concurrency: usize,
+        /// Optional destination path for a JSON report.
+        #[arg(long, value_name = "PATH")]
+        out_json: Option<PathBuf>,
+        /// Optional destination path for a JSONL report.
+        #[arg(long, value_name = "PATH")]
+        out_jsonl: Option<PathBuf>,
+        /// Evaluate deterministically by echoing case prompts instead of calling a remote LLM.
+        #[arg(long, action = ArgAction::SetTrue)]
+        dry_run: bool,
+    },
+    /// Parse and inspect cases in a JSONL evaluation suite without executing them.
+    Inspect {
+        /// Path to the JSONL evaluation suite.
+        suite: PathBuf,
+    },
+}
+
+/// Self-update commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum UpdateCommand {
+    /// Check a release manifest for available updates under strict SemVer downgrade protection.
+    Check {
+        /// Remote release manifest URL (SSRF-validated).
+        #[arg(long, value_name = "URL")]
+        manifest_url: Option<String>,
+        /// Optional local release manifest JSON file to evaluate offline.
+        #[arg(long, value_name = "PATH")]
+        manifest_file: Option<PathBuf>,
+        /// Explicitly allow evaluating release versions older than the current binary.
+        #[arg(long, action = ArgAction::SetTrue)]
+        allow_downgrade: bool,
+    },
+}
+
+/// Voice and speech runtime commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum VoiceCommand {
+    /// Show voice mode defaults, audio formats, and provider key readiness.
+    Status,
+    /// Split text into sentence-aware streaming TTS chunks.
+    Chunk {
+        /// Input text to chunk for speech synthesis.
+        text: String,
+        /// Maximum characters per chunk.
+        #[arg(long, default_value_t = hermes_media::DEFAULT_TTS_CHUNK_CHARS)]
+        max_chars: usize,
+    },
+}
+
+/// Web dashboard commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum WebCommand {
+    /// Inspect React 19 dashboard build availability and gateway target settings.
+    Status {
+        /// Optional built dashboard directory override.
+        #[arg(long, env = "HERMES_WEB_DIST_DIR", value_name = "DIR")]
+        dist_dir: Option<PathBuf>,
+    },
+    /// Start `hermes-gateway` serving the React 19 `mad-core-ux` Web Dashboard.
+    Serve {
+        /// Override the configured bind address.
+        #[arg(long, value_name = "ADDR")]
+        bind: Option<String>,
+        /// Override the configured TCP port.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+        /// Override the built dashboard directory (defaults to `web/dist` or `/usr/share/hermes/web`).
+        #[arg(long, env = "HERMES_WEB_DIST_DIR", value_name = "DIR")]
+        dist_dir: Option<PathBuf>,
+    },
 }
 
 /// TUI theme commands.

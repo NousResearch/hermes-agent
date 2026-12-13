@@ -3,15 +3,16 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
-use axum::http::header::AUTHORIZATION;
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Path, Query, State};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -33,6 +34,8 @@ use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::set_header::SetResponseHeaderLayer;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -40,6 +43,12 @@ use crate::protocol::{OpenAiChatResponse, PROTOCOL_VERSION};
 
 type HmacSha256 = Hmac<Sha256>;
 type SharedSender = mpsc::UnboundedSender<WsMessage>;
+
+/// Strict Content-Security-Policy applied to React 19 dashboard responses.
+pub const DASHBOARD_CSP: &str = "default-src 'self'; connect-src 'self' ws: wss:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'";
+
+/// Maximum length accepted for echoed WhatsApp `hub.challenge` and MS Graph `validationToken` values.
+const MAX_WEBHOOK_ECHO_TOKEN_CHARS: usize = 512;
 
 /// Shared state required by every gateway surface.
 pub struct GatewayState {
@@ -55,8 +64,10 @@ pub struct GatewayState {
     pub pairing: Arc<Mutex<PairingGate>>,
     /// Optional bearer credential for HTTP and WebSocket clients.
     pub bearer_token: Option<Zeroizing<String>>,
-    /// Optional shared secret for `x-hermes-signature` webhook verification.
+    /// Optional shared secret for `x-hermes-signature` and WhatsApp webhook verification.
     pub webhook_secret: Option<Zeroizing<String>>,
+    /// Optional directory containing the built React 19 dashboard (`index.html` + static assets).
+    pub web_dist_dir: Option<PathBuf>,
     /// Listener and platform configuration.
     pub config: GatewayConfig,
 }
@@ -69,6 +80,7 @@ struct RuntimeState {
     pairing: Arc<Mutex<PairingGate>>,
     bearer_token: Option<Zeroizing<String>>,
     webhook_secret: Option<Zeroizing<String>>,
+    web_dist_dir: Option<PathBuf>,
     config: GatewayConfig,
     controls: Arc<TurnControls>,
 }
@@ -419,6 +431,7 @@ pub fn build_router(state: Arc<GatewayState>) -> Router {
         pairing: state.pairing.clone(),
         bearer_token: state.bearer_token.clone(),
         webhook_secret: state.webhook_secret.clone(),
+        web_dist_dir: state.web_dist_dir.clone(),
         config: state.config.clone(),
         controls: Arc::new(TurnControls::default()),
     });
@@ -426,13 +439,48 @@ pub fn build_router(state: Arc<GatewayState>) -> Router {
 }
 
 fn router_from_runtime(state: Arc<RuntimeState>) -> Router {
-    Router::new()
+    let web_dist_dir = state.web_dist_dir.clone();
+    let mut router = Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/ws", get(websocket_upgrade))
         .route("/api/ws", get(websocket_upgrade))
+        .route(
+            "/webhooks/whatsapp",
+            get(whatsapp_webhook_verify).post(whatsapp_webhook_post),
+        )
+        .route("/webhooks/msgraph", post(msgraph_webhook))
         .route("/webhooks/{platform}", post(webhook))
-        .with_state(state)
+        .with_state(state);
+
+    if let Some(dir) = web_dist_dir {
+        let index_file = dir.join("index.html");
+        if index_file.is_file() {
+            let spa_service = ServeDir::new(dir).fallback(ServeFile::new(index_file));
+            let dashboard = Router::new()
+                .fallback_service(spa_service)
+                .layer(SetResponseHeaderLayer::overriding(
+                    HeaderName::from_static("x-content-type-options"),
+                    HeaderValue::from_static("nosniff"),
+                ))
+                .layer(SetResponseHeaderLayer::overriding(
+                    HeaderName::from_static("x-frame-options"),
+                    HeaderValue::from_static("DENY"),
+                ))
+                .layer(SetResponseHeaderLayer::overriding(
+                    HeaderName::from_static("referrer-policy"),
+                    HeaderValue::from_static("no-referrer"),
+                ))
+                .layer(SetResponseHeaderLayer::overriding(
+                    HeaderName::from_static("content-security-policy"),
+                    HeaderValue::from_static(DASHBOARD_CSP),
+                ));
+            router = router.fallback_service(dashboard);
+        }
+    }
+
+    router
 }
 
 async fn healthz() -> impl IntoResponse {
@@ -1122,15 +1170,124 @@ fn to_value<T: Serialize>(value: &T) -> Result<Value, (i64, String)> {
     serde_json::to_value(value).map_err(|error| (-32603, error.to_string()))
 }
 
+fn validate_plain_echo_token(raw: &str, label: &str) -> Result<String, Response> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            format!("{label} must not be empty"),
+        ));
+    }
+    if trimmed.chars().count() > MAX_WEBHOOK_ECHO_TOKEN_CHARS {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            format!("{label} must be at most {MAX_WEBHOOK_ECHO_TOKEN_CHARS} characters"),
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            format!("{label} must not contain control characters"),
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|ch| matches!(ch, '<' | '>' | '&' | '"' | '\'' | '`'))
+    {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            format!("{label} must not contain HTML-significant characters"),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn plain_text_ok(body: String) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            ),
+            (
+                HeaderName::from_static("x-content-type-options"),
+                HeaderValue::from_static("nosniff"),
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+async fn whatsapp_webhook_verify(
+    State(state): State<Arc<RuntimeState>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(secret) = state.webhook_secret.as_ref() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Webhook authentication is not configured",
+        );
+    };
+    let mode = query.get("hub.mode").map_or("", |value| value.trim());
+    if mode != "subscribe" {
+        return error_response(StatusCode::FORBIDDEN, "Invalid hub.mode");
+    }
+    let verify_token = query.get("hub.verify_token").map_or("", String::as_str);
+    if !Redactor::constant_time_eq(verify_token.as_bytes(), secret.as_bytes()) {
+        return error_response(StatusCode::FORBIDDEN, "Invalid hub.verify_token");
+    }
+    let Some(raw_challenge) = query.get("hub.challenge") else {
+        return error_response(StatusCode::BAD_REQUEST, "hub.challenge is required");
+    };
+    match validate_plain_echo_token(raw_challenge, "hub.challenge") {
+        Ok(challenge) => plain_text_ok(challenge),
+        Err(response) => response,
+    }
+}
+
+async fn whatsapp_webhook_post(
+    State(state): State<Arc<RuntimeState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    webhook_inner(state, "whatsapp", headers, body).await
+}
+
+async fn msgraph_webhook(
+    State(state): State<Arc<RuntimeState>>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Some(raw_token) = query.get("validationToken") {
+        return match validate_plain_echo_token(raw_token, "validationToken") {
+            Ok(token) => plain_text_ok(token),
+            Err(response) => response,
+        };
+    }
+    webhook_inner(state, "msgraph", headers, body).await
+}
+
 async fn webhook(
     State(state): State<Arc<RuntimeState>>,
     Path(platform): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    webhook_inner(state, &platform, headers, body).await
+}
+
+async fn webhook_inner(
+    state: Arc<RuntimeState>,
+    platform: &str,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if !matches!(
-        platform.as_str(),
-        "telegram" | "discord" | "slack" | "webhook"
+        platform,
+        "telegram" | "discord" | "slack" | "whatsapp" | "msgraph" | "webhook"
     ) {
         return error_response(StatusCode::NOT_FOUND, "Unsupported webhook platform");
     }
@@ -1151,13 +1308,13 @@ async fn webhook(
         Ok(payload) => payload,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
     };
-    let Some(sender_id) = webhook_sender(&platform, &payload) else {
+    let Some(sender_id) = webhook_sender(platform, &payload) else {
         return error_response(StatusCode::BAD_REQUEST, "Webhook sender id is required");
     };
     let text = webhook_text(&payload).unwrap_or_default();
     if let ControlAction::Pair(code) = control_action(&text) {
         return match state.pairing.lock() {
-            Ok(mut gate) => match gate.pair(&platform, &sender_id, &code) {
+            Ok(mut gate) => match gate.pair(platform, &sender_id, &code) {
                 Ok(()) => (StatusCode::OK, axum::Json(json!({ "paired": true }))).into_response(),
                 Err(error) => error_response(StatusCode::FORBIDDEN, error.to_string()),
             },
@@ -1173,7 +1330,7 @@ async fn webhook(
         .iter()
         .any(|allowed| allowed == &sender_id || allowed == &format!("{platform}:{sender_id}"));
     let paired_sender = match state.pairing.lock() {
-        Ok(gate) => gate.is_authorized(&platform, &sender_id),
+        Ok(gate) => gate.is_authorized(platform, &sender_id),
         Err(_) => {
             return error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1184,7 +1341,7 @@ async fn webhook(
     if !configured_sender && !paired_sender {
         return error_response(StatusCode::FORBIDDEN, "Sender is not paired");
     }
-    let session_id = webhook_session(&platform, &sender_id);
+    let session_id = webhook_session(platform, &sender_id);
     match control_action(&text) {
         ControlAction::Stop => {
             return (
@@ -1207,7 +1364,7 @@ async fn webhook(
             .into_response();
     }
     if let Err(error) =
-        ensure_session_for_agent(&state.agent, &state.store, &session_id, &platform, "hermes").await
+        ensure_session_for_agent(&state.agent, &state.store, &session_id, platform, "hermes").await
     {
         return hermes_error(&error);
     }
@@ -1258,6 +1415,12 @@ fn webhook_sender(platform: &str, payload: &Value) -> Option<String> {
         "slack" => payload
             .pointer("/event/user")
             .or_else(|| payload.get("user_id")),
+        "whatsapp" => payload
+            .pointer("/entry/0/changes/0/value/messages/0/from")
+            .or_else(|| payload.get("sender_id")),
+        "msgraph" => payload
+            .pointer("/value/0/resourceData/from/user/id")
+            .or_else(|| payload.get("sender_id")),
         _ => payload.get("sender_id").or_else(|| payload.get("user_id")),
     }?;
     match value {
@@ -1274,6 +1437,8 @@ fn webhook_text(payload: &Value) -> Option<String> {
         .or_else(|| payload.pointer("/message/text"))
         .or_else(|| payload.get("content"))
         .or_else(|| payload.pointer("/event/text"))
+        .or_else(|| payload.pointer("/entry/0/changes/0/value/messages/0/text/body"))
+        .or_else(|| payload.pointer("/value/0/resourceData/body/content"))
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
 }
@@ -1411,6 +1576,18 @@ pub(crate) fn build_router_for_test(
     webhook_secret: Option<Zeroizing<String>>,
     config: GatewayConfig,
 ) -> HermesResult<(Router, Arc<StateStore>, Arc<TurnControls>)> {
+    build_router_for_test_with_web_dist(agent, pairing, bearer_token, webhook_secret, config, None)
+}
+
+#[cfg(test)]
+pub(crate) fn build_router_for_test_with_web_dist(
+    agent: Arc<dyn GatewayAgent>,
+    pairing: Arc<Mutex<PairingGate>>,
+    bearer_token: Option<Zeroizing<String>>,
+    webhook_secret: Option<Zeroizing<String>>,
+    config: GatewayConfig,
+    web_dist_dir: Option<PathBuf>,
+) -> HermesResult<(Router, Arc<StateStore>, Arc<TurnControls>)> {
     let store = Arc::new(StateStore::open_in_memory()?);
     let cron = Arc::new(CronScheduler::new(
         store.clone(),
@@ -1426,6 +1603,7 @@ pub(crate) fn build_router_for_test(
         pairing,
         bearer_token,
         webhook_secret,
+        web_dist_dir,
         config,
         controls: controls.clone(),
     });

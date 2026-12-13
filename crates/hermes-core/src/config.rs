@@ -285,7 +285,7 @@ pub struct ToolsetsConfig {
 impl Default for ToolsetsConfig {
     fn default() -> Self {
         Self {
-            // Must mirror the toolset names registered by `hermes-tools`.
+            // Must mirror the native toolset names registered across workspace crates.
             enabled: vec![
                 "filesystem".to_owned(),
                 "terminal".to_owned(),
@@ -297,6 +297,12 @@ impl Default for ToolsetsConfig {
                 "core".to_owned(),
                 "delegation".to_owned(),
                 "mcp".to_owned(),
+                "browser".to_owned(),
+                "computer_use".to_owned(),
+                "speech".to_owned(),
+                "media".to_owned(),
+                "code_execution".to_owned(),
+                "kanban".to_owned(),
             ],
             disabled: Vec::new(),
         }

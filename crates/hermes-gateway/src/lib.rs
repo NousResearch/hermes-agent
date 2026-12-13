@@ -26,6 +26,7 @@ pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty)]
 mod tests {
+    use std::collections::HashMap;
     use std::fmt::Write as _;
     use std::fs;
     use std::net::SocketAddr;
@@ -60,8 +61,9 @@ mod tests {
 
     use super::*;
     use crate::server::{
-        GatewayAgent, TurnControls, TurnOutput, build_router_for_test, run_controlled_turn,
-        stable_chunks, verify_webhook_signature,
+        DASHBOARD_CSP, GatewayAgent, TurnControls, TurnOutput, build_router_for_test,
+        build_router_for_test_with_web_dist, run_controlled_turn, stable_chunks,
+        verify_webhook_signature,
     };
 
     type HmacSha256 = Hmac<Sha256>;
@@ -208,12 +210,19 @@ mod tests {
 
     struct TestResponse {
         status: u16,
+        headers: HashMap<String, String>,
         body: String,
     }
 
     impl TestResponse {
         fn json(&self) -> Value {
             serde_json::from_str(&self.body).unwrap()
+        }
+
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .get(&name.to_ascii_lowercase())
+                .map(String::as_str)
         }
     }
 
@@ -245,8 +254,8 @@ mod tests {
         server.abort();
         let response = String::from_utf8(response).unwrap();
         let (head, body) = response.split_once("\r\n\r\n").unwrap();
-        let status = head
-            .lines()
+        let mut lines = head.lines();
+        let status = lines
             .next()
             .unwrap()
             .split_whitespace()
@@ -254,8 +263,15 @@ mod tests {
             .unwrap()
             .parse()
             .unwrap();
+        let mut parsed_headers = HashMap::new();
+        for line in lines {
+            if let Some((name, value)) = line.split_once(':') {
+                parsed_headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+            }
+        }
         TestResponse {
             status,
+            headers: parsed_headers,
             body: body.to_owned(),
         }
     }
@@ -1154,6 +1170,7 @@ mod tests {
             pairing: Arc::new(Mutex::new(PairingGate::new(b"serve-pairing").unwrap())),
             bearer_token: None,
             webhook_secret: None,
+            web_dist_dir: None,
             config,
         });
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -1202,6 +1219,7 @@ mod tests {
             pairing: Arc::new(Mutex::new(PairingGate::new(b"openai-real").unwrap())),
             bearer_token: None,
             webhook_secret: None,
+            web_dist_dir: None,
             config: GatewayConfig::default(),
         });
         let router = build_router(state);
@@ -1297,5 +1315,244 @@ mod tests {
                 | AgentEvent::TurnFailed { session_id, .. }
                 if session_id == &s1.id
         )));
+    }
+
+    #[tokio::test]
+    async fn dashboard_serves_static_assets_spa_fallback_security_headers_and_preserves_api_precedence()
+     {
+        let dist = tempdir().unwrap();
+        let assets = dist.path().join("assets");
+        fs::create_dir_all(&assets).unwrap();
+        fs::write(
+            dist.path().join("index.html"),
+            "<!doctype html><html><body><div id=\"root\">Hermes Web</div></body></html>",
+        )
+        .unwrap();
+        fs::write(assets.join("app.js"), "console.log('hermes-dashboard');").unwrap();
+
+        let agent = MockAgent::new("api response");
+        let pairing = Arc::new(Mutex::new(
+            PairingGate::new(b"dashboard-pairing-secret").unwrap(),
+        ));
+        let (router, _store, _controls) = build_router_for_test_with_web_dist(
+            Arc::new(agent),
+            pairing,
+            None,
+            Some(Zeroizing::new("wa-secret".to_owned())),
+            GatewayConfig::default(),
+            Some(dist.path().to_path_buf()),
+        )
+        .unwrap();
+
+        let root = request(router.clone(), "GET", "/", "", &[]).await;
+        assert_eq!(root.status, 200);
+        assert!(root.body.contains("Hermes Web"));
+        assert_eq!(root.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(root.header("x-frame-options"), Some("DENY"));
+        assert_eq!(root.header("referrer-policy"), Some("no-referrer"));
+        assert_eq!(root.header("content-security-policy"), Some(DASHBOARD_CSP));
+
+        let asset = request(router.clone(), "GET", "/assets/app.js", "", &[]).await;
+        assert_eq!(asset.status, 200);
+        assert!(asset.body.contains("hermes-dashboard"));
+        assert_eq!(asset.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(asset.header("x-frame-options"), Some("DENY"));
+        assert_eq!(asset.header("referrer-policy"), Some("no-referrer"));
+        assert_eq!(asset.header("content-security-policy"), Some(DASHBOARD_CSP));
+
+        let spa = request(
+            router.clone(),
+            "GET",
+            "/sessions/session-42/canvas",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(spa.status, 200);
+        assert!(spa.body.contains("Hermes Web"));
+        assert_eq!(spa.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(spa.header("x-frame-options"), Some("DENY"));
+        assert_eq!(spa.header("referrer-policy"), Some("no-referrer"));
+        assert_eq!(spa.header("content-security-policy"), Some(DASHBOARD_CSP));
+
+        // API routes MUST take precedence over SPA fallback.
+        let health = request(router.clone(), "GET", "/healthz", "", &[]).await;
+        assert_eq!(health.status, 200);
+        assert_eq!(health.json()["status"], "ok");
+
+        let models = request(router.clone(), "GET", "/v1/models", "", &[]).await;
+        assert_eq!(models.status, 200);
+        assert_eq!(models.json()["object"], "list");
+
+        // `/ws` WebSocket route takes precedence over SPA fallback.
+        let (address, server) = spawn_router(router).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let key = base64::engine::general_purpose::STANDARD.encode(uuid::Uuid::new_v4().as_bytes());
+        let upgrade = format!(
+            "GET /ws HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        stream.write_all(upgrade.as_bytes()).await.unwrap();
+        let mut head = [0_u8; 512];
+        let read = stream.read(&mut head).await.unwrap();
+        let head = String::from_utf8_lossy(&head[..read]);
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn whatsapp_webhook_verify_validates_token_and_rejects_xss_or_oversized_challenge() {
+        let router = fixture(None, Some("whatsapp-verify-token")).router;
+
+        let ok = request(
+            router.clone(),
+            "GET",
+            "/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=whatsapp-verify-token&hub.challenge=challenge-12345",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(ok.status, 200, "{}", ok.body);
+        assert_eq!(ok.body, "challenge-12345");
+        assert!(
+            ok.header("content-type")
+                .is_some_and(|ct| ct.starts_with("text/plain"))
+        );
+        assert_eq!(ok.header("x-content-type-options"), Some("nosniff"));
+
+        // Wrong verify token -> 403.
+        let bad_token = request(
+            router.clone(),
+            "GET",
+            "/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=abc",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(bad_token.status, 403);
+
+        // Wrong mode -> 403.
+        let bad_mode = request(
+            router.clone(),
+            "GET",
+            "/webhooks/whatsapp?hub.mode=unsubscribe&hub.verify_token=whatsapp-verify-token&hub.challenge=abc",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(bad_mode.status, 403);
+
+        // XSS challenge -> 400.
+        let xss = request(
+            router.clone(),
+            "GET",
+            "/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=whatsapp-verify-token&hub.challenge=%3Cscript%3Ealert(1)%3C/script%3E",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(xss.status, 400);
+
+        // Control character challenge -> 400.
+        let ctrl = request(
+            router.clone(),
+            "GET",
+            "/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=whatsapp-verify-token&hub.challenge=ok%0d%0aX-Injected:1",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(ctrl.status, 400);
+
+        // Oversized (>512 chars) challenge -> 400.
+        let long = "c".repeat(513);
+        let too_long = request(
+            router,
+            "GET",
+            &format!(
+                "/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=whatsapp-verify-token&hub.challenge={long}"
+            ),
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(too_long.status, 400);
+
+        // Unconfigured webhook secret -> 503.
+        let unconfigured = request(
+            fixture(None, None).router,
+            "GET",
+            "/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=any&hub.challenge=abc",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(unconfigured.status, 503);
+    }
+
+    #[tokio::test]
+    async fn msgraph_webhook_validation_token_echoes_plain_text_and_rejects_xss_control_and_oversized()
+     {
+        let router = fixture(None, Some("msgraph-secret")).router;
+
+        let ok = request(
+            router.clone(),
+            "POST",
+            "/webhooks/msgraph?validationToken=Validation%3AToken-42",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(ok.status, 200, "{}", ok.body);
+        assert_eq!(ok.body, "Validation:Token-42");
+        assert!(
+            ok.header("content-type")
+                .is_some_and(|ct| ct.starts_with("text/plain"))
+        );
+        assert_eq!(ok.header("x-content-type-options"), Some("nosniff"));
+
+        // Reject XSS payload.
+        let xss = request(
+            router.clone(),
+            "POST",
+            "/webhooks/msgraph?validationToken=%3Cimg%20src=x%20onerror=alert(1)%3E",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(xss.status, 400);
+
+        // Reject control characters (CRLF response splitting).
+        let ctrl = request(
+            router.clone(),
+            "POST",
+            "/webhooks/msgraph?validationToken=abc%0d%0aSet-Cookie:evil=1",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(ctrl.status, 400);
+
+        // Reject > 512 chars.
+        let long = "v".repeat(513);
+        let too_long = request(
+            router.clone(),
+            "POST",
+            &format!("/webhooks/msgraph?validationToken={long}"),
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(too_long.status, 400);
+
+        // Reject empty token.
+        let empty = request(
+            router,
+            "POST",
+            "/webhooks/msgraph?validationToken=",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(empty.status, 400);
     }
 }

@@ -11,6 +11,7 @@ from agent.credential_pool import PooledCredential, load_pool
 from hermes_cli import auth
 from hermes_cli.auth_constants import AuthError
 from hermes_cli.auth_oauth_pool import ProfileOAuthStore, UnspentRefreshToken
+from hermes_cli.auth_plugin_providers import PLUGIN_MIRRORED_PROVIDERS
 from hermes_cli.runtime_provider import resolve_runtime_provider
 from providers.base import ProviderProfile
 
@@ -69,7 +70,7 @@ def test_separate_profiles_keep_independent_grants(tmp_path, monkeypatch):
 
 def _register_strict(hook):
     providers.register_provider(ProviderProfile(
-        name=STRICT.provider, base_url=PAT_URL, oauth_base_url=STRICT.base_url,
+        name=STRICT.provider, base_url=PAT_URL, oauth_base_url=STRICT.base_url, env_vars=("TEST_MIXED_OAUTH_API_KEY",),
         single_use_refresh_token=True, strict_refresh_fence=True, refresh_credential=hook,
     ))
 
@@ -86,6 +87,8 @@ def strict_profile(monkeypatch, tmp_path):
     yield
     providers._REGISTRY.pop(STRICT.provider, None)
     providers._PROVIDER_LIST_CACHE = None
+    auth.PROVIDER_REGISTRY.pop(STRICT.provider, None)
+    PLUGIN_MIRRORED_PROVIDERS.discard(STRICT.provider)
 
 
 def test_unspent_refresh_respects_delay_without_disrupting_the_pat(strict_profile, monkeypatch):

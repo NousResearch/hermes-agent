@@ -100,14 +100,22 @@ function transcriptDelta(type: string, event: WireEvent): WireEvent {
 }
 
 function delegationCreated(event: WireEvent): WireEvent {
-  const item = (event.item ?? {}) as { id?: unknown; target?: unknown; type?: unknown }
+  const item = (event.item ?? {}) as { content?: unknown; id?: unknown; target?: unknown; type?: unknown }
 
   // Codex hands off only a client-targeted delegation item.
   if (item.type !== 'delegation' || item.target !== 'client' || typeof item.id !== 'string') {
     return { type: 'delegation.ignored' }
   }
 
-  return { delegation: { id: item.id, target: 'client', type: 'delegation' }, type: 'session.delegation.created' }
+  // Only a cross-check for missing transcript words, never a request on the user's behalf.
+  const handoffText = Array.isArray(item.content)
+    ? item.content.map(part => (part?.type === 'input_text' && typeof part.text === 'string' ? part.text : '')).join(' ')
+    : ''
+
+  return {
+    delegation: { id: item.id, target: 'client', type: 'delegation', handoffText },
+    type: 'session.delegation.created'
+  }
 }
 
 const FRAMELESS_DECODERS: Record<string, (event: WireEvent) => WireEvent> = {

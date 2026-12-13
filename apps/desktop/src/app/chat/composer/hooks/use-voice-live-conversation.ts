@@ -30,7 +30,13 @@ import { LiveAskedCard } from './live-voice-asked-card'
 import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
 import { LiveFinishedNote } from './live-voice-finished-note'
-import { answeredByVoice, delegationPrompt, delegationTurn, requestKey } from './live-voice-prompt'
+import {
+  answeredByVoice,
+  delegationPrompt,
+  delegationTurn,
+  missingTranscriptTail,
+  requestKey
+} from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
 
@@ -635,6 +641,14 @@ export function useVoiceLiveConversation({
 
         const utterance = options?.utterance ?? utteranceIdRef.current
         const { heard, owned } = heardForDelegation(context)
+
+        if (missingTranscriptTail(heard.said, options?.handoffText)) {
+          // Consume the partial words so they cannot be prepended to the user's retry.
+          delegatedThroughRef.current = heard.through
+          session.speak(delegationId, 'I may have missed the end. Could you repeat the full request?')
+
+          return
+        }
 
         // The chat shows what the user said, never the voice's rewrite of it (that reaches the model).
         const { prompt: said, restatement } = delegationTurn(

@@ -188,14 +188,124 @@ def test_a_redirect_to_another_public_host_is_followed():
 
 # -------------------------------------------------------------------- OAuth endpoints
 
+def _oauth_metadata(**overrides):
+    """An authorization-server metadata document with individual endpoints swapped."""
+    from mcp.shared.auth import OAuthMetadata
+    payload = {
+        "issuer": "https://auth.example.com",
+        "authorization_endpoint": "https://auth.example.com/authorize",
+        "token_endpoint": "https://auth.example.com/token",
+        "registration_endpoint": "https://auth.example.com/register",
+        "response_types_supported": ["code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "code_challenge_methods_supported": ["S256"],
+    }
+    payload.update(overrides)
+    return OAuthMetadata.model_validate(payload)
+
+
+async def _get(client, url):
+    async with client:
+        return await client.get(url)
+
+
 @pytest.mark.parametrize("endpoint", [
     "http://169.254.169.254/token",
     "https://[fd00:ec2::254]/register",
     "http://127.0.0.1:9999/authorize",
 ], ids=lambda v: str(v))
 def test_a_discovered_oauth_endpoint_fails_the_same_policy(endpoint):
-    """The validator is the seam the OAuth side must call for every discovered
-    authorization/token/registration endpoint (wiring in ``tools/mcp_oauth*`` is a follow-up:
-    those files are outside this stream's ownership)."""
+    """Every discovered authorization/token/registration endpoint is server-controlled input:
+    ``tools/mcp_oauth*`` validates each one with this policy before it builds a request."""
     with pytest.raises(InvalidMcpUrlError):
         _validate_remote_mcp_url("oauth", endpoint)
+
+
+def test_a_metadata_document_advertising_a_metadata_token_endpoint_is_refused():
+    """The document is what decides where the client secret and token go."""
+    from tools.mcp_oauth_provider import validate_oauth_metadata_endpoints
+    doc = _oauth_metadata(token_endpoint="http://169.254.169.254/latest/meta-data/")
+    with pytest.raises(InvalidMcpUrlError, match="metadata"):
+        validate_oauth_metadata_endpoints("oauth", doc)
+    # The private-network opt-in never opens a metadata address...
+    with pytest.raises(InvalidMcpUrlError, match="metadata"):
+        validate_oauth_metadata_endpoints("oauth", doc, allow_private_networks=True)
+    # ... and link-local is never an authorization server either, opt-in or not.
+    link_local = _oauth_metadata(token_endpoint="https://169.254.10.10/token")
+    for allow in (False, True):
+        with pytest.raises(InvalidMcpUrlError, match="link-local"):
+            validate_oauth_metadata_endpoints("oauth", link_local, allow_private_networks=allow)
+
+
+def test_a_private_oauth_endpoint_needs_the_entry_opt_in_and_works_with_it():
+    from tools.mcp_oauth_provider import validate_oauth_metadata_endpoints
+    doc = _oauth_metadata(token_endpoint="https://192.168.1.10/token")
+    with pytest.raises(InvalidMcpUrlError, match="allow_private_networks"):
+        validate_oauth_metadata_endpoints("oauth", doc)
+    validate_oauth_metadata_endpoints("oauth", doc, allow_private_networks=True)  # no raise
+
+
+def test_a_legitimate_public_cross_origin_token_endpoint_is_allowed():
+    """Split-origin providers (BetterStack, Google, Figma) must keep working: the token endpoint
+    lives on the authorization server's host, not the MCP server's."""
+    from tools.mcp_oauth_provider import validate_oauth_metadata_endpoints
+    doc = _oauth_metadata(issuer="https://auth.example.com",
+                          token_endpoint="https://auth.example.com/oauth/token",
+                          registration_endpoint="https://auth.example.com/oauth/register")
+    validate_oauth_metadata_endpoints("mcp.example.com", doc)  # resource host differs on purpose
+
+
+def test_an_oauth_client_refuses_a_loopback_endpoint_without_the_opt_in():
+    """The OAuth clients ``mcp_oauth_manager``/``mcp_oauth_device`` build are guarded too."""
+    client = errors._make_oauth_client(
+        httpx, server_name="oauth", inner_transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
+    with pytest.raises(InvalidMcpUrlError, match="loopback"):
+        asyncio.run(_get(client, "http://127.0.0.1:9999/token"))
+
+
+def test_a_redirect_to_a_metadata_address_is_refused_by_the_oauth_client():
+    """Redirects are re-validated: the address guard sits on the transport every follow-up uses."""
+
+    def handler(request):
+        if request.url.host == "auth.example.com":
+            return httpx.Response(302, headers={"location": "http://169.254.169.254/latest/meta-data"},
+                                  request=request)
+        return httpx.Response(200, json={}, request=request)
+
+    client = errors._make_oauth_client(
+        httpx, server_name="oauth", allow_private_networks=True, follow_redirects=True,
+        inner_transport=httpx.MockTransport(handler))
+    with patch.object(errors, "_resolve_host_addresses", lambda name, host: [ipaddress.ip_address("1.2.3.4")]):
+        with pytest.raises(InvalidMcpUrlError, match="metadata"):
+            asyncio.run(_get(client, "https://auth.example.com/.well-known/oauth-authorization-server"))
+
+
+def test_preflight_metadata_discovery_goes_through_the_address_guard(monkeypatch, tmp_path):
+    """``_prefetch_oauth_metadata`` builds its own client: it must not bypass the policy."""
+    pytest.importorskip("mcp.client.auth.oauth2", reason="MCP SDK OAuth required")
+    from mcp.shared.auth import OAuthClientMetadata
+    from pydantic import AnyUrl
+
+    from tools.mcp_oauth import HermesTokenStorage
+    from tools.mcp_oauth_manager import _HERMES_PROVIDER_CLS
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    async def _noop_redirect(_url):
+        return None
+
+    async def _noop_callback():
+        raise AssertionError("callback handler must not run")
+
+    provider = _HERMES_PROVIDER_CLS(
+        server_name="srv", server_url="https://mcp.example.com/",
+        client_metadata=OAuthClientMetadata(redirect_uris=[AnyUrl("http://127.0.0.1:12345/callback")],
+                                            client_name="Hermes Agent"),
+        storage=HermesTokenStorage("srv"),
+        redirect_handler=_noop_redirect, callback_handler=_noop_callback)
+    # The MCP host resolves to loopback: refused before any request leaves, because this client has
+    # the address guard and the entry did not opt into private networks.
+    with patch.object(errors, "_resolve_host_addresses", lambda name, host: [ipaddress.ip_address("127.0.0.1")]):
+        with pytest.raises(InvalidMcpUrlError, match="loopback"):
+            asyncio.run(provider._prefetch_oauth_metadata())
+    assert provider.context.oauth_metadata is None

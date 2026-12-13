@@ -22,7 +22,7 @@ class DeviceOAuthMetadata(OAuthMetadata):
     device_authorization_endpoint: AnyHttpUrl
 
 
-async def _discover(client, provider):
+async def _discover(client, provider, *, allow_private_networks: bool = False, server_name: str = ""):
     from mcp.client.auth.exceptions import OAuthFlowError
     from mcp.client.auth.utils import (
         build_protected_resource_metadata_discovery_urls,
@@ -46,7 +46,9 @@ async def _discover(client, provider):
     failures = []
     for auth_server_url in servers:
         try:
-            metadata = await _device_metadata(client, context.server_url, auth_server_url)
+            metadata = await _device_metadata(client, context.server_url, auth_server_url,
+                                              allow_private_networks=allow_private_networks,
+                                              server_name=server_name)
         except (RuntimeError, OAuthFlowError, ValueError) as exc:
             failures.append((auth_server_url, exc))
             continue
@@ -59,11 +61,17 @@ async def _discover(client, provider):
                        + "; ".join(f"{url}: {exc}" for url, exc in failures))
 
 
-async def _device_metadata(client, server_url, auth_server_url):
-    """Issuer-bound device metadata of one authorization server; raises when it is unusable."""
+async def _device_metadata(client, server_url, auth_server_url, *, allow_private_networks: bool = False,
+                           server_name: str = ""):
+    """Issuer-bound device metadata of one authorization server; raises when it is unusable.
+
+    ADR-003 F5.4: the document is server-controlled input, so its advertised endpoints are validated
+    before it is returned (a device/token endpoint at a metadata or link-local address is refused
+    even when the entry opted into private networks).
+    """
     from mcp.client.auth.utils import build_oauth_authorization_server_metadata_discovery_urls
 
-    from tools.mcp_oauth_provider import metadata_issued_by_origin
+    from tools.mcp_oauth_provider import metadata_issued_by_origin, validate_oauth_metadata_endpoints
 
     for url in build_oauth_authorization_server_metadata_discovery_urls(auth_server_url, server_url):
         response = await client.get(url)
@@ -73,6 +81,8 @@ async def _device_metadata(client, server_url, auth_server_url):
         if not data.get("device_authorization_endpoint"):
             raise RuntimeError("Server does not advertise device authorization; use --flow browser if supported")
         metadata = DeviceOAuthMetadata.model_validate(data)
+        validate_oauth_metadata_endpoints(server_name, metadata,
+                                          allow_private_networks=allow_private_networks)
         # The advertised identifier reaches here as str(AnyHttpUrl) with a trailing "/" (pydantic
         # normalizes a host-only URL to its root path) while the document issuer keeps the advertised
         # form, so the SDK's exact-string check (RFC 8414 §3.3) would reject Google's issuer
@@ -201,25 +211,37 @@ async def _authorize(client, provider, cfg):
         raise RuntimeError(f"Device authorization failed: {safe_error}")
 
 
-async def login_device(name, server_url, oauth_config):
-    """Authorize then commit state in the active profile; failed grants preserve old state."""
+async def login_device(name, server_url, oauth_config, *, allow_private_networks: bool = False):
+    """Authorize then commit state in the active profile; failed grants preserve old state.
+
+    *allow_private_networks* is the server entry's ADR-003 F5 opt-in, honoured by every URL this
+    flow fetches (discovery, registration, device authorization, token polling) — a loopback dev
+    authorization server needs it, exactly like the MCP URL itself.
+    """
     from tools.mcp_oauth import _build_client_metadata
     from tools.mcp_oauth_manager import HermesMCPOAuthProvider, get_manager
     from tools.mcp_oauth_provider import prepare_oauth_config
     from tools.mcp_tool import sdk_httpx
+    from tools.mcp_tool_errors import InvalidMcpUrlError, _make_oauth_client
 
     cfg, storage = prepare_oauth_config(name, server_url, oauth_config)
     # Device flow never binds a callback socket or uses the hosted browser CIMD.
     cfg["_resolved_port"] = cfg.get("redirect_port", 8420)
     provider = HermesMCPOAuthProvider(server_url=server_url, server_name=name, storage=storage,
                                      client_metadata=_build_client_metadata(cfg),
-                                     token_user_agent=cfg.get("user_agent"))
+                                     token_user_agent=cfg.get("user_agent"),
+                                     allow_private_networks=allow_private_networks)
     httpx = sdk_httpx()
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
-            await _discover(client, provider)
+        async with _make_oauth_client(httpx, server_name=name, timeout=10, follow_redirects=False,
+                                      allow_private_networks=allow_private_networks) as client:
+            await _discover(client, provider, allow_private_networks=allow_private_networks,
+                            server_name=name)
             await _register(client, provider, cfg)
             tokens = await _authorize(client, provider, cfg)
+    except InvalidMcpUrlError:
+        # A policy refusal names the address and the fix; never flatten it into "invalid fields".
+        raise
     except (ValueError, TypeError, KeyError):
         raise RuntimeError("Device OAuth response has invalid fields") from None
     except httpx.HTTPError:

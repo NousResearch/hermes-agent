@@ -40,6 +40,8 @@ class _ProviderEntry:
     last_version: tuple = ()
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     pending_401: dict[str, asyncio.Future[bool]] = field(default_factory=dict)
+    #: ADR-003 F5.4: the server entry's ``allow_private_networks`` opt-in, applied to every OAuth URL.
+    allow_private_networks: bool = False
 
 
 class HermesMCPOAuthProvider(HermesProviderMixin, *_SDK_BASES):
@@ -101,7 +103,12 @@ class HermesMCPOAuthProvider(HermesProviderMixin, *_SDK_BASES):
 
     async def _prefetch_oauth_metadata(self) -> None:
         """Fetch PRM + ASM from the well-known endpoints before the first request, via the SDK's own URL
-        builders/response handlers so we track whatever the pinned SDK expects."""
+        builders/response handlers so we track whatever the pinned SDK expects.
+
+        ADR-003 F5.4: this client is Hermes-built, so it carries the remote-endpoint address policy
+        and every advertised endpoint is validated before the document is installed — a hostile
+        server must not be able to point ``token_endpoint`` at a metadata or internal address.
+        """
         # The SDK's httpx flavour, not Hermes': `create_oauth_metadata_request` returns *its* (httpx2) Request objects.
         from tools.mcp_tool import sdk_httpx
         httpx = sdk_httpx()
@@ -111,8 +118,10 @@ class HermesMCPOAuthProvider(HermesProviderMixin, *_SDK_BASES):
             build_oauth_authorization_server_metadata_discovery_urls,
             build_protected_resource_metadata_discovery_urls, create_oauth_metadata_request,
             handle_auth_metadata_response, handle_protected_resource_response)
-        from tools.mcp_oauth_provider import stamp_default_user_agent
+        from tools.mcp_oauth_provider import stamp_default_user_agent, validate_oauth_metadata_endpoints
+        from tools.mcp_tool_errors import _make_oauth_client
         server_url = self.context.server_url
+        allow_private = bool(getattr(self, "_hermes_allow_private_networks", False))
 
         async def _send(client, url: str, label: str):
             try:
@@ -120,7 +129,8 @@ class HermesMCPOAuthProvider(HermesProviderMixin, *_SDK_BASES):
             except httpx.HTTPError as exc:
                 logger.debug("MCP OAuth '%s': %s discovery to %s failed: %s", self._hermes_server_name, label, url, exc)
                 return None
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with _make_oauth_client(httpx, server_name=self._hermes_server_name,
+                                      allow_private_networks=allow_private, timeout=10.0) as client:
             # PRM discovery to learn the authorization_server URL.
             for url in build_protected_resource_metadata_discovery_urls(None, server_url):
                 resp = await _send(client, url, "PRM")
@@ -139,6 +149,10 @@ class HermesMCPOAuthProvider(HermesProviderMixin, *_SDK_BASES):
                 if not ok:
                     break
                 if asm:
+                    # ADR-003 F5.4: refuse the document (never install it) when it advertises a
+                    # metadata/link-local/private endpoint without the entry's opt-in.
+                    validate_oauth_metadata_endpoints(self._hermes_server_name, asm,
+                                                      allow_private_networks=allow_private)
                     self.context.oauth_metadata = asm
                     storage = self._hermes_storage()  # persist now so a later cold-load skips discovery
                     if storage is not None:
@@ -318,9 +332,16 @@ class MCPOAuthManager:
         # Strong refs to in-flight 401 tasks so the loop's weak bookkeeping cannot GC them mid-run.
         self._inflight_tasks: set[asyncio.Task] = set()
 
-    def get_or_build_provider(self, server_name: str, server_url: str, oauth_config: Optional[dict]) -> Optional[Any]:
+    def get_or_build_provider(self, server_name: str, server_url: str, oauth_config: Optional[dict],
+                              *, allow_private_networks: bool = False) -> Optional[Any]:
         """Cached OAuth provider for ``server_name``, built on first use (rebuilt when ``server_url`` changes);
-        None if the MCP SDK's OAuth support is unavailable."""
+        None if the MCP SDK's OAuth support is unavailable.
+
+        *allow_private_networks* is the entry's own ADR-003 F5 opt-in; it is carried onto the
+        provider (re-read on every call, so a config edit lands on the next reconnect) because the
+        OAuth clients ``mcp_oauth_manager`` and ``mcp_oauth_device`` build themselves never see the
+        server entry.
+        """
         key = self._key(server_name)
         with self._entries_lock:
             entry = self._entries.get(key)
@@ -329,10 +350,13 @@ class MCPOAuthManager:
                 entry = None
             if entry is None:
                 entry = self._entries[key] = _ProviderEntry(server_url=server_url, oauth_config=oauth_config)
+            entry.allow_private_networks = bool(allow_private_networks)
             if entry.provider is None:
                 entry.provider = self._build_provider(server_name, entry)
                 if entry.provider is not None:
                     entry.provider._hermes_home = key[0]
+            if entry.provider is not None:
+                entry.provider._hermes_allow_private_networks = entry.allow_private_networks
             return entry.provider
 
     @staticmethod
@@ -358,6 +382,7 @@ class MCPOAuthManager:
                 f"Run `hermes mcp login {server_name}` interactively first to complete initial authorization.")
         return _HERMES_PROVIDER_CLS(
             server_name=server_name, preregistered=bool(cfg.get("client_id")), server_url=entry.server_url,
+            allow_private_networks=entry.allow_private_networks,
             **build_provider_kwargs(cfg, storage, ssh_proxy_hint=False))
 
     def remove(self, server_name: str, *, hermes_home: str | Path | None = None) -> _ProviderEntry | None:

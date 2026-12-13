@@ -69,6 +69,31 @@ def _with_discovery_context(exc: Exception, failures: list[str]):
 
 
 
+#: Endpoints a discovered metadata document advertises, and Hermes (or the SDK) then sends a client
+#: secret / token to. Every one is server-controlled input — ADR-003 F5.4.
+OAUTH_ENDPOINT_FIELDS = ("authorization_endpoint", "token_endpoint", "registration_endpoint",
+                         "device_authorization_endpoint", "revocation_endpoint",
+                         "introspection_endpoint")
+
+
+def validate_oauth_metadata_endpoints(server_name: str, metadata, *,
+                                      allow_private_networks: bool = False) -> None:
+    """Validate every endpoint a discovered metadata document advertises; raises ``InvalidMcpUrlError``.
+
+    A hostile (or compromised) server answering ``/.well-known/oauth-authorization-server`` could
+    otherwise point ``token_endpoint`` at ``169.254.169.254`` or an internal admin plane and have
+    Hermes POST to it with a client secret. The document is refused *before* it is installed on the
+    context, so the SDK never builds a request for it. Absent endpoints are skipped (RFC 8414 makes
+    several optional and the device flow omits ``authorization_endpoint``).
+    """
+    from tools.mcp_tool_errors import _validate_oauth_endpoint_url
+    for field in OAUTH_ENDPOINT_FIELDS:
+        value = getattr(metadata, field, None)
+        if value:
+            _validate_oauth_endpoint_url(server_name, str(value),
+                                         allow_private_networks=allow_private_networks)
+
+
 class _RefreshCompletedByPeer(Exception):
     """Restart the SDK auth flow: a peer rotated the grant we were about to present."""
 
@@ -87,12 +112,16 @@ class HermesProviderMixin:
 
     _hermes_logger: logging.Logger = logger
 
-    def __init__(self, *args: Any, token_user_agent: str | None = None, oauth_flow: str = "browser", **kwargs: Any):
+    def __init__(self, *args: Any, token_user_agent: str | None = None, oauth_flow: str = "browser",
+                 allow_private_networks: bool = False, **kwargs: Any):
         super().__init__(*args, **kwargs)
         self._hermes_oauth_flow = oauth_flow
         # oauth.user_agent — stamped onto token-endpoint requests only; some authorization servers/WAFs
         # reject httpx's default (#75576).
         self._hermes_token_user_agent = token_user_agent
+        # ADR-003 F5.4: the server entry's own opt-in, applied to every OAuth URL this provider
+        # fetches (metadata discovery, registration, token/refresh). Default False = deny private.
+        self._hermes_allow_private_networks = bool(allow_private_networks)
 
     async def _perform_authorization(self):
         info = self.context.client_info

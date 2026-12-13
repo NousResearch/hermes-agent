@@ -314,12 +314,14 @@ class TestRouteGate:
         status, raw = _get(base + "/dev/.well-known/agent-card.json", _ONLY_DEV)
         assert status == 200 and _json_body(raw)["url"].endswith("/dev/")
 
-    def test_a_peer_granted_only_a_named_agent_has_no_root_card_or_root_rpc(self, live):
+    def test_a_peer_granted_only_a_named_agent_keeps_a_public_root_card_but_no_root_rpc(self, live):
+        """ADR-002 Discovery amendment: the root card is public discovery; root RPCs stay gated."""
         base = live(extra=_STANDARD_TABLE)
         assert _post(base + "/", _rpc("tasks/list"), _ONLY_DEV) == (
             200, b'{"jsonrpc": "2.0", "id": "1", "error": {"code": -32601, '
                  b'"message": "method not found: tasks/list"}}')
-        assert _get(base + "/.well-known/agent-card.json", _ONLY_DEV) == (404, b'{"error": "not found"}')
+        status, raw = _get(base + "/.well-known/agent-card.json", _ONLY_DEV)
+        assert status == 200 and _json_body(raw)["url"] == base + "/"
         assert _post(base + "/dev/", _rpc("tasks/list"), _ONLY_DEV)[0] == 200
         # The front door still answers, with exactly what this peer may use (discovery is not an
         # agent route, and its body is the caller's own view).
@@ -400,6 +402,44 @@ class TestTenantRouting:
 
 
 class TestDiscovery:
+    """ADR-002 Discovery amendment: the root card is public, per-agent cards are grant-scoped."""
+
+    @pytest.mark.parametrize("suffix", ["/.well-known/agent-card.json", "/.well-known/agent.json"])
+    def test_an_unauthenticated_root_card_is_served_with_no_agent_list(self, live, suffix):
+        """A2A discovery reads ``securitySchemes`` before it holds a credential.
+
+        The root card therefore answers every caller, and describes only the root agent: no
+        ``served_agents``/``agents`` member, and no evidence of any other served route.
+        """
+        base = live(extra=_STANDARD_TABLE)
+        status, raw = _get(base + suffix)          # no Authorization header at all
+        assert status == 200, raw
+        card = _json_body(raw)
+        assert card["url"] == base + "/"
+        for key in ("served_agents", "agents", "tenants", "profiles"):
+            assert key not in card, key
+        rendered = json.dumps(card)
+        for slug in ("dev", "research"):
+            assert f"/{slug}/" not in rendered, rendered
+
+    def test_the_public_root_card_still_advertises_its_security_schemes(self, live):
+        base = live(extra=_STANDARD_TABLE)
+        status, raw = _get(base + "/.well-known/agent-card.json")
+        assert status == 200
+        card = _json_body(raw)
+        # Discovery is only useful if it says how to authenticate.
+        assert card["securitySchemes"]["bearer"]["scheme"] == "bearer"
+        assert card["security"] == [{"bearer": []}]
+
+    @pytest.mark.parametrize("headers", [None, _ONLY_DEV], ids=["anonymous", "ungranted-peer"])
+    def test_an_ungranted_per_agent_card_is_identical_to_a_nonexistent_one(self, live, headers):
+        """The public root card does not loosen the per-agent gate (ADR-002 §c)."""
+        base = live(extra=_STANDARD_TABLE)
+        denied = _get(base + "/research/.well-known/agent-card.json", headers)
+        denied_json = _get(base + "/research/.well-known/agent.json", headers)
+        missing = _get(base + "/not-a-served-agent/.well-known/agent-card.json", headers)
+        assert denied == denied_json == missing == (404, b'{"error": "not found"}')
+
     def test_served_agents_is_the_callers_granted_view(self, live):
         base = live(extra=_STANDARD_TABLE)
         _, raw = _get(base + "/", _ALL)

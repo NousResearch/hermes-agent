@@ -520,12 +520,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
     def _build_stream_consumer_config(
         self, source: SessionSource, scfg: Any, adapter: Any, *, on_missing_cursor: str,
     ) -> tuple[Any, Optional[Callable[[], None]]]:
-        """Build the shared ``StreamConsumerConfig`` and optional Telegram pause-typing closure.
+        """Build the shared ``StreamConsumerConfig`` and optional pre-finalize typing pause.
         For non-editing adapters ``on_missing_cursor="fallback"`` streams with an empty cursor;
         ``"raise"`` raises ``RuntimeError`` so the caller skips streaming entirely."""
         from gateway.stream_consumer import StreamConsumerConfig
         _pause_typing_before_finalize = None
-        if source.platform == Platform.TELEGRAM and hasattr(adapter, "pause_typing_for_chat"):
+        # Relay ingress retains the logical platform on the source.
+        via_relay = getattr(source, "delivered_via_upstream_relay", False) is True
+        if (source.platform == Platform.TELEGRAM or via_relay) and callable(getattr(adapter, "pause_typing_for_chat", None)):
             def _pause_typing_before_finalize(_adapter=adapter, _chat_id=source.chat_id) -> None:
                 _adapter.pause_typing_for_chat(_chat_id)
         # Non-editing platforms (QQ, WeChat) skip streaming — the partial first message could never

@@ -64,7 +64,10 @@ export function collapseModelFamilies(models: readonly string[]): ModelFamily[] 
       continue
     }
 
-    if (model.toLowerCase().endsWith(CONTEXT_VARIANT_SUFFIX) && present.has(model.slice(0, -CONTEXT_VARIANT_SUFFIX.length))) {
+    if (
+      model.toLowerCase().endsWith(CONTEXT_VARIANT_SUFFIX) &&
+      present.has(model.slice(0, -CONTEXT_VARIANT_SUFFIX.length))
+    ) {
       // Represented by its base entry — the base attaches it as `contextId`.
       continue
     }

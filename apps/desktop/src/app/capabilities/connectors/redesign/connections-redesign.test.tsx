@@ -19,13 +19,7 @@ import type { HostedConnectorsView } from '../data/queries'
 import type * as ConnectorRpcModule from '../data/rpc'
 import { asConnectorError, removeConnectorAccount } from '../data/rpc'
 import { cardKey, deriveCards, localWay, mergeCard } from '../derive'
-import type {
-  AccountRow,
-  ConnectorCardModel,
-  ConnectorState,
-  ConnectorStateWord,
-  LocalServerStatus
-} from '../types'
+import type { AccountRow, ConnectorCardModel, ConnectorState, ConnectorStateWord, LocalServerStatus } from '../types'
 
 import { ConnectionSheet, type ConnectionSheetProps } from './connection-sheet'
 import { ConnectionToolsPage, type ConnectionToolsPageProps } from './connection-tools-page'
@@ -557,9 +551,7 @@ describe('ConnectionSheet', () => {
       /\[data-connection-sheet\][^{]*\[data-slot='sheet-overlay'\][^{]*\{[^}]*z-index: var\(--z-modal-backdrop\);/
     )
     // …and the band's clusters hidden while the drawer is open, so no tool can sit over it.
-    expect(SHEET_CSS).toMatch(
-      /\[data-connection-sheet\][^{]*\[data-titlebar-cluster\][^{]*\{[^}]*visibility: hidden;/
-    )
+    expect(SHEET_CSS).toMatch(/\[data-connection-sheet\][^{]*\[data-titlebar-cluster\][^{]*\{[^}]*visibility: hidden;/)
   })
 
   it('removes an account inline and reports success in a banner', async () => {
@@ -791,7 +783,7 @@ describe('ConnectionSheet sign-in that could not start', () => {
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
-  it('shows a failed Reconnect alongside the app\'s other working account', () => {
+  it("shows a failed Reconnect alongside the app's other working account", () => {
     const work = shopifyAccount({})
     const stale = shopifyAccount({ active: false, alias: 'Old shop', connection_id: 'ca_shop_old', status: 'expired' })
     const operation = shopifyOperation('failed', { detail: 'The shop revoked access' })

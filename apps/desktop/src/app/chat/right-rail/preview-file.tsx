@@ -1,4 +1,4 @@
-import { fileUrlToNativePath } from '@hermes/shared'
+import { fileUrlToNativePath, pathToFileUrl } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
 import type {
@@ -12,6 +12,7 @@ import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, u
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from 'streamdown'
 
 import { getApiRequestConnection } from '@/api/client'
+import { extractDocument } from '@/api/documents'
 import { requestComposerFocus, requestComposerInsertRefs } from '@/app/chat/composer/focus'
 import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
 import { HERMES_PATHS_MIME } from '@/app/chat/hooks/use-composer-actions'
@@ -178,6 +179,8 @@ interface LocalPreviewState {
   dataUrl?: string
   /** Working-tree-vs-HEAD unified diff, when the file has uncommitted changes. */
   diff?: string
+  /** Set for `previewKind: 'document'` — the extension the extractor rendered. */
+  documentFormat?: string
   error?: string
   language?: string
   /** The read confirmed the file is gone (not a transient failure) — renders
@@ -911,6 +914,10 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const renameAbortErrorRef = useRef(false)
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
+  // Office/OpenDocument/EPUB bodies are binary, but the backend renders them to
+  // markdown on request — so they never take the "binary file" refusal path and
+  // never enter the spot editor (the extract is a read-only projection).
+  const isDocument = target.previewKind === 'document'
 
   useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
 
@@ -943,7 +950,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   // when the file is forcibly previewed past the binary refusal screen.
   const isText = target.previewKind === 'text' || target.previewKind === 'binary' || target.previewKind === 'html'
 
-  const blockedByTarget = !isImage && !isPdf && !forcePreview && (target.binary || target.large)
+  const blockedByTarget = !isImage && !isPdf && !isDocument && !forcePreview && (target.binary || target.large)
 
   useEffect(() => {
     let active = true
@@ -951,6 +958,37 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     async function load() {
       if (blockedByTarget) {
         setState({ loading: false })
+
+        return
+      }
+
+      // Documents bypass the text path entirely: their bytes are a zip package,
+      // so `readTextPreview` would refuse them. Ask the backend extractor for a
+      // markdown projection instead; a 415 (format unsupported by this build's
+      // anydoc) or 422 (corrupt package) falls through to the refusal card.
+      if (isDocument) {
+        setState({ loading: true })
+
+        try {
+          const result = await extractDocument(filePath)
+
+          if (active) {
+            setState({
+              documentFormat: result.format,
+              language: 'markdown',
+              loading: false,
+              text: result.markdown,
+              truncated: result.truncated
+            })
+          }
+        } catch (error) {
+          if (active) {
+            setState({
+              error: error instanceof Error ? error.message : String(error),
+              loading: false
+            })
+          }
+        }
 
         return
       }
@@ -1039,6 +1077,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     filePath,
     forcePreview,
     fsCacheKey,
+    isDocument,
     isImage,
     isPdf,
     isText,
@@ -1347,6 +1386,31 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
 
   if (isPdf && state.dataUrl) {
     return <PageLoader label={t.preview.loading} />
+  }
+
+  if (isDocument && state.text !== undefined) {
+    return (
+      <div className="flex h-full flex-col overflow-hidden bg-transparent">
+        {state.truncated && (
+          <div className="border-b border-border/60 bg-muted/35 px-3 py-1.5 text-[0.68rem] text-muted-foreground">
+            {t.preview.truncated}
+          </div>
+        )}
+        <div className="min-h-0 flex-1 overflow-auto">
+          <MarkdownPreview filePath={filePath} text={state.text} />
+        </div>
+        <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/25 px-3 py-1 text-[0.65rem] text-muted-foreground">
+          <span>{t.preview.documentNotice(state.documentFormat || target.label)}</span>
+          <button
+            className="text-[0.65rem] font-medium underline underline-offset-4 hover:text-foreground"
+            onClick={() => void window.hermesDesktop?.openExternal?.(pathToFileUrl(filePath))}
+            type="button"
+          >
+            {t.preview.openOriginal}
+          </button>
+        </div>
+      </div>
+    )
   }
 
   if (isText && state.text !== undefined) {

@@ -1,12 +1,12 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
+import { createDownloadManager, isRehostableDownload } from './download-manager'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import type { GatewayEndpoint } from './local-gateway'
 import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, localGatewayDial, nativeGatewayHttpHeaders, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
-import { createDownloadManager, isRehostableDownload } from './download-manager'
 const localGatewayDials = createLocalGatewayDials()
 configurePythonGatewayTicketClient(createGatewayTicketResolver(
   async () => ensureRuntime(await resolveHermesBackend([]), () => undefined), resolveHermesCwd))
@@ -1667,6 +1667,17 @@ const MEDIA_MIME_TYPES = {
 
 const PREVIEW_HTML_EXTENSIONS = new Set(['.html', '.htm'])
 const PREVIEW_PDF_EXTENSIONS = new Set(['.pdf'])
+
+// Document bodies are binary, so without this set they land on `binary` and the
+// rail can only offer a download. Mirrors tools/read_extract.py: the stdlib
+// extractor covers the first line with zero dependencies, anydoc covers the
+// rest when installed. The backend is authoritative — a 415 from
+// /api/files/extract falls back to the refusal card.
+const PREVIEW_DOCUMENT_EXTENSIONS = new Set([
+  '.docx', '.docm', '.xlsx', '.xlsm', '.xlsb', '.pptx', '.pptm', '.ppsx', '.ppsm',
+  '.doc', '.ppt', '.pps', '.pot', '.xls', '.odt', '.ods', '.odp', '.rtf', '.epub',
+  '.ipynb'
+])
 const PREVIEW_WATCH_DEBOUNCE_MS = 120
 const TEXT_PREVIEW_MAX_BYTES = 512 * 1024
 
@@ -5587,7 +5598,19 @@ async function previewFileTarget(rawTarget, baseDir) {
   const isHtml = PREVIEW_HTML_EXTENSIONS.has(ext)
   const isImage = mimeType.startsWith('image/')
   const isPdf = PREVIEW_PDF_EXTENSIONS.has(ext) || mimeType === 'application/pdf'
-  const previewKind = isHtml ? 'html' : isImage ? 'image' : isPdf ? 'pdf' : metadata.binary ? 'binary' : 'text'
+  const isDocument = PREVIEW_DOCUMENT_EXTENSIONS.has(ext)
+
+  const previewKind = isHtml
+    ? 'html'
+    : isImage
+      ? 'image'
+      : isPdf
+        ? 'pdf'
+        : isDocument
+          ? 'document'
+          : metadata.binary
+            ? 'binary'
+            : 'text'
 
   return {
     binary: metadata.binary,
@@ -14370,7 +14393,12 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
 
             // The root HERMES_HOME is an agent too; enumerations that omit it
             // (older backends list only named profiles) still get a default row.
-            if (!profiles.includes('default')) {
+            // Remote backends own their profile list: a tenancy-scoped backend
+            // (single-profile deployment) returns exactly what it serves, so
+            // injecting `default` there re-exposes a profile the server never
+            // offered. Only the local backend keeps the legacy courtesy.
+            const remoteOwnedRoster = connection.kind !== 'local'
+            if (!remoteOwnedRoster && !profiles.includes('default')) {
               profiles.unshift('default')
             }
 

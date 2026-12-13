@@ -391,10 +391,11 @@ def refresh_interval_seconds() -> float:
 
 
 def refresh_catalogs() -> bool:
-    """Re-fetch the manifest now, retrying URLs that are backing off. Blocking."""
-    if not _load_catalog_config()["enabled"]:
-        return False
-    clear_fetch_backoff()  # provider overrides are re-asked too, not only the forced manifest
+    """The explicit refresh behind ``/model --refresh``, ``hermes model --refresh`` and ``model.options
+    {refresh: true}``: drop every cached provider list and fetch backoff, then revalidate the manifest
+    now (a 304 still counts as fresh). Blocking."""
+    from hermes_cli.models import clear_provider_models_cache
+    clear_provider_models_cache()
     return bool(get_catalog(force_refresh=True))
 
 

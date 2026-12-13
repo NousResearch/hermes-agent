@@ -1139,7 +1139,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled": True,
         # Echo the raw transcript of gateway voice messages back as a 🎙️ message.
         "echo_transcripts": True,
-        # No seeded "provider" (a stored value is an explicit pick; unset = autodetect): local | groq |
+        # No seeded "provider" (stored = explicit pick; unset = Nous if signed in, else local): local | groq |
         # openai | mistral | elevenlabs | deepinfra | xai | gemini. Global language hint unless a per-provider one
         # overrides it; "en" because Whisper auto-detect misreads short clips; "" = auto; "es", ...
         "language": "en",

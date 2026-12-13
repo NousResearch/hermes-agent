@@ -2796,7 +2796,7 @@ Cloud providers (groq, openai, mistral, xai, elevenlabs, deepinfra, gemini) get 
 
 Recordings over the provider's per-request upload limit (25 MB for OpenAI/Groq/DeepInfra, 500 MB for Mistral and xAI, 70 MB for Gemini (inline audio), about 5 GB for ElevenLabs, plus per-model length limits for OpenAI's `gpt-4o-transcribe` family and `whisper-1`) are re-encoded to compact AAC and, if still too large, split at pauses and transcribed piece by piece. See [Long recordings and upload limits](features/voice-mode.md#long-recordings-and-upload-limits).
 
-An explicitly selected `stt.provider` is honored strictly — if it's unavailable, transcription errors with guidance to run `hermes tools` rather than switching providers. Only when no provider has ever been selected does Hermes auto-detect in this order: `local` → `groq` → `openai`.
+An explicitly selected `stt.provider` is honored strictly — if it's unavailable, transcription errors with guidance to run `hermes tools` rather than switching providers. When no provider has ever been selected, Hermes uses the Nous Subscription route if this profile is signed in to a Nous Portal plan that includes speech-to-text, and Local Whisper otherwise (installed on first use). A cloud API key alone (Groq, OpenAI, Mistral, xAI, ElevenLabs, DeepInfra, Gemini) never selects that paid provider: set `stt.provider` to use it.
 
 Groq and OpenAI model overrides are environment-driven:
 

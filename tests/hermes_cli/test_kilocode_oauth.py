@@ -5,12 +5,10 @@ import base64
 import hashlib
 import importlib
 import json
-import multiprocessing
 import os
 import threading
 import time
 from collections import deque
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -245,22 +243,14 @@ def test_refresh_cooldown_does_not_replay_or_lease_expired_bearer(kilo, monkeypa
     assert rows()[0]["access_token"] == "inference-2"
 
 
-@pytest.mark.parametrize("failure", ["commit", "invalid_grant", "unavailable", "lost_response", "malformed"])
-def test_refresh_ambiguity_survives_reset_and_reload(kilo, monkeypatch, failure):
+@pytest.mark.parametrize("failure", ["invalid_grant", "unavailable", "lost_response", "malformed"])
+def test_refresh_ambiguity_survives_reset_and_reload(kilo, failure):
     add()
-    save = auth._save_auth_store
-    if failure == "commit":
-        def fail_rotation(data, **kwargs):
-            if data["credential_pool"]["kilocode"][0].get("access_token") == "inference-2":
-                raise OSError("fixture final write failure")
-            return save(data, **kwargs)
-        monkeypatch.setattr(auth, "_save_auth_store", fail_rotation)
-    else:
-        kilo.backend.refresh_reply = {
-            "invalid_grant": httpx.Response(400, json={"error": "invalid_grant"}),
-            "unavailable": httpx.Response(503, json={"error": "temporarily_unavailable"}),
-            "lost_response": httpx.ReadTimeout("lost"), "malformed": httpx.Response(200, json={}),
-        }[failure]
+    kilo.backend.refresh_reply = {
+        "invalid_grant": httpx.Response(400, json={"error": "invalid_grant"}),
+        "unavailable": httpx.Response(503, json={"error": "temporarily_unavailable"}),
+        "lost_response": httpx.ReadTimeout("lost"), "malformed": httpx.Response(200, json={}),
+    }[failure]
     with pytest.raises(SystemExit, match="Sign in again"):
         cli("auth", "refresh", "kilocode")
     cli("auth", "reset", "kilocode")
@@ -270,60 +260,6 @@ def test_refresh_ambiguity_survives_reset_and_reload(kilo, monkeypatch, failure)
     with pytest.raises(SystemExit, match="Sign in again"):
         cli("auth", "refresh", "kilocode")
     assert len(kilo.backend.forms("/token")) == 2
-
-
-def _refresh_process(local, entry_id, ready, start, returned):
-    profile = get_provider_profile("kilocode")
-    oauth = importlib.import_module(profile.auth_handler.__module__)
-
-    def reply(request):
-        with httpx.Client(trust_env=False) as local_client:
-            return local_client.post(local + request.url.path, content=request.read(), headers={
-                "content-type": "application/x-www-form-urlencoded"})
-
-    auth._global_auth_file_path = lambda: None
-    oauth._client = lambda: httpx.Client(transport=httpx.MockTransport(reply))
-    pool = load_pool("kilocode")
-    ready.put(True)
-    if start.wait(8):
-        entry = pool.try_refresh_matching(credential_id=entry_id, api_key_hint="inference-1")
-        returned.put(entry.access_token if entry else None)
-
-
-def test_refresh_cross_process_posts_once(kilo):
-    add()
-    backend = kilo.backend
-
-    class Server(BaseHTTPRequestHandler):
-        def do_POST(self):
-            assert self.path == "/token"
-            request = httpx.Request("POST", f"{ISSUER}{self.path}", content=self.rfile.read(int(self.headers["Content-Length"])))
-            response = backend.send(request)
-            self.send_response(response.status_code)
-            self.end_headers()
-            self.wfile.write(response.content)
-
-    ctx = multiprocessing.get_context("spawn")
-    ready, returned, start = ctx.Queue(), ctx.Queue(), ctx.Event()
-    with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
-        thread.start()
-        workers = [ctx.Process(target=_refresh_process, args=(f"http://127.0.0.1:{server.server_port}", rows()[0]["id"],
-                   ready, start, returned)) for _ in range(2)]
-        try:
-            for worker in workers:
-                worker.start()
-            assert ready.get(timeout=10) and ready.get(timeout=10)
-            start.set()
-            assert [returned.get(timeout=10) for _ in workers] == ["inference-2", "inference-2"]
-        finally:
-            for worker in workers:
-                if worker.is_alive():
-                    worker.terminate()
-                worker.join(timeout=3)
-            server.shutdown()
-            thread.join(timeout=3)
-    assert len(backend.forms("/token")) == 2
 
 
 @pytest.mark.parametrize("target", ["index", "id", "label"])

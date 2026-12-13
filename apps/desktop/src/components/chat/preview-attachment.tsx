@@ -1,3 +1,4 @@
+import { pathToFileUrl } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
@@ -58,7 +59,9 @@ export function PreviewAttachment({ target }: { target: string }) {
   const openSources = useStore($previewTabSources)
   const [opening, setOpening] = useState(false)
   const [downloading, setDownloading] = useState(false)
-  const [downloaded, setDownloaded] = useState(false)
+  // Where this attachment landed on disk. Kept after the save so the card can
+  // offer the two doors a save dialog otherwise leaves the user without.
+  const [savedPath, setSavedPath] = useState<string | null>(null)
   const [localTarget, setLocalTarget] = useState<LocalTargetState>(null)
   const cwdRef = useRef(cwd)
   const mountedRef = useRef(false)
@@ -84,6 +87,7 @@ export function PreviewAttachment({ target }: { target: string }) {
   useEffect(() => {
     requestTokenRef.current += 1
     setOpening(false)
+    setSavedPath(null)
   }, [cwd, target])
 
   // Classify the target against the local filesystem so the card offers the
@@ -209,8 +213,7 @@ export function PreviewAttachment({ target }: { target: string }) {
       const result = await downloadGatewayMediaFile(target, sessionId ? { sessionId } : undefined)
 
       if (mountedRef.current && result.saved) {
-        setDownloaded(true)
-        setTimeout(() => mountedRef.current && setDownloaded(false), 2000)
+        setSavedPath(result.path ?? null)
       }
     } catch (error) {
       if (mountedRef.current) {
@@ -267,6 +270,26 @@ export function PreviewAttachment({ target }: { target: string }) {
           <FolderOpen className="size-3" />
           {t.fileMenu.revealFileManager}
         </button>
+      ) : savedPath ? (
+        // The file is saved but the save dialog is gone: without these the card
+        // is a dead end (nothing to click once the dialog closes).
+        <>
+          <button
+            className="flex shrink-0 items-center gap-1 rounded-md border border-(--ui-stroke-tertiary) bg-background/40 px-2 py-1 text-[0.7rem] font-medium text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground disabled:opacity-50"
+            onClick={() => void window.hermesDesktop?.openExternal?.(pathToFileUrl(savedPath))}
+            type="button"
+          >
+            <FolderOpen className="size-3" />
+            {t.preview.openFile}
+          </button>
+          <button
+            className="flex shrink-0 items-center gap-1 rounded-md border border-(--ui-stroke-tertiary) bg-background/40 px-2 py-1 text-[0.7rem] font-medium text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground disabled:opacity-50"
+            onClick={() => void window.hermesDesktop?.revealPath?.(savedPath)}
+            type="button"
+          >
+            {t.fileMenu.revealFileManager}
+          </button>
+        </>
       ) : (
         <button
           aria-label={t.fileMenu.download}
@@ -276,7 +299,7 @@ export function PreviewAttachment({ target }: { target: string }) {
           type="button"
         >
           <Download className="size-3" />
-          {downloaded ? t.fileMenu.downloadSaved : t.fileMenu.download}
+          {t.fileMenu.download}
         </button>
       )}
       <button

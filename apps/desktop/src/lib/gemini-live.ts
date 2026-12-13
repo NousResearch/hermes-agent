@@ -139,6 +139,10 @@ interface CloseClassification {
   message: string
 }
 
+const STALE_RESULT_NOTE =
+  "Stop reading that result: it was produced before the user's latest change and does not include it. " +
+  'Never say it was updated. The updated result follows when Hermes finishes.'
+
 function classifyClose(code?: number, rawReason?: string): CloseClassification {
   const reason = (rawReason ?? '').trim()
   const quota = /quota|rate limit|resource.?exhausted|billing/i.test(reason)
@@ -1384,6 +1388,26 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   progress(_delegationId: null | string, note: null | string): void {
     this.instruct(progressInstruction(note))
+  }
+
+  /** The request was replaced (a steer, a newer request, a cancel). Its result still waiting for a
+   *  quiet moment is dropped: read after the user's change, Gemini claimed it reflected the change
+   *  ("I've updated it to Rome") while reading the old numbers. One already being read is cut by
+   *  a context note (it interrupts the generation) that says the result predates the change. */
+  dropQueuedSpeech(): void {
+    const kept = this.pendingNotices.filter(entry => !entry.relayed)
+    this.pendingNotices.splice(0, this.pendingNotices.length, ...kept)
+
+    if (this.relaying && (this.turnOpen || this.noticeReplyPending)) {
+      this.relaying = false
+      this.noticeReplyPending = false
+      this.send({
+        clientContent: {
+          turnComplete: false,
+          turns: [{ parts: [{ text: `[Task status] ${STALE_RESULT_NOTE}` }], role: 'user' }]
+        }
+      })
+    }
   }
 
   /** The close of a long answer, in Gemini's words but restating Hermes' answer. */

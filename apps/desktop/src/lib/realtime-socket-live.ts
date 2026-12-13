@@ -576,6 +576,10 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     }
   }
 
+  dropQueuedSpeech(): void {
+    this.turns.dropRelayed()
+  }
+
   progress(_delegationId: null | string, note: null | string): void {
     this.ask(progressInstruction(note), 'progress')
   }

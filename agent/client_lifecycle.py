@@ -667,8 +667,8 @@ class ClientLifecycleMixin:
         # resolver to choose (or force-refresh) an arbitrary pool fallback.
         pool = getattr(self, "_credential_pool", None)
         row_id = getattr(self, "_credential_pool_entry_id", None)
-        if (self.provider == "openai-codex" and row_id
-                and getattr(pool, "provider", None) == self.provider):
+        if (pool is not None and row_id and getattr(self, "provider", None) == "openai-codex"
+                and getattr(pool, "provider", None) == "openai-codex"):
             row = next((e for e in pool.entries() if e.id == row_id), None)
             if row is None:
                 return False

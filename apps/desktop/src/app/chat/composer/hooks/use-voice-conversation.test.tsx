@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { markSpeechAudible } from '@/lib/voice-audible-speech'
+import { endAudibleSpeech, markSpeechAudible } from '@/lib/voice-audible-speech'
 import type { BargeMonitorCallbacks } from '@/lib/voice-barge-in'
 import { $voicePlayback } from '@/store/voice-playback'
 import { $autoSpeakReplies, $bargeInEnabled } from '@/store/voice-prefs'
@@ -453,6 +453,9 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
   let clock = Date.now()
 
   beforeEach(() => {
+    // Specs share module state (isolate: false): close any span another file's call left open,
+    // or its never-ended audio overlaps every later echo window.
+    endAudibleSpeech()
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date'] })
     clock += 3_600_000
     vi.setSystemTime(clock)

@@ -9,6 +9,7 @@ import errno
 import json
 import os
 import queue
+import re
 import shutil
 import string
 import sys
@@ -58,6 +59,57 @@ from hermes_cli.gateway_connection import stop_newest_wait
 # prompt symbol (measured ~6 during live PTY approval prompts) — shared by every panel budget.
 _PANEL_RESERVED_BELOW = 6
 _TYPING_CHARS = string.digits + string.ascii_letters + "-_.:/ "
+
+# Windows consoles can deliver astral characters (emoji) as two separate UTF-16
+# surrogate halves in a Python str. Join adjacent high+low pairs before UTF-8 I/O
+# or sanitisation (#169163); leave a lone high half alone so its low half can arrive
+# on the next text-change event.
+_SURROGATE_PAIR_RE = re.compile("[\ud800-\udbff][\udc00-\udfff]")
+
+
+def _merge_surrogate_pairs(text: str) -> str:
+    """Join adjacent UTF-16 surrogate halves into the real code point; leave lone halves."""
+    if text.isascii():
+        return text
+    return _SURROGATE_PAIR_RE.sub(
+        lambda m: chr(
+            0x10000
+            + ((ord(m.group(0)[0]) - 0xD800) << 10)
+            + (ord(m.group(0)[1]) - 0xDC00)),
+        text)
+
+
+def _map_cursor_through_surrogate_merge(text: str, cursor: int) -> int:
+    """Map a buffer cursor index through high+low surrogate pair merging."""
+    if cursor <= 0 or text.isascii():
+        return max(0, cursor)
+    cursor = min(cursor, len(text))
+    mapped = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        start = i
+        if (
+            i + 1 < n
+            and "\ud800" <= text[i] <= "\udbff"
+            and "\udc00" <= text[i + 1] <= "\udfff"):
+            i += 2
+        else:
+            i += 1
+        if cursor >= i:
+            mapped += 1
+        elif start < cursor < i:
+            mapped += 1
+            break
+        else:
+            break
+    return mapped
+
+
+def _utf8_safe_paste(text: str) -> str:
+    """Merge Windows surrogate pairs, then replace any remaining lone surrogates."""
+    from agent.message_sanitization import _sanitize_surrogates
+    return _sanitize_surrogates(_merge_surrogate_pairs(text))
 
 # Approval-choice identifiers (protocol tokens, never translated) → catalog keys for their labels.
 _APPROVAL_CHOICE_KEYS = {
@@ -1646,6 +1698,9 @@ class CLITuiMixin:
     def _tui_collapse_paste(self, text: str, line_count: int, *, fallback: bool) -> str:
         """Save a large paste under ~/.hermes/pastes and return the placeholder for the buffer."""
         from cli import _hermes_home, datetime, logger
+        # Windows can deliver emoji as UTF-16 surrogate halves; merge then scrub
+        # before UTF-8 write so write_text cannot raise UnicodeEncodeError (#169163).
+        text = _utf8_safe_paste(text)
         self._tui_paste_counter += 1
         paste_dir = _hermes_home / "pastes"
         paste_dir.mkdir(parents=True, exist_ok=True)
@@ -1686,9 +1741,9 @@ class CLITuiMixin:
         if _should_auto_attach_clipboard_image_on_paste(pasted_text) and self._try_attach_clipboard_image():
             event.app.invalidate()
         if pasted_text:
-            # Sanitize surrogates (Word/Google Docs paste) before writing.
-            from agent.message_sanitization import _sanitize_surrogates
-            pasted_text = _sanitize_surrogates(pasted_text)
+            # Join Windows UTF-16 surrogate pairs (emoji) then scrub any remaining
+            # lone halves (Word/Google Docs paste) before inserting (#169163).
+            pasted_text = _utf8_safe_paste(pasted_text)
             line_count = pasted_text.count('\n')
             buf = event.current_buffer
             if (
@@ -1718,6 +1773,16 @@ class CLITuiMixin:
         but batch newlines; Alt+Enter adds 1 newline per event so never trips it).
         """
         self._tui_last_text_change = _enter_burst.note_text_change(self)
+        # Windows may deliver each emoji half in a separate event or as two chars in one;
+        # join completed pairs here so later collapse/UTF-8 paths see real code points (#169163).
+        # Do not touch _tui_prev_text_len: re-entry must still see the full chars_added for paste
+        # detection. Lone high surrogates stay so their low half can arrive next.
+        merged = _merge_surrogate_pairs(buf.text)
+        if merged != buf.text:
+            cursor = _map_cursor_through_surrogate_merge(buf.text, buf.cursor_position)
+            buf.text = merged
+            buf.cursor_position = cursor
+            return
         from cli import _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         text = _strip_leaked_bracketed_paste_wrappers(buf.text)
         text, _had_mouse_reports = _strip_leaked_terminal_responses_with_meta(text)

@@ -46,7 +46,12 @@ it('keeps the words when a surface without a send of its own stops with ↑', as
   const onTranscript = vi.fn()
 
   const { result } = renderHook(
-    () => useSurfaceDictation({ focusInput: () => undefined, onTranscript, owner: { connectionId: null, profile: 'team' } }),
+    () =>
+      useSurfaceDictation({
+        focusInput: () => undefined,
+        onTranscript,
+        owner: { connectionId: null, profile: 'team' }
+      }),
     { wrapper }
   )
 

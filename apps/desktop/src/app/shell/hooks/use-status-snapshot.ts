@@ -7,10 +7,7 @@ import { $freeTierStatus, refreshFreeTierStatus, setFreeTierRoute } from '@/stor
 import { $setupReadyTick } from '@/store/live-sync'
 import { $desktopOnboarding, isLocalRuntimeUnavailable, settleLocalRuntimeNotice } from '@/store/onboarding'
 import { $currentModel } from '@/store/session'
-import {
-  hasMessagingGatewayPlatform,
-  setMessagingGatewayPlatformsEnabled
-} from '@/store/sidebar-messaging'
+import { hasMessagingGatewayPlatform, setMessagingGatewayPlatformsEnabled } from '@/store/sidebar-messaging'
 import type { StatusResponse } from '@/types/hermes'
 
 // Statusbar health is ambient chrome, not live data — nothing the user acts on

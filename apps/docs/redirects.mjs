@@ -43,8 +43,6 @@ const localized = [
 ];
 
 const aliases = [
-  ['/docs/:lang(zh-Hans)?/assets/files/llms-full-:hash([0-9a-f]+).txt', '/docs/llms-full.txt'],
-  ['/docs/:lang(zh-Hans)?/assets/files/llms-:hash([0-9a-f]+).txt', '/docs/llms.txt'],
   ['/docs/ko/:rest*', '/docs/:rest*'],
   ['/docs/:lang(zh-Hans)?/user-guide/skills/bundled/media/media-spotify', '/marketplace/spotify'],
   ['/docs/:lang(zh-Hans)?/user-guide/skills/bundled/yuanbao/yuanbao-yuanbao', '/marketplace/yuanbao'],

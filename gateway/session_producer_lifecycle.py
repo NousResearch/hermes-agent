@@ -24,7 +24,7 @@ from functools import partial
 
 from gateway.config import Platform
 from gateway.platforms.event import ProcessingOutcome
-from gateway.platforms.helpers import typing_metadata_for_turn, typing_pause_key
+from gateway.platforms.helpers import typing_metadata_for_turn
 
 
 def _turns(authority):
@@ -53,6 +53,12 @@ def _observed(authority):
     return observed
 
 
+class _RefreshStop(asyncio.Event):
+    """Stop ends this loop. A stream pause lasts only until its producer continues."""
+
+    stream_paused: bool = False
+
+
 class _Bracket:
     def __init__(self, adapter, event, hooks):
         from gateway.platforms.base import _reply_anchor_for_event, _thread_metadata_for_event
@@ -60,26 +66,20 @@ class _Bracket:
         # The status anchor is this turn's: a message that reaches the chat later must not move it.
         self.metadata = typing_metadata_for_turn(
             adapter, event.source.chat_id, _reply_anchor_for_event(event), _thread_metadata_for_event(event))
-        self.stop = asyncio.Event()
+        self.stop = _RefreshStop()
         self.typing = None
         self.closed = False
         self.stream_generation = 0
-        self.stream_pause_key = None
 
     def pause_stream_typing(self, generation):
         # A delayed consumer can outlive its turn, even within the same admission.
         if generation != self.stream_generation or self.typing is None or self.typing.done():
             return
-        key = typing_pause_key(self.event.source.chat_id, self.metadata)
-        if key not in self.adapter._typing_paused:
-            self.adapter._typing_paused.add(key)
-            self.stream_pause_key = key
+        self.stop.stream_paused = True
 
     def advance_stream(self):
         self.stream_generation += 1
-        if self.stream_pause_key is not None:
-            self.adapter._typing_paused.discard(self.stream_pause_key)
-            self.stream_pause_key = None
+        self.stop.stream_paused = False
 
     async def stop_typing(self):
         task, self.typing = self.typing, None
@@ -120,8 +120,8 @@ def stream_typing_pause(source, adapter):
     if not callable(pause):
         return None
     if getattr(source, 'delivered_via_upstream_relay', False) is True:
-        # Managed refreshes use the exact status anchor resolved at admission. Their
-        # existing cleanup clears that key. Adapters owning their own loop expose only pause.
+        # Several producers can share one status anchor. Only the owning loop should pause.
+        # Adapters managing their own loop expose only the public pause method.
         if hasattr(adapter, '_typing_paused'):
             owner = _refresh_owner(source, adapter)
             return partial(owner.pause_stream_typing, owner.stream_generation) if owner is not None else None

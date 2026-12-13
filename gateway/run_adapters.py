@@ -848,6 +848,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # where a secondary profile owns the bot do not spin forever.
         # See #64674.
         if not _platform_has_bot_credential(platform, platform_config):
+            self._update_platform_runtime_status(  # ty: ignore[missing-attribute]
+                platform.value, platform_state="disabled", error_code=None, error_message=None,
+            )
             self._drop_from_reconnect_queue(platform, "no bot credential on queued config")
             return
         logger.info("Reconnecting %s (attempt %d)...", platform.value, attempt)

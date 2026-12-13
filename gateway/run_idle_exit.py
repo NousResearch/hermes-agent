@@ -7,7 +7,7 @@ it has served nobody and has nothing to do for ``gateway.unmanaged_idle_exit_sec
 ``0`` disables):
 
 - no attached client (live ticketed WebSocket, outstanding ticket, or recent HTTP/WS activity);
-- no messaging adapter configured, connected or reconnecting (any profile);
+- no messaging adapter configured (unless parked fatal/disabled), connected or reconnecting (any profile);
 - no runnable cron job and no kanban task the dispatcher must act on;
 - no queued/started admission, live managed worker, in-flight agent/cron/API run, background
   process or async delegation, active heartbeat/loop, pending handoff or hosted-room task.
@@ -70,6 +70,27 @@ def attached_client(runner):
         note_client_activity(runner)
 
 
+def record_primary_platform_state(runner, platform: str, platform_state: str | None) -> None:
+    """Track permanently parked (fatal/disabled) primary platforms for ``_messaging_busy``.
+
+    Matches bare primary keys (``"telegram"``) and primary-prefixed duplicate-claim keys
+    (``"<primary>:telegram"``), ignoring secondary-profile keys. Swaps an immutable
+    ``frozenset`` so off-loop ``asyncio.to_thread(busy_reason, ...)`` reads stay atomic.
+    """
+    if platform_state is None:
+        return
+    if ":" in platform:
+        profile, _, name = platform.partition(":")
+        if profile != (getattr(runner, "_primary_profile_name", None) or "default"):
+            return
+    else:
+        name = platform
+    parked = getattr(runner, "_parked_primary_platforms", frozenset())
+    runner._parked_primary_platforms = (
+        parked | {name} if platform_state in ("fatal", "disabled") else parked - {name}
+    )
+
+
 def _messaging_busy(runner) -> str | None:
     from gateway.config import Platform
     live = list(getattr(runner, "adapters", None) or {})
@@ -78,10 +99,18 @@ def _messaging_busy(runner) -> str | None:
     for pending in (getattr(runner, "_profile_failed_platforms", None) or {}).values():
         live.extend(pending or {})
     live.extend(getattr(runner, "_failed_platforms", None) or {})
+    plan = getattr(runner, "_primary_platform_plan", None)
+    if plan is not None:
+        live.extend(getattr(plan, "start", ()) or ())
+        live.extend(getattr(plan, "restart", ()) or ())
     config = getattr(runner, "config", None)
     from gateway.run_sessions_only import runner_sessions_only
+    parked = getattr(runner, "_parked_primary_platforms", None) or ()
     if config is not None and not runner_sessions_only(runner):  # sessions only: configured is never connected
-        live.extend(p for p, cfg in config.platforms.items() if getattr(cfg, "enabled", False))
+        live.extend(
+            p for p, cfg in config.platforms.items()
+            if getattr(cfg, "enabled", False) and getattr(p, "value", str(p)) not in parked
+        )
     live = {getattr(p, 'value', str(p)) for p in live if p != Platform.LOCAL}  # LOCAL never holds the gateway
     return f"messaging {sorted(live)}" if live else None
 

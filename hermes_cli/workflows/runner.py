@@ -23,7 +23,11 @@ _MAX_WORKERS = 4
 def _control(state):
     """Apply a pending pause or cancel at a safe boundary and report whether execution must stop."""
     if request := state["control"]:
-        state.update(status="cancelled" if request == "cancel" else "paused", wake=None, control=None)
+        state.update(
+            status="cancelled" if request == "cancel" else "paused",
+            wake=None,
+            control=None,
+        )
     return state["status"] in ("cancelled", "paused")
 
 
@@ -37,11 +41,18 @@ def _choose(state: dict, graph, now: float) -> tuple[str | None, dict]:
                 row.update(status="done", port="out", output=None, finished=now)
             continue
         incoming = graph.incoming[key]
-        if any(not _settled_input(nodes.get(source, {}), graph.loop_owner.get(key) == source)
-               for source, _ in incoming):
+        if any(
+            not _settled_input(
+                nodes.get(source, {}), graph.loop_owner.get(key) == source
+            )
+            for source, _ in incoming
+        ):
             continue
-        live = {source: nodes[source].get("output") for source, port in incoming
-                if nodes[source].get("port") == port}
+        live = {
+            source: nodes[source].get("output")
+            for source, port in incoming
+            if nodes[source].get("port") == port
+        }
         if incoming and not live:
             nodes[key] = {"status": "skipped", "finished": now}
             continue
@@ -76,7 +87,9 @@ def _plan(state, graph):
         nodes = state["nodes"].values()
         due = [row["wake"] for row in nodes if row["status"] == "delay"]
         parked = due or any(row["status"] == "approval" for row in nodes)
-        state.update(status="waiting" if parked else "completed", wake=min(due, default=None))
+        state.update(
+            status="waiting" if parked else "completed", wake=min(due, default=None)
+        )
         return
     step = graph.steps[key]
     config = step.get("config", {})
@@ -85,15 +98,28 @@ def _plan(state, graph):
         owner = state["nodes"][loop]
         row.update(loop=loop, iteration=owner["output"]["index"])
         if "iteration" in owner:
-            row["iteration_path"] = [*owner.get("iteration_path", [owner["iteration"]]), row["iteration"]]
-    data = {"payload": state["payload"], "inputs": inputs, "outputs": ancestor_outputs(state["nodes"], inputs)}
+            row["iteration_path"] = [
+                *owner.get("iteration_path", [owner["iteration"]]),
+                row["iteration"],
+            ]
+    data = {
+        "payload": state["payload"],
+        "inputs": inputs,
+        "outputs": ancestor_outputs(state["nodes"], inputs),
+    }
     state["nodes"][key] = row
     state["status"] = "running"
     pin = state.get("test", {}).get("pins", {}).get(key)
     if step["kind"] == "loop":
         begin_loop(state, key, row, config, data, now, graph.loop_bodies[key])
     elif pin is not None:
-        row.update(status="done", port=pin["port"], output=pin["output"], pinned=True, finished=now)
+        row.update(
+            status="done",
+            port=pin["port"],
+            output=pin["output"],
+            pinned=True,
+            finished=now,
+        )
     elif step["kind"] == "approval":
         row.update(status="approval")
     elif step["kind"] == "wait":
@@ -115,7 +141,9 @@ def _execute(home, state, step, data, cancelled, checkpoint):
     if kind == "if":
         return ("true" if matches(config, data) else "false"), None
     if kind == "switch":
-        return next((case["id"] for case in config["cases"] if matches(case, data)), "default"), None
+        return next(
+            (case["id"] for case in config["cases"] if matches(case, data)), "default"
+        ), None
     if kind == "script":
         return "out", steps.script(home, config, data, cancelled)
     if kind == "agent":
@@ -212,10 +240,16 @@ def _run_one(home, store, state, step, data, cancelled):
         from agent.redact import redact_sensitive_text
 
         status = "interrupted" if isinstance(exc, steps.StepInterrupted) else "failed"
-        result = {"status": status, "error": redact_sensitive_text(str(exc), force=True)[:1000]}
+        result = {
+            "status": status,
+            "error": redact_sensitive_text(str(exc), force=True)[:1000],
+        }
     except Exception:
         log.exception("Error in workflow %s step %s", run_id, key)
-        result = {"status": "failed", "error": "Unexpected workflow step failure. See the Hermes logs."}
+        result = {
+            "status": "failed",
+            "error": "Unexpected workflow step failure. See the Hermes logs.",
+        }
 
     def finish(current):
         """Settle the node against the latest control state under the store's write lock."""
@@ -277,14 +311,23 @@ def recover() -> None:
         _launch(home, run_id)
 
 
-def start(home: Path, workflow: str, payload, source: str, delivery: str | None = None,
-          *, trigger: str | None = None):
+def start(
+    home: Path,
+    workflow: str,
+    payload,
+    source: str,
+    delivery: str | None = None,
+    *,
+    trigger: str | None = None,
+):
     """Admit a run and offer queued work to the local worker pool.
 
     Return the durable run and whether this call created it. A delivery retry
     returns the existing run, including when it has already finished.
     """
-    run, created = Store(home).admit(workflow, payload, source, delivery, trigger=trigger)
+    run, created = Store(home).admit(
+        workflow, payload, source, delivery, trigger=trigger
+    )
     if created or run["status"] == "queued":
         dispatch(home, run["id"])
     return run, created

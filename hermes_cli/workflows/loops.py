@@ -9,7 +9,12 @@ def begin_loop(state, key, row, config, data, now, body):
     """Check the entry condition, then open the first validated item or attempt."""
     mode = config.get("mode", "list")
     if mode == "while" and not _starts_while(config["condition"], data, body):
-        row.update(status="done", port="success", output={"count": 0, "results": [], "last": None}, finished=now)
+        row.update(
+            status="done",
+            port="success",
+            output={"count": 0, "results": [], "last": None},
+            finished=now,
+        )
         return
     if mode == "list":
         values = path_value(config["path"], data)
@@ -23,9 +28,15 @@ def begin_loop(state, key, row, config, data, now, body):
     else:
         values = list(range(1, config["max_attempts"] + 1))
     if not values:
-        row.update(status="done", port="done", output={"count": 0, "results": []}, finished=now)
+        row.update(
+            status="done", port="done", output={"count": 0, "results": []}, finished=now
+        )
     else:
-        state.setdefault("loops", {})[key] = {"items": values, "iterations": [], "history_bytes": 0}
+        state.setdefault("loops", {})[key] = {
+            "items": values,
+            "iterations": [],
+            "history_bytes": 0,
+        }
         open_item(row, values, 0)
 
 
@@ -51,10 +62,18 @@ def fail_loop(state, row, now, message):
 
 def _iteration_result(frame):
     """Collect the outputs of the iteration's executed leaves, including pinned outputs."""
-    finished = {key: row for key, row in frame["nodes"].items() if row["status"] == "done"}
+    finished = {
+        key: row for key, row in frame["nodes"].items() if row["status"] == "done"
+    }
     parents = {parent for row in finished.values() for parent in row.get("parents", ())}
-    return {"index": frame["input"]["index"],
-            "outputs": {key: row.get("output") for key, row in finished.items() if key not in parents}}
+    return {
+        "index": frame["input"]["index"],
+        "outputs": {
+            key: row.get("output")
+            for key, row in finished.items()
+            if key not in parents
+        },
+    }
 
 
 def ancestor_outputs(nodes, parents):
@@ -80,7 +99,8 @@ def settle_loops(state, graph, now):
             continue
         body = {node: nodes[node] for node in graph.loop_bodies[key] if node in nodes}
         if len(body) != len(graph.loop_bodies[key]) or any(
-            item["status"] not in ("done", "skipped", "excluded") for item in body.values()
+            item["status"] not in ("done", "skipped", "excluded")
+            for item in body.values()
         ):
             continue
         changed = True
@@ -94,8 +114,12 @@ def _settle_item(state, graph, key, row, body, now):
     """Store one frame and reset its subtree only when the next item is admitted."""
     loops, nodes = state["loops"], state["nodes"]
     loop, config = loops[key], graph.steps[key]["config"]
-    snapshot = {node: item for node, item in body.items() if item["status"] != "excluded"}
-    direct = {node: item for node, item in snapshot.items() if graph.loop_owner[node] == key}
+    snapshot = {
+        node: item for node, item in body.items() if item["status"] != "excluded"
+    }
+    direct = {
+        node: item for node, item in snapshot.items() if graph.loop_owner[node] == key
+    }
     nested = {node: loops.pop(node) for node in direct if node in loops}
     frame = {"input": row["output"], "nodes": direct}
     if nested:
@@ -106,15 +130,29 @@ def _settle_item(state, graph, key, row, body, now):
         return
 
     index = len(loop["iterations"])
-    outputs = {node: item.get("output") for node, item in direct.items() if item["status"] == "done"}
-    condition_outputs = {node: item.get("output") for node, item in snapshot.items() if item["status"] == "done"}
-    port = _completion_port(state, row, config, condition_outputs, index == len(loop["items"]))
+    outputs = {
+        node: item.get("output")
+        for node, item in direct.items()
+        if item["status"] == "done"
+    }
+    condition_outputs = {
+        node: item.get("output")
+        for node, item in snapshot.items()
+        if item["status"] == "done"
+    }
+    port = _completion_port(
+        state, row, config, condition_outputs, index == len(loop["items"])
+    )
     if port:
         _finish_loop(state, row, loop, port, now)
         return
     for node in snapshot:
         del nodes[node]
-    previous = {"index": index - 1, "outputs": outputs} if config.get("mode", "list") != "list" else None
+    previous = (
+        {"index": index - 1, "outputs": outputs}
+        if config.get("mode", "list") != "list"
+        else None
+    )
     open_item(row, loop["items"], index, previous)
 
 
@@ -124,8 +162,11 @@ def _completion_port(state, row, config, outputs, at_limit):
         return "done" if at_limit else None
     nodes = state["nodes"]
     parents = row["parents"]
-    data = {"payload": state["payload"], "inputs": {key: nodes[key].get("output") for key in parents},
-            "outputs": ancestor_outputs(nodes, parents) | outputs}
+    data = {
+        "payload": state["payload"],
+        "inputs": {key: nodes[key].get("output") for key in parents},
+        "outputs": ancestor_outputs(nodes, parents) | outputs,
+    }
     if matches(config["condition"], data) != (config["mode"] == "while"):
         return "success"
     return "exhausted" if at_limit else None
@@ -155,4 +196,6 @@ def _finish_loop(state, row, loop, port, now):
         fail_loop(state, row, now, "Loop results exceed the workflow output limit.")
         return
     del loop["items"]
-    row.update(status="done", port=port, last_item=row["output"], output=output, finished=now)
+    row.update(
+        status="done", port=port, last_item=row["output"], output=output, finished=now
+    )

@@ -1,6 +1,13 @@
 import {
-  type HermesPlugin, host, PALETTE_AREA, type PaletteContribution, ROUTES_AREA,
-  type RouteContribution, SIDEBAR_NAV_AREA, type SidebarNavContribution, useValue
+  type HermesPlugin,
+  host,
+  PALETTE_AREA,
+  type PaletteContribution,
+  ROUTES_AREA,
+  type RouteContribution,
+  SIDEBAR_NAV_AREA,
+  type SidebarNavContribution,
+  useValue
 } from '@hermes/plugin-sdk'
 
 import { WorkflowPage } from './page'
@@ -24,11 +31,22 @@ const plugin: HermesPlugin = {
   register(ctx) {
     ctx.registerMany([
       { id: 'page', area: ROUTES_AREA, data: { path } satisfies RouteContribution, render: () => <ScopedPage /> },
-      { id: 'nav', area: SIDEBAR_NAV_AREA, order: 55,
-        data: { codicon: 'type-hierarchy-sub', label: 'Workflows', path } satisfies SidebarNavContribution },
-      { id: 'open', area: PALETTE_AREA,
-        data: { id: 'workflows.open', label: 'Workflows: Open editor', keywords: ['webhook', 'workflow', 'graph'],
-          run: () => host.navigate(path) } satisfies PaletteContribution }
+      {
+        id: 'nav',
+        area: SIDEBAR_NAV_AREA,
+        order: 55,
+        data: { codicon: 'type-hierarchy-sub', label: 'Workflows', path } satisfies SidebarNavContribution
+      },
+      {
+        id: 'open',
+        area: PALETTE_AREA,
+        data: {
+          id: 'workflows.open',
+          label: 'Workflows: Open editor',
+          keywords: ['webhook', 'workflow', 'graph'],
+          run: () => host.navigate(path)
+        } satisfies PaletteContribution
+      }
     ])
   }
 }

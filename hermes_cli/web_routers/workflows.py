@@ -7,7 +7,11 @@ from typing import Annotated, Any, Literal
 
 from hermes_cli.web_host_terminal import request_allowed as host_terminal_allowed
 from hermes_cli.web_models import CronJobCreate
-from hermes_cli.web_server_cron import _call_cron_for_profile, _create_cron_job_sync, _mutate_cron_for_profile
+from hermes_cli.web_server_cron import (
+    _call_cron_for_profile,
+    _create_cron_job_sync,
+    _mutate_cron_for_profile,
+)
 from hermes_cli.active_sessions import _FileLock
 from hermes_cli.web_server_profiles import _resolve_profile_dir
 from hermes_cli.workflows.blocks import catalog
@@ -23,18 +27,21 @@ router = APIRouter(prefix="/api/workflows")
 
 class RunInput(BaseModel):
     """JSON input for a manual run. An omitted payload becomes null."""
+
     payload: Any = None
     trigger: str | None = None
 
 
 class PinnedOutput(BaseModel):
     """Substitute a JSON output and its selected connection during an editor test."""
+
     port: str
     output: Any
 
 
 class TestRunInput(RunInput):
     """An editor draft and optional inputs specific to one test run."""
+
     document: dict | None = None
     through: str | None = None
     pins: dict[str, PinnedOutput] = Field(default_factory=dict)
@@ -42,20 +49,28 @@ class TestRunInput(RunInput):
 
 class Schedule(BaseModel):
     """A schedule expression accepted by Hermes cron."""
+
     schedule: str
 
 
 class Control(BaseModel):
     """A run-level action or a decision for a specific Approval step."""
+
     action: Literal["approve", "reject", "pause", "resume", "cancel"]
     step: str | None = None
     iteration: int | None = Field(default=None, ge=0, strict=True)
-    iteration_path: list[Annotated[int, Field(ge=0, strict=True)]] | None = Field(default=None, max_length=80)
+    iteration_path: list[Annotated[int, Field(ge=0, strict=True)]] | None = Field(
+        default=None, max_length=80
+    )
 
 
 def _store(profile: str | None) -> Store:
     """Resolve the request's profile, using the effective home for an implicit selector."""
-    home = get_hermes_home() if profile in (None, "", "current") else _resolve_profile_dir(profile)
+    home = (
+        get_hermes_home()
+        if profile in (None, "", "current")
+        else _resolve_profile_dir(profile)
+    )
     return Store(home)
 
 
@@ -83,7 +98,10 @@ def _can_author_scripts(request: Request) -> bool:
 
 def _refuse_script_author() -> None:
     """Explain how to open the editor from a session with host execution access."""
-    raise HTTPException(403, "Editing scripts or plugin blocks requires a local Desktop connection or an authorized browser editor")
+    raise HTTPException(
+        403,
+        "Editing scripts or plugin blocks requires a local Desktop connection or an authorized browser editor",
+    )
 
 
 @router.get("/blocks")
@@ -104,8 +122,11 @@ def save(document: dict, request: Request, profile: str | None = None):
     try:
         if not _can_author_scripts(request):
             graph = parse(document)
-            if any(step["kind"] in PLUGIN_KINDS or (step["kind"] == "script" and "source" in step.get("config", {}))
-                   for step in graph.steps.values()):
+            if any(
+                step["kind"] in PLUGIN_KINDS
+                or (step["kind"] == "script" and "source" in step.get("config", {}))
+                for step in graph.steps.values()
+            ):
                 _refuse_script_author()
         return _store(profile).save(document)
     except ValueError as exc:
@@ -135,20 +156,37 @@ def history(workflow: str, profile: str | None = None):
 def run(workflow: str, body: RunInput, profile: str | None = None):
     """Admit a manual run and return its durable snapshot before background execution."""
     try:
-        return start(_store(profile).root.parent, workflow, body.payload, "manual", trigger=body.trigger)[0]
+        return start(
+            _store(profile).root.parent,
+            workflow,
+            body.payload,
+            "manual",
+            trigger=body.trigger,
+        )[0]
     except (KeyError, ValueError) as exc:
         _fail(exc)
 
 
 @router.post("/{workflow}/test-runs", status_code=202)
-def test_run(workflow: str, body: TestRunInput, request: Request, profile: str | None = None):
+def test_run(
+    workflow: str, body: TestRunInput, request: Request, profile: str | None = None
+):
     """Start an editor test; unsaved drafts use the host script editor's authorization."""
     if body.document is not None and not _can_author_scripts(request):
-        raise HTTPException(403, "Workflow draft testing requires a local Desktop connection or an authorized Webapp")
+        raise HTTPException(
+            403,
+            "Workflow draft testing requires a local Desktop connection or an authorized Webapp",
+        )
     store = _store(profile)
     try:
-        state = store.admit_test(workflow, body.document, body.payload, body.through,
-                                 {key: pin.model_dump() for key, pin in body.pins.items()}, trigger=body.trigger)
+        state = store.admit_test(
+            workflow,
+            body.document,
+            body.payload,
+            body.through,
+            {key: pin.model_dump() for key, pin in body.pins.items()},
+            trigger=body.trigger,
+        )
     except (KeyError, ValueError) as exc:
         _fail(exc)
     dispatch(store.root.parent, state["id"])
@@ -169,7 +207,13 @@ def control(run_id: str, body: Control, profile: str | None = None):
     """Persist an operator decision and wake a worker if the run becomes runnable."""
     store = _store(profile)
     try:
-        state = store.request(run_id, body.action, body.step, iteration=body.iteration, iteration_path=body.iteration_path)
+        state = store.request(
+            run_id,
+            body.action,
+            body.step,
+            iteration=body.iteration,
+            iteration_path=body.iteration_path,
+        )
         if state["status"] == "queued":
             dispatch(store.root.parent, run_id)
         return state
@@ -184,9 +228,16 @@ def schedule(workflow: str, body: Schedule, profile: str | None = None):
         filename = prepare(_store(profile).root.parent, workflow, body.schedule)
     except (KeyError, ValueError) as exc:
         _fail(exc)
-    return _create_cron_job_sync(CronJobCreate(
-        name=f"Workflow · {workflow}", schedule=body.schedule, script=filename,
-        no_agent=True, deliver="local"), profile)
+    return _create_cron_job_sync(
+        CronJobCreate(
+            name=f"Workflow · {workflow}",
+            schedule=body.schedule,
+            script=filename,
+            no_agent=True,
+            deliver="local",
+        ),
+        profile,
+    )
 
 
 def _saved_schedule(store: Store, workflow: str, trigger: str) -> str:
@@ -205,16 +256,25 @@ def _schedule_status(job: dict | None, expression: str) -> dict | None:
         matches = job.get("schedule_display") == parse_schedule(expression)["display"]
     except ValueError:
         matches = False
-    return {"id": job["id"], "enabled": job["enabled"], "schedule_display": job.get("schedule_display"),
-            "matches": matches}
+    return {
+        "id": job["id"],
+        "enabled": job["enabled"],
+        "schedule_display": job.get("schedule_display"),
+        "matches": matches,
+    }
 
 
 def _linked_schedule(profile: str | None, filename: str) -> dict | None:
     """Find the one operator-managed cron job using this trigger's launcher."""
-    jobs = [job for job in _call_cron_for_profile(profile, "list_jobs", include_disabled=True)
-            if job.get("no_agent") and job.get("script") == filename]
+    jobs = [
+        job
+        for job in _call_cron_for_profile(profile, "list_jobs", include_disabled=True)
+        if job.get("no_agent") and job.get("script") == filename
+    ]
     if len(jobs) > 1:
-        raise Conflict("This trigger has multiple jobs. Keep one in Scheduled Jobs before applying changes.")
+        raise Conflict(
+            "This trigger has multiple jobs. Keep one in Scheduled Jobs before applying changes."
+        )
     return jobs[0] if jobs else None
 
 
@@ -243,27 +303,47 @@ def apply_schedule(workflow: str, trigger: str, profile: str | None = None):
                 status = _schedule_status(existing, expression)
                 if status is not None and status["matches"]:
                     return existing
-                return _mutate_cron_for_profile(profile, "update_job", existing["id"], {"schedule": expression})
-            return _create_cron_job_sync(CronJobCreate(
-                name=f"Workflow · {workflow} · {trigger}", schedule=expression, script=filename,
-                no_agent=True, deliver="local"), profile)
+                return _mutate_cron_for_profile(
+                    profile, "update_job", existing["id"], {"schedule": expression}
+                )
+            return _create_cron_job_sync(
+                CronJobCreate(
+                    name=f"Workflow · {workflow} · {trigger}",
+                    schedule=expression,
+                    script=filename,
+                    no_agent=True,
+                    deliver="local",
+                ),
+                profile,
+            )
     except (KeyError, ValueError) as exc:
         _fail(exc)
 
 
 @router.get("/{workflow}/scripts/{step_id}")
-def script_source(workflow: str, step_id: str, request: Request, profile: str | None = None):
+def script_source(
+    workflow: str, step_id: str, request: Request, profile: str | None = None
+):
     """Read only a file already referenced by a saved Script step in this profile."""
     if not _can_author_scripts(request):
         _refuse_script_author()
     store = _store(profile)
     try:
         document = store.definition(workflow)
-        step = next((node for node in document["scenario"]["steps"] if node["id"] == step_id), None)
-        if step is None or step["kind"] != "script" or "file" not in step.get("config", {}):
+        step = next(
+            (node for node in document["scenario"]["steps"] if node["id"] == step_id),
+            None,
+        )
+        if (
+            step is None
+            or step["kind"] != "script"
+            or "file" not in step.get("config", {})
+        ):
             raise KeyError(step_id)
         return import_script(store.root.parent, step["config"]["file"])
     except FileNotFoundError as exc:
-        raise HTTPException(404, "The script file is missing from this profile") from exc
+        raise HTTPException(
+            404, "The script file is missing from this profile"
+        ) from exc
     except (KeyError, ValueError) as exc:
         _fail(exc)

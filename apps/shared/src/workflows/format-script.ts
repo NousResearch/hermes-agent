@@ -14,7 +14,9 @@ export async function formatScript(language: ScriptLanguage, source: string): Pr
   }
 
   const [prettier, babel, estree] = await Promise.all([
-    import('prettier/standalone'), import('prettier/plugins/babel'), import('prettier/plugins/estree')
+    import('prettier/standalone'),
+    import('prettier/plugins/babel'),
+    import('prettier/plugins/estree')
   ])
   return prettier.format(source, { parser: 'babel', plugins: [babel, estree] })
 }

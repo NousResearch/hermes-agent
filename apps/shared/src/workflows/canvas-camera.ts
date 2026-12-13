@@ -5,7 +5,7 @@ import type { Position } from './model'
 
 type Viewport = { width: number; height: number }
 export type CanvasCamera = Position & { zoom: number }
-export const MIN_ZOOM = .05
+export const MIN_ZOOM = 0.05
 export const MAX_ZOOM = 2.5
 const EMPTY = { width: 0, height: 0 }
 const PAN_STEP = 64
@@ -13,13 +13,21 @@ const ZOOM_STEP = 1.2
 
 /** Fit actual node bounds around the middle of the viewport with room for the floating controls. */
 export function fitCamera(bounds: GraphBounds, size: Viewport): CanvasCamera {
-  const horizontal = Math.min(96, size.width * .18)
-  const vertical = Math.min(124, size.height * .22)
-  const zoom = Math.max(MIN_ZOOM, Math.min(1,
-    (size.width - horizontal) / Math.max(1, bounds.right - bounds.left),
-    (size.height - vertical) / Math.max(1, bounds.bottom - bounds.top)))
-  return { zoom, x: size.width / 2 - (bounds.left + bounds.right) / 2 * zoom,
-    y: size.height / 2 - (bounds.top + bounds.bottom) / 2 * zoom }
+  const horizontal = Math.min(96, size.width * 0.18)
+  const vertical = Math.min(124, size.height * 0.22)
+  const zoom = Math.max(
+    MIN_ZOOM,
+    Math.min(
+      1,
+      (size.width - horizontal) / Math.max(1, bounds.right - bounds.left),
+      (size.height - vertical) / Math.max(1, bounds.bottom - bounds.top)
+    )
+  )
+  return {
+    zoom,
+    x: size.width / 2 - ((bounds.left + bounds.right) / 2) * zoom,
+    y: size.height / 2 - ((bounds.top + bounds.bottom) / 2) * zoom
+  }
 }
 
 /** Keep the graph point under the anchor stationary when zoom changes. */
@@ -30,8 +38,10 @@ export function zoomCamera(camera: CanvasCamera, factor: number, anchor: Positio
 }
 
 const KEY_PAN: Record<string, Position> = {
-  ArrowLeft: { x: PAN_STEP, y: 0 }, ArrowRight: { x: -PAN_STEP, y: 0 },
-  ArrowUp: { x: 0, y: PAN_STEP }, ArrowDown: { x: 0, y: -PAN_STEP }
+  ArrowLeft: { x: PAN_STEP, y: 0 },
+  ArrowRight: { x: -PAN_STEP, y: 0 },
+  ArrowUp: { x: 0, y: PAN_STEP },
+  ArrowDown: { x: 0, y: -PAN_STEP }
 }
 
 /** Hold graph coordinates stable while panning, zooming, and resizing a canvas. */
@@ -48,7 +58,9 @@ export function useCanvasCamera(initial: GraphBounds, frameRevision: number, mea
   const center = { x: size.width / 2, y: size.height / 2 }
 
   useLayoutEffect(() => {
-    if (!measured || lastRevision.current === frameRevision) return
+    if (!measured || lastRevision.current === frameRevision) {
+      return
+    }
     lastRevision.current = frameRevision
     setFrame(initial)
     setOverride(undefined)
@@ -56,10 +68,14 @@ export function useCanvasCamera(initial: GraphBounds, frameRevision: number, mea
 
   useLayoutEffect(() => {
     const element = viewport.current
-    if (!element) return
+    if (!element) {
+      return
+    }
     const measure = () => setSize({ width: element.clientWidth, height: element.clientHeight })
     measure()
-    if (typeof ResizeObserver === 'undefined') return
+    if (typeof ResizeObserver === 'undefined') {
+      return
+    }
     const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
@@ -68,7 +84,9 @@ export function useCanvasCamera(initial: GraphBounds, frameRevision: number, mea
   const { x, y, zoom } = fitted
   useEffect(() => {
     const element = viewport.current
-    if (!element) return
+    if (!element) {
+      return
+    }
     const wheel = (event: WheelEvent) => {
       event.preventDefault()
       const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1
@@ -79,7 +97,8 @@ export function useCanvasCamera(initial: GraphBounds, frameRevision: number, mea
       const magnify = event.ctrlKey || event.metaKey
       setOverride(current => {
         const view = current ?? { x, y, zoom }
-        return magnify ? zoomCamera(view, Math.exp(-dy * .003), anchor)
+        return magnify
+          ? zoomCamera(view, Math.exp(-dy * 0.003), anchor)
           : { ...view, x: view.x - (event.shiftKey ? dx || dy : dx), y: view.y - (event.shiftKey ? 0 : dy) }
       })
     }
@@ -90,7 +109,9 @@ export function useCanvasCamera(initial: GraphBounds, frameRevision: number, mea
   /** Capture drags on empty canvas. A middle-button drag also pans over nodes. */
   function start(event: PointerEvent<HTMLDivElement>) {
     const overNode = (event.target as Element).closest('.workflows-node')
-    if (event.button !== 1 && (event.button !== 0 || overNode)) return
+    if (event.button !== 1 && (event.button !== 0 || overNode)) {
+      return
+    }
     event.preventDefault()
     event.currentTarget.focus({ preventScroll: true })
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -101,15 +122,21 @@ export function useCanvasCamera(initial: GraphBounds, frameRevision: number, mea
   /** Translate the view in screen pixels so dragging feels the same at any zoom. */
   function move(event: PointerEvent<HTMLDivElement>) {
     const state = gesture.current
-    if (!state || state.id !== event.pointerId) return
+    if (!state || state.id !== event.pointerId) {
+      return
+    }
     const dx = event.clientX - state.start.x
     const dy = event.clientY - state.start.y
-    if (dx || dy) setOverride({ ...state.base, x: state.base.x + dx, y: state.base.y + dy })
+    if (dx || dy) {
+      setOverride({ ...state.base, x: state.base.x + dx, y: state.base.y + dy })
+    }
   }
 
   /** Clear a finished or cancelled pointer gesture without changing graph positions. */
   function stop(event: PointerEvent<HTMLDivElement>) {
-    if (gesture.current?.id !== event.pointerId) return
+    if (gesture.current?.id !== event.pointerId) {
+      return
+    }
     gesture.current = null
     setPanning(false)
   }
@@ -127,17 +154,24 @@ export function useCanvasCamera(initial: GraphBounds, frameRevision: number, mea
 
   /** Navigate only when the viewport itself has focus, leaving step controls alone. */
   function key(event: KeyboardEvent<HTMLDivElement>, bounds: GraphBounds) {
-    if (event.currentTarget !== event.target) return
+    if (event.currentTarget !== event.target) {
+      return
+    }
     const pan = KEY_PAN[event.key]
     if (pan) {
       setOverride(current => {
         const view = current ?? fitted
         return { ...view, x: view.x + pan.x, y: view.y + pan.y }
       })
-    } else if (event.key === '0') fit(bounds)
-    else if (event.key === '+' || event.key === '=') magnify(1)
-    else if (event.key === '-') magnify(-1)
-    else return
+    } else if (event.key === '0') {
+      fit(bounds)
+    } else if (event.key === '+' || event.key === '=') {
+      magnify(1)
+    } else if (event.key === '-') {
+      magnify(-1)
+    } else {
+      return
+    }
     event.preventDefault()
   }
 

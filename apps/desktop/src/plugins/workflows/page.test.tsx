@@ -11,7 +11,10 @@ import { stubMenuDomApis } from '@/test/jsdom'
 import { WorkflowPage } from './page'
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }))
-vi.mock('@/api/client', async importOriginal => ({ ...(await importOriginal<typeof import('@/api/client')>()), hermesApi: request }))
+vi.mock('@/api/client', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/api/client')>()),
+  hermesApi: request
+}))
 
 stubMenuDomApis()
 
@@ -33,21 +36,37 @@ it('tests an unsaved graph through the selected approval, then saves it', async 
       return method === 'PUT' ? saved : saved ? [saved] : []
     }
     if (method === 'POST' && route.endsWith('/test-runs')) {
-      state = { id: 'run', status: 'waiting', source: 'test', definition: body.document, created: 1, payload: body.payload,
+      state = {
+        id: 'run',
+        status: 'waiting',
+        source: 'test',
+        definition: body.document,
+        created: 1,
+        payload: body.payload,
         test: { through: body.through, pins: body.pins },
-        nodes: { trigger: { status: 'done', parents: [], output: body.payload },
-          [body.through]: { status: 'approval', parents: ['trigger'] } } }
+        nodes: {
+          trigger: { status: 'done', parents: [], output: body.payload },
+          [body.through]: { status: 'approval', parents: ['trigger'] }
+        }
+      }
       return state
     }
     if (route.endsWith('/control')) {
       expect(body).toEqual({ action: 'approve', step: state!.definition.scenario.steps[1].id })
-      state = { ...state!, status: 'completed', nodes: { ...state!.nodes,
-        [body.step]: { status: 'done', output: { decision: 'approved' } } } }
+      state = {
+        ...state!,
+        status: 'completed',
+        nodes: { ...state!.nodes, [body.step]: { status: 'done', output: { decision: 'approved' } } }
+      }
       return state
     }
     return route.endsWith('/runs') ? (state ? [state] : []) : state
   })
-  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  const view = render(
+    <QueryClientProvider client={query}>
+      <WorkflowPage profile="career" connection="local" />
+    </QueryClientProvider>
+  )
   try {
     fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
     fireEvent.change(screen.getByLabelText('Workflow name'), { target: { value: 'Daily intake' } })
@@ -66,15 +85,22 @@ it('tests an unsaved graph through the selected approval, then saves it', async 
     await screen.findByText('Continue intake?')
     const draft = state!.definition
     const approval = draft.scenario.steps[1].id
-    expect(request).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'local', profile: 'career',
-      path: `/api/workflows/${draft.id}/test-runs?profile=career`,
-      body: { document: draft, payload: { kind: 'job' }, through: approval, pins: {} } }))
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectionId: 'local',
+        profile: 'career',
+        path: `/api/workflows/${draft.id}/test-runs?profile=career`,
+        body: { document: draft, payload: { kind: 'job' }, through: approval, pins: {} }
+      })
+    )
     expect(saved).toBeUndefined()
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
     await waitFor(() => expect(screen.getByText('completed', { exact: true, selector: 'strong' })).toBeTruthy())
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Saved workflows' }).textContent).toBe('Daily intake'))
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: 'Saved workflows' }).textContent).toBe('Daily intake')
+    )
     expect(saved?.scenario.edges).toEqual([{ source: 'trigger', target: approval, sourceHandle: 'out' }])
   } finally {
     view.unmount()
@@ -85,24 +111,43 @@ it('tests an unsaved graph through the selected approval, then saves it', async 
 it('offers captured upstream fields in If and Switch without selecting the run in history', async () => {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rule = { path: 'payload.old', op: 'eq' as const, value: true }
-  const graph: Workflow = { id: 'workflow', name: 'Example workflow', scenario: { version: 1, steps: [
-    { id: 'trigger', kind: 'trigger', config: {} },
-    { id: 'enrich', kind: 'script', config: { title: 'Enrich' } },
-    { id: 'filter', kind: 'if', config: { ...rule, title: 'Filter' } },
-    { id: 'route', kind: 'switch', config: { title: 'Route', cases: [{ ...rule, id: 'match' }] } }
-  ], edges: [
-    { source: 'trigger', target: 'enrich', sourceHandle: 'out' },
-    { source: 'enrich', target: 'filter', sourceHandle: 'out' },
-    { source: 'filter', target: 'route', sourceHandle: 'true' }
-  ] } }
-  const run: Run = { id: 'captured', status: 'completed', source: 'webhook', definition: graph, created: 1,
-    payload: { kind: 'job' }, nodes: { enrich: { status: 'done', output: { isApplication: true } } } }
+  const graph: Workflow = {
+    id: 'workflow',
+    name: 'Example workflow',
+    scenario: {
+      version: 1,
+      steps: [
+        { id: 'trigger', kind: 'trigger', config: {} },
+        { id: 'enrich', kind: 'script', config: { title: 'Enrich' } },
+        { id: 'filter', kind: 'if', config: { ...rule, title: 'Filter' } },
+        { id: 'route', kind: 'switch', config: { title: 'Route', cases: [{ ...rule, id: 'match' }] } }
+      ],
+      edges: [
+        { source: 'trigger', target: 'enrich', sourceHandle: 'out' },
+        { source: 'enrich', target: 'filter', sourceHandle: 'out' },
+        { source: 'filter', target: 'route', sourceHandle: 'true' }
+      ]
+    }
+  }
+  const run: Run = {
+    id: 'captured',
+    status: 'completed',
+    source: 'webhook',
+    definition: graph,
+    created: 1,
+    payload: { kind: 'job' },
+    nodes: { enrich: { status: 'done', output: { isApplication: true } } }
+  }
   request.mockImplementation(async ({ path }) => {
     const route = path.split('?')[0]
     if (route === '/api/workflows') return [graph]
     return route.endsWith(`/${run.id}`) ? run : [run]
   })
-  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  const view = render(
+    <QueryClientProvider client={query}>
+      <WorkflowPage profile="career" connection="local" />
+    </QueryClientProvider>
+  )
   try {
     await chooseOption('Saved workflows', 'Example workflow')
     fireEvent.click(screen.getByRole('button', { name: /Filter\s*If/i }))
@@ -129,12 +174,24 @@ it('offers captured upstream fields in If and Switch without selecting the run i
 
 it('offers keyboard undo and redo while leaving focused text fields to native editing', async () => {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const graph: Workflow = { id: 'layout', name: 'Layout workflow', scenario: { version: 1, steps: [
-    { id: 'trigger', kind: 'trigger', config: {}, position: { x: -120, y: 160 } },
-    { id: 'wait', kind: 'wait', config: { seconds: 1 }, position: { x: 440, y: 720 } }
-  ], edges: [{ source: 'trigger', target: 'wait', sourceHandle: 'out' }] } }
-  request.mockImplementation(async ({ path }) => path.split('?')[0] === '/api/workflows' ? [graph] : [])
-  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  const graph: Workflow = {
+    id: 'layout',
+    name: 'Layout workflow',
+    scenario: {
+      version: 1,
+      steps: [
+        { id: 'trigger', kind: 'trigger', config: {}, position: { x: -120, y: 160 } },
+        { id: 'wait', kind: 'wait', config: { seconds: 1 }, position: { x: 440, y: 720 } }
+      ],
+      edges: [{ source: 'trigger', target: 'wait', sourceHandle: 'out' }]
+    }
+  }
+  request.mockImplementation(async ({ path }) => (path.split('?')[0] === '/api/workflows' ? [graph] : []))
+  const view = render(
+    <QueryClientProvider client={query}>
+      <WorkflowPage profile="career" connection="local" />
+    </QueryClientProvider>
+  )
   try {
     await chooseOption('Saved workflows', 'Layout workflow')
     const canvas = screen.getByLabelText('Workflow canvas')
@@ -177,7 +234,11 @@ it('configures triggers from their nodes and starts a test at the requested entr
     if (route.includes('/schedule/')) return null
     return route.endsWith('/test-runs') ? { id: 'test-run' } : []
   })
-  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  const view = render(
+    <QueryClientProvider client={query}>
+      <WorkflowPage profile="career" connection="local" />
+    </QueryClientProvider>
+  )
   try {
     fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
     fireEvent.click(screen.getByRole('button', { name: 'Add Schedule trigger step' }))
@@ -188,46 +249,96 @@ it('configures triggers from their nodes and starts a test at the requested entr
     expect(screen.getByText('/p/career/webhooks/application-intake')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Schedule workflow' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(saved?.scenario.steps.map(step => step.kind)).toEqual(['trigger', 'schedule', 'webhook']))
+    await waitFor(() =>
+      expect(saved?.scenario.steps.map(step => step.kind)).toEqual(['trigger', 'schedule', 'webhook'])
+    )
     const webhook = saved!.scenario.steps[2]
     fireEvent.click(screen.getByRole('button', { name: 'Test workflow' }))
     await chooseOption('Start at', 'Webhook trigger')
     fireEvent.click(screen.getByRole('button', { name: 'Run workflow test' }))
-    await waitFor(() => expect(request).toHaveBeenCalledWith(expect.objectContaining({
-      path: `/api/workflows/${saved!.id}/test-runs?profile=career`,
-      body: expect.objectContaining({ trigger: webhook.id })
-    })))
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: `/api/workflows/${saved!.id}/test-runs?profile=career`,
+          body: expect.objectContaining({ trigger: webhook.id })
+        })
+      )
+    )
   } finally {
     view.unmount()
     query.clear()
   }
 })
 
-
 it('distinguishes the archived and cancelled items of a loop in run history', async () => {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const graph: Workflow = { id: 'intake', name: 'Intake', scenario: { version: 1, steps: [
-    { id: 'trigger', kind: 'trigger', config: {} },
-    { id: 'each', kind: 'loop', config: { path: 'payload.items' } },
-    { id: 'agent', kind: 'agent', config: { title: 'Check request', profile: 'career', prompt: 'Check this request' } },
-    { id: 'summary', kind: 'wait', config: { title: 'Publish summary', seconds: 1 } }
-  ], edges: [
-    { source: 'trigger', target: 'each', sourceHandle: 'out' },
-    { source: 'each', target: 'agent', sourceHandle: 'item' },
-    { source: 'each', target: 'summary', sourceHandle: 'done' }
-  ] } }
-  const run: Run = { id: 'cancelled-run', status: 'cancelled', source: 'manual', definition: graph, created: 1,
-    payload: {}, nodes: { agent: { status: 'cancelled', execution_outcome: 'completed_before_settlement',
-      iteration: 1, session_id: 'second-session', profile: 'career' } },
-    loops: { each: { iterations: [{ input: { item: 'First request', index: 0, count: 3 }, nodes: {
-      agent: { status: 'done', iteration: 0, session_id: 'first-session', profile: 'career', output: { response: 'First result' } }
-    } }] } } }
+  const graph: Workflow = {
+    id: 'intake',
+    name: 'Intake',
+    scenario: {
+      version: 1,
+      steps: [
+        { id: 'trigger', kind: 'trigger', config: {} },
+        { id: 'each', kind: 'loop', config: { path: 'payload.items' } },
+        {
+          id: 'agent',
+          kind: 'agent',
+          config: { title: 'Check request', profile: 'career', prompt: 'Check this request' }
+        },
+        { id: 'summary', kind: 'wait', config: { title: 'Publish summary', seconds: 1 } }
+      ],
+      edges: [
+        { source: 'trigger', target: 'each', sourceHandle: 'out' },
+        { source: 'each', target: 'agent', sourceHandle: 'item' },
+        { source: 'each', target: 'summary', sourceHandle: 'done' }
+      ]
+    }
+  }
+  const run: Run = {
+    id: 'cancelled-run',
+    status: 'cancelled',
+    source: 'manual',
+    definition: graph,
+    created: 1,
+    payload: {},
+    nodes: {
+      agent: {
+        status: 'cancelled',
+        execution_outcome: 'completed_before_settlement',
+        iteration: 1,
+        session_id: 'second-session',
+        profile: 'career'
+      }
+    },
+    loops: {
+      each: {
+        iterations: [
+          {
+            input: { item: 'First request', index: 0, count: 3 },
+            nodes: {
+              agent: {
+                status: 'done',
+                iteration: 0,
+                session_id: 'first-session',
+                profile: 'career',
+                output: { response: 'First result' }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
   request.mockImplementation(async ({ path }) => {
     const route = path.split('?')[0]
     if (route === '/api/workflows') return [graph]
     return route.endsWith(`/runs/${run.id}`) ? run : [run]
   })
-  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  const view = render(
+    <QueryClientProvider client={query}>
+      <WorkflowPage profile="career" connection="local" />
+    </QueryClientProvider>
+  )
   try {
     await chooseOption('Saved workflows', 'Intake')
     fireEvent.click(screen.getByRole('button', { name: 'Run history' }))
@@ -252,7 +363,11 @@ it('distinguishes the archived and cancelled items of a loop in run history', as
 it('adds an item loop and suggests array paths from the test payload', async () => {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   request.mockResolvedValue([])
-  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  const view = render(
+    <QueryClientProvider client={query}>
+      <WorkflowPage profile="career" connection="local" />
+    </QueryClientProvider>
+  )
   try {
     fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
     fireEvent.click(screen.getByRole('button', { name: 'Test workflow' }))
@@ -278,7 +393,11 @@ it('adds an item loop and suggests array paths from the test payload', async () 
 it('configures a bounded retry without an array and shows its completion ports', async () => {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   request.mockResolvedValue([])
-  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  const view = render(
+    <QueryClientProvider client={query}>
+      <WorkflowPage profile="career" connection="local" />
+    </QueryClientProvider>
+  )
   try {
     fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
     fireEvent.click(screen.getByRole('button', { name: 'Add Loop step' }))
@@ -310,13 +429,17 @@ it('formats the unsaved editor buffer and lets the user undo it without saving',
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   request.mockClear()
   request.mockResolvedValue([])
-  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  const view = render(
+    <QueryClientProvider client={query}>
+      <WorkflowPage profile="career" connection="local" />
+    </QueryClientProvider>
+  )
 
   // jsdom has no text geometry. CodeMirror measures the selection when format restores focus.
   const descriptors = Object.getOwnPropertyDescriptors(Range.prototype)
   Object.defineProperties(Range.prototype, {
     getClientRects: { configurable: true, value: () => [] },
-    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
   })
 
   try {
@@ -325,7 +448,8 @@ it('formats the unsaved editor buffer and lets the user undo it without saving',
     await chooseOption('Language', 'JavaScript')
     const input = await screen.findByLabelText('Script source')
     const editor = EditorView.findFromDOM(input.closest<HTMLElement>('.cm-editor')!)!
-    const replace = (insert: string) => act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert } }))
+    const replace = (insert: string) =>
+      act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert } }))
     const format = () => fireEvent.click(screen.getByRole('button', { name: 'Format code' }))
 
     replace('const x={a:1}')
@@ -351,15 +475,25 @@ it('formats the unsaved editor buffer and lets the user undo it without saving',
 it('expands the same script editor and restores the inspector on Escape', async () => {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   request.mockResolvedValue([])
-  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  const view = render(
+    <QueryClientProvider client={query}>
+      <WorkflowPage profile="career" connection="local" />
+    </QueryClientProvider>
+  )
   try {
     fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
     fireEvent.click(screen.getByRole('button', { name: 'Add Script step' }))
     const panel = screen.getByRole('dialog', { name: 'Script editor' }) as HTMLDialogElement
     const editor = await screen.findByLabelText('Script source')
-    panel.close = vi.fn(() => { panel.open = false })
-    panel.showModal = vi.fn(() => { panel.open = true })
-    panel.show = vi.fn(() => { panel.open = true })
+    panel.close = vi.fn(() => {
+      panel.open = false
+    })
+    panel.showModal = vi.fn(() => {
+      panel.open = true
+    })
+    panel.show = vi.fn(() => {
+      panel.open = true
+    })
     const expand = screen.getByRole('button', { name: 'Full-screen script editor' })
     fireEvent.click(expand)
     expect(panel.showModal).toHaveBeenCalledOnce()
@@ -380,22 +514,34 @@ it('expands the same script editor and restores the inspector on Escape', async 
 it('highlights a Markdown prompt and preserves edits across full screen and workflow undo', async () => {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   request.mockClear()
-  request.mockImplementation(async ({ method, body }) => method === 'PUT' ? body : [])
-  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  request.mockImplementation(async ({ method, body }) => (method === 'PUT' ? body : []))
+  const view = render(
+    <QueryClientProvider client={query}>
+      <WorkflowPage profile="career" connection="local" />
+    </QueryClientProvider>
+  )
   try {
     fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
     fireEvent.click(screen.getByRole('button', { name: 'Add Agent step' }))
     const panel = screen.getByRole<HTMLDialogElement>('dialog', { name: 'Prompt editor' })
-    panel.close = vi.fn(() => { panel.open = false })
-    panel.showModal = vi.fn(() => { panel.open = true })
-    panel.show = vi.fn(() => { panel.open = true })
+    panel.close = vi.fn(() => {
+      panel.open = false
+    })
+    panel.showModal = vi.fn(() => {
+      panel.open = true
+    })
+    panel.show = vi.fn(() => {
+      panel.open = true
+    })
 
     const prompt = '# Review jobs\n\nUse `score` and [the tracker](https://example.com).'
     const input = await screen.findByRole('textbox', { name: 'Prompt' })
     const editor = EditorView.findFromDOM(input.closest<HTMLElement>('.cm-editor')!)!
     fireEvent.click(screen.getByRole('button', { name: 'Full-screen prompt editor' }))
     expect(panel.showModal).toHaveBeenCalledOnce()
-    act(() => { editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: prompt } }) })
+    act(() => {
+      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: prompt } })
+    })
     await waitFor(() => expect(syntaxTree(editor.state).toString()).toContain('ATXHeading1'))
     expect(within(input).getByText('Review jobs', { exact: false, selector: 'span' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Exit full-screen prompt editor' }))
@@ -407,13 +553,20 @@ it('highlights a Markdown prompt and preserves edits across full screen and work
     fireEvent.click(screen.getByRole('button', { name: 'Redo' }))
     expect(screen.getByRole('textbox', { name: 'Prompt' }).textContent).toContain('Review jobs')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(request).toHaveBeenCalledWith(expect.objectContaining({
-      method: 'PUT',
-      body: expect.objectContaining({ scenario: expect.objectContaining({
-        steps: expect.arrayContaining([expect.objectContaining({ kind: 'agent',
-          config: expect.objectContaining({ prompt }) })]),
-      }) }),
-    })))
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: 'PUT',
+          body: expect.objectContaining({
+            scenario: expect.objectContaining({
+              steps: expect.arrayContaining([
+                expect.objectContaining({ kind: 'agent', config: expect.objectContaining({ prompt }) })
+              ])
+            })
+          })
+        })
+      )
+    )
   } finally {
     view.unmount()
     query.clear()
@@ -426,7 +579,14 @@ it('adds a trigger by click and a node by drag using only the current plugin cat
   request.mockImplementation(async ({ path, method, body }) => {
     if (path === '/api/workflows/blocks?profile=career') {
       return [
-        { block: 'mail:new', version: 2, kind: 'plugin_trigger', title: 'New email', icon: 'mail', fields: { subject: 'string' } },
+        {
+          block: 'mail:new',
+          version: 2,
+          kind: 'plugin_trigger',
+          title: 'New email',
+          icon: 'mail',
+          fields: { subject: 'string' }
+        },
         { block: 'mail:flag', version: 1, kind: 'plugin_action', title: 'Flag', fields: {} },
         { block: 'mail:check', version: 1, kind: 'plugin_condition', title: 'Has subject', fields: {} }
       ]
@@ -440,7 +600,11 @@ it('adds a trigger by click and a node by drag using only the current plugin cat
 
     return saved ? [saved] : []
   })
-  const view = render(<QueryClientProvider client={query}><WorkflowPage connection="local" profile="career" /></QueryClientProvider>)
+  const view = render(
+    <QueryClientProvider client={query}>
+      <WorkflowPage connection="local" profile="career" />
+    </QueryClientProvider>
+  )
 
   try {
     fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
@@ -454,17 +618,25 @@ it('adds a trigger by click and a node by drag using only the current plugin cat
 
     const canvas = screen.getByLabelText('Workflow canvas')
     const data = new Map<string, string>()
-    const dataTransfer = { setData: (key: string, value: string) => data.set(key, value),
-      getData: (key: string) => data.get(key) ?? '' }
+    const dataTransfer = {
+      setData: (key: string, value: string) => data.set(key, value),
+      getData: (key: string) => data.get(key) ?? ''
+    }
     fireEvent.dragStart(flag, { dataTransfer })
     fireEvent.drop(canvas, { dataTransfer, clientX: 210, clientY: 120 })
     fireEvent.drop(canvas, { dataTransfer: { getData: () => JSON.stringify(['mail:flag', 2, 'plugin_action']) } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(saved?.scenario.steps[1]).toMatchObject({
-      kind: 'plugin_trigger', config: { block: 'mail:new', version: 2, title: 'New email' }
-    }))
+    await waitFor(() =>
+      expect(saved?.scenario.steps[1]).toMatchObject({
+        kind: 'plugin_trigger',
+        config: { block: 'mail:new', version: 2, title: 'New email' }
+      })
+    )
     expect(saved?.scenario.steps).toHaveLength(3)
-    expect(saved?.scenario.steps[2]).toMatchObject({ kind: 'plugin_action', config: { block: 'mail:flag', version: 1 } })
+    expect(saved?.scenario.steps[2]).toMatchObject({
+      kind: 'plugin_action',
+      config: { block: 'mail:flag', version: 1 }
+    })
   } finally {
     view.unmount()
     query.clear()

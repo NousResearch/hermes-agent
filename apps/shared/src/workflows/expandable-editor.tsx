@@ -22,26 +22,49 @@ export function ExpandableEditor({ label, title, controls, action, children, foo
   /** Move the same editor into or out of the browser's modal layer. */
   function setFullScreen(next: boolean) {
     const panel = dialog.current
-    if (!panel) return
+    if (!panel) {
+      return
+    }
     panel.close()
-    if (next) panel.showModal()
-    else panel.show()
+    if (next) {
+      panel.showModal()
+    } else {
+      panel.show()
+    }
     setExpanded(next)
     toggle.current?.focus()
   }
 
-  return <dialog open ref={dialog} className="workflows-expandable-editor" aria-label={label}
-    onCancel={event => { event.preventDefault(); setFullScreen(false) }}
-    onKeyDown={event => {
-      if (expanded && event.key === 'Escape') event.stopPropagation()
-    }}>
-    <div className="workflows-actions workflows-editor-toolbar">
-      {expanded ? <h2>{title}</h2> : controls}
-      {action}
-      <Button ref={toggle} type="button" aria-label={expanded ? `Exit ${expandLabel.toLowerCase()}` : expandLabel}
-        onClick={() => setFullScreen(!expanded)}>{expanded ? 'Exit full screen' : 'Full screen'}</Button>
-    </div>
-    <div className="workflows-code">{children}</div>
-    {footer}
-  </dialog>
+  return (
+    <dialog
+      aria-label={label}
+      className="workflows-expandable-editor"
+      onCancel={event => {
+        event.preventDefault()
+        setFullScreen(false)
+      }}
+      onKeyDown={event => {
+        if (expanded && event.key === 'Escape') {
+          event.stopPropagation()
+        }
+      }}
+      open
+      ref={dialog}
+    >
+      <div className="workflows-actions workflows-editor-toolbar">
+        {expanded ? <h2>{title}</h2> : controls}
+        {action}
+        <Button
+          aria-label={expanded ? `Exit ${expandLabel.toLowerCase()}` : expandLabel}
+          onClick={() => setFullScreen(!expanded)}
+          ref={toggle}
+          type="button"
+        >
+          {expanded ? 'Exit full screen' : 'Full screen'}
+        </Button>
+      </div>
+      <div className="workflows-code">{children}</div>
+      {footer}
+    </dialog>
+  )
 }

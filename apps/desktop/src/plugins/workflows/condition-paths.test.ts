@@ -13,7 +13,11 @@ const definition: Workflow = { id: 'example', name: 'Example', scenario: { versi
 
 it('suggests paths a newly connected condition can read, including examples from a partial upstream test', () => {
   const run: Run = {
-    id: 'example-run', created: 1, status: 'completed', source: 'test', definition,
+    id: 'example-run',
+    created: 1,
+    status: 'completed',
+    source: 'test',
+    definition,
     payload: { captured: true },
     nodes: {
       trigger: { status: 'done', output: { captured: true } },
@@ -22,9 +26,18 @@ it('suggests paths a newly connected condition can read, including examples from
       unrelated: { status: 'done', output: { secret: 'not relevant' } }
     }
   }
-  const paths = conditionPaths(edges, 'condition', '{"sample":3}', { enrich: {
-    port: 'out', output: { matches: true, jobs: [{ name: 'Engineer', team: null }] }
-  } }, run)
+  const paths = conditionPaths(
+    edges,
+    'condition',
+    '{"sample":3}',
+    {
+      enrich: {
+        port: 'out',
+        output: { matches: true, jobs: [{ name: 'Engineer', team: null }] }
+      }
+    },
+    run
+  )
   expect(paths.get('payload.sample')).toBe('number')
   expect(paths.get('payload.captured')).toBe('boolean')
   expect(paths.get('inputs.enrich.matches')).toBe('boolean')
@@ -41,7 +54,10 @@ it('accepts in-progress payload editing and excludes the current step on a cycli
   const cycle = [...edges, { source: 'condition', target: 'normalize', sourceHandle: 'true' }]
   const pins = { condition: { port: 'true', output: { self: 1 } }, enrich: { port: 'out', output: { flag: false } } }
   expect([...conditionPaths(cycle, 'condition', '{', pins).keys()]).toEqual([
-    'inputs.enrich', 'outputs.enrich', 'inputs.enrich.flag', 'outputs.enrich.flag'
+    'inputs.enrich',
+    'outputs.enrich',
+    'inputs.enrich.flag',
+    'outputs.enrich.flag'
   ])
 })
 
@@ -51,8 +67,16 @@ it('suggests declared upstream plugin fields before the first run', () => {
     { id: 'unused', trigger: true, fields: { other: 'string' } }
   ] as const
 
-  const paths = conditionPaths([{ source: 'event', target: 'check', sourceHandle: 'out' }],
-    'check', '{}', {}, undefined, false, false, [...fields])
+  const paths = conditionPaths(
+    [{ source: 'event', target: 'check', sourceHandle: 'out' }],
+    'check',
+    '{}',
+    {},
+    undefined,
+    false,
+    false,
+    [...fields]
+  )
 
   expect(paths.get('payload.subject')).toBe('string')
   expect(paths.get('inputs.event.attachments')).toBe('array')

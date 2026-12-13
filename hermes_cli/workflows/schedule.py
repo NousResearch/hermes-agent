@@ -13,7 +13,9 @@ def launcher_name(workflow: str, trigger: str | None = None) -> str:
     """Keep one stable scheduler launcher for each workflow trigger."""
     if trigger is None:
         return f"hermes-workflow-{identifier(workflow)}.py"
-    key = hashlib.sha256(json_text([identifier(workflow), identifier(trigger)]).encode()).hexdigest()[:32]
+    key = hashlib.sha256(
+        json_text([identifier(workflow), identifier(trigger)]).encode()
+    ).hexdigest()[:32]
     return f"hermes-workflow-trigger-{key}.py"
 
 
@@ -26,11 +28,16 @@ def launcher_targets(home: Path) -> dict[str, dict]:
         targets[launcher_name(workflow)] = target
         for step in document["scenario"]["steps"]:
             if step["kind"] == "schedule":
-                targets[launcher_name(workflow, step["id"])] = {**target, "trigger": step["id"]}
+                targets[launcher_name(workflow, step["id"])] = {
+                    **target,
+                    "trigger": step["id"],
+                }
     return targets
 
 
-def prepare(home: Path, workflow: str, schedule: str, *, trigger: str | None = None) -> str:
+def prepare(
+    home: Path, workflow: str, schedule: str, *, trigger: str | None = None
+) -> str:
     """Validate the schedule and return the profile-local cron launcher filename.
 
     The same workflow can reuse its generated launcher across cron jobs.
@@ -45,20 +52,26 @@ def prepare(home: Path, workflow: str, schedule: str, *, trigger: str | None = N
     scripts.mkdir(mode=0o700, parents=True, exist_ok=True)
     filename = launcher_name(workflow, trigger)
     trigger_arg = f", trigger={trigger!r}" if trigger is not None else ""
-    body = ("# Hermes Workflows schedule entry point\n"
-            "from pathlib import Path\n"
-            "from hermes_cli.workflows.schedule import admit_scheduled\n"
-            f"admit_scheduled(Path(__file__).resolve().parent.parent, {workflow!r}{trigger_arg})\n")
+    body = (
+        "# Hermes Workflows schedule entry point\n"
+        "from pathlib import Path\n"
+        "from hermes_cli.workflows.schedule import admit_scheduled\n"
+        f"admit_scheduled(Path(__file__).resolve().parent.parent, {workflow!r}{trigger_arg})\n"
+    )
     path = scripts / filename
     if path.is_symlink():
-        raise ValueError(f"Existing script {filename} conflicts with this workflow schedule")
+        raise ValueError(
+            f"Existing script {filename} conflicts with this workflow schedule"
+        )
     try:
         existing = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         atomic_write_text(path, body, create_mode=0o600, fsync_dir=True)
     else:
         if existing != body:
-            raise ValueError(f"Existing script {filename} conflicts with this workflow schedule")
+            raise ValueError(
+                f"Existing script {filename} conflicts with this workflow schedule"
+            )
     return filename
 
 

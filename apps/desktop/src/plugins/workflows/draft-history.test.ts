@@ -1,10 +1,22 @@
 import { expect, it } from 'vitest'
 
-import { EMPTY_HISTORY, type DraftHistory, type EditOptions, reduceDraftHistory } from '@hermes/shared/workflows/draft-history'
+import {
+  EMPTY_HISTORY,
+  type DraftHistory,
+  type EditOptions,
+  reduceDraftHistory
+} from '@hermes/shared/workflows/draft-history'
 import type { Workflow } from '@hermes/shared/workflows/model'
 
-const original: Workflow = { id: 'graph', name: 'Graph', scenario: { version: 1, edges: [],
-  steps: [{ id: 'trigger', kind: 'trigger', config: {}, position: { x: 21, y: 27 } }] } }
+const original: Workflow = {
+  id: 'graph',
+  name: 'Graph',
+  scenario: {
+    version: 1,
+    edges: [],
+    steps: [{ id: 'trigger', kind: 'trigger', config: {}, position: { x: 21, y: 27 } }]
+  }
+}
 
 /** Open a fresh editor with a saved checkpoint. */
 function open(draft = original) {
@@ -17,10 +29,18 @@ function edit(state: DraftHistory, update: (draft: Workflow) => Workflow, option
 }
 
 it('restores Format as a single transaction and requests framing in both directions', () => {
-  const formatted = edit(open(), draft => ({ ...draft, scenario: { ...draft.scenario,
-    steps: [{ ...draft.scenario.steps[0], position: { x: 200, y: 200 } }] } }), { reframe: true })
-  const moved = edit(formatted, draft => ({ ...draft, scenario: { ...draft.scenario,
-    steps: [{ ...draft.scenario.steps[0], position: { x: 321, y: 401 } }] } }))
+  const formatted = edit(
+    open(),
+    draft => ({
+      ...draft,
+      scenario: { ...draft.scenario, steps: [{ ...draft.scenario.steps[0], position: { x: 200, y: 200 } }] }
+    }),
+    { reframe: true }
+  )
+  const moved = edit(formatted, draft => ({
+    ...draft,
+    scenario: { ...draft.scenario, steps: [{ ...draft.scenario.steps[0], position: { x: 321, y: 401 } }] }
+  }))
   const undoneMove = reduceDraftHistory(moved, { type: 'undo' })
   expect(undoneMove.draft).toBe(formatted.draft)
   expect(undoneMove.frameRevision).toBe(0)
@@ -49,10 +69,19 @@ it('tracks the acknowledged save and drops redo only when a real edit replaces i
 })
 
 it('groups bursts of typing and requests a new code buffer only when restoring different source', () => {
-  const withScript: Workflow = { ...original, scenario: { ...original.scenario,
-    steps: [{ id: 'script', kind: 'script', config: { language: 'python', source: 'print(1)' } }] } }
-  const code = (source: string) => (draft: Workflow): Workflow => ({ ...draft, scenario: { ...draft.scenario,
-    steps: [{ ...draft.scenario.steps[0], config: { language: 'python', source } }] } })
+  const withScript: Workflow = {
+    ...original,
+    scenario: {
+      ...original.scenario,
+      steps: [{ id: 'script', kind: 'script', config: { language: 'python', source: 'print(1)' } }]
+    }
+  }
+  const code =
+    (source: string) =>
+    (draft: Workflow): Workflow => ({
+      ...draft,
+      scenario: { ...draft.scenario, steps: [{ ...draft.scenario.steps[0], config: { language: 'python', source } }] }
+    })
   const first = edit(open(withScript), code('print(12)'), { group: 'script:source' }, 1000)
   const second = edit(first, code('print(123)'), { group: 'script:source' }, 1100)
   expect(second.past).toHaveLength(1)

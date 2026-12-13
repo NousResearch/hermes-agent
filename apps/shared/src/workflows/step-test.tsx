@@ -1,7 +1,6 @@
 import { useState } from 'react'
 
 import { useWorkflowHost } from './host'
-
 import { isTrigger, ports, type Run, type RunNode, type Step, stepInput, stepOutcome, type TestPin } from './model'
 
 interface StepTestProps {
@@ -35,7 +34,9 @@ export function StepTest({ step, run, pin, error: submitError, disabled, test, c
 
   /** Apply only valid fixture JSON and keep the draft available if parsing fails. */
   function apply() {
-    if (!editor) return
+    if (!editor) {
+      return
+    }
     try {
       changePin({ port: editor.port, output: JSON.parse(editor.text) })
     } catch {
@@ -46,55 +47,104 @@ export function StepTest({ step, run, pin, error: submitError, disabled, test, c
     setError('')
   }
 
-  return <section className="workflows-panel workflows-step-test" aria-label="Step testing">
-    <div className="workflows-actions workflows-section-heading">
-      <div className="workflows-actions">
-        {node && <small role="status">{stepOutcome(node)}</small>}
-        {pin && !node?.pinned && <small>Output pinned for tests</small>}
+  return (
+    <section aria-label="Step testing" className="workflows-panel workflows-step-test">
+      <div className="workflows-actions workflows-section-heading">
+        <div className="workflows-actions">
+          {node && <small role="status">{stepOutcome(node)}</small>}
+          {pin && !node?.pinned && <small>Output pinned for tests</small>}
+        </div>
+        <div className="workflows-actions">
+          {canPin && !editor && (
+            <Button disabled={disabled} onClick={edit} type="button">
+              {pin ? 'Edit pinned output' : 'Mock output'}
+            </Button>
+          )}
+          <Button disabled={disabled || Boolean(editor)} onClick={test} tone="primary" type="button">
+            Test through step
+          </Button>
+        </div>
       </div>
-      <div className="workflows-actions">
-        {canPin && !editor && <Button type="button" disabled={disabled} onClick={edit}>
-          {pin ? 'Edit pinned output' : 'Mock output'}
-        </Button>}
-        <Button tone="primary" type="button" disabled={disabled || Boolean(editor)}
-          onClick={test}>Test through step</Button>
-      </div>
-    </div>
-    {submitError && <p role="alert">{submitError}</p>}
-    {editor && <form className="workflows-pin-editor" onSubmit={event => { event.preventDefault(); apply() }}>
-      {handles.length > 1 && <div className="workflows-field"><span>Output handle</span>
-        <Select label="Output handle" value={editor.port} change={port => setEditor({ ...editor, port })}
-          options={handles.map(value => ({ value, label: value }))} />
-      </div>}
-      <label>Pinned output (JSON)
-        <Textarea rows={4} value={editor.text} spellCheck={false}
-          onChange={event => setEditor({ ...editor, text: event.target.value })} />
-      </label>
-      {error && <p role="alert">{error}</p>}
-      <div className="workflows-actions">
-        <Button tone="primary" type="submit">Pin output</Button>
-        <Button type="button" onClick={() => setEditor(undefined)}>Cancel editing</Button>
-        {pin && <Button type="button" onClick={() => { changePin(); setEditor(undefined) }}>Remove pin</Button>}
-      </div>
-    </form>}
-    {node && run && <StepData run={run} id={step.id} node={node} />}
-  </section>
+      {submitError && <p role="alert">{submitError}</p>}
+      {editor && (
+        <form
+          className="workflows-pin-editor"
+          onSubmit={event => {
+            event.preventDefault()
+            apply()
+          }}
+        >
+          {handles.length > 1 && (
+            <div className="workflows-field">
+              <span>Output handle</span>
+              <Select
+                change={port => setEditor({ ...editor, port })}
+                label="Output handle"
+                options={handles.map(value => ({ value, label: value }))}
+                value={editor.port}
+              />
+            </div>
+          )}
+          <label>
+            Pinned output (JSON)
+            <Textarea
+              onChange={event => setEditor({ ...editor, text: event.target.value })}
+              rows={4}
+              spellCheck={false}
+              value={editor.text}
+            />
+          </label>
+          {error && <p role="alert">{error}</p>}
+          <div className="workflows-actions">
+            <Button tone="primary" type="submit">
+              Pin output
+            </Button>
+            <Button onClick={() => setEditor(undefined)} type="button">
+              Cancel editing
+            </Button>
+            {pin && (
+              <Button
+                onClick={() => {
+                  changePin()
+                  setEditor(undefined)
+                }}
+                type="button"
+              >
+                Remove pin
+              </Button>
+            )}
+          </div>
+        </form>
+      )}
+      {node && run && <StepData id={step.id} node={node} run={run} />}
+    </section>
+  )
 }
 
 /** Render the recorded data envelope and outcome of a single step in a selected run. */
 function StepData({ run, id, node }: { run: Run; id: string; node: RunNode }) {
   const input = stepInput(run, id)
-  return <>
-    {node.error && <p className="workflows-step-error" role="alert">{node.error}</p>}
-    <div className="workflows-step-data">
-      <details open>
-        <summary>Output {node.port && <small>· {node.port}</small>}</summary>
-        {node.output !== undefined ? <pre>{JSON.stringify(node.output, null, 2)}</pre> : <small>No output recorded</small>}
-      </details>
-      <details>
-        <summary>Input</summary>
-        {input ? <pre>{JSON.stringify(input, null, 2)}</pre> : <small>No input recorded</small>}
-      </details>
-    </div>
-  </>
+  return (
+    <>
+      {node.error && (
+        <p className="workflows-step-error" role="alert">
+          {node.error}
+        </p>
+      )}
+      <div className="workflows-step-data">
+        <details open>
+          <summary>Output {node.port && <small>· {node.port}</small>}</summary>
+          {node.output !== undefined ? (
+            <pre>{JSON.stringify(node.output, null, 2)}</pre>
+          ) : (
+            <small>No output recorded</small>
+          )}
+        </details>
+        <details>
+          <summary>Input</summary>
+          {input ? <pre>{JSON.stringify(input, null, 2)}</pre> : <small>No input recorded</small>}
+        </details>
+      </div>
+    </>
+  )
 }

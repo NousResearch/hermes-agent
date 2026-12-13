@@ -39,29 +39,48 @@ function resolve(blocks: PluginBlock[], step: Step) {
 export function useBlockFields(steps: Step[]): BlockFields {
   const blocks = useContext(PluginBlocks)
 
-  return useMemo(() => steps.flatMap(step => {
-    const block = resolve(blocks, step)
+  return useMemo(
+    () =>
+      steps.flatMap(step => {
+        const block = resolve(blocks, step)
 
-    return block ? [{ id: step.id, trigger: step.kind === 'plugin_trigger', fields: block.fields }] : []
-  }), [blocks, steps])
+        return block ? [{ id: step.id, trigger: step.kind === 'plugin_trigger', fields: block.fields }] : []
+      }),
+    [blocks, steps]
+  )
 }
 
 export function BlockInspector({ step }: { step: Step }) {
   const block = resolve(useContext(PluginBlocks), step)
 
   if (!block) {
-    return <p role="alert">Unavailable block {step.config.block} v{step.config.version}. Enable a compatible plugin before running.</p>
+    return (
+      <p role="alert">
+        Unavailable block {step.config.block} v{step.config.version}. Enable a compatible plugin before running.
+      </p>
+    )
   }
 
-  return <>
-    <code>{block.block} v{block.version}</code>
-    <p>{block.description}</p>
-    {block.kind === 'plugin_trigger' && <p>Save this workflow, then select it in the plugin.</p>}
-    {Object.keys(block.fields).length > 0 && <details open>
-      <summary>Output fields</summary>
-      {Object.entries(block.fields).map(([name, type]) => <div key={name}>
-        <code>{block.kind === 'plugin_trigger' ? 'payload' : `outputs.${step.id}`}.{name}</code> · {type}
-      </div>)}
-    </details>}
-  </>
+  return (
+    <>
+      <code>
+        {block.block} v{block.version}
+      </code>
+      <p>{block.description}</p>
+      {block.kind === 'plugin_trigger' && <p>Save this workflow, then select it in the plugin.</p>}
+      {Object.keys(block.fields).length > 0 && (
+        <details open>
+          <summary>Output fields</summary>
+          {Object.entries(block.fields).map(([name, type]) => (
+            <div key={name}>
+              <code>
+                {block.kind === 'plugin_trigger' ? 'payload' : `outputs.${step.id}`}.{name}
+              </code>{' '}
+              · {type}
+            </div>
+          ))}
+        </details>
+      )}
+    </>
+  )
 }

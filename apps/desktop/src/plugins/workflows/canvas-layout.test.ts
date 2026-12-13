@@ -18,10 +18,18 @@ it('formats a chain with a branch and merge using meaningful left-to-right spaci
   const scenario: Workflow['scenario'] = {
     version: 1,
     steps: [step('merge'), step('alternate'), step('decision', 'if'), step('main'), step('trigger', 'trigger')],
-    edges: [edge('trigger', 'decision'), edge('decision', 'alternate', 'false'), edge('decision', 'main', 'true'),
-      edge('alternate', 'merge'), edge('main', 'merge')]
+    edges: [
+      edge('trigger', 'decision'),
+      edge('decision', 'alternate', 'false'),
+      edge('decision', 'main', 'true'),
+      edge('alternate', 'merge'),
+      edge('main', 'merge')
+    ]
   }
-  const widths = new Map([['decision', 240], ['alternate', MAX_NODE_WIDTH]])
+  const widths = new Map([
+    ['decision', 240],
+    ['alternate', MAX_NODE_WIDTH]
+  ])
   const result = formatScenario(scenario, widths)
   const at = (id: string) => result.steps.find(item => item.id === id)!.position!
   expect(at('trigger').x).toBeLessThan(at('decision').x)
@@ -49,13 +57,15 @@ it('keeps long or cyclic drafts separated and within savable coordinates', () =>
 })
 
 it('centers offset content on both axes and retains the point under the zoom anchor', () => {
-  const box = graphBounds([step('trigger', 'trigger'), { ...step('done'), position: { x: 2200, y: 420 } }],
-    new Map([['done', MAX_NODE_WIDTH]]))
+  const box = graphBounds(
+    [step('trigger', 'trigger'), { ...step('done'), position: { x: 2200, y: 420 } }],
+    new Map([['done', MAX_NODE_WIDTH]])
+  )
   expect(box.right).toBeGreaterThan(2200 + MAX_NODE_WIDTH)
   const view = fitCamera(box, { width: 920, height: 680 })
   expect(view.zoom).toBeLessThan(1)
-  expect((box.left + box.right) / 2 * view.zoom + view.x).toBeCloseTo(460)
-  expect((box.top + box.bottom) / 2 * view.zoom + view.y).toBeCloseTo(340)
+  expect(((box.left + box.right) / 2) * view.zoom + view.x).toBeCloseTo(460)
+  expect(((box.top + box.bottom) / 2) * view.zoom + view.y).toBeCloseTo(340)
   const anchor = { x: 310, y: 190 }
   const zoomed = zoomCamera(view, 1.4, anchor)
   expect((anchor.x - zoomed.x) / zoomed.zoom).toBeCloseTo((anchor.x - view.x) / view.zoom)
@@ -64,15 +74,23 @@ it('centers offset content on both axes and retains the point under the zoom anc
 
 it.each([
   { branch: 'true', bypass: 'false', side: -1 },
-  { branch: 'false', bypass: 'true', side: 1 },
+  { branch: 'false', bypass: 'true', side: 1 }
 ])('keeps the $branch branch clear of a wire that goes straight to the join', ({ branch, bypass, side }) => {
   const scenario: Workflow['scenario'] = {
     version: 1,
     steps: [step('join'), step('review', 'agent'), step('check'), step('decision', 'if'), step('trigger', 'trigger')],
-    edges: [edge('trigger', 'decision'), edge('decision', 'join', bypass), edge('decision', 'review', branch),
-      edge('review', 'check'), edge('check', 'join')]
+    edges: [
+      edge('trigger', 'decision'),
+      edge('decision', 'join', bypass),
+      edge('decision', 'review', branch),
+      edge('review', 'check'),
+      edge('check', 'join')
+    ]
   }
-  const widths = new Map([['review', MAX_NODE_WIDTH], ['check', MAX_NODE_WIDTH]])
+  const widths = new Map([
+    ['review', MAX_NODE_WIDTH],
+    ['check', MAX_NODE_WIDTH]
+  ])
   const result = formatScenario(scenario, widths)
   const at = (id: string) => result.steps.find(item => item.id === id)!.position!
   expect(at('decision').x).toBeLessThan(at('review').x)

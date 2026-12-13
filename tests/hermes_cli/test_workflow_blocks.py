@@ -1,4 +1,5 @@
 """Workflow extension contracts against a disposable profile and the real checkpoint store."""
+
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -14,12 +15,28 @@ from hermes_constants import get_hermes_home
 
 def graph(name="inbox"):
     def block(key, kind):
-        return {"id": key, "kind": "plugin_" + kind, "config": {"block": "mail:" + key, "version": 1}}
+        return {
+            "id": key,
+            "kind": "plugin_" + kind,
+            "config": {"block": "mail:" + key, "version": 1},
+        }
 
-    return {"name": "Inbox", "id": name, "scenario": {"version": 1, "steps": [
-        block("new", "trigger"), block("shipping", "condition"), block("track", "action")],
-        "edges": [{"source": "new", "target": "shipping"},
-                  {"source": "shipping", "sourceHandle": "true", "target": "track"}]}}
+    return {
+        "name": "Inbox",
+        "id": name,
+        "scenario": {
+            "version": 1,
+            "steps": [
+                block("new", "trigger"),
+                block("shipping", "condition"),
+                block("track", "action"),
+            ],
+            "edges": [
+                {"source": "new", "target": "shipping"},
+                {"source": "shipping", "sourceHandle": "true", "target": "track"},
+            ],
+        },
+    }
 
 
 @pytest.fixture
@@ -34,10 +51,26 @@ def inbox(monkeypatch):
         return {"tracked": True}
 
     handles = [
-        ctx.register_workflow_block("new", kind="trigger", title="New message", icon="mail", fields={"subject": "string"}),
-        ctx.register_workflow_block("shipping", kind="condition", title="Shipped",
-                                    handler=lambda data, origin: data["inputs"]["new"]["subject"] == "Shipped"),
-        ctx.register_workflow_block("track", kind="action", title="Track", fields={"tracked": "boolean"}, handler=track),
+        ctx.register_workflow_block(
+            "new",
+            kind="trigger",
+            title="New message",
+            icon="mail",
+            fields={"subject": "string"},
+        ),
+        ctx.register_workflow_block(
+            "shipping",
+            kind="condition",
+            title="Shipped",
+            handler=lambda data, origin: data["inputs"]["new"]["subject"] == "Shipped",
+        ),
+        ctx.register_workflow_block(
+            "track",
+            kind="action",
+            title="Track",
+            fields={"tracked": "boolean"},
+            handler=track,
+        ),
     ]
     store = Store(get_hermes_home())
     store.save(graph())
@@ -48,7 +81,9 @@ def inbox(monkeypatch):
 
 
 def send(ctx, subject="Shipped", workflow="inbox", delivery="account-1:message-1"):
-    return ctx.deliver_workflow_trigger("new", workflow=workflow, delivery=delivery, payload={"subject": subject})
+    return ctx.deliver_workflow_trigger(
+        "new", workflow=workflow, delivery=delivery, payload={"subject": subject}
+    )
 
 
 def test_catalog_and_durable_delivery_across_concurrent_retries(inbox):
@@ -83,8 +118,13 @@ def test_condition_false_and_untrusted_payload_cannot_change_origin(inbox):
     runner.advance(store.root.parent, run)
     assert store.read(run)["nodes"]["track"]["status"] == "skipped"
     assert calls == []
-    state = store.admit_test("inbox", None, {"subject": "Shipped", "source": "plugin_trigger:mail:new:1:inbox"},
-                             None, {})
+    state = store.admit_test(
+        "inbox",
+        None,
+        {"subject": "Shipped", "source": "plugin_trigger:mail:new:1:inbox"},
+        None,
+        {},
+    )
     runner.advance(store.root.parent, state["id"])
     assert calls[0][2]["source"] == "test"
     assert calls[0][2]["test"]
@@ -123,7 +163,9 @@ def test_profile_and_trigger_ownership(inbox, tmp_path, monkeypatch):
 def test_reject_invalid_registration_and_graph(inbox):
     ctx, _, _, _ = inbox
     with pytest.raises(ValueError, match="icon"):
-        ctx.register_workflow_block("bad", title="Bad", kind="trigger", icon="https://example.org/icon.svg")
+        ctx.register_workflow_block(
+            "bad", title="Bad", kind="trigger", icon="https://example.org/icon.svg"
+        )
     with pytest.raises(ValueError, match="Duplicate"):
         ctx.register_workflow_block("new", title="Duplicate", kind="trigger")
     with pytest.raises(ValueError, match="handler"):
@@ -147,7 +189,9 @@ def test_plugin_catalog_and_editor_follow_host_access(inbox, monkeypatch):
 
     client = TestClient(web_server.app, base_url="http://127.0.0.1")
     monkeypatch.setattr(web_server.app.state, "ui_surface", "dashboard", raising=False)
-    monkeypatch.setattr(web_server.app.state, "dashboard_workflows", True, raising=False)
+    monkeypatch.setattr(
+        web_server.app.state, "dashboard_workflows", True, raising=False
+    )
     assert client.get("/api/workflows/blocks").status_code == 401
     client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
     items = client.get("/api/workflows/blocks").json()
@@ -165,7 +209,12 @@ def test_invalid_action_output_and_nonboolean_condition_fail_the_run(inbox):
     ]:
         handles[index].dispose()
         handles[index] = ctx.register_workflow_block(
-            key, title=key, kind=kind, handler=lambda data, origin, value=output: value, fields=fields)
+            key,
+            title=key,
+            kind=kind,
+            handler=lambda data, origin, value=output: value,
+            fields=fields,
+        )
         run = send(ctx, delivery=key)
         runner.advance(store.root.parent, run)
         state = store.read(run)

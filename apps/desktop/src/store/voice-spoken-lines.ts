@@ -65,7 +65,13 @@ type VoiceSpokenTurns = Readonly<Record<string, VoiceSpokenTurn>>
 
 const MAX_TURNS = 200
 const MAX_LINES_PER_TURN = 24
+// A call the voice answers itself is all one turn (`VOICE_CALL_TURN`): a whole conversation, not a
+// turn's acknowledgements, so it keeps a real call's worth (300 exchanges) from its first line on.
+const MAX_LINES_PER_CALL = 600
 const MAX_LINE_CHARS = 400
+
+/** How many of a turn's newest lines are kept. */
+const lineCap = (turnKey: string) => (turnKey.endsWith(`::${VOICE_CALL_TURN}`) ? MAX_LINES_PER_CALL : MAX_LINES_PER_TURN)
 
 const EMPTY_LINES: readonly VoiceSpokenLine[] = Object.freeze([])
 
@@ -93,7 +99,7 @@ function writeStored(turns: VoiceSpokenTurns, added: ReadonlyArray<readonly [str
     unsaved = {}
   } catch {
     for (const [key, line] of added) {
-      unsaved[key] = [...(unsaved[key] ?? []), line].slice(-MAX_LINES_PER_TURN)
+      unsaved[key] = [...(unsaved[key] ?? []), line].slice(-lineCap(key))
     }
 
     // Bounded like storage: the newest turns only, while storage stays full.
@@ -113,7 +119,7 @@ function readTurns(): VoiceSpokenTurns {
     const missing = lines.filter(line => !saved.some(other => sameLine(other, line)))
 
     if (missing.length) {
-      const merged = [...saved, ...missing].sort((a, b) => a.at - b.at).slice(-MAX_LINES_PER_TURN)
+      const merged = [...saved, ...missing].sort((a, b) => a.at - b.at).slice(-lineCap(key))
       turns[key] = { at: Math.max(turns[key]?.at ?? 0, ...missing.map(line => line.at)), lines: merged }
     }
   }
@@ -207,7 +213,7 @@ export function recordVoiceSpokenLine(
     ...(speaker ? { speaker } : {}),
     text: clean
   }
-  const lines = [...voiceSpokenLinesFor(turns, turnId), line].slice(-MAX_LINES_PER_TURN)
+  const lines = [...voiceSpokenLinesFor(turns, turnId), line].slice(-lineCap(turnId))
   const next = withoutOldest({ ...turns, [turnId]: { at, lines } })
 
   $voiceSpokenLines.set(next)

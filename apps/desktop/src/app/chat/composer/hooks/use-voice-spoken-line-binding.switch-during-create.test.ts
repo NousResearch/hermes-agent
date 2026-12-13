@@ -51,3 +51,30 @@ it("a switch to chat B during the create's title write keeps the call's lines an
   expect(Object.keys(stored()).some(k => k.startsWith('chat-b'))).toBe(false)
   expect(submit).not.toHaveBeenCalled()
 })
+
+it('a request waiting for a create that made no chat stays out of another draft the user came back to', async () => {
+  const $chat = atom<null | string>(null)
+  let finish: () => void = () => undefined
+  const startChat = vi.fn(() => new Promise<null>(resolve => (finish = () => resolve(null))))
+  const { result } = renderHook(() => useVoiceSpokenLineBinding($chat, startChat))
+
+  result.current.beginSpokenLine()('Book me a table for two.', 'user')
+  const submit = vi.fn(() => undefined)
+  const handOff = result.current.submitFromVoice(submit)
+
+  // The user opens chat B, then starts a new blank draft; the create then makes no chat.
+  act(() => {
+    $sessionStates.set({ ...$sessionStates.get(), 'rt-b': createClientSessionState('chat-b') })
+    $chat.set('chat-b')
+  })
+  act(() => $chat.set(null))
+  await act(async () => {
+    finish()
+    await handOff
+  })
+
+  expect(submit).not.toHaveBeenCalled()
+  // Nor do the first draft's lines follow into the new one.
+  result.current.beginSpokenLine()('Hello again.', 'user')
+  expect(stored()).toEqual({})
+})

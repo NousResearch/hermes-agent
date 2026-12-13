@@ -116,3 +116,28 @@ def test_a_name_the_user_chose_stays_theirs_when_the_voice_chat_flag_follows(db,
 
     assert db.sessions.get_title_source("voice-chat-1") is TitleSource.USER
     assert "voice-chat-1" in _listed(holder)
+
+
+def test_the_voice_chat_clears_only_the_one_message_floor(db, holder):
+    _rename(holder, "voice-chat-1", {"title": "Owls", "voice_chat": True})
+
+    assert "voice-chat-1" in _listed(holder)
+    assert "voice-chat-1" not in {row["id"] for row in list_sessions_rich(holder, min_message_count=5)}
+
+
+def test_only_a_true_marker_lists_an_empty_chat(db, holder):
+    db.sessions.patch_model_config("voice-chat-1", {"_voice_chat": "yes"})
+
+    assert "voice-chat-1" not in _listed(holder)
+
+
+def test_a_refused_chosen_name_still_lists_the_voice_chat_under_its_cheap_name(db, holder):
+    create_session(holder, "other-chat", "desktop")
+    _rename(holder, "other-chat", {"title": "Taken name"})
+
+    with pytest.raises(ValueError, match="already in use"):  # the authority answers it admission_conflict
+        _rename(holder, "voice-chat-1", {"title": "Taken name"})
+    _rename(holder, "voice-chat-1", {"title": "Tell me about owls", "voice_chat": True}, request_id="r2")
+
+    assert db.sessions.get_title("voice-chat-1") == "Tell me about owls"
+    assert "voice-chat-1" in _listed(holder)

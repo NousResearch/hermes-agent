@@ -40,6 +40,24 @@ describe('voice chat title', () => {
     ])
   })
 
+  it('still marks and names the voice chat when the /new name is refused', async () => {
+    const requestGateway = vi.fn(async (_method: string, params: { title: string; voice_chat?: true }) => {
+      if (!params.voice_chat) {
+        throw new Error("Title 'Taken name' is already in use by session other")
+      }
+
+      return { title: params.title }
+    })
+    setNewSessionTitle('Taken name')
+
+    await applyNewSessionTitle('rt-1', 'stored-1', null, requestGateway as never, 'Tell me about owls')
+
+    expect(requestGateway.mock.calls.map(call => call[1])).toEqual([
+      { session_id: 'rt-1', title: 'Taken name' },
+      { session_id: 'rt-1', title: 'Tell me about owls', voice_chat: true }
+    ])
+  })
+
   it('leaves a chat a request created alone', async () => {
     const requestGateway = vi.fn()
 

@@ -128,7 +128,7 @@ export async function checkAlgolia({ appId, apiKey, indexName }, { docsUrl, algo
     },
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     body: JSON.stringify({
-      requests: QUERIES.map((query) => ({ indexName, query, facetFilters: ['tag:en'], hitsPerPage: 3, attributesToRetrieve: ['url'] })),
+      requests: QUERIES.map((query) => ({ indexName, query, hitsPerPage: 3, attributesToRetrieve: ['url'] })),
     }),
   });
   const body = await res.text();

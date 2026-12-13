@@ -59,13 +59,25 @@ async function checkFumadocs(page) {
   }
 }
 
-async function checkBrowser() {
+// The public URL can still serve the pinned Pages build during cutover or rollback.
+async function checkPages(page) {
+  for (const [prefix, query] of [['', 'install'], ['/zh-Hans', '安装']]) {
+    await page.goto(`${DOCS_URL}${prefix}/search/?q=${encodeURIComponent(query)}`);
+    await page.locator('form[role="search"]').locator('..').locator('ul > li > a').first().waitFor();
+    await page.locator('[data-search-full]:visible, [data-search]:visible').first().click();
+    await page.locator('.DocSearch-Input').fill(query);
+    await page.locator('.DocSearch-Hit').first().waitFor();
+    ok(`browser: Pages search page and dialog for "${query}"`);
+  }
+}
+
+async function checkBrowser(check) {
   const require = createRequire(path.join(process.env.PLAYWRIGHT_DIR || process.cwd(), 'noop.js'));
   const { chromium } = require('playwright');
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ userAgent: UA });
-    await checkFumadocs(page);
+    await check(page);
   } finally {
     await browser.close();
   }
@@ -73,21 +85,18 @@ async function checkBrowser() {
 
 async function probe() {
   const found = await readDeployedConfig(DOCS_URL);
-  if (found.error) {
-    fail(found.error);
-  } else if (found.config.indexName !== FUMADOCS_INDEX) {
-    fail(`Deployed search config does not use ${FUMADOCS_INDEX}`);
-  } else {
-    ok(found.note);
-    const { failures: algoliaFailures, notes, hitUrls } = await checkAlgolia(found.config, { docsUrl: DOCS_URL });
-    for (const note of notes) ok(note);
-    for (const failure of algoliaFailures) fail(failure);
-    const opened = await checkHitPagesOpen(hitUrls);
-    for (const note of opened.notes) ok(note);
-    for (const failure of opened.failures) fail(failure);
-  }
+  if (found.error) return fail(found.error);
+  const pages = found.config.indexName === 'hermes docs';
+  if (!pages && found.config.indexName !== FUMADOCS_INDEX) return fail('Unexpected deployed docs search index');
+  ok(found.note);
+  const { failures: algoliaFailures, notes, hitUrls } = await checkAlgolia(found.config, { docsUrl: DOCS_URL });
+  for (const note of notes) ok(note);
+  for (const failure of algoliaFailures) fail(failure);
+  const opened = await checkHitPagesOpen(hitUrls);
+  for (const note of opened.notes) ok(note);
+  for (const failure of opened.failures) fail(failure);
   if (!process.argv.includes('--no-browser')) {
-    await checkBrowser().catch((e) => fail(`browser check failed: ${e.message.split('\n')[0]}`));
+    await checkBrowser(pages ? checkPages : checkFumadocs).catch((e) => fail(`browser check failed: ${e.message.split('\n')[0]}`));
   }
 }
 

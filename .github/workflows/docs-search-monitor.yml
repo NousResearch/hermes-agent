@@ -5,8 +5,8 @@ name: Docs Search Monitor
 # Algolia search key, then Vercel access controls), because nothing ever
 # exercised the deployed site.
 #
-# The probe checks the deployed Fumadocs index and opens section links
-# after searching the page and dialog in both languages.
+# The public URL serves the pinned Pages site until traffic switches to
+# Fumadocs. Test the deployed index and both languages on either site.
 #
 # Runs every 6 hours and after every Deploy Site run. This workflow holds no
 # notification secrets: a failing probe turns the run red and records each
@@ -50,7 +50,7 @@ jobs:
           npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" playwright@1.62.1
           npx --prefix "$RUNNER_TEMP/pw" playwright install --with-deps chromium-headless-shell
 
-      - name: Check the Fumadocs Algolia index, search page and dialog
+      - name: Check the deployed Algolia index, search page and dialog
         timeout-minutes: 9
         env:
           PLAYWRIGHT_DIR: ${{ runner.temp }}/pw

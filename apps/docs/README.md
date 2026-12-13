@@ -87,7 +87,9 @@ filter. Run `npm run search:sync -- --dry-run` to build the index without
 contacting Algolia. The pinned Pages site retains its own DocSearch setup.
 
 Run `node scripts/check-live-search.mjs` to check the deployed index, both
-search interfaces and section links in English and Simplified Chinese. Set
+search interfaces and section links in English and Simplified Chinese.
+When the public URL serves the pinned Pages build, the monitor checks that
+site's search page and DocSearch dialog instead. Set
 `PLAYWRIGHT_DIR` to the directory with Playwright and Chromium. To check a
 preview, set `DOCS_URL` to its `/docs` URL. Use `--no-browser` for API checks only.
 

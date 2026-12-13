@@ -23,7 +23,7 @@ import { Globe, Loader2, Plus, RefreshCw, SearchIcon } from '@/lib/icons'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId, setConnectionsRegistry } from '@/store/connections'
 import { refreshFleetRoster } from '@/store/fleet-roster'
-import { $machineVersions, refreshMachineVersions, updateAllPlan } from '@/store/machine-versions'
+import { $machineVersions, recheckAfterUpdate, refreshMachineVersions, updateAllPlan } from '@/store/machine-versions'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -33,8 +33,12 @@ import { useCloudRegistryWiring } from './cloud-machines-panel'
 import { ConnectionEditorFields } from './connection-editor'
 import { type ConnectionKindMeta, ConnectionRow, ConnectionsEmpty } from './connection-row'
 import { disconnectSavedConnection } from './disconnect-connection'
-import { machineUpdatePlanLine, notifyMachineUpdateResults } from './machine-version'
-import { useMachineVersionCopy } from './machine-version-copy'
+import {
+  machineUpdatePlanLine,
+  notifyMachineUpdateResults,
+  notifyNothingToUpdate
+} from './machine-version'
+import { machinePlanCopy, useMachineVersionCopy } from './machine-version-copy'
 import { SettingsPageHeaderActions } from './page-header-slot'
 import { SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'
 import { SettingsAddRow, SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
@@ -278,7 +282,7 @@ export function ConnectionsRegistrySection({
   compose
 }: ConnectionsRegistrySectionProps = {}) {
   const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const s = t.settings.connections
   const pages = useSettingsPagesCopy()
   const versionCopy = useMachineVersionCopy()
@@ -593,11 +597,12 @@ export function ConnectionsRegistrySection({
     // Each machine is asked for its version right before the dialog draws, so the plan is what
     // each backend says now, not what it said when the page opened.
     setUpdatingAll(true)
-    await refreshMachineVersions().finally(() => setUpdatingAll(false))
+    await refreshMachineVersions({ interactive: true }).finally(() => setUpdatingAll(false))
     const plan = updateAllPlan(registry?.connections ?? [], $machineVersions.get())
+    const planCopy = machinePlanCopy(locale, redesign, s)
 
     if (plan.run.length === 0) {
-      notify({ title: s.updateAll, message: versionCopy.updateAllNothing })
+      notifyNothingToUpdate(plan, planCopy, s.updateAll)
 
       return
     }
@@ -609,7 +614,7 @@ export function ConnectionsRegistrySection({
       destructive: true,
       details: plan.rows.map(({ connection, version }) => ({
         label: connection.label,
-        value: machineUpdatePlanLine(version, versionCopy)
+        value: machineUpdatePlanLine(version, planCopy)
       })),
       title: redesign ? versionCopy.updateAllTitle : s.updateAllConfirmTitle
     })
@@ -626,12 +631,13 @@ export function ConnectionsRegistrySection({
       })
 
       notifyMachineUpdateResults(results, s)
+      recheckAfterUpdate(plan.run)
     } catch (err) {
       notifyError(err, s.updateAllFailed)
     } finally {
       setUpdatingAll(false)
     }
-  }, [bridge, redesign, registry?.connections, s, t.common.cancel, versionCopy])
+  }, [bridge, locale, redesign, registry?.connections, s, t.common.cancel, versionCopy])
 
   const sortedConnections = useMemo(
     () => sortConnectionsForDisplay(registry?.connections ?? []),

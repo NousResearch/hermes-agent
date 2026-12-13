@@ -1,6 +1,7 @@
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { DesktopRegistryConnection } from '@/global'
+import type { DesktopRegistryConnection, DesktopUpdateStatus } from '@/global'
 import type { BackendUpdateCheckResponse } from '@/types/hermes'
 
 const checkHermesUpdate = vi.fn<(force: boolean, owner?: { connectionId: null | string }) => Promise<unknown>>()
@@ -15,7 +16,10 @@ const {
   machineVersionFrom,
   PROBE_ATTEMPTS,
   probeMachineVersion,
-  refreshMachineVersion
+  refreshMachineVersion,
+  startMachineVersionWatch,
+  stopMachineVersionWatch,
+  updateAllPlan
 } = await import('./machine-versions')
 
 const { mapBackendCheck } = await import('./updates-backend-check')
@@ -52,7 +56,10 @@ beforeEach(() => {
   $connectionsRegistry.set(null)
 })
 
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  stopMachineVersionWatch()
+  vi.useRealTimers()
+})
 
 describe('each machine reports its own version', () => {
   it('names both ends of a waiting update, and never calls a move back or a held release behind', () => {
@@ -120,5 +127,47 @@ describe('each machine reports its own version', () => {
     })
 
     expect($machinesBehind.get()).toEqual([{ current: '1.0.2', id: 'cloudy', label: 'cloudy', target: '1.0.3' }])
+  })
+
+  it('this device is behind when the app’s own updater says so, though its bundled backend cannot self-update', async () => {
+    const local = row('local', { kind: 'local', url: undefined })
+    const clientStatus = atom<DesktopUpdateStatus | null>({ behind: 2, supported: true, updateAvailable: true })
+
+    $connectionsRegistry.set({ connections: [local], launchMode: 'primary', primary: 'local', version: 2 } as never)
+    checkHermesUpdate.mockResolvedValue(check({ behind: null, can_apply: false, current_version: '1.0.2' }))
+    startMachineVersionWatch({ backendStatus: atom<DesktopUpdateStatus | null>(null), clientStatus })
+    await refreshMachineVersion(local, { sleep: noSleep })
+
+    expect($machineVersions.get().local).toMatchObject({ behind: true, current: '1.0.2', updatable: true })
+    expect(updateAllPlan([local], $machineVersions.get()).run).toEqual([local])
+  })
+
+  it('an answer for where a row led before an edit is never that row’s, and a removed row’s answer goes', async () => {
+    const before = row('studio', { url: 'http://old.lan:9119' })
+    const after = row('studio', { url: 'http://new.lan:9119' })
+    let finishOld: (value: unknown) => void = () => undefined
+    const registry = (connections: DesktopRegistryConnection[]) =>
+      ({ connections, launchMode: 'primary', primary: 'local', version: 2 }) as never
+
+    checkHermesUpdate.mockImplementationOnce(() => new Promise(resolve => (finishOld = resolve)))
+    checkHermesUpdate.mockResolvedValue(check())
+    $connectionsRegistry.set(registry([before]))
+    const old = refreshMachineVersion(before, { sleep: noSleep })
+
+    // The row is edited to lead elsewhere while the old machine's answer is still on its way.
+    $connectionsRegistry.set(registry([after]))
+    finishOld(BEHIND)
+    await old
+    expect($machineVersions.get().studio).toEqual({ state: 'checking' })
+
+    await refreshMachineVersion(after, { sleep: noSleep })
+    expect($machineVersions.get().studio).toMatchObject({ behind: false, current: '1.0.3' })
+
+    startMachineVersionWatch({
+      backendStatus: atom<DesktopUpdateStatus | null>(null),
+      clientStatus: atom<DesktopUpdateStatus | null>(null)
+    })
+    $connectionsRegistry.set(registry([row('cloudy')]))
+    expect($machineVersions.get()).not.toHaveProperty('studio')
   })
 })

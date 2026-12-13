@@ -18,7 +18,11 @@ export const arSettings = {
     connections: {
       updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',
       updateAllConfirmDesc: 'يُحدَّث Hermes ويُعاد تشغيله على كل واحد من هذه. تتوقف الأدوار الجارية حتى يعود.',
-      updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته'
+      updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته',
+      updateUpToDate: 'محدّث',
+      updateAvailableShort: 'يتوفر تحديث',
+      updateAllNothing: 'كل النسخ محدّثة.',
+      updateAllUnknown: 'تعذّر التحقق، فيبقى كما هو'
     },
     memoryLayers: arMemoryLayers,
     personalities: arPersonalities,

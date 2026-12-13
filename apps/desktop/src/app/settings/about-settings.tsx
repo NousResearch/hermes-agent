@@ -1,3 +1,4 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type ReactElement, useEffect, useState } from 'react'
 
@@ -35,6 +36,7 @@ import {
 } from '@/store/updates'
 import { packagedUpdateChannel, sourceUpdateChannel, sourceUpdateTrack } from '@/store/updates-channel'
 
+import { useWindowMachineId } from './machine-version'
 import { MachineVersionsGroup } from './machine-version-rows'
 import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import {
@@ -164,10 +166,11 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
   const showDetails = Boolean(
     version && hasVersionDetailRows(version, { channel: Boolean(track), showVersions: false })
   )
-  // One row per saved machine, each with the version its own backend reports. A surface with no
-  // saved machines (an older main, the served webapp) keeps the window's single machine row.
+  // The window's own machine keeps its live row (with its Check for updates) in the Version card;
+  // every other saved machine gets one row with the version its own backend reports.
   const registry = useStore($connectionsRegistry)
-  const machines = registry?.connections.length ? registry.connections : null
+  const windowMachine = useWindowMachineId() ?? (remote ? null : LOCAL_CONNECTION_ID)
+  const others = registry?.connections.filter(connection => connection.id !== windowMachine) ?? []
 
   return (
     <SettingsContent>
@@ -177,8 +180,8 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
         <SettingsGroup id={settingElementId(SETTING_IDS.about.updates)} title={pages.version}>
           <SettingsCard>
             <AppVersionRow clientOwned={clientOwned} separateGateway={showBackend} version={version} />
-            {!machines && showBackend && <GatewayVersionRow version={version} />}
-            {!machines && !remote && <LocalAgentVersionRow version={version} />}
+            {showBackend && <GatewayVersionRow version={version} />}
+            {!remote && <LocalAgentVersionRow version={version} />}
             {!clientOwned && <UpdateChannelRow />}
             {showBackend && (
               <UpdateChannelRow
@@ -189,7 +192,7 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
             {!clientOwned && <PrestageUpdatesRow />}
           </SettingsCard>
         </SettingsGroup>
-        {machines && <MachineVersionsGroup connections={machines} />}
+        {others.length > 0 && <MachineVersionsGroup connections={others} />}
         {showDetails && version && (
           <SettingsDisclosure description={pages.about.detailsDesc} title={t.settings.sections.advanced}>
             <VersionDetails showVersions={false} target={detailsTarget} version={version} />

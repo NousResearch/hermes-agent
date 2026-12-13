@@ -1,4 +1,4 @@
-import { type BundledLocale, useI18n } from '@/i18n'
+import { type BundledLocale, type Locale, type Translations, useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 
 /** Copy for each machine's Hermes version (Settings ▸ Machines rows, About & Updates, the updates
@@ -273,4 +273,30 @@ export const machineVersionCopy = redesignCopy('machineVersions', COPY)
 
 export function useMachineVersionCopy(): MachineVersionCopy {
   return machineVersionCopy(useI18n().locale)
+}
+
+/** The words a bulk update's plan and its toasts use. The redesign says "machine"; the classic
+ *  shell keeps its own catalog's "instance" wording, so its Update all is just as informed. */
+export type MachinePlanCopy = Pick<
+  MachineVersionCopy,
+  'cloudManaged' | 'updateAllNothing' | 'updateAllUnknown' | 'updateAvailable' | 'upToDate' | 'version'
+>
+
+export function machinePlanCopy(
+  locale: Locale,
+  redesign: boolean,
+  s: Translations['settings']['connections']
+): MachinePlanCopy {
+  if (redesign) {
+    return machineVersionCopy(locale)
+  }
+
+  return {
+    cloudManaged: s.updateSkippedCloud,
+    updateAllNothing: s.updateAllNothing,
+    updateAllUnknown: s.updateAllUnknown,
+    updateAvailable: s.updateAvailableShort,
+    upToDate: s.updateUpToDate,
+    version: version => `v${version}`
+  }
 }

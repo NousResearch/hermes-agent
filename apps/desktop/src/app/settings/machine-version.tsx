@@ -10,14 +10,21 @@ import { confirm } from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { $machineVersions, type MachineVersion, refreshMachineVersion } from '@/store/machine-versions'
+import {
+  $machineVersions,
+  type MachineVersion,
+  recheckAfterUpdate,
+  refreshMachineVersion,
+  uncheckedMachines,
+  type UpdateAllPlan
+} from '@/store/machine-versions'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { openUpdateOverlayFor } from '@/store/updates'
 
 import { connectionTargetKey } from '../../../electron/connection-target'
 
-import { type MachineVersionCopy, useMachineVersionCopy } from './machine-version-copy'
+import { type MachinePlanCopy, type MachineVersionCopy, useMachineVersionCopy } from './machine-version-copy'
 import { Pill } from './primitives'
 
 /** "v1.0.3", "v1.0.3 · Updated by Hermes Cloud", or the honest checking/unknown state. */
@@ -47,7 +54,7 @@ export function machineUpdateBadge(version: MachineVersion | undefined, copy: Ma
 }
 
 /** current → target for a confirm row, or what Update all does with a machine that is not behind. */
-export function machineUpdatePlanLine(version: MachineVersion | undefined, copy: MachineVersionCopy): string {
+export function machineUpdatePlanLine(version: MachineVersion | undefined, copy: MachinePlanCopy): string {
   if (version?.state !== 'known') {
     return copy.updateAllUnknown
   }
@@ -67,6 +74,20 @@ export function machineUpdatePlanLine(version: MachineVersion | undefined, copy:
   return version.current && version.target
     ? `${copy.version(version.current)} → ${copy.version(version.target)}`
     : copy.updateAvailable
+}
+
+/** Update all found nothing to run: say so only when every machine answered; otherwise name each
+ *  one it could not check, since an unchecked machine may well be behind. */
+export function notifyNothingToUpdate(plan: UpdateAllPlan, copy: MachinePlanCopy, title: string): void {
+  const unchecked = uncheckedMachines(plan)
+
+  if (unchecked.length === 0) {
+    notify({ title, message: copy.updateAllNothing })
+  }
+
+  for (const connection of unchecked) {
+    notify({ title: connection.label, message: copy.updateAllUnknown })
+  }
 }
 
 /** Every update-all row as its own toast, so one dead machine does not hide the others. */
@@ -100,18 +121,22 @@ export function windowMachineId(): null | string {
   return $activeConnectionId.get() ?? windowPrimaryRowId($connectionsRegistry.get(), $primaryGatewayRoute.get())
 }
 
-/** The saved name of the machine this window is on, for copy that names it. */
-export function useWindowMachineLabel(): null | string {
+/** The saved row this window is on, kept current as the window moves. */
+export function useWindowMachineId(): null | string {
   const registry = useStore($connectionsRegistry)
   const route = useStore($primaryGatewayRoute)
   const active = useStore($activeConnectionId)
-  const id = active ?? windowPrimaryRowId(registry, route)
+
+  return active ?? windowPrimaryRowId(registry, route)
+}
+
+/** The saved name of the machine this window is on, for copy that names it. */
+export function useWindowMachineLabel(): null | string {
+  const registry = useStore($connectionsRegistry)
+  const id = useWindowMachineId()
 
   return registry?.connections.find(row => row.id === id)?.label ?? null
 }
-
-// A machine restarts after its update; ask it again once it has had time to come back.
-const RECHECK_AFTER_UPDATE_MS = 45_000
 
 /**
  * Update one machine. The window's own machine goes through the updates window, which already
@@ -137,12 +162,15 @@ export async function updateMachine(
     return
   }
 
+  // The confirm names what the machine says now (asked even when no socket holds it open).
+  const fresh = await refreshMachineVersion(row, { interactive: true })
+
   const confirmed = await confirm({
     cancelLabel,
     confirmLabel: copy.update,
     description: copy.confirmDesc,
     destructive: true,
-    details: [{ label: row.label, value: machineUpdatePlanLine(version, copy) }],
+    details: [{ label: row.label, value: machineUpdatePlanLine(fresh.state === 'known' ? fresh : version, copy) }],
     title: copy.confirmTitle(row.label)
   })
 
@@ -158,7 +186,7 @@ export async function updateMachine(
     notifyError(error, copy.failed)
   }
 
-  globalThis.setTimeout(() => void refreshMachineVersion(row, { force: true }), RECHECK_AFTER_UPDATE_MS)
+  recheckAfterUpdate([row])
 }
 
 /** A row's waiting update: its badge and, when the app may update that machine, its Update action. */

@@ -837,9 +837,11 @@ describe('applyEverythingUpdate', () => {
 
     await applyEverythingUpdate()
 
-    expect(updateAllMock).toHaveBeenCalledTimes(1)
-    const options = updateAllMock.mock.calls[0]?.[0] as { excludeIds: string[] }
-    expect(options.excludeIds).toContain('local')
+    // Each machine is dispatched on its own, as soon as its version check lands.
+    expect(updateAllMock).toHaveBeenCalled()
+    for (const [options] of updateAllMock.mock.calls) {
+      expect((options as { excludeIds: string[] }).excludeIds).toContain('local')
+    }
   })
 
   it('local mode with a multi-connection registry: fans out and updates the client, no active-backend leg', async () => {

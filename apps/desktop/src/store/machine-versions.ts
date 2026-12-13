@@ -9,12 +9,13 @@
  */
 
 import { isHermesCloudUrl } from '@hermes/shared'
-import { computed, map } from 'nanostores'
+import { computed, map, type ReadableAtom } from 'nanostores'
 
 import { checkHermesUpdate } from '@/api/system'
 import type { DesktopRegistryConnection, DesktopUpdateStatus } from '@/global'
 import { shortVersion } from '@/lib/version-label'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $connectionSockets, type ConnectionSocketState } from '@/store/connection-sockets'
 import { mapBackendCheck } from '@/store/updates-backend-check'
 
 import { cloudMachineLink } from '../../electron/cloud-machines-types'
@@ -42,7 +43,7 @@ export type MachineVersion =
 
 export type KnownMachineVersion = Extract<MachineVersion, { state: 'known' }>
 
-export const $machineVersions = map<Record<string, MachineVersion>>({})
+export const $machineVersions = map<Partial<Record<string, MachineVersion>>>({})
 
 /** A Hermes Cloud machine, by its saved row: Cloud owns its updates. */
 export function isCloudMachineRow(
@@ -70,12 +71,35 @@ export function machineVersionFrom(status: DesktopUpdateStatus, cloud: boolean):
   }
 }
 
+/** This device's row updates through the app's own updater (main's Update all runs it for a `local`
+ *  row, never its backend's self-update: a bundled backend reports it cannot update itself), so once
+ *  that updater answers, whether the row is behind and updatable is its answer; the version the row
+ *  names stays its backend's. An app with no working updater keeps the backend's own answer. */
+export function withClientUpdater(version: MachineVersion, client: DesktopUpdateStatus | null): MachineVersion {
+  if (version.state !== 'known' || !client || client.supported === false) {
+    return version
+  }
+
+  const updater = machineVersionFrom(client, false)
+
+  // The updater names the app's release, not the agent version this row shows.
+  return { ...version, behind: updater.behind, checked: updater.checked, target: null, updatable: true }
+}
+
 export const PROBE_ATTEMPTS = 3
 const PROBE_BACKOFF_MS = 800
+/** A probe the user waits on reaches a cold machine once, bounded, so one dead box cannot stall it. */
+export const INTERACTIVE_PROBE_TIMEOUT_MS = 8_000
 
-interface ProbeOptions {
+export interface ProbeOptions {
   attempts?: number
   force?: boolean
+  /** The user is waiting on this answer (Update all, a machine's Update): it may dial a machine no
+   *  socket holds open. Every other probe is background contact (`passive`): main answers it only
+   *  from a backend already warm, never opening an SSH tunnel, a remote dashboard or a local child,
+   *  so a cold machine reads `unknown` until it is opened or the user asks. A Hermes Cloud machine
+   *  is asked passively either way. */
+  interactive?: boolean
   sleep?: (ms: number) => Promise<void>
 }
 
@@ -85,15 +109,19 @@ const wait = (ms: number) => new Promise<void>(resolve => globalThis.setTimeout(
 export async function probeMachineVersion(
   connectionId: string,
   cloud: boolean,
-  { attempts = PROBE_ATTEMPTS, force = false, sleep = wait }: ProbeOptions = {}
+  { attempts, force = false, interactive = false, sleep = wait }: ProbeOptions = {}
 ): Promise<MachineVersion> {
-  for (let attempt = 1; attempt <= attempts; attempt++) {
+  const tries = attempts ?? (interactive ? 1 : PROBE_ATTEMPTS)
+  // A Hermes Cloud machine is never updated from here, so even a click must not wake it to ask.
+  const contact = interactive ? { passive: cloud, timeoutMs: INTERACTIVE_PROBE_TIMEOUT_MS } : { passive: true }
+
+  for (let attempt = 1; attempt <= tries; attempt++) {
     try {
-      const response = await checkHermesUpdate(force, { connectionId, profile: null })
+      const response = await checkHermesUpdate(force, { connectionId, profile: null }, contact)
 
       return machineVersionFrom(mapBackendCheck(response), cloud)
     } catch {
-      if (attempt < attempts) {
+      if (attempt < tries) {
         await sleep(PROBE_BACKOFF_MS * attempt)
       }
     }
@@ -102,29 +130,78 @@ export async function probeMachineVersion(
   return { state: 'unknown' }
 }
 
-// One generation per machine: a slower, older probe never overwrites a newer one's answer.
-const generations = new Map<string, number>()
+interface Probe {
+  /** A slower, older probe never overwrites a newer one's answer. */
+  generation: number
+  settled: Promise<unknown>
+  target: string
+}
+
+const probes = new Map<string, Probe>()
+// Where each stored answer came from: an answer for the address a row led to before an edit is
+// not that row's answer.
+const answeredTargets = new Map<string, string>()
+let clientUpdater: ReadableAtom<DesktopUpdateStatus | null> | null = null
+
+/** The row with this id still leads where it did when its probe started (no registry: nothing moved). */
+function stillLeadsTo(id: string, target: string): boolean {
+  const registry = $connectionsRegistry.get()
+  const row = registry?.connections.find(connection => connection.id === id)
+
+  return registry ? row !== undefined && connectionTargetKey(row) === target : true
+}
+
+function publish(row: DesktopRegistryConnection, result: MachineVersion, target: string, interactive: boolean) {
+  const stored = $machineVersions.get()[row.id]
+
+  // A background probe that could not reach a cold machine does not erase what it said when asked.
+  if (!interactive && result.state === 'unknown' && stored?.state === 'known' && answeredTargets.get(row.id) === target) {
+    return
+  }
+
+  answeredTargets.set(row.id, target)
+  $machineVersions.setKey(row.id, row.kind === 'local' ? withClientUpdater(result, clientUpdater?.get() ?? null) : result)
+}
 
 /** Re-probe one machine (after its update, or on the user's ask). */
 export async function refreshMachineVersion(
   row: DesktopRegistryConnection,
   options: ProbeOptions = {}
 ): Promise<MachineVersion> {
-  const generation = (generations.get(row.id) ?? 0) + 1
+  const target = connectionTargetKey(row)
+  const previous = probes.get(row.id)
+  const generation = (previous?.generation ?? 0) + 1
 
-  generations.set(row.id, generation)
-
-  if (!$machineVersions.get()[row.id]) {
+  if (!$machineVersions.get()[row.id] || answeredTargets.get(row.id) !== target) {
     $machineVersions.setKey(row.id, { state: 'checking' })
   }
 
-  const result = await probeMachineVersion(row.id, isCloudMachineRow(row), options)
+  // A request still out for where this row led before would coalesce with this one (same connection
+  // and path) and answer for the old machine: let it land first.
+  const probe = () => probeMachineVersion(row.id, isCloudMachineRow(row), options)
+  const pending = previous && previous.target !== target ? previous.settled.then(probe) : probe()
 
-  if (generations.get(row.id) === generation) {
-    $machineVersions.setKey(row.id, result)
+  probes.set(row.id, { generation, settled: pending.catch(() => undefined), target })
+  const result = await pending
+
+  if (probes.get(row.id)?.generation === generation && stillLeadsTo(row.id, target)) {
+    publish(row, result, target, Boolean(options.interactive))
   }
 
   return result
+}
+
+// A machine restarts after its update; ask it again once it has had time to come back.
+const RECHECK_AFTER_UPDATE_MS = 45_000
+
+/** Ask each updated machine for its version again once it is back, so its badge does not go stale.
+ *  The user started the update, so the re-check may reach a machine no socket holds open. */
+export function recheckAfterUpdate(rows: readonly DesktopRegistryConnection[]): void {
+  globalThis.setTimeout(() => {
+    for (const row of rows) {
+      void refreshMachineVersion(row, { force: true, interactive: true })
+    }
+  }, RECHECK_AFTER_UPDATE_MS)
 }
 
 /** Probe every saved machine at once; each lands on its own. */
@@ -137,31 +214,93 @@ export function refreshMachineVersions(options: ProbeOptions = {}): Promise<Mach
 const registryShape = (rows: readonly DesktopRegistryConnection[]) =>
   rows.map(row => `${row.id}=${connectionTargetKey(row)}`).join('|')
 
-let watchUnsub: (() => void) | null = null
+/** A removed machine's answer (and its probe) goes with it. */
+function forgetRemovedMachines(rows: readonly DesktopRegistryConnection[]): void {
+  const kept = new Set(rows.map(row => row.id))
 
-/** Probe the fleet whenever the saved machines (or where one leads) change. Idempotent. */
-export function startMachineVersionWatch(): void {
-  if (watchUnsub) {
+  for (const id of Object.keys($machineVersions.get())) {
+    if (!kept.has(id)) {
+      $machineVersions.setKey(id, undefined)
+      probes.delete(id)
+      answeredTargets.delete(id)
+    }
+  }
+}
+
+/** The app's updater answered again: this device's row follows it. */
+function followClientUpdater(client: DesktopUpdateStatus | null): void {
+  for (const row of $connectionsRegistry.get()?.connections ?? []) {
+    const version = $machineVersions.get()[row.id]
+
+    if (row.kind === 'local' && version?.state === 'known') {
+      $machineVersions.setKey(row.id, withClientUpdater(version, client))
+    }
+  }
+}
+
+/** A socket to a machine just opened, so it is warm: a background probe can now get its answer. */
+function probeOpenedMachines(next: Readonly<Record<string, ConnectionSocketState>>, previous: Readonly<Record<string, ConnectionSocketState>>) {
+  for (const row of $connectionsRegistry.get()?.connections ?? []) {
+    if (next[row.id] === 'open' && previous[row.id] !== 'open' && $machineVersions.get()[row.id]?.state !== 'known') {
+      void refreshMachineVersion(row)
+    }
+  }
+}
+
+export interface MachineVersionWatchSources {
+  /** The window's own backend's update check: its version moving means an update of it finished. */
+  backendStatus: ReadableAtom<DesktopUpdateStatus | null>
+  /** The app's own updater, which updates this device's row. */
+  clientStatus: ReadableAtom<DesktopUpdateStatus | null>
+}
+
+let watchUnsubs: (() => void)[] = []
+
+/** Probe the fleet whenever the saved machines (or where one leads) change, and again after an
+ *  update finishes or a machine's socket opens. Idempotent. */
+export function startMachineVersionWatch({ backendStatus, clientStatus }: MachineVersionWatchSources): void {
+  if (watchUnsubs.length) {
     return
   }
 
   let lastShape: string | undefined
+  let lastBackendVersion = backendStatus.get()?.currentVersion
+  let lastSockets = $connectionSockets.get()
 
-  watchUnsub = $connectionsRegistry.subscribe(registry => {
-    const shape = registry ? registryShape(registry.connections) : undefined
+  clientUpdater = clientStatus
+  watchUnsubs = [
+    $connectionsRegistry.subscribe(registry => {
+      const shape = registry ? registryShape(registry.connections) : undefined
 
-    if (!registry || shape === lastShape) {
-      return
-    }
+      if (!registry || shape === lastShape) {
+        return
+      }
 
-    lastShape = shape
-    void refreshMachineVersions()
-  })
+      lastShape = shape
+      forgetRemovedMachines(registry.connections)
+      void refreshMachineVersions()
+    }),
+    clientStatus.listen(followClientUpdater),
+    backendStatus.listen(status => {
+      const version = status?.currentVersion
+
+      if (version && lastBackendVersion && version !== lastBackendVersion) {
+        void refreshMachineVersions()
+      }
+
+      lastBackendVersion = version ?? lastBackendVersion
+    }),
+    $connectionSockets.listen(sockets => {
+      probeOpenedMachines(sockets, lastSockets)
+      lastSockets = sockets
+    })
+  ]
 }
 
 export function stopMachineVersionWatch(): void {
-  watchUnsub?.()
-  watchUnsub = null
+  watchUnsubs.forEach(unsub => unsub())
+  watchUnsubs = []
+  clientUpdater = null
 }
 
 export interface MachineBehind {
@@ -194,7 +333,7 @@ export interface UpdateAllPlan {
  *  one rule Settings' Update all and the updates window's "update everything" both follow. */
 export function updateAllPlan(
   connections: readonly DesktopRegistryConnection[],
-  versions: Readonly<Record<string, MachineVersion>>
+  versions: Readonly<Partial<Record<string, MachineVersion>>>
 ): UpdateAllPlan {
   const rows = connections.map(connection => ({ connection, version: versions[connection.id] }))
 
@@ -206,4 +345,14 @@ export function updateAllPlan(
         : []
     )
   }
+}
+
+/** The machines a bulk update could not check, and so leaves as they are (never a Hermes Cloud
+ *  one: Cloud updates it). An empty run with any of these is not "everything is up to date". */
+export function uncheckedMachines(plan: UpdateAllPlan): DesktopRegistryConnection[] {
+  return plan.rows.flatMap(({ connection, version }) =>
+    !isCloudMachineRow(connection) && (version?.state !== 'known' || (!version.checked && !version.cloud))
+      ? [connection]
+      : []
+  )
 }

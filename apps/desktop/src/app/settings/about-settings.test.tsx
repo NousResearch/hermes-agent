@@ -6,6 +6,7 @@ import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersi
 import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { notifyError } from '@/store/notifications'
 import type * as SessionStore from '@/store/session'
 import { $connection } from '@/store/session'
@@ -393,6 +394,25 @@ describe('AboutSettings', (): void => {
         expect(checkBackendUpdates).toHaveBeenCalledWith({ force: true })
       })
       expect(checkUpdates).not.toHaveBeenCalled()
+    })
+
+    it('keeps the window’s own machine on its live row (with its own check) beside the other saved machines', () => {
+      $connection.set({ ...connection('remote'), connectionId: 'homelab' })
+      $connectionsRegistry.set({
+        connections: [
+          { id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false },
+          { id: 'homelab', kind: 'remote', label: 'Homelab', tokenPreview: null, tokenSet: true, url: 'http://homelab:9119' }
+        ],
+        primary: 'local',
+        version: 2
+      } as never)
+      render(<AboutSettings />)
+
+      expect(screen.getAllByRole('button', { name: pages.about.checkForUpdates })).toHaveLength(1)
+      const others = screen.getByRole('heading', { name: 'Machines' }).closest('section')!
+      expect(within(others).getByText('This device')).toBeTruthy()
+      expect(within(others).queryByText('Homelab')).toBeNull()
+      $connectionsRegistry.set(null)
     })
 
     it('surfaces backend version and track in the redesign Machine row without misreporting target release as installed version', (): void => {

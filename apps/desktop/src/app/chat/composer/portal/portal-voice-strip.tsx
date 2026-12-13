@@ -172,7 +172,12 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
         {label}
       </span>
       <VoiceSpeechFailureNotice />
-      <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={conversation.muted ? c.unmuteMic : c.muteMic} placement="control">
+      <Tip
+        delayDuration={PORTAL_TIP_DELAY}
+        hoverable
+        label={conversation.muted ? c.unmuteMic : c.muteMic}
+        placement="control"
+      >
         <Button
           aria-label={conversation.muted ? c.unmuteMic : c.muteMic}
           aria-pressed={conversation.muted}

@@ -81,12 +81,7 @@ function captureActiveEditorSelection(): (() => void) | null {
     if (savedRange && editor.contains(savedRange.anchorNode) && editor.contains(savedRange.focusNode)) {
       window
         .getSelection()
-        ?.setBaseAndExtent(
-          savedRange.anchorNode,
-          savedRange.anchorOffset,
-          savedRange.focusNode,
-          savedRange.focusOffset
-        )
+        ?.setBaseAndExtent(savedRange.anchorNode, savedRange.anchorOffset, savedRange.focusNode, savedRange.focusOffset)
     }
   }
 }
@@ -379,9 +374,7 @@ export function ComposerCompactControlsTrigger({
             role="img"
           />
         )}
-        {summary.effortLabel && (
-          <span className="shrink-0 text-(--ui-text-tertiary)">· {summary.effortLabel}</span>
-        )}
+        {summary.effortLabel && <span className="shrink-0 text-(--ui-text-tertiary)">· {summary.effortLabel}</span>}
         {summary.projectLabel && (
           <span className="min-w-0 shrink truncate text-(--ui-text-tertiary)">· {summary.projectLabel}</span>
         )}
@@ -592,9 +585,7 @@ export function ComposerCompactControlsSheet({
             className="flex items-center justify-between gap-3 border-b border-(--ui-stroke-tertiary) py-1"
             data-slot="composer-controls-row"
           >
-            <span className="shrink-0 text-xs font-medium text-(--ui-text-secondary)">
-              {t.settings.sections.model}
-            </span>
+            <span className="shrink-0 text-xs font-medium text-(--ui-text-secondary)">{t.settings.sections.model}</span>
             <ModelPill disabled={disabled} model={model} />
           </div>
 

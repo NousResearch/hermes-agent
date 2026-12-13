@@ -8,6 +8,7 @@ import { hydrateFromSnapshot, startUiPreferencesSync } from '@/lib/ui-preference
 import { ErrorBoundary, RootErrorBoundary } from './error-boundary'
 
 const CURRENT_LOOKUP_ERROR = new Error('useClientLookup: Index 6 out of bounds (length: 2)')
+const KEYED_LOOKUP_ERROR = new Error('useClientLookup: Key "1796620381.4338062-26-assistant" not found')
 const RELOAD_WINDOW = { name: 'Reload window', role: 'button' } as const
 
 function makeBomb(box: { error: Error | null }) {
@@ -37,6 +38,7 @@ describe('ErrorBoundary assistant-ui lookup recovery', () => {
   })
   it.each([
     ['the current useClientLookup error', CURRENT_LOOKUP_ERROR],
+    ['the keyed useClientLookup missing-key error', KEYED_LOOKUP_ERROR],
     ['the legacy tapClientLookup error', new Error('tapClientLookup: Index 6 out of bounds (length: 2)')],
     ['the legacy tapClientResource error', new Error('tapClientResource: Index 6 out of bounds (length: 2)')]
   ])('recovers the production root composition without StrictMode after %s clears', (_label, error) => {
@@ -79,9 +81,12 @@ describe('ErrorBoundary assistant-ui lookup recovery', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('stops retrying a persistent lookup error after the recovery budget is exhausted', () => {
+  it.each([
+    ['out-of-bounds', CURRENT_LOOKUP_ERROR],
+    ['missing-key', KEYED_LOOKUP_ERROR]
+  ])('stops retrying a persistent %s lookup error after the recovery budget is exhausted', (_label, error) => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const box: { error: Error | null } = { error: CURRENT_LOOKUP_ERROR }
+    const box: { error: Error | null } = { error }
     const Bomb = makeBomb(box)
 
     render(
@@ -202,7 +207,7 @@ describe('ErrorBoundary assistant-ui lookup recovery', () => {
 
   it.each([
     ['a differently cased classifier near-miss', new Error('UseClientLookup: Index 6 out of bounds (length: 2)')],
-    ['a non-bounds lookup error', new Error('useClientLookup: Key "missing" not found')],
+    ['an unrelated lookup error', new Error('useClientLookup: Unexpected null row')],
     ['an unrelated render error', new Error('some unrelated application error')]
   ])('does not auto-recover %s at root', (_label, error) => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)

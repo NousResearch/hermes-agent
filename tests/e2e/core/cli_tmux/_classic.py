@@ -49,8 +49,8 @@ from tests.fixtures.child_env import hermes_child_env
 def require_tmux() -> None:
     """Skip without tmux, except in the CI E2E lane, where a skip is green over zero coverage.
 
-    The release/dispatch ``e2e`` job (``.github/workflows/tests.yml``) sets
-    ``HERMES_E2E_REQUIRE_TUI=1`` and GitHub sets ``CI``; under both, a missing tmux fails.
+    The CI E2E lane sets ``HERMES_E2E_REQUIRE_TUI=1`` (``scripts/run_tests.sh`` passes it
+    through) and CI sets ``CI``; under both, a missing tmux fails.
     """
     if shutil.which("tmux") is not None:
         return

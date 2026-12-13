@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Scan a PR's added lines for critical supply-chain indicators and unbounded PyPI deps.
 
-Run by two steps of ``.github/workflows/repo-guards.yml`` on pull requests, with the PR's base
-and head commits in ``_HERMES_PR_BASE_SHA`` and ``_HERMES_PR_HEAD_SHA``. Each subcommand appends ``found=true|false`` to
+Run through ``scripts/ci/local_step.sh`` (``just check-repo-guards``, two steps) for pull
+requests, with the PR's base and head commits in ``_HERMES_PR_BASE_SHA`` and ``_HERMES_PR_HEAD_SHA``. Each subcommand appends ``found=true|false`` to
 ``$GITHUB_OUTPUT`` and, on a finding, writes the report that
 ``scripts/ci/review_status.py emit`` publishes:
 

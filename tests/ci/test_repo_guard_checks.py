@@ -1,6 +1,7 @@
-"""The repository guards in scripts/ci, run as their workflow steps run them, on temp git repos.
+"""The repository guards in scripts/ci, run as their retired-workflow steps ran them, on temp git repos.
 
-Each guard is a step of .github/workflows/repo-guards.yml: it reads the checkout, prints its
+Each guard ran as a step of the retired repo-guards lane and runs locally through
+scripts/ci/local_step.sh (`just check-repo-guards`): it reads the checkout, prints its
 verdict, exits non-zero to fail the step, and publishes a review_status line that the live PR
 comment (scripts/ci/live_comment.py) parses.
 """

@@ -2,8 +2,9 @@
 /**
  * Keep ONE tracking issue in step with the latest automatic Canary release run.
  *
- * Run by .github/workflows/stable-release.yml (`track-canary-red`) after every
- * Canary release run (and manually via .github/workflows/install-e2e-red.yml
+ * Historically run by the retired stable-release workflow's `track-canary-red`
+ * job after every Canary release run (and manually via the retired
+ * install-e2e-red workflow
  * for dry-run preview/replay). A red run (any gating job failed, was cancelled,
  * or timed out) opens the issue labelled `install-e2e-red`, or rewrites the
  * body of the one already open, so the issue always names the CURRENT red jobs
@@ -23,7 +24,7 @@ import { parseArgs } from 'node:util';
 export const LABEL = 'install-e2e-red';
 const RED = new Set(['failure', 'cancelled', 'timed_out', 'startup_failure']);
 const DIAGNOSTIC_PREFIX = 'Build diagnostic ';
-// stable-release.yml's track-canary-red job reports on its run; its own failure is not the release's.
+// the retired stable-release lane's track-canary-red job reported on its run; its own failure is not the release's.
 const TRACKER_JOB = 'Update the install-e2e-red tracker';
 const MAX_ROWS = 60;
 

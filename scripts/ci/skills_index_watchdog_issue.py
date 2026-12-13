@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open or update the watchdog issue for a failed probe in skills-index-freshness.yml.
+"""Open or update the watchdog issue for a failed skills-index freshness probe.
 
 Each watchdog owns a title prefix. When an open issue already carries that prefix, the script
 appends a comment instead of opening a new issue each tick, so a stuck probe does not spam the

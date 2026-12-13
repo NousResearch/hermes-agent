@@ -2,7 +2,7 @@
 """Find plugin-catalog entries whose repository is gone or whose pinned commit no longer exists.
 
 An entry like that can no longer be installed: ``hermes plugins install`` clones the repo and checks
-out the pin. The weekly ``catalog-dead-repos.yml`` workflow delists them (deletes the entry file,
+out the pin. The retired weekly dead-repos workflow delisted them (deletes the entry file,
 per plugin-catalog/README.md; never ``removed.yaml``, which is the security blocklist) in one PR.
 
 Only a definitive answer counts. GitHub repos are looked up in GraphQL batches, and a miss is

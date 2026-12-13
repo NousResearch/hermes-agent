@@ -10,9 +10,9 @@ profile-archive and blob-size guards that CI runs in workflows of their own.
     python scripts/check --install-hook [pre-commit|pre-push]   # run it automatically
     python scripts/check --uninstall-hook
 
-CI runs the same command (``.github/workflows/lint.yml``), so a green local run means a green
-lint lane. Hooks are skippable (``--no-verify``); CI is not. The code-health part honours the
-``ENFORCEMENT`` switch in ``scripts/code_health/config.py`` (blocking / advisory / off).
+The Woodpecker gate runs the same command (``.woodpecker/gate.yaml``), so a green local run
+means a green CI lane. Hooks are skippable (``--no-verify``); CI is not. The code-health part
+honours the ``ENFORCEMENT`` switch in ``scripts/code_health/config.py`` (blocking/advisory/off).
 """
 
 from __future__ import annotations
@@ -98,8 +98,8 @@ exit $status
 """,
 }
 
-# name -> argv (relative to the repo root); mirrors the blocking steps in lint.yml, plus the
-# unconditional guards CI runs as steps of repo-guards.yml (case collisions, lazy_deps imports,
+# name -> argv (relative to the repo root); the unconditional CI guards inherited from the
+# retired Actions lint and repo-guards lanes (case collisions, lazy_deps imports,
 # profile archives, blob size, /tmp literals, Bash shebangs, AGENTS.md sizes).
 _GUARDS = {
     "footguns": ["scripts/check-windows-footguns.py", "--all"],
@@ -123,7 +123,7 @@ _GUARDS = {
     "backend-imports": ["scripts/ci/check_backend_imports.py"],
 }
 # Guards that judge a diff, not a tree: they get the same base/head as the ratchet
-# (the blob-size step of repo-guards.yml).
+# (the former Actions blob-size step, inherited into this map).
 _DIFF_GUARDS = {"blob-size": ["scripts/ci/check_blob_size.py"]}
 _CHECKS = (*_GUARDS, *_DIFF_GUARDS, "ruff", "health")
 

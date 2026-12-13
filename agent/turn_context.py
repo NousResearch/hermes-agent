@@ -1646,6 +1646,7 @@ def build_api_messages(
         # Strip length-continuation marks; some transports keep underscore keys.
         api_msg.pop("_length_continuation_fragment", None)
         api_msg.pop("_length_continuation_nudge", None)
+        api_msg.pop("_length_continuation_invisible_stub", None)
         if idx > root and msg.get("role") == "user" and _str_attr(agent, "api_mode") == "codex_responses":
             api_msg["_turn_continuation"] = True
         # Strip Codex Responses fields (call_id, response_item_id): strict providers

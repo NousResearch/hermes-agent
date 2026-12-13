@@ -4412,7 +4412,8 @@ export const zhOverrides = {
     resume: '继续',
     cancel: '取消',
     dismiss: '移除',
-    showInFolder: '打开'
+    showInFolder: '打开',
+    openFile: '打开文件'
   },
   preview: {
     tab: '预览',

@@ -985,6 +985,8 @@ export interface DesktopVersionInfo {
    *  no stamp / a bare `app.getVersion()` fallback). */
   baseVersion?: string
   branch?: string | null
+  /** Install-stamp build time (ISO). Null when the stamp is missing. */
+  builtAt?: string | null
   commit?: string | null
   distance?: number
   dirty?: boolean

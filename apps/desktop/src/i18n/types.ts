@@ -3933,6 +3933,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     cancel: string
     dismiss: string
     showInFolder: string
+    openFile: string
   }
   preview: {
     tab: string

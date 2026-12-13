@@ -4573,7 +4573,8 @@ export const en: Translations = {
     resume: 'Resume',
     cancel: 'Cancel',
     dismiss: 'Dismiss',
-    showInFolder: 'Open'
+    showInFolder: 'Open',
+    openFile: 'Open file'
   },
   preview: {
     tab: 'Preview',

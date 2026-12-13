@@ -14316,9 +14316,20 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
     }
   }
 
+  // Remote-primary desktops own the whole roster: the registry always injects a
+  // synthetic local entry, and once anything pools a local backend (auth host,
+  // an earlier "This device" click) shouldDeferLocalEnumeration stops deferring
+  // and a phantom `default` agent reappears next to the real one. Drop the local
+  // source outright while the primary names a remote/cloud/ssh gateway; flip the
+  // primary to local and the entry works exactly as before.
+  const remotePrimaryRoster = registryPrimaryIsRemote()
+  const rosterConnections: typeof registry.connections = remotePrimaryRoster
+    ? registry.connections.filter(c => c.kind !== 'local')
+    : registry.connections
+
   return withoutInteractiveOauthLogin(() =>
     Promise.all(
-      registry.connections.map(async connection => {
+      rosterConnections.map(async connection => {
         let sourceFailureDetail = ''
 
         let raw: {
@@ -16588,6 +16599,9 @@ ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string;
 
   return {
     ...appVersionInfo(INSTALL_STAMP, version, app.getVersion()),
+    // When the source identity is unknowable (a non-git build directory), the
+    // build clock is the only thing that tells two installers apart.
+    builtAt: INSTALL_STAMP?.builtAt ?? null,
     // Both sides, labelled: the backend the active connection runs, and this machine's install.
     backendVersion: version,
     clientVersion,

@@ -45,6 +45,7 @@ import { rollbackSentence } from '@/lib/update-copy'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import { buildStampLabel } from '@/lib/version-label'
 import { resolveVersionStatus } from '@/lib/version-status'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import type { ApprovalModeRequester } from '@/store/approval-mode'
@@ -553,11 +554,17 @@ export function useStatusbarItems({
       version: desktopVersion?.appVersion
     })
 
+    // A build with no sha of its own is indistinguishable from any other build
+    // of the same source; the build clock is what makes a screenshot verifiable.
+    const stamp = buildStampLabel(desktopVersion?.builtAt)
+    const labelled = stamp && !status.unknown ? { ...status, label: `${status.label} · ${stamp}` } : status
+
     // A Webapp served by Hermes Cloud: Cloud updates it, so there is no version/update pill to open.
-    return versionItem('client', status, applying, copy.toggleVersion, cloudOwnsUpdates.client)
+    return versionItem('client', labelled, applying, copy.toggleVersion, cloudOwnsUpdates.client)
   }, [
     cloudOwnsUpdates.client,
     desktopVersion?.appVersion,
+    desktopVersion?.builtAt,
     connection?.mode,
     copy,
     updateApply.applying,

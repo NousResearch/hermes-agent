@@ -14,11 +14,12 @@ import { bundledMatrix, renderMarkdownResults } from '../scripts/sandbox/generat
 import { releaseVersion } from '../scripts/msix-shared.mjs'
 
 const cleanup = []
-// Retries here are real (real servers cut real streams); only the 1 s, 2 s backoff between them is not,
-// or a case that retries four times sleeps 4 s of its 5 s timeout and a busy runner times it out.
+// Retries here are real (real servers cut real streams); only the backoff between them is not, or the
+// HTTP/2 cut case sleeps 1 s + 1 s + 2 s of its 5 s timeout and a busy runner times it out.
+const productionBackoffMs = retryTiming.backoffMs
 beforeEach(() => { retryTiming.backoffMs = 0 })
 afterEach(async () => {
-  retryTiming.backoffMs = 1000
+  retryTiming.backoffMs = productionBackoffMs
   while (cleanup.length) await cleanup.pop()()
 })
 function fixture(platform = 'windows') {

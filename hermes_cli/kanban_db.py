@@ -1128,11 +1128,15 @@ def create_task(
     project_source_task_id: Optional[str] = None,
     creator_task_id: Optional[str] = None,
     completion_contract: Optional[str] = None,
+    block_reason: Optional[str] = None, block_kind: Optional[str] = None,
 ) -> str:
     """Create a task (optionally under ``parents``); returns its id.
 
     Status: ``ready`` unless a parent is not ``done`` (``todo``); ``triage=True``
-    forces ``triage``; ``initial_status="blocked"`` parks it for human ops.
+    forces ``triage``; ``initial_status="blocked"`` parks it for human ops,
+    with ``block_reason``/``block_kind`` as the human-facing block (the fields
+    ``block_task`` records), so a worker files a parked card in one call
+    without needing write access to it afterwards.
     ``idempotency_key``: an existing non-archived task with the key is returned
     instead of a duplicate. ``max_runtime_seconds``: cap before the dispatcher
     SIGTERMs and re-queues. ``model_override``/``provider_override`` pin the
@@ -1156,6 +1160,13 @@ def create_task(
         raise ValueError("title is required")
     if initial_status not in VALID_INITIAL_STATUSES:
         raise ValueError(f"initial_status must be one of {sorted(VALID_INITIAL_STATUSES)}")
+    block_reason = (block_reason or "").strip() or None
+    if (block_reason or block_kind) and initial_status != "blocked":
+        raise ValueError("block_reason/block_kind require initial_status='blocked'")
+    if block_kind is not None and block_kind not in VALID_BLOCK_KINDS - {"dependency"}:
+        raise ValueError(
+            f"block_kind must be one of {sorted(VALID_BLOCK_KINDS - {'dependency'})} "
+            "(a dependency wait is expressed with parents, not a parked card)")
     # A project-scoped board anchors every new task to its project's repo
     # (deterministic worktree + branch) without each surface repeating it.
     # An explicit ``scratch`` (or ``project_id=""``) is a request for no project:
@@ -1262,12 +1273,15 @@ def create_task(
                     },
                 )
                 if task_status == "blocked":
-                    _append_event(
-                        conn,
-                        task_id,
-                        "blocked",
-                        {"reason": "initial_status", "status": "blocked", "actor": created_by or "user"},
-                    )
+                    blocked_payload = {"reason": block_reason or "initial_status", "status": "blocked",
+                                       "actor": created_by or "user"}
+                    if block_kind:
+                        conn.execute(
+                            "UPDATE tasks SET block_kind = ?, block_recurrences = 1 WHERE id = ?",
+                            (block_kind, task_id),
+                        )
+                        blocked_payload["kind"] = block_kind
+                    _append_event(conn, task_id, "blocked", blocked_payload)
                 if task_status == "todo":
                     # Parked behind an open parent: record why, exactly as
                     # link_tasks does, so the board never shows an unexplained todo.

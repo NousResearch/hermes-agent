@@ -49,8 +49,9 @@ class Changes:
     """A write to one profile's user layer.
 
     ``document`` replaces the whole user-layer document (``atomic_config_write``: the file backend
-    merges it onto the on-disk document, comment-preserving); ``set`` / ``unset`` are single dotted
-    keys (``atomic_roundtrip_yaml_update`` semantics). A backend applies ``document`` first.
+    merges it onto the on-disk document, comment-preserving); ``set`` / ``unset`` are dotted keys
+    applied atomically (``atomic_roundtrip_yaml_patch`` on the file backend: ``None`` in ``set``
+    writes an explicit YAML ``null``; keys in ``unset`` are deleted). A backend applies ``document`` first.
     """
     document: Optional[dict] = None
     set: Mapping[str, Any] = field(default_factory=dict)
@@ -154,6 +155,13 @@ class ConfigWriteError(RuntimeError):
     def __init__(self, message: str, *, code: str = "config_write_failed") -> None:
         super().__init__(message)
         self.code = code
+
+
+class ConfigVersionConflictError(ConfigWriteError):
+    """Optimistic concurrency refusal: config changed since the caller's ``expected_version``."""
+
+    def __init__(self, message: str = "Configuration was modified since last read. Reload and retry.") -> None:
+        super().__init__(message, code="config_version_conflict")
 
 
 class ConfigLockedError(ConfigWriteError):

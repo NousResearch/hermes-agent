@@ -758,6 +758,8 @@ def _apply_roundtrip_key_op(config, key_path: str, *, delete: bool, value: Any =
                     _rt_assign(parent, parent_key, CommentedMap())
                     _give_following(parent, parent_key, rest)
             else:
+                if seg in current and _same_yaml_data(current[seg], value):
+                    return False
                 _rt_assign(current, seg, value)
                 _give_following(current, seg, moved)
             return True
@@ -781,20 +783,21 @@ def atomic_roundtrip_yaml_patch(
     *,
     set_keys: Mapping[str, Any] | None = None,
     unset_keys: Iterable[str] = (),
-) -> None:
+) -> bool:
     """Apply a batch of dotted-key sets and unsets in ONE comment-preserving atomic YAML write.
 
     Unlike :func:`atomic_roundtrip_yaml_update`, ``None`` in *set_keys* writes an explicit YAML
-    ``null``; keys in *unset_keys* are deleted. A delete-only patch against a missing file is a
-    no-op so unsetting an absent key never materializes an empty ``config.yaml``.
+    ``null``; keys in *unset_keys* are deleted. Returns ``True`` when the file was written and
+    ``False`` on a no-op (empty patch, all target values already equal, or delete-only patch
+    against a missing file — avoiding unnecessary inode/mtime churn and file-watcher reloads).
     """
     sets = dict(set_keys) if set_keys else {}
     unsets = tuple(unset_keys)
     if not sets and not unsets:
-        return
+        return False
     path = Path(path)
     if not sets and not path.exists():
-        return
+        return False
     from hermes_constants import mkdir_under_hermes_home
 
     mkdir_under_hermes_home(path.parent)
@@ -804,8 +807,10 @@ def atomic_roundtrip_yaml_patch(
         changed = _apply_roundtrip_key_op(config, key_path, delete=False, value=value) or changed
     for key_path in unsets:
         changed = _apply_roundtrip_key_op(config, key_path, delete=True) or changed
-    if changed or not path.exists():
-        _roundtrip_dump(path, yaml_rt, config)
+    if not changed and path.exists():
+        return False
+    _roundtrip_dump(path, yaml_rt, config)
+    return True
 
 
 def atomic_roundtrip_yaml_update(path: str | Path, key_path: str, value: Any) -> None:

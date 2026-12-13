@@ -14,14 +14,21 @@ across the codebase keep working unchanged while new code (and post-move cleanup
 from __future__ import annotations
 
 import copy
+import os
+import threading
 from collections.abc import Iterable, Mapping
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from enum import Enum
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from hermes_cli.config_backend import PathLike
+
+_UNSET: Any = object()
+_CONFIG_FILE_LOCK_HOLDERS: dict[str, threading.local] = {}
+_CONFIG_FILE_LOCK_HOLDERS_GUARD = threading.Lock()
+_CONFIG_FILE_LOCK_TIMEOUT_S = 15.0
 
 
 class ConfigLayer(str, Enum):
@@ -167,6 +174,57 @@ def _validate_patch_keys(
                 )
 
 
+def _config_file_lock_target(config_path: Path) -> Path:
+    """Canonical file path whose sibling ``.lock`` guards cross-process writes to *config_path*.
+
+    Follows symlinks (like ``utils.files.mkstemp_beside``) so two processes writing the same
+    dotfile through different symlinks serialize on the same lock; falls back to *config_path*
+    when the symlink target's directory is not writable.
+    """
+    if config_path.is_symlink():
+        resolved = Path(os.path.realpath(config_path))
+        if os.access(resolved.parent, os.W_OK):
+            return resolved
+    return config_path
+
+
+@contextmanager
+def _config_file_lock(config_path: Path):
+    """Cross-process advisory lock around a file-backend ``config.yaml`` patch cycle.
+
+    Reuses ``hermes_cli.auth._file_lock`` (``fcntl.flock`` on POSIX, ``msvcrt.locking`` on Windows,
+    reentrant per thread). Lock order is always ``CONFIG_MUTATION_LOCK`` → ``_config_file_lock``
+    → ``_CONFIG_LOCK`` (cache eviction), preventing cycles.
+    """
+    from hermes_cli.auth import _file_lock
+
+    target = _config_file_lock_target(config_path)
+    key = str(target)
+    with _CONFIG_FILE_LOCK_HOLDERS_GUARD:
+        holder = _CONFIG_FILE_LOCK_HOLDERS.setdefault(key, threading.local())
+    with _file_lock(
+        target.with_name(target.name + ".lock"),
+        holder,
+        _CONFIG_FILE_LOCK_TIMEOUT_S,
+        f"Timed out waiting for the config file lock ({target})",
+    ):
+        yield
+
+
+def managed_key_refusal(key: str, action: str = "set") -> Optional[str]:
+    """Return the canonical administrator-managed refusal message for *key*, or ``None``."""
+    from hermes_cli import config as _config
+    from hermes_cli import managed_scope
+
+    if not managed_scope.is_key_managed(key):
+        return None
+    return (
+        f"Cannot {action} '{key}': it is managed by your administrator "
+        f"({_config._managed_source('config.yaml')}) and cannot be changed. "
+        "Contact your administrator to modify it."
+    )
+
+
 def check_key_write_locks(
     home: Path,
     sets: Iterable[str] = (),
@@ -177,21 +235,13 @@ def check_key_write_locks(
     Distinct from package-manager ``is_managed()``: runtime key-level writers (CLI slash commands,
     TUI ``config.set``) still persist user settings on NixOS/Homebrew installs.
     """
-    from hermes_cli import config as _config
-    from hermes_cli import managed_scope
     from hermes_cli.config_backend import ConfigLockedError, get_config_backend
 
     backend = get_config_backend()
     for action, keys in (("set", sets), ("unset", unsets)):
         for key in keys:
-            if managed_scope.is_key_managed(key):
-                raise ConfigLockedError(
-                    key,
-                    "managed",
-                    f"Cannot {action} '{key}': it is managed by your administrator "
-                    f"({_config._managed_source('config.yaml')}) and cannot be changed. "
-                    "Contact your administrator to modify it.",
-                )
+            if msg := managed_key_refusal(key, action):
+                raise ConfigLockedError(key, "managed", msg)
             level = backend.locked(home, key)
             if level:
                 raise ConfigLockedError(
@@ -361,13 +411,15 @@ class ConfigStore:
         *,
         set_keys: Optional[Mapping[str, Any]] = None,
         unset_keys: Iterable[str] = (),
+        expected_version: Any = _UNSET,
     ) -> None:
         """Apply a batch of dotted-key sets and unsets as ONE atomic write (#151791 Step 6).
 
         Validates every key and checks managed/backend locks up front so a refusal changes
-        nothing, verifies the file on disk is readable/parseable before modifying it, serializes
-        concurrent writers under ``CONFIG_MUTATION_LOCK``, tightens permissions to ``0600``, and
-        evicts signature-keyed in-process read caches.
+        nothing, serializes concurrent writers both in-process (``CONFIG_MUTATION_LOCK``) and
+        cross-process (``_config_file_lock`` on the file backend), checks optional optimistic
+        ``expected_version`` CAS, verifies the file on disk is readable/parseable before modifying
+        it, tightens permissions to ``0600``, and evicts signature-keyed in-process read caches.
         """
         sets = dict(set_keys) if set_keys else {}
         unsets = tuple(unset_keys)
@@ -377,8 +429,8 @@ class ConfigStore:
 
         from hermes_cli import config as _config
         from hermes_cli.config_backend import (
-            CONFIG_MUTATION_LOCK, Changes, keeping_read_base, refuse_ignored_write,
-            supports_file_tooling, write_changes,
+            CONFIG_MUTATION_LOCK, Changes, ConfigVersionConflictError, keeping_read_base,
+            refuse_ignored_write, supports_file_tooling, write_changes,
         )
         from hermes_cli.config_effective import RootConfigUnavailable
         from hermes_cli.config_strict_read import require_readable_strict_config
@@ -407,18 +459,26 @@ class ConfigStore:
         with CONFIG_MUTATION_LOCK:
             check_key_write_locks(target_home, sets.keys(), unsets)
             file_tooling = supports_file_tooling()
-            if file_tooling:
-                keeping_read_base(lambda: require_readable_strict_config(target_path))
-            if same_home:
-                before_metrics = snapshot_before_write(target_path)
-            try:
-                write_changes(target_path, Changes(set=sets, unset=unsets))
+            if file_tooling and not sets and not target_path.exists():
+                if expected_version is not _UNSET and expected_version is not None:
+                    raise ConfigVersionConflictError()
+                return
+            file_lock = _config_file_lock(target_path) if file_tooling else nullcontext()
+            with file_lock:
+                if expected_version is not _UNSET and self.version_or_none() != expected_version:
+                    raise ConfigVersionConflictError()
                 if file_tooling:
-                    _config._secure_file(target_path)
-            finally:
-                _evict_caches(str(target_path), keep_lkg=True)
-            if before_metrics is not None:
-                after_metrics = snapshot_before_write(target_path)
+                    keeping_read_base(lambda: require_readable_strict_config(target_path))
+                if same_home:
+                    before_metrics = snapshot_before_write(target_path)
+                try:
+                    write_changes(target_path, Changes(set=sets, unset=unsets))
+                    if file_tooling:
+                        _config._secure_file(target_path)
+                finally:
+                    _evict_caches(str(target_path), keep_lkg=True)
+                if before_metrics is not None:
+                    after_metrics = snapshot_before_write(target_path)
 
         if before_metrics is not None and after_metrics is not None:
             record_config_saved(before_metrics, after_metrics)

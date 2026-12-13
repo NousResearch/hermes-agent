@@ -114,6 +114,7 @@ async def test_interrupt_then_steer_preserves_channel_inputs(monkeypatch):
         interrupted=True,
         interrupt_message="replacement",
         pending_steer="correction",
+        pending_steer_ids=["steer:late"],
     )
     event, text = await runner._run_agent_drain_pending(result, adapter, source, KEY)
     assert text == "replacement" and event is None
@@ -121,6 +122,7 @@ async def test_interrupt_then_steer_preserves_channel_inputs(monkeypatch):
         ctx, adapter, text, event, result, result, None
     )
     assert calls[-1]["channel_prompt"] == prompt
+    assert not (calls[-1]["persist_user_display_metadata"] or {}).get("correction_ids")
 
     result = dict(final_response="done", messages=[])
     event, text = await runner._run_agent_drain_pending(result, adapter, source, KEY)
@@ -132,6 +134,8 @@ async def test_interrupt_then_steer_preserves_channel_inputs(monkeypatch):
         ctx, adapter, text, event, result, result, None
     )
     assert calls[-1]["channel_prompt"] == prompt
+    assert calls[-1]["persist_user_display_metadata"]["correction_ids"] == ["steer:late"]
+    runner._prepare_profile_scoped_inbound_message_text.assert_not_awaited()
     assert calls[-1]["source"].parent_chat_id == source.parent_chat_id
     assert runner._peek_session_state(KEY).conversation.channel_pin == (
         prompt,

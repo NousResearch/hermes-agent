@@ -239,7 +239,7 @@ class GatewayBusySessionMixin:
         if leftover_steer:
             if pending_event is not None:
                 self._session_state(session_key).conversation.queued_events.insert(0, pending_event)
-            pending_event = self._carry_over_event(session_key, source, leftover_steer)
+            pending_event = self._leftover_event(session_key, source, leftover_steer, result)
         adapter._pending_messages[session_key] = pending_event
         logger.info("Deferring queued follow-up for session %s until after its compression-exhausted reset", session_key)
         return True
@@ -334,6 +334,11 @@ class GatewayBusySessionMixin:
                     return None, None
         return pending_event, pending
 
+    def _leftover_event(self, session_key, source, text, result) -> MessageEvent:
+        event = self._carry_over_event(session_key, source, text)
+        event.correction_ids = tuple(result.get('pending_steer_ids', ()))
+        return event
+
     def _merge_leftover_steer(
         self, result: Any, adapter: Any, source: SessionSource, session_key: Optional[str],
         pending_event: Optional[MessageEvent], pending: Optional[str],
@@ -370,11 +375,15 @@ class GatewayBusySessionMixin:
                 )
             elif pending and not pending_event:
                 if session_key:
-                    self._enqueue_fifo(session_key, self._carry_over_event(session_key, source, leftover_steer), adapter)
+                    self._enqueue_fifo(session_key, self._leftover_event(session_key, source, leftover_steer, result), adapter)
                 logger.debug(
                     "Enqueued leftover /steer behind pending message for session %s: '%s...'",
                     session_key or "?", leftover_steer[:40],
                 )
+                return pending_event, pending
+            # Bind the receipt to this input, not to a cached agent or the next matching text.
+            if pending_event is None and result.get('pending_steer_ids'):
+                pending_event = self._leftover_event(session_key, source, leftover_steer, result)
         return pending_event, pending
 
     @contextlib.contextmanager

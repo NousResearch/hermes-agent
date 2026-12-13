@@ -1359,10 +1359,14 @@ class SessionAuthority:
                 from agent.interrupt_compat import request_hard_interrupt
                 request_hard_interrupt(agent)
             latched, steers = self.pending_steers.pop(session_id, (None, ()))
-            from agent.interrupt_control import InterruptControlMixin
+            from agent.interrupt_control import InterruptControlMixin, SteerPart
             for text, voice, correction_id in steers if latched == generation else ():
-                receipt = {'correction_id': correction_id} if correction_id and isinstance(agent, InterruptControlMixin) else {}
-                agent.steer(text, **({'voice': voice} if voice else {}), **receipt)
+                # Already acknowledged before the runtime was known. Even a native turn
+                # must hand these back as next-turn input if it has no checkpoint.
+                if isinstance(agent, InterruptControlMixin):
+                    agent._buffer_steer(SteerPart(None, text.strip(), voice, (correction_id,) if correction_id else ()))
+                else:
+                    agent.steer(text, **({'voice': voice} if voice else {}))
 
     def check_approval_generation(self, session_id, generation):
         handle = self._handle(SessionRef(self.profile_id, session_id))

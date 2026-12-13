@@ -94,6 +94,27 @@ class BufferedAgent(InterruptControlMixin):
 
 
 @pytest.mark.asyncio
+async def test_codex_refuses_a_transfer_and_runs_the_original_queue_entry_once(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn = Turn(monkeypatch)
+    agent = BufferedAgent()
+    monkeypatch.setattr(agent, 'api_mode', 'codex_app_server', raising=False)
+    monkeypatch.setattr(turn, 'agent', agent)
+    with db:
+        await _submit(authority, 'running')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        queued = await _submit(authority, 'follow-up')
+        reply = await _call(_connection(authority), 'prompt.steer_queued', admission_id=queued.admission_id)
+        assert reply.get('error', {}).get('data', {}).get('reason') == 'steer_unavailable', reply
+        assert authority.persistence.admissions.get(admission_id=queued.admission_id).status == 'queued'
+        turn.release.set()
+        await _drained(authority)
+    assert turn.ran == ['running', 'follow-up']
+    assert agent._drain_pending_steer() is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('consumed', [True, False])
 async def test_a_steer_settles_steered_only_when_a_drain_of_the_turn_took_it(tmp_path, monkeypatch, consumed):
     """Reviewer repro (late steer): the text entered the agent's buffer after the turn's last drain. That

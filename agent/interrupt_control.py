@@ -130,7 +130,7 @@ class SteerPart(NamedTuple):
     ticket: Any
     text: str
     voice: Optional[str] = None
-    correction_id: Optional[str] = None
+    correction_ids: tuple[str, ...] = ()
 
 
 def _steer_parts(agent) -> list:
@@ -175,9 +175,14 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
         _set_steer_parts(agent, _steer_parts(agent) + parts)
 
 
+def uses_native_steering(agent) -> bool:
+    """Codex owns the turn, including before its native session is ready."""
+    return getattr(agent, "api_mode", None) == "codex_app_server"
+
+
 def _ic_codex_method(agent, name: str):
     """Codex app-server owns its model/tool loop; return its ``name`` hook or None."""
-    if getattr(agent, "api_mode", None) != "codex_app_server":
+    if not uses_native_steering(agent):
         return None
     method = getattr(getattr(agent, "_codex_session", None), name, None)
     return method if callable(method) else None
@@ -396,17 +401,20 @@ class InterruptControlMixin:
 
     def steer(self, text: str, *, ticket=None, voice: Optional[str] = None, correction_id: str | None = None) -> bool:
         """Queue user text for delivery as its own user row after the current tool batch finishes (no
-        interrupt); multiple calls concatenate with newlines. Returns False for empty text. ``ticket``
+        interrupt); multiple calls concatenate with newlines. Refuse empty text and runtimes without a checkpoint. ``ticket``
         names the submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry.
         ``voice``: the surface heard it said aloud, in that mode (voice_turn_route.VOICE_ASIDE_MODES)."""
-        if not text or not text.strip():
+        if not text or not text.strip() or uses_native_steering(self):
             return False
-        cleaned = text.strip()
+        self._buffer_steer(SteerPart(ticket, text.strip(), voice, (correction_id,) if correction_id else ()))
+        return True
+
+    def _buffer_steer(self, part: SteerPart) -> None:
+        """Keep an accepted input intact until a checkpoint or turn-end handoff."""
         with _ic_lock(self, "_pending_steer_lock"):
-            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice, correction_id)])
+            _set_steer_parts(self, _steer_parts(self) + [part])
         # The turn no longer ran on its own (first-task-done detection reads this off the result).
         self._turn_user_intervened = True
-        return True
 
     def redirect(self, text: str, *, voice: Optional[str] = None, correction_id: str | None = None) -> bool:
         """Redirect the active turn without converting it into a new task: during a model request only that
@@ -417,8 +425,10 @@ class InterruptControlMixin:
             return False
         cleaned = text.strip()
 
-        _native_steer = _ic_codex_method(self, "request_steer")
-        if _native_steer is not None:
+        if uses_native_steering(self):
+            _native_steer = _ic_codex_method(self, "request_steer")
+            if _native_steer is None:
+                return False
             with _ic_lock(self, "_pending_redirect_lock"):
                 if self._interrupt_requested:
                     return False
@@ -511,7 +521,7 @@ class InterruptControlMixin:
             parts = _steer_parts(self)
             _set_steer_parts(self, [part for part in parts if part.ticket is not None])
         leftover = [part for part in parts if part.ticket is None]
-        self._steer_leftover_voices = [part.voice for part in leftover]  # voice_turn_route.note_leftover_aside
+        self._steer_leftover_parts = leftover
         return "\n".join(part.text for part in leftover) or None
 
     def withdraw_steer(self, ticket) -> bool:

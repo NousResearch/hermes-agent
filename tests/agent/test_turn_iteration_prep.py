@@ -11,8 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.turn_finalizer import _settle_leftover_steer
 from agent.turn_iteration_prep import apply_retry_restarts, begin_iteration
 from agent.turn_retry_state import TurnRetryState
+from tests.agent.test_steer import _bare_agent
 
 RESTART_FLAGS = ["restart_with_redirected_messages", "restart_with_rebuilt_messages"]
 MAX_RETRIES = 3
@@ -66,6 +68,23 @@ def test_back_to_back_restart_refunds_are_bounded(flag):
     assert verdicts[-1]._turn_exit_reason.endswith("restart_limit_exceeded")
     # The correction that tripped the redirect cap is handed back as the next user turn.
     assert agent.steered == (["last correction"] if flag == "restart_with_redirected_messages" else [])
+
+
+def test_redirect_limit_hands_back_all_receipts_but_not_a_queued_transfer(monkeypatch):
+    agent = _bare_agent()
+    vars(agent)['_model_request_active'].set()
+    applied = []
+    monkeypatch.setattr(agent, '_correction_applied', applied.append, raising=False)
+    assert agent.steer('same', ticket='transfer')
+    assert agent.steer('same', correction_id='steer:first')
+    for receipt in ('redirect:one', 'redirect:two'):
+        assert agent.redirect('same', correction_id=receipt)
+    assert _apply(agent, 'restart_with_redirected_messages', MAX_RETRIES).action == 'break'
+    result = {}
+    _settle_leftover_steer(agent, result)
+    assert not applied and agent.withdraw_steer('transfer')
+    assert result['pending_steer'] == 'same\nsame\n\n[Additional user correction]\nsame'
+    assert result['pending_steer_ids'] == ['steer:first', 'redirect:one', 'redirect:two']
 
 
 def _interrupted_agent(tool_interrupt_reason):

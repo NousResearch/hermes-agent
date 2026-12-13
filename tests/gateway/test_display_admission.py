@@ -55,7 +55,8 @@ async def test_display_fields_are_admitted_and_bound_to_their_own_turn(tmp_path,
     ]
 
 
-def test_real_daemon_persists_hidden_rows_and_the_paste_title_preview(tmp_path, monkeypatch):
+@pytest.mark.parametrize(('verb', 'status'), [('redirect', 'redirected'), ('steer', 'queued')])
+def test_real_daemon_persists_display_and_correction_receipts(tmp_path, monkeypatch, verb, status):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
@@ -98,9 +99,10 @@ def test_real_daemon_persists_hidden_rows_and_the_paste_title_preview(tmp_path, 
             sids['correct'] = sid
             await rpc(ws, 'prompt.submit', session_id=sid, submission_id='correct', text='BLOCK_STARTED')
             assert await asyncio.to_thread(model.blocked.wait, 20)
-            result = await rpc(ws, 'session.redirect', session_id=sid, execution_generation=1, text='new plan')
+            # The blocked reply has no tool call: a steer can only land as the next user turn.
+            result = await rpc(ws, 'session.' + verb, session_id=sid, execution_generation=1, text='new plan')
             model.release.set()
-            assert result.get('result', {}).get('status') == 'redirected', result
+            assert result.get('result', {}).get('status') == status, result
             async with asyncio.timeout(20):
                 while True:
                     event = json.loads(await ws.recv()).get('params') or {}
@@ -131,7 +133,7 @@ def test_real_daemon_persists_hidden_rows_and_the_paste_title_preview(tmp_path, 
     assert paste_kind is None and json.loads(paste_meta)['title_preview'] == 'Quarterly revenue notes PREVIEW_ONLY'
     assert json.loads(paste_meta)['follow_up'] == 'queue'
     correction = json.loads(rows[sids['correct']][-1][2])
-    assert correction['follow_up'] == 'redirect' and correction['correction_ids'] == [correction_id]
+    assert correction['follow_up'] == verb and correction['correction_ids'] == [correction_id]
     assert correction['applied'] is True
     assert any('new plan' in str(r['messages']) for r in model.requests)
     assert all(correction_id not in str(r['messages']) for r in model.requests)

@@ -201,7 +201,7 @@ async def correct(connection, ref, params, *, verb):
         voice = parse_voice_aside(params.get('voice_aside'))  # said aloud, per the client that heard it
     except ValueError:
         raise AuthorityRefusal('invalid_params') from None
-    from agent.interrupt_control import InterruptControlMixin
+    from agent.interrupt_control import InterruptControlMixin, uses_native_steering
     spoken = {'voice': voice} if voice else {}
     correction_id = f'{verb}:{uuid.uuid4().hex}'
     authorize(connection, ref, params, 'session:control')
@@ -233,13 +233,15 @@ async def correct(connection, ref, params, *, verb):
         # next prompt" (desktop SessionRedirectResponse, tui_gateway's idle-steer reply). Raising here
         # made clients discard the message (#141644). ``delivered: False`` is the confirmation a
         # client may re-admit on: the live-agent 'rejected' below can follow delivery.
-        if agent is None:
+        # Native turn/steer supports Redirect, not a Hermes checkpoint or a receipt.
+        native = uses_native_steering(agent)
+        if agent is None or (native and verb == 'steer'):
             return {'status': 'rejected', 'text': params['text'], 'execution_generation': generation,
                     'authority_epoch': authority.epoch, 'delivered': False}
         method = getattr(agent, verb, None)
         if not callable(method):
             raise AuthorityRefusal('execution_not_ready')
-        receipt = {'correction_id': correction_id} if isinstance(agent, InterruptControlMixin) else {}
+        receipt = {'correction_id': correction_id} if not native and isinstance(agent, InterruptControlMixin) else {}
         accepted = method(params['text'], **spoken, **receipt)
         if accepted:
             person_input_joined(authority, ref)

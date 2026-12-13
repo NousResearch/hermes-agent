@@ -2,6 +2,27 @@ import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
+const pl: HiddenAgentCopy = {
+  hiddenAgents: 'Ukryci agenci',
+  hide: 'Ukryj z listy czatów',
+  show: 'Pokaż',
+  showInChatList: 'Pokaż na liście czatów',
+  newChat: 'Nowy czat z tym agentem',
+  manageAgent: 'Zobacz agenta i zarządzaj nim',
+  actions: 'Działania agenta',
+  hiddenNotMuted: 'Ukryty, nie wyciszony',
+  hideDescription: 'Usuwa tego agenta tylko z Twojej listy czatów. Jego czaty pozostają w wyszukiwaniu i nadal działa.',
+  notificationsContinue: 'Powiadomienia nadal przychodzą.',
+  attentionExplanation:
+    'Jeśli potrzebuje Cię, np. zatwierdzenia lub nieudanej rutyny, pod Ukrytymi agentami pojawi się kropka.',
+  restoreExplanation: 'Cofnij w dowolnej chwili w Ukryci agenci na dole listy czatów.',
+  approval: 'Czeka na Twoje zatwierdzenie',
+  input: 'Czeka na odpowiedź',
+  failed: 'Niepowodzenie',
+  running: 'Działa',
+  unread: 'Nieprzeczytane'
+}
+
 const en = {
   hiddenAgents: 'Hidden agents',
   hide: 'Hide from chat list',
@@ -186,7 +207,8 @@ const copy = {
     failed: 'فشل',
     running: 'قيد التشغيل',
     unread: 'غير مقروء'
-  }
+  },
+  pl
 } satisfies Record<BundledLocale, HiddenAgentCopy>
 
 export const hiddenAgentCopy = redesignCopy('hiddenAgent', copy)

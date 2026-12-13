@@ -47,6 +47,11 @@ const copy = {
     newSessionIn: 'محادثة جديدة مع',
     blank: 'بدء محادثة فارغة',
     blankHint: 'يستخدم الوكيل الافتراضي على هذا الجهاز.'
+  },
+  pl: {
+    newSessionIn: 'Nowy czat w',
+    blank: 'Rozpocznij pusty czat',
+    blankHint: 'Używa domyślnego agenta na tej maszynie.'
   }
 } satisfies Record<BundledLocale, { newSessionIn: string; blank: string; blankHint: string }>
 

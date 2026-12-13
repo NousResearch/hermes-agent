@@ -281,6 +281,37 @@ const copy = {
     configured: 'تم الإعداد',
     connected: 'متصل',
     disconnected: 'غير متصل'
+  },
+  pl: {
+    back: 'Wróć do czatu',
+    overview: 'Przegląd',
+    history: 'Historia',
+    openChat: 'Czat z agentem',
+    behavior: 'Zachowanie',
+    instructions: 'Instrukcje',
+    channels: 'Kanały',
+    viewHistory: 'Zobacz wszystko w Historii',
+    capabilities: 'Możliwości',
+    tools: 'Narzędzia',
+    skills: 'Umiejętności',
+    connectors: 'Konektory i MCP',
+    memory: 'Pamięć',
+    provider: 'Dostawca',
+    connections: 'Połączenia',
+    voice: 'Głos',
+    model: 'Model',
+    primary: 'Główny',
+    fallbacks: 'Warianty zapasowe',
+    approvals: 'Dostęp',
+    approvalMode: 'Tryb zatwierdzania',
+    recent: 'Ostatnia aktywność',
+    openAgent: 'Otwórz agenta',
+    openAgentDescription: 'Otwórz tego agenta, aby zobaczyć jego przegląd i zmienić ustawienia.',
+    unavailable: 'Niedostępne',
+    retry: 'Spróbuj ponownie',
+    configured: 'Skonfigurowano',
+    connected: 'Połączono',
+    disconnected: 'Rozłączono'
   }
 } satisfies Record<BundledLocale, Record<string, string>>
 

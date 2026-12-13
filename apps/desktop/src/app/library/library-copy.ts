@@ -45,6 +45,64 @@ export interface LibraryCopy {
   imageUnavailable: string
 }
 
+const pl: LibraryCopy = {
+  summary: (items, time) => `Pozycje: ${items} · Zaktualizowano ${time}`,
+  tabs: {
+    all: 'Wszystkie',
+    image: 'Obrazy',
+    file: 'Pliki',
+    link: 'Linki'
+  },
+  search: {
+    all: 'Szukaj w bibliotece',
+    image: 'Szukaj obrazów',
+    file: 'Szukaj plików',
+    link: 'Szukaj linków'
+  },
+  refresh: 'Odśwież',
+  refreshing: 'Odświeżanie',
+  viewAll: 'Pokaż wszystko',
+  columns: {
+    name: 'Nazwa',
+    location: 'Lokalizacja',
+    path: 'Ścieżka',
+    url: 'URL',
+    chat: 'Czat'
+  },
+  range: (start, end, total, tab) => `${start}–${end} z ${total}`,
+  pages: 'Strony',
+  page: page => `Strona ${page}`,
+  previousPage: 'Poprzednia strona',
+  nextPage: 'Następna strona',
+  position: (index, total) => `${index} z ${total}`,
+  previousImage: 'Poprzedni obraz',
+  nextImage: 'Następny obraz',
+  meta: {
+    chat: 'Czat',
+    created: 'Utworzono',
+    path: 'Ścieżka'
+  },
+  copyPath: 'Kopiuj ścieżkę',
+  download: 'Pobierz',
+  openChat: 'Otwórz czat',
+  close: 'Zamknij',
+  zoomIn: 'Powiększ',
+  zoomOut: 'Pomniejsz',
+  fit: 'Dopasuj',
+  enlarge: 'Otwórz w pełnym rozmiarze',
+  imageSource: (type, chat, when) => `${type} · Z czatu „${chat}” · ${when}`,
+  thumbnails: 'Obrazy',
+  emptyTitle: 'Nic tu jeszcze nie ma',
+  emptyDescription: 'Obrazy, pliki i linki z ostatnich czatów pojawiają się tutaj.',
+  noMatchesTitle: 'Brak wyników',
+  noMatchesDescription: query => `Nic tu nie pasuje do „${query}”.`,
+  errorTitle: 'Nie udało się wczytać biblioteki',
+  errorDescription: 'Nie udało się sprawdzić czatów. To, co znaleziono wcześniej, nadal tu jest.',
+  retry: 'Spróbuj ponownie',
+  loading: 'Wczytywanie biblioteki',
+  imageUnavailable: 'Obraz niedostępny'
+}
+
 const en: LibraryCopy = {
   summary: (items, time) => `${items} ${items === 1 ? 'item' : 'items'}${time ? ` · Updated ${time}` : ''}`,
   tabs: { all: 'All', image: 'Images', file: 'Files', link: 'Links' },
@@ -411,7 +469,7 @@ const ar: LibraryCopy = {
   imageUnavailable: 'الصورة غير متاحة'
 }
 
-const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, pl }
 
 export const libraryCopy = redesignCopy('library', COPY)
 

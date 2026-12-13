@@ -89,6 +89,16 @@ const COPY: Record<BundledLocale, PortalBranchCopy> = {
     branchedFrom: { before: 'Ramificado desde ', after: '' },
     openParentChat: parentTitle => `Abrir el chat principal: ${parentTitle}`,
     untitledChat: 'Chat sin título'
+  },
+  pl: {
+    moreBranches: count => `Więcej gałęzi: ${count}`,
+    branchOf: parentTitle => `gałąź: ${parentTitle}`,
+    branchedFrom: {
+      before: 'Odgałęziono od ',
+      after: ''
+    },
+    openParentChat: parentTitle => `Otwórz czat nadrzędny: ${parentTitle}`,
+    untitledChat: 'Czat bez tytułu'
   }
 }
 

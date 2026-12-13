@@ -103,6 +103,16 @@ const COPY: Record<BundledLocale, AppearanceThemeCopy> = {
       slim: ['Compacta', 'Filas más finas que conservan un espacio cómodo.'],
       rows: ['Muy compacta', 'Máxima densidad para ver tantos chats como sea posible.']
     }
+  },
+  pl: {
+    colorMode: ['Tryb kolorów', 'Używaj jasnych lub ciemnych kolorów albo ustawienia systemowego.'],
+    accent: ['Akcent', 'Ustaw kolor wyróżnień i zaznaczonych elementów sterujących.'],
+    sidebarView: 'Widok paska bocznego',
+    sidebarViews: {
+      cards: ['Domyślny', 'Przestronne karty, najlepsze, gdy uruchamiasz kilka agentów na jednym urządzeniu.'],
+      slim: ['Kompaktowa', 'Węższe wiersze, które wciąż dają wygodny oddech.'],
+      rows: ['Bardzo kompaktowy', 'Maksymalna gęstość, aby zmieścić jak najwięcej czatów na ekranie.']
+    }
   }
 }
 

@@ -519,8 +519,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       },
       help: {
         title: 'المساعدة والخيارات المتقدمة',
-        description:
-          'التحديثات والأدلة والخيارات للمستخدمين المتقدمين. معظم الناس لا يحتاجون إلى الخيارات المتقدمة أبدًا.'
+        description: 'التحديثات والأدلة والخيارات للمستخدمين المتقدمين. معظم الناس لا يحتاجون إلى الخيارات المتقدمة أبدًا.'
       }
     },
     modelsRowLabel: 'النماذج والبدائل',
@@ -540,6 +539,62 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       documentation: 'الأدلة والإجابات على موقع Hermes',
       plugins: 'صفحات الإعدادات التي تضيفها الإضافات المثبّتة',
       advanced: 'بدء التشغيل والحدود والاستيراد والتصدير وخيارات تقنية أخرى'
+    }
+  },
+  pl: {
+    description: {
+      firstVisit:
+        'Jak Hermes działa dla ciebie, we wszystkich agentach. Ustawienia pojedynczego agenta są na jego stronie.',
+      dismissed:
+        'Te ustawienia dotyczą wszystkich twoich agentów. Każdy agent ma własne ustawienia modelu i dostawców, z którymi się łączy.'
+    },
+    agentSettingsLink: 'Przejdź do ustawień agenta',
+    banner: {
+      title: 'Te ustawienia dotyczą każdego agenta',
+      body: 'Każdy agent ma też własne ustawienia: model AI, instrukcje, narzędzia i to, kiedy pyta cię najpierw. Zmienisz je na stronie agenta.',
+      dismiss: 'Rozumiem',
+      agentSettings: 'Przejdź do ustawień agenta'
+    },
+    sections: {
+      account: {
+        title: 'Twoje konto i dane',
+        description: 'Kto jest zalogowany, twój plan, zużycie i poprzednie czaty.'
+      },
+      models: {
+        title: 'Modele',
+        description: 'Wybierz model główny, zapasowe, podagenty i klucze dostawców.'
+      },
+      look: {
+        title: 'Wygląd',
+        description: 'Jak wygląda Hermes i jak przyciąga twoją uwagę.'
+      },
+      computers: {
+        title: 'Twoje komputery',
+        description: 'Gdzie działają twoje agenty i czy Hermes działa tam poprawnie.'
+      },
+      help: {
+        title: 'Pomoc i zaawansowane',
+        description:
+          'Aktualizacje, poradniki i opcje dla zaawansowanych. Większość osób nie potrzebuje sekcji Zaawansowane.'
+      }
+    },
+    modelsRowLabel: 'Modele i tryby zapasowe',
+    rows: {
+      billing: 'Twoje konto Nous, plan i rozliczenia',
+      usage: 'Ile AI zużyto, według modelu i agenta',
+      sessions: 'Archiwizowanie starych czatów i miejsce rozpoczęcia nowych',
+      models: 'Model główny, łańcuch zapasowy, delegowanie podagentów i modele pomocnicze',
+      backup: 'Zrób kopię zapasową ustawień lub przenieś je na inny komputer',
+      providers: 'Zarządzaj kontami i kluczami API, których aktywny agent używa do dostępu do modeli AI.',
+      appearance: 'Jasny lub ciemny, rozmiar tekstu, język i tło',
+      notifications: 'Alerty, gdy Hermes cię potrzebuje, i jego dźwięki',
+      keybinds: 'Klawisze dla typowych akcji i jak je zmienić',
+      gateway: 'Komputery, na których działają twoje agenty, i podłączanie kolejnych',
+      system: 'Sprawdź, czy Hermes działa poprawnie na tym komputerze, i napraw problemy',
+      about: 'Twoja wersja i jak pobrać najnowszą',
+      documentation: 'Poradniki i odpowiedzi na stronie Hermesa',
+      plugins: 'Strony ustawień dodane przez zainstalowane wtyczki',
+      advanced: 'Uruchamianie, limity, import i eksport oraz inne opcje techniczne'
     }
   }
 }

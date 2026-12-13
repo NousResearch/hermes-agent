@@ -132,6 +132,172 @@ export interface FirstTimeCopy {
   }
 }
 
+const pl: FirstTimeCopy = {
+  splash: {
+    eyebrow: 'Hermes Agent',
+    title: 'Witamy w Hermes',
+    subtitle: 'Daj mu zadanie. Uczy się, jak pracujesz, i działa dalej pod Twoją nieobecność.',
+    listLabel: 'Co robi Hermes',
+    placeNames: {
+      connections: 'Połączenia'
+    },
+    lines: {
+      chats: {
+        line: 'Nie tylko pytaj — zlecaj.',
+        example: 'np. „zbadaj moich 5 największych konkurentów, porównaj ich ceny, podaj źródła”'
+      },
+      agents: {
+        line: 'Zespół ekspertów. Każdy z czasem staje się coraz lepszy.',
+        example: 'np. agent badawczy, który zna Twoją branżę'
+      },
+      routines: {
+        line: 'Ustaw raz. Hermes będzie sprawdzać dalej.',
+        example: 'np. wolny stolik na 2 osoby, powrót wyprzedanego produktu do sprzedaży'
+      },
+      connections: {
+        line: 'Połącz swoje codzienne aplikacje.',
+        example:
+          'np. „sprawdź moją pocztę Gmail, dodaj spotkanie do kalendarza, opublikuj notatki na Slacku i utwórz zadania w Linear”'
+      }
+    },
+    style: {
+      title: 'Wybierz swój styl',
+      line: 'Zmień motyw i wybierz grafikę Hermesa.',
+      action: 'Dostosuj do siebie'
+    },
+    theme: {
+      eyebrow: 'Twój Hermes',
+      title: 'Dostosuj do siebie',
+      subtitle: 'Daj mu zadanie. Uczy się, jak pracujesz, i działa dalej pod Twoją nieobecność.',
+      back: 'Wstecz',
+      color: 'Kolor',
+      colors: {
+        blue: 'Niebieski',
+        violet: 'Fioletowy',
+        pink: 'Różowy',
+        red: 'Czerwony',
+        orange: 'Pomarańczowy',
+        yellow: 'Żółty',
+        green: 'Zielony',
+        cyan: 'Turkusowy'
+      },
+      artwork: {
+        title: 'Niech będzie pięknie',
+        selected: 'Wybrano',
+        names: {
+          ascend: 'Wzlot',
+          cathedral: 'Katedra',
+          forest: 'Las',
+          angel: 'Anioł',
+          sword: 'Miecz',
+          throne: 'Tron',
+          lattice: 'Krata',
+          wing: 'Skrzydło',
+          karborn: 'Karborn',
+          vanilla: 'Vanilla'
+        }
+      }
+    },
+    ready: 'Gotowy, aby zacząć?',
+    footnote: 'Kliknij w dowolnym miejscu nawigacji, aby zamknąć. Znajdziesz to ponownie w powiadomieniach.',
+    signUp: 'Zarejestruj się',
+    lookAround: 'Rozejrzyj się',
+    start: 'Zabieramy się do pracy',
+    webApp: {
+      title: 'Hermes działa też w przeglądarce',
+      body: 'Otwieraj agentów ze swojej maszyny w chmurze w dowolnej przeglądarce, nawet w telefonie.',
+      open: 'Otwórz w przeglądarce',
+      dismiss: 'Zamknij'
+    }
+  },
+  tray: {
+    signUp: {
+      title: 'Gotowy, aby zacząć?',
+      description: 'Twój własny Hermes, gotowy w około minutę.',
+      action: 'Zarejestruj się, aby zacząć'
+    },
+    meet: {
+      title: 'Poznaj Hermesa',
+      description: 'Zobacz, co potrafi Twój agent.',
+      action: 'Otwórz'
+    },
+    checkIn: {
+      title: 'Jak Ci się dotąd pracuje z Hermesem?',
+      description: 'Kontynuuj to, co się sprawdza, albo spróbuj czegoś nowego.',
+      action: 'Otwórz'
+    }
+  },
+  landing: {
+    title: 'Witaj w Hermes Agent',
+    titlePortal: 'Witaj w Hermes Portal',
+    signUp: 'Zarejestruj się, aby zacząć',
+    placeholderIdeas: 'Daj Hermesowi zadanie',
+    placeholderRetired: 'Daj swojemu agentowi zadanie',
+    back: 'Witaj ponownie.',
+    subtitleRetired: 'Nad czym chcesz, aby pracował Twój agent?',
+    awayTitle: 'Dobrze Cię widzieć.',
+    awayLine: 'Twoje czaty i biblioteka są tutaj, kiedy tylko ich potrzebujesz.'
+  },
+  account: {
+    title: 'Utwórz konto',
+    body: 'Dostęp do ponad 200 najnowszych modeli i wbudowanych narzędzi.'
+  },
+  held: {
+    you: 'Ty',
+    hermes: 'Hermes',
+    justNow: 'Przed chwilą',
+    title: 'Mogę to zrobić',
+    body: 'Zarejestruj się, a od razu się za to zabiorę. Twój własny agent będzie gotowy w ciągu mniej więcej minuty.',
+    signUp: 'Zarejestruj się, aby zacząć'
+  },
+  recovery: {
+    eyebrow: 'Logowanie / Odzyskiwanie',
+    title: 'Spróbujmy zalogować się ponownie',
+    subtitleHeld: 'Okno logowania zamknęło się, zanim udało się dokończyć. Twoje zgłoszenie jest nadal zapisane.',
+    subtitle: 'Okno logowania zamknęło się, zanim udało się dokończyć.',
+    listLabel: 'Na jakim etapie jest logowanie',
+    account: 'Twoje konto',
+    accountLine: 'Jedno konto dla Hermes i Nous',
+    unverified: 'Niezweryfikowane',
+    request: 'Twoje zgłoszenie',
+    saved: 'Zapisano',
+    opening: 'Otwieranie Hermesa',
+    openingLine: 'To zajmie tylko chwilę',
+    waiting: 'Oczekiwanie',
+    tryAgain: 'Spróbuj ponownie',
+    otherEmail: 'Użyj innego adresu e-mail',
+    expired: 'Link w e-mailu wygasł?',
+    requestNew: 'Poproś o nowy.'
+  },
+  checkIn: {
+    eyebrow: 'Powrót / Szybkie sprawdzenie',
+    title: 'Jak Ci się dotąd pracuje z Hermesem?',
+    subtitle: 'Kontynuuj to, co się sprawdza, albo spróbuj czegoś nowego.',
+    listLabel: 'Rzeczy do wypróbowania',
+    video: 'Zamień wideo w stronę',
+    videoLine: 'Praktyczny sposób na zapisanie tego, czego się nauczysz',
+    weekly: 'Informuj mnie co tydzień',
+    weeklyLine: 'Pozwól, by rutyna śledziła temat za Ciebie',
+    tour: 'Pokaż mi wszystko jeszcze raz',
+    tourLine: 'Otwórz ponownie wprowadzenie do produktu',
+    try: 'Spróbuj',
+    open: 'Otwórz',
+    goingWell: 'Dobrze idzie',
+    couldBeBetter: 'Mogłoby być lepiej',
+    dismiss: 'Zamknij'
+  },
+  developerView: {
+    eyebrow: 'Propozycja kontekstowa / Wykryto kod',
+    title: 'Chcesz widok deweloperski?',
+    body: 'Obserwuj pracę agenta: terminal, pliki i różnice, których używa, obok rozmowy.',
+    preview: 'Zobacz pracę na bieżąco',
+    previewLine: 'Terminal, pliki i różnice obok rozmowy',
+    turnOn: 'Włącz widok deweloperski',
+    notNow: 'Nie teraz',
+    settingsNote: 'Zmień to w każdej chwili w Ustawieniach.'
+  }
+}
+
 const en: FirstTimeCopy = {
   splash: {
     eyebrow: 'Hermes Agent',
@@ -154,7 +320,8 @@ const en: FirstTimeCopy = {
       },
       connections: {
         line: 'Connect your everyday apps.',
-        example: 'e.g. “check my gmail, add the meeting to my calendar, post the notes in slack and create tasks in Linear”'
+        example:
+          'e.g. “check my gmail, add the meeting to my calendar, post the notes in slack and create tasks in Linear”'
       }
     },
     style: {
@@ -233,7 +400,7 @@ const en: FirstTimeCopy = {
     back: 'Welcome back.',
     subtitleRetired: 'What would you like your agent to work on?',
     awayTitle: 'Good to see you again.',
-    awayLine: 'Your chats and Library are here whenever you need them.',
+    awayLine: 'Your chats and Library are here whenever you need them.'
   },
   account: {
     title: 'Create an Account',
@@ -317,7 +484,8 @@ const fr: FirstTimeCopy = {
       },
       connections: {
         line: 'Connectez vos applications du quotidien.',
-        example: 'ex. « consulte mes mails, ajoute la réunion à mon agenda, publie les notes sur Slack et crée les tâches dans Linear »'
+        example:
+          'ex. « consulte mes mails, ajoute la réunion à mon agenda, publie les notes sur Slack et crée les tâches dans Linear »'
       }
     },
     style: {
@@ -396,7 +564,7 @@ const fr: FirstTimeCopy = {
     back: 'Bon retour.',
     subtitleRetired: 'Sur quoi votre agent doit-il travailler ?',
     awayTitle: 'Ravi de vous revoir.',
-    awayLine: 'Vos discussions et votre Bibliothèque sont là quand vous en avez besoin.',
+    awayLine: 'Vos discussions et votre Bibliothèque sont là quand vous en avez besoin.'
   },
   account: {
     title: 'Créer un compte',
@@ -480,7 +648,8 @@ const de: FirstTimeCopy = {
       },
       connections: {
         line: 'Verbinde deine Alltags-Apps.',
-        example: 'z. B. „prüf meine Gmail, trag den Termin in meinen Kalender ein, poste die Notizen in Slack und leg Aufgaben in Linear an“'
+        example:
+          'z. B. „prüf meine Gmail, trag den Termin in meinen Kalender ein, poste die Notizen in Slack und leg Aufgaben in Linear an“'
       }
     },
     style: {
@@ -559,7 +728,7 @@ const de: FirstTimeCopy = {
     back: 'Willkommen zurück.',
     subtitleRetired: 'Woran soll dein Agent arbeiten?',
     awayTitle: 'Schön, dich wiederzusehen.',
-    awayLine: 'Deine Chats und deine Bibliothek sind da, wann immer du sie brauchst.',
+    awayLine: 'Deine Chats und deine Bibliothek sind da, wann immer du sie brauchst.'
   },
   account: {
     title: 'Konto erstellen',
@@ -644,7 +813,8 @@ const es: FirstTimeCopy = {
       },
       connections: {
         line: 'Conecta tus aplicaciones del día a día.',
-        example: 'p. ej. «revisa mi Gmail, añade la reunión a mi calendario, publica las notas en Slack y crea tareas en Linear»'
+        example:
+          'p. ej. «revisa mi Gmail, añade la reunión a mi calendario, publica las notas en Slack y crea tareas en Linear»'
       }
     },
     style: {
@@ -723,7 +893,7 @@ const es: FirstTimeCopy = {
     back: 'Hola de nuevo.',
     subtitleRetired: '¿En qué quieres que trabaje tu agente?',
     awayTitle: 'Qué bueno verte de nuevo.',
-    awayLine: 'Tus chats y tu Biblioteca están aquí cuando los necesites.',
+    awayLine: 'Tus chats y tu Biblioteca están aquí cuando los necesites.'
   },
   account: {
     title: 'Crear una cuenta',
@@ -886,7 +1056,7 @@ const ja: FirstTimeCopy = {
     back: 'おかえりなさい。',
     subtitleRetired: 'エージェントに何を任せますか？',
     awayTitle: 'またお会いできてうれしいです。',
-    awayLine: 'チャットとライブラリはいつでもここにあります。',
+    awayLine: 'チャットとライブラリはいつでもここにあります。'
   },
   account: {
     title: 'アカウントを作成',
@@ -1049,7 +1219,7 @@ const zh: FirstTimeCopy = {
     back: '欢迎回来。',
     subtitleRetired: '你想让智能体做些什么？',
     awayTitle: '很高兴再次见到你。',
-    awayLine: '你的聊天和资料库随时都在这里。',
+    awayLine: '你的聊天和资料库随时都在这里。'
   },
   account: {
     title: '创建账户',
@@ -1212,7 +1382,7 @@ const zhHant: FirstTimeCopy = {
     back: '歡迎回來。',
     subtitleRetired: '你想讓代理做些什麼？',
     awayTitle: '很高興再次見到你。',
-    awayLine: '你的聊天和資料庫隨時都在這裡。',
+    awayLine: '你的聊天和資料庫隨時都在這裡。'
   },
   account: {
     title: '建立帳戶',
@@ -1296,7 +1466,8 @@ const ru: FirstTimeCopy = {
       },
       connections: {
         line: 'Подключите свои повседневные приложения.',
-        example: 'напр. «проверь мою почту Gmail, добавь встречу в календарь, опубликуй заметки в Slack и создай задачи в Linear»'
+        example:
+          'напр. «проверь мою почту Gmail, добавь встречу в календарь, опубликуй заметки в Slack и создай задачи в Linear»'
       }
     },
     style: {
@@ -1375,7 +1546,7 @@ const ru: FirstTimeCopy = {
     back: 'С возвращением.',
     subtitleRetired: 'Над чем поработать вашему агенту?',
     awayTitle: 'Рады видеть вас снова.',
-    awayLine: 'Ваши чаты и Библиотека здесь, когда понадобятся.',
+    awayLine: 'Ваши чаты и Библиотека здесь, когда понадобятся.'
   },
   account: {
     title: 'Создать аккаунт',
@@ -1459,7 +1630,8 @@ const ar: FirstTimeCopy = {
       },
       connections: {
         line: 'اربط تطبيقاتك اليومية.',
-        example: 'مثلًا: «تحقق من بريدي في Gmail، وأضف الاجتماع إلى تقويمي، وانشر الملاحظات في Slack، وأنشئ مهامًا في Linear»'
+        example:
+          'مثلًا: «تحقق من بريدي في Gmail، وأضف الاجتماع إلى تقويمي، وانشر الملاحظات في Slack، وأنشئ مهامًا في Linear»'
       }
     },
     style: {
@@ -1538,7 +1710,7 @@ const ar: FirstTimeCopy = {
     back: 'مرحبًا بعودتك.',
     subtitleRetired: 'على ماذا تريد أن يعمل وكيلك؟',
     awayTitle: 'سعداء برؤيتك مجددًا.',
-    awayLine: 'محادثاتك ومكتبتك هنا متى احتجت إليها.',
+    awayLine: 'محادثاتك ومكتبتك هنا متى احتجت إليها.'
   },
   account: {
     title: 'أنشئ حسابًا',
@@ -1600,7 +1772,7 @@ const ar: FirstTimeCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, FirstTimeCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, FirstTimeCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, pl }
 
 export const firstTimeCopy = redesignCopy('firstTime', COPY)
 

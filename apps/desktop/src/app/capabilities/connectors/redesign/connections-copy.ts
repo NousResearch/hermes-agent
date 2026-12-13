@@ -198,6 +198,283 @@ export interface ConnectionsCopy {
   }
 }
 
+const pl: ConnectionsCopy = {
+  badges: {
+    destructive: 'Destrukcyjne',
+    off: 'Wył.',
+    read: 'Odczyt',
+    write: 'Zapis'
+  },
+  bulk: {
+    someOn: 'Część włączona',
+    turnAllOff: 'Wyłącz wszystkie',
+    turnAllOn: 'Włącz wszystkie',
+    undo: 'Cofnij'
+  },
+  card: {
+    add: 'Dodaj',
+    connect: 'Połącz',
+    connected: 'Połączono',
+    disconnect: 'Odłącz',
+    manage: 'Zarządzaj',
+    menu: 'Więcej opcji',
+    notConnected: 'Nie połączono',
+    reconnect: 'Połącz ponownie',
+    refreshTools: 'Odśwież listę narzędzi',
+    remove: 'Usuń',
+    rename: 'Zmień nazwę',
+    toolsOff: count => `Narzędzia wyłączone: ${count}`,
+    toolsOn: count => `Narzędzia włączone: ${count}`,
+    toolsSomeOn: (on, total) => `Narzędzia włączone: ${on} z ${total}`,
+    waiting: 'Oczekiwanie na logowanie'
+  },
+  categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail, Kalendarz, Dysk i reszta Twojego konta Google.'
+    },
+    'model-providers': {
+      name: 'Dostawcy modeli',
+      subtitle: 'Zaloguj się do subskrypcji AI i używaj jej modeli w Hermesie.'
+    },
+    'customers-growth': {
+      name: 'Klienci i rozwój',
+      subtitle: 'Marketing, sprzedaż i wsparcie.'
+    },
+    'data-analytics': {
+      name: 'Dane i analityka',
+      subtitle: 'Zrozum swój produkt i swoje dane.'
+    },
+    'design-content': {
+      name: 'Design i treści',
+      subtitle: 'Twórz, projektuj i publikuj.'
+    },
+    engineering: {
+      name: 'Inżynieria',
+      subtitle: 'Buduj, hostuj i monitoruj.'
+    },
+    money: {
+      name: 'Finanse',
+      subtitle: 'Płatności, bankowość i inwestycje.'
+    },
+    reference: {
+      name: 'Informacje',
+      subtitle: 'Sprawdzaj informacje bez wychodzenia z czatu.'
+    },
+    'travel-fitness': {
+      name: 'Podróże i fitness',
+      subtitle: 'Planuj podróże i śledź swoje treningi.'
+    },
+    'work-productivity': {
+      name: 'Praca i produktywność',
+      subtitle: 'Dokumenty, projekty, spotkania i aplikacje, w których żyje Twój zespół.'
+    }
+  },
+  disconnect: {
+    body: name => `Każdy agent traci dostęp do ${name}. Możesz połączyć ponownie w każdej chwili.`,
+    cancel: 'Anuluj',
+    confirm: 'Odłącz',
+    title: name => `Odłączyć ${name}?`
+  },
+  errors: {
+    connectBody: 'Sprawdź, czy logowanie zostało ukończone, i spróbuj ponownie.',
+    connectTitle: name => `Nie udało się połączyć: ${name}`,
+    dismiss: 'Zamknij',
+    loadBody: 'Nie udało się sprawdzić aplikacji. Wszystko wcześniej wczytane nadal tu jest.',
+    loadTitle: 'Nie udało się wczytać połączeń',
+    tryAgain: 'Spróbuj ponownie'
+  },
+  facetTooltips: {
+    destructive: 'Destrukcyjne: może usuwać dane lub cofać pracę.',
+    read: 'Odczyt: może przeglądać dane, ale nie może ich zmieniać.',
+    write: 'Zapis: może tworzyć i zmieniać dane.'
+  },
+  filters: {
+    activeFilters: count => `Filtry: ${count}`,
+    addMcpServer: 'Dodaj serwer MCP',
+    all: 'Wszystkie',
+    allCategories: 'Wszystkie kategorie',
+    apply: 'Pokaż wyniki',
+    backToConnections: 'Połączenia',
+    button: 'Filtry',
+    categories: 'Kategorie',
+    categoryChipLabel: 'Kategoria',
+    chooseOne: 'Wybierz jedną',
+    clear: 'Wyczyść wszystko',
+    close: 'Zamknij',
+    findCategory: 'Znajdź kategorię',
+    noResultsBody: 'Nic nie pasuje do tych filtrów. Wyczyść je, aby zobaczyć wszystkie aplikacje.',
+    noResultsQuery: query => `Nic nie pasuje do „${query}”. Spróbuj innego wyszukiwania lub wyczyść filtry.`,
+    noResultsTitle: 'Brak pasujących połączeń',
+    resultCount: count => `Połączenia: ${count}`,
+    searchCategory: name => `Szukaj: ${name}`,
+    selectedCount: count => `Wybrane: ${count}`,
+    showConnections: count => `Pokaż połączenia (${count})`,
+    status: 'Status',
+    statusAny: 'Wszystkie',
+    statusChipLabel: 'Status',
+    statusConnected: 'Połączono',
+    statusNotConnected: 'Nie połączono',
+    title: 'Filtry'
+  },
+  page: {
+    appsTab: 'Aplikacje',
+    subtitle:
+      'Podłącz aplikacje, których już używasz. Połączenia są przypisane do Twojego konta — wybierz w ustawieniach agenta, które agenty mają używać każdego z nich.',
+    title: 'Połączenia'
+  },
+  provider: {
+    account: name => `Konto ${name}`,
+    chooseMainModel: 'Wybierz główny model',
+    descriptions: {
+      chatgpt: 'Używaj modeli z planu ChatGPT Plus lub Pro'
+    },
+    disconnectBody: name =>
+      `To wyloguje wszystkie konta ${name} zapisane dla tego agenta na tej maszynie, a jego modele znikną z wyboru modeli. Agenty współdzielące logowanie ${name} tego agenta również je utracą. Możesz połączyć ponownie w każdej chwili.`,
+    models: 'Modele',
+    modelsBody: name =>
+      `Modele ${name} są dostępne w wyborze modeli. Wybierz jeden do dowolnego czatu lub ustaw jako swój główny model.`
+  },
+  removeAccount: {
+    body: name =>
+      `${name} zostanie usunięte z tego połączenia. Aplikacja pozostanie połączona z Twoimi pozostałymi kontami.`,
+    cancel: 'Anuluj',
+    confirm: 'Usuń',
+    title: 'Usunąć to konto?'
+  },
+  search: {
+    clear: 'Wyczyść wyszukiwanie',
+    placeholder: 'Szukaj aplikacji i słów kluczowych'
+  },
+  sections: {
+    connected: 'Połączono',
+    other: 'Inne aplikacje',
+    seeAll: count => `Zobacz wszystkie (${count})`,
+    shownAbove: 'Już wymienione powyżej',
+    suggested: 'Proponowane dla Ciebie'
+  },
+  sheet: {
+    account: 'Konto',
+    accounts: 'Konta',
+    addAnAccount: '+ Dodaj konto',
+    addAnotherAccount: '+ Dodaj kolejne konto',
+    availableLocalSubtitle:
+      'Po wyłączeniu ten agent przestaje widzieć narzędzia serwera. Serwer pozostaje zainstalowany i skonfigurowany.',
+    availableLocalTitle: 'Dostępne dla tego agenta',
+    availableSubtitle:
+      'Po wyłączeniu agenty zalogowane do tego konta przestają widzieć narzędzia aplikacji. Konto pozostaje połączone.',
+    availableToAgents: 'Dostępne dla agentów',
+    cancelConnection: 'Anuluj połączenie',
+    changeAfterConnect: 'Możesz to zmienić po połączeniu.',
+    close: 'Zamknij',
+    connected: 'Połączono',
+    connectedOn: date => `Połączono: ${date}`,
+    disconnectFailed: app => `Nie udało się odłączyć ${app}. Sprawdź połączenie i `,
+    facetDescriptions: {
+      destructive: 'Trwałe usunięcie',
+      read: 'Tylko podgląd',
+      write: 'Tworzenie i edycja'
+    },
+    finishSignIn: 'Dokończ logowanie',
+    finishSignInBody: app => `Zatwierdź dostęp na stronie ${app} w przeglądarce, a następnie wróć tutaj`,
+    notConnected: 'Nie połączono',
+    permissionsTooltip: app =>
+      `${app} decyduje, czy każde narzędzie służy do odczytu, zapisu czy jest destrukcyjne. Ty wybierasz, które są włączone.`,
+    previewAll: count => `Podgląd wszystkich: ${count}`,
+    removeAccountBody: app => `Agenci nie mogą już korzystać z tego konta ${app}. Pozostałe konta pozostają połączone.`,
+    removeAccountTitle: alias => `Usunąć „${alias}”?`,
+    removeFailed: alias => `Nie udało się usunąć „${alias}”. Sprawdź połączenie i `,
+    removedSuccess: alias => `Pomyślnie usunięto „${alias}”`,
+    renamePlaceholder: 'Nazwa konta',
+    reopenSignIn: 'Otwórz ponownie stronę logowania',
+    reviewAll: count => `Przejrzyj wszystkie: ${count}`,
+    reviewTools: 'Przejrzyj wszystkie narzędzia',
+    signInBody: app => `Otwiera ${app} w przeglądarce. Hermes nigdy nie widzi Twojego hasła.`,
+    signInWith: app => `Zaloguj się przez ${app}`,
+    startsOff: 'Domyślnie wyłączone',
+    startsOn: 'Domyślnie włączone',
+    toolPermissions: 'Uprawnienia narzędzi',
+    tools: 'Narzędzia',
+    toolsCount: count => `Narzędzia: ${count}`,
+    waiting: 'Oczekiwanie na logowanie',
+    waitingFor: app => `Oczekiwanie na ${app}…`
+  },
+  subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'Subskrypcje AI',
+    'ai-media-presentations': 'AI, multimedia i prezentacje',
+    'automation-ai-apis': 'Automatyzacja, AI i interfejsy API',
+    'bi-search-warehouses': 'BI, wyszukiwanie i hurtownie danych',
+    'code-review-ci': 'Przegląd kodu i CI',
+    communication: 'Komunikacja',
+    'customer-support': 'Obsługa klienta',
+    'design-whiteboards': 'Projektowanie i tablice',
+    'docs-files': 'Dokumenty i pliki',
+    'docs-knowledge': 'Dokumenty i wiedza',
+    'hiring-people': 'Rekrutacja i ludzie',
+    'hosting-databases': 'Hosting i bazy danych',
+    'marketing-seo': 'Marketing i SEO',
+    'meetings-scheduling': 'Spotkania i harmonogramy',
+    'monitoring-incidents': 'Monitoring i incydenty',
+    'outdoors-fitness': 'Aktywność na świeżym powietrzu i fitness',
+    'payments-commerce': 'Płatności i handel',
+    'product-analytics': 'Analityka produktu',
+    'projects-tasks': 'Projekty i zadania',
+    'sales-crm': 'Sprzedaż i CRM',
+    'spend-investing-crypto': 'Wydatki, inwestycje i krypto',
+    travel: 'Podróże',
+    'websites-assets': 'Strony internetowe i zasoby'
+  },
+  toast: {
+    connected: name => `${name} jest połączone.`,
+    disconnected: name => `${name} jest odłączone.`,
+    removed: name => `Usunięto ${name}.`,
+    renamed: name => `Zmieniono nazwę na ${name}.`,
+    toolsOff: count => `Wyłączone narzędzia: ${count}`,
+    toolsOn: count => `Włączone narzędzia: ${count}`
+  },
+  toolFilters: {
+    all: 'Wszystkie',
+    apply: 'Pokaż wyniki',
+    areas: 'Obszary',
+    behavior: 'Zachowanie',
+    clear: 'Wyczyść wszystko',
+    close: 'Zamknij',
+    status: 'Status',
+    title: 'Filtruj narzędzia',
+    uncategorised: 'Bez kategorii'
+  },
+  tools: {
+    allAreas: 'Wszystkie obszary',
+    areaChipLabel: 'Obszar',
+    emptyBody: 'Ta aplikacja nie udostępniła żadnych narzędzi.',
+    emptyTitle: 'Brak narzędzi',
+    errorBody: 'Nie udało się odczytać listy narzędzi. Spróbuj ponownie.',
+    errorTitle: 'Nie udało się wczytać narzędzi',
+    filter: 'Filtry',
+    findArea: 'Znajdź obszar',
+    loading: 'Wczytywanie narzędzi',
+    lockedByOrg: 'Wyłączone przez Twoją organizację',
+    noResultsBody: 'Nic nie pasuje do tego wyszukiwania ani tych filtrów.',
+    noResultsTitle: 'Brak pasujących narzędzi',
+    off: 'Wył.',
+    on: 'Wł.',
+    pageSummary: (on, total, app) =>
+      `Włączone: ${on} z ${total} narzędzi. Zmiany dotyczą każdego agenta korzystającego z ${app}.`,
+    pageTitle: app => `Narzędzia: ${app}`,
+    permissionChipLabel: 'Uprawnienie',
+    searchAppTools: app => `Szukaj narzędzi ${app}`,
+    searchPlaceholder: 'Szukaj narzędzi',
+    showTools: count => `Pokaż narzędzia: ${count}`,
+    subtitle: name => `Wybierz, co może robić ${name}.`,
+    summary: (on, total) => `Włączone: ${on} z ${total}`,
+    title: 'Wszystkie narzędzia',
+    toolNamePrefix: 'Nazwa narzędzia:',
+    whatItDoes: 'Co robi',
+    whatItDoesHint: 'Wybierz jedną lub więcej. „Wszystkie” czyści pozostałe wybory.'
+  }
+}
+
 export const en: ConnectionsCopy = {
   badges: { destructive: 'Destructive', off: 'Off', read: 'Read', write: 'Write' },
   bulk: {
@@ -314,7 +591,8 @@ export const en: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
-    subtitle: 'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
+    subtitle:
+      'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
     title: 'Connections'
   },
   provider: {
@@ -347,7 +625,8 @@ export const en: ConnectionsCopy = {
     addAnotherAccount: '+ Add another account',
     availableLocalSubtitle: "When off, this agent stops seeing the server's tools. It stays installed and configured.",
     availableLocalTitle: 'Available to this agent',
-    availableSubtitle: "When off, agents signed into this account stop seeing the app's tools. The account stays connected.",
+    availableSubtitle:
+      "When off, agents signed into this account stop seeing the app's tools. The account stays connected.",
     availableToAgents: 'Available to agents',
     cancelConnection: 'Cancel connection',
     changeAfterConnect: 'You can change these after you connect.',
@@ -444,8 +723,7 @@ export const en: ConnectionsCopy = {
     noResultsTitle: 'No tools match',
     off: 'Off',
     on: 'On',
-    pageSummary: (on, total, app) =>
-      `${on} of ${total} tools on. Changes apply to every agent that uses ${app}.`,
+    pageSummary: (on, total, app) => `${on} of ${total} tools on. Changes apply to every agent that uses ${app}.`,
     pageTitle: app => `${app} Tools`,
     permissionChipLabel: 'Permission',
     searchAppTools: app => `Search ${app} tools`,
@@ -469,7 +747,8 @@ const COPY: Record<BundledLocale, ConnectionsCopy> = {
   ja,
   ru,
   zh,
-  'zh-hant': zhHant
+  'zh-hant': zhHant,
+  pl
 }
 
 /** Figma names the locale `zhHant`; the i18n catalog spells it `zh-hant`. Any other id passes

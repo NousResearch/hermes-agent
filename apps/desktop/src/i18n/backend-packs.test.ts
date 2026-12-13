@@ -39,21 +39,24 @@ describe('syncBackendLocalePacks', () => {
       {
         languages: [
           { id: 'en', endonym: 'English', rtl: false, source: 'bundled' },
-          { id: 'pl', endonym: 'Polski', rtl: false, source: 'plugin:hermes-lang-pl' }
+          { id: 'cs', endonym: 'Čeština', rtl: false, source: 'plugin:hermes-lang-pl' }
         ]
       },
-      { pl: { 'common.save': 'Zapisz', 'connectorsPage.searchPlaceholder': '{0} wyników' } },
+      { cs: { 'common.save': 'Uložit', 'connectorsPage.searchPlaceholder': '{0} wyników' } },
       calls
     )
 
-    await syncBackendLocalePacks(request, 'pl')
+    await syncBackendLocalePacks(request, 'cs')
 
-    expect(calls).toContainEqual(['i18n.catalog', { lang: 'pl', surface: 'desktop' }])
-    expect(isRegisteredLocale('pl')).toBe(true)
-    expect(languageOptions().find(option => option.id === 'pl')).toMatchObject({ endonym: 'Polski', source: 'backend' })
-    expect(resolveTranslations('pl').common.save).toBe('Zapisz')
-    expect(resolveTranslations('pl').connectorsPage.searchPlaceholder(5)).toBe('5 wyników')
-    expect(resolveTranslations('pl').common.cancel).toBe(TRANSLATIONS.en.common.cancel)
+    expect(calls).toContainEqual(['i18n.catalog', { lang: 'cs', surface: 'desktop' }])
+    expect(isRegisteredLocale('cs')).toBe(true)
+    expect(languageOptions().find(option => option.id === 'cs')).toMatchObject({
+      endonym: 'Čeština',
+      source: 'backend'
+    })
+    expect(resolveTranslations('cs').common.save).toBe('Uložit')
+    expect(resolveTranslations('cs').connectorsPage.searchPlaceholder(5)).toBe('5 wyników')
+    expect(resolveTranslations('cs').common.cancel).toBe(TRANSLATIONS.en.common.cancel)
   })
 
   it('accepts a bare array from i18n.languages and skips the catalog call without a requested language', async () => {
@@ -114,24 +117,24 @@ describe('syncBackendLocalePacks', () => {
 
   it('is silent on a backend that predates the i18n methods and leaves the registry alone', async () => {
     const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
-    registerAppLocale('pl', { endonym: 'Polski' }, 'backend')
+    registerAppLocale('cs', { endonym: 'Čeština' }, 'backend')
 
     const request: BackendLocaleRequest = async () => {
       throw new JsonRpcGatewayError('unknown method: i18n.languages', { code: -32601 })
     }
 
-    await expect(syncBackendLocalePacks(request, 'pl')).resolves.toBe(false)
+    await expect(syncBackendLocalePacks(request, 'cs')).resolves.toBe(false)
 
     expect(debug).not.toHaveBeenCalled()
-    expect(isRegisteredLocale('pl')).toBe(true)
+    expect(isRegisteredLocale('cs')).toBe(true)
   })
 
   it('replaces the previous backend layer and never applies a stale reply', async () => {
-    await syncBackendLocalePacks(backend([{ id: 'pl', endonym: 'Polski' }], {}), null)
-    expect(isRegisteredLocale('pl')).toBe(true)
+    await syncBackendLocalePacks(backend([{ id: 'cs', endonym: 'Čeština' }], {}), null)
+    expect(isRegisteredLocale('cs')).toBe(true)
 
     await syncBackendLocalePacks(backend([{ id: 'uk', endonym: 'Українська' }], {}), null)
-    expect(isRegisteredLocale('pl')).toBe(false)
+    expect(isRegisteredLocale('cs')).toBe(false)
     expect(isRegisteredLocale('uk')).toBe(true)
 
     await syncBackendLocalePacks(backend([{ id: 'pt-br', endonym: 'Português' }], {}), null, () => false)

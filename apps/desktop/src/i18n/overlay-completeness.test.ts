@@ -11,6 +11,7 @@ import { en } from './en'
 import { esOverrides } from './es'
 import { frOverrides } from './fr'
 import { jaOverrides } from './ja'
+import { plOverrides } from './pl'
 import knownGaps from './overlay-gaps.json'
 import { ruOverrides } from './ru'
 import type { BundledLocale } from './types'
@@ -29,6 +30,7 @@ const OVERLAYS = {
   es: esOverrides,
   fr: frOverrides,
   ja: jaOverrides,
+  pl: plOverrides,
   ru: ruOverrides,
   zh: zhOverrides,
   'zh-hant': zhHantOverrides

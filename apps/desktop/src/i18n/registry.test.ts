@@ -26,27 +26,27 @@ afterEach(() => {
 
 describe('registerAppLocale', () => {
   it('layers a partial pack over English for a new language and falls back per key', () => {
-    registerAppLocale('pl', {
-      endonym: 'Polski',
-      translations: { common: { save: 'Zapisz' } }
+    registerAppLocale('cs', {
+      endonym: 'Čeština',
+      translations: { common: { save: 'Uložit' } }
     })
 
-    const pl = resolveTranslations('pl')
+    const pl = resolveTranslations('cs')
 
-    expect(pl.common.save).toBe('Zapisz')
+    expect(pl.common.save).toBe('Uložit')
     expect(pl.common.cancel).toBe(TRANSLATIONS.en.common.cancel)
     expect(pl.language.label).toBe(TRANSLATIONS.en.language.label)
   })
 
   it('wraps a pack string over a function-valued English entry into a positional formatter', () => {
-    registerAppLocale('pl', {
+    registerAppLocale('cs', {
       translations: {
         'connectorsPage.searchPlaceholder': '{0} wyników',
         'connectorsPage.card.fact.toolsSomeOn': '{1} z {0} narzędzi'
       }
     })
 
-    const pl = resolveTranslations('pl')
+    const pl = resolveTranslations('cs')
 
     expect(pl.connectorsPage.searchPlaceholder(3)).toBe('3 wyników')
     expect(pl.connectorsPage.card.fact.toolsSomeOn(10, 4)).toBe('4 z 10 narzędzi')
@@ -54,11 +54,11 @@ describe('registerAppLocale', () => {
   })
 
   it('keeps dotted leaf keys (keybinds.actions) addressable from a flat pack', () => {
-    registerAppLocale('pl', { translations: { 'keybinds.actions.session.new': 'Nowa sesja' } })
+    registerAppLocale('cs', { translations: { 'keybinds.actions.session.new': 'Nová relace' } })
 
-    const actions = resolveTranslations('pl').keybinds.actions
+    const actions = resolveTranslations('cs').keybinds.actions
 
-    expect(actions['session.new']).toBe('Nowa sesja')
+    expect(actions['session.new']).toBe('Nová relace')
     expect(actions['nav.settings']).toBe(TRANSLATIONS.en.keybinds.actions['nav.settings'])
   })
 
@@ -74,35 +74,35 @@ describe('registerAppLocale', () => {
 
   it('lets a later source win per key and drops exactly its own layer on dispose', () => {
     const disposeBackend = registerAppLocale(
-      'pl',
-      { translations: { common: { save: 'Zapisz', cancel: 'Anuluj' } } },
+      'cs',
+      { translations: { common: { save: 'Uložit', cancel: 'Zrušit' } } },
       'backend'
     )
 
     const disposePlugin = registerAppLocale(
-      'pl',
-      { translations: { common: { save: 'Zachowaj' } } },
+      'cs',
+      { translations: { common: { save: 'Uložit' } } },
       'plugin:hermes-lang-pl'
     )
 
-    expect(resolveTranslations('pl').common.save).toBe('Zachowaj')
-    expect(resolveTranslations('pl').common.cancel).toBe('Anuluj')
+    expect(resolveTranslations('cs').common.save).toBe('Uložit')
+    expect(resolveTranslations('cs').common.cancel).toBe('Zrušit')
 
     disposePlugin()
-    expect(resolveTranslations('pl').common.save).toBe('Zapisz')
-    expect(isRegisteredLocale('pl')).toBe(true)
+    expect(resolveTranslations('cs').common.save).toBe('Uložit')
+    expect(isRegisteredLocale('cs')).toBe(true)
 
     disposeBackend()
-    expect(isRegisteredLocale('pl')).toBe(false)
-    expect(resolveTranslations('pl').common.save).toBe(TRANSLATIONS.en.common.save)
+    expect(isRegisteredLocale('cs')).toBe(false)
+    expect(resolveTranslations('cs').common.save).toBe(TRANSLATIONS.en.common.save)
   })
 
   it('bumps the version on every change so translators re-resolve, and memoizes between', () => {
     const before = $appLocaleVersion.get()
-    const dispose = registerAppLocale('pl', { translations: { common: { save: 'Zapisz' } } })
+    const dispose = registerAppLocale('cs', { translations: { common: { save: 'Uložit' } } })
 
     expect($appLocaleVersion.get()).toBe(before + 1)
-    expect(resolveTranslations('pl')).toBe(resolveTranslations('pl'))
+    expect(resolveTranslations('cs')).toBe(resolveTranslations('cs'))
 
     dispose()
     expect($appLocaleVersion.get()).toBe(before + 2)
@@ -118,10 +118,10 @@ describe('registerAppLocale', () => {
 
   it('replaces one source atomically and unregisters a whole source', () => {
     replaceAppLocaleSource('backend', [
-      { id: 'pl', endonym: 'Polski' },
+      { id: 'cs', endonym: 'Čeština' },
       { id: 'pt-br', endonym: 'Português (Brasil)' }
     ])
-    registerAppLocale('pl', { translations: { common: { save: 'Zachowaj' } } }, 'plugin:x')
+    registerAppLocale('cs', { translations: { common: { save: 'Uložit' } } }, 'plugin:x')
 
     const before = $appLocaleVersion.get()
     replaceAppLocaleSource('backend', [{ id: 'uk', endonym: 'Українська' }])
@@ -130,10 +130,10 @@ describe('registerAppLocale', () => {
     expect(isRegisteredLocale('pt-br')).toBe(false)
     expect(isRegisteredLocale('uk')).toBe(true)
     // The plugin's layer for pl survives the backend swap.
-    expect(isRegisteredLocale('pl')).toBe(true)
+    expect(isRegisteredLocale('cs')).toBe(true)
 
     unregisterAppLocaleSource('plugin:x')
-    expect(isRegisteredLocale('pl')).toBe(false)
+    expect(isRegisteredLocale('cs')).toBe(false)
   })
 
   it('leaves the version alone when a swap re-registers what the source holds', () => {
@@ -157,31 +157,31 @@ describe('registerAppLocale', () => {
 
 describe('languages + registry', () => {
   it('accepts a registered id as a locale and its config value, still mapping aliases first', () => {
-    expect(isLocale('pl')).toBe(false)
-    expect(normalizeLocale('pl')).toBe('en')
-    expect(localeConfigValue('pl')).toBe('en')
+    expect(isLocale('cs')).toBe(false)
+    expect(normalizeLocale('cs')).toBe('en')
+    expect(localeConfigValue('cs')).toBe('en')
 
-    registerAppLocale('pl', { endonym: 'Polski' })
+    registerAppLocale('cs', { endonym: 'Čeština' })
 
-    expect(isLocale('pl')).toBe(true)
-    expect(isSupportedLocaleValue('PL')).toBe(true)
-    expect(normalizeLocale('pl_PL')).toBe('en')
-    expect(normalizeLocale('PL')).toBe('pl')
-    expect(localeConfigValue('pl')).toBe('pl')
+    expect(isLocale('cs')).toBe(true)
+    expect(isSupportedLocaleValue('CS')).toBe(true)
+    expect(normalizeLocale('cs_CZ')).toBe('en')
+    expect(normalizeLocale('CS')).toBe('cs')
+    expect(localeConfigValue('cs')).toBe('cs')
     expect(normalizeLocale('zh-TW')).toBe('zh-hant')
   })
 
   it('lists bundled then registered languages by endonym, with registry rtl and source', () => {
-    registerAppLocale('pl', { endonym: 'Polski', englishName: 'Polish' }, 'backend')
+    registerAppLocale('cs', { endonym: 'Čeština', englishName: 'Polish' }, 'backend')
     registerAppLocale('he', { endonym: 'עברית', rtl: true }, 'plugin:hermes-lang-he')
 
     const options = languageOptions()
     const ids = options.map(option => option.id)
 
-    expect(ids.slice(0, 9)).toEqual(Object.keys(TRANSLATIONS))
-    expect(ids.slice(9)).toEqual(['he', 'pl'])
-    expect(options.find(option => option.id === 'pl')).toMatchObject({
-      endonym: 'Polski',
+    expect(ids.slice(0, Object.keys(TRANSLATIONS).length)).toEqual(Object.keys(TRANSLATIONS))
+    expect(ids.slice(Object.keys(TRANSLATIONS).length)).toEqual(['cs', 'he'])
+    expect(options.find(option => option.id === 'cs')).toMatchObject({
+      endonym: 'Čeština',
       englishName: 'Polish',
       rtl: false,
       source: 'backend'

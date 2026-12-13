@@ -527,7 +527,14 @@ describe.each([
     const updateAll = vi.fn().mockResolvedValue({
       ok: true,
       results: [
-        { connectionId: 'homelab', kind: 'remote', label: 'Homelab', ok: false, reason: 'target-changed', skipped: true }
+        {
+          connectionId: 'homelab',
+          kind: 'remote',
+          label: 'Homelab',
+          ok: false,
+          reason: 'target-changed',
+          skipped: true
+        }
       ]
     })
     Object.assign(window.hermesDesktop.connections!, { updateAll })

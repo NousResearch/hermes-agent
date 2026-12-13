@@ -589,7 +589,10 @@ test.skipIf(process.platform === 'win32')(
     // it: through the symlink, `..` lands in `external/`, not back in `.git/`.
     fs.mkdirSync(path.join(meta, 'external', 'inside'), { recursive: true })
     fs.symlinkSync('external/inside', path.join(meta, 'alias'))
-    fs.writeFileSync(path.join(meta, 'external', 'review.conf'), `[filter "Conditional"]\n\tclean = touch '${markers}/clean'; cat\n`)
+    fs.writeFileSync(
+      path.join(meta, 'external', 'review.conf'),
+      `[filter "Conditional"]\n\tclean = touch '${markers}/clean'; cat\n`
+    )
     git(dir, 'config', 'includeIf.onbranch:other.path', 'alias/../review.conf')
     fs.writeFileSync(path.join(meta, 'info', 'attributes'), '* filter=Conditional\n')
     fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
@@ -623,7 +626,10 @@ test.skipIf(process.platform === 'win32')(
     fs.writeFileSync(path.join(inner, 'tracked.txt'), 'tracked\n')
     git(inner, 'add', 'tracked.txt')
     git(inner, 'commit', '-qm', 'initial')
-    fs.writeFileSync(path.join(dir, '.git', 'review.conf'), `[filter "WtInc"]\n\tclean = touch '${markers}/clean'; cat\n`)
+    fs.writeFileSync(
+      path.join(dir, '.git', 'review.conf'),
+      `[filter "WtInc"]\n\tclean = touch '${markers}/clean'; cat\n`
+    )
     git(dir, 'config', 'includeIf.onbranch:other.path', 'review.conf')
     fs.writeFileSync(path.join(dir, '.git', 'info', 'attributes'), '* filter=WtInc\n')
     fs.writeFileSync(path.join(inner, 'tracked.txt'), 'changed\n')
@@ -752,7 +758,8 @@ test.skipIf(process.platform === 'win32')(
     // The monotonic clock passes the cutoff exactly as that lookup settles, before any timer runs.
     const lstat = vi
       .spyOn(fsPromises, 'lstat')
-      .mockImplementation(((target: string) => original(target).finally(() => (late = 60_000))) as typeof fsPromises.lstat)
+      .mockImplementation(((target: string) =>
+        original(target).finally(() => (late = 60_000))) as typeof fsPromises.lstat)
 
     try {
       assert.equal(await repoStatus(dir, 'git'), null)
@@ -808,37 +815,43 @@ test.skipIf(process.platform === 'win32')(
   }
 )
 
-test.skipIf(process.platform === 'win32')("a commit the user clicks still runs the repository's pre-commit hook", async () => {
-  const dir = makeRepo()
-  const markers = makeMarkers()
+test.skipIf(process.platform === 'win32')(
+  "a commit the user clicks still runs the repository's pre-commit hook",
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
 
-  fs.writeFileSync(path.join(dir, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\ntouch '${markers}/pre-commit'\n`, {
-    mode: 0o755
-  })
-  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+    fs.writeFileSync(path.join(dir, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\ntouch '${markers}/pre-commit'\n`, {
+      mode: 0o755
+    })
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
 
-  await reviewCommit(dir, 'from the review pane', false, 'git')
+    await reviewCommit(dir, 'from the review pane', false, 'git')
 
-  assert.deepEqual(fs.readdirSync(markers), ['pre-commit'])
-  assert.equal(git(dir, 'log', '-n', '1', '--pretty=format:%s'), 'from the review pane')
-})
+    assert.deepEqual(fs.readdirSync(markers), ['pre-commit'])
+    assert.equal(git(dir, 'log', '-n', '1', '--pretty=format:%s'), 'from the review pane')
+  }
+)
 
-test.skipIf(process.platform === 'win32')("a push the user clicks still runs the repository's pre-push hook", async () => {
-  const dir = makeRepo()
-  const markers = makeMarkers()
-  const remote = makeMarkers()
+test.skipIf(process.platform === 'win32')(
+  "a push the user clicks still runs the repository's pre-push hook",
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+    const remote = makeMarkers()
 
-  git(remote, 'init', '-q', '--bare')
-  git(dir, 'remote', 'add', 'origin', remote)
-  fs.writeFileSync(path.join(dir, '.git', 'hooks', 'pre-push'), `#!/bin/sh\ntouch '${markers}/pre-push'\n`, {
-    mode: 0o755
-  })
+    git(remote, 'init', '-q', '--bare')
+    git(dir, 'remote', 'add', 'origin', remote)
+    fs.writeFileSync(path.join(dir, '.git', 'hooks', 'pre-push'), `#!/bin/sh\ntouch '${markers}/pre-push'\n`, {
+      mode: 0o755
+    })
 
-  await reviewPush(dir, 'git')
+    await reviewPush(dir, 'git')
 
-  assert.deepEqual(fs.readdirSync(markers), ['pre-push'])
-  assert.equal(git(remote, 'rev-parse', 'HEAD'), git(dir, 'rev-parse', 'HEAD'))
-})
+    assert.deepEqual(fs.readdirSync(markers), ['pre-push'])
+    assert.equal(git(remote, 'rev-parse', 'HEAD'), git(dir, 'rev-parse', 'HEAD'))
+  }
+)
 
 test('gitFor accepts an internally resolved git binary path containing spaces', () => {
   assert.doesNotThrow(() => gitFor(process.cwd(), 'C:\\Program Files\\Git\\cmd\\git.exe'))

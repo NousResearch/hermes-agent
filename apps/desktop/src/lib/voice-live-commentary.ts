@@ -81,7 +81,10 @@ export class LiveCommentaryQueue {
     const now = Date.now()
     const reading = this.reading
 
-    if (reading && (reading.heard ? now - this.lastVoiceAt < COMMENTARY_QUIET_MS : now - reading.since < COMMENTARY_START_MS)) {
+    if (
+      reading &&
+      (reading.heard ? now - this.lastVoiceAt < COMMENTARY_QUIET_MS : now - reading.since < COMMENTARY_START_MS)
+    ) {
       return
     }
 

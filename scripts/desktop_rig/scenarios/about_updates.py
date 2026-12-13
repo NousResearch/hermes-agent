@@ -4,7 +4,7 @@ Shoots the page on This device, then again after switching the window to MACHINE
 records every row title so a PR can assert what the window-machine row reads:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/about_updates.py \
-        --expect "main.window_machine_row=Connected machine" --expect "head.window_machine_row=Cloud box"
+        --expect "main.window_machine_row=Cloud box" --expect "head.window_machine_row=Cloud box"
 """
 
 MACHINE = "Cloud box"

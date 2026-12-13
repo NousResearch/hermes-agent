@@ -36,7 +36,7 @@ just desktop-rig up --leg main=origin/main --leg head=. \
 
 # Run a scenario against every leg, assert recorded values, save full-window PNGs
 just desktop-rig shoot scripts/desktop_rig/scenarios/about_updates.py \
-    --expect "main.window_machine_row=Connected machine" --expect "head.window_machine_row=Cloud box"
+    --expect "main.window_machine_row=Cloud box" --expect "head.window_machine_row=Cloud box"
 
 # Upload the shots to a new public gist (or --gist <id>), verify raw URLs, print a main|head table;
 # --pr <N> also writes the table into that PR's body between desktop-rig markers. It uploads only
@@ -80,8 +80,9 @@ one session. `scripts/desktop_rig/scenarios/about_updates.py` is the worked exam
 | Python envs | each tree's own PM env (its activation) | every run of that tree |
 | One run | `<hermes home>/cache/scratch/desktop-rig-<run>/` | `state.json`, logs, fake homes, shots |
 
-Slots are named per leg (`leg-main`, `leg-head`) and per machine ref (`machine-v1.0.2`), so a run
-at a new sha re-links only what the lockfile changed. Nothing is symlinked between checkouts: a
+Slots are named per leg (`leg-main`, `leg-head`) and per machine ref (`machine-v1.0.2-<hash>`,
+the hash of the exact ref, so refs that slug alike never share a tree), so a run at a new sha
+re-links only what the lockfile changed. Nothing is symlinked between checkouts: a
 borrowed `node_modules` or `.venv` is re-pointed by the next `pm sync` in the other checkout.
 
 **Why not the old "borrow an Electron dist" trick:** since Electron 42 the package never

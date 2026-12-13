@@ -19,6 +19,7 @@ import pytest
 from hermes_cli.web_server_sessions import _open_session_db_at_path
 from persistence.conversation.sessions import SessionQuery, SessionWindow
 from persistence_assembly import close_browse_readers, open_persistence, profile_scope
+from tests.fixtures.storage_schema import drop_sessions_column
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
@@ -181,8 +182,7 @@ def test_schema_change_reruns_the_probe_and_reconciles(counters, tmp_path, monke
         assert (len(counters["opens"]), len(counters["probes"])) == (1, 1)
 
         with closing(sqlite3.connect(path)) as conn:
-            conn.execute("DROP INDEX IF EXISTS idx_sessions_effective_activity")
-            conn.execute("ALTER TABLE sessions DROP COLUMN pinned")
+            drop_sessions_column(conn, "pinned")
             conn.commit()
 
         assert _browse_ids(path) == ["kept"]  # served again: the drift was caught up, not refused

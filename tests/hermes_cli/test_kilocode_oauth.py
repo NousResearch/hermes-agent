@@ -344,10 +344,12 @@ def test_auth_remove_revokes_latest_generation_and_keeps_api_keys(kilo, monkeypa
     assert not rows() and auth.resolve_api_key_provider_credentials("kilocode")["api_key"] == "api-key-fixture"
 
 
-@pytest.mark.parametrize("command", [("logout",), ("auth", "disconnect", "kilocode")])
+@pytest.mark.parametrize("command", [
+    ("logout",), ("logout", "--provider", "kilocode"), ("auth", "disconnect", "kilocode"),
+])
 def test_logout_detaches_before_remote_revocation(kilo, monkeypatch, capsys, command):
-    add()
     cli("auth", "add", "kilocode", "--api-key", "api-key-fixture")
+    add()
     kilo.backend.revoke_status = 503
     send = kilo.backend.send
 
@@ -483,6 +485,7 @@ def test_wire_preserves_legacy_api_key_and_organization_header(kilo, monkeypatch
     from agent import auxiliary_client as aux
 
     cli("auth", "add", "kilocode", "--api-key", "legacy-fixture-key")
+    add()
     requests = []
 
     def send(request):

@@ -36,7 +36,12 @@ import {
 import { Tip, TipKeybindLabel, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ContribRender } from '@/contrib/react/boundary'
 import { useI18n } from '@/i18n'
-import { handleExternalAnchorAuxClick, handleExternalAnchorClick, openExternalLink } from '@/lib/external-link'
+import {
+  handleExternalAnchorAuxClick,
+  handleExternalAnchorClick,
+  hasExternalOpener,
+  openExternalLink
+} from '@/lib/external-open'
 import { Check } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { cn } from '@/lib/utils'
@@ -348,7 +353,7 @@ function StatusbarMenuRow({ item, navigate }: { item: StatusbarMenuItem; navigat
           void navigate(item.to)
         }
 
-        if (item.href && window.hermesDesktop?.openExternal) {
+        if (item.href && hasExternalOpener()) {
           openExternalLink(item.href)
         }
 
@@ -361,7 +366,7 @@ function StatusbarMenuRow({ item, navigate }: { item: StatusbarMenuItem; navigat
           href={item.href}
           onAuxClick={event => handleExternalAnchorAuxClick(event, item.href)}
           onClick={event => {
-            if (window.hermesDesktop?.openExternal) {
+            if (hasExternalOpener()) {
               event.preventDefault()
             }
           }}

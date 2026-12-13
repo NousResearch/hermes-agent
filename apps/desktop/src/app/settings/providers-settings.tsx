@@ -21,7 +21,12 @@ import { SearchField } from '@/components/ui/search-field'
 import { Tip } from '@/components/ui/tooltip'
 import { disconnectOAuthProvider, listOAuthProviders, type ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { handleExternalAnchorAuxClick, handleExternalAnchorClick, openExternalLink } from '@/lib/external-link'
+import {
+  handleExternalAnchorAuxClick,
+  handleExternalAnchorClick,
+  hasExternalOpener,
+  openExternalLink
+} from '@/lib/external-open'
 import { Check, ChevronDown, ChevronRight, KeyRound, Loader2, Terminal, Trash2 } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { normalize } from '@/lib/text'
@@ -937,7 +942,7 @@ export function ProvidersSettings({
         ? {
             label: provider.connections_label || copy.manageConnections,
             onClick: () =>
-              window.hermesDesktop?.openExternal
+              hasExternalOpener()
                 ? openExternalLink(connectionsUrl)
                 : window.open(connectionsUrl, '_blank', 'noopener,noreferrer')
           }

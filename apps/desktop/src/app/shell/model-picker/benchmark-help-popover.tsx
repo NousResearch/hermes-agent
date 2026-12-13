@@ -2,7 +2,7 @@ import { randomUuid } from '@hermes/shared'
 import { ExternalLink, Info } from 'lucide-react'
 import { type KeyboardEvent, type PointerEvent, useEffect, useId, useRef, useState } from 'react'
 
-import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-link'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { cn } from '@/lib/utils'
 
 import type { ModelPickerCopy } from './copy'

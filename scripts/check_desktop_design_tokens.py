@@ -38,10 +38,11 @@ to refresh the baseline (``--write-baseline``). Four findings always fail, basel
                    edge (the routine detail's breadcrumb did this)
   stale-docs       the generated token tables in ``apps/desktop/DESIGN.md`` differ from tokens/
 
-Two performance rules judge every desktop stylesheet, portal-gated or not, and always fail:
-``shell-ancestor-has`` (a descendant ``:has()`` on a root/shell/thread container) and
+Three performance rules judge every desktop stylesheet, portal-gated or not, and always fail:
+``shell-ancestor-has`` (a descendant ``:has()`` on a root/shell/thread container),
 ``editor-ancestor-has`` (a ``:has()`` relation anchored on an ancestor of the composer editor, or a
-Tailwind ``group-has-*``/``peer-has-*`` utility, which restyles the thread per keystroke).
+Tailwind ``group-has-*``/``peer-has-*`` utility, which restyles the thread per keystroke) and
+``has-empty`` (``:empty`` anywhere inside a ``:has()`` argument, whatever the anchor).
 
 Tokens defined in tokens/ that nothing reads are listed as an advisory.
 
@@ -986,6 +987,44 @@ def tailwind_has_variant_findings(rel: str, text: str) -> list[Finding]:
     ]
 
 
+# ── :empty inside :has() ─────────────────────────────────────────────────────────────────────
+# Any child insertion or removal can flip some element's `:empty`, so once a `:has()` argument
+# reads `:empty` Blink re-checks `:has()` anchors on child mutations anywhere, typing included.
+# Neither the anchor nor the shape of the relation matters: `.portal-page-header-actions:has(>
+# .contents:empty)` is a subject with a flat argument (allowed by editor-ancestor-has), yet it
+# multiplies the cost of any `:has()` on an ancestor of the editor, including one a theme or plugin
+# adds. In a 1,200-message chat with one such harmless rule, style recalc was 32-35 ms per key with
+# the header rule and 3.6-4 ms with it reading an attribute instead; 1.9-2.1 vs 0.6 ms without
+# the extra rule (#168843).
+_EMPTY_PSEUDO_RX = re.compile(r":empty", re.IGNORECASE)
+HAS_EMPTY_FIX = (
+    "mirror the emptiness onto a data-* attribute from the component that fills the element (see "
+    "components/assistant-ui/thread/empty-host.ts and settings/page-header-slot.tsx)"
+)
+
+
+def has_empty_findings(rel: str, text: str) -> list[Finding]:
+    """`:empty` read inside a `:has()` argument, in one stylesheet."""
+    if ":has(" not in text.lower():
+        return []
+    found: list[Finding] = []
+    for block in parse_css(text).walk():
+        if not block.is_rule or ":has(" not in block.prelude.lower():
+            continue
+        for selector in _effective_selectors(block):
+            if any(_EMPTY_PSEUDO_RX.search(arg) for arg in _iter_has_args(selector)):
+                found.append(Finding(rel, block.line, "has-empty", " ".join(selector.split())[:160]))
+                break
+    return found
+
+
+def has_empty_findings_in(src: Path) -> list[Finding]:
+    found: list[Finding] = []
+    for path in css_files(src):
+        found += has_empty_findings(path.relative_to(src).as_posix(), path.read_text(encoding="utf-8-sig", errors="replace"))
+    return sorted(found, key=lambda f: (f.file, f.line))
+
+
 def editor_ancestor_has_findings(src: Path) -> list[Finding]:
     found: list[Finding] = []
     for path in css_files(src):
@@ -1253,6 +1292,7 @@ def _collect_check_output(
     composition: list[Finding],
     shell_has: list[Finding] | None = None,
     editor_has: list[Finding] | None = None,
+    has_empty: list[Finding] | None = None,
     *,
     list_all: bool,
     write_baseline: bool,
@@ -1260,6 +1300,7 @@ def _collect_check_output(
     over, under = ratchet(counts, baseline)
     shell_has = shell_has or []
     editor_has = editor_has or []
+    has_empty = has_empty or []
     own_column = page_column_findings(refs)
     own_settings_column = settings_column_findings(refs)
     pulled = [f for f in found if f.kind == "page-top"]
@@ -1297,6 +1338,11 @@ def _collect_check_output(
         "a :has() relation on an ancestor of the composer editor restyles the thread on every keystroke; "
         + EDITOR_HAS_FIX,
     ))
+    lines.extend(_format_rule_findings(
+        has_empty,
+        ":empty inside :has() makes every child mutation re-check :has() anchors, so typing restyles the window; "
+        + HAS_EMPTY_FIX,
+    ))
     if stale:
         lines.append("apps/desktop/DESIGN.md token tables are stale: run python scripts/check_desktop_design_tokens.py --write-docs")
     if under and not write_baseline:
@@ -1310,7 +1356,7 @@ def _collect_check_output(
     )
     failed = bool(
         over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col or composition or shell_has
-        or editor_has
+        or editor_has or has_empty
     )
     return (1 if failed else 0), lines
 
@@ -1349,7 +1395,7 @@ def run_check(*, list_all: bool = False, write_baseline: bool = False, write_doc
     stale = docs_block(markdown) != docs
     rc, lines = _collect_check_output(
         found, counts, baseline, refs, undefined, stale, unused, card_composition_findings(SRC),
-        shell_ancestor_has_findings(SRC), editor_ancestor_has_findings(SRC),
+        shell_ancestor_has_findings(SRC), editor_ancestor_has_findings(SRC), has_empty_findings_in(SRC),
         list_all=list_all, write_baseline=write_baseline,
     )
     return rc, "\n".join([*prefix, *lines])

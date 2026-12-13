@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, renderHook } from '@testing-library/react'
+import { HashRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { keybindAction } from '@/lib/keybinds/actions'
@@ -98,6 +99,24 @@ describe('mouse back/forward buttons', () => {
     fireEvent.mouseDown(window.document.body, { button: 3 })
 
     expect(navigate).toHaveBeenCalledWith(NEW_CHAT_ROUTE)
+  })
+
+  it('still cancels release after the Linux fallback changes the route', async () => {
+    platform.linux = true
+    window.history.pushState(null, '', '/#/skills')
+    $workspaceIsPage.set(true)
+
+    function Buttons() {
+      useMouseHistoryButtons(true, useNavigate())
+
+      return <span>{useLocation().pathname}</span>
+    }
+
+    const view = render(<HashRouter useTransitions={false}><Buttons /></HashRouter>)
+
+    fireEvent.mouseDown(window.document.body, { button: 3 })
+    await view.findByText(NEW_CHAT_ROUTE)
+    expect(fireEvent.mouseUp(window.document.body, { button: 3 })).toBe(false)
   })
 
   it('do nothing in the classic shell', () => {

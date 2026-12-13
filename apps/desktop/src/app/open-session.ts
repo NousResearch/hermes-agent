@@ -114,7 +114,9 @@ export function openSessionFromPicker(
 
 /**
  * @param navigate Required for `in-place` (route into main when not on screen).
- *   `tab` / `window` ignore it — pass a no-op when you don't have a router handle.
+ *   `tab` / `window` route nothing themselves, and their state-only visit entry
+ *   is recorded through the window's live router navigator
+ *   (`useSessionHistoryReplay`), so a caller outside the router may pass a no-op.
  */
 function navigateToMainSession(
   storedSessionId: string,

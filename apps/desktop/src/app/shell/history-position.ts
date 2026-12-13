@@ -1,5 +1,5 @@
 import { atom } from 'nanostores'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { type NavigateFunction, type NavigationType, useLocation, useNavigationType } from 'react-router'
 
 import { hostHas } from '@/lib/host-capabilities'
@@ -100,13 +100,15 @@ const isHistoryButton = (event: MouseEvent) => event.button === 3 || event.butto
  *  Chromium — doing it here as well is exactly the two-entry skip. Only a workspace page with
  *  nothing behind it still needs the band Back's fallback. */
 export function useMouseHistoryButtons(enabled: boolean, navigate: NavigateFunction) {
+  const claimed = useRef(false)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- press ownership survives a router change until mouseup
   useEffect(() => {
     if (!enabled || !hostHas('appMouseHistoryButtons')) {
       return
     }
 
     const nativeTraversal = isLinuxPlatform()
-    let claimed = false
 
     const onMouseDown = (event: MouseEvent) => {
       if (!isHistoryButton(event)) {
@@ -114,9 +116,9 @@ export function useMouseHistoryButtons(enabled: boolean, navigate: NavigateFunct
       }
 
       // A pane (the preview) took this press for its own page; its release must not walk the host.
-      claimed = event.defaultPrevented
+      claimed.current = event.defaultPrevented
 
-      if (claimed) {
+      if (claimed.current) {
         return
       }
 
@@ -126,7 +128,7 @@ export function useMouseHistoryButtons(enabled: boolean, navigate: NavigateFunct
 
           if (fallback) {
             event.preventDefault()
-            claimed = true
+            claimed.current = true
             void navigate(fallback)
           }
 
@@ -134,7 +136,7 @@ export function useMouseHistoryButtons(enabled: boolean, navigate: NavigateFunct
         }
 
         event.preventDefault()
-        claimed = true
+        claimed.current = true
         goBack(navigate)
 
         return
@@ -145,7 +147,7 @@ export function useMouseHistoryButtons(enabled: boolean, navigate: NavigateFunct
       }
 
       event.preventDefault()
-      claimed = true
+      claimed.current = true
       historyForward()
     }
 
@@ -154,11 +156,11 @@ export function useMouseHistoryButtons(enabled: boolean, navigate: NavigateFunct
         return
       }
 
-      if (claimed) {
+      if (claimed.current) {
         event.preventDefault()
       }
 
-      claimed = false
+      claimed.current = false
     }
 
     window.addEventListener('mousedown', onMouseDown)

@@ -11340,8 +11340,7 @@ function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {})
   installPreviewShortcut(win)
   installDevToolsShortcut(win)
   installBrowserNavGestures(win, {
-    focusedWebContents: () => electronWebContents.getFocusedWebContents(),
-    mainWindow: () => mainWindow
+    focusedWebContents: () => electronWebContents.getFocusedWebContents()
   })
 
   // Claim Ctrl/Cmd+F in the main process — on Pop!_OS / GNOME-based Linux

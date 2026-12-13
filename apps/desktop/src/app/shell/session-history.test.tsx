@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $sessions } from '@/store/session'
+import { $cronSessions, $sessions } from '@/store/session'
 import type * as SessionStates from '@/store/session-states'
 import { $sessionTiles } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
-import { $workspaceIsPage } from '../routes'
+import { ARTIFACTS_ROUTE } from '../routes'
 
 import {
   currentSessionVisit,
@@ -16,22 +16,32 @@ import {
 } from './session-history'
 
 const focusOpenSession = vi.hoisted(() => vi.fn())
+const frontWorkspacePane = vi.hoisted(() => vi.fn())
+const markSelectionRestore = vi.hoisted(() => vi.fn())
+const sessionOwnerOpenable = vi.hoisted(() => vi.fn(() => true))
 
 vi.mock('@/store/session-states', async importOriginal => ({
   ...(await importOriginal<typeof SessionStates>()),
-  focusOpenSession: (...args: unknown[]) => focusOpenSession(...args)
+  focusOpenSession: (id: string, scope?: unknown) => focusOpenSession(id, scope),
+  frontWorkspacePane,
+  markSelectionRestore,
+  sessionOwnerOpenable: (id: string, owner?: unknown) => sessionOwnerOpenable(id, owner)
 }))
 
 beforeEach(() => {
   focusOpenSession.mockReset()
+  frontWorkspacePane.mockReset()
+  markSelectionRestore.mockReset()
+  sessionOwnerOpenable.mockReset()
+  sessionOwnerOpenable.mockReturnValue(true)
   $sessions.set([])
+  $cronSessions.set([])
   $sessionTiles.set([])
-  $workspaceIsPage.set(false)
   window.history.replaceState(null, '', '/#/A')
 })
 
 describe('noteSessionVisit', () => {
-  it('records the chat in a state-only entry on the live route', () => {
+  it('records a tab visit as a state-only entry on the live route', () => {
     const navigate = vi.fn()
     window.history.replaceState({ usr: { kept: 'yes' } }, '', '/#/B?profile=work')
 
@@ -55,13 +65,39 @@ describe('noteSessionVisit', () => {
     })
   })
 
-  it('ignores a focus that is not a session tab', () => {
+  it('records a main focus as a plain entry so Back can return to the tab it left', () => {
+    const navigate = vi.fn()
+    window.history.replaceState(
+      {
+        usr: {
+          [SESSION_VISIT_STATE_KEY]: { sessionId: 'tab-b', scope: { workspaceMode: 'sessions' } },
+          kept: 'yes'
+        }
+      },
+      '',
+      '/#/A'
+    )
+
+    expect(
+      noteSessionVisit(navigate, 'A', { workspaceMode: 'sessions' }, { before: 'tab-b', focused: 'main' })
+    ).toBe(true)
+    expect(navigate).toHaveBeenCalledWith('/A', { state: { kept: 'yes' } })
+  })
+
+  it('ignores a main focus on a page (the page entry is what Back returns to)', () => {
+    const navigate = vi.fn()
+    window.history.replaceState(null, '', `/#${ARTIFACTS_ROUTE}`)
+
+    expect(
+      noteSessionVisit(navigate, 'A', { workspaceMode: 'sessions' }, { before: 'tab-b', focused: 'main' })
+    ).toBe(false)
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('ignores a focus that is not a session tab or main session', () => {
     const navigate = vi.fn()
 
     expect(noteSessionVisit(navigate, 's1', { workspaceMode: 'sessions' }, { before: null, focused: null })).toBe(
-      false
-    )
-    expect(noteSessionVisit(navigate, 's1', { workspaceMode: 'sessions' }, { before: null, focused: 'main' })).toBe(
       false
     )
     expect(navigate).not.toHaveBeenCalled()
@@ -71,6 +107,9 @@ describe('noteSessionVisit', () => {
     const navigate = vi.fn()
 
     expect(noteSessionVisit(navigate, 's1', { workspaceMode: 'sessions' }, { before: 's1', focused: 'tile' })).toBe(
+      false
+    )
+    expect(noteSessionVisit(navigate, 's1', { workspaceMode: 'sessions' }, { before: 's1', focused: 'main' })).toBe(
       false
     )
     expect(navigate).not.toHaveBeenCalled()
@@ -104,12 +143,13 @@ describe('sessionVisitFromState', () => {
 describe('replaySessionVisit', () => {
   const visit = { sessionId: 's1', scope: { workspaceMode: 'sessions' as const } }
 
-  it('fronts the tab the visit recorded', () => {
+  it('fronts the tab the visit recorded and keeps the selection restore from clobbering it', () => {
     const navigate = vi.fn()
     focusOpenSession.mockReturnValue('tile')
 
     expect(replaySessionVisit(navigate, visit)).toBe(true)
     expect(focusOpenSession).toHaveBeenCalledWith('s1', { workspaceMode: 'sessions' })
+    expect(markSelectionRestore).toHaveBeenCalledTimes(1)
     expect(navigate).not.toHaveBeenCalled()
   })
 
@@ -120,6 +160,39 @@ describe('replaySessionVisit', () => {
 
     expect(replaySessionVisit(navigate, visit)).toBe(true)
     expect(navigate).toHaveBeenCalledWith('/s1', { replace: true })
+    expect(markSelectionRestore).not.toHaveBeenCalled()
+  })
+
+  it('finds a closed cron session that is not in the recent slice', () => {
+    const navigate = vi.fn()
+    focusOpenSession.mockReturnValue(null)
+    $cronSessions.set([makeSessionInfo({ id: 's1' })])
+
+    expect(replaySessionVisit(navigate, visit)).toBe(true)
+    expect(navigate).toHaveBeenCalledWith('/s1', { replace: true })
+  })
+
+  it('carries the replayed owner route into the URL', () => {
+    const navigate = vi.fn()
+    focusOpenSession.mockReturnValue(null)
+    $sessions.set([makeSessionInfo({ id: 's1' })])
+
+    replaySessionVisit(navigate, {
+      sessionId: 's1',
+      scope: { ownerRoute: { connectionId: 'cloud', profile: 'work' }, workspaceMode: 'sessions' }
+    })
+
+    expect(navigate).toHaveBeenCalledWith('/s1?connection=cloud&profile=work', { replace: true })
+  })
+
+  it('refuses a chat the current profile cannot open', () => {
+    const navigate = vi.fn()
+    focusOpenSession.mockReturnValue(null)
+    $sessions.set([makeSessionInfo({ id: 's1' })])
+    sessionOwnerOpenable.mockReturnValue(false)
+
+    expect(replaySessionVisit(navigate, visit)).toBe(false)
+    expect(navigate).not.toHaveBeenCalled()
   })
 
   it('leaves the view alone when the chat is gone', () => {
@@ -132,9 +205,8 @@ describe('replaySessionVisit', () => {
 
   it('leaves the view alone while a workspace page covers the chat', () => {
     const navigate = vi.fn()
-    $workspaceIsPage.set(true)
 
-    expect(replaySessionVisit(navigate, visit)).toBe(false)
+    expect(replaySessionVisit(navigate, visit, ARTIFACTS_ROUTE)).toBe(false)
     expect(focusOpenSession).not.toHaveBeenCalled()
     expect(navigate).not.toHaveBeenCalled()
   })

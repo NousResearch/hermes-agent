@@ -1517,7 +1517,13 @@ describe('reopenLastClosedTile focuses the restored tab', () => {
     openSession('palette-result', navigate, 'stack')
     expect($focusedStoredSessionId.get()).toBe('palette-result')
     expect(findGroupOfPane(tree.$layoutTree.get()!, 'workspace')!.active).toBe(tilePane('palette-result'))
-    expect(navigate).not.toHaveBeenCalled()
+
+    // Main's route is not replaced: the only navigation is the state-only visit entry on the
+    // current route, which is what lets Back return to the tab.
+    expect(navigate).toHaveBeenCalledTimes(1)
+    const [to, options] = navigate.mock.calls[0] as [string, { state?: Record<string, unknown> }]
+    expect(to).not.toContain('palette-result')
+    expect(options.state?.hermesSessionVisit).toMatchObject({ sessionId: 'palette-result' })
   })
 
   it('fronts the restored tab after ⌘⇧T', async () => {

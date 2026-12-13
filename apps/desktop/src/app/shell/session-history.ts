@@ -1,12 +1,21 @@
 import { useEffect, useRef } from 'react'
 import { type NavigateFunction, useLocation, useNavigationType } from 'react-router'
 
+import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { WorkspaceMode } from '@/contrib/types'
-import { $sessions, sessionMatchesStoredId } from '@/store/session'
+import { clearStaleBrowserProfileSearch, sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
+import { ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
+import { $focusedSessionIsTile } from '@/store/session-focus'
 import type { SessionProfileRoute } from '@/store/session-request-router'
-import { $sessionTiles, focusOpenSession, type SessionTileWorkspaceScope } from '@/store/session-states'
+import {
+  $sessionTiles,
+  focusOpenSession,
+  markSelectionRestore,
+  sessionOwnerOpenable,
+  type SessionTileWorkspaceScope
+} from '@/store/session-states'
 
-import { $workspaceIsPage, NEW_CHAT_ROUTE, sessionRoute } from '../routes'
+import { isWorkspacePageRoute, NEW_CHAT_ROUTE, sessionRoute } from '../routes'
 
 /**
  * Session visits are history entries too.
@@ -17,6 +26,9 @@ import { $workspaceIsPage, NEW_CHAT_ROUTE, sessionRoute } from '../routes'
  * landed on whatever chat the route still named (usually the one the window booted into). A visit
  * writes a STATE-ONLY history entry on the current route; Back/Forward replay it by fronting the
  * session's tab again, exactly the way the user opened it.
+ *
+ * An entry can also name the MAIN chat (no visit): replay fronts the workspace pane over a tab that
+ * still holds focus, so Back visibly returns to the chat the entry shows.
  */
 
 export const SESSION_VISIT_STATE_KEY = 'hermesSessionVisit'
@@ -33,6 +45,26 @@ export interface SessionHistoryVisit {
 }
 
 export type SessionHistoryNavigate = (to: string, options?: { replace?: boolean; state?: unknown }) => void
+
+/**
+ * The window's live router navigator, registered by `useSessionHistoryReplay`.
+ *
+ * A visit is a state-only entry on the CURRENT route, so recording one never needs the caller's
+ * router handle. Sidebar modifier/middle clicks, the row action menu and inline session refs open a
+ * tab from outside the router and pass a no-op navigator; without this fallback their focus left no
+ * history entry at all, so Back skipped the tab they had just opened.
+ */
+let liveNavigate: SessionHistoryNavigate | null = null
+
+function registerSessionHistoryNavigate(navigate: SessionHistoryNavigate): () => void {
+  liveNavigate = navigate
+
+  return () => {
+    if (liveNavigate === navigate) {
+      liveNavigate = null
+    }
+  }
+}
 
 function isSessionHistoryVisit(value: unknown): value is SessionHistoryVisit {
   if (!value || typeof value !== 'object') {
@@ -87,12 +119,19 @@ function visitScope(scope: SessionTileWorkspaceScope): SessionHistoryVisit['scop
   }
 }
 
+function historyState(): Record<string, unknown> {
+  const current = typeof window === 'undefined' ? undefined : (window.history.state as { usr?: unknown } | null)?.usr
+
+  return current && typeof current === 'object' ? (current as Record<string, unknown>) : {}
+}
+
 /**
  * Record a session focus/open that did not change the route. A route-changing open already leaves
  * its own entry (the URL names the chat), so callers invoke this only for the tab/main focus paths.
  *
- * `focus.focused` is where the click landed: only a tab/main focus needs an entry. `focus.before` is
- * the chat the window was working in before the click — re-selecting it is not a visit.
+ * `focus.focused` is where the click landed: a tab focus records the visit itself, a main focus
+ * records a plain entry (no visit key) so Back can return to a tab the click just left. `focus.before`
+ * is the chat the window was working in before the click — re-selecting it is not a visit.
  */
 export function noteSessionVisit(
   navigate: SessionHistoryNavigate,
@@ -100,21 +139,32 @@ export function noteSessionVisit(
   scope: SessionTileWorkspaceScope,
   focus: { before: null | string; focused: 'main' | 'tile' | null }
 ): boolean {
-  if (
-    focus.focused !== 'tile' ||
-    !sessionId ||
-    sessionId === focus.before ||
-    currentSessionVisit()?.sessionId === sessionId
-  ) {
+  if (!sessionId || sessionId === focus.before) {
     return false
   }
 
-  const current = typeof window === 'undefined' ? undefined : (window.history.state as { usr?: unknown } | null)?.usr
-  const state = current && typeof current === 'object' ? (current as Record<string, unknown>) : {}
+  if (focus.focused === 'tile') {
+    if (currentSessionVisit()?.sessionId === sessionId) {
+      return false
+    }
+  } else if (focus.focused !== 'main' || isWorkspacePageRoute(liveRoute())) {
+    return false
+  }
 
-  navigate(liveRoute(), {
-    state: { ...state, [SESSION_VISIT_STATE_KEY]: { sessionId, scope: visitScope(scope) } }
-  })
+  const state = historyState()
+  const target = liveNavigate ?? navigate
+
+  if (focus.focused === 'main') {
+    // A page hides the route's chat, so the page entry itself is what Back must return to.
+    const next = { ...state }
+
+    delete next[SESSION_VISIT_STATE_KEY]
+    target(liveRoute(), { state: next })
+  } else {
+    target(liveRoute(), {
+      state: { ...state, [SESSION_VISIT_STATE_KEY]: { sessionId, scope: visitScope(scope) } }
+    })
+  }
 
   return true
 }
@@ -123,11 +173,19 @@ export function noteSessionVisit(
  * Show the chat a Back/Forward entry names, without adding another entry.
  *
  * A tab that is still open is fronted exactly like a sidebar click. One that was closed since is
- * reopened in main when the chat still exists; a chat that is gone (deleted, or an id this window
- * cannot see) leaves the view alone instead of opening a dead route.
+ * reopened in main when the chat still exists and the current profile may open it; a chat that is
+ * gone (deleted, or an id this window cannot see) leaves the view alone instead of opening a dead
+ * route.
+ *
+ * `route` is the entry's destination — the wiring passes the router's OWN pathname because the
+ * `$workspaceIsPage` mirror is published by a later effect and still describes the old entry here.
  */
-export function replaySessionVisit(navigate: SessionHistoryNavigate, visit: SessionHistoryVisit): boolean {
-  if ($workspaceIsPage.get()) {
+export function replaySessionVisit(
+  navigate: SessionHistoryNavigate,
+  visit: SessionHistoryVisit,
+  route: string = liveRoute()
+): boolean {
+  if (isWorkspacePageRoute(route)) {
     // Pages cover the chat; the page this entry recorded is what the user should see.
     return false
   }
@@ -139,19 +197,29 @@ export function replaySessionVisit(navigate: SessionHistoryNavigate, visit: Sess
     ...(visit.scope.workspaceTabTitle ? { workspaceTabTitle: visit.scope.workspaceTabTitle } : {})
   }
 
-  if (focusOpenSession(visit.sessionId, scope)) {
+  const focused = focusOpenSession(visit.sessionId, scope)
+
+  if (focused) {
+    if (focused === 'tile') {
+      // Re-attaching the underlying main route must not home focus back to the workspace: the user
+      // asked to return to this tab, so the replayed tile stays in front.
+      markSelectionRestore()
+    }
+
     return true
   }
 
+  const rows = ownerLookupSessionRows()
   const known =
     $sessionTiles.get().some(tile => tile.storedSessionId === visit.sessionId) ||
-    $sessions.get().some(row => sessionMatchesStoredId(row, visit.sessionId))
+    rows.some(row => sessionMatchesStoredId(row, visit.sessionId))
 
-  if (!known) {
+  if (!known || !sessionOwnerOpenable(visit.sessionId, visit.scope.ownerRoute)) {
     return false
   }
 
-  navigate(sessionRoute(visit.sessionId, visit.scope.ownerRoute), { replace: true })
+  navigate(sessionRoute(visit.sessionId, sessionRouteOwnerForWindow(visit.scope.ownerRoute)), { replace: true })
+  clearStaleBrowserProfileSearch(visit.scope.ownerRoute)
 
   return true
 }
@@ -160,22 +228,40 @@ export function replaySessionVisit(navigate: SessionHistoryNavigate, visit: Sess
 export function useSessionHistoryReplay(navigate: NavigateFunction): void {
   const location = useLocation()
   const action = useNavigationType()
-  const replayedKey = useRef<null | string>(null)
+  // The entry the window STARTED on was never replayed. A fresh mount (`⌘R`) can carry a visit in
+  // `location.state`, and treating that as a POP replaced the route the user had reloaded on.
+  const replayedKey = useRef<null | string>(location.key)
+
+  useEffect(() => registerSessionHistoryNavigate(navigate), [navigate])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot per-entry replay latch, not an atom mirror
   useEffect(() => {
-    if (action !== 'POP' || replayedKey.current === location.key) {
+    if (replayedKey.current === location.key) {
+      return
+    }
+
+    // Every entry change updates the latch, not just a replayed POP: otherwise PUSH/REPLACE onto
+    // another entry left the old key latched and the next Back to that visit was skipped.
+    replayedKey.current = location.key
+
+    if (action !== 'POP') {
       return
     }
 
     const visit = sessionVisitFromState(location.state)
 
-    if (!visit) {
+    if (visit) {
+      replaySessionVisit(navigate, visit, location.pathname)
+
       return
     }
 
-    // One replay per entry: the same POP can re-render with no new entry.
-    replayedKey.current = location.key
-    replaySessionVisit(navigate, visit)
-  }, [action, location.key, location.state, navigate])
+    // A chat entry with no visit is the chat MAIN holds. When a session tab still has focus the
+    // route change alone changes nothing on screen, so Back looked dead; front the workspace.
+    if (!isWorkspacePageRoute(location.pathname) && $focusedSessionIsTile.get()) {
+      // Same front a primary navigation does: show the chat tab and drop the tracker to the primary.
+      revealTreePane('workspace')
+      noteActiveTreeGroup(null)
+    }
+  }, [action, location.key, location.pathname, location.state, navigate])
 }

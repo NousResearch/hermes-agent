@@ -37,6 +37,7 @@ from typing import Any, Optional
 
 from fastapi import HTTPException
 
+from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_oauth import _new_oauth_session, _oauth_sessions_lock, _start_poller
 
@@ -147,10 +148,11 @@ def _spawn(prof, provider_id: str, account: str) -> dict[str, Any]:
         env["BROWSER"], record = _browser_recorder(workdir)
     argv = [binary, *(str(part) for part in prof.login_args)]
     try:
-        # Its own process group (POSIX), so a cancel takes down whatever the CLI started too.
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                env=env, cwd=str(workdir), creationflags=windows_hide_flags() if IS_WINDOWS else 0,
-                                process_group=None if IS_WINDOWS else 0)
+        # Owned: a gateway that dies mid sign-in takes the waiting CLI (and its loopback listener) with it,
+        # instead of leaving it orphaned until its own timeout. Its own group, so a cancel stops what it started.
+        proc = spawn_owned(argv, purpose="cli-sign-in", stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, env=env, cwd=str(workdir),
+                           **({"creationflags": windows_hide_flags()} if IS_WINDOWS else {}))
     except OSError as exc:
         shutil.rmtree(workdir, ignore_errors=True)
         if created and login_dir:
@@ -266,6 +268,7 @@ def _wait_for_exit(session_id: str) -> None:
                 returncode = proc.wait(timeout=0.5)
                 break
         close(sess)
+        release_process_group_once_empty(proc.pid, proc=proc)
         if sess.get("cancelled"):
             outcome = {"status": "cancelled"}
         elif returncode == 0:

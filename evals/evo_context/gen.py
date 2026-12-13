@@ -13,7 +13,7 @@ def transcript(n_rounds: int, seed: int, body: int = 1500) -> list[dict]:
         if i and rng.random() < 0.05:
             msgs.append({"role": "user", "content": f"Follow-up request {i}: also check file src/mod_{rng.randint(0,99)}.py"})
         k = 1 if rng.random() < 0.7 else rng.randint(2, 4)
-        calls = []
+        calls: list[dict] = []
         for _ in range(k):
             name = rng.choice(TOOLS)
             args = {"path": f"src/pkg/mod_{rng.randint(0,200)}.py", "command": f"pytest -k t{rng.randint(0,999)}"}

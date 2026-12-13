@@ -61,6 +61,10 @@ export function machineUpdatePlanLine(version: MachineVersion | undefined, copy:
     return copy.cloudManaged
   }
 
+  if (!version.checked) {
+    return version.current ? `${copy.version(version.current)} · ${copy.updateAllUnknown}` : copy.updateAllUnknown
+  }
+
   if (!version.behind) {
     return version.current ? `${copy.upToDate} (${copy.version(version.current)})` : copy.upToDate
   }

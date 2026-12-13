@@ -281,6 +281,24 @@ export function namedMachineUpdate(
   }
 }
 
+interface PitchNaming {
+  copy: MachineVersionCopy
+  machine: null | string
+  rollback: boolean
+  status: DesktopUpdateStatus
+  target: UpdateTarget
+}
+
+/** The redesign pitch's title and body: a backend update (never a move back) names its machine. */
+function portalPitchCopy(
+  generic: { body: string; title: string },
+  { copy, machine, rollback, status, target }: PitchNaming
+): { body: string; title: string } {
+  const named = target === 'backend' && !rollback ? namedMachineUpdate(machine, status, copy) : null
+
+  return { body: named?.body ?? generic.body, title: named?.title ?? generic.title }
+}
+
 interface UpdatesOverlayIdleViewProps {
   backendWait: BackendUpdateWaitState
   behind: number
@@ -455,7 +473,10 @@ export function UpdatesOverlayIdleView({
 
   const handleCopyFullLog = () => formatFullChangelogText(commits, behind, status.branch)
   // The redesign names the machine a backend update is for, and both ends of the move.
-  const named = target === 'backend' && !rollbackTag ? namedMachineUpdate(machine, status, machineCopy) : null
+  const pitch = portalPitchCopy(
+    { body, title },
+    { copy: machineCopy, machine, rollback: Boolean(rollbackTag), status, target }
+  )
   const readyToRestart = target === 'client' && Boolean(status.preparedVersion)
 
   const preflight = buildPreflightPitch(target, backendWait, onForceInstall, u.wait.updateWhenIdle)
@@ -463,7 +484,7 @@ export function UpdatesOverlayIdleView({
   if (portal) {
     return (
       <PortalUpdatePitch
-        body={named?.body ?? body}
+        body={pitch.body}
         changelog={groups.flatMap(group => group.items)}
         installDisabled={preflight.installDisabled}
         installLabelOverride={preflight.installLabelOverride}
@@ -473,7 +494,7 @@ export function UpdatesOverlayIdleView({
         preflight={preflight.notice}
         readyToRestart={readyToRestart}
         rollbackTag={rollbackTag}
-        title={named?.title ?? title}
+        title={pitch.title}
       />
     )
   }

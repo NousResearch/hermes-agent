@@ -71,6 +71,7 @@ describe('each machine reports its own version', () => {
     // A check that could not run is not "up to date" and not "behind": it names no target.
     expect(machineVersionFrom(mapBackendCheck(check({ behind: null })), false)).toMatchObject({
       behind: false,
+      checked: false,
       target: null
     })
   })

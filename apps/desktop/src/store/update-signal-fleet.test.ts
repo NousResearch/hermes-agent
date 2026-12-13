@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { updateAllPlan } from '@/app/settings/machine-version'
+import { machineUpdatePlanLine, updateAllPlan } from '@/app/settings/machine-version'
+import { machineVersionCopy } from '@/app/settings/machine-version-copy'
 import type { DesktopRegistryConnection } from '@/global'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $machineVersions, type MachineVersion } from '@/store/machine-versions'
@@ -20,6 +21,7 @@ const row = (id: string, over: Partial<DesktopRegistryConnection> = {}): Desktop
 
 const behind: MachineVersion = {
   behind: true,
+  checked: true,
   cloud: false,
   current: '1.0.2',
   state: 'known',
@@ -28,6 +30,7 @@ const behind: MachineVersion = {
 }
 const current: MachineVersion = {
   behind: false,
+  checked: true,
   cloud: false,
   current: '1.0.3',
   state: 'known',
@@ -70,5 +73,15 @@ describe('Update all updates only the machines that are behind', () => {
 
     expect(plan.rows.map(({ connection }) => connection.id)).toEqual(['local', 'cloudy', 'studio', 'hosted', 'dark'])
     expect(plan.run.map(connection => connection.id)).toEqual(['cloudy'])
+  })
+})
+
+describe('a machine whose update check could not run', () => {
+  it('is never called up to date', () => {
+    const copy = machineVersionCopy('en')
+    const line = machineUpdatePlanLine({ ...current, checked: false }, copy)
+
+    expect(line).not.toContain(copy.upToDate)
+    expect(line).toContain(copy.updateAllUnknown)
   })
 })

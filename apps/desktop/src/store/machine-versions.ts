@@ -28,6 +28,9 @@ export type MachineVersion =
       state: 'known'
       /** True when an update is waiting on it (never for a move back to an older release). */
       behind: boolean
+      /** Its update check ran: without it (offline update source, no self-update) the machine is
+       *  neither "behind" nor "up to date", only on the version it names. */
+      checked: boolean
       /** Hermes Cloud replaces this machine's image itself: no in-app update is offered. */
       cloud: boolean
       current: null | string
@@ -58,6 +61,7 @@ export function machineVersionFrom(status: DesktopUpdateStatus, cloud: boolean):
 
   return {
     behind,
+    checked: status.supported !== false && !status.error,
     cloud,
     current: cleanVersion(status.currentVersion),
     state: 'known',

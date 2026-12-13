@@ -2545,7 +2545,6 @@ cli:
     provider_setup_incomplete: "Настройка провайдера не завершена. Выполните 'hermes model', чтобы повторить."
     unknown_toolsets: "Предупреждение: неизвестные наборы инструментов: {names}"
     stdin_unusable: "\nОшибка: stdin недоступен ({error}).\nТакое бывает с некоторыми установками Python (например, cPython под управлением uv на macOS),\nгде kqueue не может зарегистрировать fd 0.\nПопробуйте переустановить Python через pyenv или Homebrew, затем снова выполните: hermes setup"
-    warning: "Предупреждение: {warning}"
   chat:
     initializing_agent: "Инициализация агента..."
     context_refs: "[@ контекст: ссылок: {count}, токенов: {tokens}]"

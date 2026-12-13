@@ -48,8 +48,6 @@ export const arRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      'تستخدم نسخة أخرى من Hermes هذا الوكيل. تتشارك النسختان إعداداته وبياناته، لذا قد تتعارض التغييرات. يمكنك المتابعة أو إغلاق النسخة الأخرى قبل إجراء تغييرات.',
     voice: {
       couldNotStartSession: 'تعذر بدء محادثة صوتية'
     },

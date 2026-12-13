@@ -2545,7 +2545,6 @@ cli:
     provider_setup_incomplete: "Níor críochnaíodh socrú an tsoláthraí. Rith 'hermes model' le triail eile a bhaint as."
     unknown_toolsets: "Rabhadh: Tacair uirlisí anaithnide: {names}"
     stdin_unusable: "\nEarráid: níl stdin inúsáidte ({error}).\nIs féidir leis seo tarlú le suiteálacha Python áirithe (m.sh. cPython arna bhainistiú ag uv ar macOS)\nnach féidir le kqueue fd 0 a chlárú.\nBain triail as Python a athshuiteáil trí pyenv nó Homebrew, ansin rith arís: hermes setup"
-    warning: "Rabhadh: {warning}"
   chat:
     initializing_agent: "Ag túsú an ghníomhaire..."
     context_refs: "[@ comhthéacs: {count} tagairt, {tokens} comhartha]"

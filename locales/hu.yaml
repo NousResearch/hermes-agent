@@ -2562,7 +2562,6 @@ cli:
     provider_setup_incomplete: "A szolgáltató beállítása nem fejeződött be. Újrapróbáláshoz: 'hermes model'"
     unknown_toolsets: "Figyelem: ismeretlen eszközkészletek: {names}"
     stdin_unusable: "\nHiba: az stdin nem használható ({error}).\nEz bizonyos Python-telepítéseknél fordulhat elő (pl. uv által kezelt cPython macOS-en),\nahol a kqueue nem tudja regisztrálni a 0. fd-t.\nPróbáld újratelepíteni a Pythont pyenv-vel vagy Homebrew-val, majd futtasd újra: hermes setup"
-    warning: "Figyelem: {warning}"
   chat:
     initializing_agent: "Ügynök inicializálása..."
     context_refs: "[@ kontextus: {count} hivatkozás, {tokens} token]"

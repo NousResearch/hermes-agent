@@ -358,6 +358,33 @@ class MessageReadsMixin(MessageBase):
         return PromptPage(messages=rows, row_id=row_id, limit=limit, returned=len(rows),
                           offset=offset, total=len(slots), has_older=offset > 0, has_newer=offset + len(page) < len(slots))
 
+    def read_display_copies(self, session_id: SessionId) -> tuple[tuple[MessageId, ...], ...]:
+        scope = self._backend.scope
+        members: dict[Any, list[int]] = {}
+        chosen = dedupe_display(self._pairs(scope, self._ids(scope, session_id, True)), members=members)
+        folded = {row_id: ids for ids in members.values() for row_id in ids}
+        return tuple((MessageId(row.id), *(MessageId(i) for i in folded.get(row.id, ()) if i != row.id))
+                     for _sid, row in chosen)
+
+    def read_match_page(
+        self,
+        session_id: SessionId,
+        row_id: MessageId,
+        *,
+        limit: int = 120,
+        tool_preview_chars: Optional[int] = None,
+        extra_whole_tool_names: frozenset[str] = frozenset(),
+    ) -> Optional[PromptPage]:
+        listed = self.read_display_copies(session_id)
+        at = next((i for i, copies in enumerate(listed) if int(row_id) in copies), None)
+        if at is None:
+            return None
+        rows = self.read_transcript_page(session_id, TranscriptRead(
+            view=TranscriptView.DISPLAY, limit=limit, offset=at, include_lineage=True,
+            tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)).rows
+        return PromptPage(messages=rows, row_id=listed[at][0], limit=limit, returned=len(rows), offset=at,
+                          total=len(listed), has_older=at > 0, has_newer=at + len(rows) < len(listed))
+
     def read_display_message(
         self,
         session_id: SessionId,

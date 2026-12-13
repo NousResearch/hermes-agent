@@ -37,6 +37,7 @@ from hermes_cli.web_routers._common import (
     is_transient_store_error,
 )
 from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
+from persistence.conversation.search import SearchHit, SearchSort
 from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
 from persistence.core.health import StorageState
@@ -1097,6 +1098,70 @@ async def get_session_messages_around(
             read_sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars)
         if page is None:
             raise HTTPException(status_code=404, detail="Prompt not found")
+        return {"session_id": sid, "profile": owner,
+                "messages": [row.as_wire_row() for row in page.messages],
+                "pagination": {"row_id": page.row_id, "limit": page.limit, "returned": page.returned,
+                               "order": "oldest", "offset": page.offset, "total": page.total,
+                               "has_older": page.has_older, "has_newer": page.has_newer}}
+
+    result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
+    result["messages"] = await _on_transcript_pool(
+        _project_for_display, result["messages"], home=_history_profile_home(profile))
+    return result
+
+
+# Registered before ``/messages/{message_id}``, which would otherwise claim ``search`` / ``match`` as an id.
+@manage_router.get("/api/sessions/{session_id}/messages/search")
+async def search_session_transcript(
+    session_id: str, q: str = "", profile: Optional[str] = None,
+    limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
+):
+    """One conversation's displayed messages matching *q* (the store's search syntax) across its compression
+    lineage, in display order, each message once as its shown row (the id /messages/match jumps to)."""
+    owner = _serving_profile(profile)
+
+    def _read(store):
+        sid, read_sid = _timeline_session_id(store, session_id, owner)
+        position, shown = {}, {}
+        for index, copies in enumerate(store.messages.read_display_copies(read_sid)):
+            position[copies[0]] = index
+            shown.update(dict.fromkeys(copies, copies[0]))
+        lineage = store.lineage.resume_lineage_ids(read_sid)
+        # A tool role filter is the store's full-body route: results past the word index's prefix stay findable.
+        hits: dict[int, SearchHit] = {}
+        for roles in (("user", "assistant"), ("tool",)):
+            for hit in store.search.search_messages(
+                    q, session_ids=lineage, role_filter=roles, sort=SearchSort.OLDEST, limit=-1,
+                    fields=("id", "role", "snippet", "timestamp")):
+                row_id = shown.get(hit.message_id)
+                if row_id is not None:
+                    hits.setdefault(row_id, hit)
+        ordered = sorted(hits.items(), key=lambda item: position[item[0]])
+        page = ordered[offset:offset + limit]
+        has_more = offset + limit < len(ordered)
+        return {"session_id": sid, "profile": owner,
+                "results": [{"row_id": row_id, "role": hit.role, "snippet": hit.snippet, "timestamp": hit.timestamp}
+                            for row_id, hit in page],
+                "pagination": {"limit": limit, "offset": offset, "has_more": has_more,
+                               "next_offset": offset + limit if has_more else None}}
+
+    return await _on_transcript_pool(_with_db, profile, _read, read_only=True)
+
+
+@manage_router.get("/api/sessions/{session_id}/messages/match")
+async def get_session_match_window(
+    session_id: str, row_id: int = Query(..., ge=1), profile: Optional[str] = None,
+    limit: int = Query(120, ge=1, le=120),
+    tool_preview_chars: _ToolPreviewChars = None,
+):
+    """Bounded display page starting at the displayed message a search hit's row belongs to."""
+    owner = _serving_profile(profile)
+
+    def _read(store):
+        sid, read_sid = _timeline_session_id(store, session_id, owner)
+        page = store.messages.read_match_page(read_sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars)
+        if page is None:
+            raise HTTPException(status_code=404, detail="Message not found")
         return {"session_id": sid, "profile": owner,
                 "messages": [row.as_wire_row() for row in page.messages],
                 "pagination": {"row_id": page.row_id, "limit": page.limit, "returned": page.returned,

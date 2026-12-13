@@ -657,6 +657,33 @@ class SQLiteMessageRepository:
                           limit=page["limit"], returned=page["returned"], offset=page["offset"], total=page["total"],
                           has_older=page["has_older"], has_newer=page["has_newer"])
 
+    def read_match_page(
+        self,
+        session_id: SessionId,
+        row_id: MessageId,
+        *,
+        limit: int = 120,
+        tool_preview_chars: Optional[int] = None,
+        extra_whole_tool_names: frozenset[str] = frozenset(),
+    ) -> Optional[PromptPage]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            result = timeline.get_session_match_page(
+                holder, session_id, int(row_id), limit=limit,
+                tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
+        if result is None:
+            return None
+        page = result["pagination"]
+        return PromptPage(messages=tuple(_transcript_row(r) for r in result["messages"]), row_id=MessageId(page["row_id"]),
+                          limit=page["limit"], returned=page["returned"], offset=page["offset"], total=page["total"],
+                          has_older=page["has_older"], has_newer=page["has_newer"])
+
+    def read_display_copies(self, session_id: SessionId) -> tuple[tuple[MessageId, ...], ...]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            listed = timeline.get_display_copies(holder, session_id)
+        return tuple((MessageId(shown), *(MessageId(i) for i in copies if i != shown)) for shown, copies in listed)
+
     def read_display_message(
         self,
         session_id: SessionId,

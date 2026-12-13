@@ -7,13 +7,8 @@ import { IS_MAC } from '@/lib/keybinds/combo'
 import { $alwaysExternalLinks } from '@/store/external-links'
 
 import { resolveBrandIcon } from './brand-icon'
-import {
-  handleExternalAnchorAuxClick,
-  handleExternalAnchorClick,
-  hasExternalOpener,
-  openExternalLink
-} from './external-open'
 import { cn } from './utils'
+
 const titleCache = new Map<string, string>()
 const titleInflight = new Map<string, Promise<string>>()
 const titleSubs = new Map<string, Set<(value: string) => void>>()
@@ -223,7 +218,11 @@ export function useLinkTitle(url?: null | string): string {
   return title
 }
 
-export { handleExternalAnchorAuxClick, handleExternalAnchorClick, hasExternalOpener, openExternalLink }
+export function openExternalLink(href: string): void {
+  if (href) {
+    void window.hermesDesktop?.openExternal?.(href)
+  }
+}
 
 /**
  * True when a click asked for the SYSTEM browser — ⌘ on macOS, Ctrl elsewhere,

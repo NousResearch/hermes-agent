@@ -22,7 +22,8 @@ import {
   type TelegramOnboardingApplyResponse
 } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { handleExternalAnchorAuxClick, handleExternalAnchorClick, openExternalLink } from '@/lib/external-link'
+import { openExternalLink } from '@/lib/external-link'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { ExternalLink, Trash2 } from '@/lib/icons'
 import { useRootAttribute } from '@/lib/root-attribute'
 

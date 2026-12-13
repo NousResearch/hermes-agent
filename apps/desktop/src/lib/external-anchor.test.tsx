@@ -3,11 +3,13 @@ import { createRequire } from 'node:module'
 
 import { fireEvent, render, screen } from '@testing-library/react'
 import { RuleTester } from 'oxlint/plugins-dev'
+import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { StatusbarItemView } from '@/app/shell/statusbar-controls'
 import { DocsLink } from '@/components/onboarding/flow'
-import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-link'
-
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 type OxlintRule = Parameters<RuleTester['run']>[1]
 
 const desktopRules = createRequire(import.meta.url)('../../oxlint-plugins/desktop-rules.mjs') as {
@@ -103,6 +105,39 @@ describe('DocsLink and external anchor click routing', () => {
     render(<DocsLink href="https://portal.nousresearch.com/device">Re-open</DocsLink>)
     fireEvent.click(screen.getByRole('link', { name: 'Re-open' }))
     expect(openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/device')
+  })
+
+  it('opens a StatusbarItemView dropdown href item once and closes the menu on mouse click', () => {
+    const openExternal = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { openExternal },
+      writable: true
+    })
+
+    const url = 'https://docs.nousresearch.com/hermes'
+    render(
+      <MemoryRouter>
+        <TooltipProvider>
+          <StatusbarItemView
+            item={{
+              id: 'docs-menu',
+              label: 'Help',
+              menuItems: [{ href: url, id: 'open-docs', label: 'Hermes Docs' }],
+              variant: 'menu'
+            }}
+          />
+        </TooltipProvider>
+      </MemoryRouter>
+    )
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Help' }), { button: 0, ctrlKey: false })
+    const link = screen.getByRole('link', { name: 'Hermes Docs' })
+    fireEvent.click(link)
+
+    expect(openExternal).toHaveBeenCalledTimes(1)
+    expect(openExternal).toHaveBeenCalledWith(url)
+    expect(screen.queryByRole('link', { name: 'Hermes Docs' })).toBeNull()
   })
 })
 

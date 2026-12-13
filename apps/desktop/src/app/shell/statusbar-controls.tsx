@@ -366,8 +366,11 @@ function StatusbarMenuRow({ item, navigate }: { item: StatusbarMenuItem; navigat
           href={item.href}
           onAuxClick={event => handleExternalAnchorAuxClick(event, item.href)}
           onClick={event => {
-            if (hasExternalOpener()) {
-              event.preventDefault()
+            // Cancel native browser/Electron target="_blank" navigation without setting
+            // SyntheticEvent.defaultPrevented, so Radix DropdownMenuItem still runs onSelect
+            // (which calls openExternalLink once and closes the menu).
+            if (!event.defaultPrevented && hasExternalOpener()) {
+              event.nativeEvent.preventDefault()
             }
           }}
           rel="noreferrer"

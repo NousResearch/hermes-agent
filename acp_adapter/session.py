@@ -633,6 +633,17 @@ class SessionManager:
             "model": model or default_model,
         }
 
+        # Honor agent.disabled_toolsets from the profile's config.yaml. The
+        # hardcoded hermes-acp composite above is coding-oriented; profiles
+        # that exist for narrow purposes (voice cards, kiosks) subtract from
+        # it here. get_tool_definitions applies disabled_toolsets as a final
+        # subtraction over whatever the enabled composites resolved to, so
+        # pass the config list through verbatim.
+        agent_cfg = config.get("agent") or {}
+        disabled_ts = agent_cfg.get("disabled_toolsets") or []
+        if disabled_ts:
+            kwargs["disabled_toolsets"] = [str(ts) for ts in disabled_ts]
+
         try:
             runtime = resolve_runtime_provider(requested=requested_provider or config_provider)
             kwargs.update(

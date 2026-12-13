@@ -1332,7 +1332,7 @@ export const frOverrides = {
         conciseResponses: 'Réponses parlées courtes',
         maxRecordingSeconds: "Durée maximale d'enregistrement",
         autoTts: 'Lire les réponses à haute voix',
-        voiceChatMode: 'Mode de conversation vocale',
+        voiceChatMode: 'Type d’appel',
         gptLive: {
           voice: 'Voix GPT-Live',
           instructions: 'Personnalité GPT-Live'

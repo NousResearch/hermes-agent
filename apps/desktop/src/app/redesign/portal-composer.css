@@ -1354,6 +1354,13 @@
   background: var(--portal-text-on-brand);
 }
 
+/* What the call button starts (voice tray): a read-only note between the toggles and Voice settings. */
+:root[data-shell='portal'] .portal-composer-voice-note {
+  padding: 0.375rem 0.5rem;
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.35;
+}
+
 /* The wake-word hint under its label: one micro step, quiet ink. */
 :root[data-shell='portal'] .portal-composer-voice-hint {
   display: block;

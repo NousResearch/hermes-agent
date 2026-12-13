@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useNavigate } from 'react-router'
 
 import { agentSettingsFullHref } from '@/app/agent-settings/settings-routes'
+import { useVoiceKindsCopy } from '@/app/settings/voice-kinds-copy'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -15,9 +16,12 @@ import {
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { isLiveEngineMode } from '@/lib/voice-live'
+import { engineShortName } from '@/lib/voice-live-copy'
 import { $activeConnectionId } from '@/store/connections'
 import { DESKTOP_BUTTON_ACTIONS, recordAction, recordFeatureToggle, recordFeatureUse } from '@/store/desktop-metrics'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord, toggleWakeWord, wakeWordProblem } from '@/store/wake-word'
 
 import { GHOST_ICON_BTN } from '../control-classes'
@@ -134,6 +138,7 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
           <span className="min-w-0 flex-1">{c.speakReplies}</span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
+        <CallKindStatus />
         <DropdownMenuItem
           className={dropdownMenuRow}
           onSelect={() => {
@@ -149,5 +154,26 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+/** Which kind of call the call button starts right now (Auto already resolved by the backend), and
+ *  what live voice needs when none is ready. Read-only: the choice itself lives in Voice settings. */
+export function CallKindStatus() {
+  const { t } = useI18n()
+  const kinds = useVoiceKindsCopy()
+  const status = useStore($voiceLiveStatus)
+
+  if (status === null) {
+    return null
+  }
+
+  const live = isLiveEngineMode(status.mode) && status.available
+
+  return (
+    <div className="portal-composer-voice-note" data-testid="voice-call-kind" role="note">
+      <span className="block">{live ? kinds.menuLive(engineShortName(t.composer, status.mode)) : kinds.menuChat}</span>
+      {live ? null : <span className="portal-composer-voice-hint">{kinds.menuLiveHint}</span>}
+    </div>
   )
 }

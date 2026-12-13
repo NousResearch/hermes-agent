@@ -269,42 +269,42 @@ function highlightMatches(root: Element, query: string): HTMLElement[] {
         break
       }
 
-      const before = nodeValue.slice(0, idx)
       const matchText = nodeValue.slice(idx, idx + lowerQuery.length)
-      const after = nodeValue.slice(idx + lowerQuery.length)
       const parent = textNode.parentNode
 
       if (!parent) {
         break
       }
 
-      const fragment = document.createDocumentFragment()
+      // SPLIT, DON'T REPLACE. The transcript is React-owned: React's fiber
+      // keeps a reference to this exact text node and uses it as the anchor
+      // for its next commit — `parent.insertBefore(newNode, anchor)` to place
+      // a sibling, `parent.removeChild(anchor)` to drop one. Replacing the
+      // node (the old `replaceChild(fragment, textNode)`) DETACHES it, so
+      // that anchor is no longer a child of the parent and the next commit
+      // throws NotFoundError ("The node before which the new node is to be
+      // inserted is not a child of this node" / "The node to be removed is
+      // not a child of this node"), blanking the view until a manual retry.
+      //
+      // `splitText` truncates the node IN PLACE and returns a NEW node for
+      // the tail, so the original stays attached and React's anchor stays
+      // valid. Only the tail — a node we created — is replaced by the
+      // `<mark>`, and replacing a node React never tracked cannot desync it.
+      const tail = textNode.splitText(idx)
 
-      if (before) {
-        fragment.appendChild(document.createTextNode(before))
-      }
-
+      // The tail starts with the match. Split it once more so the matched
+      // run is its own node; that node is ours, so the `<mark>` can take
+      // its place without touching React's anchor.
+      const afterNode = tail.splitText(matchText.length)
       const mark = document.createElement('mark')
 
       mark.className = HIGHLIGHT_CLASS
       mark.textContent = matchText
-      fragment.appendChild(mark)
-
-      // Capture the after-sibling BEFORE replaceChild — replaceChild moves
-      // the fragment's children into the parent and empties the fragment,
-      // so looking at `fragment.lastChild` afterwards would point at a
-      // detached `<mark>` (or null if `before` was empty).
-      const afterNode = after ? document.createTextNode(after) : null
-
-      if (afterNode) {
-        fragment.appendChild(afterNode)
-      }
-
-      parent.replaceChild(fragment, textNode)
+      parent.replaceChild(mark, tail)
 
       marks.push(mark)
 
-      if (!afterNode) {
+      if (!afterNode.nodeValue) {
         // Whole text node consumed — nothing left to scan in this region.
         textNode = null
 

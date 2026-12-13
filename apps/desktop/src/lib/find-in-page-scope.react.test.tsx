@@ -1,27 +1,29 @@
 // @vitest-environment jsdom
 /**
- * The scoped find-in-page walker mutates DOM that React owns: it splits
- * React's text nodes with `parent.replaceChild(fragment, textNode)` and
- * merges them back with `parent.normalize()`. React's fiber keeps a
- * reference to the ORIGINAL text node, so after the walk the reference is
- * detached and React's next commit — which places a new node with
- * `parent.insertBefore(node, getHostSibling(...))` — throws
+ * The scoped find-in-page walker runs against a React-owned transcript.
+ * React's fiber keeps a reference to the text node it rendered and uses that
+ * node as the anchor for its next commit — `parent.insertBefore(newNode,
+ * anchor)` to place a sibling, `parent.removeChild(anchor)` to drop one.
+ *
+ * The walker used to REPLACE the matched text node with a fragment, which
+ * DETACHES that node. React's anchor was then no longer a child of the
+ * parent, so the next commit threw NotFoundError:
  *
  *   "Failed to execute 'insertBefore' on 'Node': The node before which the
  *    new node is to be inserted is not a child of this node."
  *
- * and blanks the view until a manual retry.
+ * and the sibling variant the same way ("The node to be removed is not a
+ * child of this node."). Either one blanks the view until a manual retry.
  *
- * The walker is the ROOT CAUSE; the ErrorBoundary's DOM-desync recovery is
- * the containment (see error-boundary.test.tsx). This test drives the REAL
- * walker against a REAL React tree so the end-to-end guarantee holds: the
- * crash is caught and the view comes back instead of dying.
+ * This test drives the REAL walker against a REAL React tree and asserts the
+ * ROOT CAUSE is gone: the anchor React holds stays attached, so the commit
+ * that used to throw now succeeds. The ErrorBoundary's DOM-desync recovery
+ * (see error-boundary.test.tsx) is the containment for the other races; this
+ * file is the proof that the walker no longer causes one.
  */
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { Fragment, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-
-import { ErrorBoundary } from '@/components/error-boundary'
 
 import { captureFindScope, performScopedFind, releaseFindScope } from './find-in-page-scope'
 
@@ -45,9 +47,8 @@ afterEach(() => {
 })
 
 describe('find walker vs React reconciliation', () => {
-  it('survives the commit-phase desync the walker causes', async () => {
+  it('keeps the anchor React holds attached, so the next commit does not throw', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     vi.useFakeTimers()
 
     try {
@@ -70,38 +71,77 @@ describe('find walker vs React reconciliation', () => {
         )
       }
 
-      render(
-        <ErrorBoundary fallback={() => <div>crashed</div>} label="contrib:workspace">
-          <Chat />
-        </ErrorBoundary>,
-        { container: surface }
-      )
+      render(<Chat />, { container: surface })
 
-      // The walker highlights "tail" INSIDE React's text node — it replaces
-      // the text node with a fragment, which detaches the node React's fiber
-      // holds.
+      // The text node React rendered for "tail text" — this is the node its
+      // fiber holds and will use as the commit anchor.
+      const paragraph = surface.querySelector('p')
+      const anchor = paragraph?.lastChild as Text | null
+
+      expect(anchor?.nodeType).toBe(Node.TEXT_NODE)
+
+      // The walker highlights "tail" inside that very node.
       captureFindScope()
       performScopedFind(surface, 'tail', { findNext: false, forward: true })
 
-      // React now commits a new sibling that must be placed BEFORE that text.
+      // THE ROOT-CAUSE ASSERTION: the node React holds must still be a child
+      // of its parent. Detaching it is what made the next commit throw.
+      expect(anchor?.parentNode).toBe(paragraph)
+
+      // And the commit that used to throw now succeeds.
       await act(async () => {
         bump()
       })
 
-      // The boundary scheduled its recovery; let it run.
-      await act(async () => {
-        vi.runOnlyPendingTimers()
-      })
-
-      const recovered = warnSpy.mock.calls.filter(call =>
-        call.some(value => String(value).includes('auto-recovering from DOM desync'))
-      )
-
-      expect(recovered.length).toBeGreaterThan(0)
-      // The view is back rather than the crash screen.
-      expect(screen.queryByText('crashed')).toBeNull()
+      // The transcript updated in place; nothing was lost.
+      expect(screen.queryByText('alpha')).toBeTruthy()
+      expect(paragraph?.textContent).toContain('tail text')
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it('leaves no thrown error behind when React commits over a highlighted match', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    try {
+      const surface = plantSurface()
+      let bump = () => {}
+
+      function Chat() {
+        const [version, setVersion] = useState(1)
+
+        bump = () => setVersion(2)
+
+        return (
+          <div>
+            <p>
+              {version === 1
+                ? [<span key="a">alpha</span>, <Fragment key="t">tail text</Fragment>]
+                : [<span key="a">alpha</span>, <em key="x">X</em>, <Fragment key="t">tail text</Fragment>]}
+            </p>
+          </div>
+        )
+      }
+
+      render(<Chat />, { container: surface })
+
+      captureFindScope()
+      performScopedFind(surface, 'tail', { findNext: false, forward: true })
+
+      await act(async () => {
+        bump()
+      })
+
+      // React logs a caught render error through console.error; an uncaught
+      // NotFoundError from the commit phase would show up here.
+      const desyncErrors = errorSpy.mock.calls.filter(call =>
+        call.some(value => String(value).includes('is not a child of this node'))
+      )
+
+      expect(desyncErrors.length).toBe(0)
+    } finally {
+      errorSpy.mockRestore()
     }
   })
 })

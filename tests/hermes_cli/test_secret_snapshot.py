@@ -235,3 +235,27 @@ def test_the_cached_snapshot_follows_what_its_templates_resolve_against(home, mo
     monkeypatch.setitem(loader._DOTENV_PUBLISHED, "REF", ("old", "live", 1))
 
     assert current_profile_secret_snapshot().values["K"] == "old"
+
+
+def test_a_routed_profiles_file_sets_no_process_global_name_for_the_readers(home, monkeypatch):
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("TERMINAL_VERCEL_RUNTIME", "process-value")
+    (home / ".env").write_text("TERMINAL_VERCEL_RUNTIME=profile-value\nOWN=profile\n")
+    monkeypatch.setattr("hermes_cli.secret_snapshot._owns", lambda _home, _process_home: False)
+
+    assert [get_env_value_prefer_dotenv(k) for k in ("TERMINAL_VERCEL_RUNTIME", "OWN")] == ["process-value", "profile"]
+
+
+def test_a_blank_value_reads_as_unset():
+    assert prefer_profile_value("K", {"K": "   "}, {"K": "from-env"}.get) == "from-env"
+
+
+def test_a_source_value_holds_authority_only_where_both_records_agree(home, monkeypatch):
+    # A read racing a refresh: the restore record is already the new one, the values record still the old.
+    (home / ".env").write_text("K=dotenv\n")
+    monkeypatch.setitem(env_loader._SECRET_SOURCE_VALUES_BY_HOME, hermes_home_key(home), {"K": "old-fill"})
+    monkeypatch.setitem(env_loader._SECRET_SOURCE_RESTORE_BY_HOME, hermes_home_key(home), {"K": "new-override"})
+
+    assert build_profile_secret_snapshot(home, process_home=False).values["K"] == "dotenv"

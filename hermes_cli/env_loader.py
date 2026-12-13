@@ -240,9 +240,12 @@ def get_secret_source_values(hermes_home: str | os.PathLike) -> dict[str, str]:
     return dict(_SECRET_SOURCE_VALUES_BY_HOME.get(hermes_home_key(hermes_home), {}))
 
 
-def get_secret_source_overrides(hermes_home: str | Path) -> frozenset[str]:
-    """The names in that snapshot a source applied over the home's ``.env`` (``AppliedVar.authoritative``)."""
-    return frozenset(_SECRET_SOURCE_RESTORE_BY_HOME.get(hermes_home_key(hermes_home), ()))
+def get_secret_source_overrides(hermes_home: str | Path, values: dict[str, str]) -> frozenset[str]:
+    """The names in *values* (``get_secret_source_values``) a source applied over the home's ``.env``
+    (``AppliedVar.authoritative``). Only where both records hold the same value: a read racing a refresh, which
+    replaces one record and then the other, never lends an old value the new record's authority."""
+    restore = _SECRET_SOURCE_RESTORE_BY_HOME.get(hermes_home_key(hermes_home), {})
+    return frozenset(n for n, v in restore.items() if values.get(n) == v)
 
 
 def _applied_over_dotenv(report, values: dict[str, str]) -> dict[str, str]:

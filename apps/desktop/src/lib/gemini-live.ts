@@ -667,6 +667,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       return
     }
 
+    this.handlers.onMicStream?.(stream)
     const io = {
       muted: () => this.muted,
       onTalkOver: () => this.talkOver.heard(),

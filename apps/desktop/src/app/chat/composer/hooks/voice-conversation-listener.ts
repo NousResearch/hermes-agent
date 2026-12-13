@@ -51,9 +51,12 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
   let mic: null | SharedMic = null
   let opening: null | Promise<SharedMic> = null
   let streaming = false
+  // No live wire, but the host re-transcribes the turn for display-only words.
+  let preview = false
   let probe = 0
 
   const releaseMic = () => {
+    liveTranscript.set('')
     opening = null
     mic?.release()
     mic = null
@@ -85,10 +88,12 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
   const probeStreaming = (owner: ResolvedOwner) => {
     const id = ++probe
     streaming = false
+    preview = false
     void fetchVoiceClientConfigFor(owner)
       .then(config => {
         if (probe === id) {
           streaming = Boolean(config?.stt.streaming_conversation)
+          preview = !streaming && Boolean(config?.stt.preview_conversation)
         }
       })
       .catch(() => undefined)
@@ -103,8 +108,11 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
     liveTranscript.set('')
 
     const holdMs = () => {
-      lastHold = stream
-        ? endpointHoldMs(stream.partial(), {
+      // Preview words lag the audio: they must not end a turn on their own, so the hold stays the
+      // silence timer a take without live STT uses.
+      lastHold =
+        stream && !stream.preview
+          ? endpointHoldMs(stream.partial(), {
             endpointMaxMs: $voiceEndpointMaxMs.get(),
             endpointMs: $voiceEndpointMs.get(),
             fixedMs: $voiceSilenceOverrideMs.get(),
@@ -115,9 +123,9 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
       return lastHold
     }
 
+    // The live words outlive the take's end: the caller clears them once the final transcript is in.
     const close = () => {
       done = true
-      liveTranscript.set('')
     }
 
     return {
@@ -127,7 +135,7 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
 
         const shared = mic
 
-        if (stream || done || !streaming || !shared || shared.sampleRate <= 0) {
+        if (stream || done || !(streaming || preview) || !shared || shared.sampleRate <= 0) {
           return
         }
 
@@ -139,6 +147,7 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
           },
           owner,
           preRoll: shared.preRoll(),
+          preview: !streaming,
           sampleRate: shared.sampleRate
         })
       },
@@ -167,6 +176,7 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
         stream?.cancel()
         stream = null
         close()
+        liveTranscript.set('')
       }
     }
   }

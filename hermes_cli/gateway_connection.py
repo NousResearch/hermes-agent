@@ -179,6 +179,10 @@ class SessionState:
             self._remember_rows(self.pending)
         if self.info.get("title"):
             self.title = self.info["title"]
+        # Snapshot recovery replaces the stream without replaying missed turns; drop any older ghost.
+        if prompt_suggestion.reset(self):
+            for listener in list(self.suggestion_listeners):
+                listener()
 
     def mark_own(self, submission_id):
         """Record a submission this viewer sends, before it is sent: its turn is never another surface's."""

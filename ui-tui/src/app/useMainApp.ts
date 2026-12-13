@@ -984,8 +984,8 @@ export function useMainApp(gw: GatewayClient) {
   submitLiteralRef.current = submitLiteral
 
   useDrainQueueOnSettle(ui, composerActions, composerRefs, sendQueued)
-
   const promptSuggestion = usePromptSuggestion(ui, composerState, voiceRecording || voiceProcessing)
+  const liveInputRef = useRef(composerState.input)
 
   const { pagerPageSize } = useInputHandlers({
     actions: {
@@ -999,7 +999,7 @@ export function useMainApp(gw: GatewayClient) {
       openBacktrack: () => slashRef.current('/rewind', undefined, false),
       sys
     },
-    composer: { actions: composerActions, refs: composerRefs, state: composerState, suggestion: promptSuggestion },
+    composer: { actions: composerActions, liveInputRef, refs: composerRefs, state: composerState, suggestion: promptSuggestion },
     gateway,
     terminal: { hasSelection, scrollRef, scrollWithSelection, selection, stdout },
     voice: {
@@ -1546,6 +1546,7 @@ export function useMainApp(gw: GatewayClient) {
       handleTextPaste: composerActions.handleTextPaste,
       input: composerState.input,
       inputBuf: composerState.inputBuf,
+      liveInputRef,
       pagerPageSize,
       pasteHint: composerState.pasteExpanded
         ? ('collapse' as const)

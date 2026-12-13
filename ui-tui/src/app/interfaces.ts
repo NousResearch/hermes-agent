@@ -518,6 +518,8 @@ export interface InputHandlerContext {
   actions: InputHandlerActions
   composer: {
     actions: ComposerActions
+    /** Live TextInput buffer ref, updated synchronously on every keystroke before deferred flushes. */
+    liveInputRef?: MutableRefObject<string>
     refs: ComposerRefs
     state: ComposerState
     /** The next-prompt ghost painted in the composer (`paintedPromptSuggestion`), or null. */
@@ -684,6 +686,8 @@ export interface AppLayoutComposerProps {
   handleTextPaste: (event: PasteEvent) => MaybePromise<ComposerPasteResult | null>
   input: string
   inputBuf: string[]
+  /** Live TextInput buffer ref shared with global key handlers (same-read typing vs Tab/Right). */
+  liveInputRef?: MutableRefObject<string>
   pagerPageSize: number
   /** null = no paste chip in the composer; else whether one is expanded for editing. */
   pasteHint: null | 'collapse' | 'expand'

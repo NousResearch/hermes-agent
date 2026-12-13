@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 
-import { renderSync } from '@hermes/ink'
-import React from 'react'
+import { renderSync, stringWidth } from '@hermes/ink'
+import React, { useRef, useState } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $backtrackPrime } from '../app/backtrackStore.js'
@@ -17,6 +17,7 @@ import {
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import { useInputHandlers } from '../app/useInputHandlers.js'
 import { composerHint, PROMPT_SUGGESTION_KEY_HINT } from '../components/appLayout.js'
+import { TextInput } from '../components/textInput.js'
 
 class FakeInput extends EventEmitter {
   chunks: string[] = []
@@ -210,4 +211,56 @@ it('without a ghost, Tab and Right arrow do nothing new and Esc still primes bac
   await primed()
 
   expect(setInput).not.toHaveBeenCalled()
+})
+
+it('typing followed by Tab or Right in one stdin read never overwrites the typed draft', async () => {
+  const stdin = new FakeInput()
+  const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 })
+  let latest = ''
+
+  function Harness() {
+    const [input, setInput] = useState('')
+    const liveInputRef = useRef('')
+
+    latest = input
+    useInputHandlers({
+      actions: { countPrompts: () => 2, dispatchSubmission: vi.fn(), openBacktrack: vi.fn(), sys: vi.fn() },
+      composer: {
+        actions: { clearIn: vi.fn(), setInput },
+        liveInputRef,
+        refs: { queueRef: { current: [] } },
+        state: { completions: [], historyIdx: null, input, inputBuf: [], queueEditIdx: null, tokens: [] },
+        suggestion: 'run the tests'
+      },
+      gateway: { gw: { isCanonical: true } },
+      terminal: { hasSelection: false, stdout },
+      voice: { recordKey: 'ctrl+b' },
+      wheelStep: 3
+    } as any)
+
+    return <TextInput columns={60} liveValueRef={liveInputRef} onChange={setInput} value={input} />
+  }
+
+  const instance = renderSync(<Harness />, {
+    exitOnCtrlC: false,
+    patchConsole: false,
+    stdin: stdin as any,
+    stdout: stdout as any
+  })
+
+  unmount = () => instance.unmount()
+
+  // One stdin read carrying a typed character followed immediately by Tab and Right arrow:
+  // TextInput's liveValueRef updates synchronously on 'a', so neither Tab nor Right accepts.
+  stdin.send('a\t\x1b[C')
+  await vi.waitFor(() => expect(latest).toBe('a'))
+  expect(latest).not.toBe('run the tests')
+})
+
+it('clips wide CJK suggestions by terminal cells so the Tab hint stays on one row', () => {
+  const columns = 20
+  const hint = composerHint('', false, '', 'テストを全部実行して確認してください', columns)
+
+  expect(hint.endsWith(PROMPT_SUGGESTION_KEY_HINT)).toBe(true)
+  expect(stringWidth(hint)).toBeLessThanOrEqual(columns)
 })

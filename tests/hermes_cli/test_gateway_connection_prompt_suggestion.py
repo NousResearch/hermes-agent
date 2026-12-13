@@ -67,3 +67,14 @@ def test_a_new_state_starts_empty():
     assert state.prompt_suggestion == EMPTY_PROMPT_SUGGESTION
     state.apply_event("prompt.suggestion", {"text": "x", "turn_id": "t"})  # no turn seen yet
     assert _offered(state) is None
+
+
+def test_adopt_snapshot_clears_a_stale_suggestion_and_repaints():
+    state, repaints = SessionState("s"), []
+    state.suggestion_listeners.append(lambda: repaints.append(1))
+    for kind, payload in (("message.start", {"turn_id": "t1"}), ("message.complete", {}),
+                          ("prompt.suggestion", {"text": "old ghost", "turn_id": "t1"})):
+        state.apply_event(kind, payload)
+    assert _offered(state) == "old ghost" and repaints == [1]
+    state.adopt_snapshot({"info": {}, "messages": []})
+    assert _offered(state) is None and repaints == [1, 1]

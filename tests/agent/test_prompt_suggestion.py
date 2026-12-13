@@ -163,6 +163,13 @@ def test_word_prefix_collision_does_not_count_as_taken(provider):
     assert _next_turn(parent, "yesterday's build failed", 20) is None, "'yes' is not a prefix of 'yesterday'"
 
 
+def test_finite_oneshot_turn_leaves_no_capture(provider, monkeypatch):
+    parent = _local_parent()
+    monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+    _run_parent_turn(parent, provider)
+    assert take_capture(parent) is None
+
+
 def test_a_suggestion_that_was_never_published_is_not_a_miss(provider):
     parent = _local_parent()
     _run_parent_turn(parent, provider)

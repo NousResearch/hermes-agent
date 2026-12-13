@@ -71,6 +71,14 @@ def advance(state, kind, payload) -> bool:
         return state.prompt_suggestion != before
 
 
+def reset(state) -> bool:
+    """Clear ``state.prompt_suggestion`` when snapshot recovery replaces the event stream."""
+    with _LOCK:
+        before = state.prompt_suggestion
+        state.prompt_suggestion = EMPTY_PROMPT_SUGGESTION
+        return before != EMPTY_PROMPT_SUGGESTION
+
+
 # -- the classic CLI composer -------------------------------------------------------------------------
 
 def _session_state(cli):

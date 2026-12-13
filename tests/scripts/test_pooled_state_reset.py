@@ -275,6 +275,23 @@ def test_cross_file_teardown_repoints_a_reexport_bound_to_a_test_double(monkeypa
         setup.get_env_value = gateway.get_env_value = real
 
 
+def test_cross_file_teardown_repoints_any_module_first_imported_under_a_patched_home(tmp_path):
+    """``cron.jobs`` first imported while a test patched ``hermes_constants.get_hermes_home``
+    keeps that test's dead home as its ambient cron store, so the next file's jobs are not found.
+    The reset finds such a binding in ANY loaded module, not a hand-kept list."""
+    import hermes_constants
+    from cron import jobs
+
+    real = hermes_constants.get_hermes_home
+    jobs.get_hermes_home = lambda: tmp_path  # what a first import under the patch binds
+    try:
+        reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/cron/test_a.py")),
+                                        types.SimpleNamespace(path=Path("tests/cron/test_b.py")))
+        assert jobs.get_hermes_home is real
+    finally:
+        jobs.get_hermes_home = real
+
+
 def test_cross_file_teardown_rereads_platform_gates_a_fake_repo_root_cached(monkeypatch, tmp_path):
     """A file that patched ``pm.paths.repo_root`` to a bare dir cached "no platform gates" for the
     process; the next file then saw gated-off extras (an Intel-Mac wake engine) as installable."""

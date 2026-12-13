@@ -674,30 +674,33 @@ def _probe_no_lazy_fetch(git: str, env: Mapping[str, str]) -> bool:
     other outcome (a step failing, the blob fetched) reads as not honoured."""
     env = {**env, "GIT_NO_LAZY_FETCH": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
-    with tempfile.TemporaryDirectory(prefix="hermes-lazy-fetch-") as tmp:
-        src, dst = Path(tmp, "src"), Path(tmp, "dst")
+    try:
+        with tempfile.TemporaryDirectory(prefix="hermes-lazy-fetch-") as tmp:
+            src, dst = Path(tmp, "src"), Path(tmp, "dst")
 
-        def git_ok(*args: str) -> subprocess.CompletedProcess | None:
-            proc = bounded_probe_run([git, *args], timeout=10, env=env)
-            return proc if proc is not None and proc.returncode == 0 else None
+            def git_ok(*args: str) -> subprocess.CompletedProcess | None:
+                proc = bounded_probe_run([git, *args], timeout=10, env=env)
+                return proc if proc is not None and proc.returncode == 0 else None
 
-        if git_ok("init", "-q", str(src)) is None:
-            return False
-        (src / "f").write_text("probe\n", encoding="utf-8")
-        blob = None
-        if (git_ok("-C", str(src), "add", "f")
-                and git_ok("-C", str(src), "-c", "user.name=hermes", "-c", "user.email=hermes@localhost",
-                           "-c", "commit.gpgsign=false", "commit", "-q", "-m", "probe")
-                and git_ok("-C", str(src), "config", "uploadpack.allowFilter", "true")):
-            blob = git_ok("-C", str(src), "rev-parse", "HEAD:f")
-        if blob is None or git_ok("-c", "protocol.file.allow=always", "clone", "-q", "--bare",
-                                  "--filter=blob:none", src.as_uri(), str(dst)) is None:
-            return False
-        sha = blob.stdout.strip()
-        read = bounded_probe_run([git, "-C", str(dst), "cat-file", "-p", sha], timeout=10, env=env)
-        listed = git_ok("-C", str(dst), "rev-list", "--objects", "--missing=print", "--all")
-        return (read is not None and read.returncode != 0 and listed is not None
-                and f"?{sha}" in listed.stdout.split())
+            if git_ok("init", "-q", str(src)) is None:
+                return False
+            (src / "f").write_text("probe\n", encoding="utf-8")
+            blob = None
+            if (git_ok("-C", str(src), "add", "f")
+                    and git_ok("-C", str(src), "-c", "user.name=hermes", "-c", "user.email=hermes@localhost",
+                               "-c", "commit.gpgsign=false", "commit", "-q", "-m", "probe")
+                    and git_ok("-C", str(src), "config", "uploadpack.allowFilter", "true")):
+                blob = git_ok("-C", str(src), "rev-parse", "HEAD:f")
+            if blob is None or git_ok("-c", "protocol.file.allow=always", "clone", "-q", "--bare",
+                                      "--filter=blob:none", src.as_uri(), str(dst)) is None:
+                return False
+            sha = blob.stdout.strip()
+            read = bounded_probe_run([git, "-C", str(dst), "cat-file", "-p", sha], timeout=10, env=env)
+            listed = git_ok("-C", str(dst), "rev-list", "--objects", "--missing=print", "--all")
+            return (read is not None and read.returncode != 0 and listed is not None
+                    and f"?{sha}" in listed.stdout.split())
+    except OSError:  # a full or unwritable temp dir: unmeasured, so not honoured
+        return False
 
 
 def supports_no_lazy_fetch(git: str, env: Mapping[str, str]) -> bool:

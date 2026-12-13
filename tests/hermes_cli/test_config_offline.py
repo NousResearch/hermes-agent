@@ -7,7 +7,7 @@ import socket
 import pytest
 
 from agent import models_dev
-from hermes_cli import model_catalog, plugin_catalog, plugins_cadence
+from hermes_cli import default_plugins, model_catalog, plugin_catalog, plugins_cadence
 from hermes_constants import get_hermes_home
 
 
@@ -43,10 +43,14 @@ def test_offline_background_fetchers_open_no_connection(egress):
     assert model_catalog.refresh_catalogs() is False
     assert plugin_catalog.fetch_live_catalog() is None
     assert plugins_cadence.maybe_run_gateway_check(run_checks_fn=no_checks) is None
+    assert default_plugins.step_install_default_plugins()["skipped"] == "offline"
     assert egress == []
 
 
-def test_offline_still_lets_explicit_refreshes_reach_the_network(egress):
-    models_dev.fetch_models_dev(force_refresh=True)
-    plugin_catalog.fetch_live_catalog(force=True)
-    assert egress, "explicit refreshes must still try the network in offline mode"
+@pytest.mark.parametrize("explicit", [
+    lambda: models_dev.fetch_models_dev(force_refresh=True),
+    lambda: plugin_catalog.fetch_live_catalog(force=True),
+], ids=["models_dev", "plugin_catalog"])
+def test_offline_still_lets_explicit_refreshes_reach_the_network(egress, explicit):
+    explicit()
+    assert egress, "an explicit refresh must still try the network in offline mode"

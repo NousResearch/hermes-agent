@@ -539,7 +539,8 @@ async def _build_update_check_payload(*, force: bool, profile: Optional[str]) ->
         from hermes_cli.source_check import check_for_updates
 
         with _config_profile_scope(profile):
-            status = await asyncio.to_thread(check_for_updates, force=force)
+            # Page-load checks are passive (updates.check / agent.offline apply); "Check now" forces.
+            status = await asyncio.to_thread(check_for_updates, force=force, passive=not force)
         behind = status.get("behind")
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- a failed check answers behind: null (the outage is a SystemExit)
         _log.exception("Update check failed")
@@ -550,7 +551,8 @@ async def _build_update_check_payload(*, force: bool, profile: Optional[str]) ->
         if status.get("channel") is not None or status.get("branch") is not None:
             payload["channel"] = status.get("channel")
             payload["branch"] = status.get("branch")
-        payload["message"] = "Couldn't reach the update source — try again later."
+        skipped = status.get("reason") in ("disabled", "offline")  # updates.check: false / agent.offline
+        payload["message"] = None if skipped else "Couldn't reach the update source — try again later."
     else:
         payload.update(
             channel=status.get("channel"),

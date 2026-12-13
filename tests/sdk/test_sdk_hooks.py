@@ -358,6 +358,7 @@ def _work_fixtures():
                 ),
             },
         ),
+        "on_gateway_startup": ("GatewayStarted", {"platforms": ["telegram", "discord"]}),
         "gateway_platform_event": (
             "PlatformEvent",
             {"platform": "chat", "event_type": "edit", "payload": {"text": "changed"}},
@@ -389,6 +390,7 @@ def _work_fixtures():
 
 def cases():
     return {
+        "pre_command": (h.Block("stop"), {"action": "block", "message": "stop"}),
         "pre_tool_call": (h.ToolBlock("stop"), {"action": "block", "message": "stop"}),
         "transform_terminal_output": (h.ReplaceOutput(""), ""),
         "transform_tool_result": (h.ReplaceResult(""), ""),
@@ -421,6 +423,27 @@ QUEUED = {
 }
 
 
+def test_command_decline_and_partial_rewrite():
+    data = fixtures()["pre_command"][1]
+    assert h.pre_command.bind(lambda _: h.Allow())(**data) is None
+    assert h.pre_command.bind(lambda _: h.CommandRewrite(args_raw=""))(**data) == {
+        "action": "rewrite", "args_raw": ""
+    }
+
+
+def test_gateway_started_defaults_and_snapshot():
+    seen = []
+    callback = h.on_gateway_startup.bind(seen.append)
+    callback()
+    assert seen[0] == h.GatewayStarted()
+    platforms = ["telegram"]
+    callback(platforms=platforms, extra={"nested": platforms})
+    platforms.clear()
+    assert seen[1].platforms == seen[1].extra["nested"] == ("telegram",)
+    with pytest.raises(TypeError):
+        seen[1].extra["new"] = "x"
+
+
 def test_native_catalog():
     from hermes_cli.plugins import VALID_HOOKS
     from hermes_cli.plugins_dispatch import (
@@ -429,7 +452,17 @@ def test_native_catalog():
     )
 
     names = {k for k, v in vars(h).items() if isinstance(v, h.Hook)}
-    assert len(names) == 51
+    assert len(names) == 52
+    assert names == h.ALL_HOOKS
+    assert names <= set(h.__all__)
+    assert h.DEPRECATED_HOOKS == {
+        "kanban_task_claimed", "kanban_task_completed", "kanban_task_blocked",
+        "on_kanban_dispatch_tick", "on_kanban_task_updated", "on_kanban_worker_exited",
+        "on_kanban_worker_spawned", "on_kanban_worker_stale_claim",
+        "on_stream_start", "on_stream_delta", "on_stream_end",
+    } == {n for n, token in h.HOOKS.items() if token.deprecated}
+    assert h.ACTIVE_HOOKS == names - h.DEPRECATED_HOOKS
+    assert len(h.ACTIVE_HOOKS) == 41
     assert names == h.HOOKS.keys() == VALID_HOOKS == fixtures().keys()
     assert {n for n, t in h.HOOKS.items() if isinstance(t, h.QueuedObserver)} == QUEUED
     assert {
@@ -439,8 +472,8 @@ def test_native_catalog():
         n for n, t in h.HOOKS.items() if t.dispatch_mode == "V"
     } == _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
     assert {n for n, t in h.HOOKS.items() if t.actions} == cases().keys()
-    assert len(cases()) == 11
-    assert h.pre_command.role == "observer"
+    assert len(cases()) == 12
+    assert h.pre_command.event is h.CommandProposed
     assert h.on_session_finalize.role == "contribution"
     assert {n for n, t in h.HOOKS.items() if t.role == "decision+transform"} == {
         "pre_tool_call",
@@ -450,6 +483,7 @@ def test_native_catalog():
     }
     assert {n for n, t in h.HOOKS.items() if t.role == "decision"} == {
         "pre_verify",
+        "pre_command",
         "post_gateway_admission",
     }
     assert {n for n, t in h.HOOKS.items() if t.role == "transform"} == {
@@ -487,13 +521,14 @@ def test_hook_contract(name):
         return result
 
     callback = token.bind(record)
-    assert callback(**data, extra=Live()) == legacy
+    assert callback(**data, unknown=Live()) == legacy
     (event,) = seen
-    assert type(event) is token.event and event.present and not hasattr(event, "extra")
+    assert type(event) is token.event and event.present and not hasattr(event, "unknown")
     with pytest.raises(FrozenInstanceError):
         event.present = frozenset()
-    with pytest.raises(TypeError):
-        callback()
+    if name != "on_gateway_startup":
+        with pytest.raises(TypeError):
+            callback()
     with pytest.raises(TypeError):
         callback(**dict.fromkeys(data, Live()))
     assert len(seen) == 1

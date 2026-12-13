@@ -1534,6 +1534,11 @@ class GatewayStartupMixin:
         if hook_count:
             logger.info("%s hook(s) loaded", hook_count)
         await self.hooks.emit("gateway:startup", {"platforms": [p.value for p in self.adapters]})
+        with _log_suppressed(logging.WARNING, "on_gateway_startup dispatch failed: %s"):
+            from hermes_cli.plugins import get_plugin_manager
+            await asyncio.to_thread(
+                get_plugin_manager().invoke_hook, "on_gateway_startup", platforms=[p.value for p in self.adapters]
+            )
         if connected_count > 0:
             logger.info("Gateway running with %s platform(s)", connected_count)
         # Initial channel directory for send_message name resolution

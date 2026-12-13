@@ -128,6 +128,10 @@ def register(ctx):
         "type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"],
         "additionalProperties": False}}
     ctx.register_tool(name="legacy_echo", toolset="legacy-notes", schema=schema, handler=echo)
+    ctx.register_hook("kanban_task_claimed", lambda task_id: seen.append(("claim", task_id)))
+    ctx.register_hook("on_stream_delta", lambda delta: seen.append(("delta", delta)))
+
+seen = []
 """
 
 
@@ -157,6 +161,8 @@ def home(tmp_path, monkeypatch):
                 provides_hooks=["on_tool_start"],
                 provides_middleware=["tool_request", "tool_execution"],
             )
+        else:
+            manifest["provides_hooks"] = ["kanban_task_claimed", "on_stream_delta"]
         (folder / "__init__.py").write_text(source, encoding="utf-8")
         (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
         entries[name] = {
@@ -179,6 +185,18 @@ def home(tmp_path, monkeypatch):
         yield tmp_path
     finally:
         plugins._reset_plugin_managers_for_tests()
+
+
+def test_deprecated_hooks_still_load_and_fire(home):
+    from hermes_cli import plugins
+
+    plugins.discover_plugins()
+    manager = plugins.get_plugin_manager()
+    legacy = manager._plugins["legacy-notes"]
+    assert legacy.enabled and legacy.module is not None
+    manager.invoke_hook("kanban_task_claimed", task_id="ticket")
+    manager.invoke_hook("on_stream_delta", delta="text")
+    assert legacy.module.seen == [("claim", "ticket"), ("delta", "text")]
 
 
 def test_validated_plugin_keeps_registry_key_on_load(home, monkeypatch):

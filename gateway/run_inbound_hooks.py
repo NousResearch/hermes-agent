@@ -92,6 +92,17 @@ def _carry_replied_voice_answer(event, rewritten, new_text: str) -> None:
         setattr(rewritten, attr, typed if new_text == event.text else new_text.strip())
 
 
+def _rewrite_plugin_command(event: MessageEvent, directive: dict[str, str], command: str, args: str) -> str:
+    """Keep omitted fields (including the typed alias), but honor an explicit empty argument."""
+    target = directive.get("command", command).strip().lstrip("/")
+    original = event.text
+    event.text = f"/{target or command} {directive.get('args_raw', args)}".strip()
+    if rewritten := event.get_command():
+        return rewritten
+    event.text = original  # Invalid command name: ignore the rewrite.
+    return command
+
+
 class GatewayInboundHooksMixin:
     """Hook, quick-command and plugin-command dispatch for ``GatewayInboundMixin``."""
 
@@ -209,20 +220,39 @@ class GatewayInboundHooksMixin:
     async def _hm_command_hooks(
         self, event: MessageEvent, source: SessionSource, _quick_key: str, command: str, canonical: str
     ) -> tuple[bool, Optional[str], Optional[str]]:
-        """Fire ``pre_command`` (observer) and ``command:<canonical>`` (interceptor) hooks →
+        """Fire plugin ``pre_command`` then user ``command:<canonical>`` hooks →
         ``(handled, result, new_command)`` (``new_command`` set when a handler rewrote the command).
         The running-agent path deliberately does NOT fire these — a slow or hostile plugin must not
         interfere with the operator's escape hatches for a live agent."""
         raw_args = event.get_command_args().strip()
         platform = source.platform.value if source.platform else ""
+        directive = None
         try:
             from hermes_cli.plugins import fire_pre_command_hook
-            fire_pre_command_hook(
+            directive = fire_pre_command_hook(
                 surface="gateway", command=str(canonical), alias_used=str(command),
                 args_raw=raw_args, session_key=_quick_key, platform=platform,
             )
         except Exception as _pre_cmd_err:
             logger.debug("pre_command hook dispatch failed (non-fatal): %s", _pre_cmd_err, exc_info=True)
+
+        rewritten = None
+        if directive:
+            action = directive["action"]
+            if action == "block":
+                return True, directive["message"] or t("gateway.hooks.command_blocked", command=command), None
+            if action == "handled":
+                return True, directive["response"] or None, None
+            if action == "rewrite":
+                from hermes_cli.commands import resolve_command
+                rewritten = command = _rewrite_plugin_command(event, directive, command, raw_args)
+                definition = resolve_command(command)
+                canonical = definition.name if definition else command
+                raw_args = event.get_command_args().strip()
+                # The original access check covered neither a new command nor changed subcommands.
+                denied = await self._slash_access_reply(source, canonical, raw_args)
+                if denied is not None:
+                    return True, denied, None
 
         # Handlers may return ``{"decision": "deny" | "handled" | "rewrite", ...}`` to intercept
         # dispatch; handlers returning nothing behave as plain observers.
@@ -251,7 +281,7 @@ class GatewayInboundHooksMixin:
                 if new_command:
                     event.text = f"/{new_command} {str(hook_result.get('raw_args', '')).strip()}".strip()
                     return False, None, event.get_command()
-        return False, None, None
+        return False, None, rewritten
 
     def _hm_quick_commands_home(self) -> Optional[str]:
         """The home whose ``config.yaml`` names :meth:`_hm_quick_commands`: the default profile's for a

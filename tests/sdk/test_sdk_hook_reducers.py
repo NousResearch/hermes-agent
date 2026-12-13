@@ -8,7 +8,7 @@ import threading
 from contextlib import ExitStack
 from functools import partial
 from types import SimpleNamespace as NS
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -237,7 +237,7 @@ def test_session_finalize_collects_all_nonblank_notices(bind, action):
     ) == ["A", "B", "C"]
 
 
-def test_command_only_observes(bind):
+def test_cli_command_only_observes(bind):
     events = []
     bind("pre_command", lambda: {"action": "block", "message": "legacy"}, legacy=True)
     bind("pre_command", events.append)
@@ -248,6 +248,107 @@ def test_command_only_observes(bind):
         is None
     )
     assert events[0].command == "help"
+
+
+def test_command_observer_and_handled_short_circuit(bind, action):
+    kwargs = dict(surface="gateway", command="help", alias_used="help", args_raw="")
+    bind("pre_command", lambda: None, legacy=True)
+    action("pre_command", h.Allow())
+    assert p.fire_pre_command_hook(**kwargs) is None
+    bind("pre_command", lambda: {"action": "handled", "message": "ready"}, legacy=True)
+    action("pre_command", h.Block("late"))
+    assert p.fire_pre_command_hook(**kwargs) == {"action": "handled", "response": "ready"}
+
+
+def test_command_first_veto_wins_over_rewrites(bind):
+    for result in (None, {"action": "allow"}, {"action": "rewrite", "args_raw": "new"},
+                   {"action": "deny", "message": 42}, {"action": "block", "message": "late"}):
+        bind("pre_command", lambda result=result: result, legacy=True)
+    assert p.fire_pre_command_hook(
+        surface="gateway", command="help", alias_used="help", args_raw=""
+    ) == {"action": "block", "message": "42"}
+
+
+@pytest.fixture
+def user_hooks(tmp_path, monkeypatch):
+    from gateway import hooks
+
+    folder = tmp_path / "hooks" / "legacy"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(hooks, "HOOKS_DIR", folder.parent)
+    (folder / "HOOK.yaml").write_text(
+        'events: ["command:*", "gateway:startup"]', encoding="utf-8"
+    )
+    (folder / "handler.py").write_text(
+        """def handle(name, ctx):
+    handle.seen.append((name, ctx))
+    if ctx.get("raw_args") == "deny":
+        return {"decision": "deny", "message": "user veto"}
+handle.seen = []
+""", encoding="utf-8",
+    )
+    registry = hooks.HookRegistry()
+    registry.discover_and_load()
+    return registry, vars(registry._handlers["command:*"][0])["seen"]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_startup_delivers_both_buses(manager, bind, user_hooks, failed):
+    from gateway.config import Platform
+    from gateway.run_startup import GatewayStartupMixin
+
+    registry, seen = user_hooks
+    events = []
+    bind("on_gateway_startup", events.append)
+    runner = Mock(hooks=registry, adapters={Platform.TELEGRAM: object()},
+                  _ensure_hosted_room_worker=AsyncMock(), _send_update_notification=AsyncMock(return_value=True))
+    if failed:
+        manager.invoke_hook = Mock(side_effect=RuntimeError("unavailable"))
+    with patch("gateway.run_heartbeat_restore.restore_heartbeat_watches", new_callable=AsyncMock), \
+         patch("gateway.channel_directory.build_channel_directory", new_callable=AsyncMock, return_value={}):
+        asyncio.run(GatewayStartupMixin._start_post_connect_services(runner, 1))
+    assert seen == [("gateway:startup", {"platforms": ["telegram"]})]
+    runner._send_update_notification.assert_awaited_once()
+    if not failed:
+        assert len(events) == 1 and isinstance(events[0], h.GatewayStarted)
+        assert events[0].platforms == ("telegram",)
+
+
+@pytest.mark.parametrize("result,reply,text,user_event", [
+    (None, None, "/status old", "command:status"),
+    (h.Allow(), None, "/status old", "command:status"),
+    (h.Block("stop"), "stop", "/status old", None),
+    (h.CommandHandled("done"), "done", "/status old", None),
+    (h.CommandRewrite(args_raw=""), None, "/status", "command:status"),
+    (h.CommandRewrite(command="/reset"), None, "/reset old", "command:new"),
+    (h.CommandRewrite("deny", "help"), "user veto", "/help deny", "command:help"),
+])
+def test_gateway_command_decisions(inbound, bind, action, user_hooks, result, reply, text, user_event):
+    from gateway.run_inbound import GatewayInboundMixin
+
+    class Runner(GatewayInboundMixin):
+        hooks = user_hooks[0]
+        _slash_access_reply = AsyncMock(return_value=None)
+        _intake_adapter_for = Mock(return_value=None)
+
+    runner = Runner()
+    _, seen = user_hooks
+    event, source = inbound
+    event.text = "/status old"
+    observed = []
+    bind("pre_command", observed.append)
+    action("pre_command", result)
+    handled, response, command, canonical = asyncio.run(runner._hm_resolve_command(event, source, "key"))
+    assert (handled, response, event.text) == (reply is not None, reply, text)
+    assert [item.args_raw for item in observed] == ["old"]
+    assert [name for name, ctx in seen] == ([user_event] if user_event else [])
+    if user_event:
+        ctx = seen[0][1]
+        assert ctx["args"] == ctx["raw_args"] == event.get_command_args()
+        assert ctx["raw_command"] == event.get_command()
+        if not handled:
+            assert (command, canonical) == (event.get_command(), ctx["command"])
+        runner._slash_access_reply.assert_awaited_with(source, ctx["command"], ctx["raw_args"])
 
 
 def test_held_output_distinguishes_decline_failure_and_winner(bind, action, manager):

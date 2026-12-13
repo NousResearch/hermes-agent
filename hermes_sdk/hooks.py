@@ -10,7 +10,7 @@ not redacted by this module; handle message, argument and error data with care.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field as _field, fields
 from enum import StrEnum
 from inspect import isasyncgenfunction, isawaitable, iscoroutine, iscoroutinefunction
 from typing import Any, Generic, Literal, NewType, TypeAlias, TypeVar
@@ -557,6 +557,12 @@ class DispatchTick(Event):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class GatewayStarted(Event):
+    platforms: tuple[str, ...] = ()
+    extra: Mapping[str, Json] = _field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class PlatformEvent(Event):
     platform: str
     event_type: str
@@ -703,6 +709,22 @@ class Allow:
 
 
 @dataclass(frozen=True, slots=True)
+class Block:
+    reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class CommandHandled:
+    response: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class CommandRewrite:
+    args_raw: str | None = None
+    command: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Handled:
     reply: str | None = None
 
@@ -717,6 +739,9 @@ class TranscriptionOverrides:
 ToolAction: TypeAlias = ToolBlock | RequestApproval | ModifyArgs
 TurnAction: TypeAlias = BlockTurn | AddContext
 GatewayAction: TypeAlias = Skip | RewriteText | Allow
+# Keep CommandSeen as the same event for existing observers.
+CommandProposed: TypeAlias = CommandSeen
+CommandDecision: TypeAlias = Allow | Block | CommandHandled | CommandRewrite | None
 
 
 E = TypeVar("E", bound=Event)
@@ -746,12 +771,18 @@ class Hook(Generic[E, R]):
     dispatch_mode: DispatchMode
     locality: Locality
     revision: int = 1
+    deprecated: bool = False
 
     def bind(
         self, fn: Callable[[E], R | Awaitable[R]], *, active: Active | None = None
     ) -> Callable[..., object]:
         """Bind a fresh native callback, optionally fenced by an owner lease."""
         return adapt(self.name, fn, active=active)
+
+
+HookSpec: TypeAlias = Hook
+Observer: TypeAlias = Hook[E, None]
+Decision: TypeAlias = Hook[E, R]
 
 
 class QueuedObserver(Hook[E, None]):
@@ -834,6 +865,7 @@ on_stream_start: QueuedObserver[StreamStarted] = QueuedObserver(
     "observer",
     "Q",
     "d",
+    deprecated=True,
 )
 on_stream_delta: QueuedObserver[StreamDelta] = QueuedObserver(
     "on_stream_delta",
@@ -843,6 +875,7 @@ on_stream_delta: QueuedObserver[StreamDelta] = QueuedObserver(
     "observer",
     "Q",
     "p",
+    deprecated=True,
 )
 on_stream_end: QueuedObserver[StreamEnded] = QueuedObserver(
     "on_stream_end",
@@ -852,6 +885,7 @@ on_stream_end: QueuedObserver[StreamEnded] = QueuedObserver(
     "observer",
     "Q",
     "p",
+    deprecated=True,
 )
 on_interim_message: QueuedObserver[InterimMessage] = QueuedObserver(
     "on_interim_message",
@@ -1113,6 +1147,7 @@ kanban_task_claimed: Hook[TaskClaimed, None] = Hook(
     "observer",
     "J",
     "d",
+    deprecated=True,
 )
 kanban_task_completed: Hook[TaskCompleted, None] = Hook(
     "kanban_task_completed",
@@ -1122,6 +1157,7 @@ kanban_task_completed: Hook[TaskCompleted, None] = Hook(
     "observer",
     "J",
     "p",
+    deprecated=True,
 )
 kanban_task_blocked: Hook[TaskBlocked, None] = Hook(
     "kanban_task_blocked",
@@ -1131,6 +1167,7 @@ kanban_task_blocked: Hook[TaskBlocked, None] = Hook(
     "observer",
     "J",
     "p",
+    deprecated=True,
 )
 on_kanban_worker_spawned: Hook[WorkerSpawned, None] = Hook(
     "on_kanban_worker_spawned",
@@ -1140,6 +1177,7 @@ on_kanban_worker_spawned: Hook[WorkerSpawned, None] = Hook(
     "observer",
     "J",
     "p",
+    deprecated=True,
 )
 on_kanban_worker_exited: Hook[WorkerExited, None] = Hook(
     "on_kanban_worker_exited",
@@ -1149,6 +1187,7 @@ on_kanban_worker_exited: Hook[WorkerExited, None] = Hook(
     "observer",
     "J",
     "d",
+    deprecated=True,
 )
 on_kanban_worker_stale_claim: Hook[StaleClaim, None] = Hook(
     "on_kanban_worker_stale_claim",
@@ -1158,6 +1197,7 @@ on_kanban_worker_stale_claim: Hook[StaleClaim, None] = Hook(
     "observer",
     "J",
     "d",
+    deprecated=True,
 )
 on_kanban_task_updated: Hook[TaskUpdated, None] = Hook(
     "on_kanban_task_updated",
@@ -1167,6 +1207,7 @@ on_kanban_task_updated: Hook[TaskUpdated, None] = Hook(
     "observer",
     "J",
     "d",
+    deprecated=True,
 )
 on_kanban_dispatch_tick: Hook[DispatchTick, None] = Hook(
     "on_kanban_dispatch_tick",
@@ -1176,6 +1217,7 @@ on_kanban_dispatch_tick: Hook[DispatchTick, None] = Hook(
     "observer",
     "J",
     "l",
+    deprecated=True,
 )
 gateway_platform_event: Hook[PlatformEvent, None] = Hook(
     "gateway_platform_event",
@@ -1186,8 +1228,18 @@ gateway_platform_event: Hook[PlatformEvent, None] = Hook(
     "I",
     "p",
 )
-pre_command: Hook[CommandSeen, None] = Hook(
-    "pre_command", "plugins.hooks.pre_command", CommandSeen, (), "observer", "B", "p"
+on_gateway_startup: Observer[GatewayStarted] = Hook(
+    "on_gateway_startup", "plugins.hooks.on_gateway_startup", GatewayStarted, (), "observer", "I", "d"
+)
+# Messaging gateway dispatch honors decisions; local surfaces still only observe.
+pre_command: Decision[CommandProposed, CommandDecision] = Hook(
+    "pre_command",
+    "plugins.hooks.pre_command",
+    CommandProposed,
+    (Allow, Block, CommandHandled, CommandRewrite),
+    "decision",
+    "B",
+    "p",
 )
 post_compaction: Hook[Compacted, None] = Hook(
     "post_compaction",
@@ -1259,11 +1311,19 @@ HOOKS: dict[str, Hook[Any, Any]] = {
         on_kanban_task_updated,
         on_kanban_dispatch_tick,
         gateway_platform_event,
+        on_gateway_startup,
         pre_command,
         post_compaction,
         post_curator_run,
     )
 }
+
+
+ALL_HOOKS: frozenset[str] = frozenset(HOOKS)
+DEPRECATED_HOOKS: frozenset[str] = frozenset(
+    name for name, token in HOOKS.items() if token.deprecated
+)
+ACTIVE_HOOKS: frozenset[str] = ALL_HOOKS - DEPRECATED_HOOKS
 
 
 class InvalidResult(TypeError):
@@ -1323,11 +1383,13 @@ def _lower(token, result):
             return text
         case Skip():
             return {"action": "skip", **args}
-        case RewriteText():
+        case RewriteText() | CommandRewrite():
             return {"action": "rewrite", **args}
         case Allow():
-            return {"action": "allow"}
-        case Handled():
+            return None if token is pre_command else {"action": "allow"}
+        case Block(reason):
+            return {"action": "block", "message": reason}
+        case Handled() | CommandHandled():
             return {"action": "handled", **args}
         case Notice(text):
             return {"message": text}
@@ -1367,6 +1429,13 @@ def adapt(
     def snapshot(kwargs):
         check()
         event = token.event
+        if event is GatewayStarted:
+            # Keep absence distinct from an explicitly empty extension mapping.
+            return GatewayStarted(
+                present=frozenset(kwargs.keys() & {"platforms", "extra"}),
+                platforms=kwargs.get("platforms", ()),
+                extra=kwargs.get("extra", {}),
+            )
         if (
             event is TurnEnded
             and kwargs.get("interrupted") is True
@@ -1410,3 +1479,7 @@ def adapt(
         return finish()
 
     return callback
+
+
+# Preserve the module's existing wildcard exports, including every legacy token.
+__all__ = [name for name in globals() if not name.startswith("_")]

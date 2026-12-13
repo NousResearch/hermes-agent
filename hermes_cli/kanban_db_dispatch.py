@@ -2590,6 +2590,23 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
     # actually happens.
     if workspace and os.path.isabs(workspace) and os.path.isdir(workspace):
         env["TERMINAL_CWD"] = workspace
+    # $TMPDIR belongs to the task, not to the host's /tmp. Where /tmp is a tmpfs it is RAM, and nothing
+    # prunes it: a worker that untars a release bundle or builds a tree there leaves it until reboot. A
+    # scratch workspace is removed at completion, so a TMPDIR inside it dies with the task. Only the
+    # managed scratch kind is pinned — `dir` and `worktree` workspaces are the user's own checkout and
+    # must not grow a temp dir. Python honours TMPDIR everywhere; Windows tools read TEMP/TMP.
+    if (task.workspace_kind or "scratch") == "scratch" and workspace and os.path.isdir(workspace):
+        scratch_tmp = os.path.join(workspace, ".tmp")
+        try:
+            os.makedirs(scratch_tmp, exist_ok=True)
+            env["TMPDIR"] = scratch_tmp
+            if _kb._IS_WINDOWS:
+                env["TEMP"] = scratch_tmp
+                env["TMP"] = scratch_tmp
+        except OSError:
+            _kb._log.debug(
+                "kanban: could not create a scratch TMPDIR at %s; the worker keeps the host's", scratch_tmp
+            )
     if task.branch_name:
         env["HERMES_KANBAN_BRANCH"] = task.branch_name
     if task.current_run_id is not None:

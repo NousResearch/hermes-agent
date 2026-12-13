@@ -201,10 +201,16 @@ export class ResponseTurns {
     this.deferredKind = kind
   }
 
-  /** The request was replaced: its sentences still waiting for the slot are never said. */
+  /** The request was replaced: its sentences, and the close of its long answer, still waiting for
+   *  the slot are never said. */
   dropRelayed(): void {
     const kept = this.speechQueue.filter(entry => !entry.relayed)
     this.speechQueue.splice(0, this.speechQueue.length, ...kept)
+
+    if (this.deferredKind === 'close') {
+      this.afterResponse.length = 0
+      this.deferredKind = null
+    }
   }
 
   dispose(): void {

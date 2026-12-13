@@ -762,7 +762,7 @@ describe('Gemini Live talk-over', () => {
       configurable: true,
       value: { getUserMedia: rig.getUserMedia }
     })
-    const { session, ws } = await startLiveSession()
+    const { handlers, session, ws } = await startLiveSession()
     // Gemini's own capture, then the twin the talk-over tap reads.
     await vi.waitFor(() => expect(rig.processors).toHaveLength(2))
     vi.useFakeTimers()
@@ -772,7 +772,7 @@ describe('Gemini Live talk-over', () => {
       rig.hear(0, echo)
     }
 
-    return { rig, session, ws }
+    return { handlers, rig, session, ws }
   }
 
   it('over headphones the voice goes quiet ~200 ms into talk-over, and comes back after a cough', async () => {
@@ -790,6 +790,30 @@ describe('Gemini Live talk-over', () => {
     expect(rig.voiceAudible()).toBe(false)
     vi.advanceTimersByTime(200)
     expect(rig.voiceAudible()).toBe(true)
+    session.close()
+  })
+
+  it('a result whose turn is complete but whose audio still plays stops when the request is replaced', async () => {
+    const rig = audioRig()
+    vi.stubGlobal('AudioContext', rig.FakeAudioContext)
+    Object.defineProperty(window.navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: rig.getUserMedia }
+    })
+    const { handlers, session, ws } = await startLiveSession()
+    await vi.waitFor(() => expect(rig.processors).toHaveLength(2))
+    vi.useFakeTimers()
+    const onSpeaking = handlers.onSpeakingChange
+
+    session.speak('call-1', 'Lisbon will be warmest, Paris is at 8 degrees.')
+    await vi.advanceTimersByTimeAsync(10)
+    ws.receive(geminiAudio(8))
+    ws.receive({ serverContent: { turnComplete: true } })
+    onSpeaking.mockClear()
+
+    session.dropQueuedSpeech()
+
+    expect(onSpeaking).toHaveBeenCalledWith(false)
     session.close()
   })
 

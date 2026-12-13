@@ -3,8 +3,8 @@
 ``voice.voice_chat_mode`` picks how the Desktop voice conversation is wired:
 
 * ``chained`` — STT → Hermes turn → TTS;
-* ``gpt-live`` / ``grok-live`` / ``gemini-live`` — one full-duplex vendor voice model (the
-  "mouth") holds the conversation and delegates real work to Hermes (the "brain");
+* ``gpt-live`` / ``grok-live`` / ``gemini-live`` / ``elevenlabs-live`` — one full-duplex vendor
+  voice model (the "mouth") holds the conversation and delegates real work to Hermes (the "brain");
 * ``auto`` (the default for new configs) — the first engine in ``AUTO_ORDER`` whose credential
   resolves for the talked-to profile, else ``chained``.
 
@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from speech.voice import gemini_live, grok_live, live
+from speech.voice import elevenlabs_live, gemini_live, grok_live, live
 from speech.voice.live_policy import greeting_text, voice_section
 
 CHAINED_MODE = "chained"
@@ -61,6 +61,10 @@ def _grok_live_session(req: LiveSessionRequest, voice: dict[str, Any]) -> dict[s
     return grok_live.create_grok_session(voice, req.history)
 
 
+def _elevenlabs_live_session(req: LiveSessionRequest, voice: dict[str, Any]) -> dict[str, Any]:
+    return elevenlabs_live.create_elevenlabs_session(voice, req.history)
+
+
 LIVE_ENGINES: dict[str, LiveEngine] = {
     engine.mode: engine
     for engine in (
@@ -69,9 +73,12 @@ LIVE_ENGINES: dict[str, LiveEngine] = {
                    grok_live.grok_live_status, _grok_live_session),
         LiveEngine("gemini-live", frozenset({"geminilive", "gemini"}),
                    gemini_live.resolve_gemini_live_status, _gemini_live_session),
+        LiveEngine("elevenlabs-live", frozenset({"elevenlabs", "elevenlabslive", "eleven-live", "11labs"}),
+                   elevenlabs_live.elevenlabs_live_status, _elevenlabs_live_session),
     )
 }
-# Auto picks the first engine the profile can start.
+# Auto picks the first engine the profile can start. ElevenLabs is opt-in only: its key is the
+# one many profiles already hold for TTS/STT, and auto must not start billing call minutes on it.
 AUTO_ORDER = ("gpt-live", "grok-live", "gemini-live")
 VOICE_CHAT_MODES = (AUTO_MODE, CHAINED_MODE, *LIVE_ENGINES)
 _ALIASES = {alias: engine.mode for engine in LIVE_ENGINES.values() for alias in engine.aliases}

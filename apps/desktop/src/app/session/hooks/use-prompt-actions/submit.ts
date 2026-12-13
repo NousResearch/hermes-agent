@@ -738,7 +738,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         role: 'user',
         parts: [textPart(bubbleText || (attachmentRefs.length ? '' : attachments.map(a => a.label).join(', ')))],
         timestamp: submittedAt,
-        attachmentRefs
+        attachmentRefs,
+        // Said aloud as an aside's follow-up: the row the backend stores carries the same flag.
+        ...(options?.voiceAside && { voiceAside: true as const })
       })
 
       const releaseBusy = () => {
@@ -1251,6 +1253,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           ...(options?.surface && { surface: options.surface }),
           ...(options?.surface && options.voiceContext && { voice_context: options.voiceContext }),
           ...(options?.voiceTurn && { voice_turn: true }),
+          ...(options?.voiceAside && { voice_aside: options.voiceAside }),
           // A queue drain is a "run after" message, never a live-turn
           // correction. The flag tells the gateway's busy path to hold it for
           // the next turn untouched — without it, losing the settle race

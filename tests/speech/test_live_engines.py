@@ -7,16 +7,20 @@ the assertions are on what would actually be sent to OpenAI / xAI / Google.
 
 from __future__ import annotations
 
+import io
 import json
+import urllib.error
 
 import pytest
 
-from speech.voice import gemini_live, grok_live, live, live_engines
+from speech.voice import elevenlabs_live, gemini_live, grok_live, live, live_engines, live_policy
 from speech.voice.live_engines import LiveSessionRequest, create_live_session, resolve_voice_live_status
 from speech.voice import live_auth
 from speech.voice.live_policy import DEFAULT_GREETING, LIVE_PERSONA, MissingLiveCredential
 
-_KEYS = {"gpt-live": "sk-openai-test", "grok-live": "xai-test-key", "gemini-live": "AIza" + "x" * 30}
+_KEYS = {"gpt-live": "sk-openai-test", "grok-live": "xai-test-key", "gemini-live": "AIza" + "x" * 30,
+         "elevenlabs-live": "sk_eleven_test"}
+_ENGINES = ["gpt-live", "grok-live", "gemini-live", "elevenlabs-live"]
 _HANDOFF_TOOLS = ["ask_hermes", "steer_hermes", "cancel_hermes"]
 
 
@@ -42,15 +46,19 @@ def keys(monkeypatch):
     def key_for(mode):
         return _KEYS[mode] if mode in state.available else ""
 
-    def cred(mode, base, source):
-        return live_auth.LiveCredential(key_for(mode), base, live_auth.KIND_API_KEY, source) if key_for(mode) else None
+    def cred(mode, base, source, key_name):
+        key = key_for(mode)
+        return live_auth.LiveCredential(key, base, live_auth.KIND_API_KEY, source, key_name) if key else None
 
     monkeypatch.setattr(live, "_chatgpt_sign_in", lambda _read_only: None)
-    monkeypatch.setattr(live, "_api_key", lambda _s: cred("gpt-live", "https://openai.test/v1", live.SOURCE_API_KEY))
+    monkeypatch.setattr(live, "_api_key", lambda _s: cred("gpt-live", "https://openai.test/v1", live.SOURCE_API_KEY,
+                                                          "OPENAI_API_KEY"))
     monkeypatch.setattr(grok_live, "_credentials", lambda _s, **_kw: (
-        "auto", [c] if (c := cred("grok-live", "https://xai.test/v1", grok_live.SOURCE_API_KEY)) else [], None, c))
+        "auto", [c] if (c := cred("grok-live", "https://xai.test/v1", grok_live.SOURCE_API_KEY, "XAI_API_KEY"))
+        else [], None, c))
     monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key",
                         lambda _s=None: (key_for("gemini-live"), "GEMINI_API_KEY"))
+    monkeypatch.setattr(elevenlabs_live, "_api_key", lambda _s: key_for("elevenlabs-live"))
     return state
 
 
@@ -71,9 +79,15 @@ def vendor(monkeypatch):
         sent["gemini-live"] = json.loads(req.data)
         return _Resp({"name": "auth_tokens/ephemeral-google"})
 
+    def eleven(req, timeout=0):
+        sent["elevenlabs-live"] = json.loads(req.data)
+        sent["elevenlabs-headers"] = dict(req.header_items())
+        return _Resp({"value": "ephemeral-eleven", "expires_at": 1})
+
     monkeypatch.setattr(live, "open_credentialed_url", openai)
     monkeypatch.setattr(grok_live, "open_credentialed_url", xai)
     monkeypatch.setattr(gemini_live, "open_credentialed_url", google)
+    monkeypatch.setattr(elevenlabs_live, "open_credentialed_url", eleven)
     return sent
 
 
@@ -81,13 +95,15 @@ def _use_config(monkeypatch, voice):
     monkeypatch.setattr(live_engines, "voice_section", lambda: voice)
     monkeypatch.setattr(live, "voice_section", lambda: voice)
     monkeypatch.setattr(gemini_live, "voice_section", lambda: voice)
-    monkeypatch.setattr(grok_live, "voice_section", lambda: voice)
+    monkeypatch.setattr(live_policy, "voice_section", lambda: voice)
 
 
 @pytest.mark.parametrize("available, expected", [
     ({"gpt-live", "grok-live", "gemini-live"}, "gpt-live"),
     ({"grok-live", "gemini-live"}, "grok-live"),
     ({"gemini-live"}, "gemini-live"),
+    # ElevenLabs is opt-in: a TTS key alone must never start billed live calls under auto.
+    ({"elevenlabs-live"}, "chained"),
     (set(), "chained"),
 ])
 def test_auto_mounts_the_first_engine_with_a_key(keys, available, expected):
@@ -95,9 +111,9 @@ def test_auto_mounts_the_first_engine_with_a_key(keys, available, expected):
     status = resolve_voice_live_status({"voice_chat_mode": "auto"})
     assert status["selected"] == "auto"
     assert status["mode"] == expected
-    assert status["available"] is bool(available)
+    assert status["available"] is (expected != "chained")
     assert {mode: row["available"] for mode, row in status["engines"].items()} == {
-        mode: mode in available for mode in ("gpt-live", "grok-live", "gemini-live")}
+        mode: mode in available for mode in _ENGINES}
     assert not any(key in json.dumps(status) for key in _KEYS.values())
 
 
@@ -117,9 +133,9 @@ def test_mode_spellings(raw, expected):
     assert live_engines.voice_chat_mode({"voice_chat_mode": raw}) == expected
 
 
-@pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
+@pytest.mark.parametrize("engine", _ENGINES)
 def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypatch, engine):
-    """The "answer simple things yourself, delegate real work" policy is in the instructions each
+    """The "Hermes answers every question, the voice keeps the conversation" policy is in the instructions each
     vendor receives, and the function-calling engines declare the same hand-off tools."""
     keys.available = {engine}
     _use_config(monkeypatch, {"voice_chat_mode": engine})
@@ -134,6 +150,7 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
                               [t["name"] for t in result["session_update"]["session"]["tools"]]),
         "gemini-live": lambda: (body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
                                 [d["name"] for d in body["bidiGenerateContentSetup"]["tools"][0]["functionDeclarations"]]),
+        "elevenlabs-live": lambda: (body["session"]["instructions"], [t["name"] for t in body["session"]["tools"]]),
     }[engine]()
     assert LIVE_PERSONA in instructions
     assert tools in (None, _HANDOFF_TOOLS)
@@ -141,10 +158,11 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
     assert _KEYS[engine] not in json.dumps(result)
 
 
-@pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
+@pytest.mark.parametrize("engine", _ENGINES)
 def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monkeypatch, engine):
-    """Grok Bot / ChatGPT voice parity: a hand-off is acknowledged by restating the task, the voice
-    keeps answering side questions and status asks (from Hermes' progress notes, never invented),
+    """Grok Bot / ChatGPT voice parity: a hand-off is acknowledged by restating the task, side
+    questions join the running task for Hermes to answer, status asks are answered (from Hermes'
+    progress notes, never invented),
     and steer/cancel are confirmed out loud. A "stay silent until the result" rule must not ship."""
     keys.available = {engine}
     _use_config(monkeypatch, {"voice_chat_mode": engine})
@@ -156,15 +174,21 @@ def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monk
         "gpt-live": lambda: body["session"]["instructions"],
         "grok-live": lambda: result["session_update"]["session"]["instructions"],
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
+        "elevenlabs-live": lambda: body["session"]["instructions"],
     }[engine]().lower()
     assert "restates it" in sent and "never go silent" in sent
     assert "side questions" in sent and "do not stop, replace or re-send the running task" in sent
+    # Hermes answers a side question too (it joins the running task as a note); the voice never does.
+    assert "never answer it yourself" in sent and "hermes answers it" in sent
+    if engine != "gpt-live":
+        # A function-calling engine has no quiet note path: any tool call mid-task interrupts it.
+        assert "call no tool for a side question" in sent and "right after the result" in sent
     assert "how it is going" in sent and "status note" in sent and "never guess a result" in sent
     assert "going with emmer and rye" in sent and "cancelled." in sent
     assert "stay silent until the result" not in sent
 
 
-@pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
+@pytest.mark.parametrize("engine", _ENGINES)
 def test_every_engine_speaks_as_one_assistant_and_never_reports_unfinished_work_as_done(
         keys, vendor, monkeypatch, engine):
     """Live runs: Grok said "Steered it to draft the invite" and "Hermes corrected it", and
@@ -181,13 +205,15 @@ def test_every_engine_speaks_as_one_assistant_and_never_reports_unfinished_work_
         "gpt-live": lambda: body["session"]["instructions"],
         "grok-live": lambda: result["session_update"]["session"]["instructions"],
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
+        "elevenlabs-live": lambda: body["session"]["instructions"],
     }[engine]().lower()
     assert "one assistant" in sent and "first person" in sent
     assert "steered it" in sent and "never describe the mechanics" in sent
     assert "a status note is never a result" in sent and "that's done" in sent
 
 
-@pytest.mark.parametrize("engine, voice", [("gpt-live", "cedar"), ("grok-live", "ara"), ("gemini-live", "Kore")])
+@pytest.mark.parametrize("engine, voice", [("gpt-live", "cedar"), ("grok-live", "ara"), ("gemini-live", "Kore"),
+                                           ("elevenlabs-live", "brian")])
 def test_stock_config_dials_each_engine_with_its_default_voice(keys, vendor, monkeypatch, engine, voice):
     from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 
@@ -202,11 +228,12 @@ def test_stock_config_dials_each_engine_with_its_default_voice(keys, vendor, mon
         "grok-live": lambda: result["session_update"]["session"]["voice"],
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["generationConfig"]["speechConfig"]
         ["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
+        "elevenlabs-live": lambda: body["session"]["audio"]["output"]["voice"],
     }[engine]()
     assert sent == voice
 
 
-@pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
+@pytest.mark.parametrize("engine", _ENGINES)
 def test_voice_instructions_reach_every_engine(keys, vendor, monkeypatch, engine):
     """``voice.instructions`` is the user's words for every voice conversation, so each live engine's
     persona carries them, ahead of that engine's own ``instructions``."""
@@ -222,6 +249,7 @@ def test_voice_instructions_reach_every_engine(keys, vendor, monkeypatch, engine
         "gpt-live": lambda: body["session"]["instructions"],
         "grok-live": lambda: result["session_update"]["session"]["instructions"],
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
+        "elevenlabs-live": lambda: body["session"]["instructions"],
     }[engine]()
     assert instructions.index("Always reply in Indonesian.") < instructions.index("Speak slowly.")
 
@@ -247,9 +275,130 @@ def test_grok_waits_out_a_comma_pause_before_answering(keys, vendor, monkeypatch
     assert 650 <= vad["silence_duration_ms"] <= 1_000
 
 
+def test_elevenlabs_mint_keeps_the_key_on_this_host_and_the_renderer_gets_a_socket_session(
+        keys, vendor, monkeypatch):
+    """The key goes only in the mint's ``xi-api-key`` header; the renderer gets the short-lived
+    secret, the OpenAI-Realtime socket URL and a ``session.update`` matching the minted session."""
+    keys.available = {"elevenlabs-live"}
+    _use_config(monkeypatch, {"elevenlabs_live": {"model": "eleven_realtime_v1_max", "voice": "rachel"}})
+    result = create_live_session(LiveSessionRequest(engine="elevenlabs-live"))
+    body = vendor["elevenlabs-live"]
+    assert vendor["elevenlabs-headers"]["Xi-api-key"] == _KEYS["elevenlabs-live"]
+    assert body["expires_after"] == {"anchor": "created_at", "seconds": elevenlabs_live.CLIENT_SECRET_SECONDS}
+    assert (body["session"]["type"], body["session"]["model"]) == ("realtime", "eleven_realtime_v1_max")
+    assert body["session"]["audio"]["input"]["format"] == {"type": "audio/pcm", "rate": 24_000}
+    # The server closes with 1000 at this cap; the renderer reads a close there as a normal end.
+    assert body["session"]["max_duration_seconds"] == elevenlabs_live.SESSION_MAX_SECONDS == 600
+    assert (result["token"], result["url"]) == ("ephemeral-eleven", "wss://api.elevenlabs.io/v1/convai/realtime")
+    update = result["session_update"]
+    assert update["type"] == "session.update" and "model" not in update["session"]
+    assert {k: v for k, v in body["session"].items() if k != "model"} == update["session"]
+    assert _KEYS["elevenlabs-live"] not in json.dumps(result)
+
+
+# Each vendor's real answer to a bad key (ElevenLabs' body as captured from a live 401).
+_KEY_REFUSALS = {
+    "gpt-live": (401, {"error": {"message": "Incorrect API key provided.", "code": "invalid_api_key"}},
+                 "OpenAI", "Incorrect API key provided", "OPENAI_API_KEY"),
+    "grok-live": (400, {"code": "Client specified an invalid argument", "error": "Incorrect API key provided."},
+                  "xAI", "Incorrect API key provided", "XAI_API_KEY"),
+    "gemini-live": (400, {"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.",
+                                    "status": "INVALID_ARGUMENT"}},
+                    "Gemini", "API key not valid", "GEMINI_API_KEY"),
+    "elevenlabs-live": (401, {"detail": {"type": "authentication_error", "code": "unauthorized",
+                                         "message": "Invalid API key", "status": "invalid_api_key"}},
+                        "ElevenLabs", "Invalid API key", "ELEVENLABS_API_KEY"),
+}
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+def test_a_rejected_api_key_says_so_with_the_vendors_reason_and_where_to_replace_it(keys, monkeypatch, engine):
+    """The call-could-not-start notice for a bad key is a sentence, never the vendor's raw JSON."""
+    status, body, vendor_name, reason, env = _KEY_REFUSALS[engine]
+
+    def refuse(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, status, "refused", {}, io.BytesIO(json.dumps(body).encode()))
+
+    for module in (live, grok_live, gemini_live, elevenlabs_live):
+        monkeypatch.setattr(module, "open_credentialed_url", refuse)
+    keys.available = {engine}
+    _use_config(monkeypatch, {"gpt_live": {"auth": "api_key"}})
+
+    with pytest.raises(RuntimeError) as err:
+        create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n"))
+
+    message = str(err.value)
+    assert f"{vendor_name} rejected the API key ({status}: {reason})" in message
+    assert f"Replace your {vendor_name} API key ({env}) in Settings → Providers → API keys." in message
+    assert "{" not in message and '"' not in message
+
+
+def _refuse_with(status, body):
+    def refuse(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, status, "refused", {}, io.BytesIO(json.dumps(body).encode()))
+    return refuse
+
+
+def test_a_rejected_key_names_the_env_var_it_was_read_from(monkeypatch):
+    """GPT-Live reads ``VOICE_TOOLS_OPENAI_KEY`` before ``OPENAI_API_KEY``: replacing the latter would
+    leave every retry on the same bad key."""
+    monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "sk-voice-tools-test")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(live, "_chatgpt_sign_in", lambda _read_only: None)
+    monkeypatch.setattr(live, "open_credentialed_url", _refuse_with(
+        401, {"error": {"message": "Incorrect API key provided.", "code": "invalid_api_key"}}))
+    _use_config(monkeypatch, {"gpt_live": {"auth": "api_key"}})
+
+    with pytest.raises(live_auth.KeyRejected) as err:
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer\r\n"))
+
+    assert err.value.key == "VOICE_TOOLS_OPENAI_KEY"
+    assert "Replace your OpenAI API key (VOICE_TOOLS_OPENAI_KEY) in Settings" in str(err.value)
+
+
+@pytest.mark.parametrize("body, key_advice", [
+    # The key reached the vendor and was accepted: the account or the caller's location is refused.
+    ({"error": {"message": "Country, region, or territory not supported",
+                "code": "unsupported_country_region_territory"}}, False),
+    ({"code": "personal-team-blocked:spending-limit", "error": "Your team has either used all available "
+      "credits or reached its monthly spending limit. To continue making API requests, please purchase more "
+      "credits or raise your spending limit."}, False),
+    ({"error": "Forbidden"}, False),
+    # The key itself lacks the permission.
+    ({"error": {"message": "You have insufficient permissions for this operation. Missing scopes: "
+                "api.model.realtime."}}, True),
+])
+def test_only_a_403_about_the_key_asks_to_replace_it(keys, monkeypatch, body, key_advice):
+    """Region and spending-limit 403s keep the neutral refusal; replacing the key fixes neither."""
+    monkeypatch.setattr(live, "open_credentialed_url", _refuse_with(403, body))
+    keys.available = {"gpt-live"}
+    _use_config(monkeypatch, {"gpt_live": {"auth": "api_key"}})
+
+    with pytest.raises(RuntimeError) as err:
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer\r\n"))
+
+    assert isinstance(err.value, live_auth.KeyRejected) is key_advice
+    assert ("Replace your OpenAI API key" in str(err.value)) is key_advice
+    assert str(err.value).startswith("GPT-Live")
+
+
+def test_a_rejected_config_key_points_at_config_yaml(keys, monkeypatch):
+    """A key set in ``voice.elevenlabs_live.api_key`` is fixed there, not on the Keys page."""
+    def refuse(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 401, "refused", {},
+                                     io.BytesIO(b'{"detail": {"message": "Invalid API key"}}'))
+
+    monkeypatch.setattr(elevenlabs_live, "open_credentialed_url", refuse)
+    keys.available = {"elevenlabs-live"}
+    _use_config(monkeypatch, {"elevenlabs_live": {"api_key": "sk_inline"}})
+
+    with pytest.raises(RuntimeError, match=r"Replace voice\.elevenlabs_live\.api_key in config\.yaml\.$"):
+        create_live_session(LiveSessionRequest(engine="elevenlabs-live"))
+
+
 @pytest.mark.parametrize("configured, expected", [(None, DEFAULT_GREETING), (True, DEFAULT_GREETING),
                                                    (False, ""), ("false", "")])
-@pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
+@pytest.mark.parametrize("engine", _ENGINES)
 def test_greeting_gate_rides_back_to_the_renderer_only(keys, vendor, monkeypatch, engine, configured, expected):
     keys.available = {engine}
     voice = {} if configured is None else {"greeting": configured}
@@ -299,7 +448,8 @@ def openai_creds(monkeypatch):
             raise AuthError("No Codex credentials stored", provider="openai-codex", code="codex_auth_missing")
         return {"api_key": _SIGN_IN, "base_url": _CODEX_BASE, "provider": "openai-codex"}
 
-    monkeypatch.setattr(tool_backend_helpers, "resolve_openai_audio_api_key", lambda: state.api_key)
+    monkeypatch.setattr(tool_backend_helpers, "resolve_openai_audio_api_key_source",
+                        lambda: (state.api_key, "OPENAI_API_KEY" if state.api_key else ""))
     monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", codex)
     return state
 
@@ -353,6 +503,9 @@ def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypa
 
     assert result["transport"] == {"type": "webrtc", "sdp": "v=0\r\nanswer"}
     assert result["session"] == {"id": "rtc_sub123"}
+    # The subscription call speaks Codex's frameless dialect, not the Live API's session.* events:
+    # the renderer must be told, or every append it sends is rejected and no caption arrives.
+    assert result["protocol"] == "frameless_bidi"
     assert seen["url"].startswith(f"{_CODEX_BASE}/realtime/calls?")
     assert seen["headers"]["authorization"] == f"Bearer {_SIGN_IN}"
     assert seen["headers"]["chatgpt-account-id"] == "acct-live-test"
@@ -368,9 +521,6 @@ def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypa
 def _gpt_live_vendor(monkeypatch, chatgpt_status):
     """ChatGPT's call endpoint answers ``chatgpt_status`` with its voice-limit notice; the API
     answers with an SDP answer. Returns the URLs dialled, in order."""
-    import io
-    import urllib.error
-
     dialled = []
     notice = json.dumps({"voice_limit_message": {"description_markdown": "Voice is unavailable until usage resets."}})
 
@@ -394,6 +544,7 @@ def test_auto_moves_a_spent_or_refused_chatgpt_plan_to_the_api_key(openai_creds,
 
     assert dialled == [f"{_CODEX_BASE}/realtime/calls", "https://api.openai.com/v1/live/sessions"]
     assert result["transport"]["sdp"] == "answer"
+    assert "protocol" not in result  # the API key's call speaks the Live API's own events
     assert result["auth_fallback"] == {"reason": reason, "status": chatgpt_status,
                                        "detail": "Voice is unavailable until usage resets."}
 

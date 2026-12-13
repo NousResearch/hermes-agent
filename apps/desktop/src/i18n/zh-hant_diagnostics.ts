@@ -90,12 +90,21 @@ export const zhHantDiagnostics = {
       speechFailed: p => `無法朗讀回覆：${p} 發生錯誤。回覆仍保留在聊天中；請檢查 設定 > 語音。`,
       speechKeyRejected: p => `無法朗讀回覆：${p} 拒絕了金鑰。請在 設定 > 語音 中修復。`,
       speechProviderUnknown: '語音服務商',
+      speechUnavailable: '無法朗讀回覆：此代理程式未設定語音。回覆會保留在聊天中。',
       recordingFailed: '語音錄製失敗',
       sayStopToEnd: phrase => `說「${phrase}」即可結束語音對話。`,
       transcriptionFailed: '語音轉寫失敗',
       transcriptionUnavailable: '語音轉寫暫不可用。',
       tryRecordingAgain: '請再錄製一次。',
-      unavailable: '語音不可用'
+      unavailable: '語音不可用',
+      liveEnded: '即時語音工作階段已結束',
+      liveEndedConnectionLost: '即時語音工作階段的連線已中斷。',
+      liveEndedClosed: '服務已關閉即時語音工作階段。',
+      liveEndedSessionLimit: '即時語音通話已達到服務的 10 分鐘上限。',
+      liveCallAgain: '重新通話',
+      liveError: '即時語音',
+      liveDelegationFailed: '無法將請求交給 Hermes',
+      liveUnavailable: reason => `即時語音對話無法使用：${reason}。已改用語音轉文字。`
     },
     native: {
       approvalTitle: '需要核准',

@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 58
+_config_version: 59
 
 # =============================================================================
 # Database Configuration
@@ -71,6 +71,10 @@ plugins:
   # seconds. Subdirectory installs download only that folder.
   # Raise this for large repositories or slow connections. Maximum: 3600.
   clone_timeout_seconds: 300
+  # Plugin updates the gateway finds (every auto_update_check_hours, default 24) are applied
+  # unattended through the same scan and consent checks as `hermes plugins update`; updates that
+  # need your consent are skipped and reported. To turn this off (`hermes plugins auto-update off`):
+  # auto_apply: false
 
 # =============================================================================
 # Model Configuration
@@ -1814,6 +1818,11 @@ stt:
   #   # by the `stt` surface tag — leave `model` blank to take the first
   #   # live result. Pin only when you need a specific Whisper variant.
   #   model: ""
+  # gemini:
+  #   # Gemini Transcribe 1 via GEMINI_API_KEY (or GOOGLE_API_KEY).
+  #   model: "gemini-transcribe-1"
+  #   language: ""               # blank = stt.language, empty everywhere = auto-detect (93 languages)
+  #   mode: "verbatim"           # or "smart": drops fillers, applies spoken self-corrections
   # Custom command providers (stt.providers.<name>: type: command) can
   # normalize browser WebM/Opus and other input formats to 16 kHz mono m4a
   # before substituting {input_path}. This is opt-in so CLIs that already

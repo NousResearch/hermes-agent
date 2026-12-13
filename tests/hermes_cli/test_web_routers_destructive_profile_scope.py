@@ -419,7 +419,7 @@ def test_forced_update_check_runs_in_the_named_profiles_scope(client, homes, mon
 
     seen = []
 
-    def check(*, force, passive=False):
+    def check(*, force):
         seen.append((get_hermes_home(), force))
         return {"behind": 0, "commits": []}
 

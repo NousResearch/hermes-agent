@@ -36,7 +36,8 @@ _MIN_VALUE_CHARS = 8
 # passes a lower floor: such passwords are often 5-7 characters, and there is no ``KEY=`` context to
 # fall back on when the leftover stdin line is printed bare. Below 4 characters a value is a common
 # substring (a digit run, a two-letter word) whose every occurrence in later output would be masked,
-# and a 1-3 character password protects nothing once printed anyway.
+# and a 1-3 character password protects nothing once printed anyway. Short (4-7 char) all-digit
+# runs still stay excluded below: a 4-digit PIN collides constantly with amounts and reference IDs.
 MIN_KNOWN_SECRET_CHARS = 4
 # The name test matches settings ABOUT credentials too (``AUTH_MODE=password``, ``AUTH_PROVIDER=localhost``,
 # ``SECRET_BACKEND=bitwarden``, ``API_KEY_HEADER=Authorization``); registering those would scrub the
@@ -77,6 +78,13 @@ def _worth_registering(name: str, value: str, min_chars: int = _MIN_VALUE_CHARS)
 
     stripped = value.strip()
     if len(stripped) < min_chars:
+        return False
+    # Single-character filler (``00000000``, ``--------``) and 4-7 digit runs under a lowered floor
+    # match ordinary amounts, timestamps, reference numbers, and separators in unrelated output;
+    # the ``KEY=VALUE`` pass still covers assigned short digit passwords.
+    if len(set(stripped)) <= 1:
+        return False
+    if stripped.isdigit() and len(stripped) < _MIN_VALUE_CHARS:
         return False
     if "\n" in stripped or redact_credential_shapes(stripped, force=True) != stripped:
         return True

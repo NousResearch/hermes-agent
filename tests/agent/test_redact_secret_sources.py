@@ -142,6 +142,46 @@ def test_short_values_stay_readable_and_overlapping_values_mask_whole(tmp_path):
         assert "line-two" not in redact_secret_sources.redact_secret_source_values("cert line-one\nline-two")
 
 
+@pytest.mark.parametrize("pin", ["1234", "  1234  ", "0451", "123456", "1234567"])
+def test_short_all_digit_known_secrets_do_not_corrupt_numbers(tmp_path, pin):
+    home = _home(tmp_path, "a")
+    digits = pin.strip()
+    redact_secret_sources.publish_secret_source_values(
+        home, {"SUDO_PASSWORD": pin}, min_chars=redact_secret_sources.MIN_KNOWN_SECRET_CHARS
+    )
+    sample = f"Rs.1{digits}.00 same 5{digits}0 ref {digits}"
+    with _profile(home):
+        assert redact_sensitive_text(sample) == sample
+        # Explicit KEY=VALUE assignment still redacts the digit password in a secret-bearing file.
+        assert digits not in redact_sensitive_text(
+            f"SUDO_PASSWORD={digits}\n", file_read=True, secret_file=True
+        )
+
+
+def test_non_digit_short_and_8_digit_known_secrets_still_register(tmp_path):
+    home = _home(tmp_path, "a")
+    redact_secret_sources.publish_secret_source_values(
+        home,
+        {"SUDO_PASSWORD": "t00r!", "DB_PASSWORD": "12345678"},
+        min_chars=redact_secret_sources.MIN_KNOWN_SECRET_CHARS,
+    )
+    with _profile(home):
+        assert redact_sensitive_text("x t00r! y") == "x «redacted:secret-source» y"
+        assert redact_sensitive_text("x 12345678 y") == "x «redacted:secret-source» y"
+
+
+@pytest.mark.parametrize("filler", ["00000000", "xxxxxxxx", "--------", "========", "aaaa"])
+def test_single_repeated_char_values_never_register_at_any_length(tmp_path, filler):
+    home = _home(tmp_path, "a")
+    redact_secret_sources.publish_secret_source_values(
+        home,
+        {"SUDO_PASSWORD": filler, "API_KEY": filler},
+        min_chars=redact_secret_sources.MIN_KNOWN_SECRET_CHARS,
+    )
+    with _profile(home):
+        assert redact_sensitive_text(f"row {filler} end") == f"row {filler} end"
+
+
 def test_json_serialised_value_is_masked(tmp_path):
     home = _home(tmp_path, "a")
     value = 'Qw3"rT9\\yU7iO1p'

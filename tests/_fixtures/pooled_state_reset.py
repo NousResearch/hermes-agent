@@ -17,6 +17,7 @@ import os
 import queue
 import ssl
 import sys
+import threading
 import time
 import types
 from unittest.mock import MagicMock, NonCallableMock
@@ -630,6 +631,19 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
             # Platform gates are read once per process from repo_root()'s pyproject: a file that
             # patched repo_root to a bare tmp dir cached "no gates" for every later file.
             extras._PLATFORM_GATES = None
+        tool_context = sys.modules.get("tools.context")
+        if tool_context is not None:
+            # A Stop a test left pending (by design: "a Stop during turn-end settlement stays
+            # pending") marks the MAIN thread interrupted, so the next file's tool-activity
+            # heartbeat, which exits on its worker's interrupt bit, never stamps. Dead threads'
+            # bits go too (a new thread can reuse the ident); a live leaked worker keeps its Stop.
+            alive = {t.ident for t in threading.enumerate()} - {threading.main_thread().ident}
+            with tool_context._lock:
+                for bits in (tool_context._interrupted_threads, tool_context._yield_threads):
+                    bits.intersection_update(alive)
+                for tid in list(tool_context._interrupt_reasons):
+                    if tid not in alive:
+                        del tool_context._interrupt_reasons[tid]
         _restore_source_bound_reexports()
         _restore_uvicorn_logging()
         _reset_web_server()

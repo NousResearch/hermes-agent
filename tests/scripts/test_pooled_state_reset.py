@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import types
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -304,6 +305,20 @@ def test_cross_file_teardown_rereads_platform_gates_a_fake_repo_root_cached(monk
     reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/speech/test_a.py")),
                                     types.SimpleNamespace(path=Path("tests/speech/test_b.py")))
     assert "wake-openwakeword" in extras._platform_gates()
+
+
+def test_cross_file_teardown_drops_a_stop_left_on_the_main_thread():
+    """A file that left a Stop pending on the main thread (a by-design pending Stop) made the next
+    file's tool-activity heartbeat exit at once: it stops on its worker's interrupt bit."""
+    from tools import context
+
+    context.set_interrupt(True, threading.main_thread().ident, reason="left by an earlier file")
+    try:
+        reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/agent/test_a.py")),
+                                        types.SimpleNamespace(path=Path("tests/agent/test_b.py")))
+        assert not context.is_thread_interrupted(threading.main_thread().ident)
+    finally:
+        context.set_interrupt(False, threading.main_thread().ident)
 
 
 def test_cross_file_teardown_forgets_a_previous_files_process_sessions():

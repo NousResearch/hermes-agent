@@ -428,7 +428,7 @@ def default_ls_remote(source: str) -> str:
     # Not from Path.cwd(): the repository holding the process cwd could rewrite *source* with its
     # url.<base>.insteadOf. An empty directory as cwd and a git dir that does not exist load no
     # repository config at all.
-    with tempfile.TemporaryDirectory(prefix="hermes-ls-remote-") as empty:
+    with tempfile.TemporaryDirectory(prefix="hermes-ls-remote-", ignore_cleanup_errors=True) as empty:
         proc = _run_plugin_git(git, Path(empty), f"--git-dir={Path(empty) / 'none'}", "ls-remote", source, "HEAD",
                                timeout=30, auth_url=source)
     if proc.returncode != 0:

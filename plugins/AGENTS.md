@@ -192,6 +192,26 @@ the names pinned catalog plugins import, listed in the plugin guide (§ Turn hel
 modules kept for pinned catalog plugins; removed no earlier than v0.27.0). `hermes_cli/plugin_compat.py`
 survives only as three inert stubs that already-running pre-removal updaters import.
 
+## Windows: close / kill before deleting scratch dirs (#146288, #99918)
+
+On Windows a directory another process still holds open (cwd, mapped DLL, open SQLite handle)
+cannot be removed: `PermissionError: [WinError 32]`. Plugin and host cleanup must **close or
+kill the holder before the delete**, then treat cleanup failure as non-fatal:
+
+1. **Child process with a `TemporaryDirectory` cwd / scratch:** spawn in its own process group,
+   kill and **wait** for the tree before leaving the context (every path, including exceptions).
+   Register an `atexit` reaper *after* the first `TemporaryDirectory` so LIFO runs it before
+   tempfile's finalizers. Keep `ignore_cleanup_errors=True` as the last guard — alone it only
+   hides the traceback and still leaks the dir / orphan child. Catalog precedent:
+   `claude-subscription-directsdk` 0.4.0+ (C#146288).
+2. **Durable resources under a temp `HERMES_HOME`:** register `ctx.on_unload(...)` to close them;
+   doctor / host unload must run those callbacks **while the temp home still exists** (#99918).
+3. **Core plugin install/update/remove:** staging uses `TemporaryDirectory(..., ignore_cleanup_errors=True)`;
+   tree deletes go through `utils.rmtree_readonly`, which retries transient WinError 32/5 locks
+   after the read-only chmod recovery. A tree a live gateway still maps is parked under
+   `cache/plugin-pending-delete` (`plugins_cmd_remove`) for the next start's sweep — never leave
+   a half-deleted loadable plugin under `plugins/`.
+
 ## Tests
 
 `tests/plugins/`. Load through real discovery with a temp `HERMES_HOME`; assert behaviour (tool

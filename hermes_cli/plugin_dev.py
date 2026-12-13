@@ -92,7 +92,9 @@ def _doctor_runtime(plugin_path: Path):
     try:
         # The temp dir enters the stack FIRST so any failure below (ENOSPC / KeyboardInterrupt in
         # copytree) removes it instead of stranding a hermes-plugin-doctor-* directory.
-        home = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="hermes-plugin-doctor-")))
+        # ignore_cleanup_errors is the last guard after unload closes handles (#99918 / #146288).
+        home = Path(stack.enter_context(tempfile.TemporaryDirectory(
+            prefix="hermes-plugin-doctor-", ignore_cleanup_errors=True)))
         bundled = home / "bundled-plugins"
         plugins_root = home / "plugins"
         bundled.mkdir(parents=True)

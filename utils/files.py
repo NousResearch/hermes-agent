@@ -382,6 +382,22 @@ def unlink_files_older_than(directory: str | Path, pattern: str, max_age_seconds
     return removed
 
 
+# Sharing / access denials that chmod cannot clear: a just-closed handle, an AV
+# scanner, or a child still using the tree as cwd (WinError 32 / 5). Bounded
+# whole-tree retries sit outside the per-entry chmod recovery.
+_RMTREE_LOCK_RETRY_ATTEMPTS = 3
+_RMTREE_LOCK_RETRY_BASE_DELAY_S = 0.05
+_WINDOWS_RMTREE_LOCK_ERRORS = frozenset({5, 32})  # ACCESS_DENIED, SHARING_VIOLATION
+
+
+def _is_transient_rmtree_lock(exc: BaseException) -> bool:
+    """True when another process may still hold *path* and a short wait can clear it."""
+    if isinstance(exc, PermissionError):
+        winerror = getattr(exc, "winerror", None)
+        return winerror is None or winerror in _WINDOWS_RMTREE_LOCK_ERRORS
+    return isinstance(exc, OSError) and getattr(exc, "winerror", None) in _WINDOWS_RMTREE_LOCK_ERRORS
+
+
 def rmtree_readonly(path: str | Path, *, ignore_errors: bool = False) -> None:
     """``shutil.rmtree`` that can also delete read-only trees.
 
@@ -390,8 +406,9 @@ def rmtree_readonly(path: str | Path, *, ignore_errors: bool = False) -> None:
     installs (Nix store, deb/rpm) are copied ``r--r--r--`` into ``0555``
     directories on POSIX, where unlinking needs a writable *parent*.  Clear the
     write bit on the failing path and on its parent, then retry the exact
-    operation that failed.  Only ``PermissionError`` is retried: every other
-    failure keeps ``shutil.rmtree``'s semantics (and ``ignore_errors``).
+    operation that failed.  A ``PermissionError`` that chmod cannot clear
+    (Windows sharing violation / still-held directory, #146288) gets a short
+    whole-tree backoff before the final raise or ``ignore_errors`` swallow.
     """
 
     def _on_error(func, fpath, exc_info):
@@ -405,16 +422,28 @@ def rmtree_readonly(path: str | Path, *, ignore_errors: bool = False) -> None:
                     os.chmod(candidate, os.stat(candidate).st_mode | stat.S_IWUSR | stat.S_IXUSR)
         func(fpath)
 
-    try:
+    last_exc: OSError | None = None
+    for attempt in range(_RMTREE_LOCK_RETRY_ATTEMPTS):
         try:
-            shutil.rmtree(path, onexc=_on_error)
-        except TypeError:  # ``onexc`` is 3.12+; 3.11 only knows ``onerror``
-            shutil.rmtree(path, onerror=_on_error)
-    except OSError:
-        # ``ignore_errors`` still gets the read-only recovery; it only swallows
-        # whatever is left after the retry.
-        if not ignore_errors:
+            try:
+                shutil.rmtree(path, onexc=_on_error)
+            except TypeError:  # ``onexc`` is 3.12+; 3.11 only knows ``onerror``
+                shutil.rmtree(path, onerror=_on_error)
+            return
+        except OSError as exc:
+            last_exc = exc
+            if not Path(path).exists():
+                return
+            if attempt < _RMTREE_LOCK_RETRY_ATTEMPTS - 1 and _is_transient_rmtree_lock(exc):
+                time.sleep(_RMTREE_LOCK_RETRY_BASE_DELAY_S * (2 ** attempt))
+                continue
+            # ``ignore_errors`` still gets the read-only + lock recovery; it only
+            # swallows whatever is left after the retries.
+            if ignore_errors:
+                return
             raise
+    if last_exc is not None and not ignore_errors:
+        raise last_exc
 
 
 def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mode: int | None = None,

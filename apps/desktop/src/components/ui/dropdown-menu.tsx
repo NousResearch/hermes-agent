@@ -10,6 +10,8 @@ import {
   menuMotionClass,
   menuSurfaceClass
 } from '@/components/ui/menu'
+import { useWindowChromeCollisionPadding } from '@/components/ui/window-chrome-collision'
+import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { cn } from '@/lib/utils'
 
 // Shared class tokens for edge-to-edge menus (use with `p-0` content): rows go
@@ -239,11 +241,239 @@ function DropdownMenuSearch({
   )
 }
 
+function isModelPickerPortal(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('[data-model-picker-portal="true"]'))
+}
+
+type CollisionPadding = React.ComponentProps<typeof DropdownMenuPrimitive.Content>['collisionPadding']
+
+function resolveHorizontalPadding(padding: CollisionPadding): { left: number; right: number } {
+  if (typeof padding === 'number') {
+    return { left: padding, right: padding }
+  }
+
+  return { left: padding?.left ?? 0, right: padding?.right ?? 0 }
+}
+
+/** Horizontal CSS offset (layout px) to keep a popper inside `[padding.left, viewportWidth - padding.right]`.
+ *  Radix Popper never cross-axis-shifts `side="right"|"left"` submenus, so on narrow viewports where
+ *  neither side of the parent menu fits, the submenu hangs off-screen unless clamped here (#166427). */
+function clampHorizontalShift(
+  box: { left: number; right: number; width: number },
+  viewportWidth: number,
+  padding: { left: number; right: number }
+): number {
+  const minLeft = padding.left
+  const maxRight = viewportWidth - padding.right
+  const available = maxRight - minLeft
+
+  if (available <= 0) {
+    return 0
+  }
+
+  if (box.width >= available) {
+    return minLeft - box.left
+  }
+
+  if (box.right > maxRight) {
+    return maxRight - box.right
+  }
+
+  if (box.left < minLeft) {
+    return minLeft - box.left
+  }
+
+  return 0
+}
+
+function useComposedElementRef(
+  externalRef: React.Ref<HTMLDivElement> | undefined,
+  onNode: (node: HTMLDivElement | null) => void
+) {
+  return React.useCallback(
+    (node: HTMLDivElement | null) => {
+      onNode(node)
+
+      if (typeof externalRef === 'function') {
+        const cleanup = externalRef(node)
+
+        if (typeof cleanup === 'function') {
+          return () => {
+            onNode(null)
+            cleanup()
+          }
+        }
+      } else if (externalRef) {
+        externalRef.current = node
+      }
+    },
+    [externalRef, onNode]
+  )
+}
+
+function hasRunningTransformTransition(element: HTMLElement): boolean {
+  if (typeof element.getAnimations !== 'function') {
+    return false
+  }
+
+  return element.getAnimations().some(
+    animation =>
+      animation.playState === 'running' &&
+      'transitionProperty' in animation &&
+      (animation as CSSTransition).transitionProperty === 'transform'
+  )
+}
+
+function useViewportHorizontalClamp(
+  node: HTMLDivElement | null,
+  collisionPadding: CollisionPadding,
+  enabled: boolean,
+  callerLeft: React.CSSProperties['left']
+) {
+  const { left: padLeft, right: padRight } = resolveHorizontalPadding(collisionPadding)
+
+  React.useLayoutEffect(() => {
+    if (!enabled || !node) {
+      return
+    }
+
+    const wrapper = node.parentElement
+    const win = node.ownerDocument.defaultView
+
+    if (!wrapper || !win) {
+      return
+    }
+
+    let clampedShift = false
+    let savedLeft = ''
+    let appliedLeft: string | null = null
+    let clampedWidth = false
+    let lastAvailable = -1
+    let pendingFrame = 0
+
+    const restoreLeft = () => {
+      if (clampedShift && node.style.left === appliedLeft) {
+        node.style.left = savedLeft
+      }
+
+      clampedShift = false
+      appliedLeft = null
+    }
+
+    const update = () => {
+      // Before Floating UI positions the popper, Radix parks the wrapper at `translate(0, -200%)`.
+      // Under prefers-reduced-motion (`transition-duration: 0.01ms !important` on `*`), the first
+      // mutation from `-200%` to the real coordinates starts a 0.01ms CSS transition whose initial
+      // getBoundingClientRect() is still at x=0, y=-200%; wait for transitionend / the next frame.
+      if (wrapper.style.transform.includes('-200%') || hasRunningTransformTransition(wrapper)) {
+        return
+      }
+
+      const viewportWidth = layoutViewport({ height: win.innerHeight, width: win.innerWidth }, node).width
+      const available = viewportWidth - padLeft - padRight
+
+      if (available <= 0) {
+        return
+      }
+
+      if (clampedWidth && Math.abs(available - lastAvailable) > 0.5) {
+        node.style.removeProperty('max-width')
+        node.style.removeProperty('min-width')
+        clampedWidth = false
+      }
+
+      lastAvailable = available
+
+      let box = layoutRect(wrapper)
+
+      if (box.width <= 0) {
+        return
+      }
+
+      if (box.width > available + 0.5) {
+        node.style.maxWidth = `${available}px`
+        node.style.minWidth = '0px'
+        clampedWidth = true
+        box = layoutRect(wrapper)
+      }
+
+      const dx = clampHorizontalShift(box, viewportWidth, { left: padLeft, right: padRight })
+
+      if (Math.abs(dx) > 0.5) {
+        if (!clampedShift) {
+          savedLeft = node.style.left
+        }
+
+        const nextLeft = `${dx}px`
+
+        if (node.style.left !== nextLeft) {
+          node.style.left = nextLeft
+        }
+
+        appliedLeft = node.style.left
+        clampedShift = true
+      } else if (clampedShift) {
+        restoreLeft()
+      }
+    }
+
+    const scheduleUpdate = () => {
+      update()
+
+      if (!pendingFrame) {
+        pendingFrame = win.requestAnimationFrame(() => {
+          pendingFrame = 0
+          update()
+        })
+      }
+    }
+
+    update()
+
+    const mo = new MutationObserver(scheduleUpdate)
+    mo.observe(wrapper, { attributeFilter: ['style'], attributes: true })
+
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null
+    ro?.observe(node)
+    wrapper.addEventListener('transitionend', update)
+    wrapper.addEventListener('transitioncancel', update)
+    win.addEventListener('resize', update)
+    const unsubscribeZoom = onBrowserZoomSettled(update)
+
+    return () => {
+      if (pendingFrame) {
+        win.cancelAnimationFrame(pendingFrame)
+        pendingFrame = 0
+      }
+
+      mo.disconnect()
+      ro?.disconnect()
+      wrapper.removeEventListener('transitionend', update)
+      wrapper.removeEventListener('transitioncancel', update)
+      win.removeEventListener('resize', update)
+      unsubscribeZoom()
+      restoreLeft()
+
+      if (clampedWidth) {
+        node.style.removeProperty('max-width')
+        node.style.removeProperty('min-width')
+      }
+    }
+  }, [callerLeft, enabled, node, padLeft, padRight])
+}
+
 function DropdownMenuContent({
+  avoidCollisions,
   className,
   collisionPadding = 8,
+  onFocusOutside,
+  onInteractOutside,
+  onPointerDownOutside,
   portalContainer,
+  ref,
   sideOffset = 4,
+  sticky = 'always',
+  style,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content> & {
   portalContainer?: HTMLElement | null
@@ -253,25 +483,61 @@ function DropdownMenuContent({
   // enclosing dialog; everything else falls back to document.body.
   const container = usePopoverPortalContainer(portalContainer)
   const [hoverSubmenus] = React.useState(createHoverSubmenus)
+  const [contentNode, setContentNode] = React.useState<HTMLDivElement | null>(null)
+  const attachRef = useComposedElementRef(ref, setContentNode)
+  const padding = useWindowChromeCollisionPadding(collisionPadding, contentNode)
 
   React.useEffect(() => hoverSubmenus.dispose, [hoverSubmenus])
+  useViewportHorizontalClamp(contentNode, collisionPadding, avoidCollisions !== false, style?.left)
 
   return (
     <DropdownMenuPrimitive.Portal container={container}>
       <MenuPortalContainerContext.Provider value={container}>
         <HoverSubmenusContext.Provider value={hoverSubmenus}>
           <DropdownMenuPrimitive.Content
+            avoidCollisions={avoidCollisions}
             className={cn(
               menuSurfaceClass,
               menuMotionClass,
-              'z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto [-webkit-app-region:no-drag]',
+              'relative z-50 max-h-(--radix-dropdown-menu-content-available-height) max-w-[calc(100vw/var(--browser-ui-scale,1)-1rem)] min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto [-webkit-app-region:no-drag]',
               className
             )}
             // Keep the menu inside the viewport: Radix flips/shifts away from edges
-            // (avoidCollisions defaults on); the padding stops it kissing the edge.
-            collisionPadding={collisionPadding}
+            // (avoidCollisions defaults on); the padding stops it kissing the edge,
+            // and its top stays below the window controls (macOS traffic lights).
+            collisionPadding={padding}
             data-slot="dropdown-menu-content"
+            onFocusOutside={event => {
+              if (isModelPickerPortal(event.target)) {
+                event.preventDefault()
+
+                return
+              }
+
+              onFocusOutside?.(event)
+            }}
+            onInteractOutside={event => {
+              if (isModelPickerPortal(event.target)) {
+                event.preventDefault()
+
+                return
+              }
+
+              onInteractOutside?.(event)
+            }}
+            onPointerDownOutside={event => {
+              if (isModelPickerPortal(event.target)) {
+                event.preventDefault()
+
+                return
+              }
+
+              onPointerDownOutside?.(event)
+            }}
+            ref={attachRef}
             sideOffset={sideOffset}
+            sticky={sticky}
+            style={style}
             {...props}
           />
         </HoverSubmenusContext.Provider>
@@ -516,9 +782,12 @@ function DropdownMenuSubTrigger({
 }
 
 function DropdownMenuSubContent({
+  avoidCollisions,
   className,
   collisionPadding = 8,
   onPointerMove,
+  ref,
+  sticky = 'always',
   style,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.SubContent>) {
@@ -526,6 +795,11 @@ function DropdownMenuSubContent({
   // A body portal would sit under a dialog's modal overlay: blurred, and the
   // overlay eats its clicks (#80798).
   const container = React.useContext(MenuPortalContainerContext)
+  const [subNode, setSubNode] = React.useState<HTMLDivElement | null>(null)
+  const attachRef = useComposedElementRef(ref, setSubNode)
+  const padding = useWindowChromeCollisionPadding(collisionPadding, subNode)
+
+  useViewportHorizontalClamp(subNode, collisionPadding, avoidCollisions !== false, style?.left)
 
   return (
     // Portal the submenu out of the parent Content so it escapes that Content's
@@ -540,28 +814,31 @@ function DropdownMenuSubContent({
     // reposition pipeline cannot keep pace with fast wheel events.
     <DropdownMenuPrimitive.Portal container={container}>
       <DropdownMenuPrimitive.SubContent
-        // Fixed `max-h-80` rather than the Radix available-height variable:
-        // that variable is only published on Content, NOT SubContent — using
-        // it here collapses the submenu to 0px height.
+        avoidCollisions={avoidCollisions}
+        // Fixed `20rem` cap (bounded by the scaled viewport) rather than the
+        // Radix available-height variable: that variable is only published on
+        // Content, NOT SubContent — using it here collapses the submenu to 0px.
         className={cn(
           menuSurfaceClass,
           menuMotionClass,
           // Sharing the parent's container means sharing its stacking context,
           // so step above the parent's z-50.
           container ? 'z-(--z-modal-popover)' : 'z-50',
-          'max-h-80 min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-y-auto',
+          'relative max-h-[min(20rem,calc(100dvh/var(--browser-ui-scale,1)-1rem))] max-w-[calc(100vw/var(--browser-ui-scale,1)-1rem)] min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-y-auto',
           className
         )}
         // Flip to the other side / shift vertically when near a viewport edge
         // (e.g. the status bar menu opening from the bottom-right corner) so
-        // the submenu never gets clipped.
-        collisionPadding={collisionPadding}
+        // the submenu never gets clipped, nor slides under the window controls.
+        collisionPadding={padding}
         data-slot="dropdown-menu-sub-content"
         onPointerMove={event => {
           // The pointer made it into the submenu: cancel a pending hover close.
           hoverSubmenus?.keep()
           onPointerMove?.(event)
         }}
+        ref={attachRef}
+        sticky={sticky}
         // The modal parent menu disables pointer events on dismissable layers
         // registered before it. A submenu that mounts with the menu registers
         // first (child effects run first), so Radix marks it `none`.

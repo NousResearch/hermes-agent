@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createProfile, PROFILE_CREATE_TIMEOUT_MS } from './profiles'

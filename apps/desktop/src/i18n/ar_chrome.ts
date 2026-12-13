@@ -162,6 +162,9 @@ export const arChrome = {
       profile: 'الملف الشخصي',
       project: 'المشروع',
       archived: 'مؤرشف',
+      source: 'المصدر',
+      hideMessagingChats: 'إخفاء محادثات المراسلة',
+      messagingChatsHidden: 'محادثات المراسلة مخفية',
       resetToDefaults: 'إعادة تعيين إلى الافتراضي',
       expandAll: 'توسيع الكل',
       collapseAll: 'طي الكل',
@@ -255,6 +258,7 @@ export const arChrome = {
       noColor: 'بلا لون',
       menuAddFolder: 'إضافة مجلد',
       menuSetActive: 'تعيين كنشط',
+      menuClearActive: 'إلغاء التعيين كنشط',
       menuDelete: 'حذف',
       reveal: 'إظهار في المجلد',
       copyPath: 'نسخ المسار',
@@ -303,6 +307,7 @@ export const arChrome = {
     showMoreIn: (count, label) => `إظهار ${count} أخرى في ${label}`,
     loading: 'جار التحميل...',
     loadMore: 'تحميل المزيد',
+    loadOlder: 'تحميل الأقدم',
     loadCount: step => `تحميل ${step} أخرى`,
     row: {
       pin: 'تثبيت',
@@ -313,6 +318,7 @@ export const arChrome = {
       copyId: 'نسخ المعرف',
       export: 'تصدير',
       branchFrom: 'فرع',
+      branchTag: branch => `الفرع ${branch}`,
       rename: 'إعادة تسمية…',
       archive: 'أرشفة',
       unarchive: 'إلغاء الأرشفة',
@@ -350,6 +356,8 @@ export const arChrome = {
       hideTabBar: 'إخفاء شريط التبويبات',
       openInNewTab: 'فتح في تبويب جديد',
       openInSplit: 'فتح في تقسيم',
+      alreadyOpen: 'مفتوح بالفعل',
+      openInNewTabAlreadyOpen: 'فتح في تبويب جديد، غير متاح، مفتوح بالفعل',
       ownedByProfile: profile => `مملوكة للملف الشخصي ${profile}`,
       untitledChat: id => `محادثة ${id}`,
       handoffOrigin: platform => `قادمة من ${platform}`,
@@ -401,6 +409,10 @@ export const arChrome = {
           : `بلغ ${provider} حد الاستخدام. يمكنك اختيار نموذج لما بعد إعادة الضبط من الآن.`,
       modelResets: (time: string) => `يعود ${time}`,
       modelLimitedTip: (time: string) => `بلغ هذا النموذج حده الخاص ويعود في ${time}. النماذج الأخرى هنا ما زالت تعمل.`,
+      allowanceUsed: (percent: string) => `${percent}٪ مستخدم`,
+      allowanceRemaining: (percent: string) => `${percent}٪ متبقٍ`,
+      modelShares: 'نسبة الاستخدام حسب النموذج',
+      usageUnavailable: 'الاستخدام غير متاح مؤقتًا',
       usageLeft: (percent: number, time: null | string) =>
         time ? `متبقٍ ${percent}% · يُعاد الضبط ${time}` : `متبقٍ ${percent}%`,
       poolAccounts: (count: number) => `عدد الحسابات: ${count}`,
@@ -429,7 +441,8 @@ export const arChrome = {
       updateFailed: 'فشل تحديث خيار النموذج',
       fastFailed: 'فشل تحديث الوضع السريع',
       daybreak: 'Daybreak',
-      daybreakFailed: 'فشل تحديث Daybreak'
+      daybreakFailed: 'فشل تحديث Daybreak',
+      extendedContext: (size: string) => `سياق ${size}`
     },
     gatewayMenu: {
       connectionLabel: 'الاتصال',
@@ -449,6 +462,16 @@ export const arChrome = {
       viewAllLogs: 'عرض كل السجلات',
       messagingPlatforms: 'منصات المراسلة',
       machineStatus: (machine, status) => `حالة ${machine}: ${status}`,
+
+      address: 'العنوان',
+      deviceActions: device => `تفاصيل الجهاز وإجراءاته: ${device}`,
+      expandAgentsFor: device => `توسيع وكلاء ${device}`,
+      collapseAgentsFor: device => `طي وكلاء ${device}`,
+      openInSettings: 'فتح في الإعدادات',
+      ordering: 'الترتيب',
+      troubleshootConnection: 'استكشاف مشكلات الاتصال وإصلاحها',
+      viewActivity: 'عرض النشاط',
+      reconnectDevice: 'إعادة الاتصال بهذا الجهاز',
       checkAgain: 'تحقّق مجددًا',
       switchToMachine: 'التبديل إلى هذه البوابة',
       machineSettings: 'البوابات',
@@ -457,10 +480,13 @@ export const arChrome = {
     },
     approvalMode: {
       perProfile: 'حسب الملف الشخصي',
-      perProfileDescription: 'يُضبط وضع الموافقة لكل ملف شخصي على حدة. افتح بوتًا أو ملفًا شخصيًا لتغيير وضعه.'
+      perProfileDescription: 'يُضبط وضع الموافقة لكل ملف شخصي على حدة. افتح بوتًا أو ملفًا شخصيًا لتغيير وضعه.',
+      unread: 'غير معروف',
+      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.'
     },
     statusbar: {
       unknown: 'غير معروف',
+      moreProjects: 'مشاريع أخرى',
       restart: 'إعادة تشغيل',
       update: 'تحديث',
       updateInProgress: 'التحديث جار',
@@ -577,6 +603,8 @@ export const arChrome = {
       'حُذفت البوابة التي كانت تعمل عليها هذه الطرفية، لذا لا يمكن إعادة فتحها. أغلق علامة التبويب هذه.',
     terminalGatewayNoShellBody:
       'لا توفر هذه البوابة وصولاً إلى الصدفة، لذا لا يمكن إعادة فتح هذه الطرفية. أغلق علامة التبويب هذه.',
+    terminalGatewayTooOldBody: 'إصدار Hermes على هذه البوابة قديم جدًا ولا يدعم الطرفيات البعيدة. حدّث Hermes هناك، ثم افتح طرفية جديدة.',
+    terminalGatewayUnresolvedBody: 'تعذّر على Desktop تحميل البوابات المحفوظة، لذا لا يمكن فتح هذه الطرفية بعد. ستُفتح بمجرد تحميلها.',
     terminalDisconnectedBody: 'انقطع اتصال الطرفية. اضغط Enter لبدء صدفة جديدة؛ يُحفظ سجل التمرير.',
     addToChat: 'إضافة للمحادثة'
   },

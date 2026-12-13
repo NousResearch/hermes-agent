@@ -199,6 +199,7 @@ export interface ConfigVoiceConfig {
   // Callers must normalize/validate at runtime.
   record_key?: unknown
   submit_mode?: unknown
+  auto_tts?: unknown
 }
 
 export interface ConfigApprovalsConfig {
@@ -507,6 +508,8 @@ export interface VoiceRecordResponse {
 export interface WakeStartResponse {
   enabled_persisted?: boolean
   hint?: string
+  /** Started, but `wake_word.enabled: true` could not be written: why. */
+  persist_error?: null | string
   owner_surface?: null | string
   phrase?: string
   provider?: string
@@ -526,6 +529,8 @@ export interface WakeStatusResponse {
   available?: boolean
   /** Config truth (wake_word.enabled). */
   enabled?: boolean
+  /** Armed, but the engine fails on every frame (see `hint`). */
+  engine_error?: string
   hint?: string
   listening?: boolean
   owned_by_caller?: boolean

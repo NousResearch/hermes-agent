@@ -22,11 +22,11 @@ from .shared_metrics_prepared_compaction import (
 )
 from .shared_metrics_desktop_contract import (
     DESKTOP_ACTION_IDS, DESKTOP_ACTION_USE_MARK, DESKTOP_ACTION_USE_METRIC, DESKTOP_ACTION_VIAS,
-    DESKTOP_BUTTON_ACTION_IDS, DESKTOP_KEYBIND_ACTION_IDS,
+    DESKTOP_BUTTON_ACTION_IDS, DESKTOP_KEYBIND_ACTION_IDS, desktop_connection_dimension_values,
 )
 from .shared_metrics_group_chats import GROUP_CHAT_SNAPSHOT_FIELDS
 from .shared_metrics_busy import BUSY_ARRIVAL_DISPOSITIONS, BUSY_ARRIVAL_METRIC, BUSY_PEAK_FIELD, BUSY_WAIT_BUCKETS
-from .shared_metrics_desktop_frames import DESKTOP_LONG_FRAME_ROW_BUCKETS, DESKTOP_LONG_FRAMES_METRIC
+from .shared_metrics_desktop_frames import DESKTOP_LONG_FRAME_ROW_BUCKETS, DESKTOP_LONG_FRAMES_METRIC, DESKTOP_OS_FAMILIES
 
 SCHEMA_KEY = "hermes.metrics.schema_version"
 # A random per-emit token (no payload) on rows whose producer waits to learn they were SAVED: facts
@@ -611,7 +611,7 @@ FILE_EDIT_OUTCOMES = frozenset({"already_applied", "ambiguous", "applied", "fail
 
 def _fuzzy_match_strategies() -> frozenset[str]:
     # The patch tool's own strategy chain, so a new strategy is a new bucket, never "none".
-    from tools.fuzzy_match import STRATEGIES
+    from tools.builtin.files.fuzzy import STRATEGIES
 
     return frozenset(name for name, _fn in STRATEGIES)
 
@@ -671,6 +671,13 @@ CACHE_BREAK_CAUSES = frozenset({
     "cache_expired", "compression", "model_switch", "provider_reported_miss", "system_prompt_rebuild",
     "toolset_change",
 })
+# A cold read (provider_reported_miss, cache_expired): the kind of the first prompt piece that differed
+# from the previous answered request (agent/prompt_cache_lifecycle/divergence.py); none = Hermes resent
+# it all. A cause Hermes announced itself is not_measured.
+PREFIX_DIVERGENCE_POINTS = frozenset({
+    "assistant", "model", "none", "not_measured", "other", "system", "tool", "tools", "truncated", "unknown",
+    "user",
+})
 # ---- end v5 efficiency ----
 # ---- v5 desktop ----
 # Desktop love/hate: which areas get used, what gets in the way, where first run stops. Every value
@@ -693,8 +700,13 @@ DESKTOP_FEATURE_AREAS = DESKTOP_SETTINGS_AREAS | {
     "browser_pane", "file_pane", "review_pane", "terminal_pane",
     # overlays and pickers
     "command_palette", "find_in_page", "model_picker", "session_picker", "session_switcher",
+    # appearance, artwork and shell mode: daily-unique state, not a press
+    "appearance_art_custom", "appearance_art_default", "appearance_art_none",
+    "appearance_mode_auto", "appearance_mode_dark", "appearance_mode_light",
+    "interface_mode_advanced", "interface_mode_simple",
     # first-class features
     "bot_mode", "classic_sidebar", "simplified_sidebar", "projects", "session_search", "skins",
+    "sidebar_messaging_eligible", "sidebar_messaging_hidden", "sidebar_messaging_tooltip_shown",
     "voice_conversation", "voice_dictation", "voice_read_aloud_on", "voice_read_aloud_played",
     "voice_wake_word_fired", "voice_wake_word_on",
     # full pages (APP_ROUTES in apps/desktop/src/app/routes.ts, plus contributed plugin pages)
@@ -778,6 +790,8 @@ DESKTOP_DISLIKE_TARGET_VALUES = frozenset().union(*DESKTOP_DISLIKE_TARGETS.value
 DESKTOP_DISLIKE_DIRECTIONS = frozenset({"away_from_default", "none", "to_default"})
 DESKTOP_SETTING_KEY_MAX_LENGTH = 96
 # ---- end v5 desktop actions ----
+# Daily: a DEFAULT_CONFIG leaf path the profile's config.yaml holds at a non-default value (never the value).
+CONFIG_OFF_DEFAULT_MARK = CONFIG_OFF_DEFAULT_METRIC = "hermes.config.off_default"
 
 _ARCHITECTURE_ALIASES = {
     "amd64": "x86_64", "x64": "x86_64", "x86_64": "x86_64",
@@ -852,7 +866,7 @@ _LEGACY_MODEL_FAMILIES = frozenset({
     "unknown",
 })
 
-_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
+_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues | _AdapterPlatforms]] = {
     CLIENT_ACTIVE_METRIC: {},
     # Retained only so pre-v2 pending rows remain packageable.
     LEGACY_MODEL_CALL_METRIC: {
@@ -1016,7 +1030,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
         "tool_schema_tokens_bucket": TOOL_SCHEMA_TOKEN_BUCKETS,
     },
     TOOL_ENABLED_UNUSED_METRIC: {"toolset": TOOLSET_NAMES, "used": YES_NO},
-    CACHE_BREAK_METRIC: {"cause": CACHE_BREAK_CAUSES},
+    CACHE_BREAK_METRIC: {"cause": CACHE_BREAK_CAUSES, "prefix_diverged_at": PREFIX_DIVERGENCE_POINTS},
     # ---- end v5 efficiency ----
     # ---- v5 engagement ----
     ENGAGEMENT_DAY_METRIC: {
@@ -1031,11 +1045,13 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
     DESKTOP_FRICTION_METRIC: {"detail": DESKTOP_FRICTION_DETAIL_VALUES, "kind": DESKTOP_FRICTION_KINDS},
     DESKTOP_ONBOARDING_METRIC: {"event": DESKTOP_ONBOARDING_EVENTS, "step": DESKTOP_ONBOARDING_STEPS},
     DESKTOP_MODE_USE_METRIC: {"active_minutes_bucket": DESKTOP_ACTIVE_MINUTES_BUCKETS, "bot_count_bucket": SIZE_BUCKETS, "messages_sent_bucket": SIZE_BUCKETS, "mode": DESKTOP_MODES},
-    DESKTOP_LONG_FRAMES_METRIC: {"frame_bucket": DESKTOP_LONG_FRAME_ROW_BUCKETS, "visible_minutes_bucket": DESKTOP_ACTIVE_MINUTES_BUCKETS},
+    DESKTOP_LONG_FRAMES_METRIC: {"desktop_os": DESKTOP_OS_FAMILIES, "frame_bucket": DESKTOP_LONG_FRAME_ROW_BUCKETS,
+                                 "visible_minutes_bucket": DESKTOP_ACTIVE_MINUTES_BUCKETS},
     DESKTOP_ACTION_USE_METRIC: {"action": DESKTOP_ACTION_IDS, "count_bucket": SIZE_BUCKETS, "via": DESKTOP_ACTION_VIAS},
     DESKTOP_DISLIKE_METRIC: {
         "direction": DESKTOP_DISLIKE_DIRECTIONS, "signal": DESKTOP_DISLIKE_SIGNALS, "target": DESKTOP_DISLIKE_TARGET_VALUES,
     },
+    **desktop_connection_dimension_values(SIZE_BUCKETS, YES_NO),
     # ---- end v5 desktop ----
     # ---- v5 signals ----
     TOOL_UNAVAILABLE_METRIC: {"tool_name": BUILTIN_TOOL_NAMES | RETIRED_TOOL_NAMES},
@@ -1046,6 +1062,10 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
     FEATURE_ADOPTION_METRIC: {"days_since_install_bucket": DAYS_SINCE_INSTALL_BUCKETS, "feature": FEATURES},
     FEATURE_DISABLED_METRIC: {
         "event": FEATURE_DISABLED_EVENTS, "kind": FEATURE_DISABLED_KINDS, "surface": FEATURE_DISABLED_SURFACES,
+    },
+    CONFIG_OFF_DEFAULT_METRIC: {
+        "origin": frozenset({"custom", "former_default"}),
+        "setting": _CatalogValues("config_setting_paths", extra=frozenset()),
     },
     # ---- end v5 signals ----
     # ---- iuf c2 ----
@@ -1166,6 +1186,10 @@ _LEGACY_METRIC_FIELDS[EXTENSION_INSTALL_METRIC] = (
 _LEGACY_METRIC_FIELDS[UPDATE_RUN_METRIC] = (_METRIC_FIELDS[UPDATE_RUN_METRIC] - {"failure_class"},)
 # ---- end iuf c1 ----
 _LEGACY_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] = (_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] - {BUSY_PEAK_FIELD},)  # busy-wait
+# Rows recorded before prefix_diverged_at drain as they were counted.
+_LEGACY_METRIC_FIELDS[CACHE_BREAK_METRIC] = (_METRIC_FIELDS[CACHE_BREAK_METRIC] - {"prefix_diverged_at"},)
+# A renderer that predates desktop_os, or cannot tell its OS, reports the two-field shape.
+_LEGACY_METRIC_FIELDS[DESKTOP_LONG_FRAMES_METRIC] = (_METRIC_FIELDS[DESKTOP_LONG_FRAMES_METRIC] - {"desktop_os"},)
 COUNTER_METRICS = frozenset(_METRIC_FIELDS) - {LEGACY_MODEL_CALL_METRIC}
 # Counters whose value is a summed quantity rather than an event count.
 SUM_METRICS = frozenset({MODEL_TOKENS_METRIC, DESKTOP_LONG_FRAMES_METRIC})  # long frames: the day's frame count
@@ -1215,7 +1239,7 @@ _DECISION_MARK_METRICS = {
     # ---- end v5 desktop ----
     # ---- v5 signals ----
     TOOL_UNAVAILABLE_MARK: TOOL_UNAVAILABLE_METRIC, PROVIDER_SETUP_MARK: PROVIDER_SETUP_METRIC,
-    FEATURE_DISABLED_MARK: FEATURE_DISABLED_METRIC,
+    FEATURE_DISABLED_MARK: FEATURE_DISABLED_METRIC, CONFIG_OFF_DEFAULT_MARK: CONFIG_OFF_DEFAULT_METRIC,
     # ---- end v5 signals ----
     # ---- iuf c2 ----
     INSTALL_RUN_MARK: INSTALL_RUN_METRIC,
@@ -1438,7 +1462,8 @@ def _task_end_counter(event: Any, metric_name: str) -> tuple[str, dict[str, str]
         name: _bounded_dimensions(name, {f: data[f] for f in _METRIC_FIELDS[name]})
         for name in (TASK_FINISHED_METRIC, TASK_DURATION_METRIC)
     }
-    return (metric_name, projections[metric_name]) if all(projections.values()) else None
+    selected = projections[metric_name]
+    return (metric_name, selected) if selected is not None and all(projections.values()) else None
 
 
 def tool_call_dimensions(event: Any) -> dict[str, str] | None:

@@ -14,6 +14,7 @@ from hermes_cli.observability.shared_metrics_busy import (
 from gateway.session_persistence import authority_persistence
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
+from hermes_cli.profile_env import is_process_home
 
 logger = logging.getLogger(__name__)
 
@@ -145,12 +146,22 @@ async def _hand_over_turn_marker(authority, admission_id, event):
     if adopter is not None:
         _move_marker(event, adopter)
         adopter._hermes_run_generation = getattr(event, '_hermes_run_generation', None)
+        _hand_back_delivery_choice(event, adopter)
         return
     if admission_id in authority.pending_deliveries:
         # Released by ``deliver_settled``, also when settlement failed and dropped the delivery.
         _held_markers(authority)[admission_id] = event
         return
     await _release_turn_marker(authority, event)
+
+
+def _hand_back_delivery_choice(event, adopter):
+    """The turn decided how its reply goes out on the restored copy it ran (a Grok Voice hand-off
+    the voice model already spoke: ``run_turn_persistence``); the waiting adapter sends from its
+    own event, so that choice moves to it, or the answer posts to the text channel as well."""
+    if event.voice_reply_consumed:
+        adopter.voice_reply_consumed = True
+        adopter.voice_text_mirror = event.voice_text_mirror
 
 
 def _move_marker(source, target):
@@ -212,16 +223,18 @@ async def deliver_resolved(authority, admission_id, *, owed):
     await deliver_settled(authority, admission_id)
 
 
-def _take_post_delivery(authority, admission_id, source, route):
-    """Move the turn's post-delivery slot off its adapter onto this admission. A native waiter (the
-    messaging adapter task that sends the reply) runs it after its own send instead. A runner or
-    adapter without the seam (a webhook sink, a bare test double) holds none."""
+def _take_post_delivery(authority, admission_id, event, route):
+    """Move the turn's post-delivery slot off its adapter onto this admission, with the turn's event
+    for its per-row scope (``_adapter_turn``). A native waiter (the messaging adapter task that sends
+    the reply) runs it after its own send instead. A runner or adapter without the seam (a webhook
+    sink, a bare test double) holds none."""
     resolve = getattr(authority.runner, '_adapter_for_source', None)
     native = admission_id in authority.native_waiters
-    slots = getattr(resolve(source), '_post_delivery_callbacks', None) if resolve and source and not native else None
+    adapter = resolve(event.source) if resolve and event.source and not native else None
+    slots = getattr(adapter, '_post_delivery_callbacks', None)
     entry = slots.pop(route, None) if slots is not None else None
     if entry is not None:
-        _registry(authority, 'post_delivery')[admission_id] = (slots, route, entry)
+        _registry(authority, 'post_delivery')[admission_id] = (slots, route, entry, adapter, event)
 
 
 def _hand_back_post_delivery(authority, admission_id):
@@ -229,7 +242,7 @@ def _hand_back_post_delivery(authority, admission_id):
     runs the slot, which goes back unless a newer turn's already took it."""
     taken = _registry(authority, 'post_delivery').pop(admission_id, None)
     if taken is not None:
-        slots, route, entry = taken
+        slots, route, entry = taken[:3]
         slots.setdefault(route, entry)
 
 
@@ -246,8 +259,10 @@ async def fire_post_delivery(authority, admission_id):
         return
     from gateway.platforms.base import _POST_DELIVERY_CALLBACK_TIMEOUT_SECONDS, _split_post_delivery_entry
     from gateway.platforms.base_post_delivery import run_post_delivery_callback
-    callback = _split_post_delivery_entry(taken[2])[1]
-    with await _execution_scope(authority, None):  # off-turn: the owning profile's scope
+    _slots, _route, entry, adapter, event = taken
+    callback = _split_post_delivery_entry(entry)[1]
+    # Off-turn: the owning profile's scope, and the row's own adapter scope, never the drain's.
+    with await _execution_scope(authority, None), _adapter_turn(adapter, event):
         await run_post_delivery_callback(callback, _POST_DELIVERY_CALLBACK_TIMEOUT_SECONDS)
 
 
@@ -298,6 +313,7 @@ def row_turn_author(policy, row):
 
 async def execute_admission(authority, ref, row):
     busy_turn_started(row['admission_id'])
+    raw = authority.take_admission_raw(row['admission_id'])  # every path below ends the row
     from gateway.session_completion_notes import note_if_unviewed
     noted = await note_if_unviewed(authority, ref, row)  # #134889 LC-7: no viewer, no turn
     if noted is not None:
@@ -333,6 +349,7 @@ async def execute_admission(authority, ref, row):
     # Only an adapter task awaiting a native waiter drains the adapter's pending slot after this turn;
     # a relay or restart-recovered row has none, so nothing may be parked there for it (#137565).
     event._adapter_drains_after = native
+    event._admission_raw = raw  # its own owner (or none) for its turn and its no-waiter reply
     if event.internal and 'gateway_session_id' in event.metadata:
         # Main's ownership proof (802fd5782f3): the session the pre-claim check just validated, so the
         # turn's resolver never re-reads (and on a transient failure drops) an admitted completion.
@@ -374,7 +391,8 @@ async def execute_admission(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
-            response = await authority.runner._handle_message(event)
+            with _adapter_turn(authority.runner._adapter_for_source(event.source), event):
+                response = await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
             if result is None:
                 # No TurnRunner result means the handler answered without executing the turn.
@@ -412,7 +430,7 @@ async def execute_admission(authority, ref, row):
         if not native:
             # No adapter task awaits this turn to run its post-delivery callbacks: the drain runs them
             # once the turn settled and its reply went out (``fire_post_delivery``).
-            _take_post_delivery(authority, row['admission_id'], event.source, route)
+            _take_post_delivery(authority, row['admission_id'], event, route)
         if not handed:
             await _release_turn_marker(authority, event)
         executing_admission.reset(token)
@@ -422,14 +440,23 @@ async def execute_admission(authority, ref, row):
         viewer_turn.reset(viewer_token)
 
 
+def _adapter_turn(adapter, event):
+    """The adapter's optional per-row scope (``claim_admission_turn``): one drain task runs every row
+    of its session, so per-turn adapter state (Slack's slash reply lane) is bound per row, for its turn
+    and its no-waiter reply, from the admitting event's ``raw_message`` published in the admission's
+    write (None for any other row, e.g. one recovered after a restart), never inherited from the
+    input whose admission started the drain."""
+    claim = getattr(type(adapter), 'claim_admission_turn', None)
+    return claim(adapter, event, event._admission_raw) if callable(claim) else nullcontext()
+
+
 def _launch_body_if_launch_owner(authority):
     """A standalone owner's turn binds nothing, but the launch profile's is marked at entry: a second
     profile switching this gateway to multiplexing mid-turn must not fail its later credential reads
     closed. Any other owner (a hosted named profile) stays unmarked, never reading the launch env."""
     from pathlib import Path
-    from agent.secret_scope import _is_process_home
     owner = Path(str(authority.profile_id))
-    if not owner.is_absolute() or not _is_process_home(owner):
+    if not owner.is_absolute() or not is_process_home(owner):
         return nullcontext()
     from tui_gateway.launch_profile_policy import launch_body
     return launch_body()
@@ -497,6 +524,8 @@ async def deliver_settled(authority, admission_id):
         _hand_back_post_delivery(authority, admission_id)
         authority.pending_deliveries.pop(admission_id)
         adopter = _marker_adopters(authority).get(admission_id)
+        if adopter is not None:
+            _hand_back_delivery_choice(delivery[1], adopter)
         if held is not None and adopter is not None:
             _move_marker(held, adopter)
             adopter._hermes_run_generation = getattr(held, '_hermes_run_generation', None)
@@ -512,7 +541,7 @@ async def deliver_settled(authority, admission_id):
     adapter, event, session_key, response, home = delivery
     delivered = False
     try:
-        with await _execution_scope(authority, home):
+        with await _execution_scope(authority, home), _adapter_turn(adapter, event):
             delivered = await deliver_response(adapter, event, session_key, response)
     except Exception:
         logger.exception('Delivery of settled admission %s failed', admission_id)
@@ -533,15 +562,20 @@ async def deliver_response(adapter, event, session_key, response):
     text, ttl = adapter._unwrap_ephemeral(response)
     if not text:
         return True
+    # A Grok Voice hand-off the voice model already spoke: its text stays out of the channel unless
+    # mirrored, attachments still go (``_process_message_background``'s rule).
+    voice_only = event.voice_reply_consumed and not event.voice_text_mirror
     results = []
     async with prefetched_delivery_scopes(adapter, event):  # its scope binds read no file on the loop
         extracted = await adapter._extract_response_content(text, event, session_key, is_ephemeral_response=ttl > 0)
         metadata = _mark_notify_metadata(_thread_metadata_for_event(event))
-        if extracted.text_content:
+        if extracted.text_content and not voice_only:
             await adapter._send_final_text(event, session_key, extracted.text_content,
                                            metadata, ttl > 0, ttl, results.append)
-        await adapter._deliver_attachments(event, extracted, metadata, anything_sent=bool(results),
+        await adapter._deliver_attachments(event, extracted, metadata, anything_sent=bool(results) or voice_only,
                                            record_delivery=results.append)
+    if voice_only and not results:
+        return True  # the voice delivered it
     return any(getattr(result, 'success', False) for result in results if result is not None)
 
 
@@ -584,9 +618,11 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
         delivered = False
         try:
             response = await adapter._message_handler(event)
-            # The ledgered send releases the marker off the event it sends.
+            # The ledgered send releases the marker off the event it sends, and sends by the
+            # delivery choice the turn handed back to ``event`` (a spoken hand-off stays voice-only).
             _move_marker(event, delivery_event)
             delivery_event._turn_marker_handoff = event._turn_marker_handoff
+            _hand_back_delivery_choice(event, delivery_event)
             delivered = await deliver_response(adapter, delivery_event, session_key, response)
         except Exception as exc:
             if not accepted.done():

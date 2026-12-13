@@ -1,11 +1,12 @@
-import { host } from '@hermes/plugin-sdk'
+import { Codicon, host } from '@hermes/plugin-sdk'
 import { useStore } from '@nanostores/react'
-import { useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { RowButton } from '@/components/ui/row-button'
-import { $lastRoster } from '@/plugins/hermes-bots/data'
+import { $lastRoster, botSelectionKey } from '@/plugins/hermes-bots/data'
 import { botsText, useBots } from '@/plugins/hermes-bots/i18n'
+import { displayRequest, type DisplayThumbnail } from '@/plugins/hermes-bots/screen-connection'
 import { ScreenHero } from '@/plugins/hermes-bots/screen-hero'
 import { openBotScreen } from '@/plugins/hermes-bots/screen-open'
 import {
@@ -173,9 +174,81 @@ export function AgentScreenThumbnail({ bot, onOpened }: { bot: RosterRow; onOpen
   )
 }
 
-/** Live Computer Screen preview for the right-hand Overview pane (HADESK-194). Renders ONLY while
- *  Bot Mode is loaded and this agent's computer screen is turned on and running; clicking opens the
- *  interactive Screen directly inside the right-hand tool panel beside Overview. */
+/** The last screengrab each bot's Overview has shown, keyed by roster identity. A stopped screen
+ *  cannot be grabbed (the gateway answers null), so the picture the pane already had stays up,
+ *  dimmed, as the bot's last seen desktop. Bounded: a long session visits a handful of bots, not
+ *  every bot it ever opened. */
+const lastScreengrabs = new Map<string, string>()
+const LAST_SCREENGRABS = 8
+interface Screengrab {
+  key: string
+  url: null | string
+}
+
+/** Forget every cached frame. Tests and a profile switch call this; the cache is per window. */
+export function resetLastScreengrabs(): void {
+  lastScreengrabs.clear()
+}
+
+function rememberScreengrab(key: string, dataUrl: string) {
+  lastScreengrabs.delete(key)
+  lastScreengrabs.set(key, dataUrl)
+
+  while (lastScreengrabs.size > LAST_SCREENGRABS) {
+    const oldest = lastScreengrabs.keys().next().value
+
+    if (oldest !== undefined) {
+      lastScreengrabs.delete(oldest)
+    } else {
+      break
+    }
+  }
+}
+
+/** The bot's most recent screengrab. A running screen is grabbed once per state change, not on a
+ *  timer: the Overview is a still preview, and the interactive Screen tab beside it is where the
+ *  live desktop belongs. A screen that stops keeps the frame it had. The rendered frame is looked
+ *  up by the CURRENT key, so a bot switch never paints the previous bot's desktop for a frame. */
+function useLastScreengrab(bot: RosterRow, running: boolean): null | string {
+  const key = botSelectionKey(bot)
+  const [grab, setGrab] = useState<Screengrab>(() => ({ key, url: lastScreengrabs.get(key) ?? null }))
+
+  useEffect(() => {
+    const cached = lastScreengrabs.get(key) ?? null
+
+    setGrab(current => (current.key === key && current.url === cached ? current : { key, url: cached }))
+
+    if (!running) {
+      return
+    }
+
+    let cancel = false
+
+    void displayRequest<DisplayThumbnail>(bot, 'display.thumbnail')
+      .then(result => {
+        if (cancel || !result.data_url) {
+          return
+        }
+
+        rememberScreengrab(key, result.data_url)
+        setGrab({ key, url: result.data_url })
+      })
+      .catch(() => {
+        // A frame that cannot be read leaves the last seen picture up, exactly as the tile did.
+      })
+
+    return () => {
+      cancel = true
+    }
+  }, [bot, key, running])
+
+  return grab.key === key ? grab.url : (lastScreengrabs.get(key) ?? null)
+}
+
+/** The still last-screengrab preview for the right-hand Overview pane (HADESK-442): as long as this
+ *  agent has a screen (running or not), the pane shows the last picture it saw and says where the
+ *  screen stands. Clicking the preview, or its heading, opens or focuses `<Bot> · Screen` in the
+ *  right-hand tool panel beside Overview, where the desktop itself is interactive. */
 export function OverviewAgentScreen({ connectionId, profile }: { connectionId: null | string; profile: string }) {
   const botMode = useBotModeLoaded()
 
@@ -183,20 +256,41 @@ export function OverviewAgentScreen({ connectionId, profile }: { connectionId: n
     return null
   }
 
-  return <OverviewAgentScreenLive connectionId={connectionId} profile={profile} />
+  return <OverviewAgentScreenPreview connectionId={connectionId} profile={profile} />
 }
 
-function OverviewAgentScreenLive({ connectionId, profile }: { connectionId: null | string; profile: string }) {
+function OverviewAgentScreenPreview({ connectionId, profile }: { connectionId: null | string; profile: string }) {
   const b = useBots()
   const screen = useAgentScreen(connectionId, profile)
   const running = screen.tone === 'live' || screen.tone === 'human' || screen.tone === 'other'
+  const frame = useLastScreengrab(screen.bot, running)
 
-  if (!running) {
+  // Until the status settles, and for a host with no screen or a backend too old to have one,
+  // there is nothing honest to preview and no Screen tab to open: no section.
+  if (screen.tone === 'unknown' || screen.tone === 'unsupported' || screen.tone === 'unavailable') {
     return null
   }
 
+  const caption = (() => {
+    switch (screen.tone) {
+      case 'live':
+        return b.screen.portalWatching
+      case 'human':
+        return b.screen.portalYouControl
+      case 'other':
+        return b.screen.portalOtherControls
+      case 'off':
+        return b.screen.heroStopped
+      case 'missing':
+        return b.screen.heroNotInstalled
+      default:
+        return b.screen.heroConnecting
+    }
+  })()
+  const dot = running ? screen.tone : 'idle'
+
   return (
-    <section className="portal-overview-section" data-section="screen">
+    <section className="portal-overview-section" data-section="screen" data-tone={screen.tone}>
       <h3 className="portal-overview-section-label">
         <button className="portal-overview-heading-link" onClick={() => void screen.open()} type="button">
           {b.screen.portalTitle}
@@ -206,7 +300,24 @@ function OverviewAgentScreenLive({ connectionId, profile }: { connectionId: null
         </button>
       </h3>
       <div className="portal-overview-screen">
-        <ScreenHero bot={screen.bot} />
+        <button
+          aria-label={`${b.screen.portalTitle}: ${caption}`}
+          className="portal-overview-screen-preview"
+          onClick={() => void screen.open()}
+          type="button"
+        >
+          {frame ? (
+            <img alt="" data-seen={running ? 'live' : 'last'} draggable={false} src={frame} />
+          ) : (
+            <span className="portal-overview-screen-placeholder">
+              <Codicon name={screen.tone === 'missing' ? 'cloud-download' : 'device-desktop'} />
+            </span>
+          )}
+        </button>
+        <p className="portal-overview-screen-caption">
+          <span aria-hidden className="portal-overview-screen-dot" data-status={dot} />
+          <span>{caption}</span>
+        </p>
       </div>
     </section>
   )

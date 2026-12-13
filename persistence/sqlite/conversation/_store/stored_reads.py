@@ -14,9 +14,10 @@ from session_rules.turns import flatten_message_text, project_compaction_message
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite._state.common import _shape_preview
-from persistence.sqlite.conversation._store.compaction_display import not_a_later_tool_copy_sql
+from persistence.sqlite.conversation._store.compaction_display import display_copy_order_sql, not_a_later_tool_copy_sql
 from persistence.sqlite.conversation._store.compression import _compression_tip_on
 from persistence.sqlite.conversation._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
+from persistence.sqlite.conversation._store.core import row_dict
 from persistence.sqlite.conversation._store.messages import (
     _decode_content, _dedupe_display_generations, _display_rows_from_conn, _encode_content, _fetch_conversation_rows,
     _message_column_names, _resume_lineage_ids, _row_to_message_dict, _rows_to_conversation,
@@ -61,7 +62,7 @@ _HANDOFF_SHOWN_BEFORE_SQL = (
     " AND w.display_order < :before AND w.id = (SELECT candidate.id FROM messages AS candidate"
     " WHERE candidate.session_id = :sid AND candidate.display_order = w.display_order"
     " AND (candidate.active = 1 OR candidate.compacted = 1){visible}{later}"
-    " ORDER BY candidate.active DESC, candidate.id DESC LIMIT 1) ORDER BY g.id")
+    " ORDER BY {shown_first} LIMIT 1) ORDER BY g.id")
 
 # The current display slot of the message whose first durable row is :durable: the newest shown copy of
 # its identity (the live one first; a carried tail's copy when the original is removed), else the shown
@@ -96,10 +97,12 @@ def _ids(values: Iterable[str]) -> str:
 
 def display_generations(holder: StoreHolder, session_id: str, lineage_ids: list[str]) -> list[tuple[dict[str, Any], int]]:
     """``[(replay dict with its row id, first durable id), ...]`` of the lineage's display set: the one display
-    dedupe over every segment, keyed by each message's first durable row, a removed original's included."""
+    dedupe over every segment, keyed by each message's first durable row, a removed original's included.
+    The rows are read into dicts first: the dedupe and the decode read ~30 columns of each row by name, a
+    linear scan on a ``sqlite3.Row`` (10-30 ms of a ~4,800-row lineage, more with longer messages)."""
     first_ids: dict[int, int] = {}
-    rows = _dedupe_display_generations(holder, _fetch_conversation_rows(
-        holder, lineage_ids, "", with_session_id=False, with_compacted=True), drop_removed=True, first_ids=first_ids)
+    fetched = _fetch_conversation_rows(holder, lineage_ids, "", with_session_id=False, with_compacted=True)
+    rows = _dedupe_display_generations(holder, [row_dict(row) for row in fetched], drop_removed=True, first_ids=first_ids)
     messages = _rows_to_conversation(holder, rows, session_id=session_id, include_ancestors=True,
                                      repair_alternation=False, include_row_ids=True)
     return [(message, first_ids.get(message["_row_id"], message["_row_id"])) for message in messages]
@@ -195,7 +198,8 @@ def transcript_handoffs_shown_before(holder: StoreHolder, segment: str, before: 
     if not match:
         return []
     sql = _HANDOFF_SHOWN_BEFORE_SQL.format(match=" OR ".join(f"({part})" for part in match), visible=DISPLAY_VISIBLE_SQL,
-                                           later=not_a_later_tool_copy_sql("candidate"))
+                                           later=not_a_later_tool_copy_sql("candidate"),
+                                           shown_first=display_copy_order_sql("candidate"))
     with holder._read_ctx() as conn:
         rows = conn.execute(sql, {"sid": segment, "before": int(before), "uids": json.dumps(uids),
                                   "contents": json.dumps(contents)}).fetchall()

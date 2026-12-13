@@ -16,6 +16,29 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  githubPrLink: {
+    stateMerged: 'مدموج',
+    stateOpen: 'مفتوح',
+    stateDraft: 'مسودة',
+    stateClosed: 'مغلق',
+    branch: 'الفرع',
+    privateRepo: 'مستودع خاص'
+  },
+  linearIssueLink: {
+    stateTriage: 'الفرز',
+    stateBacklog: 'قائمة الانتظار',
+    stateUnstarted: 'للتنفيذ',
+    stateStarted: 'قيد التنفيذ',
+    stateCompleted: 'مكتمل',
+    stateCanceled: 'ملغى',
+    priorityUrgent: 'عاجل',
+    priorityHigh: 'عالية',
+    priorityMedium: 'متوسطة',
+    priorityLow: 'منخفضة',
+    priority: 'الأولوية',
+    assignee: 'المكلّف',
+    labels: 'التصنيفات'
+  },
   simplifiedAgents: simplifiedAgentsCopy['ar'],
   gatewayGroupOpen: {
     opening: 'جارٍ فتح محادثة المجموعة…',
@@ -23,7 +46,16 @@ export const arOverrides = {
     missing: 'لم تعد محادثة المجموعة هذه موجودة.'
   },
 
+  chatAgentChip: {
+    hideAgentName: 'إخفاء اسم الوكيل',
+    showAgentName: 'إظهار اسم الوكيل'
+  },
+
   catalog: {
+    searchCategories: 'البحث في الفئات',
+    noCategoryMatches: (query: string) => `لا توجد فئات تطابق «${query}».`,
+    clearSearch: 'مسح البحث',
+    showAllCategories: (count: number) => `عرض الكل (${count})`,
     add: 'إضافة',
     added: 'تمت الإضافة',
     discover: 'اكتشف',
@@ -34,6 +66,7 @@ export const arOverrides = {
     newest: 'الأحدث',
     recentlyUpdated: 'المحدثة مؤخرًا',
     mostUsed: 'الأكثر استخدامًا',
+    relevance: 'الصلة',
     updateAvailable: 'تحديث',
     updatesAvailable: (count: number) => `التحديثات · ${count}`,
     alphabetical: 'الاسم',
@@ -155,6 +188,15 @@ export const arOverrides = {
   errors: arDiagnostics.errors,
   tips: arChat.tips,
   ui: arCommon.ui,
+  pageDescriptions: {
+    library: 'الصور والملفات والروابط التي أنشأها وكلاؤك أو حفظوها، في مكان واحد.',
+    agent: 'ما يستطيع هذا الوكيل فعله، وما يعرفه، ومتى يعمل من تلقاء نفسه.',
+    providers: 'خدمات الذكاء الاصطناعي التي تعمل عليها وكلاؤك. سجّل الدخول بحساب أو أضف مفتاحًا.',
+    toolsKeys: 'مفاتيح تتيح لوكلائك استخدام أدوات خارجية، مثل البحث على الويب أو الصوت.',
+    mainModel: 'النموذج الذي تبدأ به المحادثات الجديدة، ومدى عمق تفكيره.',
+    behavior: 'كيف يتحدث إليك وكلاؤك وما يعرضونه في المحادثة.',
+    projectsDiscovery: 'حيث يعمل وكلاؤك على هذا الكمبيوتر، والمجلدات التي يفحصها Hermes بحثًا عن المشاريع.'
+  },
   freeTier: {
     offer: {
       heading: 'واصل مع Hermes',

@@ -134,7 +134,7 @@ describe('command palette plugin inventory', () => {
     await act(async () => {
       await loadAgentPlugins(second as GatewayRequest, 'research')
       toggle.resolve({ ok: true, plugin: row('demo', 'disabled') })
-      expect(await pendingToggle).toBe(true)
+      expect(await pendingToggle).toMatchObject({ ok: true, restartRequired: false })
       lookup.resolve({ plugins: [row('search-plugin')] })
     })
 

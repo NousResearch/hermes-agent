@@ -484,7 +484,7 @@ export function CommandCenterView({
                             <span
                               className={cn(
                                 'size-2 shrink-0 rounded-full',
-                                status.gateway_running ? 'bg-emerald-500' : 'bg-amber-500'
+                                status.gateway_running ? 'bg-ds-success' : 'bg-ds-warning'
                               )}
                             />
                             <span className="text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
@@ -591,7 +591,8 @@ interface UsagePanelProps {
   usage: AnalyticsResponse | null
 }
 
-function UsagePanel({ error, loading, onRefresh, period, usage }: UsagePanelProps) {
+/** Today's Usage panel, rendered as-is by the Command Center (classic) and Settings ▸ Usage (redesign). */
+export function UsagePanel({ error, loading, onRefresh, period, usage }: UsagePanelProps) {
   const { t } = useI18n()
   const cc = t.commandCenter
   const daily = useMemo(() => usage?.daily ?? [], [usage])
@@ -650,10 +651,11 @@ function UsagePanel({ error, loading, onRefresh, period, usage }: UsagePanelProp
             {cc.dailyTokens}
           </span>
           <span className="flex items-center gap-3 text-[0.65rem] text-(--ui-text-tertiary)">
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 capitalize">
               <span className="size-2 rounded-[1px] bg-[color:var(--dt-primary)]/60" /> {cc.input}
             </span>
-            <span className="inline-flex items-center gap-1">
+            {/* The output series' chart hue (with its bars below), not a success status. */}
+            <span className="inline-flex items-center gap-1 capitalize">
               <span className="size-2 rounded-[1px] bg-emerald-500/70" /> {cc.output}
             </span>
           </span>

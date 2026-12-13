@@ -225,6 +225,16 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         tool_names=row.get("tool_names"),
         prompt_cache_clock=row.get("prompt_cache_clock"),
         project_id=row.get("project_id"),
+        fork_after_row_id=(
+            fid
+            if isinstance(
+                fid := (config.get("_fork_after_row_id") if "_fork_after_row_id" in config else row.get("fork_after_row_id")),
+                int,
+            )
+            and not isinstance(fid, bool)
+            and fid >= 0
+            else None
+        ),
     )
 
 
@@ -268,6 +278,7 @@ def _list_entry(holder: StoreHolder, row: Mapping[str, Any], *, compact: bool = 
         lineage_ids=_ids(row.get("_lineage_ids") or ()),
         continuation_kind=row.get("continuation_kind"),
         compact=compact,
+        first_branch_message=row.get("first_branch_message") or None,
     )
 
 
@@ -888,6 +899,7 @@ class SQLiteSessionRepository:
         window: SessionWindow = SessionWindow(limit=20),
         *,
         compact_rows: bool = False,
+        include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
         holder = self._store.holder()
         with refusals(holder):
@@ -901,8 +913,17 @@ class SQLiteSessionRepository:
                 compact_rows=compact_rows, include_pinned=query.include_pinned, session_key=query.session_key,
                 include_hidden=query.include_hidden, include_subagents=query.include_subagents,
                 local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
+                include_preview=include_preview,
             )
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
+
+    def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        from persistence.sqlite.conversation._store.sessions import session_previews_batch
+
+        holder = self._store.holder()
+        with refusals(holder):
+            raw = session_previews_batch(holder, [str(sid) for sid in session_ids])
+        return {SessionId(sid): preview for sid, preview in raw.items()}
 
     def search_sessions(
         self,

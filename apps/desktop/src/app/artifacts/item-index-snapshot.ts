@@ -7,9 +7,11 @@
  * snapshot of another version, or one that does not parse, is discarded whole; a malformed chat or
  * record is dropped on its own.
  */
-import type { ArtifactKind, ArtifactRecord } from './artifact-utils'
+import { artifactIdentity, type ArtifactKind, type ArtifactRecord } from './artifact-utils'
 
-export const ITEM_INDEX_VERSION = 1
+/** v2: only what the agent made is indexed (#164214); a v1 snapshot holds read paths, so it is
+ *  discarded once and rebuilt. */
+export const ITEM_INDEX_VERSION = 2
 
 /** Most chats one owner's snapshot keeps: the Library's 30-chat window plus chats the items panel
  *  indexed on demand or that streamed in this window. */
@@ -107,7 +109,7 @@ function decodeItem(raw: unknown, chat: { profile: string; sessionId: string; ti
   }
 
   return {
-    id: `${chat.sessionId}:${item.v}`,
+    id: `${chat.sessionId}:${artifactIdentity(item.v)}`,
     kind: item.k as ArtifactKind,
     value: item.v,
     href: item.h,

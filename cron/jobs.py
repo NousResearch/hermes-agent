@@ -113,6 +113,12 @@ _fire_fence_lock_state = threading.local()
 _JOBS_LOCK_TIMEOUT_SECONDS = 30.0
 OUTPUT_DIR = CRON_DIR / "output"
 ONESHOT_GRACE_SECONDS = 120
+# Set by ``pause_job(skip_missed=True)`` (a transfer's paused copy), cleared when the job runs
+# again: its first resume starts at the next future occurrence, never an overdue one.
+SKIP_MISSED_ON_RESUME = "skip_missed_on_resume"
+# When that first resume happened: the stale-error re-arm counts from it, so an old failed run on
+# the other computer does not fire the copy before its next scheduled time.
+SKIP_MISSED_RESUMED_AT = "skip_missed_resumed_at"
 
 
 @dataclass(frozen=True)
@@ -779,10 +785,11 @@ def _interval_schedule(minutes: int) -> dict[str, Any]:
     return {"kind": "interval", "minutes": minutes, "display": f"every {minutes}m"}
 
 
-def parse_schedule(schedule: str) -> dict[str, Any]:
+def parse_schedule(schedule: str, *, timezone: Any = None) -> dict[str, Any]:
     """Parse a schedule string into ``{"kind": "once"|"interval"|"cron", ...}`` with ``run_at`` /
     ``minutes`` / ``expr``. "30m" and "every 30m" are recurring intervals; "every monday 9am" and
-    "0 9 * * *" are cron; an ISO timestamp is once."""
+    "0 9 * * *" are cron; an ISO timestamp is once — offset-less, it is the wall clock of the job's
+    pinned *timezone* (record or zone name, as for ``compute_next_run``), else the profile's."""
     schedule = schedule.strip()
     original = schedule
     schedule_lower = schedule.lower()
@@ -812,15 +819,15 @@ def parse_schedule(schedule: str) -> dict[str, Any]:
     if 'T' in schedule or re.match(r'^\d{4}-\d{2}-\d{2}', schedule):
         try:
             dt = datetime.fromisoformat(schedule)
-            # Naive timestamps become aware in the CONFIGURED Hermes timezone (not server-local):
-            # the due-check compares against hermes_time.now().
+            # Naive timestamps become aware in the job's pinned zone, else the CONFIGURED Hermes
+            # timezone (not server-local): the due-check compares against hermes_time.now().
             # Make naive timestamps timezone-aware at parse time so the stored value doesn't depend on the
             # system timezone matching at check time. UTC) while now() runs in Asia/Kolkata, the stored
             # instant would land hours off from the user's wall-clock intent — far enough that one-shots
             # never become due and recurring jobs fire at the wrong time. Using the configured zone makes
             # "20:07" mean 20:07 on the same clock the scheduler checks against (#51021).
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=_hermes_now().tzinfo)
+                dt = dt.replace(tzinfo=jobs_time.zone_for_job(timezone) or _hermes_now().tzinfo)
             return {
                 "kind": "once",
                 "run_at": dt.isoformat(),
@@ -985,7 +992,8 @@ def _job_is_stale_error_recurring(
     """True when a recurring job (caller-checked) is wedged in a stale persisted error state:
     ``last_status == "error"``, not running in this process (never re-arm a live run underneath
     itself), and ``last_run_at`` older than ``cadence + grace`` (a job merely erroring-and-retrying
-    on schedule stays fresh and is not flagged).
+    on schedule stays fresh and is not flagged). A transfer's copy counts from its first resume
+    when that is later (``SKIP_MISSED_RESUMED_AT``): its old run happened on another computer.
 
     Condition (all must hold): * it has NOT successfully re-fired within its natural cadence — its
     ``last_run_at`` is older than ``cadence + grace``, so this is not a normal transient-error retry that
@@ -1007,6 +1015,10 @@ def _job_is_stale_error_recurring(
     last_run_dt = _parse_aware(last_run) if last_run else None
     if last_run_dt is None:
         return False
+    resumed = job.get(SKIP_MISSED_RESUMED_AT)
+    resumed_dt = _parse_aware(resumed) if resumed else None
+    if resumed_dt is not None and _instant_after(resumed_dt, last_run_dt):
+        last_run_dt = resumed_dt
     age_seconds = _elapsed_seconds(now, last_run_dt)
     if age_seconds < 0:
         return False
@@ -1650,6 +1662,7 @@ def _complete_job_record(job: dict[str, Any]) -> None:
 def _activate_job_record(job: dict[str, Any]) -> None:
     """Clear pause markers in place so *job* is runnable again."""
     job.update(enabled=True, state="scheduled", paused_at=None, paused_reason=None)
+    job.pop(SKIP_MISSED_ON_RESUME, None)
 
 
 def _normalize_workdir(workdir: Optional[str]) -> Optional[str]:
@@ -1814,7 +1827,7 @@ def create_job(
         raise ValueError("paused_reason must be a string.")
     if paused_reason is not None and not paused:
         raise ValueError("paused_reason requires paused=True.")
-    parsed_schedule = parse_schedule(schedule)
+    parsed_schedule = parse_schedule(schedule, timezone=jobs_time.normalize_timezone(timezone))
     # Normalize repeat: treat 0 or negative values as None (infinite). String forms
     # ('forever'/'once'/numeric) coerce via normalize_repeat_value — the shared chokepoint with update paths
     # (#66824/#64520/#7142/#71987/#95706).
@@ -2026,7 +2039,8 @@ def _rederive_repeat_for_schedule_change(
         return
     new_schedule = updates["schedule"]
     if isinstance(new_schedule, str):
-        new_schedule = parse_schedule(new_schedule)
+        new_schedule = parse_schedule(
+            new_schedule, timezone=updates.get("timezone", job.get("timezone")))
         updates["schedule"] = new_schedule
     old_kind = (job.get("schedule") or {}).get("kind")
     new_kind = new_schedule.get("kind")
@@ -2048,7 +2062,7 @@ def _apply_schedule_update(updated: dict[str, Any], updates: dict[str, Any], job
     """Parse a string schedule, refresh ``schedule_display`` and (unless paused) ``next_run_at``."""
     updated_schedule = updated["schedule"]
     if isinstance(updated_schedule, str):
-        updated_schedule = parse_schedule(updated_schedule)
+        updated_schedule = parse_schedule(updated_schedule, timezone=updated)
         updated["schedule"] = updated_schedule
     updated["schedule_display"] = updates.get(
         "schedule_display", updated_schedule.get("display", updated.get("schedule_display")))
@@ -2131,8 +2145,12 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
     return _with_job(job_id, apply)
 
 
-def pause_job(job_id: str, reason: Optional[str] = None) -> Optional[dict[str, Any]]:
+def pause_job(job_id: str, reason: Optional[str] = None, *,
+              skip_missed: bool = False) -> Optional[dict[str, Any]]:
     """Pause a job without deleting it. Accepts a job ID or name.
+
+    ``skip_missed`` (a transfer's copy, whose occurrences belong to the computer it came from):
+    the first resume starts at the next future occurrence instead of keeping an overdue one.
 
     A job that has finished has nothing to pause. Saying so here keeps the caller from the
     terminal-activation guard in ``update_job``, whose message is about resuming and which a
@@ -2150,6 +2168,7 @@ def pause_job(job_id: str, reason: Optional[str] = None) -> Optional[dict[str, A
         "state": "paused",
         "paused_at": _hermes_now().isoformat(),
         "paused_reason": reason,
+        **({SKIP_MISSED_ON_RESUME: True} if skip_missed else {}),
     })
 
 
@@ -2167,8 +2186,10 @@ def resume_job(job_id: str) -> Optional[dict[str, Any]]:
         return None
     stored_next = job.get("next_run_at")
     stored_dt = _parse_aware(stored_next) if stored_next else None
+    skip_missed = bool(job.get(SKIP_MISSED_ON_RESUME))
     if (
         job["schedule"].get("kind") in {"cron", "interval"}
+        and not skip_missed
         and stored_dt is not None
         and _instant_at_or_before(stored_dt, _hermes_now())
     ):
@@ -2179,17 +2200,21 @@ def resume_job(job_id: str) -> Optional[dict[str, Any]]:
             job.get("name", job["id"]), stored_next)
     else:
         next_run_at = compute_next_run(job["schedule"], timezone=job.get("timezone"))
-    if next_run_at is None and job["schedule"].get("kind") == "once":
+    next_dt = _parse_aware(next_run_at) if next_run_at else None
+    if job["schedule"].get("kind") == "once" and (next_run_at is None or (
+            skip_missed and next_dt is not None and _instant_at_or_before(next_dt, _hermes_now()))):
         run_at = job["schedule"].get("run_at", "unknown")
         raise ValueError(
             f"Cannot resume: one-shot time {run_at} is in the past "
-            f"(grace window: {ONESHOT_GRACE_SECONDS}s) and will never fire.")
+            f"(grace window: {0 if skip_missed else ONESHOT_GRACE_SECONDS}s) and will never fire.")
     return update_job(job["id"], {
         "enabled": True,
         "state": "scheduled",
         "paused_at": None,
         "paused_reason": None,
         "next_run_at": next_run_at,
+        **({SKIP_MISSED_ON_RESUME: None, SKIP_MISSED_RESUMED_AT: _hermes_now().isoformat()}
+           if skip_missed else {}),
     })
 
 
@@ -2216,6 +2241,7 @@ def trigger_job(job_id: str, extra_prompt: Optional[str] = None) -> Optional[dic
         # overwritten slot comes back at claim time (an extra fire, cron/extra_fire.py).
         "manual_run_at": manual_run_at, extra_fire.RESTORE_KEY: extra_fire.restore_target(job),
         "manual_run_prompt": (extra_prompt or None),
+        **({SKIP_MISSED_ON_RESUME: None} if job.get(SKIP_MISSED_ON_RESUME) else {}),
     })
 
 
@@ -2245,7 +2271,7 @@ def rearm_oneshot(job_id: str, run_at: Any) -> Optional[dict[str, Any]]:
         return None
     if isinstance(run_at, datetime):
         run_at = run_at.isoformat()
-    parsed_schedule = parse_schedule(str(run_at))
+    parsed_schedule = parse_schedule(str(run_at), timezone=job_ref)
     if parsed_schedule.get("kind") != "once":
         raise ValueError(_REARM_RECURRING_ERROR)
     next_run_at = compute_next_run(parsed_schedule, timezone=job_ref.get("timezone"))
@@ -2391,12 +2417,12 @@ def _record_run_outcome(
         # (scheduler._failure_streak_nudge).
         job["failure_streak"] = int(job.get("failure_streak") or 0) + 1
         # Sticky last-failure stamp (#118354): the next success resets last_status and
-        # failure_streak, which erases the only job-level trace that a run ever failed —
-        # a monitor sampling jobs.json then sees a permanently green job. last_failure
-        # survives success (latest failure wins); the recency window is the consumer's
-        # call. Delivery failures keep their own sticky last_delivery_error.
+        # failure_streak, erasing the only job-level trace that a run ever failed, so a monitor
+        # sampling jobs.json sees a permanently green job. last_failure survives success (latest
+        # failure wins); the recency window is the consumer's call.
         job["last_failure"] = {"at": now, "detail": jobs_error_text.sanitize_persisted_error(error) or (status or "run failed")}
-    job["last_delivery_error"] = jobs_error_text.sanitize_persisted_error(delivery_error)
+    if delivery_failed or not (silent or status == "delivery_queued"):  # no send finished yet
+        job["last_delivery_error"] = jobs_error_text.sanitize_persisted_error(delivery_error)
     # Clear both claims: the run is over, so the job is claimable again.
     job["fire_claim"] = None
     job.pop("pending_slot", None)

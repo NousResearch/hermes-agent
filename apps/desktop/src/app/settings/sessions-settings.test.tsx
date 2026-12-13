@@ -78,6 +78,108 @@ describe('SessionsSettings unarchive', () => {
     expect($messagingSessions.get()[0]?.archived).toBe(false)
     expect($sessions.get()).toEqual([])
   })
+
+  it('routes archived restore for a remote-only profile to its owning connectionId, not local', async () => {
+    listEveryArchivedSession.mockResolvedValue([
+      {
+        ...archivedMatrixSession,
+        connection_id: 'remote-b',
+        id: 'remote-archived-1',
+        profile: 'agent-a',
+        source: 'desktop',
+        title: 'Remote archived chat'
+      }
+    ])
+
+    render(<SessionsSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))
+    const button = await screen.findByRole('button', { name: en.settings.sessions.unarchive })
+
+    await act(async () => fireEvent.click(button))
+
+    await waitFor(() =>
+      expect(setSessionArchived).toHaveBeenCalledWith('remote-archived-1', false, {
+        connectionId: 'remote-b',
+        profile: 'agent-a'
+      })
+    )
+  })
+
+  it('removes only the restored owner copy when two gateways share an archived session id', async () => {
+    listEveryArchivedSession.mockResolvedValue([
+      {
+        ...archivedMatrixSession,
+        connection_id: 'local',
+        id: 'shared-arch-1',
+        profile: 'default',
+        source: 'desktop',
+        title: 'Local archived copy'
+      },
+      {
+        ...archivedMatrixSession,
+        connection_id: 'remote-b',
+        id: 'shared-arch-1',
+        profile: 'agent-a',
+        source: 'desktop',
+        title: 'Remote archived copy'
+      }
+    ])
+
+    render(<SessionsSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))
+    const buttons = await screen.findAllByRole('button', { name: en.settings.sessions.unarchive })
+    expect(buttons).toHaveLength(2)
+
+    await act(async () => fireEvent.click(buttons[1]!))
+
+    await waitFor(() =>
+      expect(setSessionArchived).toHaveBeenCalledWith('shared-arch-1', false, {
+        connectionId: 'remote-b',
+        profile: 'agent-a'
+      })
+    )
+    expect(screen.queryByText('Remote archived copy')).toBeNull()
+    expect(screen.getByText('Local archived copy')).toBeTruthy()
+  })
+})
+
+describe('SessionsSettings archive load', () => {
+  it('reads the archive only when View archive opens it, and keeps the page up meanwhile', async () => {
+    let resolveRows: (rows: SessionInfo[]) => void = () => undefined
+    listEveryArchivedSession.mockReset().mockReturnValue(new Promise(resolve => (resolveRows = resolve)))
+    const copy = settingsPagesCopy('en').archiveChats
+
+    render(<SessionsSettings />)
+    const view = await screen.findByRole('button', { name: copy.view })
+
+    expect(listEveryArchivedSession).not.toHaveBeenCalled()
+
+    fireEvent.click(view)
+
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: copy.hide })).toBeTruthy()
+
+    await act(async () => resolveRows([archivedMatrixSession]))
+
+    expect(await screen.findByText('archived room')).toBeTruthy()
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a read that Hide interrupted, so the next View shows its rows without reading again', async () => {
+    let resolveRows: (rows: SessionInfo[]) => void = () => undefined
+    listEveryArchivedSession.mockReset().mockReturnValue(new Promise(resolve => (resolveRows = resolve)))
+    const copy = settingsPagesCopy('en').archiveChats
+
+    render(<SessionsSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: copy.view }))
+    fireEvent.click(screen.getByRole('button', { name: copy.hide }))
+
+    await act(async () => resolveRows([archivedMatrixSession]))
+    fireEvent.click(screen.getByRole('button', { name: copy.view }))
+
+    expect(await screen.findByText('archived room')).toBeTruthy()
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('SessionsSettings archive deep link', () => {

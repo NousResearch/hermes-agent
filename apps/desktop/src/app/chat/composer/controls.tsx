@@ -31,6 +31,7 @@ import { StartVoiceButton } from './start-voice-button'
 import type { ChatBarState, VoiceStatus } from './types'
 import { VoiceFan } from './voice-fan'
 import { VoiceMenu } from './voice-menu'
+import { VoiceSpeechFailureNotice } from './voice-speech-failure-notice'
 import { ComposerWorkspaceControls } from './workspace-controls'
 // Re-exported: `context-menu.tsx` and other row neighbours have always reached
 // for these here, and the row is where they read as belonging.
@@ -465,6 +466,7 @@ function ConversationPill({
     >
       {/* Keep the ear visible during voice chat — shown paused, since the
           conversation holds the mic (the one time wake must not listen). */}
+      <VoiceSpeechFailureNotice className="max-w-64" />
       <WakeWordButton disabled={disabled} pausedForVoice />
       <Tip label={muted ? c.unmuteMic : c.muteMic} placement="control">
         <Button

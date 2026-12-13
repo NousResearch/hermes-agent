@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from session_rules.turns import user_originated_turn_view
+from session_rules.turns import STEER_DISPLAY_KIND, user_originated_turn_view
 
 
 def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> int:
@@ -30,6 +30,10 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> in
     for i in range(len(messages) - 1, -1, -1):
         msg = messages[i]
         if not (isinstance(msg, dict) and msg.get("role") == "user"):
+            continue
+        # A /steer row is delivered inside a turn, after its tool results, so it started
+        # none: a result suffix cut at it drops the turn's earlier rows.
+        if msg.get("display_kind") == STEER_DISPLAY_KIND:
             continue
         # Typed synthetic current events keep their persistence anchor when raw
         # content is unchanged; not eligible for the human-only fallback below.

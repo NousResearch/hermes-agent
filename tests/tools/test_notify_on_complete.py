@@ -354,6 +354,7 @@ def _silent_bg_harness(monkeypatch, tmp_path):
             id="proc_silent_test",
             pid=4242,
             notify_on_complete=False,
+            _finish_claimed=False,
             watcher_platform="",
             watcher_chat_id="",
             watcher_user_id="",

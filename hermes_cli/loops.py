@@ -3,7 +3,7 @@
 A loop stops when the agent ends a wakeup reply with ``LOOP_COMPLETE`` on its own line, when
 ``--times N`` ticks have fired, when the ``--until`` judge rules the condition met, or when the
 ``loops.max_ticks`` backstop pauses it. State lives in the session store's ``state_meta`` (same contract as
-``hermes_cli/goals.py``); CLI, gateway, and TUI all drive it through :class:`LoopManager`.
+``hermes_cli/goals/``); CLI, gateway, and TUI all drive it through :class:`LoopManager`.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import logging
 import re
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from hermes_cli.heartbeat import interval_seconds as heartbeat_interval_seconds
 from session_rules.automation import LoopState as _StoredLoopState
@@ -217,7 +217,7 @@ def _get_session_db() -> Optional[Any]:
     write (the /goal bug class, #88965).
     """
     try:
-        from hermes_cli.goals import _get_session_db as _goals_db
+        from hermes_cli.goals.manager import _get_session_db as _goals_db
     except Exception as exc:  # pragma: no cover
         logger.debug("LoopManager: store bootstrap failed (%s)", exc)
         return None
@@ -236,7 +236,7 @@ def _db_op(label: str, fn, default=None):
 def _parse_state(raw: str, session_id: str = "") -> Optional[LoopState]:
     """``LoopState`` from stored JSON; None (warning when *session_id* given) on corrupt data."""
     try:
-        return LoopState.from_json(raw)
+        return cast(LoopState, LoopState.from_json(raw))
     except Exception as exc:
         if session_id:
             logger.warning("LoopManager: could not parse stored loop for %s: %s", session_id, exc)
@@ -263,7 +263,7 @@ def save_loop(session_id: str, state: LoopState) -> None:
         return
     db = _get_session_db()
     if db is None:
-        from hermes_cli.goals import _warn_dropped_write
+        from hermes_cli.goals.manager import _warn_dropped_write
 
         _warn_dropped_write("LoopManager", "loop", session_id)
         return
@@ -385,9 +385,11 @@ class LoopManager:
         return self._state is not None and self._state.status in {"active", "paused"}
 
     def _save(self) -> LoopState:
-        save_loop(self.session_id, self._state)
-        self._raw = self._state.to_json()
-        return self._state
+        state = self._state
+        assert state is not None
+        save_loop(self.session_id, state)
+        self._raw = state.to_json()
+        return state
 
     def _save_claimed(self) -> bool:
         """Compare-and-set write for the tick lifecycle (fire, complete, abandon): it lands only while the
@@ -544,6 +546,8 @@ class LoopManager:
     def _stop(self, status: str, reason: str, message: str) -> dict[str, Any]:
         """Persist a terminal (``done``) or recoverable (``paused``) stop and build the result."""
         s = self._state
+        if s is None:
+            return self._claim_lost()
         s.status = status
         if status == "done":
             s.last_stop_reason = reason
@@ -587,8 +591,8 @@ class LoopManager:
             if verdict == "done":
                 return self._stop("done", f"stop condition met: {reason}",
                                   f"✓ Loop finished after {ticks} — {reason}")
-            if verdict == "blocked":
-                # Unachievable stop condition: pause so the user can re-scope, don't spin.
+            if verdict in ("blocked", "needs_user"):
+                # Unachievable (or user-gated) stop condition: pause so the user can re-scope, don't spin.
                 why = f"stop condition judged unachievable: {reason}"
                 return self._stop("paused", why,
                                   f"⏸ Loop paused — {why}. /loop resume to keep going, /loop stop to end it.")

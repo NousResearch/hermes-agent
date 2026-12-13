@@ -1,8 +1,10 @@
 import { useStore } from '@nanostores/react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { approvalOwnerOf, useActiveRouteConnectionId, useApprovalOwnerRequester } from '@/app/shell/approval-owner'
 import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,9 +21,16 @@ import { useI18n } from '@/i18n'
 import { selectDesktopPaths } from '@/lib/desktop-fs'
 import { displayPath, pathLeaf } from '@/lib/display-path'
 import { AlertTriangle, Check, ChevronDown, FolderOpen, Pencil, Plus, Shield, ShieldOff } from '@/lib/icons'
+import { isSamePath } from '@/lib/path-compare'
 import { cn } from '@/lib/utils'
-import { requestGatewayForActiveRoute } from '@/store/active-route-request'
-import { $approvalModes, type ApprovalMode, setApprovalModeForProfile } from '@/store/approval-mode'
+import {
+  $approvalModes,
+  type ApprovalMode,
+  approvalModeIn,
+  approvalModeRead,
+  type ApprovalOwner,
+  setApprovalModeForOwner
+} from '@/store/approval-mode'
 import { copyFilePath } from '@/store/file-actions'
 import { revealFileInTree } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -34,9 +43,13 @@ import {
   projectNameForCwd,
   projectRootCwd,
   refreshProjectTree,
+  requestStartHomeSession,
+  scanAndRecordRepos,
   setActiveProject
 } from '@/store/projects'
 import { $currentCwd, $gatewayState } from '@/store/session'
+
+import { useComposerScope } from './scope'
 
 const PILL = cn(
   'h-(--composer-control-size) min-w-0 shrink gap-1 rounded-md px-2 text-xs font-normal',
@@ -95,19 +108,23 @@ export function ComposerProjectPill({
   const projects = useStore($projectTree)
   const [open, setOpen] = useState(false)
 
+  useEffect(() => {
+    if (disabled) {
+      setOpen(false)
+    }
+  }, [disabled])
+
   const effectiveCwd = (cwdProp || viewCwd || globalCwd || '').trim()
 
-  if (!effectiveCwd) {
-    return null
-  }
-
-  const projectName = projectNameForCwd(effectiveCwd)
+  const isHome = !effectiveCwd
+  const projectName = isHome ? '' : projectNameForCwd(effectiveCwd)
   const activeProjectId = projectIdForCwd(effectiveCwd)
   const activeProject = activeProjectId ? projects.find(project => project.id === activeProjectId) : undefined
-  const label = projectName || pathLeaf(effectiveCwd)
-  const fullPath = displayPath(effectiveCwd)
+  const label = isHome ? t.sidebar.projects.home : projectName || pathLeaf(effectiveCwd)
+  const fullPath = isHome ? t.sidebar.projects.home : displayPath(effectiveCwd)
 
   const pickableProjects = projects
+    .filter(project => !project.isNoProject)
     .map(project => ({ cwd: projectRootCwd(project), project }))
     .filter(entry => Boolean(entry.cwd))
 
@@ -115,7 +132,7 @@ export function ComposerProjectPill({
     setOpen(next)
 
     if (next && projects.length === 0) {
-      void refreshProjectTree()
+      void refreshProjectTree().finally(() => void scanAndRecordRepos())
     }
 
     if (!next) {
@@ -129,7 +146,7 @@ export function ComposerProjectPill({
     }
 
     const [dir] = await selectDesktopPaths({
-      defaultPath: effectiveCwd,
+      defaultPath: effectiveCwd || undefined,
       directories: true,
       multiple: false,
       title: t.rightSidebar.changeCwdTitle
@@ -152,7 +169,11 @@ export function ComposerProjectPill({
             type="button"
             variant="ghost"
           >
-            <FolderOpen className="size-3 shrink-0 opacity-70" />
+            {isHome ? (
+              <Codicon className="shrink-0 opacity-70" name="home" size="0.75rem" />
+            ) : (
+              <FolderOpen className="size-3 shrink-0 opacity-70" />
+            )}
             <span className="truncate">{label}</span>
             <ChevronDown className="size-2.5 shrink-0 opacity-50" />
           </Button>
@@ -163,18 +184,37 @@ export function ComposerProjectPill({
           {fullPath}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        <DropdownMenuItem
+          disabled={busy}
+          onSelect={() => {
+            if (!isHome) {
+              requestStartHomeSession({ openTab: true })
+            }
+          }}
+        >
+          <Codicon className="shrink-0 opacity-70" name="home" size="0.875rem" />
+          <span className="min-w-0 flex-1 truncate">{t.sidebar.projects.home}</span>
+          {isHome && <Check className="size-3.5 shrink-0 opacity-80" />}
+        </DropdownMenuItem>
         {onChangeCwd && pickableProjects.length > 0 && (
           <>
             {pickableProjects.slice(0, 8).map(({ cwd: projectCwd, project }) => {
-              const isCurrent = project.id === activeProjectId
+              const isCurrent = !isHome && project.id === activeProjectId
+              // A worktree or subfolder chat belongs to the project without
+              // sitting at its root, so picking the project still moves it.
+              const atProjectRoot = !isHome && isSamePath(projectCwd, effectiveCwd)
 
               return (
                 <DropdownMenuItem
                   disabled={busy}
                   key={project.id}
                   onSelect={() => {
+                    if (atProjectRoot) {
+                      return
+                    }
+
                     if (!project.isAuto) {
-                      void setActiveProject(project.id)
+                      void setActiveProject(project.id).catch(() => undefined)
                     }
 
                     void onChangeCwd(projectCwd, sessionId ?? undefined)
@@ -216,15 +256,39 @@ export function ComposerProjectPill({
           </>
         )}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => void copyFilePath(effectiveCwd)}>
+        <DropdownMenuItem disabled={isHome} onSelect={() => void copyFilePath(effectiveCwd)}>
           <span>{t.fileMenu.copyPath}</span>
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => revealFileInTree(effectiveCwd)}>
+        <DropdownMenuItem disabled={isHome} onSelect={() => revealFileInTree(effectiveCwd)}>
           <span>{t.fileMenu.revealInSidebar}</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )
+}
+
+/** The agent a composer's approval pill describes and writes: the composer scope's owner (a
+ *  tile's agent, or the main chat's owner when it is not the window's active agent), else
+ *  `profile` on the active connection. A bare profile name would read whichever gateway's
+ *  same-named agent was cached (#166589). */
+export function useComposerApprovalOwner(profile?: null | string): ApprovalOwner {
+  const scope = useComposerScope()
+  const activeConnectionId = useActiveRouteConnectionId()
+  const activeProfile = useStore($activeGatewayProfile)
+
+  return scope.profile
+    ? approvalOwnerOf(scope.connectionId, scope.profile, activeConnectionId, activeProfile)
+    : approvalOwnerOf(null, profile, activeConnectionId, activeProfile)
+}
+
+/** The composer's read of its agent's approval mode, or null while unread: never read yet, or
+ *  dropped because that agent's gateway went away. A safety indicator never shows a mode it has
+ *  not read, so callers label null as Unknown rather than as Smart. */
+export function useComposerApprovalMode(profile?: null | string): { mode: ApprovalMode | null; owner: ApprovalOwner } {
+  const owner = useComposerApprovalOwner(profile)
+  const modes = useStore($approvalModes)
+
+  return { mode: approvalModeRead(modes, owner) ? approvalModeIn(modes, owner) : null, owner }
 }
 
 export function ComposerApprovalPill({
@@ -240,13 +304,16 @@ export function ComposerApprovalPill({
 }) {
   const { t } = useI18n()
   const copy = t.shell.approvalMode
-  const activeProfile = useStore($activeGatewayProfile)
   const gatewayState = useStore($gatewayState)
-  const modes = useStore($approvalModes)
+  const { mode, owner } = useComposerApprovalMode(profile)
+  const requestGateway = useApprovalOwnerRequester(owner)
   const [open, setOpen] = useState(false)
 
-  const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
-  const mode: ApprovalMode = modes[targetProfile] ?? 'smart'
+  useEffect(() => {
+    if (disabled) {
+      setOpen(false)
+    }
+  }, [disabled])
 
   const labels = useMemo<Record<ApprovalMode, string>>(
     () => ({ manual: copy.manual, smart: copy.smart, off: copy.off }),
@@ -270,7 +337,7 @@ export function ComposerApprovalPill({
     }
   }
 
-  const label = labels[mode]
+  const label = mode ? labels[mode] : copy.unread
   const title = `${copy.title}: ${label}`
   const shownLabel = triggerLabel ?? label
 
@@ -292,7 +359,7 @@ export function ComposerApprovalPill({
             ) : mode === 'off' ? (
               <ShieldOff className="size-3 shrink-0" />
             ) : (
-              <Shield className="size-3 shrink-0 opacity-70" />
+              <Shield className={cn('size-3 shrink-0', mode ? 'opacity-70' : 'opacity-40')} />
             )}
             <span>{shownLabel}</span>
             <ChevronDown className="size-2.5 shrink-0 opacity-50" />
@@ -301,16 +368,17 @@ export function ComposerApprovalPill({
       </Tip>
       <DropdownMenuContent align="start" className="w-72 p-1" side="top" sideOffset={8}>
         <DropdownMenuLabel>{copy.title}</DropdownMenuLabel>
+        {!mode && (
+          <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
+            {copy.unreadDescription}
+          </DropdownMenuLabel>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup
           onValueChange={value => {
-            void setApprovalModeForProfile(
-              (method, params) => requestGatewayForActiveRoute(targetProfile, method, params),
-              targetProfile,
-              value as ApprovalMode
-            ).catch(() => undefined)
+            void setApprovalModeForOwner(requestGateway, owner, value as ApprovalMode).catch(() => undefined)
           }}
-          value={mode}
+          value={mode ?? ''}
         >
           {(['manual', 'smart', 'off'] as const).map(value => (
             <DropdownMenuRadioItem className="items-start gap-2" key={value} value={value}>

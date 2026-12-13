@@ -46,7 +46,9 @@ _RECURRENT_STATE_PER_LAYER = 4 << 20
 # architectures whose attention scores the whole window each microbatch. qwen4exp's QSA indexer:
 # measured on b11370 with the router's unified KV (every slot sees the full window), device plus
 # host buffers, target and MTP head contexts alike (39.5 + 6.1 B; 5.9 GiB per context at 256K and
-# -ub 512, ~23 GiB at -ub 2048).
+# -ub 512, ~23 GiB at -ub 2048). The buffers follow the model's graph and the engine build (b12969
+# reserved a third of this for Qwen4-35B-A3B), so this is the price of a model nobody measured; a
+# catalog entry carries its own (ModelProfile.measured_window_compute).
 _WINDOW_COMPUTE_BYTES = {"qwen4exp": 46}
 
 
@@ -85,6 +87,9 @@ class ModelProfile:
     # Compute-buffer bytes per window token at the launch posture (plan_launch sets it from
     # window_compute_bytes, the microbatch and the context count); zero prices none.
     window_compute_per_token: int = 0
+    # Window-scaled compute bytes per microbatch token and context that the engine reserved for
+    # this model, from its catalog entry; zero takes the architecture's price.
+    measured_window_compute: int = 0
     # One copy of one sequence's recurrent state, exact from the SSM shape (0 = unknown). The
     # window price keeps its per-layer allowance; this prices the extra copies speculative
     # decoding keeps.
@@ -96,7 +101,7 @@ class ModelProfile:
 
     @property
     def window_compute_bytes(self) -> int:
-        return _WINDOW_COMPUTE_BYTES.get(self.architecture, 0)
+        return self.measured_window_compute or _WINDOW_COMPUTE_BYTES.get(self.architecture, 0)
 
     @property
     def per_token_kv_f16(self) -> int:
@@ -125,6 +130,8 @@ class HardwareBudget:
     # except integrated GPUs (b11370 #28160); Hermes passes --lazy-mode on to NVIDIA's, so only
     # AMD/Intel integrated GPUs load them up front.
     lazy_reads: bool = True
+    # The CPU engine runs the model, so decode speed follows the host processor.
+    cpu_engine: bool = False
     # Windows unified memory, live budgets only: commit the server may take for the models and
     # their prompt caches. Windows charges every GPU allocation to commit (RAM it can see plus
     # the page file), so this is the real ceiling there. None everywhere else.

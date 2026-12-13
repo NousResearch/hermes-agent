@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
@@ -16,7 +17,7 @@ import {
 } from './desktop-metrics'
 import { immediateMetricsLocks, setMetricsGate, settleMetrics, storedMetricsAggregate } from './desktop-metrics-test-locks'
 import { captureIaRecorder, recordIaAction } from './ia-metrics'
-import { IA_ACTION_IDS } from './ia-metrics-contract'
+import { IA_ACTION_IDS, themeModePick } from './ia-metrics-contract'
 import { $shellChoice } from './shell-variant'
 
 // Aggregate writes land after a short coordination phase: settle before reading.
@@ -158,6 +159,20 @@ it.each([
       actions: [{ action: 'ia.pin.pinned', count: 1, via: 'state' }]
     })]
   ])
+})
+
+it('maps every color-mode pick, including Auto, onto its published counter', () => {
+  expect(themeModePick('system')).toBe('ia.theme_pick.mode_auto')
+  expect(themeModePick('light')).toBe('ia.theme_pick.mode_light')
+  expect(themeModePick('dark')).toBe('ia.theme_pick.mode_dark')
+  expect(themeModePick('sepia')).toBeNull()
+  // Re-picking the mode already on screen (the Settings segment fires onChange) emits nothing.
+  expect(themeModePick('dark', 'dark')).toBeNull()
+  expect(themeModePick('system', 'system')).toBeNull()
+  expect(themeModePick('light', 'dark')).toBe('ia.theme_pick.mode_light')
+  expect(IA_ACTION_IDS).toContain('ia.theme_pick.mode_auto')
+  expect(IA_ACTION_IDS).toContain('ia.theme_pick.art_default')
+  expect(IA_ACTION_IDS).toContain('ia.interface_mode.simple')
 })
 
 it('keeps every frontend IA counter in the published backend allowlist', () => {

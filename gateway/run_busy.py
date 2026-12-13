@@ -24,7 +24,8 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
-from typing import Any, Dict, List, Optional, Tuple, Union
+from types import SimpleNamespace
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -165,11 +166,13 @@ class GatewayBusySessionMixin:
         It continues the active channel context (the pinned prompt and source) and keeps the actor
         of the turn it came from: ``turn.running_event()``'s sender, ``""`` once another member's
         input folded into that turn. Built from the source alone it would run as the turn opener.
+        It is the person's literal text (``allow_gateway_control=False``): a steer of ``/help`` or
+        ``1`` is never run as a command or taken as a prompt reply when the drain replays it.
         """
         prompt, pinned_source = self._pinned_channel_inputs(session_key, None, source, internal=True)
         running = self._session_state(session_key).turn.running_event()
         actor = running if getattr(running, "user_id", None) is not None else getattr(running, "source", None)
-        return MessageEvent(text=text, source=pinned_source, channel_prompt=prompt,
+        return MessageEvent(text=text, source=pinned_source, channel_prompt=prompt, allow_gateway_control=False,
                             user_id=getattr(actor, "user_id", None), user_name=getattr(actor, "user_name", None))
 
     def _requeue_event_at_front(self, session_key: str, event: MessageEvent, adapter: Any) -> None:
@@ -200,22 +203,136 @@ class GatewayBusySessionMixin:
                 return overflow.pop(index)
         return None
 
+    def _defer_past_failed_settlement(
+        self, result: Any, adapter: Any, source: SessionSource, session_key: str,
+        pending_event: Optional[MessageEvent],
+    ) -> bool:
+        """Leave the post-turn drain until the failed turn is settled when settlement rewrites what the
+        next turn sees: the compression-exhausted reset (a fresh session) and the content-policy
+        rewind (the refused turn leaves the model context and the agent is evicted). A follow-up run
+        recursively here would start before either, on the history that is about to be dropped."""
+        if not (result.get("compression_exhausted") or result.get("failure_reason") == "content_policy_blocked"):
+            return False
+        return self._defer_past_exhaustion_reset(result, adapter, source, session_key, pending_event)
+
     def _defer_past_exhaustion_reset(
-        self, result: Any, adapter: Any, source: SessionSource, session_key: str, pending_event: MessageEvent,
-    ) -> None:
-        """Leave the post-turn drain to the fresh session after a compression-exhausted turn.
+        self, result: Any, adapter: Any, source: SessionSource, session_key: str,
+        pending_event: Optional[MessageEvent],
+    ) -> bool:
+        """Leave the post-turn drain to the fresh session after a compression-exhausted turn; True
+        when there was a follow-up to defer.
 
         The outer handler owns the reset: the exact queued event goes back in the head slot so the
         adapter's post-handler drain starts it on the fresh session (never promoted or prepared on the
         exhausted one). An accepted leftover /steer was already taken out of the agent's buffer, so it
-        keeps its usual place ahead of that event instead of vanishing.
+        keeps its usual place ahead of that event, or waits alone in the slot, instead of running on
+        the exhausted session or vanishing.
         """
         leftover_steer = (result.get("pending_steer") or "").strip()
+        if pending_event is None and not leftover_steer:
+            return False
+        if pending_event is None and not self._adapter_drains_after_turn(session_key):
+            # Nothing drains a slot after this authority-run row: the steer goes back on the turn's
+            # receipt (``_return_steer_on_receipt``) instead of running ahead of settlement.
+            self._return_steer_on_receipt(session_key, leftover_steer)
+            return True
         if leftover_steer:
-            self._session_state(session_key).conversation.queued_events.insert(0, pending_event)
+            if pending_event is not None:
+                self._session_state(session_key).conversation.queued_events.insert(0, pending_event)
             pending_event = self._carry_over_event(session_key, source, leftover_steer)
         adapter._pending_messages[session_key] = pending_event
         logger.info("Deferring queued follow-up for session %s until after its compression-exhausted reset", session_key)
+        return True
+
+    def _adapter_drains_after_turn(self, session_key: str) -> bool:
+        """Whether the adapter's post-handler drain runs after this turn: always outside an authority
+        admission; inside one only when an adapter task awaits it (``_adapter_drains_after``)."""
+        from gateway.session_ingress import executing_admission
+        if not executing_admission.get():
+            return True
+        return getattr(self._session_state(session_key).turn.event, "_adapter_drains_after", False) is True  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
+    def _take_steer_before_eviction(self, session_key: str, source: Any, event: Any = None) -> Optional[str]:
+        """Take the ticketless steer still buffered on the session's cached agent before a failed
+        turn's settlement evicts it (content-policy rewind, compression-exhausted reset), so it can
+        run as the next turn instead of being dropped with the agent. Ticketed transfers stay on the
+        agent for their owner's settlement (``_drain_leftover_steer``).
+
+        An authority-run row no adapter drain follows (a relay or restart-recovered row, a local
+        viewer's or API turn) has no slot to queue into: the steer is handed back visibly instead, as
+        ``pending_steer`` on the admission's captured result, the receipt field its submitter already
+        reads (a classic CLI runs it as its next turn), and None is returned. With neither a drain
+        nor a captured result the buffer is left alone.
+        """
+        from gateway.session_ingress import executing_admission
+        from gateway.session_results import execution_result
+        adapter = self._delivery_adapter_for(source) if source is not None else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        drains = isinstance(getattr(adapter, "_pending_messages", None), dict) and (
+            not executing_admission.get() or getattr(event, "_adapter_drains_after", False))
+        captured = execution_result.get() if executing_admission.get() else None
+        result = captured.get("result") if isinstance(captured, dict) else None
+        if not drains and not isinstance(result, dict):
+            return None
+        from gateway.run_agent_cache import _first_agent
+        lock = getattr(self, "_agent_cache_lock", None) or contextlib.nullcontext()
+        with lock:
+            agent = _first_agent((getattr(self, "_agent_cache", None) or {}).get(session_key))
+        drain = getattr(agent, "_drain_leftover_steer", None) or getattr(agent, "_drain_pending_steer", None)
+        text = drain() if callable(drain) else None
+        text = (text.strip() or None) if isinstance(text, str) else None
+        if text and not drains:
+            self._return_steer_on_receipt(session_key, text, newly_drained=True)
+            return None
+        return text
+
+    def _return_steer_on_receipt(self, session_key: str, text: str, *, newly_drained: bool = False) -> None:
+        """Hand *text* back as ``pending_steer`` on the executing admission's captured result (the
+        receipt its submitter reads), once. Copying the turn result's own ``pending_steer`` is
+        idempotent: text the receipt already carries is not added again. Text ``newly_drained`` from the
+        agent's buffer is a separate submission and is always added, even when it repeats a line."""
+        from gateway.session_results import execution_result
+        captured = execution_result.get()
+        result = captured.get("result") if isinstance(captured, dict) else None
+        if not isinstance(result, dict):
+            return
+        prior = str(result.get("pending_steer") or "").strip()
+        if not newly_drained and f"\n{text}\n" in f"\n{prior}\n":
+            return
+        result["pending_steer"] = f"{prior}\n{text}" if prior else text
+        logger.info("Returned a /steer of session %s on its turn result", session_key)
+
+    def _queue_steer_after_eviction(self, session_key: str, source: SessionSource, steer: Optional[str]) -> None:
+        """Queue a steer ``_take_steer_before_eviction`` took as the session's next turn, at the FIFO
+        head, once the failed turn is settled (rewound or reset)."""
+        if steer:
+            adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            self._requeue_event_at_front(session_key, self._carry_over_event(session_key, source, steer), adapter)
+            logger.info("Queued a /steer left on the evicted agent of session %s as its next turn", session_key)
+
+    def _discard_pending_command(
+        self, result: Any, pending_event: Optional[MessageEvent], pending: Optional[str],
+    ) -> tuple[Optional[MessageEvent], Optional[str]]:
+        """Safety net: a pending slash command is never passed to the agent as user input. A leftover
+        /steer and a literal event (``allow_gateway_control=False``) are the person's text, never a
+        command, so they pass whatever they start with."""
+        if not (pending and pending.strip().startswith("/")):
+            return pending_event, pending
+        if pending_event is not None and not pending_event.allow_gateway_control:
+            return pending_event, pending
+        leftover_steer = (result.get("pending_steer") or "").strip() if result else ""
+        if pending_event is None and leftover_steer and pending == leftover_steer:
+            return pending_event, pending
+        _pending_cmd_word = pending.strip().split(None, 1)[0][1:].lower()
+        if _pending_cmd_word:
+            with contextlib.suppress(Exception):
+                from hermes_cli.commands import resolve_command as _rc_pending
+                if _rc_pending(_pending_cmd_word):
+                    logger.info(
+                        "Discarding command '/%s' from pending queue — "
+                        "commands must not be passed as agent input", _pending_cmd_word,
+                    )
+                    return None, None
+        return pending_event, pending
 
     def _merge_leftover_steer(
         self, result: Any, adapter: Any, source: SessionSource, session_key: Optional[str],
@@ -260,15 +377,108 @@ class GatewayBusySessionMixin:
                 )
         return pending_event, pending
 
+    @contextlib.contextmanager
+    def _follow_up_turn_event(
+        self, next_source: SessionSource, session_key: Optional[str], source: SessionSource,
+        pending_event: Optional[MessageEvent], pending: str,
+    ) -> Iterator[tuple[Any, MessageEvent]]:
+        """``(intake adapter, event)`` of a drained follow-up turn: its own event, or, with none (a late
+        /steer, interrupt text), a carry-over event for its text (``_carry_over_event``). The adapter
+        class may claim either (``claim_follow_up_event``, a context manager), also one promoted straight
+        from the queue overflow that its own dequeue never saw. Inside the block what preparing the
+        follow-up's text sends is that turn's; after it, a chain that ends there (the follow-up refused)
+        is the opener's again, and the processing hooks see the claimed event, so per-turn adapter state
+        (Slack's slash reply lane) is not the opener's."""
+        adapter = self._intake_adapter_for(next_source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        event = pending_event if pending_event is not None else self._carry_over_event(
+            session_key, source, pending)  # ty: ignore[invalid-argument-type]  # a None key is a plain dict key
+        claim = getattr(type(adapter), "claim_follow_up_event", None)
+        with claim(adapter, event) if callable(claim) else contextlib.nullcontext(event) as claimed:
+            yield adapter, claimed
+
     def _follow_up_turn_scope(
         self, session_key: Optional[str], source: SessionSource, pending_event: Optional[MessageEvent], pending: str,
+        *, private: Optional[bool] = None,
     ) -> Any:
         """The binding a drained follow-up turn runs under (``_run_agent_queued_followup``): its own
         event, or, with none (a late /steer, interrupt text), a carry-over event for its text
-        (``_carry_over_event``): the turn's actor, and no producer, since it is the person's input."""
+        (``_carry_over_event``): the turn's actor, and no producer, since it is the person's input.
+        The event carries *private* when given: the verdict restart recovery took for this turn, so
+        the shutdown check reading the running event agrees with the marker and the ledgered final."""
         from gateway.session_context import scoped_turn_actor
         event = pending_event if pending_event is not None else self._carry_over_event(session_key, source, pending)
+        if private is not None:
+            event._reply_private = private
         return scoped_turn_actor(event, self._session_state(session_key).turn)
+
+    async def _rotate_durable_active_turn(
+            self, session_key: Optional[str], private: bool, source: SessionSource,
+            follow_up: MessageEvent, pending: Optional[str]) -> bool:
+        """The durable active-turn marker judges the turn about to run in-band (*private*, the verdict
+        on its resolved event *follow_up*, ``_follow_up_turn_event``), not the opener: a private
+        follow-up drops it. A normal one never sets it: after a private turn the transcript's
+        unanswered tail is that turn's input until the follow-up's own is stored, and a resume
+        would answer it in the channel. The token stays on the opener, whose cleanup clears it.
+        From here on the shutdown resume mark takes the same verdict (``_restart_resume_skipped``):
+        the follow-up carries it, and the opener and the turn running now (a drained follow-up: the
+        event shutdown reads) carry it for the gap until the follow-up runs, set before any await.
+        A refused hand-off leaves their verdicts as they were: the public turn still runs.
+
+        False when the follow-up must not run in-band now: it is private and the opener's marker
+        may still stand (``_private_turn_may_start``), or a shutdown already under way may have
+        marked the session for resume while the public opener ran. It goes back to the queue head,
+        like one the recursion cap refuses; a fresh turn passes the same check again."""
+        state = self._peek_session_state(session_key) if session_key else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        opener = state.turn.event if state is not None else None
+        running = state.turn.running_event() if state is not None else None  # what shutdown reads: a drained follow-up's event
+        running_skipped = running is not None and self._turn_resume_skipped(running)
+        held = [(event, getattr(event, "_no_restart_resume", False)) for event in (opener, running) if event is not None]
+        if not (opener is not None and private and self._draining and not running_skipped):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            for event in (opener, running, follow_up):
+                if event is not None:
+                    event._no_restart_resume = private or running_skipped
+            if opener is None or not private or await self._private_turn_may_start(session_key, opener):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return True
+            for event, verdict in held:
+                event._no_restart_resume = verdict
+        logger.info("Holding back a private-reply follow-up for session %s: a restart could resume its opener", session_key)
+        self._requeue_at_depth_cap(session_key, source, follow_up, pending)
+        return False
+
+    async def _private_turn_may_start(self, session_key: Optional[str], owner: Any = None) -> bool:
+        """A private-reply turn starts only once no durable active-turn marker stands for its session:
+        an unclean restart would resume the session and answer that turn's input in the channel.
+        The marker is *owner*'s (an in-band opener's) when it holds one, else the one stored for the
+        session (the turn holds the session lease, so it is a stale one whose own clear failed); it is
+        cleared here. False when the store raised on every clear attempt and the marker still stands: the
+        owner keeps its token for its own cleanup. A clear the store answers False (a newer turn
+        owns the marker, or the entry is gone) does not hold the turn."""
+        if not getattr(owner, "_gateway_active_turn_token", None):
+            entry = self.session_store.lookup_by_session_key(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            owner = SimpleNamespace(_gateway_active_turn_session_key=session_key,
+                                    _gateway_active_turn_token=getattr(entry, "active_turn_token", None))
+        held = (getattr(owner, "_gateway_active_turn_session_key", None),
+                getattr(owner, "_gateway_active_turn_token", None))
+        if not held[1] or await self._clear_durable_active_turn(owner) or not self._turn_marker_stored(*held):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return True
+        owner._gateway_active_turn_session_key, owner._gateway_active_turn_token = held
+        return False
+
+    def _turn_resume_skipped(self, event: Any) -> bool:
+        """Restart recovery skips *event*'s turn: its reply is private, or the in-band hand-off
+        judged it so (``_rotate_durable_active_turn``)."""
+        return getattr(event, "_no_restart_resume", False) is True or self._reply_is_private(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
+    def _restart_resume_skipped(self, session_key: str) -> bool:
+        """The shutdown resume mark skips *session_key* when its running turn is skipped."""
+        state = self._peek_session_state(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return state is not None and self._turn_resume_skipped(state.turn.running_event())
+
+    def _turn_marker_stored(self, session_key: Optional[str], token: Optional[str]) -> bool:
+        """The store's entry still names *token* as its active turn (a clear that raised published
+        nothing; one it refused names another turn or none)."""
+        entry = self.session_store.lookup_by_session_key(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return entry is not None and entry.active_turn_token == token
 
     def _queue_depth(self, session_key: str, *, adapter: Any = None) -> int:
         """Total pending /queue items for a session — slot + overflow."""
@@ -465,10 +675,10 @@ class GatewayBusySessionMixin:
         session_store = getattr(self, "session_store", None)
         if not session_key or session_store is None:
             return False
-        def _assume_active(what: str, ident) -> bool:
+        def _assume_active(what: str, ident, exc: Exception) -> bool:
             logger.warning(
                 "Compression in-flight check failed while reading %s %s; treating compression as "
-                "active to avoid interrupting a possible parent-session rotation", what, ident, exc_info=True,
+                "active to avoid interrupting a possible parent-session rotation", what, ident, exc_info=exc,
             )
             return True
 
@@ -478,8 +688,8 @@ class GatewayBusySessionMixin:
             )
         except (AttributeError, TypeError):
             return False
-        except Exception:
-            return _assume_active("session", session_key)
+        except Exception as exc:  # health: allow BLE001 -- fail-safe boundary: any read error means assume compression active; _assume_active logs the traceback
+            return _assume_active("session", session_key, exc)
         store = getattr(self, "persistence", None)
         if not session_id or store is None:
             return False
@@ -491,15 +701,19 @@ class GatewayBusySessionMixin:
             return isinstance(holder, str) and bool(holder)
         except (AttributeError, TypeError):
             return False
-        except Exception:
-            return _assume_active("lock holder for session", session_id)
+        except Exception as exc:  # health: allow BLE001 -- fail-safe boundary: any read error means assume compression active; _assume_active logs the traceback
+            return _assume_active("lock holder for session", session_id, exc)
 
     @staticmethod
     def _lookup_session_id_under_store_lock(session_store, session_key: str):
         """Sync helper run in the thread pool: read session_id under the store lock."""
 
+        ensure = getattr(session_store, "_ensure_loaded", None)
+        if ensure is not None:
+            ensure()
         with session_store._lock:
-            session_store._ensure_loaded_locked()
+            if ensure is None:
+                session_store._ensure_loaded_locked()
             entry = session_store._entries.get(session_key)
         return getattr(entry, "session_id", None) if entry is not None else None
 
@@ -1187,6 +1401,7 @@ class GatewayBusySessionMixin:
 
     async def _busy_stop_command(self, event: MessageEvent, quick_key: str, source):
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
+        self._revoke_slash_confirm_for_stop(event, quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # Hard-kill: a soft interrupt can't reach a truly hung executor thread.
         from gateway.run import _INTERRUPT_REASON_STOP
         from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
@@ -1272,6 +1487,9 @@ class GatewayBusySessionMixin:
             adapter = self._delivery_adapter_for(source)
             if adapter and await self._queue_command_turn(quick_key, event, MessageEvent(
                 text=steer_text, message_type=MessageType.TEXT, source=event.source,
+                # A slash command dict carries the invocation's reply context (Slack); a platform
+                # object such as a Discord interaction is no chat message, so the turn gets none.
+                raw_message=event.raw_message if isinstance(event.raw_message, dict) else None,
                 message_id=event.message_id, channel_prompt=event.channel_prompt,
                 channel_context=event.channel_context, edit_revision=event.edit_revision,
             ), adapter, reply):
@@ -1417,10 +1635,13 @@ class GatewayBusySessionMixin:
 
     async def _busy_goal_command(self, event: MessageEvent, quick_key: str, source):
         # Control verbs are safe mid-run (state only); setting new goal text is rejected so we don't
-        # race a second continuation against the current turn. wait/gate take an argument.
+        # race a second continuation against the current turn. wait/gate take an argument. A local
+        # slash.exec returns the kickoff for its client to queue behind the turn (#165903), and the
+        # turn that never saw the goal is not judged against it (``_post_turn_goal_continuation``).
+        from gateway.session_command_sink import active_sink
         from hermes_cli.goal_command import is_goal_control
 
-        if is_goal_control(event.get_command_args() or ""):
+        if is_goal_control(event.get_command_args() or "") or active_sink() is not None:
             await _busy_accepted()
             return await self._handle_goal_command(event)
         return t("gateway.busy.reject_goal")

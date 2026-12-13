@@ -403,6 +403,7 @@ export function createGroupGateway(options: GatewayOptions = {}): ScriptedGatewa
     activeConnectionId: () => 'local',
     notify: vi.fn(),
     notifyError: vi.fn(),
+    prepareUserOpen: async () => undefined,
     request: async (method: string, params: Record<string, unknown> = {}) => record(method, params),
     requestProfile: async (
       _route: unknown,
@@ -450,6 +451,7 @@ export function createGroupGateway(options: GatewayOptions = {}): ScriptedGatewa
     state: {
       connectionId: { get: () => 'local', listen: () => () => undefined },
       gateway: { get: () => 'open', listen: () => () => undefined },
+      gatewayProfile: { get: () => 'default', listen: () => () => undefined },
       profile: { get: () => 'default', listen: () => () => undefined }
     }
   }
@@ -488,9 +490,21 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
   const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } =
     await import('@/components/ui/dropdown-menu')
   const icons = await import('@/lib/icons')
+  const combo = await import('@/lib/keybinds/combo')
+  const ime = await import('@/lib/ime')
+  const { useActiveComposerClaim } = await import('@/app/chat/composer/hooks/use-active-composer-claim')
+  const { useSurfaceDictation } = await import('@/app/chat/composer/hooks/use-surface-dictation')
+  const { PortalDictationStrip } = await import('@/app/chat/composer/portal/portal-dictation-strip')
 
   return {
     Textarea,
+    haptic: () => undefined,
+    isEditableTarget: combo.isEditableTarget,
+    isImeComposing: ime.isImeComposing,
+    OVERLAY_SURFACE_SELECTOR: combo.OVERLAY_SURFACE,
+    DictationStrip: PortalDictationStrip,
+    useActiveComposerClaim,
+    useSurfaceDictation,
     ContextMenu,
     ContextMenuContent,
     ContextMenuItem,
@@ -548,7 +562,11 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     PixelIcon: () => null,
     publishOverviewContribution: undefined,
     unpublishOverviewContribution: undefined,
-    useChatItemsCopy: () => ({ pane: 'Items', tabs: { all: 'All', artifacts: 'Artifacts', files: 'Files', web: 'Web' }, tabsLabel: 'Items' }),
+    useChatItemsCopy: () => ({
+      pane: 'Items',
+      tabs: { all: 'All', artifacts: 'Artifacts', files: 'Files', web: 'Web' },
+      tabsLabel: 'Items'
+    }),
     queryClient: { invalidateQueries: () => undefined },
     useQuery: () => ({ data: [], isLoading: false }),
     useValue: <T>(store: { get: () => T }) => store.get()

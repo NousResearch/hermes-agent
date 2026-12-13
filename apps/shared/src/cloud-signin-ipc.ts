@@ -1,11 +1,15 @@
 /**
  * Desktop's refused Hermes Cloud sign-in, carried across Electron's IPC as a value, never as text.
  *
- * Main's handler RESOLVES with `cloudSignInIpcSentinel(...)` (a rejected invoke keeps only its
- * message), preload turns the sentinel back into a rejection whose value is the structured
- * `CloudSignInIpcRejection` (a plain object survives contextBridge; an Error's own fields do not),
- * and the renderer types it (`cloudSignInRefusalOf` in src/lib/browser-transport.ts). Only main sets
- * the sentinel, so text a remote machine sends (a JSON-RPC error, a REST body) can never become one.
+ * A main handler that can refuse (`withCloudSignInSentinel` in electron/cloud-auth-errors.ts)
+ * RESOLVES with a main-owned envelope EVERY time: `ipcOk(value)` for its answer (remote JSON
+ * included, untouched inside `value`), `cloudSignInIpcSentinel(...)` for a refusal, or
+ * `ipcNotFound(...)` for an expected 404 (a rejected invoke keeps only its message and logs a
+ * stack). Preload's `unwrapCloudSignInIpc` reads only the envelope's variant, never the shape of
+ * the data inside it, so a remote body, whatever keys it carries, stays data. A refusal becomes a
+ * rejection whose value is the structured `CloudSignInIpcRejection` (a plain object survives
+ * contextBridge; an Error's own fields do not), and the renderer types it (`cloudSignInRefusalOf`
+ * in src/lib/browser-transport.ts).
  */
 
 export const CLOUD_SIGNIN_IPC_KEY = '__hermesCloudSignIn__'
@@ -17,26 +21,43 @@ export interface CloudSignInIpcFacts {
   reason: string
 }
 
-export type CloudSignInIpcSentinel = { [CLOUD_SIGNIN_IPC_KEY]: CloudSignInIpcFacts }
+/** Main's answer to a refusable invoke: always one of these, never a bare value. */
+export type HermesIpcResult<T> =
+  | { facts: CloudSignInIpcFacts; hermesIpc: 'cloud-signin' }
+  | { hermesIpc: 'not-found'; message: string }
+  | { hermesIpc: 'ok'; value: T }
+
+export type CloudSignInIpcSentinel = { facts: CloudSignInIpcFacts; hermesIpc: 'cloud-signin' }
 
 /** The rejection preload hands the renderer: the facts, plus a message for generic readers. */
-export interface CloudSignInIpcRejection extends CloudSignInIpcSentinel {
+export interface CloudSignInIpcRejection {
+  [CLOUD_SIGNIN_IPC_KEY]: CloudSignInIpcFacts
   message: string
   name: 'CloudSignInRequired'
 }
 
-export function cloudSignInIpcSentinel(facts: CloudSignInIpcFacts): CloudSignInIpcSentinel {
-  return { [CLOUD_SIGNIN_IPC_KEY]: { connectionId: facts.connectionId, detail: facts.detail, reason: facts.reason } }
+export function ipcOk<T>(value: T): HermesIpcResult<T> {
+  return { hermesIpc: 'ok', value }
 }
 
-/** The facts a sentinel or rejection carries; null for any other value (an object with more keys
- *  than ours, or the wrong field types, is real data). */
+export function ipcNotFound(message: string): HermesIpcResult<never> {
+  return { hermesIpc: 'not-found', message }
+}
+
+export function cloudSignInIpcSentinel(facts: CloudSignInIpcFacts): CloudSignInIpcSentinel {
+  return {
+    facts: { connectionId: facts.connectionId, detail: facts.detail, reason: facts.reason },
+    hermesIpc: 'cloud-signin'
+  }
+}
+
+/** The facts on a rejection preload threw (`unwrapCloudSignInIpc`); null for any other value. */
 export function cloudSignInIpcFacts(value: unknown): CloudSignInIpcFacts | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  if (!value || typeof value !== 'object' || (value as { name?: unknown }).name !== 'CloudSignInRequired') {
     return null
   }
 
-  const facts = (value as Record<string, unknown>)[CLOUD_SIGNIN_IPC_KEY] as Partial<CloudSignInIpcFacts> | undefined
+  const facts = (value as Partial<CloudSignInIpcRejection>)[CLOUD_SIGNIN_IPC_KEY]
 
   if (
     !facts ||
@@ -50,19 +71,21 @@ export function cloudSignInIpcFacts(value: unknown): CloudSignInIpcFacts | null 
   return { connectionId: facts.connectionId, detail: facts.detail, reason: facts.reason }
 }
 
-/** Preload's half: a resolved sentinel becomes the structured rejection; anything else passes. */
-export function unwrapCloudSignInIpc<T>(value: T): T {
-  const facts = Object.keys((value ?? {}) as object).length === 1 ? cloudSignInIpcFacts(value) : null
-
-  if (facts) {
-    const rejection: CloudSignInIpcRejection = {
-      [CLOUD_SIGNIN_IPC_KEY]: facts,
-      message: facts.detail,
-      name: 'CloudSignInRequired'
-    }
-
-    throw rejection
+/** Preload's half: the envelope's answer, or its refusal / expected 404 as the rejection. */
+export function unwrapCloudSignInIpc<T>(result: HermesIpcResult<T>): T {
+  if (result.hermesIpc === 'ok') {
+    return result.value
   }
 
-  return value
+  if (result.hermesIpc === 'not-found') {
+    throw new Error(result.message)
+  }
+
+  const rejection: CloudSignInIpcRejection = {
+    [CLOUD_SIGNIN_IPC_KEY]: result.facts,
+    message: result.facts.detail,
+    name: 'CloudSignInRequired'
+  }
+
+  throw rejection
 }

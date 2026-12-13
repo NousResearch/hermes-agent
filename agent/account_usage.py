@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Optional
@@ -55,6 +57,9 @@ class AccountUsageSnapshot:
     # Usage-window plans only: the stacked bar layout. Every other snapshot
     # renders exactly as before.
     usage_window: bool = False
+    # Each model's share of the usage so far (persistent pooled allowances): proportions of one
+    # allowance, never per-model windows or caps.
+    model_shares: tuple[tuple[str, float], ...] = ()
 
     @property
     def available(self) -> bool:
@@ -112,9 +117,77 @@ def _reset_phrase(dt: Optional[datetime]) -> str:
         return f"resets {_format_reset(dt)}"
 
 
+_POLICY_FETCH_MODES = ("background", "on_demand")
+_POLICY_DISPLAY_MODES = ("low_only", "persistent")
+UNAVAILABLE_USAGE_TEXT = "Usage temporarily unavailable"
+
+
+def _policy_percent(value: Any, default: float) -> float:
+    # Range check before any float conversion: an out-of-range int (10**400) would overflow it.
+    if type(value) not in (int, float) or not 0 <= value <= 100 or not math.isfinite(value):
+        return default
+    return float(value)
+
+
+def normalize_account_usage_policy(raw: Any) -> dict[str, Any]:
+    """``ProviderProfile.account_usage_policy()`` with every field present and valid. Unknown keys,
+    wrong types and out-of-range values fall back to defaults; nothing here raises."""
+    raw = raw if isinstance(raw, Mapping) else {}
+
+    def pick(key: str, allowed: tuple, default: Any) -> Any:
+        value = raw.get(key)
+        return value if isinstance(value, str) and value in allowed else default
+
+    display = pick("display_mode", _POLICY_DISPLAY_MODES, "low_only")
+    persistent = display == "persistent"
+    precision = raw.get("precision")
+    warn = _policy_percent(raw.get("warn_used_percent"), 80.0)
+    danger = _policy_percent(raw.get("danger_used_percent"), 95.0)
+    if danger < warn:
+        warn, danger = 80.0, 95.0
+    label = raw.get("summary_label")
+    label = label.strip()[:120] if isinstance(label, str) and label.strip() else None
+    return {
+        "fetch_mode": pick("fetch_mode", _POLICY_FETCH_MODES, "background"),
+        "display_mode": display,
+        "precision": precision if type(precision) is int and precision in (0, 1) else (1 if persistent else 0),
+        "warn_used_percent": warn,
+        "danger_used_percent": danger,
+        "show_in_status": raw.get("show_in_status") is True,
+        "show_unavailable": raw.get("show_unavailable") if type(raw.get("show_unavailable")) is bool else persistent,
+        "summary_label": label,
+    }
+
+
+def declared_account_usage_policy(provider: Optional[str]) -> Optional[dict[str, Any]]:
+    """The normalized policy *provider*'s profile declares, or None when it declares none (or the
+    profile cannot be resolved / its hook raises: fail open to the built-in behavior)."""
+    slug = str(provider or "").strip().lower()
+    if not slug:
+        return None
+    try:
+        from providers import get_provider_profile
+
+        profile = get_provider_profile(slug)
+        hook = getattr(profile, "account_usage_policy", None) if profile is not None else None
+        raw = hook() if callable(hook) else None
+        return normalize_account_usage_policy(raw) if isinstance(raw, Mapping) else None
+    except Exception:  # health: allow BLE001 -- a plugin's policy hook must never break a usage surface
+        logger.debug("account_usage_policy failed for %r", slug, exc_info=True)
+        return None
+
+
+def account_usage_policy(provider: Optional[str]) -> dict[str, Any]:
+    """The normalized policy for *provider*: its declared one, else the defaults."""
+    return declared_account_usage_policy(provider) or normalize_account_usage_policy(None)
+
+
 def render_account_usage_lines(snapshot: Optional[AccountUsageSnapshot], *, markdown: bool = False) -> list[str]:
     if not snapshot:
         return []
+    policy = declared_account_usage_policy(snapshot.provider)
+    if policy and policy["display_mode"] == "persistent":
+        return _render_persistent_usage_lines(snapshot, policy)
     if snapshot.usage_window:
         return _render_usage_window_lines(snapshot)
     bold = "**" if markdown else ""
@@ -135,6 +208,43 @@ def render_account_usage_lines(snapshot: Optional[AccountUsageSnapshot], *, mark
     if snapshot.unavailable_reason:
         lines.append(f"Unavailable: {snapshot.unavailable_reason}")
     return lines
+
+
+def _persistent_number(value: float, precision: int) -> str:
+    return f"{value:.{precision}f}" if precision else str(round(value))
+
+
+def _render_persistent_usage_lines(snapshot: AccountUsageSnapshot, policy: dict[str, Any]) -> list[str]:
+    """One pooled allowance: summary, ASCII bar, reset, and each model's share of the usage so far
+    (shares of the total, never per-model caps). Plain text on every surface."""
+    from agent.i18n import t
+
+    window = snapshot.windows[0] if snapshot.available and snapshot.windows else None
+    used = window.used_percent if window else None
+    if (window is None or not isinstance(used, (int, float)) or not math.isfinite(used)
+            or (window.reset_at and window.reset_at <= _utc_now())):
+        return [t("account_usage.persistent.unavailable")] if policy["show_unavailable"] else []
+    used = min(100.0, max(0.0, float(used)))
+    precision = policy["precision"]
+    label = policy["summary_label"] or snapshot.title or snapshot.provider
+    filled = round(used / 5)
+    lines = [t("account_usage.persistent.summary", label=label, used=_persistent_number(used, precision),
+               remaining=_persistent_number(100 - used, precision)),
+             f"[{'#' * filled}{'-' * (20 - filled)}]"]
+    if window.reset_at:
+        lines.append(t("account_usage.persistent.reset", time=_format_reset(window.reset_at)))
+    shares = valid_model_shares(snapshot) if used else []
+    if shares:
+        lines.append(t("account_usage.persistent.shares"))
+        lines.extend(f"  {model}: {_persistent_number(share, precision)}%" for model, share in shares)
+    return lines
+
+
+def valid_model_shares(snapshot: Optional[AccountUsageSnapshot]) -> list[tuple[str, float]]:
+    """*snapshot*'s model shares that are real percentages (0 < share <= 100), in order. The range
+    check runs before ``math.isfinite`` so an out-of-range int (10**400) never overflows a float."""
+    return [(str(model), float(share)) for model, share in getattr(snapshot, "model_shares", None) or ()
+            if type(share) in (int, float) and 0 < share <= 100 and math.isfinite(share)]
 
 
 def account_limit_lines(provider: Optional[str], *, base_url: Optional[str] = None, api_key: Optional[str] = None,
@@ -721,6 +831,9 @@ def fetch_account_usage(
                        slug or "<configured>", describe_fetch_error(exc))
         if on_error is not None:
             on_error(exc)
+        policy = declared_account_usage_policy(slug)
+        if policy and policy["display_mode"] == "persistent" and policy["show_unavailable"]:
+            return _snapshot(slug, slug, [], [], unavailable_reason=UNAVAILABLE_USAGE_TEXT)
         return None
     # Every fetch (``/usage``, the per-turn ``session.usage``) keeps the picker's cache current.
     # A per-credential fetch is remembered under its account slot only; the provider-wide fetch

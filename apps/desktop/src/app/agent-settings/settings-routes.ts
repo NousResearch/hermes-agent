@@ -79,7 +79,11 @@ export function resolveAgentSettingsSection(params: URLSearchParams): AgentSetti
   }
 
   if (tab === 'keys') {
-    return params.get('kview') === 'settings' ? null : 'tools-advanced'
+    // Only the tool keys live on an agent's Tools page; the Settings and Custom sub-views are the
+    // global Tools & Keys page's (its "Applies to" picks the agent).
+    const kview = params.get('kview')
+
+    return kview && kview !== 'tools' ? null : 'tools-advanced'
   }
 
   if (tab === 'providers') {
@@ -128,7 +132,11 @@ export function agentConnectionsHref(agent: AgentLinkOwner): string {
 }
 
 function resolveConfigSettingsSection(section: string, page: string | null): AgentSettingsSection | null {
-  if (page && !CONFIG_SUBPAGES[section]?.some(candidate => candidate.id === page)) {
+  if (
+    page &&
+    !(section === 'model' && page === 'fallbacks') &&
+    !CONFIG_SUBPAGES[section]?.some(candidate => candidate.id === page)
+  ) {
     return null
   }
 
@@ -171,6 +179,19 @@ export function agentSettingsFullHref(agent: AgentLinkOwner, section: AgentSetti
   const params = new URLSearchParams(agentSettingsSearch('', section).slice(1))
   params.set('agentProfile', agent.profile)
   params.set('full', '1')
+
+  if (agent.connectionId) {
+    params.set('connection', agent.connectionId)
+  }
+
+  return `${SETTINGS_ROUTE}?${params}`
+}
+
+/** One child subpage of an agent's config section (e.g. `model` → `delegation` or `auxiliary`). */
+export function agentSettingsSubpageHref(agent: AgentLinkOwner, section: AgentSettingsSection, page: string) {
+  const params = new URLSearchParams(agentSettingsSearch('', section).slice(1))
+  params.set('agentProfile', agent.profile)
+  params.set('page', page)
 
   if (agent.connectionId) {
     params.set('connection', agent.connectionId)

@@ -7,6 +7,7 @@
  */
 
 import { useStore } from '@nanostores/react'
+import { atom } from 'nanostores'
 import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -49,7 +50,8 @@ import {
   persistTree,
   presetSplitWeights,
   setTreeGroupMinimized,
-  setTreeSplitWeights
+  setTreeSplitWeights,
+  type TreeSide
 } from '../store'
 import { $routeCollapsedPanes } from '../store-route-collapse'
 
@@ -58,6 +60,7 @@ import {
   COLLAPSED_ZONE_PX,
   computedPx,
   cssMax,
+  dragFoldOf,
   edgeFixedZone,
   fixedTrackSize,
   MIN_PANE_PX,
@@ -70,6 +73,9 @@ import {
   type TrackContext
 } from './track-model'
 import { TreeNode } from './tree-node'
+
+/** Only the root row owns sidebar visibility; deeper splits never read a side toggle. */
+const noCollapsedSides = atom<ReadonlySet<TreeSide>>(new Set())
 
 /** A key press moves the seam one step; Shift moves it a larger one. */
 const SASH_KEY_STEP_PX = 16
@@ -88,28 +94,6 @@ function groupIdOf(node: LayoutNode): null | string {
   const ids = new Set(node.children.map(groupIdOf))
 
   return ids.size === 1 ? [...ids][0] : null
-}
-
-/** A zone that folds away on a deep sash drag: every pane it shows declares `dragCollapseBelow`
- *  (the chat sidebar). `below` is the size under which the drag folds it; `collapse` hides its panes
- *  through their own toggles. Null when any pane opts out or the length resolves to nothing (the
- *  classic shell defines no fold width). */
-function dragFoldOf(
-  paneIds: readonly string[],
-  ctx: TrackContext,
-  container: HTMLElement,
-  horizontal: boolean
-): null | { below: number; collapse: () => void } {
-  const chromes = paneIds.map(id => paneChrome(ctx.paneFor(id)))
-
-  if (!horizontal || chromes.length === 0 || chromes.some(c => !c.dragCollapseBelow || !c.onDragCollapse)) {
-    return null
-  }
-
-  const below = Math.max(...chromes.map(c => resolveCssPx(container, c.dragCollapseBelow!, true) ?? 0))
-  const collapses = new Set(chromes.map(c => c.onDragCollapse!))
-
-  return below > 0 ? { below, collapse: () => collapses.forEach(collapse => collapse()) } : null
 }
 
 /**
@@ -164,8 +148,10 @@ export function TreeSplit({
   const overrides = useSubtreeOverrides(useMemo(() => allPaneIds(node), [node]))
   const editMode = useStore($layoutEditMode)
   const revealsHidden = useStore($layoutEditRevealsHidden)
-  const collapsedSides = useStore($collapsedTreeSides)
   const horizontal = node.orientation === 'row'
+  // A side toggle only changes the root row's tracks. Every other split reads an inert set,
+  // so ⌘B/⌘J and the Chats icon do not re-render the whole tree.
+  const collapsedSides = useStore(rootRow && horizontal ? $collapsedTreeSides : noCollapsedSides)
   // Classic keeps main's pointer-only seam; the redesign's is a focusable window splitter.
   const portal = usePortalShell()
   const axis = node.orientation
@@ -218,7 +204,11 @@ export function TreeSplit({
   // cap it. Stacks aggregate clamps (largest-tenant semantics, mirroring the
   // max() track basis) — the active tab's caps must never resize the zone.
   const sizingFor = (child: LayoutNode, track: string | null): PaneSizing | null => {
-    if (child.type !== 'group' || child.panes.length === 0) {
+    if (child.type === 'split') {
+      return sectionFloor(child)
+    }
+
+    if (child.panes.length === 0) {
       return null
     }
 
@@ -246,6 +236,34 @@ export function TreeSplit({
       maxWidth: cap(s => s.maxWidth),
       minHeight: cssMax(all.map(s => s.minHeight)),
       maxHeight: cap(s => s.maxHeight)
+    }
+  }
+
+  // A nested SECTION (a page split above or below the chat) has no panes of its
+  // own, so without this it had no floor along this split's axis and a sibling
+  // squeezed everything in it, the chat included, to nothing. Its floor is what
+  // its visible children need: the largest across its orientation, the sum along it.
+  // A minimized zone is only its 28px strip along the section and asks nothing across.
+  const sectionFloor = (section: SplitNode): PaneSizing => {
+    const row = section.orientation === 'row'
+
+    const kids = section.children
+      .filter(kid => !isCollapsed(kid))
+      .map(kid =>
+        kid.type === 'group' && kid.minimized
+          ? { minWidth: row ? MINIMIZED_TRACK : undefined, minHeight: row ? undefined : MINIMIZED_TRACK }
+          : sizingFor(kid, null)
+      )
+
+    const floor = (pick: (s: PaneSizing) => string | undefined, along: boolean) => {
+      const mins = kids.map(s => (s ? pick(s) : undefined)).filter((v): v is string => Boolean(v))
+
+      return along && mins.length > 1 ? `calc(${mins.join(' + ')})` : cssMax(mins)
+    }
+
+    return {
+      minWidth: floor(s => s.minWidth, row),
+      minHeight: floor(s => s.minHeight, !row)
     }
   }
 
@@ -300,7 +318,7 @@ export function TreeSplit({
         // writing only the active pane would leave the zone pinned at a
         // larger sibling's width.
         paneIds,
-        fold: dragFoldOf(paneIds, trackCtx, container, horizontal),
+        fold: dragFoldOf(paneIds, trackCtx.paneFor, container, horizontal),
         fixed: Boolean(zone),
         size: sizeOf(zoneEl ?? wrapper),
         min: toolZone ? floor : Math.max(floor, computedPx(horizontal ? cs.minWidth : cs.minHeight, 0)),
@@ -962,7 +980,7 @@ export function TreeSplit({
                 leftEdge={leftEdge && (!horizontal || i === visibleOrder[0])}
                 node={child}
                 parentAxis={axis}
-                railSide={horizontal ? railSideFor(i) : undefined}
+                railSide={horizontal && minimized ? railSideFor(i) : undefined}
                 rightEdge={rightEdge && (!horizontal || i === visibleOrder[visibleOrder.length - 1])}
                 rootRow={rootRow || childRootRow(child)}
                 topEdge={trackTop}

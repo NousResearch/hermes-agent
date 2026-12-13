@@ -10,7 +10,7 @@ _SKILL = "---\nname: flat-shape-skill\ndescription: Use when probing. Does nothi
 
 def test_missing_required_argument_is_refused_before_the_handler_runs(monkeypatch, tmp_path):
     searched = []
-    monkeypatch.setattr("tools.file_tools.search_tool", lambda *a, **kw: searched.append(kw) or "{}")
+    monkeypatch.setattr("tools.builtin.files.tool.search_tool", lambda *a, **kw: searched.append(kw) or "{}")
 
     refused = json.loads(handle_function_call("search_files", {"path": str(tmp_path)}, task_id="t"))
 
@@ -21,7 +21,7 @@ def test_missing_required_argument_is_refused_before_the_handler_runs(monkeypatc
     handle_function_call("search_files", {"pattern": "\t", "path": str(tmp_path)}, task_id="t")  # a tab is a pattern
     assert [(kw["target"], kw["pattern"]) for kw in searched] == [("files", ""), ("content", "\t")]
     # Every other built-in is refused by the generic check, before its handler.
-    monkeypatch.setattr("tools.file_tools.read_file_tool", lambda *a, **kw: searched.append("read") or "{}")
+    monkeypatch.setattr("tools.builtin.files.tool.read_file_tool", lambda *a, **kw: searched.append("read") or "{}")
     refused = json.loads(handle_function_call("read_file", {"offset": 3}, task_id="t"))
     assert "path" in refused["error"] and "NOT invoked" in refused["error"] and "read" not in searched
     # The flat single-op shape old transcripts replay omits the required ``operations``.

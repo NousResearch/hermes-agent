@@ -5,6 +5,8 @@ export {
   appendAssistantTextPart,
   appendReasoningPart,
   assistantTextPart,
+  branchableAt,
+  branchRowSessions,
   chatMessageText,
   collectUnspokenTurnSpeech,
   completeOpenTimelineParts,
@@ -12,12 +14,14 @@ export {
   finalizeInterruptedMessages,
   lastTextPartText,
   mergeFinalAssistantText,
+  messageRowIds,
   normalizeWs,
   partsText,
   reasoningPart,
   reasoningTextFromDetails,
   renderMediaTags,
-  textPart
+  textPart,
+  transcriptTipSession
 } from './parts'
 export type { UnspokenTurnSpeech } from './parts'
 export { parsePluginCard } from './plugin-card'
@@ -50,4 +54,4 @@ export {
   withUniqueToolCallIdsWithinMessage
 } from './tool-parts'
 export type { PendingClarifyProjection, SettledClarifyProjection } from './tool-parts'
-export type { ChatMessage, ChatMessagePart, GatewayEventPayload, PluginCard, TimelinePartMetadata } from './types'
+export type { ChatMessage, ChatMessagePart, FailedTurnRetry, GatewayEventPayload, PluginCard, TimelinePartMetadata } from './types'

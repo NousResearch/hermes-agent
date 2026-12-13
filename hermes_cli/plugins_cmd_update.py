@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from hermes_cli.plugin_catalog import refresh_catalog_once
+
 
 def _pc():
     """The facade, read at call time: tests patch ``plugins_cmd.<name>`` and sibling calls must see it."""
@@ -153,6 +155,7 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
     return True
 
 
+@refresh_catalog_once()
 def cmd_update(name: str, *, interactive: bool = True, force: bool = False) -> None:
     """``hermes plugins update <name> [--force]``: :func:`update_one`, exit 1 on a refusal."""
     from rich.markup import escape
@@ -291,6 +294,7 @@ def cmd_trust_update_url(name: str) -> None:
     )
 
 
+@refresh_catalog_once()
 def cmd_check_updates(args: Any | None = None) -> None:
     """Read-only: is any installed plugin outdated? NEVER mutates."""
     from rich.console import Console
@@ -339,6 +343,7 @@ def cmd_check_updates(args: Any | None = None) -> None:
                   "hermes plugins update to update them all[/dim]")
 
 
+@refresh_catalog_once()
 def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False, force: bool = False,
                                  unattended: bool = False) -> dict[str, Any]:
     """The one non-interactive update for the dashboard and Desktop: ``git pull`` inside

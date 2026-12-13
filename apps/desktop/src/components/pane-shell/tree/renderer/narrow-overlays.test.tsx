@@ -4,8 +4,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { registry } from '@/contrib/registry'
+import type { HermesConnection } from '@/global'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 import { $connection } from '@/store/session'
+import { _resetUserSessionOpenForTests, noteUserSessionOpen } from '@/store/session-open-intent'
 import { $shellChoice } from '@/store/shell-variant'
 import { stubResizeObserver } from '@/test/jsdom'
 
@@ -104,6 +106,7 @@ describe('narrow overlay in native Desktop', () => {
     // Classic's native overlay; the redesign draws a sheet with a scrim on every host (below).
     $shellChoice.set(false)
     onTestFinished(() => $shellChoice.set(null))
+    declareDefaultTree(split('row', [group(['sessions', 'bots']), group(['workspace'])]))
     $narrowViewport.set(true)
     render(<NarrowOverlays />)
     revealPane('sessions')
@@ -371,5 +374,138 @@ describe('narrow overlay in the redesign', () => {
       window.dispatchEvent(new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: 'chat-sidebar', mode: 'close' } }))
     })
     expect(globalThis.document.querySelector('[data-narrow-overlay]')).toBeNull()
+  })
+})
+
+// The drawer is the only way to reach the session list on a narrow viewport,
+// so it must get out of the way once a chat is chosen — including the case the
+// review called out: the chosen chat is already on screen (a tile, or main), so
+// $activeSessionId never changes even though the person did open a session.
+describe('narrow overlay and an explicit session open', () => {
+  beforeEach(() => {
+    _resetUserSessionOpenForTests()
+  })
+
+  afterEach(() => {
+    _resetUserSessionOpenForTests()
+  })
+
+  it('dismisses the drawer when the person opens a chat', () => {
+    asNativeDesktop()
+    const { queryByTestId } = render(<NarrowOverlays />)
+
+    revealPane('sessions')
+    expect(queryByTestId('sessions-body')).toBeTruthy()
+
+    act(() => noteUserSessionOpen())
+
+    expect(queryByTestId('sessions-body')).toBeNull()
+  })
+
+  it('dismisses it even when the chosen chat is already on screen', () => {
+    asNativeDesktop()
+    const { queryByTestId } = render(<NarrowOverlays />)
+
+    // Nothing writes $activeSessionId in this test: the drawer must close on
+    // the open intent alone, not on the id changing underneath it.
+    revealPane('sessions')
+    act(() => noteUserSessionOpen())
+
+    expect(queryByTestId('sessions-body')).toBeNull()
+  })
+
+  it('still opens normally after a dismissal', () => {
+    asNativeDesktop()
+    const { queryByTestId } = render(<NarrowOverlays />)
+
+    revealPane('sessions')
+    act(() => noteUserSessionOpen())
+    expect(queryByTestId('sessions-body')).toBeNull()
+
+    revealPane('sessions')
+    expect(queryByTestId('sessions-body')).toBeTruthy()
+  })
+
+  it('leaves a pinned Classic overlay open on session open while dismissing the Portal drawer', () => {
+    asNativeDesktop()
+    $shellChoice.set(false)
+    onTestFinished(() => $shellChoice.set(null))
+    declareDefaultTree(split('row', [group(['sessions', 'bots']), group(['workspace'])]))
+    $narrowViewport.set(true)
+    const { queryByTestId } = render(<NarrowOverlays />)
+
+    revealPane('sessions')
+    expect(queryByTestId('sessions-body')).toBeTruthy()
+
+    act(() => noteUserSessionOpen())
+    expect(queryByTestId('sessions-body')).toBeTruthy()
+  })
+
+  it('does not dismiss an already-revealed drawer when subscribing after a prior session open', () => {
+    asNativeDesktop()
+    noteUserSessionOpen()
+    $shellChoice.set(false)
+    onTestFinished(() => $shellChoice.set(null))
+    declareDefaultTree(split('row', [group(['sessions', 'bots']), group(['workspace'])]))
+    $narrowViewport.set(true)
+    const { queryByTestId } = render(<NarrowOverlays />)
+
+    // Reveal while Classic is active, then switch to Portal so the Portal listener effect subscribes
+    // while `reveal` is already non-null and `$userSessionOpenRevision` is already > launch.
+    revealPane('sessions')
+    expect(queryByTestId('sessions-body')).toBeTruthy()
+
+    act(() => {
+      $shellChoice.set(true)
+      $narrowViewport.set(true)
+      $layoutTree.set(split('row', [group(['sessions', 'bots']), group(['workspace'])]))
+    })
+
+    expect(queryByTestId('sessions-body')).toBeTruthy()
+  })
+})
+
+// A revealed sheet spans the full viewport height, including the top-right corner the Windows/
+// Linux renderer-drawn - □ × cluster occupies. That cluster is a live DOM target: a drag spacer
+// here would make the OS swallow its hover/press before the page ever sees it.
+describe('narrow overlay window-controls drag spacer', () => {
+  const VIEWPORT = { bottom: 768, height: 768, left: 0, right: 1024, top: 0, width: 1024, x: 0, y: 0 } as DOMRect
+
+  function revealWithSpacer() {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => VIEWPORT)
+    render(<NarrowOverlays />)
+    revealPane('sessions')
+
+    return globalThis.document.querySelector<HTMLElement>('[data-narrow-overlay="sessions"]')!
+  }
+
+  it('keeps the renderer-drawn cluster free of a drag spacer', () => {
+    asNativeDesktop()
+    $connection.set({
+      customWindowControls: true,
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeOverlayWidth: 144,
+      windowButtonPosition: null
+    } as unknown as HermesConnection)
+
+    const overlay = revealWithSpacer()
+
+    expect(overlay.querySelector('[data-window-controls-drag]')).toBeNull()
+  })
+
+  it('keeps the drag spacer under native macOS traffic lights', () => {
+    asNativeDesktop()
+    $connection.set({
+      customWindowControls: false,
+      isFullscreen: false,
+      nativeChrome: null,
+      nativeOverlayWidth: 0,
+      windowButtonPosition: { x: 11, y: 23 }
+    } as unknown as HermesConnection)
+
+    const overlay = revealWithSpacer()
+
+    expect(overlay.querySelector('[data-window-controls-drag]')).not.toBeNull()
   })
 })

@@ -366,3 +366,52 @@ def test_sealed_bundle_installs_chromium_into_writable_store_on_first_use(tmp_pa
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_bundled_chromium_wins_over_an_earlier_first_use_copy(tmp_path, monkeypatch):
+    """Windows bundles ship a signed Chromium in the read-only payload store. A user updating from a bundle
+    that left Chromium to the first-use install still has that unsigned copy, at the same pin, in the
+    writable store: the launcher must run the bundle's copy and acquire nothing."""
+    home = tmp_path / "home"
+    home.mkdir()
+    payload = tmp_path / "payload"
+    shipped = payload / "tools"
+    shipped.mkdir(parents=True)
+    (payload / "manifest.json").write_text('{"repo":"hermes-agent","store":"tools","venv":"venv"}', encoding="utf-8")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(shipped))
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.delenv("TERMUX_VERSION", raising=False)
+    monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
+    monkeypatch.setattr(launcher, "_autoinstall_attempted", False)
+    writable = paths.writable_store_root()
+    assert writable != shipped
+    lock = pm.Lockfile(paths.lockfile_path())
+    target = pm.current_target()
+    package = pm.get_package("chromium")
+    version = lock.version("chromium")
+
+    def publish(store, content):
+        entry = store / package.store_entry(version, target)
+        binary = entry / "browser" / ("chrome.exe" if target.startswith("win32") else "chrome")
+        binary.parent.mkdir(parents=True)
+        binary.write_text(content)
+        binary.chmod(0o755)
+        pm.Facts(store / "facts.json").record(
+            "chromium", version, entry.name, package.env(entry, target), store,
+            target=target, artifacts=[a["sha256"] for a in lock.artifacts("chromium", target)],
+        )
+        return binary
+
+    def resolved():
+        found = launcher._resolve_executable()
+        return Path(found) if found is not None else None
+
+    first_use = publish(writable, "unsigned first-use copy")
+    assert resolved() == first_use
+    bundled = publish(shipped, "signed bundle copy")
+    assert resolved() == bundled
+    assert launcher.chromium_ready() == (True, "")

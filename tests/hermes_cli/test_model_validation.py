@@ -229,6 +229,9 @@ class TestModelApiModeNormalization:
         # returns 400 on chat/completions.
         assert opencode_model_api_mode("opencode-go", "subq-savant-1.4-free") == "codex_responses"
         assert opencode_model_api_mode("opencode-go", "opencode-go/subq-savant-1.4-free") == "codex_responses"
+        # muse-ember on Go is Responses-only too (same prefix family as muse-spark).
+        assert opencode_model_api_mode("opencode-go", "muse-ember-1.1-free") == "codex_responses"
+        assert opencode_model_api_mode("opencode-go", "opencode-go/muse-ember-1.1-free") == "codex_responses"
         # Zen serves the standard Muse Spark variant on /v1/responses too.
         assert opencode_model_api_mode("opencode-zen", "muse-spark-1.2") == "codex_responses"
         assert opencode_model_api_mode("opencode-zen", "opencode-zen/muse-spark-1.2") == "codex_responses"

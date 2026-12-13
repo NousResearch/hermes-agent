@@ -4,6 +4,8 @@ import logging
 import subprocess
 import sys
 
+from hermes_cli import gateway_service_owner
+
 logger = logging.getLogger(__name__)
 
 _PROBE_ERRORS = (OSError, subprocess.TimeoutExpired, RuntimeError)
@@ -26,6 +28,10 @@ def record_service_choice(choice: str, config: dict | None = None) -> None:
 
     if choice not in {"install", "decline"}:
         raise ValueError("service_install_choice must be install or decline")
+    if user := gateway_service_owner.adopted_foreign_service_account():
+        # The active home is another account's system unit home: saving would rewrite its config.
+        print(f"Gateway service choice not saved: this home belongs to {user}.")
+        return
     current = load_config()
     current.setdefault("gateway", {})["service_install_choice"] = choice
     save_config(current)
@@ -66,6 +72,7 @@ def with_service_choice(cmd_gateway):
     """``gateway install|uninstall`` with ``--decline``: install records the opt-out and installs
     nothing; uninstall records it once login start is off. ``uninstall --keep-running`` turns off
     login start only. Without either flag: ``cmd_gateway``."""
+    @gateway_service_owner.service_operation()  # the choice recorded after the uninstall is part of it
     def run(args):
         from hermes_cli import gateway as gw
         from hermes_cli.config import is_managed, managed_error
@@ -76,7 +83,22 @@ def with_service_choice(cmd_gateway):
                 managed_error("configure gateway service")
                 return
             record_service_choice("decline")
-            print("✓ Gateway service declined. Install it any time: hermes gateway install")
+            backend = None if gw._service_mgmt_blocked() else gw._service_backend()
+            still_on = (
+                _probe_login_enabled(
+                    gw, backend,
+                    warning="Gateway service choice saved as declined, but could not confirm whether an existing login service is still enabled",
+                )
+                if backend is not None
+                else False
+            )
+            if still_on is True:
+                print(
+                    "✓ Gateway service choice saved as declined; your existing login service stays on "
+                    "(turn it off with: hermes gateway uninstall --keep-running)."
+                )
+            elif still_on is False:
+                print("✓ Gateway service declined. Install it any time: hermes gateway install")
             return
         keep_running = args.gateway_command == "uninstall" and getattr(args, "keep_running", False)
         target_system: bool | None = None
@@ -293,13 +315,11 @@ def _expand_choice_from_dotenv(raw: dict) -> dict:
     if not isinstance(val, str) or "${" not in val:
         return raw
     env_path = get_env_path()
-    dotenv_map = {}
-    if env_path.is_file():
-        try:
-            from dotenv import dotenv_values
-            dotenv_map = {k: v for k, v in dotenv_values(env_path).items() if v is not None}
-        except (ImportError, OSError):
-            dotenv_map = {}
+    try:
+        from hermes_cli.env_loader import resolve_home_dotenv  # health: allow PLC0415 -- env_loader is heavy (60+ modules) and this module imports without it
+        dotenv_map = resolve_home_dotenv(env_path.parent)
+    except (ImportError, OSError):
+        dotenv_map = {}
     expanded = re.sub(
         r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}",
         lambda m: os.environ.get(m.group(1), dotenv_map.get(m.group(1), m.group(0))),
@@ -312,20 +332,17 @@ def _expand_choice_from_dotenv(raw: dict) -> dict:
 
 def _recorded_choice():
     """Effective ``gateway.service_install_choice``: config.yaml, ``${VAR}`` expansion and the
-    managed overlay, read without creating anything under HERMES_HOME (no dirs, no backups)."""
+    managed overlay, read without creating anything under HERMES_HOME (no dirs, no backups).
+    Raises on unreadable or invalid config so callers never mistake a read error for ``None``."""
     from hermes_cli.config import _expand_env_vars, get_config_path
     from hermes_cli.config_backend import config_exists, read_config_doc
     from hermes_cli.managed_scope import apply_managed_overlay
 
     path = get_config_path()
-    try:
-        raw = read_config_doc(path) if config_exists(path) else {}
-        base = _expand_choice_from_dotenv(raw) if isinstance(raw, dict) else {}
-        # Same order as load_config: user ${VAR} expansion first, then the managed overlay wins.
-        data = apply_managed_overlay(_expand_env_vars(base))
-    except Exception:
-        logger.debug("service choice read failed", exc_info=True)
-        return None
+    raw = read_config_doc(path) if config_exists(path) else {}
+    base = _expand_choice_from_dotenv(raw) if isinstance(raw, dict) else {}
+    # Same order as load_config: user ${VAR} expansion first, then the managed overlay wins.
+    data = apply_managed_overlay(_expand_env_vars(base))
     gateway_cfg = data.get("gateway")
     return gateway_cfg.get("service_install_choice") if isinstance(gateway_cfg, dict) else None
 
@@ -346,7 +363,15 @@ def install_after_setup(args) -> bool:
     from hermes_cli import gateway as gw
     from hermes_constants import is_container
 
-    if _recorded_choice() == "decline":
+    try:
+        choice = _recorded_choice()
+    except Exception as exc:
+        logger.debug("service choice read failed during install --if-missing", exc_info=True)
+        gw.print_warning(
+            f"Could not read saved gateway service choice ({exc}); skipping automatic install"
+        )
+        return False
+    if choice == "decline":
         gw.print_info("Gateway service skipped (declined in setup). Install it any time: hermes gateway install")
         return False
     if gw._is_service_installed():

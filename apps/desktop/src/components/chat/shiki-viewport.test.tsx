@@ -3,33 +3,22 @@ import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * HADESK-348: a transcript used to import the Shiki chunk and tokenize every
- * fenced code block the moment its message mounted. The block now stays plain
- * until it approaches the visible part of the transcript. `codeToHtml` is the
- * highlighter call we gate, so the mock counts it directly.
+ * HADESK-348: a transcript used to import the highlighter chunk and tokenize
+ * every fenced code block the moment its message mounted. The block now stays
+ * plain until it approaches the visible part of the transcript.
+ * `highlightToHtml` is the highlighter call we gate, so the spy counts it.
  */
-const { codeToHtml } = vi.hoisted(() => ({
-  codeToHtml: vi.fn((code: string) => {
-    const escaped = String(code).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const { highlightToHtml } = vi.hoisted(() => ({ highlightToHtml: vi.fn() }))
 
-    return `<pre class="shiki"><code>${escaped}</code></pre>`
-  })
-}))
+vi.mock('@/components/chat/highlight-engine', async importOriginal => {
+  const engine = await importOriginal<typeof HighlightEngine>()
+  highlightToHtml.mockImplementation(engine.highlightToHtml)
 
-vi.mock('shiki', () => ({
-  bundledLanguages: { text: 'text-loader', typescript: 'typescript-loader' },
-  getSingletonHighlighter: vi.fn(async () => ({
-    codeToHtml: (code: string) => codeToHtml(code),
-    getLoadedLanguages: () => ['text', 'typescript'],
-    loadLanguage: vi.fn(async () => undefined)
-  }))
-}))
+  return { ...engine, highlightToHtml }
+})
 
-vi.mock('shiki/engine/oniguruma', () => ({
-  createOnigurumaEngine: vi.fn(() => ({}) as never)
-}))
-
-import { highlightScope, SHIKI_COLOR_REPLACEMENTS, SHIKI_THEME } from '@/components/chat/shiki-config'
+import type * as HighlightEngine from '@/components/chat/highlight-engine'
+import { highlightScope, SHIKI_THEME } from '@/components/chat/shiki-config'
 import { highlightCache, highlightCacheKey } from '@/components/chat/shiki-highlight-cache'
 
 import { SyntaxHighlighter } from './shiki-highlighter'
@@ -41,7 +30,7 @@ const COMPONENTS: SyntaxHighlighterProps['components'] = {
   Pre: ({ node: _node, ...props }) => <pre {...props} />
 }
 
-const CACHE_KEY = highlightCacheKey(highlightScope(SHIKI_THEME, SHIKI_COLOR_REPLACEMENTS), 'typescript', CODE)
+const CACHE_KEY = highlightCacheKey(highlightScope(SHIKI_THEME), 'typescript', CODE)
 
 /** The real (inert) observer from vitest.setup.ts, restored after each case. */
 const realIntersectionObserver = globalThis.IntersectionObserver
@@ -105,7 +94,7 @@ async function pause(ms = 200): Promise<void> {
 }
 
 beforeEach(() => {
-  codeToHtml.mockClear()
+  highlightToHtml.mockClear()
   highlightCache.clear()
   observers = []
   globalThis.IntersectionObserver = RecordingIntersectionObserver as unknown as typeof IntersectionObserver
@@ -133,13 +122,13 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
 
     // Past the 120ms highlight debounce: the chunk is not even mounted.
     await act(() => pause())
-    expect(codeToHtml).not.toHaveBeenCalled()
+    expect(highlightToHtml).not.toHaveBeenCalled()
     expect(container.querySelector('[data-slot="code-card"]')).not.toBeNull()
 
     deliverIntersection(true)
     await screen.findByTestId('shiki-container')
 
-    expect(codeToHtml).toHaveBeenCalledTimes(1)
+    expect(highlightToHtml).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('shiki-container').textContent).toContain('const answer: number = 42')
   })
 
@@ -168,7 +157,7 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
     await act(() => pause(50))
 
     expect(screen.queryByTestId('shiki-container')).not.toBeNull()
-    expect(codeToHtml).toHaveBeenCalledTimes(1)
+    expect(highlightToHtml).toHaveBeenCalledTimes(1)
   })
 
   it('unobserves and disconnects the shared observer once the block latches', async () => {
@@ -200,7 +189,7 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
 
     expect(observer.unobserved).toContain(target)
     expect(observer.disconnects).toBe(1)
-    expect(codeToHtml).not.toHaveBeenCalled()
+    expect(highlightToHtml).not.toHaveBeenCalled()
   })
 
   it('paints a warm cached block synchronously, without waiting for an intersection', async () => {
@@ -212,7 +201,7 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
     await screen.findByTestId('shiki-container')
     cleanup()
 
-    codeToHtml.mockClear()
+    highlightToHtml.mockClear()
     highlightCache.clear()
     highlightCache.set(CACHE_KEY, '<pre class="shiki"><code>from the warm cache</code></pre>')
     const observerCount = observers.length
@@ -224,7 +213,7 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
     // No new observer, no tokenizer work, and highlighted HTML in the very
     // first commit.
     expect(observers).toHaveLength(observerCount)
-    expect(codeToHtml).not.toHaveBeenCalled()
+    expect(highlightToHtml).not.toHaveBeenCalled()
     expect(container.querySelector('[data-testid="shiki-container"]')?.textContent).toContain('from the warm cache')
 
     // A later LRU eviction must not swap the on-screen block back to plain.
@@ -241,7 +230,7 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
     expect(screen.queryByTestId('shiki-container')).toBeNull()
     expect(container.querySelector('pre > code')?.textContent).toBe(CODE)
     expect(observers).toHaveLength(0)
-    expect(codeToHtml).not.toHaveBeenCalled()
+    expect(highlightToHtml).not.toHaveBeenCalled()
 
     rerender(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
 
@@ -250,11 +239,11 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
     expect(observers).toHaveLength(1)
     await act(() => pause())
     expect(screen.queryByTestId('shiki-container')).toBeNull()
-    expect(codeToHtml).not.toHaveBeenCalled()
+    expect(highlightToHtml).not.toHaveBeenCalled()
 
     deliverIntersection(true)
     await screen.findByTestId('shiki-container')
-    expect(codeToHtml).toHaveBeenCalledTimes(1)
+    expect(highlightToHtml).toHaveBeenCalledTimes(1)
   })
 
   it('falls back to immediate highlighting when IntersectionObserver is unavailable', async () => {
@@ -263,7 +252,7 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
     render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
 
     await screen.findByTestId('shiki-container')
-    expect(codeToHtml).toHaveBeenCalledTimes(1)
+    expect(highlightToHtml).toHaveBeenCalledTimes(1)
   })
 
   it('shares one IntersectionObserver across many off-screen fences', () => {
@@ -277,6 +266,6 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
 
     expect(observers).toHaveLength(1)
     expect(observers[0].targets.size).toBe(3)
-    expect(codeToHtml).not.toHaveBeenCalled()
+    expect(highlightToHtml).not.toHaveBeenCalled()
   })
 })

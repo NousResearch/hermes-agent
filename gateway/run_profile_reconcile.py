@@ -79,6 +79,32 @@ async def record_served_profiles_off_loop(runner, active: str, profile_homes) ->
     runner._record_served_profiles(active, profile_homes)
 
 
+async def _profiles_to_serve_off_loop(**flags) -> list[tuple[str, Path]]:
+    """``profiles_to_serve(multiplex=True, **flags)`` in a worker thread: the listing stats every
+    profile's ``config.yaml`` and parked marker, and under host memory starvation one such stat on
+    the loop outlasted the liveness watchdog, which exited the gateway with code 75 (#165417)."""
+    from hermes_cli.profiles import profiles_to_serve
+    return await asyncio.to_thread(partial(profiles_to_serve, multiplex=True, **flags))
+
+
+def _added_profile_candidate() -> Optional[Path]:
+    """Blocking preflight of ``_multiplex_for_added_profile``: the launch home when this gateway is
+    standalone only because the host had one profile and a second one (counting parked and
+    run-elsewhere profiles, which can come back without a host restart) exists now, else None."""
+    from hermes_cli.gateway_multiplex_mode import (
+        AUTO_MIGRATION_OPTED_OUT_REASON, SINGLE_PROFILE_REASON, recorded_standalone_reason)
+    from hermes_cli.profiles import profiles_to_serve
+    from hermes_constants import get_default_hermes_root, get_process_hermes_home
+    if recorded_standalone_reason() not in (SINGLE_PROFILE_REASON, AUTO_MIGRATION_OPTED_OUT_REASON):
+        return None
+    launch = get_process_hermes_home().resolve()
+    if launch != get_default_hermes_root().resolve():
+        return None  # only the default home runs the multiplexer (``_launch_home_may_multiplex``)
+    if len(profiles_to_serve(multiplex=True, include_parked=True, include_run_elsewhere=True)) < 2:
+        return None
+    return launch
+
+
 def _added_profile_blocker(launch: Path) -> Optional[str]:
     """Why a single-profile boot must not start multiplexing now that a second profile exists: the
     ``gateway.auto_multiplex_migration: false`` opt-out on the default profile, else boot's preflight."""
@@ -192,7 +218,6 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         whose store is unusable is parked (logged, not served) and left for an explicit rescan.
         Returns ``{"added", "removed", "rescanned", "parked", "served_profiles"}``."""
         from gateway.run import MultiplexConfigError
-        from hermes_cli.profiles import profiles_to_serve
         result: dict[str, Any] = {"added": [], "removed": [], "rescanned": [], "parked": [], "reason": reason}
         if not self._multiplex_on() and not await self._multiplex_for_added_profile():
             return {**result, "multiplex": False, "served_profiles": self.served_profile_names()}
@@ -201,7 +226,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             return {**result, "pending": True, "served_profiles": self.served_profile_names()}
         async with self._reconcile_lock():
             active = getattr(self, "_primary_profile_name", None) or "default"
-            live = {str(name): Path(home) for name, home in profiles_to_serve(multiplex=True)}
+            live = {str(name): Path(home) for name, home in await _profiles_to_serve_off_loop()}
             listed = set(live)  # a probe skip below is not a deletion: it never clears a parked verdict
             known = dict(self._served_profile_homes or {})
             from gateway.status import live_gateway_pid_for_home
@@ -278,7 +303,6 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         from gateway.run import MultiplexConfigError
         from gateway.run_platform_reconcile import PlatformConfigUnreadable
         from gateway.run_runtime import park_profile, unpark_profile
-        from hermes_cli.profiles import profiles_to_serve
         active = getattr(self, "_primary_profile_name", None) or "default"
         result = dict(result or {"added": [], "removed": [], "rescanned": [], "parked": [], "reason": reason})
         result.setdefault("parked", [])
@@ -348,7 +372,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         self._served_profile_signatures = sigs
         # A profile deleted while an adapter above was still connecting must not be recorded back
         # (the deleter's signal timed out against this lock and rmtree already ran).
-        live_now = {str(name) for name, _home in profiles_to_serve(multiplex=True)}
+        live_now = {str(name) for name, _home in await _profiles_to_serve_off_loop()}
         for name in [n for n in current if n not in live_now and n != active]:
             await self._unserve_profile(name, current.pop(name))
             result["removed"].append(name)
@@ -407,10 +431,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         automatic migration, so ``gateway.auto_multiplex_migration: false`` holds it back the same way
         (re-read on every rescan: setting it back to true converges without a restart). True when armed."""
         from hermes_cli.gateway_multiplex_mode import (
-            AUTO_MIGRATION_OPTED_OUT_REASON, SINGLE_PROFILE_REASON, MultiplexDecision, log_multiplex_decision,
-            record_multiplex_decision, recorded_standalone_reason)
-        from hermes_cli.profiles import profiles_to_serve
-        from hermes_constants import get_default_hermes_root, get_process_hermes_home
+            AUTO_MIGRATION_OPTED_OUT_REASON, MultiplexDecision, log_multiplex_decision, record_multiplex_decision)
         # Serialized with reconcile: a second rescan (watcher + creator) resuming mid-activation
         # reset the reservation the first one's reconcile had already grown.
         async with self._reconcile_lock():
@@ -418,13 +439,8 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 return True  # a concurrent rescan activated while this one waited
             if not self._running or getattr(self, "_draining", False):
                 return False  # shutdown began: never arm fail-closed secrets under drain-time work
-            if recorded_standalone_reason() not in (SINGLE_PROFILE_REASON, AUTO_MIGRATION_OPTED_OUT_REASON):
-                return False
-            launch = get_process_hermes_home().resolve()
-            if launch != get_default_hermes_root().resolve():
-                return False  # only the default home runs the multiplexer (``_launch_home_may_multiplex``)
-            # A parked or run-elsewhere profile can come back without a host restart: count it.
-            if len(profiles_to_serve(multiplex=True, include_parked=True, include_run_elsewhere=True)) < 2:
+            launch = await asyncio.to_thread(_added_profile_candidate)
+            if launch is None:
                 return False
             blocker = await self._run_housekeeping_in_executor(_added_profile_blocker, launch)
             if blocker is not None:
@@ -561,9 +577,9 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                     await self._bounded_adapter_teardown(adapter, platform, profile=name)
                     self._release_secondary_claims(name, platform, adapter)  # its bot is free once it is down
             finally:
-                # The profile's holds go, but an adapter still tearing down elsewhere (a fatal teardown) keeps its
-                # own while its bot is up, moved out of the (profile, platform) slot a re-serve takes: it blocks
-                # only OTHER profiles, and that teardown's own finally releases it however it ends.
+                # The profile's holds go, but an adapter it did not pop (a fatal teardown, an initial connect) keeps
+                # its own while its bot is up, moved out of the (profile, platform) slot a re-serve takes: it blocks
+                # only OTHER profiles, and its owner's own finally releases it however it ends.
                 held = getattr(self, "_secondary_held_claims", None) or {}
                 for key in [key for key in held if key[0] == name]:
                     owner, claims = held.pop(key)
@@ -632,7 +648,7 @@ def _profile_lifecycle_verb(runner, *, serve: bool):
     loop = asyncio.get_running_loop()
 
     async def apply(name):
-        from hermes_cli.profiles import profiles_to_serve, profile_is_parked
+        from hermes_cli.profiles import profile_is_parked
         if not runner._multiplex_on() or not runner._running or runner._served_profile_homes is None:
             return {"error": "host multiplexer is not ready"}
         async with runner._reconcile_lock():
@@ -646,10 +662,10 @@ def _profile_lifecycle_verb(runner, *, serve: bool):
                 await runner._unserve_profile(name, known.pop(name))
                 await record_served_profiles_off_loop(runner, active, list(known.items()))
                 return {"unserved": name, "served_profiles": runner.served_profile_names()}
-            installed = dict(profiles_to_serve(True, include_parked=True))
+            installed = dict(await _profiles_to_serve_off_loop(include_parked=True))
             if name not in installed:
                 return {"error": f"unknown profile '{name}'"}
-            if name != "default" and profile_is_parked(installed[name]):
+            if name != "default" and await asyncio.to_thread(profile_is_parked, installed[name]):
                 return {"error": f"profile '{name}' is parked (gateway.parked)"}
             if name in known:
                 return {"error": f"profile '{name}' is already served"}
@@ -770,6 +786,52 @@ def _identity_verb_error(exc: Exception) -> str:
     return f"{name}: {exc}"
 
 
+def _refresh_live_local_policies(runner, profile_dir: Path, profile_store) -> None:
+    """Refresh any cached LocalSessionAdapter policies for *profile_dir* after a live
+    ``migrate-profile-identity`` rekey, serialized behind each session's ``mutation_lock`` on
+    the gateway event loop so a concurrent settings edit is never overwritten."""
+    registry = getattr(runner, "session_authorities", None)
+    authority = registry.for_home(profile_dir) if registry is not None else None
+    if authority is None:
+        return
+    from gateway.config import Platform
+    from gateway.session_local_recovery import local_adapter_map
+    from gateway.session_policy import restore_policy
+    from persistence.core.errors import AuthorityRefusal
+    adapter = local_adapter_map(authority).get(Platform.LOCAL)
+    policies = getattr(adapter, "policies", None)
+    if not policies:
+        return
+
+    def _apply_one(chat_id: str) -> None:
+        if chat_id not in policies:
+            return
+        try:
+            receipt = profile_store.bindings.receipt(chat_id)
+        except (AuthorityRefusal, KeyError):
+            return
+        policies[chat_id] = restore_policy(receipt.policy)
+
+    loop = getattr(runner, "_loop", None)
+    if loop is not None and loop.is_running():
+        sessions = getattr(authority, "sessions", None) or {}
+
+        async def _apply_locked() -> None:
+            for chat_id in list(policies):
+                lock = getattr(sessions.get(chat_id), "mutation_lock", None)
+                if lock is not None:
+                    async with lock:
+                        _apply_one(chat_id)
+                else:
+                    _apply_one(chat_id)
+
+        asyncio.run_coroutine_threadsafe(_apply_locked(), loop).result(timeout=5.0)
+        return
+
+    for chat_id in list(policies):
+        _apply_one(chat_id)
+
+
 def migrate_profile_identity_verb(runner):
     """Build the ``migrate-profile-identity`` control-verb handler for ``hermes profile rename``
     (#111926). The live multiplexer owns the routing index in memory and writes it back
@@ -796,6 +858,7 @@ def migrate_profile_identity_verb(runner):
                 profile_store = open_persistence(scope)
                 acquired.append(profile_store)
                 db_counts["profile"] = profile_store.profile_identity.rekey_profile(old, new).as_dict()
+                _refresh_live_local_policies(runner, scope.profile_dir, profile_store)
             rekeyed = store.rekey_profile_routing(old, new)
             return {"ok": True, "rekeyed": rekeyed, "db": db_counts}
         except Exception as exc:

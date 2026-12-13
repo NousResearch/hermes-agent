@@ -443,12 +443,20 @@ async function fetchGatewayAggregatePage(
     pathname === '/api/profiles/sessions' &&
     ((!options.singleGateway && offset > 0) || limit > AGGREGATE_SESSION_PAGE_LIMIT)
 
-  if (!needsPrefixPaging) {
-    return browserApi(bootstrap, {
+  const fetchPage = <T>(path?: string) =>
+    browserApi<T>(bootstrap, {
       ...request,
       ...(options.passive ? { method: 'GET', passive: true, profile: undefined } : {}),
+      ...(path ? { path } : {}),
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
     })
+
+  if (pathname === '/api/profiles/sessions/sidebar') {
+    return deepenSidebarRecents(await fetchPage<SidebarPayload>(), searchParams, fetchPage<SessionSlicePayload>)
+  }
+
+  if (!needsPrefixPaging) {
+    return fetchPage()
   }
 
   return fetchPagedSessionPrefix(
@@ -456,15 +464,70 @@ async function fetchGatewayAggregatePage(
     searchParams,
     offset + limit,
     AGGREGATE_SESSION_PAGE_LIMIT,
-    pagePath =>
-      browserApi<SessionSlicePayload>(bootstrap, {
-        ...request,
-        ...(options.passive ? { method: 'GET', passive: true, profile: undefined } : {}),
-        path: pagePath,
-        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
-      }),
+    fetchPage<SessionSlicePayload>,
     options.singleGateway ? offset : 0
   )
+}
+
+const rowProfile = (row: SessionRecord) => (typeof row.profile === 'string' && row.profile.trim()) || 'default'
+
+/** The batched sidebar reads at most `AGGREGATE_SESSION_PAGE_LIMIT` recents per profile and takes no
+ *  offset, so a Load more past it got the capped page back and read it as the end of the profile's
+ *  history. Each profile whose capped window came back full is re-read through the per-slice list,
+ *  which pages by offset, to the requested depth; a profile whose deeper read fails keeps its capped
+ *  rows and still reports more. */
+async function deepenSidebarRecents(
+  payload: SidebarPayload,
+  searchParams: URLSearchParams,
+  fetchPage: (path: string) => Promise<SessionSlicePayload>
+): Promise<SidebarPayload> {
+  const want = Number(searchParams.get('recents_limit')) || 0
+  const recents = payload?.recents
+
+  if (want <= AGGREGATE_SESSION_PAGE_LIMIT || !recents || !Array.isArray(recents.sessions)) {
+    return payload
+  }
+
+  const truncated = recents.profiles_truncated ?? deriveProfilesTruncated(rowsOf(recents), AGGREGATE_SESSION_PAGE_LIMIT)
+  const deeper = Object.keys(truncated).filter(profile => truncated[profile])
+
+  if (deeper.length === 0) {
+    return payload
+  }
+
+  const base = buildSidebarSessionSliceParams(searchParams).recents
+
+  const reads = await Promise.all(
+    deeper.map(async profile => {
+      const params = new URLSearchParams(base)
+      params.set('profile', profile)
+
+      const page = await fetchPagedSessionPrefix(
+        '/api/profiles/sessions',
+        params,
+        want,
+        AGGREGATE_SESSION_PAGE_LIMIT,
+        fetchPage
+      ).catch(() => null)
+
+      return { page: page && !page.failed && Array.isArray(page.sessions) ? page : null, profile }
+    })
+  )
+
+  const read = new Map(reads.flatMap(entry => (entry.page ? [[entry.profile, rowsOf(entry.page)] as const] : [])))
+  const kept = rowsOf(recents).filter(row => !read.has(rowProfile(row)))
+
+  return {
+    ...payload,
+    recents: {
+      ...recents,
+      profiles_truncated: {
+        ...truncated,
+        ...Object.fromEntries([...read].map(([profile, rows]) => [profile, rows.length >= want]))
+      },
+      sessions: sortSessionRows([...kept, ...[...read.values()].flat()], 'recent')
+    }
+  }
 }
 
 function deriveProfilesTruncated(rows: SessionRecord[], cap: number): Record<string, boolean> {
@@ -688,14 +751,65 @@ function mergeFlatGatewayResponses(
   )
 }
 
+async function fetchPinnedGatewaySessions<T>(
+  owner: string,
+  request: HermesApiRequest,
+  parsed: URL,
+  relays: BrowserSavedConnections,
+  bootstrapFor: (connectionId: string) => BrowserBootstrap,
+  timeoutMs: number
+): Promise<T> {
+  if (owner !== LOCAL_CONNECTION_ID && !relays.gateway(owner)) {
+    await resolveSavedGatewaysBounded(relays, timeoutMs)
+  }
+
+  const raw = await fetchGatewaySessions(bootstrapFor(owner), request, parsed.pathname, parsed.searchParams, {
+    passive: false,
+    singleGateway: true
+  })
+  const tagged = tagRegistrySessionResponse(request.path, raw, owner)
+
+  if (
+    parsed.pathname === '/api/profiles/sessions' &&
+    (parsed.searchParams.get('archived') || '').trim() === 'only' &&
+    tagged &&
+    typeof tagged === 'object'
+  ) {
+    const payload = tagged as SessionSlicePayload
+
+    return {
+      ...payload,
+      sessions: rowsOf(payload).filter(row => Boolean(row.archived))
+    } as T
+  }
+
+  return tagged as T
+}
+
 export async function fetchMergedBrowserSessions<T>(
   request: HermesApiRequest,
   relays: BrowserSavedConnections,
-  bootstrapFor: (connectionId: string) => BrowserBootstrap
+  bootstrapFor: (connectionId: string) => BrowserBootstrap,
+  options?: { pinnedConnectionId?: null | string }
 ): Promise<T> {
-  const owner = request.connectionId || LOCAL_CONNECTION_ID
   const parsed = new URL(request.path, 'http://webapp.local')
   const timeoutMs = Math.min(request.timeoutMs ?? RELAYED_SESSION_LIST_TIMEOUT_MS, RELAYED_SESSION_LIST_TIMEOUT_MS)
+
+  // A relayed secondary pop-out is pinned to one saved gateway (HADESK-151):
+  // keep the single-gateway read and its legacy `/api/sessions` 404 fallback,
+  // without fanning out to Hub or other saved gateways.
+  if (options?.pinnedConnectionId) {
+    return fetchPinnedGatewaySessions<T>(
+      options.pinnedConnectionId,
+      request,
+      parsed,
+      relays,
+      bootstrapFor,
+      timeoutMs
+    )
+  }
+
+  const owner = request.connectionId || LOCAL_CONNECTION_ID
 
   const startPrimary = (singleGateway = false) =>
     fetchGatewaySessions(

@@ -2,6 +2,7 @@ import { isGatewayReauthRequired } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
+import { AgentUserDeviceSetting } from '@/app/agent-settings/user-device-setting'
 import { RemoteSetupFields } from '@/components/remote-setup/fields'
 import { useRemoteSetup } from '@/components/remote-setup/use-remote-setup'
 import { Button } from '@/components/ui/button'
@@ -23,7 +24,9 @@ import {
 } from '@/store/connections'
 import { managedUpdatesSupported } from '@/store/managed-updates'
 import { notify, notifyError, readableError } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
 import { requestRoute } from '@/store/recovery-requests'
+import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { CloudModePanel } from './cloud-mode-panel'
@@ -907,7 +910,7 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
           />
         ) : null}
 
-        {embedded ? null : <GatewayPageTail envOverride={state.envOverride} keychain={keychainEncryption} mode={state.mode} standalone={standalone} />}
+        {embedded ? null : <GatewayPageTail keychain={keychainEncryption} standalone={standalone} />}
       </SettingsOverview>
 
       {/* Plain-text token opt-in: gated when secure storage is unavailable and a
@@ -954,16 +957,23 @@ function GatewayDiagnosticsRows({ keychain }: { keychain: ReturnType<typeof useK
   )
 }
 
+/** This computer (HADESK-627): whether agents on another machine may act on this one. The owner is
+ *  the window's own connection — a local one hides the row, as it always has. */
+function ThisComputerSection() {
+  const connection = useStore($connection)
+  const profile = useStore($activeGatewayProfile)
+
+  return <AgentUserDeviceSetting owner={{ connectionId: connection?.connectionId || 'local', profile }} />
+}
+
 interface GatewayPageTailProps {
-  envOverride: boolean
   keychain: ReturnType<typeof useKeychainEncryption>
-  mode: GatewayMode
   /** A subpage view: only the diagnostics, never the registry editors. */
   standalone: boolean
 }
 
 /** Below the connection form: diagnostics, then the saved-connections registry and managed updates. */
-function GatewayPageTail({ envOverride, keychain, mode, standalone }: GatewayPageTailProps) {
+function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
   const { t } = useI18n()
   const redesign = usePortalShell()
   const webAccessAvailable = useWebAccessAvailable()
@@ -975,36 +985,39 @@ function GatewayPageTail({ envOverride, keychain, mode, standalone }: GatewayPag
         <GatewayDiagnosticsRows keychain={keychain} />
       </SettingsCard>
     ) : (
-      <>
-        {/* Redesign (856:5142): keychain, diagnostics and managed SSH updates sit under the saved
-          connections' Advanced disclosure. */}
-        <ConnectionsRegistrySection
-          advanced={
-            <>
+      /* Redesign (856:5142, HADESK-627): This computer follows the Machines card and the page closes
+         on Advanced — keychain, diagnostics, managed SSH updates and the fleet-wide update. */
+      <ConnectionsRegistrySection
+        advanced={
+          <>
+            <SettingsCard>
+              <GatewayDiagnosticsRows keychain={keychain} />
+            </SettingsCard>
+            <ManagedUpdatesSection />
+          </>
+        }
+        advancedCount={2}
+        afterMachines={
+          <>
+            <ThisComputerSection />
+            {/* The hidden rail drops its Web access destination; this keeps the pane one click away. */}
+            {webAccessAvailable && (
               <SettingsCard>
-                <GatewayDiagnosticsRows keychain={keychain} />
+                <SettingsLinkRow
+                  description={t.settings.gateway.webAccess.intro}
+                  onClick={() => requestRoute('/settings?tab=web-access')}
+                  title={t.settings.gateway.webAccess.title}
+                />
               </SettingsCard>
-              <ManagedUpdatesSection />
-            </>
-          }
-          advancedCount={2}
-        />
-        {/* The hidden rail drops its Web access destination; this keeps the pane one click away. */}
-        {webAccessAvailable && (
-          <SettingsCard>
-            <SettingsLinkRow
-              description={t.settings.gateway.webAccess.intro}
-              onClick={() => requestRoute('/settings?tab=web-access')}
-              title={t.settings.gateway.webAccess.title}
-            />
-          </SettingsCard>
-        )}
-      </>
+            )}
+          </>
+        }
+      />
     )
   ) : (
     <>
-      {/* Classic only (the redesign shows it under System); only while this window is on the local gateway. */}
-      {autostartShown && mode === 'local' && !envOverride ? (
+      {/* Classic only (the redesign shows it under System); parity with settings-manifest (local active target). */}
+      {autostartShown ? (
         <div className="mt-5" id={settingElementId(SETTING_IDS.gateway.gatewayAutostart)}>
           <GatewayAutostartSetting />
         </div>
@@ -1014,6 +1027,8 @@ function GatewayPageTail({ envOverride, keychain, mode, standalone }: GatewayPag
       </div>
       {/* Preserve the full legacy page outside subpage navigation, without
         mounting registry editors in connection-only or recovery views. */}
+      {/* Classic has no agent pages: the agent it is talking to gets its row on the primary gateway page. */}
+      <ThisComputerSection />
       {standalone ? null : (
         <>
           <ConnectionsRegistrySection />

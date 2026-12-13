@@ -15,6 +15,7 @@ import { createRoot } from 'react-dom/client'
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/message-parts'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
+import { ToolRecordViewContext } from '@/components/assistant-ui/tool/fallback'
 import { toolEntryDisclosureId } from '@/components/assistant-ui/tool/fallback-model'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/context'
@@ -290,7 +291,10 @@ function FixtureAssistantMessage() {
   )
 }
 
-function CaseMessage({ id, message }: { id: string; message: ThreadMessage }) {
+// A chat's work log is one row per call, live and settled (532a8133ae01); only a finished record
+// shown outside a chat (a group room's log, `tool/record-rows.tsx`) still sums a run into the
+// "N steps" summary line with its count, duration and chevron. `record` paints a case that way.
+function CaseMessage({ id, message, record = false }: { id: string; message: ThreadMessage; record?: boolean }) {
   const runtime = useExternalStoreRuntime<ThreadMessage>({
     isRunning: message.status?.type === 'running',
     messages: [message],
@@ -299,9 +303,13 @@ function CaseMessage({ id, message }: { id: string; message: ThreadMessage }) {
 
   return (
     <div className="mb-5" data-case={id}>
-      <AssistantRuntimeProvider runtime={runtime}>
-        <ThreadPrimitive.Messages components={{ AssistantMessage: FixtureAssistantMessage, UserMessage: () => null }} />
-      </AssistantRuntimeProvider>
+      <ToolRecordViewContext.Provider value={record}>
+        <AssistantRuntimeProvider runtime={runtime}>
+          <ThreadPrimitive.Messages
+            components={{ AssistantMessage: FixtureAssistantMessage, UserMessage: () => null }}
+          />
+        </AssistantRuntimeProvider>
+      </ToolRecordViewContext.Provider>
     </div>
   )
 }
@@ -323,8 +331,8 @@ function ContainmentFixtureApp() {
               >
                 <CaseMessage id="live-long-summary" message={liveLongSummaryMsg} />
                 <CaseMessage id="live-short-summary" message={liveShortSummaryMsg} />
-                <CaseMessage id="settled-long-summary" message={settledLongSummaryMsg} />
-                <CaseMessage id="expanded-search-and-table" message={expandedSearchAndTableMsg} />
+                <CaseMessage id="settled-long-summary" message={settledLongSummaryMsg} record />
+                <CaseMessage id="expanded-search-and-table" message={expandedSearchAndTableMsg} record />
                 <div className="mb-5" data-case="delegate-live">
                   <div
                     className="wrap-anywhere min-w-0 max-w-full overflow-hidden text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground"

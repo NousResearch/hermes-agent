@@ -1,4 +1,5 @@
 import type { SessionInfo } from '@/hermes'
+import { isMessagingSource } from '@/lib/session-source'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import type { SidebarOrdering } from '@/store/layout'
 import { type SessionDotState, sessionStatusBucket, type SessionStatusBucket, sessionStatusRank } from '@/store/session-dot-state'
@@ -14,17 +15,22 @@ export function effectivePortalOrdering(ordering: SidebarOrdering): SidebarOrder
 
 export function hasPortalSessionFilter(
   statusFilter: readonly SessionStatusBucket[],
-  showArchived: boolean
+  showArchived: boolean,
+  hideMessaging = false
 ): boolean {
-  return statusFilter.length > 0 || showArchived
+  return statusFilter.length > 0 || showArchived || hideMessaging
 }
 
 export function isPortalFilterViewCustomized(
   statusFilter: readonly SessionStatusBucket[],
   showArchived: boolean,
-  ordering: SidebarOrdering
+  ordering: SidebarOrdering,
+  hideMessaging = false
 ): boolean {
-  return hasPortalSessionFilter(statusFilter, showArchived) || effectivePortalOrdering(ordering) !== 'updated'
+  return (
+    hasPortalSessionFilter(statusFilter, showArchived, hideMessaging) ||
+    effectivePortalOrdering(ordering) !== 'updated'
+  )
 }
 function effectiveDotState(
   row: SessionInfo,
@@ -33,17 +39,24 @@ function effectiveDotState(
   return dotStates[row.id] ?? (row.is_active ? 'working' : undefined)
 }
 
-/** Narrow sessions to those matching any selected status bucket (no-op when empty). */
+/** Narrow sessions by selected status buckets and optional messaging-source exclusion. */
 export function filterPortalSessions(
   rows: readonly SessionInfo[],
   statusFilter: readonly SessionStatusBucket[],
-  dotStates: Readonly<Record<string, SessionDotState>>
+  dotStates: Readonly<Record<string, SessionDotState>>,
+  hideMessaging = false
 ): SessionInfo[] {
-  if (statusFilter.length === 0) {
+  if (statusFilter.length === 0 && !hideMessaging) {
     return [...rows]
   }
 
-  return rows.filter(row => statusFilter.includes(sessionStatusBucket(effectiveDotState(row, dotStates))))
+  return rows.filter(row => {
+    if (hideMessaging && isMessagingSource(row.source)) {
+      return false
+    }
+
+    return statusFilter.length === 0 || statusFilter.includes(sessionStatusBucket(effectiveDotState(row, dotStates)))
+  })
 }
 
 function sortKeyOf(
@@ -68,18 +81,22 @@ function sortKeyOf(
   }
 }
 
-/** Order one agent's (or Pinned's) sessions by the active sort key; `updated`/`manual` preserve drag order. */
+/** Order one agent's (or Pinned's) sessions by the active sort key; `updated`/`manual` preserve drag order.
+ *  Unsent drafts (provisional "Untitled chat" rows) are not chats: they lead the list in arrival
+ *  order under every sort key, so neither a drag arrangement nor a cost/status rank sinks them. */
 export function sortPortalSessions(
   rows: readonly SessionInfo[],
   ordering: SidebarOrdering,
   dotStates: Readonly<Record<string, SessionDotState>>,
   manualOrder?: AgentChatOrder
 ): SessionInfo[] {
+  const drafts = rows.filter(row => row.provisional)
+  const chats = rows.filter(row => !row.provisional)
   const rank = sortKeyOf(ordering, dotStates)
 
   if (!rank) {
-    return orderAgentChats([...rows], manualOrder)
+    return [...drafts, ...orderAgentChats(chats, manualOrder)]
   }
 
-  return [...rows].sort((a, b) => rank(a) - rank(b) || activityOf(b) - activityOf(a))
+  return [...drafts, ...chats.sort((a, b) => rank(a) - rank(b) || activityOf(b) - activityOf(a))]
 }

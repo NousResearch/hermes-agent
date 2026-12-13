@@ -71,6 +71,11 @@ const interactiveLoginAllowed = new AsyncLocalStorage<boolean>()
 // waits out the machine's cold start, the descriptor's verifying mint as much as the socket's.
 const userWake = new AsyncLocalStorage<boolean>()
 
+/** Whether the running request is the user's own open of a Cloud machine (`asUserWake`). */
+export function isUserWake(): boolean {
+  return userWake.getStore() === true
+}
+
 /** Run *fn* as the user's own open when *wake* (see `mintGatewayWsTicketWithRetries`). */
 export function asUserWake<T>(wake: boolean, fn: () => Promise<T>): Promise<T> {
   return wake ? userWake.run(true, fn) : fn()
@@ -234,7 +239,7 @@ export function mintGatewayWsTicketWithRetries(
 ): Promise<string> {
   // The user's own open of a scale-to-zero Cloud machine: one mint that waits out the cold start
   // inside the budget both shells share, not three short attempts that give up mid-boot.
-  if (wake || userWake.getStore() === true) {
+  if (wake || isUserWake()) {
     return mintGatewayWsTicket(baseUrl, deps, headers, CLOUD_WAKE_TIMEOUT_MS)
   }
 

@@ -6,9 +6,12 @@ Companions: ``file_tools_paths`` (task-aware resolution), ``file_tools_write_gua
 staleness state).
 """
 
+from __future__ import annotations
+
 import base64
 import binascii
 import errno
+import importlib
 import json
 import logging
 import os
@@ -18,38 +21,101 @@ import threading
 import time
 from contextlib import ExitStack
 from pathlib import Path, PurePath, PurePosixPath
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
-from tools.results import GUARDRAIL_REFUSAL_KEY
-from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
-from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
-from tools.skill_provenance import is_background_review
-from tools.builtin.files.operations import ShellFileOperations
-from tools.builtin.files.models import (
-    DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
-    normalize_read_pagination, normalize_search_pagination, settle_tail, tail_offset,
-    tail_request, tail_start)
-from tools.builtin.files import state as file_state
 from hermes_platform.host import facts
-from agent.redact import _is_secret_file_arg, redact_sensitive_text
-from terminal_backends.backends import task_env_type
-from terminal_backends.workspace_paths import (
-    _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
-    _resolve_path_for_task)
-from tools.builtin.files.guards import (
-    _READ_DEDUP_STATUS_MESSAGE, _check_approval_required_write, _check_binary_document_write,
-    _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
-    _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal)
-from tools.builtin.files.tracking import (
-    _bump_consecutive, _cap_read_tracker_data,
-    _check_not_found_cache, _dedup_lookup,
-    _file_metadata, _file_version, _invalidate_dedup_for_path, _on_host,
-    _mark_verification_stale, _note_read_coverage, _note_read_served, _patch_failure_lock,
-    _patch_failure_tracker, _read_tracker, _read_tracker_lock, _record_not_found,
-    _record_patch_failure, _reset_patch_failures, _task_data, is_programmatic_read)
+from tools.results import GUARDRAIL_REFUSAL_KEY
+
+if TYPE_CHECKING:
+    from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path  # noqa: TC004 -- loaded lazily via _ensure_file_imports()
+    from agent.redact import _is_secret_file_arg, redact_sensitive_text  # noqa: TC004 -- loaded lazily via _ensure_file_imports()
+    from terminal_backends.workspace_paths import (  # noqa: TC004 -- loaded lazily via _ensure_file_imports()
+        _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
+        _resolve_path_for_task,
+    )
+    from tools.builtin.files import state as file_state  # noqa: TC004 -- loaded lazily via _ensure_file_imports()
+    from tools.builtin.files.binary import has_binary_extension, is_sqlite_database  # noqa: TC004 -- loaded lazily via _ensure_file_imports()
+    from tools.builtin.files.guards import (  # noqa: TC004 -- loaded lazily via _ensure_file_imports()
+        _READ_DEDUP_STATUS_MESSAGE, _check_approval_required_write, _check_binary_document_write,
+        _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
+        _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal,
+    )
+    from tools.builtin.files.models import (  # noqa: TC004 -- loaded lazily via _ensure_file_imports()
+        cell_read_fields, count_conflict_blocks, directory_listing, normalize_read_pagination,
+        normalize_search_pagination, settle_tail, tail_offset, tail_request, tail_start,
+    )
+    from tools.builtin.files.tracking import (  # noqa: TC004 -- loaded lazily via _ensure_file_imports()
+        _bump_consecutive, _cap_read_tracker_data, _check_not_found_cache, _dedup_lookup,
+        _file_metadata, _file_version, _invalidate_dedup_for_path, _on_host, _mark_verification_stale,
+        _note_read_coverage, _note_read_served, _patch_failure_lock, _patch_failure_tracker,
+        _read_tracker, _read_tracker_lock, _record_not_found, _record_patch_failure,
+        _reset_patch_failures, _task_data, is_programmatic_read,
+    )
+    from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape  # noqa: TC004 -- loaded lazily via _ensure_file_imports()
+    from tools.skill_provenance import is_background_review  # noqa: TC004 -- loaded lazily via _ensure_file_imports()
+
+# Matches tools.builtin.files.models.DEFAULT_READ_LIMIT; kept inline for schema & default args without eager import.
+DEFAULT_READ_LIMIT = 2000
+
+_FILE_LAZY_IMPORTS: dict[str, tuple[str, Optional[str]]] = {
+    **{n: ("agent.file_safety", n) for n in ("get_nt_namespace_error", "get_read_block_error", "is_blocked_device_path")},
+    **{n: ("agent.redact", n) for n in ("_is_secret_file_arg", "redact_sensitive_text")},
+    **{n: ("tools.builtin.files.v4a", n) for n in ("PATCH_SHAPE_ERROR", "PatchShape", "patch_shape")},
+    **{n: ("tools.builtin.files.binary", n) for n in ("has_binary_extension", "is_sqlite_database")},
+    "is_background_review": ("tools.skill_provenance", "is_background_review"),
+    **{n: ("tools.builtin.files.models", n) for n in (
+        "cell_read_fields", "count_conflict_blocks", "directory_listing", "normalize_read_pagination",
+        "normalize_search_pagination", "settle_tail", "tail_offset", "tail_request", "tail_start",
+    )},
+    "file_state": ("tools.builtin.files.state", None),
+    **{n: ("terminal_backends.workspace_paths", n) for n in (
+        "_expand_tilde", "_hosted_tilde", "_path_resolution_warning", "_resolve_base_dir",
+        "_resolve_entry_for_task", "_resolve_path_for_task",
+    )},
+    **{n: ("tools.builtin.files.guards", n) for n in (
+        "_READ_DEDUP_STATUS_MESSAGE", "_check_approval_required_write", "_check_binary_document_write",
+        "_check_cross_profile_path", "_check_protected_instruction_write", "_check_sensitive_path",
+        "_is_internal_file_tool_content", "_stale_overwrite_blocker", "_stale_write_refusal",
+    )},
+    **{n: ("tools.builtin.files.tracking", n) for n in (
+        "_bump_consecutive", "_cap_read_tracker_data", "_check_not_found_cache", "_dedup_lookup",
+        "_file_metadata", "_file_version", "_invalidate_dedup_for_path", "_on_host",
+        "_mark_verification_stale", "_note_read_coverage", "_note_read_served", "_patch_failure_lock",
+        "_patch_failure_tracker", "_read_tracker", "_read_tracker_lock", "_record_not_found",
+        "_record_patch_failure", "_reset_patch_failures", "_task_data", "is_programmatic_read",
+    )},
+}
+_FILE_LAZY_KEYS = frozenset(_FILE_LAZY_IMPORTS)
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_file_imports() -> None:
+    g = globals()
+    if _FILE_LAZY_KEYS <= g.keys():
+        return
+    mods: dict[str, Any] = {}
+    for sym, (mod_name, attr) in _FILE_LAZY_IMPORTS.items():
+        if sym not in g:
+            mod = mods.get(mod_name)
+            if mod is None:
+                mod = mods[mod_name] = importlib.import_module(mod_name)
+            g.setdefault(sym, mod if attr is None else getattr(mod, attr))
+
+
+def __getattr__(name: str) -> Any:
+    if name == "ShellFileOperations":
+        val = importlib.import_module("tools.builtin.files.operations").ShellFileOperations
+        globals()["ShellFileOperations"] = val
+        return val
+    spec = _FILE_LAZY_IMPORTS.get(name)
+    if spec is not None:
+        mod_name, attr = spec
+        mod = importlib.import_module(mod_name)
+        val = mod if attr is None else getattr(mod, attr)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 _EXPECTED_WRITE_ERRNOS = {errno.EACCES, errno.EPERM, errno.EROFS}
@@ -139,6 +205,7 @@ def _current_version_for_ops(
     """
     if not resolved:
         return None
+    _ensure_file_imports()
     if not _on_host(resolved) or not _file_ops_uses_host_paths(file_ops):
         return file_state.UNKNOWN
     snap = snapshot or _file_version(resolved)
@@ -179,6 +246,7 @@ def _rewrite_v4a_patch_paths_for_host(patch: str, path_to_resolved: dict, path_t
     In a hosted scope only a ``~`` header changes, to the sandbox's home; every other header is the
     sandbox's to anchor and is sent as written.
     """
+    _ensure_file_imports()
     from terminal_backends.hosted_scope import hosted_scope
     hosted = hosted_scope() is not None
     if not _file_ops_uses_host_paths(file_ops) and not hosted:
@@ -207,6 +275,7 @@ def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) ->
     Literal first so /dev/stdin is caught before resolving to a terminal path;
     every symlink hop is checked so an alias cannot bypass the guard.
     """
+    _ensure_file_imports()
     from terminal_backends.hosted_scope import hosted_scope
     expanded = _expand_tilde(filepath)
     if base_dir is not None and not os.path.isabs(expanded):
@@ -248,6 +317,7 @@ def _resolved_match_path(path: str, task_id: str) -> str:
     read-block filter and the redaction classifier must resolve against the task cwd. An
     unresolvable path is used as-is (the raw path is still worth classifying).
     """
+    _ensure_file_imports()
     try:
         return str(_resolve_path_for_task(path, task_id))
     except (OSError, ValueError, RuntimeError):
@@ -260,6 +330,7 @@ def _filter_read_blocked_search_results(result, task_id: str = "default") -> int
     Each path is resolved against the task cwd first (search backends may
     return cwd-relative paths; the process cwd can differ).
     """
+    _ensure_file_imports()
     omitted = 0
 
     def _allowed(path: str) -> bool:
@@ -292,6 +363,7 @@ _file_ops_cache: dict = {}
 def _create_terminal_env_for_file_ops(raw_task_id: str, task_id: str):
     """Build the terminal environment for *task_id* via the shared ``_create_configured_env``,
     so a file tool that runs before any terminal command still gets the configured backend."""
+    from terminal_backends.backends import task_env_type  # health: allow PLC0415 -- defer heavy terminal backends off file tool import
     from terminal_backends.config import _is_container_backend, coerce_ssh_remote_cwd
     from tools.terminal_tool import (
         _create_configured_env, _get_env_config, _is_mounted_host_cwd, _is_unusable_container_cwd,
@@ -332,7 +404,7 @@ def _create_terminal_env_for_file_ops(raw_task_id: str, task_id: str):
     return env_type, terminal_env
 
 
-def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
+def _get_file_ops(task_id: str = "default") -> Any:
     """Get or create ShellFileOperations for the task's terminal environment.
 
     Uses terminal_tool's per-task creation locks (no duplicate sandboxes).
@@ -398,7 +470,8 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
             _start_cleanup_thread()
             logger.info("%s environment ready for task %s", env_type, task_id[:8])
 
-    file_ops = ShellFileOperations(terminal_env)
+    ops_cls = globals().get("ShellFileOperations") or __getattr__("ShellFileOperations")
+    file_ops = ops_cls(terminal_env)
     with _file_ops_lock:
         _file_ops_cache[task_id] = file_ops
     return file_ops
@@ -406,6 +479,7 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
 
 def clear_file_ops_cache(task_id: str | None = None):
     """Clear file-operation state for a finished task, or all tasks."""
+    _ensure_file_imports()
     with _file_ops_lock:
         if task_id:
             _file_ops_cache.pop(task_id, None)
@@ -462,6 +536,7 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     (size cap, encrypted, malformed), or ``None`` to fall through to the normal
     read path. Runs BEFORE the binary-extension guard.
     """
+    _ensure_file_imports()
     from terminal_backends.hosted_scope import hosted_scope
     from tools.builtin.files.extract import (
         ANYDOC_EXTENSIONS, EXTRACTABLE_EXTENSIONS, MAX_DOCUMENT_BYTES, ExtractionError,
@@ -565,6 +640,7 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
 def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
     """Return the "unchanged" stub for a repeated identical read, escalating to a
     hard BLOCK after 2 stubs so weak tool-followers don't loop forever."""
+    _ensure_file_imports()
     with _read_tracker_lock:
         hits = task_data["dedup_hits"].get(dedup_key, 0) + 1
         task_data["dedup_hits"][dedup_key] = hits
@@ -601,6 +677,7 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
                             total_lines=None, version_before=None, snapshot=None,
                             uses_host: bool = True) -> int:
     """Bookkeeping after a real (non-stub) read; returns the consecutive-read count."""
+    _ensure_file_imports()
     ledger = file_state.get_ledger()
     snap = (snapshot or _file_version(resolved_str)) if (uses_host and version_before is not None) else None
     stable = snap is not None and snap[:-1] == version_before == _file_metadata(resolved_str)
@@ -640,6 +717,7 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
 def _read_device_base(path: str, task_id: str) -> tuple[Path | PurePosixPath | None, bool]:
     """The base the device check anchors a relative read on, and whether the read is unanchored. In a hosted scope
     with no known sandbox cwd the relative path is the sandbox's to anchor, sent as written (as search does)."""
+    _ensure_file_imports()
     try:
         return (None if Path(path).expanduser().is_absolute() else _resolve_base_dir(task_id)), False
     except ValueError:
@@ -652,6 +730,7 @@ def _read_device_base(path: str, task_id: str) -> tuple[Path | PurePosixPath | N
 def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     """The denylist refusal for a read, else a host directory's listing (``ls -la``), else None.
     The denylist runs first so a protected directory is never listed."""
+    _ensure_file_imports()
     block_error = get_read_block_error(str(resolved))
     if block_error:
         return tool_error(block_error)
@@ -670,6 +749,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
     → Hermes internal denylist → document extraction → binary-extension guard
     → negative-result cache → dedup stub → real read.
     """
+    _ensure_file_imports()
     try:
         raw_offset = offset
         offset, limit = normalize_read_pagination(offset, limit)
@@ -827,6 +907,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
 def _resolve_or_none(filepath: str, task_id: str, *, entry: bool = False) -> str | None:
     """Task-resolved path string, or None when resolution fails for any reason.
     ``entry``: keep a symlink in the last component (``_resolve_entry_for_task``)."""
+    _ensure_file_imports()
     try:
         return str((_resolve_entry_for_task if entry else _resolve_path_for_task)(filepath, task_id))
     except Exception:
@@ -841,6 +922,7 @@ def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: s
     guard run before anything that could prompt the user, and ONE approval
     prompt covers every path of a multi-file patch.
     """
+    _ensure_file_imports()
     for p in paths:
         err = _check_sensitive_path(p, task_id) or (
             None if cross_profile else _check_cross_profile_path(p, task_id))
@@ -862,6 +944,7 @@ def _edit_warnings(
     current_versions: dict[str, file_state.Version | None] | None = None,
 ) -> list[str]:
     """One pre-edit warning per path: ledger staleness (respecting kill switch) > workspace divergence."""
+    _ensure_file_imports()
     warnings: list[str] = []
     ledger = file_state.get_ledger()
     disabled = file_state.guard_disabled()
@@ -889,6 +972,7 @@ def _record_patch_ledger_writes(
     file_ops,
 ) -> set[str]:
     """Record post-patch versions in the ledger, carrying full views when pre-patch bytes were vouched."""
+    _ensure_file_imports()
     ledger = file_state.get_ledger()
     lookup = {raw: r for raw, r in path_to_resolved.items() if r}
     lookup.update({r: r for r in lookup.values()})
@@ -928,6 +1012,7 @@ def _note_edited(
     already_recorded: set[str] | None = None,
 ) -> None:
     """Post-success bookkeeping: verification-stale marker, dedup invalidation, and ledger writes."""
+    _ensure_file_imports()
     _mark_verification_stale(task_id, [path_to_resolved.get(p) or p for p in paths], session_id=session_id)
     ledger = file_state.get_ledger()
     skip = already_recorded or set()
@@ -1000,6 +1085,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     cross-PROFILE guard it was named for no longer exists).
     """
     # write_file checks the binary-document guard before the mirror guard.
+    _ensure_file_imports()
     err = (_check_sensitive_path(path, task_id)
            or _check_binary_document_write(path, task_id)
            or _check_protected_instruction_write([path], task_id)
@@ -1105,6 +1191,7 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
     carries both shapes, and ``cross_profile`` has ``write_file``'s semantics (mirror-guard
     bypass only).
     """
+    _ensure_file_imports()
     shape = patch_shape({"mode": mode, "path": path, "old_string": old_string, "patch": patch})
     if shape is None:
         return tool_error(PATCH_SHAPE_ERROR)
@@ -1207,6 +1294,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
                 order: str = "discovery",
                 task_id: str = "default") -> str:
     """Search for content or files."""
+    _ensure_file_imports()
     try:
         offset, limit = normalize_search_pagination(offset, limit)
 
@@ -1310,6 +1398,7 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
     errored, so no claim is made then; a failed hidden-file probe leaves that part unverified."""
     if result_dict.get("error") or result_dict.get("warning") or result_dict.get("_omitted"):
         return
+    _ensure_file_imports()
     if output_mode == "count":
         # Highest first, so the per-file counts read as the ranking they are asked for.
         result_dict["counts"] = dict(sorted(result.counts.items(), key=lambda kv: (-kv[1], kv[0])))
@@ -1543,6 +1632,7 @@ def _owned(owner: str, fn, **call_kwargs):
 
 
 def _handle_patch(args, **kw):
+    _ensure_file_imports()
     from hermes_cli.observability.shared_metrics_harness import record_file_edit
 
     tid = kw.get("task_id") or "default"

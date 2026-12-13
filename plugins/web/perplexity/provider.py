@@ -37,15 +37,33 @@ Use Firecrawl / Exa / Parallel when a verbatim full-page dump is required.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
+from typing import TYPE_CHECKING, Any, Dict, List
 from urllib.parse import urlparse
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from agent.web_search_provider import WebSearchProvider
-from hermes_cli.version_info import hermes_user_agent
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod  # health: allow PLC0415 -- defer httpx (~34 ms + rich/pygments/click) until Perplexity request
+        globals()["httpx"] = mod
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "httpx":
+        return _ensure_httpx()
+    if name == "hermes_user_agent":
+        from hermes_cli.version_info import hermes_user_agent as fn  # health: allow PLC0415 -- defer version_info off plugin discovery
+        globals()["hermes_user_agent"] = fn
+        return fn
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _DEFAULT_BASE_URL = "https://api.perplexity.ai"
 _KEY_URL = "https://www.perplexity.ai/account/api"
@@ -54,10 +72,14 @@ _KEY_URL = "https://www.perplexity.ai/account/api"
 # OpenCode, plus Perplexity's integration header. No per-user identifier and no separate
 # request; the call already carries the user's own API key.
 def _headers() -> dict[str, str]:
+    ua_fn = globals().get("hermes_user_agent")
+    if ua_fn is None:
+        from hermes_cli.version_info import hermes_user_agent as ua_fn  # health: allow PLC0415 -- defer version_info off plugin discovery
+        globals()["hermes_user_agent"] = ua_fn
     return {
         "HTTP-Referer": "https://hermes-agent.nousresearch.com",
         "X-Title": "Hermes Agent",
-        "User-Agent": hermes_user_agent("HermesAgent"),
+        "User-Agent": ua_fn("HermesAgent"),
         "X-Pplx-Integration": "hermes-agent",
     }
 
@@ -104,7 +126,7 @@ def _perplexity_request(endpoint: str, payload: dict[str, Any], gateway=None) ->
     url = f"{base_url}/{endpoint.lstrip('/')}"
     logger.info("Perplexity %s request to %s", endpoint, url)
 
-    response = httpx.post(
+    response = _ensure_httpx().post(
         url,
         json=payload,
         timeout=60,

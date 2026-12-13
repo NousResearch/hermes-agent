@@ -16,8 +16,7 @@ from agent.codex_responses_adapter import _summarize_user_message_for_log
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
-from agent.context_compressor import _DB_PERSISTED_MARKER
-from session_rules.turns import flatten_message_text
+from session_rules.turns import _DB_PERSISTED_MARKER, flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
 from agent.review_signals import build_review_signals, skill_review_due
@@ -425,13 +424,21 @@ def _append_file_mutation_footer(agent, final_response, logger):
     return final_response
 
 
+def _finish_shared_metrics_turn(
+    agent: Any, exit_reason: Any, final_response: Any, *, interrupted: bool, failed: bool,
+) -> None:
+    """Record turn completion in shared metrics when active."""
+    from agent.turn_facade import _shared_metrics_may_be_active  # health: allow PLC0415 -- avoid importing shared_metrics when disabled
+    if _shared_metrics_may_be_active():
+        from hermes_cli.observability.shared_metrics_harness import finish_turn  # health: allow PLC0415 -- deferred when shared metrics disabled
+        finish_turn(agent, exit_reason, final_response, interrupted=interrupted, failed=failed)
+
+
 def _explain_abnormal_exit(agent, final_response, _turn_exit_reason, preserved_verification_fallback, logger):
     """Turn-completion explainer: on abnormal exits, surface one explanation from
     ``_turn_exit_reason``. Only acts when no usable reply exists (empty, "(empty)",
     or a short unpunctuated fragment); ``text_response(...)`` exits stay silent."""
     try:
-        if not agent._turn_completion_explainer_enabled():
-            return final_response
         _stripped = (final_response or "").strip()
         _is_empty_terminal = _stripped in ("", "(empty)")
         # A short fragment not from a text_response exit and lacking sentence-ending
@@ -444,19 +451,22 @@ def _explain_abnormal_exit(agent, final_response, _turn_exit_reason, preserved_v
             and len(_stripped) <= 24
             and _stripped[-1:] not in _SENTENCE_END
         )
-        if _is_empty_terminal or _is_partial_fragment or str(_turn_exit_reason) == "partial_stream_recovery":
-            from agent.agent_init_session import agent_interface
-            from persistence_assembly import store_location
-            _store = agent_interface(agent)
-            _explanation = agent._format_turn_completion_explanation(
-                _turn_exit_reason, getattr(agent, "_last_persistence_error_cause", None),
-                db_path=(store_location(_store.scope) if _store is not None
-                         else getattr(getattr(agent, "_session_db", None), "db_path", None)),
-                model=str(getattr(agent, "model", "") or ""),
-            )
-            if _explanation:
-                # Replace the bare sentinel; keep a partial fragment and append why.
-                final_response = _explanation if _is_empty_terminal else _stripped + "\n\n" + _explanation
+        if not (_is_empty_terminal or _is_partial_fragment or str(_turn_exit_reason) == "partial_stream_recovery"):
+            return final_response
+        if not agent._turn_completion_explainer_enabled():
+            return final_response
+        from agent.agent_init_session import agent_interface
+        from persistence_assembly import store_location
+        _store = agent_interface(agent)
+        _explanation = agent._format_turn_completion_explanation(
+            _turn_exit_reason, getattr(agent, "_last_persistence_error_cause", None),
+            db_path=(store_location(_store.scope) if _store is not None
+                     else getattr(getattr(agent, "_session_db", None), "db_path", None)),
+            model=str(getattr(agent, "model", "") or ""),
+        )
+        if _explanation:
+            # Replace the bare sentinel; keep a partial fragment and append why.
+            final_response = _explanation if _is_empty_terminal else _stripped + "\n\n" + _explanation
     except Exception as _exp_err:
         logger.debug("turn-completion explainer failed: %s", _exp_err)
     return final_response
@@ -744,8 +754,7 @@ def finalize_turn(
 
     _rollback_interrupted_preflight_display(agent, interrupted)
 
-    from hermes_cli.observability.shared_metrics_harness import finish_turn
-    finish_turn(agent, _turn_exit_reason, final_response, interrupted=interrupted, failed=failed)
+    _finish_shared_metrics_turn(agent, _turn_exit_reason, final_response, interrupted=interrupted, failed=failed)
 
     _cleanup_errors: list[str] = []
     # The model has answered (or the loop gave up): a title upgrade held back because it shares a

@@ -70,6 +70,15 @@ def resolve_verify(base_url: str = ""):
     )
 
 
+def probe_client_verify(verify):
+    """Reuse the cached platform SSLContext when ``verify is True`` so short-lived probe clients
+    do not re-parse certifi's CA bundle on every construction."""
+    if verify is True:
+        from agent.ssl_verify import platform_ssl_context
+        return platform_ssl_context()
+    return verify
+
+
 @contextmanager
 def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
     import httpx
@@ -89,7 +98,7 @@ def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
         connect, read = timeout
         timeout = httpx.Timeout(read, connect=connect)
     with httpx.Client(
-        verify=resolve_verify() if verify is None else verify,
+        verify=probe_client_verify(resolve_verify() if verify is None else verify),
         timeout=timeout,
         follow_redirects=True,
         event_hooks={"request": [scope_credentials]},

@@ -61,9 +61,19 @@ class RateLimitCreditsMixin:
         if not headers:
             return
         try:
-            from hermes_cli.anon_auth import note_free_messages, note_model_switch
-            note_model_switch(self, headers)
-            if getattr(self, "provider", "") == "nous":
+            is_nous = getattr(self, "provider", "") == "nous"
+            val = headers.get("x-nous-model-switch")
+            if val is None and hasattr(headers, "items"):
+                val = next((v for k, v in headers.items() if str(k).lower() == "x-nous-model-switch"), None)
+            has_switch = bool(str(val or "").strip())
+            if not has_switch and not is_nous:
+                return
+            from hermes_cli.anon_auth import (  # health: allow PLC0415 -- deferred until switch header or Nous turn
+                note_free_messages, note_model_switch,
+            )
+            if has_switch:
+                note_model_switch(self, headers)
+            if is_nous:
                 note_free_messages(self, headers)
         except Exception:
             pass  # Never let header parsing break the agent loop

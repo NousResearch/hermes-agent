@@ -22,20 +22,64 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional
+
+if TYPE_CHECKING:
+    from browser import session_lifecycle  # noqa: TC004 -- populated lazily via _ensure_browser_imports()
+    from browser.lightpanda import merge_sane_path  # noqa: TC004 -- populated lazily via _ensure_browser_imports()
+    from browser.session import (  # noqa: TC004 -- populated lazily via _ensure_browser_imports()
+        REAL_PROFILE_SUFFIX, register_real_profile_session,
+    )
+    from browser.session_lifecycle import record_session_created_targets  # noqa: TC004 -- populated lazily via _ensure_browser_imports()
+    from pm.environments import site_import_paths  # noqa: TC004 -- populated lazily via _ensure_browser_imports()
+    from tools.browser_use_shot import (  # noqa: TC004 -- populated lazily via _ensure_browser_imports()
+        ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command,
+    )
 
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
-from pm.environments import site_import_paths
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
-from browser.lightpanda import merge_sane_path
-from browser import session_lifecycle
-from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
-from browser.session_lifecycle import record_session_created_targets
-from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
+
+# Defer browser.* / pm.environments / browser_use_shot imports until browser_exec actually runs.
+_BROWSER_LAZY_IMPORTS: dict[str, tuple[str, Optional[str]]] = {
+    "site_import_paths": ("pm.environments", "site_import_paths"),
+    "merge_sane_path": ("browser.lightpanda", "merge_sane_path"),
+    "session_lifecycle": ("browser.session_lifecycle", None),
+    "REAL_PROFILE_SUFFIX": ("browser.session", "REAL_PROFILE_SUFFIX"),
+    "register_real_profile_session": ("browser.session", "register_real_profile_session"),
+    "record_session_created_targets": ("browser.session_lifecycle", "record_session_created_targets"),
+    "ACTIVATE_NEVER": ("tools.browser_use_shot", "ACTIVATE_NEVER"),
+    "CREATED_TARGETS_ENV": ("tools.browser_use_shot", "CREATED_TARGETS_ENV"),
+    "harness_command": ("tools.browser_use_shot", "harness_command"),
+}
+_BROWSER_LAZY_KEYS = frozenset(_BROWSER_LAZY_IMPORTS)
+
+
+def _ensure_browser_imports() -> None:
+    g = globals()
+    if _BROWSER_LAZY_KEYS <= g.keys():
+        return
+    mods: dict[str, Any] = {}
+    for sym, (mod_name, attr) in _BROWSER_LAZY_IMPORTS.items():
+        if sym not in g:
+            mod = mods.get(mod_name)
+            if mod is None:
+                mod = mods[mod_name] = importlib.import_module(mod_name)
+            g.setdefault(sym, mod if attr is None else getattr(mod, attr))
+
+
+def __getattr__(name: str) -> Any:
+    spec = _BROWSER_LAZY_IMPORTS.get(name)
+    if spec is not None:
+        mod_name, attr = spec
+        mod = importlib.import_module(mod_name)
+        val = mod if attr is None else getattr(mod, attr)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +174,9 @@ def _lazy_call(module: str, name: str, default: Any, log_prefix: str) -> Any:
 
 
 def _real_profile_consented() -> bool:
-    return _lazy_call("browser.session_cloud", "use_real_profile", False, "real-profile consent lookup failed")
+    if "browser.session_cloud" in sys.modules:
+        return _lazy_call("browser.session_cloud", "use_real_profile", False, "real-profile consent lookup failed")
+    return bool(_read_browser_cfg().get("use_real_profile", False))
 
 
 def _set_cdp_env(env: dict, cdp: str) -> None:
@@ -189,6 +235,7 @@ def _harness_credentials() -> dict:
 
 
 def _base_subprocess_env() -> dict:
+    _ensure_browser_imports()
     from browser.session import build_browser_env
     env = build_browser_env()
     env.update(_harness_credentials())
@@ -217,8 +264,13 @@ def _base_subprocess_env() -> dict:
 def _read_browser_cfg() -> dict:
     """Return the ``browser:`` config section, or {} on any failure."""
     try:
-        from browser.session_cloud import browser_section
-        return browser_section()
+        if "browser.session_cloud" in sys.modules:
+            from browser.session_cloud import browser_section  # health: allow PLC0415 -- use already-loaded browser.session_cloud
+            return browser_section()
+        from hermes_cli.config_effective import _load_user_config_effective_ro  # health: allow PLC0415 -- read effective config without loading browser.session_cloud
+        from hermes_cli.config_env_refs import clone_config_data  # health: allow PLC0415 -- preserve browser_section's isolated copy
+        section = _load_user_config_effective_ro().get("browser")
+        return clone_config_data(section) if isinstance(section, dict) else {}
     except Exception as e:
         logger.debug("Could not read browser config section: %s", e)
         return {}
@@ -267,6 +319,7 @@ def _harness_site_dir() -> Optional[str]:
 def _harness_pythonpath(site_dir: str) -> str:
     """``site_dir`` plus plain-path entries from its ``.pth`` files (e.g. ``_hermes_hpkg.pth``
     for bundled ``cdp_use.hpkg``), since Python does not process ``.pth`` files on ``PYTHONPATH``."""
+    _ensure_browser_imports()
     paths: list[str] = []
     for entry in (part for part in site_dir.split(os.pathsep) if part):
         paths.append(entry)
@@ -497,6 +550,7 @@ def _resolve_real_profile_cdp(env: dict, force_local: bool, cache_key: str = "")
     ``local`` arg) → the user's browser even under a cloud backend. Operator overrides (BU_CDP_* env,
     /browser connect, ``browser.cdp_url``) own the session either way. A launch error is returned;
     ``_route_backend`` then falls back to the normal backend and reports it, never silently."""
+    _ensure_browser_imports()
     if not _real_profile_consented() or _has_cdp_env(env):
         return None
     from browser.session_cdp import get_cdp_override_raw
@@ -851,6 +905,7 @@ def _no_code_error(code: str) -> Optional[str]:
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False):
     """Run Python code through the browser-use CLI, and return its output"""
+    _ensure_browser_imports()
     from agent.redact import redact_sensitive_text
     from tools.context import hosted_tool_refusal
     from tools.registry import tool_error, tool_result
@@ -1049,8 +1104,11 @@ _HELPERS_DIGEST = (
 
 def _description_header() -> str:
     """Header tailored to whether screenshots ride back natively in this tool's results."""
-    if _lazy_call("browser.lightpanda", "lightpanda_engine_status", (False, ""),
-                  "lightpanda engine status unavailable")[0]:  # no screenshots, whatever the model sees
+    if (
+        "browser.lightpanda" in sys.modules
+        or str(_read_browser_cfg().get("engine") or "").strip().lower() == "lightpanda"
+    ) and _lazy_call("browser.lightpanda", "lightpanda_engine_status", (False, ""),
+                     "lightpanda engine status unavailable")[0]:  # no screenshots, whatever the model sees
         return _HEADER_BASE + _HEADER_LIGHTPANDA
     if _lazy_call("tools.vision_tools", "_should_use_native_vision_fast_path", False, ""):
         return _HEADER_BASE + _HEADER_VISION

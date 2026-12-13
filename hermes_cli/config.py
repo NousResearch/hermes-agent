@@ -43,14 +43,16 @@ from hermes_constants import (
     apply_secure_dir_policy, get_managed_system)
 # Re-export from hermes_constants — canonical definition lives there.
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
-from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
+from utils import (
+    atomic_replace, fast_safe_load, file_cache_version, file_signature, load_yaml_file_readonly, mkstemp_beside)
 from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _legacy_boolean_word, _quoted_bool
 from hermes_cli.config_issues import ConfigIssue, _issue
-from hermes_cli.config_env_refs import _env_ref_lookup, env_snapshot_current, one_override_scope_per_read, process_env_key
+from hermes_cli.config_env_refs import (
+    EnvRefSnapshot, _env_ref_lookup, clone_config_data, env_ref_snapshot_matches, one_override_scope_per_read, process_env_key)
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
-    ConfigWriteError, config_cache_version, config_destination, config_exists,
+    ConfigWriteError, _worker_config_snapshot, config_cache_version, config_destination, config_exists,
     get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
     supports_file_tooling, user_config_ignored, versioned_cache_entry, versioned_cache_value,
     write_config_document)
@@ -1392,7 +1394,7 @@ def _env_ref_var_name(ref: str) -> Optional[str]:
 def _expand_env_vars(obj):
     """Recursively expand ``${VAR}`` / ``${env:VAR}`` in string values (keys/non-strings untouched)."""
     if isinstance(obj, str):
-        return _ENV_REF_RE.sub(_env_expand_match, obj)
+        return _ENV_REF_RE.sub(_env_expand_match, obj) if "${" in obj else obj
     if isinstance(obj, dict):
         return {k: _expand_env_vars(v) for k, v in obj.items()}
     if isinstance(obj, list):
@@ -1409,12 +1411,13 @@ def _env_ref_snapshot(obj, snapshot=None):
     See #58514.
     """
     if snapshot is None:
-        snapshot = {}
+        snapshot = EnvRefSnapshot()
     if isinstance(obj, str):
-        for raw in _ENV_REF_RE.findall(obj):
-            name = _env_ref_var_name(raw)
-            if name is not None:
-                snapshot[name] = _env_ref_lookup(name)
+        if "${" in obj:
+            for raw in _ENV_REF_RE.findall(obj):
+                name = _env_ref_var_name(raw)
+                if name is not None:
+                    snapshot[name] = _env_ref_lookup(name)
     elif isinstance(obj, dict):
         for value in obj.values():
             _env_ref_snapshot(value, snapshot)
@@ -1614,19 +1617,6 @@ def _raw_config_cache_last(path_key: str) -> Optional[dict[str, Any]]:
     return cached[-1] if cached is not None else None
 
 
-def _worker_config_snapshot() -> Optional[dict[str, Any]]:
-    """A safe worker's frozen config, or None. Install-time loads run from ``hermes_cli`` alone
-    (the installer's completion step ships no ``agent`` package), and without ``agent`` there
-    is no worker policy to consult."""
-    try:
-        from agent.safe_worker_policy import worker_config_snapshot
-    except ModuleNotFoundError as exc:
-        if exc.name != "agent" and not "agent".startswith(f"{exc.name}."):
-            raise
-        return None
-    return worker_config_snapshot()
-
-
 def _read_raw_config_impl(
     *, want_deepcopy: bool, warn: bool = True, config_path: Optional[Path] = None,
 ) -> dict[str, Any]:
@@ -1642,7 +1632,7 @@ def _read_raw_config_impl(
         cache_key = config_cache_version(target_path)
         hit = _raw_config_cache_hit(str(target_path), cache_key)
         if hit is not None:
-            return (copy.deepcopy(hit) if hit else EmptyConfigRead()) if want_deepcopy else hit
+            return (clone_config_data(hit) if hit else EmptyConfigRead()) if want_deepcopy else hit
     except Exception:
         pass
 
@@ -1658,7 +1648,7 @@ def _read_raw_config_impl(
         path_key = str(target_path)
         hit = _raw_config_cache_hit(path_key, cache_key)
         if hit is not None:
-            return (copy.deepcopy(hit) if hit else EmptyConfigRead()) if want_deepcopy else hit
+            return (clone_config_data(hit) if hit else EmptyConfigRead()) if want_deepcopy else hit
 
         try:
             data = read_config_doc(target_path) or {}
@@ -1670,9 +1660,9 @@ def _read_raw_config_impl(
         if not isinstance(data, dict):
             return FailedConfigRead(error=TypeError(f"top-level YAML must be a mapping, got {type(data).__name__}"), cache_key=cache_key)
         _CONFIG_PARSE_FAILURES.pop(path_key, None)  # the file reads now (a transient error left the record)
-        # The cache stores its own deepcopy. The readonly path returns THAT object (identity
+        # The cache stores its own clone. The readonly path returns THAT object (identity
         # invariant: later cache hits return the same dict); the mutable path returns the parse.
-        cached_copy = copy.deepcopy(data)
+        cached_copy = clone_config_data(data)
         _raw_config_cache_store(path_key, cache_key, cached_copy)
         return (data if data else EmptyConfigRead()) if want_deepcopy else cached_copy
 
@@ -1794,6 +1784,13 @@ def load_config_readonly() -> dict[str, Any]:
     """``load_config()`` without the defensive deepcopy. **Mutating the returned dict (or any
     nested structure) corrupts the in-process cache for every subsequent caller.**"""
     return ConfigStore.active().read(ConfigLayer.MERGED, readonly=True)
+
+
+_ORIG_LOAD_CONFIG = load_config
+
+
+def _load_config_ro() -> dict[str, Any]:
+    return load_config_readonly() if load_config is _ORIG_LOAD_CONFIG else load_config()
 
 
 def _ensure_dict(parent: dict[str, Any], key: str) -> dict[str, Any]:
@@ -1955,7 +1952,7 @@ def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, 
             return hit
         return None
     env_snapshot = payload[1] if len(payload) > 1 else {}
-    return hit if env_snapshot_current(env_snapshot) else None
+    return hit if env_ref_snapshot_matches(env_snapshot) else None
 
 
 def _usable_load_hit(path_key: str, cache_sig: Any, fail_closed: bool) -> Optional[dict[str, Any]]:
@@ -1975,7 +1972,7 @@ def _load_config_impl(
     explicit = config_path is not None
     write_backup = backup if allow_backup is None else allow_backup
     if not explicit and (snapshot := _worker_config_snapshot()) is not None:
-        return _deep_merge(copy.deepcopy(DEFAULT_CONFIG), snapshot)
+        return _deep_merge(clone_config_data(DEFAULT_CONFIG), snapshot)
     ignored = user_config_ignored()
 
     # Lock-free fast path (~0.024ms vs 10010ms stalled behind a save_config() lock).
@@ -1985,7 +1982,7 @@ def _load_config_impl(
         if fast_key in _LOAD_CONFIG_CACHE:
             _, fast_sig = _load_config_cache_sig(fast_path, ignore_user=ignored)
             if (hit := _usable_load_hit(fast_key, fast_sig, fail_closed)) is not None:
-                return copy.deepcopy(hit) if want_deepcopy else hit
+                return clone_config_data(hit) if want_deepcopy else hit
     except Exception:
         pass
 
@@ -1996,8 +1993,8 @@ def _load_config_impl(
         path_key = f"{target_path}\0ignored" if ignored else str(target_path)
         user_sig, cache_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
         if (hit := _usable_load_hit(path_key, cache_sig, fail_closed)) is not None:
-            return copy.deepcopy(hit) if want_deepcopy else hit
-        config, user_config = copy.deepcopy(DEFAULT_CONFIG), {}
+            return clone_config_data(hit) if want_deepcopy else hit
+        config, user_config = clone_config_data(DEFAULT_CONFIG), {}
         if user_sig is not None:
             try:
                 config, user_config = _merge_user_config_into(target_path, path_key, config, write_backup)
@@ -2016,12 +2013,12 @@ def _load_config_impl(
         expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
         has_user = bool(user_sig is not None and user_config)
         if backup:
-            _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None
+            _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = clone_config_data(expanded) if has_user else None
         expanded = expanded if (has_user or ignored) else EmptyConfigRead(expanded)
         if not explicit:
             _note_policy("note_config_policy", (expanded.get("security") or {}).get("redact_secrets"))
         if cache_sig is not None and backup:
-            cached_copy = copy.deepcopy(expanded)
+            cached_copy = clone_config_data(expanded) if want_deepcopy else expanded
             env_snapshot = _env_ref_snapshot(normalized)
             if managed_config:
                 _env_ref_snapshot(managed_config, env_snapshot)
@@ -3099,20 +3096,19 @@ def get_config_value(key: str, *, as_json: bool = False, raw: bool = False):
     """Print a resolved configuration value. Credentials are masked unless ``--raw`` or
     ``security.redact_secrets: false``: ``print`` bypasses the log redactor, and the agent runs
     this command from sessions whose transcripts persist (#84106, #110758)."""
-    from hermes_cli.config_env_routing import is_env_setting_key, read_env_setting
-
-    if _is_env_config_key(key):
-        env_value = get_env_value(key.upper())
-        value = _MISSING if env_value is None else env_value
-    elif is_env_setting_key(key):
-        env_value = read_env_setting(key)
-        value = _MISSING if env_value is None else env_value
-    else:
-        # Mirror set_config_value: read the canonical display.platforms path.
-        # See #71047.
+    env_handled, value = False, _MISSING
+    if "." not in key and key not in DEFAULT_CONFIG:
+        from hermes_cli.config_env_routing import is_env_setting_key, read_env_setting
+        if _is_env_config_key(key):
+            env_handled, env_value = True, get_env_value(key.upper())
+            value = _MISSING if env_value is None else env_value
+        elif is_env_setting_key(key):
+            env_handled, env_value = True, read_env_setting(key)
+            value = _MISSING if env_value is None else env_value
+    if not env_handled:
         legacy_key = _legacy_gateway_platforms_key(key)
         key, _ = _redirect_platform_display_key(key)
-        config = load_config()
+        config = _load_config_ro()
         value = _get_nested(config, key)
         if value is _MISSING and legacy_key:
             value = _get_nested(config, legacy_key)
@@ -3463,16 +3459,10 @@ def platform_manifest_stamp(home: Optional[Path] = None) -> tuple:
 
 def _platform_plugin_manifests(home: Optional[Path] = None, source: PlatformManifestSource = "all", *,
                                strict: bool = False, skipped: list | None = None):
-    """Yield ``(dir_name, manifest_dict)`` for every platform plugin manifest (see
-    :func:`_platform_manifest_paths`). ``strict`` raises when a manifest cannot be read instead of
-    skipping it: the child-env scrub must not lose a declared secret to an I/O error. Only a
-    manifest known to be a platform's counts (the bundled and ``plugins/platforms/`` dirs); a
-    flat ``plugins/*`` manifest proves it is one only by its content, so an unreadable one is
-    skipped with a warning, as is an unsearchable plugin directory. A manifest that does not
-    parse declares nothing (its adapter cannot load either) and is skipped. Every skip is appended
-    to ``skipped``, so a caller can tell a complete scan from a partial one. A safe worker reads
-    no plugin manifest at all."""
+    """Yield ``(dir_name, manifest_dict)`` for platform plugin manifests (strict raises on I/O errors;
+    safe workers read none; unreadable/unparseable skips are appended to ``skipped``)."""
     from agent.safe_worker_policy import safe_worker_enabled
+    from hermes_cli.plugins_manifest import fast_parse_plugin_yaml  # health: allow PLC0415 -- avoid plugin loader import cycle
 
     if safe_worker_enabled():
         return
@@ -3483,8 +3473,9 @@ def _platform_plugin_manifests(home: Optional[Path] = None, source: PlatformMani
                 skipped.append(dir_name)
             continue
         try:
-            with open(manifest_path, "r", encoding="utf-8-sig") as f:
-                manifest = fast_safe_load(f) or {}
+            with open(manifest_path, encoding="utf-8-sig") as _mf:
+                _parsed = fast_parse_plugin_yaml(_mf.read())
+            manifest = (_parsed if _parsed is not None else load_yaml_file_readonly(manifest_path)) or {}
         except OSError as exc:
             if strict and not require_kind:
                 raise
@@ -3532,27 +3523,23 @@ def _manifest_secret_envs(manifests, core: Optional[frozenset[str]] = None) -> f
 
 def platform_manifest_secret_envs(home: Optional[Path] = None, source: PlatformManifestSource = "user", *,
                                   strict: bool = False) -> frozenset[str]:
-    """Secret env names declared by one source's platform plugin manifests: ``"user"`` reads only
-    ``home``'s user-installed plugins, which belong to that profile alone; ``"bundled"`` returns
-    the set read once at import (re-read strictly if that read hit an I/O error)."""
-    if source == "bundled" and BUNDLED_PLATFORM_SECRET_ENVS is not None:  # minus provider names, known only now
-        return frozenset(BUNDLED_PLATFORM_SECRET_ENVS - {n.upper() for n in core_declared_env_names()})
+    """Secret env names declared by ``"user"`` or ``"bundled"`` platform plugin manifests."""
+    if source == "bundled":
+        bundled = globals().get("BUNDLED_PLATFORM_SECRET_ENVS", _UNSET)
+        bundled = _ensure_platform_plugin_env_vars() if bundled is _UNSET else bundled
+        if bundled is not None:
+            return frozenset(bundled - {n.upper() for n in core_declared_env_names()})
     return _manifest_secret_envs(_platform_plugin_manifests(home, source, strict=strict))
 
 
 def platform_manifest_secret_scan(home: Optional[Path] = None) -> tuple[frozenset[str], bool]:
-    """``home``'s user-installed platform plugin secrets, strictly read, and whether the scan was
-    complete: False when a plugin dir or flat manifest could not be read or parsed, so the caller
-    keeps the denials it already knew instead of releasing them on a failed discovery."""
+    """``home``'s user-installed platform plugin secrets, strictly read, and completeness flag."""
     skipped: list = []
-    names = _manifest_secret_envs(_platform_plugin_manifests(home, "user", strict=True, skipped=skipped))
-    return names, not skipped
+    return _manifest_secret_envs(_platform_plugin_manifests(home, "user", strict=True, skipped=skipped)), not skipped
 
 
 def _inject_platform_plugin_env_vars() -> frozenset[str] | None:
-    """Populate OPTIONAL_ENV_VARS from platform plugin manifests (bundled AND user-installed at import)
-    so plugin platforms are configurable without the core knowing them; a malformed plugin.yaml never
-    breaks CLI import. Returns the bundled secret names, or None when a bundled manifest was unreadable."""
+    """Populate OPTIONAL_ENV_VARS from platform manifests; return bundled secret names or None."""
     bundled: list | None = []
     try:
         bundled = list(_platform_plugin_manifests(source="bundled", strict=True))
@@ -3564,7 +3551,7 @@ def _inject_platform_plugin_env_vars() -> frozenset[str] | None:
             manifests += list(_platform_plugin_manifests(source=source))
         except Exception:
             pass
-    OPTIONAL_ENV_VARS.update({k: v for k, v in _manifest_env_info(manifests).items() if k not in OPTIONAL_ENV_VARS})
+    dict.update(OPTIONAL_ENV_VARS, {k: v for k, v in _manifest_env_info(manifests).items() if not dict.__contains__(OPTIONAL_ENV_VARS, k)})
     return _manifest_secret_envs(bundled, _STATIC_CORE_ENV_NAMES) if bundled is not None else None
 
 
@@ -3580,16 +3567,23 @@ def _manifest_env_info(manifests) -> dict[str, dict[str, Any]]:
     return info
 
 
-# Names declared in core, before any platform manifest is read. A manifest never reclassifies
-# one: the config form keeps the core entry, and the child-env scrub keeps a plugin that lists
-# OPENAI_API_KEY from turning a provider key into an adapter secret. CORE_DECLARED_ENV_NAMES adds
-# the provider profiles' names on first use (module __getattr__): listing them reads config.
+_UNSET: Any = object()
+_BUNDLED_PLATFORM_SECRET_ENVS: Any = _UNSET
 _STATIC_CORE_ENV_NAMES: frozenset[str] = frozenset(dict.keys(OPTIONAL_ENV_VARS))
-BUNDLED_PLATFORM_SECRET_ENVS: frozenset[str] | None = _inject_platform_plugin_env_vars()
 _config_provider_env.arm(OPTIONAL_ENV_VARS, _STATIC_CORE_ENV_NAMES)
+_ORIG_OPT_ENV_FILL, _ORIG_OPT_ENV_PUB = OPTIONAL_ENV_VARS._fill, OPTIONAL_ENV_VARS._published
 
+def _ensure_platform_plugin_env_vars() -> frozenset[str] | None:
+    global _BUNDLED_PLATFORM_SECRET_ENVS
+    if _BUNDLED_PLATFORM_SECRET_ENVS is _UNSET:
+        _BUNDLED_PLATFORM_SECRET_ENVS = _inject_platform_plugin_env_vars()
+    return _BUNDLED_PLATFORM_SECRET_ENVS
+
+OPTIONAL_ENV_VARS.arm(lambda: (_ensure_platform_plugin_env_vars(), _ORIG_OPT_ENV_FILL() if _ORIG_OPT_ENV_FILL else {})[1], _ORIG_OPT_ENV_PUB)
 
 def __getattr__(name: str) -> Any:
     if name == "CORE_DECLARED_ENV_NAMES":
         return core_declared_env_names()
+    if name == "BUNDLED_PLATFORM_SECRET_ENVS":
+        return _ensure_platform_plugin_env_vars()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

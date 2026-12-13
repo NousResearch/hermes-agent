@@ -1574,7 +1574,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     apply_xai_grok_proxy_headers(client_kwargs)
     # ``process_bootstrap.OpenAI`` is a lazy SDK proxy; resolved at call time so tests can patch it.
     from agent import process_bootstrap
-    client = process_bootstrap.OpenAI(**client_kwargs)
+    client = process_bootstrap.create_openai_or_fast_client(getattr(agent, "api_mode", None), **client_kwargs)
     # Routing proxies name the deployment they served in a response header (#54864).
     from agent.served_model import install_served_model_capture
     install_served_model_capture(agent, client)

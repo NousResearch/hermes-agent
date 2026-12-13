@@ -35,9 +35,10 @@ _provider_lock = threading.RLock()
 def browser_section() -> dict:
     """The active profile's ``browser:`` section as every runtime reader sees it: the user file, the managed
     overlay winning, ``${VAR}`` expanded, no defaults (``load_user_config_effective``); ``{}`` when absent."""
-    from hermes_cli.config_effective import load_user_config_effective
-    section = load_user_config_effective().get("browser")
-    return section if isinstance(section, dict) else {}
+    from hermes_cli.config_effective import _load_user_config_effective_ro  # health: allow PLC0415 -- avoid browser <-> config_effective import cycle
+    from hermes_cli.config_env_refs import clone_config_data  # health: allow PLC0415 -- avoid browser <-> config_env_refs import cycle
+    section = _load_user_config_effective_ro().get("browser")
+    return clone_config_data(section) if isinstance(section, dict) else {}
 
 
 def browser_cfg(key: str, default, parse: Callable[[Any], Any] = lambda v: v):

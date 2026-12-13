@@ -23,7 +23,6 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 
 from persistence import ProfileScope, StorageHealth
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported, ProfileRepairAdmin, StoreAdmin
-from persistence.core.backend import PersistenceStore
 
 __all__ = [
     "Persistence",
@@ -67,8 +66,27 @@ def transcript_write_patience_s() -> float:
     from persistence.sqlite._holder import StoreHolder
     return StoreHolder._TRANSCRIPT_WRITE_PATIENCE_S
 
-# The names a handle forwards to its bound store: the storage interface's attributes and the eager open.
-_FORWARDED = frozenset(inspect.get_annotations(PersistenceStore)) | {"ready"}
+# The names a handle forwards to its bound store: computed lazily on first Persistence attribute
+# access so light callers (``profile_scope()``, ``store_exists()``) do not import all 22 protocol modules.
+_FORWARDED_CACHE: Optional[frozenset[str]] = None
+
+
+def _forwarded_names() -> frozenset[str]:
+    global _FORWARDED_CACHE
+    if _FORWARDED_CACHE is None:
+        from persistence.core.backend import PersistenceStore
+        _FORWARDED_CACHE = frozenset(inspect.get_annotations(PersistenceStore)) | {"ready"}
+    return _FORWARDED_CACHE
+
+
+def __getattr__(name: str) -> Any:
+    if name == "_FORWARDED":
+        return _forwarded_names()
+    if name == "PersistenceStore":
+        from persistence.core.backend import PersistenceStore
+        globals()["PersistenceStore"] = PersistenceStore
+        return PersistenceStore
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _cache_lock = threading.Lock()
 # hermes_home_key -> [shared backend (None until a handle's first use), open handles]
@@ -93,7 +111,7 @@ class Persistence:
         self._lock = threading.Lock()
 
     def __getattr__(self, name: str) -> Any:
-        if name not in _FORWARDED:
+        if name not in _forwarded_names():
             raise AttributeError(name)
         return getattr(self._bound_store(), name)
 

@@ -82,11 +82,8 @@ def interactive_login() -> Generator[None, None, None]:
 def _default_auth_request_user_agent() -> str:
     """``Hermes-Agent/<version>`` for SDK-built OAuth requests that would otherwise carry no User-Agent at
     all; versioned so an operator debugging a WAF block can tell which client they are looking at."""
-    from hermes_cli.version_info import get_version_info
+    from hermes_cli.version_info import get_version_info  # health: allow PLC0415 -- avoid git version walk at import time
     return f"Hermes-Agent/{get_version_info().base_version}"
-
-
-DEFAULT_AUTH_REQUEST_USER_AGENT = _default_auth_request_user_agent()
 
 
 def stamp_default_user_agent(request):
@@ -100,7 +97,7 @@ def stamp_default_user_agent(request):
     user sees ``Registration failed: 404`` (#113771). Only an absent header is filled, so a
     configured ``oauth.user_agent`` (token requests) still wins."""
     if "user-agent" not in request.headers:
-        request.headers["User-Agent"] = DEFAULT_AUTH_REQUEST_USER_AGENT
+        request.headers["User-Agent"] = globals().get("DEFAULT_AUTH_REQUEST_USER_AGENT") or _default_auth_request_user_agent()
     return request
 
 
@@ -1590,3 +1587,9 @@ def reset_manager_for_tests() -> None:
         if _MANAGER is not None:
             _MANAGER.close()
         _MANAGER = None
+
+
+def __getattr__(name: str) -> Any:
+    if name == "DEFAULT_AUTH_REQUEST_USER_AGENT":
+        return _default_auth_request_user_agent()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

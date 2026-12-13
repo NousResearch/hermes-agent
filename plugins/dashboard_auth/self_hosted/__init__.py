@@ -13,13 +13,12 @@ for the ID token's time claims, ``0`` restores strict verification).
 from __future__ import annotations
 
 import base64
+import importlib
 import logging
 import threading
 import time
 import urllib.parse
 from typing import Any, Dict, Optional
-
-import httpx
 
 from hermes_cli.dashboard_auth import LoginStart, ProviderError, Session
 from plugins.dashboard_auth._shared import (
@@ -42,6 +41,19 @@ from plugins.dashboard_auth._shared import (
 
 logger = logging.getLogger(__name__)
 _TAG = "dashboard-auth-self-hosted"
+
+
+def __getattr__(name: str) -> Any:
+    if name == "httpx":
+        mod = importlib.import_module("httpx")
+        globals()["httpx"] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _httpx() -> Any:
+    mod = globals().get("httpx")
+    return mod if mod is not None else __getattr__("httpx")
 
 # ``openid`` is mandatory (no ID token without it); profile/email populate display_name/email.
 _DEFAULT_SCOPES = "openid profile email"
@@ -137,7 +149,7 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         extra_data, extra_headers = self._token_endpoint_auth(disco)
         data = {"token": refresh_token, "token_type_hint": "refresh_token", "client_id": self._client_id, **extra_data}
         try:
-            httpx.post(endpoint, data=data, headers={**JSON_HEADERS, **extra_headers}, timeout=_TOKEN_ENDPOINT_TIMEOUT_SEC)
+            _httpx().post(endpoint, data=data, headers={**JSON_HEADERS, **extra_headers}, timeout=_TOKEN_ENDPOINT_TIMEOUT_SEC)
         except Exception as exc:
             logger.debug("self-hosted OIDC: revoke failed (ignored): %s", exc)
         return
@@ -208,13 +220,14 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
 
     def _fetch_discovery(self) -> dict[str, Any]:
         url = f"{self._issuer}/.well-known/openid-configuration"
+        _hx = _httpx()
         try:
             # follow_redirects=True: many IDPs answer discovery with a 3xx (Authentik
             # canonicalises .well-known; proxies upgrade http→https) and httpx defaults to
             # not following. The token/revocation POSTs deliberately do NOT follow
             # redirects (they carry an auth code / refresh token).
-            response = httpx.get(url, headers=JSON_HEADERS, timeout=_DISCOVERY_TIMEOUT_SEC, follow_redirects=True)
-        except httpx.RequestError as exc:
+            response = _hx.get(url, headers=JSON_HEADERS, timeout=_DISCOVERY_TIMEOUT_SEC, follow_redirects=True)
+        except _hx.RequestError as exc:
             raise ProviderError(f"OIDC discovery unreachable: {exc}") from exc
         if response.status_code != 200:
             raise ProviderError(f"OIDC discovery returned {response.status_code} for {url!r}")

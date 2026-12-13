@@ -9,9 +9,10 @@ import json
 import logging
 import threading
 import time
-from agent.turn_context import extract_api_content_sidecar
 from gateway.session_routing_state import SessionStoreHost
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+from agent.message_metadata import extract_api_content_sidecar
 
 if TYPE_CHECKING:
     from gateway.session import SessionEntry

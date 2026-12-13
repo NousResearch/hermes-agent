@@ -6,6 +6,8 @@
     response = agent.run_conversation("Tell me about the latest Python updates")
 """
 
+from __future__ import annotations
+
 # hermes_bootstrap must be the very first import (UTF-8 stdio on Windows; no-op on POSIX).
 try:
     import hermes_bootstrap
@@ -32,9 +34,12 @@ import time
 import threading
 import uuid
 import warnings
-from typing import List, Dict, Any, Optional, Callable
+from typing import TYPE_CHECKING, List, Dict, Any, Optional, Callable
 from datetime import datetime
 from pathlib import Path
+
+if TYPE_CHECKING:
+    from agent.tool_guardrails import ToolGuardrailDecision
 
 from agent.session_source import CLI_FAMILY_SOURCES, session_source_for
 from hermes_constants import get_hermes_home
@@ -55,7 +60,7 @@ def _launch_cwd_for_session(source: str) -> Optional[str]:
         return None
 
 
-def _gateway_origin_json(agent: "AIAgent") -> Optional[str]:
+def _gateway_origin_json(agent: AIAgent) -> Optional[str]:
     """Gateway routing ``origin_json`` for a session row; None when the agent carries no gateway identity.
 
     Mirrors ``SessionSource.to_dict()`` so state.db consumers see the same fields ``record_gateway_session_peer`` writes.
@@ -102,10 +107,31 @@ if not _loaded_env_paths:
 
 
 from tools.schemas import get_toolset_for_tool
-from terminal_backends.lifecycle import cleanup_vm, get_active_env
 from tools.context import set_interrupt as _set_interrupt
-from browser.session_lifecycle import cleanup_browser
-from tools.connectors.turn import agent_connection_surface, scoped_connection_surface
+
+
+def cleanup_vm(*args, **kwargs):
+    """Lazy wrapper so importing run_agent does not eagerly load terminal_backends.lifecycle."""
+    if "terminal_backends.lifecycle" not in sys.modules:
+        return None
+    from terminal_backends.lifecycle import cleanup_vm as _impl
+    return _impl(*args, **kwargs)
+
+
+def get_active_env(*args, **kwargs):
+    """Lazy wrapper so importing run_agent does not eagerly load terminal_backends.lifecycle."""
+    if "terminal_backends.lifecycle" not in sys.modules:
+        return None
+    from terminal_backends.lifecycle import get_active_env as _impl
+    return _impl(*args, **kwargs)
+
+
+def cleanup_browser(*args, **kwargs):
+    """Lazy wrapper so importing run_agent does not eagerly load browser.session_lifecycle."""
+    if "browser.session_lifecycle" not in sys.modules:
+        return None
+    from browser.session_lifecycle import cleanup_browser as _impl
+    return _impl(*args, **kwargs)
 
 from agent.memory_provider import is_trivial_prompt
 from agent.client_lifecycle import ClientLifecycleMixin
@@ -124,20 +150,7 @@ from agent.vision_message_prep import VisionMessagePrepMixin
 from agent.reasoning_params import ReasoningParamsMixin
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 from agent.session_activity import ActivityProvenance
-from agent.process_transport import implicit_non_stream_stale_timeout
-from agent.message_sanitization import (
-    deterministic_call_id as _codex_deterministic_call_id,
-    uniquify_tool_call_ids as _sanitize_uniquify_tool_call_ids,
-)
-from session_rules.turns import coalesce_tool_call_id as _sanitize_coalesce_tool_call_id
-from agent.codex_responses_adapter import (
-    _derive_responses_function_call_id as _codex_derive_responses_function_call_id,
-    _split_responses_tool_id as _codex_split_responses_tool_id,
-    _summarize_user_message_for_log,
-)
-from agent.tool_guardrails import (
-    ToolGuardrailDecision, append_tool_result_note, append_toolguard_guidance, toolguard_synthetic_result)
-from hermes_cli.observability.shared_metrics_harness import record_guardrail_decision, record_guardrail_warnings
+from agent.codex_responses_adapter import _summarize_user_message_for_log
 from utils import base_url_host_matches, base_url_hostname, env_float
 
 
@@ -597,6 +610,7 @@ class AIAgent(
         """Effective non-stream stale timeout for ``api_payload`` (an ``api_kwargs`` dict or legacy ``messages``
         list), scaled by estimated context size and capped by the run budget."""
         stale_base, uses_implicit_default = self._resolved_api_call_stale_timeout_base()
+        from agent.process_transport import implicit_non_stream_stale_timeout  # health: allow PLC0415 -- defer off run_agent cold import
         implicit = implicit_non_stream_stale_timeout(self, uses_implicit_default)
         if implicit is not None:
             return implicit
@@ -1167,7 +1181,7 @@ class AIAgent(
     _build_system_prompt = _forward("agent.system_prompt", "build_system_prompt")
 
     # Call ID of a tool_call entry (dict or object); policy owner: ``session_rules.turns.coalesce_tool_call_id``.
-    _get_tool_call_id_static = staticmethod(_sanitize_coalesce_tool_call_id)
+    _get_tool_call_id_static = _forward_static("session_rules.turns", "coalesce_tool_call_id")
 
     @staticmethod
     def _get_tool_call_name_static(tc) -> str:
@@ -1280,16 +1294,16 @@ class AIAgent(
 
     # Distinct ids per assistant turn, in place (policy owner: ``message_sanitization``). Collisions get a
     # deterministic ``<id>_d<n>`` suffix — never uuid4, for prompt-cache prefix stability.
-    _uniquify_tool_call_ids = staticmethod(_sanitize_uniquify_tool_call_ids)
+    _uniquify_tool_call_ids = _forward_static("agent.message_sanitization", "uniquify_tool_call_ids")
 
     _repair_tool_call = _forward("agent.agent_runtime_helpers", "repair_tool_call")
     _invalidate_system_prompt = _forward("agent.system_prompt", "invalidate_system_prompt")
 
     # Codex Responses id policy (agent.codex_responses_adapter): deterministic call ids when the API omits one
     # (random UUIDs would break the provider prompt cache), split stored ids, derive valid ``fc_`` ids.
-    _deterministic_call_id = staticmethod(_codex_deterministic_call_id)
-    _split_responses_tool_id = staticmethod(_codex_split_responses_tool_id)
-    _derive_responses_function_call_id = staticmethod(_codex_derive_responses_function_call_id)
+    _deterministic_call_id = _forward_static("agent.message_sanitization", "deterministic_call_id")
+    _split_responses_tool_id = _forward_static("agent.codex_responses_adapter", "_split_responses_tool_id")
+    _derive_responses_function_call_id = _forward_static("agent.codex_responses_adapter", "_derive_responses_function_call_id")
 
     _interruptible_api_call = _forward("agent.chat_completion_helpers", "interruptible_api_call")
     _interruptible_streaming_api_call = _forward("agent.chat_completion_helpers", "interruptible_streaming_api_call")
@@ -1313,6 +1327,7 @@ class AIAgent(
         if decision.should_halt and self._tool_guardrail_halt_decision is None:
             self._tool_guardrail_halt_decision = decision
         if decision.should_halt or decision.action == "steer":
+            from hermes_cli.observability.shared_metrics_harness import record_guardrail_decision  # health: allow PLC0415 -- defer off run_agent cold import
             record_guardrail_decision(self, decision.action, decision.code)
 
     def _toolguard_controlled_halt_response(self, decision: ToolGuardrailDecision) -> str:
@@ -1345,7 +1360,9 @@ class AIAgent(
         if result_stub and isinstance(function_result, str):
             function_result = result_stub
         if decision.action in {"warn", "halt"}:
+            from agent.tool_guardrails import append_toolguard_guidance  # health: allow PLC0415 -- defer off run_agent cold import
             function_result = append_toolguard_guidance(function_result, decision)
+        from hermes_cli.observability.shared_metrics_harness import record_guardrail_warnings  # health: allow PLC0415 -- defer off run_agent cold import
         record_guardrail_warnings(self, decision, stall_kind if stall_notice and stall_steer is None else None)
         self._set_tool_guardrail_halt(decision)
         if stall_steer is not None:
@@ -1353,6 +1370,7 @@ class AIAgent(
             # of the call that reached it; the turn goes on.
             self._set_tool_guardrail_halt(stall_steer)
         if stall_notice:
+            from agent.tool_guardrails import append_tool_result_note  # health: allow PLC0415 -- defer off run_agent cold import
             function_result = append_tool_result_note(function_result, stall_notice)
         return function_result
 
@@ -1361,6 +1379,7 @@ class AIAgent(
         return bool(getattr(self, "_stall_guards", True))
 
     def _guardrail_block_result(self, decision: ToolGuardrailDecision) -> str:
+        from agent.tool_guardrails import toolguard_synthetic_result  # health: allow PLC0415 -- defer off run_agent cold import
         self._set_tool_guardrail_halt(decision)
         return toolguard_synthetic_result(decision)
 
@@ -1374,6 +1393,7 @@ class AIAgent(
         args = (assistant_message, messages, effective_task_id, api_call_count)
         self._executing_tools = True  # allow _vprint during tool execution even with stream consumers
         try:
+            from tools.connectors.turn import agent_connection_surface, scoped_connection_surface  # health: allow PLC0415 -- defer off run_agent cold import
             with scoped_connection_surface(agent_connection_surface(self)):
                 if len(tool_calls) <= 1:
                     self._execute_tool_calls_sequential(*args)

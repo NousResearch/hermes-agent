@@ -7,14 +7,26 @@ slots) lazily at call time so monkeypatching the source module keeps working.
 
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-import httpx
-
 from agent.web_search_provider import WebSearchProvider
+
+
+def __getattr__(name: str) -> Any:
+    if name == "httpx":
+        mod = importlib.import_module("httpx")
+        globals()["httpx"] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _httpx() -> Any:
+    mod = globals().get("httpx")
+    return mod if mod is not None else __getattr__("httpx")
 
 SEARCH_LIMIT_CAP = 20  # every vendor here caps max_results at 20 server-side
 
@@ -219,13 +231,14 @@ def http_get_json(
 ) -> tuple[Any, Optional[dict[str, Any]]]:
     """GET ``url`` and parse JSON → ``(data, None)`` or ``(None, failure_dict)``.
     ``reach_target`` overrides the "Could not reach ..." subject (SearXNG includes its URL)."""
+    _hx = _httpx()
     try:
-        resp = httpx.get(url, params=params, headers=headers, timeout=timeout)
+        resp = _hx.get(url, params=params, headers=headers, timeout=timeout)
         resp.raise_for_status()
-    except httpx.HTTPStatusError as exc:
+    except _hx.HTTPStatusError as exc:
         logger.warning("%s HTTP error: %s", label, exc)
         return None, search_fail(f"{label} returned HTTP {exc.response.status_code}")
-    except httpx.RequestError as exc:
+    except _hx.RequestError as exc:
         logger.warning("%s request error: %s", label, exc)
         return None, search_fail(f"Could not reach {reach_target or label}: {exc}")
     try:

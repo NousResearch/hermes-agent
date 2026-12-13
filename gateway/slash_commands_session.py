@@ -18,7 +18,7 @@ from typing import Literal, Optional, Union
 from agent.i18n import t
 from agent.prepared_compaction import hand_over
 from agent.session_activity import compaction_persists_session_activity
-from agent.turn_context import extract_api_content_sidecar
+from agent.message_metadata import extract_api_content_sidecar
 from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType

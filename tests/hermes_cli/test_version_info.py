@@ -300,3 +300,50 @@ def test_a_timed_out_status_probe_never_strands_index_lock(tmp_path):
     _git_version_info(tmp_path, include_untracked=True)
 
     assert not (tmp_path / ".git" / "index.lock").exists()
+
+
+def test_git_version_info_ignores_newer_unmerged_tags_including_beyond_probe_limit(tmp_path):
+    """Behavior contract: an older branch must report its highest reachable stable tag and
+    exact distance even when newer unmerged tags exist on sibling branches (both within and
+    beyond the 3-tag fast-probe window)."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": os.environ["PATH"],
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+
+    def git(*args: str) -> str:
+        res = subprocess.run(
+            ["git", "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+             "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+            cwd=repo, env=env, text=True, capture_output=True, check=True,
+        )
+        return res.stdout.strip()
+
+    git("init", "-q")
+    (repo / "f.txt").write_text("base\n", encoding="utf-8")
+    git("add", "f.txt")
+    git("commit", "-qm", "base")
+    git("tag", "-a", "v1.0.0", "-m", "release 1.0.0")
+    base_branch = git("branch", "--show-current")
+
+    # Create a side branch with 4 newer releases (exceeds fast-probe window of 3).
+    git("checkout", "-qb", "future")
+    for idx in range(1, 5):
+        (repo / "f.txt").write_text(f"future {idx}\n", encoding="utf-8")
+        git("commit", "-qam", f"future {idx}")
+        git("tag", f"v1.{idx}.0")
+
+    # Return to older branch and add 2 commits past v1.0.0.
+    git("checkout", "-q", base_branch)
+    for idx in range(1, 3):
+        (repo / "b.txt").write_text(f"backport {idx}\n", encoding="utf-8")
+        git("add", "b.txt")
+        git("commit", "-qm", f"backport {idx}")
+
+    info = _git_version_info(repo)
+    assert info.base_version == "1.0.0"
+    assert info.distance == 2

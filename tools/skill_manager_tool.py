@@ -9,6 +9,7 @@ existing skills (bundled, hub, user) are modified in place. Layout:
 
 import contextvars as _ctxvars
 import hashlib
+import importlib
 import json
 from contextlib import ExitStack, suppress
 import logging
@@ -17,7 +18,22 @@ import re
 import shutil
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+if TYPE_CHECKING:
+    from tools.skill_manager_batch import (  # noqa: TC004 -- populated lazily via _ensure_skill_mgr_imports()
+        _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error, _skill_manage_batch,
+    )
+    from tools.skill_manager_guards import (  # noqa: TC004 -- populated lazily via _ensure_skill_mgr_imports()
+        _background_review_delete_guard, _background_review_preflight,
+        _background_review_read_before_write_guard, _containing_skills_root,
+        _curator_consolidation_delete_guard, _is_background_review, _is_path_redirect,
+        _pinned_guard, _refusal as _err, _validate_delete_target,
+    )
+    from tools.skill_manager_scan import (  # noqa: TC004 -- populated lazily via _ensure_skill_mgr_imports()
+        _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline,
+    )
+    from tools.skills_guard import format_scan_report, scan_skill, should_allow_install  # noqa: TC004 -- populated lazily via _ensure_skill_mgr_imports()
 
 import hermes_yaml as yaml
 
@@ -32,17 +48,53 @@ from agent.skill_utils import (
     iter_skill_index_files,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
-from tools.skill_manager_guards import (
-    _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
-    _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
-    _validate_delete_target, _is_background_review, _refusal as _err)
-from tools.skill_manager_batch import (
-    _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error, _skill_manage_batch)
-from tools.skill_manager_scan import (
-    _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
-from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
+
+# Defer skill guard/scan/batch helpers until skill_manage actually executes (or a test patches them).
+_SKILL_MGR_LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    **{name: ("tools.skill_manager_guards", name) for name in (
+        "_background_review_delete_guard", "_background_review_preflight",
+        "_background_review_read_before_write_guard", "_containing_skills_root",
+        "_curator_consolidation_delete_guard", "_is_path_redirect", "_pinned_guard",
+        "_validate_delete_target", "_is_background_review",
+    )},
+    "_err": ("tools.skill_manager_guards", "_refusal"),
+    **{name: ("tools.skill_manager_batch", name) for name in (
+        "_PATCH_EITHER_OR", "_PATCH_NEEDS_NEW_STRING", "_PATCH_NEEDS_OLD_STRING",
+        "_op_shape_error", "_skill_manage_batch",
+    )},
+    **{name: ("tools.skill_manager_scan", name) for name in (
+        "_background_origin", "_introduced_findings", "_replaying_background_write", "_scan_baseline",
+    )},
+    "scan_skill": ("tools.skills_guard", "scan_skill"),
+    "should_allow_install": ("tools.skills_guard", "should_allow_install"),
+    "format_scan_report": ("tools.skills_guard", "format_scan_report"),
+}
+_SKILL_MGR_LAZY_KEYS = frozenset(_SKILL_MGR_LAZY_IMPORTS)
+
+
+def _ensure_skill_mgr_imports() -> None:
+    g = globals()
+    if _SKILL_MGR_LAZY_KEYS <= g.keys():
+        return
+    mods: dict[str, Any] = {}
+    for sym, (mod_name, attr) in _SKILL_MGR_LAZY_IMPORTS.items():
+        if sym not in g:
+            mod = mods.get(mod_name)
+            if mod is None:
+                mod = mods[mod_name] = importlib.import_module(mod_name)
+            g.setdefault(sym, getattr(mod, attr))
+
+
+def __getattr__(name: str) -> Any:
+    spec = _SKILL_MGR_LAZY_IMPORTS.get(name)
+    if spec is not None:
+        mod_name, attr = spec
+        val = getattr(importlib.import_module(mod_name), attr)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +111,7 @@ def _guard_agent_created_enabled() -> bool:
 def _scan_required() -> bool:
     """Opt-in for foreground writes, always on for the background-review fork: the fork's whitelist
     is memory+skills, so the terminal() rationale for the opt-in does not apply to it."""
+    _ensure_skill_mgr_imports()
     return _guard_agent_created_enabled() or _background_origin()
 
 
@@ -67,6 +120,7 @@ def _security_scan_skill(skill_dir: Path, baseline: Optional[Counter] = None,
     """Post-write scan; error string if blocked, else None. An "ask" verdict
     (dangerous findings) is surfaced as an error so the agent can retry without them.
     With a *baseline* (taken over *files*), only findings absent from it count."""
+    _ensure_skill_mgr_imports()
     if not _scan_required():
         return None
     try:
@@ -498,6 +552,7 @@ def _clip(text: str, n: int, ellipsis: str) -> str:
 # --- Core actions -------------------------------------------------------------
 
 def _create_skill(name: str, content: str, category: str | None = None) -> dict[str, Any]:
+    _ensure_skill_mgr_imports()
     if err := (_validate_name(name) or _validate_category(category)
                or _validate_frontmatter(content) or _validate_content_size(content)):
         return _err(err)
@@ -540,6 +595,7 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
 
 def _edit_skill(name: str, content: str) -> dict[str, Any]:
     """Replace the SKILL.md of any existing skill (full rewrite)."""
+    _ensure_skill_mgr_imports()
     if err := _validate_frontmatter(content) or _validate_content_size(content):
         return _err(err)
     skill_dir, guard = _locate_for_write(name, "edit")
@@ -555,6 +611,7 @@ def _edit_skill(name: str, content: str) -> dict[str, Any]:
 def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | None = None,
                  replace_all: bool = False) -> dict[str, Any]:
     """Targeted find-and-replace in SKILL.md (default) or a supporting file; unique match unless replace_all."""
+    _ensure_skill_mgr_imports()
     if not old_string:
         return _err(_PATCH_NEEDS_OLD_STRING)
     if new_string is None:
@@ -609,6 +666,7 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
 def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, Any]:
     """Delete a skill. ``absorbed_into``: None = undeclared (legacy, accepted); "" = explicit prune;
     "<skill>" = absorbed into that umbrella, which must exist (so the model can't claim one)."""
+    _ensure_skill_mgr_imports()
     skill_dir, guard = _locate_for_write(name, "delete")
     if guard := guard or _curator_consolidation_delete_guard(name, absorbed_into):
         return guard
@@ -650,6 +708,7 @@ def _rmdir_if_empty(parent: Path, stop: Path) -> None:
 
 def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
     """Add or overwrite a supporting file within any skill directory."""
+    _ensure_skill_mgr_imports()
     if err := _validate_file_path(file_path):
         return _err(err)
     if not file_content and file_content != "":
@@ -675,6 +734,7 @@ def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
 
 def _remove_file(name: str, file_path: str) -> dict[str, Any]:
     """Remove a supporting file from any skill directory."""
+    _ensure_skill_mgr_imports()
     if err := _validate_file_path(file_path):
         return _err(err)
     skill_dir, guard = _locate_for_write(name, "remove_file")
@@ -749,6 +809,7 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
     """Replay a staged skill write, bypassing the gate (the /skills approve handler). A write the
     background-review fork staged keeps its mandatory scan; only the scan, not the fork's other
     guards, follows it, since the approving user has not skill_view'd the target."""
+    _ensure_skill_mgr_imports()
     from tools.skill_provenance import BACKGROUND_REVIEW
     token = _skill_gate_bypass.set(True)
     bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
@@ -824,6 +885,7 @@ def skill_manage(
     session_id: str | None = None, operations=None) -> str:
     """Dispatch to the action handler -> JSON string. ``operations`` (atomic batch shape,
     see _skill_manage_batch) overrides the flat fields."""
+    _ensure_skill_mgr_imports()
     if operations is not None:
         return _skill_manage_batch(
             operations, default_name=name or None, task_id=task_id, session_id=session_id)

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Union
 
-from utils import fast_safe_load
+from utils import fast_safe_load, load_yaml_file_readonly
 from hermes_cli.plugin_capabilities import parse_declared_capabilities as _parse_declared_capabilities
 from hermes_cli.plugin_identity import tree_key
 
@@ -424,11 +424,11 @@ class PluginManifest:
 def parse_provides_locales(raw: Any, key: str = "") -> tuple[list[str], dict[str, dict[str, Any]]]:
     """``provides_locales`` -> (ids, metadata). Entries are ``"pl"`` or ``{id: pl, endonym: Polski, rtl: false}``;
     ids are canonicalised (lowercase, ``_`` -> ``-``), invalid or duplicate ones are dropped with a warning."""
-    from agent.i18n_layers import is_language_id, normalize_language_id
+    if raw is None:
+        return [], {}
+    from agent.i18n_layers import is_language_id, normalize_language_id  # health: allow PLC0415 -- skip i18n_layers import when no plugin declares locales
     ids: list[str] = []
     metadata: dict[str, dict[str, Any]] = {}
-    if raw is None:
-        return ids, metadata
     if isinstance(raw, (str, Mapping)):
         raw = [raw]
     if not isinstance(raw, list):
@@ -586,6 +586,240 @@ def package_manifest_version(package_dir: Path) -> str:
     return ""
 
 
+# ── Fast-path YAML parser for simple plugin.yaml manifests ──────────────────
+# Avoids ruamel.yaml (~15-20 ms across bundled manifests) for flat key/value, folded
+# descriptions (>, >-), and simple block lists of strings or flat mappings. Any
+# ambiguous or complex YAML construct returns None and falls back to ruamel.yaml.
+_FAST_YAML_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+_FAST_YAML_INT_RE = re.compile(r"^(?:0|[1-9][0-9]*)$")
+_FAST_YAML_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?$")
+# Reject tabs and control chars (incl. C1 controls / NEL \x85), Unicode line breaks, and mid-doc BOM.
+_FAST_YAML_FORBIDDEN_CHAR_RE = re.compile(r"[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\ufeff]")
+_FAST_YAML_BOOLS = {
+    "true": True, "True": True, "TRUE": True,
+    "false": False, "False": False, "FALSE": False,
+}
+_FAST_YAML_RESERVED = frozenset({
+    "true", "false", "yes", "no", "on", "off", "null", "none", "~", "y", "n",
+    ".inf", "-.inf", "+.inf", ".nan", "=", "<<",
+})
+_FAST_YAML_UNSAFE_START = frozenset("+-0123456789.!&*?|>%@`[{\"'\t#:,}]")
+
+
+def _is_safe_plain_key(key: str) -> bool:
+    """True when *key* is a plain ASCII identifier that YAML 1.1/1.2 always resolves as ``str``."""
+    return bool(_FAST_YAML_KEY_RE.match(key)) and key.lower() not in _FAST_YAML_RESERVED
+
+
+def _fast_parse_plugin_yaml_scalar(raw: str) -> tuple[bool, Any]:
+    """Parse one simple YAML scalar; ``(False, None)`` defers to ruamel.yaml."""
+    s = raw.strip(" \t")
+    if not s:
+        return True, None
+    c0 = s[0]
+    if c0 == '"':
+        if len(s) >= 2 and s[-1] == '"' and '"' not in s[1:-1] and "\\" not in s[1:-1]:
+            return True, s[1:-1]
+        return False, None
+    if c0 == "'":
+        if len(s) >= 2 and s[-1] == "'" and "'" not in s[1:-1]:
+            return True, s[1:-1]
+        return False, None
+    if ": " in s or " #" in s or s.endswith(":") or "\t" in s:
+        return False, None
+    if s in _FAST_YAML_BOOLS:
+        return True, _FAST_YAML_BOOLS[s]
+    if s.lower() in _FAST_YAML_RESERVED or s in ("---", "..."):
+        return False, None
+    if c0 in _FAST_YAML_UNSAFE_START:
+        if _FAST_YAML_SEMVER_RE.match(s):
+            return True, s
+        if _FAST_YAML_INT_RE.match(s):
+            return True, int(s)
+        return False, None
+    return True, s
+
+
+def _fast_parse_folded_block(
+    lines: list[str], start: int, chomp: bool, has_trailing_nl: bool,
+) -> Optional[tuple[str, int]]:
+    """Parse a uniform-indent folded block scalar (``>`` / ``>-``); None defers to ruamel."""
+    block: list[str] = []
+    indent: Optional[int] = None
+    i, n = start, len(lines)
+    while i < n:
+        bl = lines[i]
+        if "\t" in bl:
+            return None
+        if bl == "":
+            j = i
+            while j < n and lines[j] == "":
+                j += 1
+            if j >= n or lines[j][0] not in (" ", "\t"):
+                i = j
+                break
+            return None
+        if bl.strip(" ") == "":
+            return None
+        cur_ind = len(bl) - len(bl.lstrip(" "))
+        if cur_ind == 0:
+            break
+        if indent is None:
+            indent = cur_ind
+        elif cur_ind != indent:
+            return None
+        content = bl[indent:]
+        if content.endswith(" "):
+            return None
+        block.append(content)
+        i += 1
+    if not block:
+        return None
+    if not chomp and i >= n and not has_trailing_nl:
+        return None
+    return " ".join(block) + ("" if chomp else "\n"), i
+
+
+def _fast_parse_list_mapping(
+    lines: list[str], start: int, list_indent: int, item_rest: str, colon: int,
+) -> Optional[tuple[dict[str, Any], int]]:
+    """Parse one flat mapping item inside a YAML block list (``- k: v`` + indented siblings)."""
+    ok, iv = _fast_parse_plugin_yaml_scalar(item_rest[colon + 1:])
+    if not ok:
+        return None
+    entry: dict[str, Any] = {item_rest[:colon].strip(" \t"): iv}
+    sub_indent = list_indent + 2
+    i, n = start + 1, len(lines)
+    while i < n:
+        sl = lines[i]
+        ss = sl.strip(" \t")
+        if not ss or ss.startswith("#"):
+            i += 1
+            continue
+        s_ind = len(sl) - len(sl.lstrip(" "))
+        if "\t" in sl[:s_ind + 1]:
+            return None
+        if s_ind <= list_indent:
+            break
+        if s_ind != sub_indent:
+            return None
+        sc = ss.find(":")
+        if sc <= 0 or (sc + 1 < len(ss) and ss[sc + 1] != " "):
+            return None
+        sk = ss[:sc].strip(" \t")
+        if not _is_safe_plain_key(sk) or sk in entry:
+            return None
+        ok, sv = _fast_parse_plugin_yaml_scalar(ss[sc + 1:])
+        if not ok:
+            return None
+        entry[sk] = sv
+        i += 1
+    return entry, i
+
+
+def _fast_parse_block_list(lines: list[str], start: int) -> Optional[tuple[Optional[list[Any]], int]]:
+    """Parse an indented block list of simple scalars or flat mappings; None defers to ruamel."""
+    items: list[Any] = []
+    list_indent: Optional[int] = None
+    i, n = start, len(lines)
+    while i < n:
+        bl = lines[i]
+        bs = bl.strip(" \t")
+        if not bs or bs.startswith("#"):
+            i += 1
+            continue
+        cur_ind = len(bl) - len(bl.lstrip(" "))
+        if "\t" in bl[:cur_ind + 1]:
+            return None
+        if cur_ind == 0:
+            break
+        if list_indent is None:
+            if not bs.startswith("- "):
+                return None
+            list_indent = cur_ind
+        if cur_ind != list_indent or not bs.startswith("- ") or bs[2:3] == " ":
+            return None
+        item_rest = bs[2:].strip(" \t")
+        ic = item_rest.find(":")
+        is_mapping = ic > 0 and _is_safe_plain_key(item_rest[:ic].strip(" \t")) and (
+            ic + 1 == len(item_rest) or item_rest[ic + 1] == " "
+        )
+        if is_mapping:
+            parsed = _fast_parse_list_mapping(lines, i, list_indent, item_rest, ic)
+            if parsed is None:
+                return None
+            entry, i = parsed
+            items.append(entry)
+        else:
+            ok, iv = _fast_parse_plugin_yaml_scalar(item_rest)
+            if not ok:
+                return None
+            items.append(iv)
+            i += 1
+    return (items if items else None), i
+
+
+def fast_parse_plugin_yaml(text: str) -> Optional[dict[str, Any]]:
+    """Parse a simple ``plugin.yaml`` document without ruamel.yaml, or return None to fall back."""
+    if not text or _FAST_YAML_FORBIDDEN_CHAR_RE.search(text):
+        return None
+    if "\r" in text:
+        text = text.replace("\r\n", "\n")
+        if "\r" in text:
+            return None
+    has_trailing_nl = text.endswith("\n")
+    lines = text.split("\n")
+    out: dict[str, Any] = {}
+    i, n = 0, len(lines)
+    while i < n:
+        line = lines[i]
+        stripped = line.strip(" \t")
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        if line[0] in (" ", "\t", "-") or stripped in ("---", "..."):
+            return None
+        colon = line.find(":")
+        if colon <= 0 or (colon + 1 < len(line) and line[colon + 1] != " "):
+            return None
+        key = line[:colon].strip(" \t")
+        if not _is_safe_plain_key(key) or key in out:
+            return None
+        rest = line[colon + 1:].strip(" \t")
+        if rest in (">", ">-"):
+            parsed_block = _fast_parse_folded_block(lines, i + 1, chomp=(rest == ">-"), has_trailing_nl=has_trailing_nl)
+            if parsed_block is None:
+                return None
+            out[key], i = parsed_block
+        elif rest == "[]":
+            out[key] = []
+            i += 1
+        elif rest:
+            ok, val = _fast_parse_plugin_yaml_scalar(rest)
+            if not ok:
+                return None
+            out[key] = val
+            i += 1
+        else:
+            parsed_list = _fast_parse_block_list(lines, i + 1)
+            if parsed_list is None:
+                return None
+            out[key], i = parsed_list
+    return out if out else None
+
+
+def load_plugin_yaml_readonly(manifest_file: Path) -> Any:
+    """Fast-path read for ``plugin.yaml``; falls back to :func:`load_yaml_file_readonly` on any complex YAML."""
+    try:
+        text = manifest_file.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return load_yaml_file_readonly(manifest_file)
+    parsed = fast_parse_plugin_yaml(text)
+    if parsed is not None:
+        return parsed
+    return load_yaml_file_readonly(manifest_file)
+
+
 def parse_manifest_file(
     manifest_file: Path, plugin_dir: Path, source: str, prefix: str
 ) -> Optional[PluginManifest]:
@@ -594,8 +828,7 @@ def parse_manifest_file(
         if yaml is None:
             logger.warning("ruamel.yaml not installed – cannot load %s", manifest_file)
             return None
-        text = manifest_file.read_text(encoding="utf-8-sig")
-        data = fast_safe_load(text) or {}
+        data = load_plugin_yaml_readonly(manifest_file) or {}
         if not isinstance(data, Mapping):
             logger.warning("Failed to parse %s: top level must be a mapping, got %s (#14066)",
                            manifest_file, type(data).__name__)
@@ -605,20 +838,32 @@ def parse_manifest_file(
         kind = _manifest_kind(data, key, plugin_dir)
         logger.debug(
             "Parsed manifest: key=%s name=%s kind=%s source=%s path=%s", key, name, kind, source, plugin_dir)
+        raw_version = data.get("version")
+        if raw_version is None:
+            version = ""
+        elif isinstance(raw_version, str):
+            version = raw_version.strip()
+        else:
+            version = declared_version(manifest_file.read_text(encoding="utf-8-sig"))
         provides_locales, locale_metadata = parse_provides_locales(data.get("provides_locales"), key)
+        raw_tools = data.get("provides_tools", [])
+        raw_hooks = data.get("provides_hooks", data.get("hooks", []))
+        raw_emits = data.get("emits") or []
+        raw_listens = data.get("listens") or []
         return PluginManifest(
-            name=name, version=declared_version(text),
+            name=name, version=version,
             description=data.get("description", ""), author=_display_author(data.get("author", "")),
             requires_env=_env_name_list(data.get("requires_env")),
             optional_env=_env_name_list(data.get("optional_env")),
-            provides_tools=data.get("provides_tools", []),
+            provides_tools=list(raw_tools) if isinstance(raw_tools, list) else raw_tools,
             # ``hooks:`` is the spelling the bundled manifests carried for months; external copies of it
             # must keep declaring the same thing (#108371).
-            provides_hooks=data.get("provides_hooks", data.get("hooks", [])), source=source, path=str(plugin_dir),
+            provides_hooks=list(raw_hooks) if isinstance(raw_hooks, list) else raw_hooks, source=source, path=str(plugin_dir),
             kind=kind, key=key, requires_hermes=str(data.get("requires_hermes") or "").strip(),
             capabilities=_parse_declared_capabilities(data.get("capabilities"), name),
-            **_parse_manifest_v2_fields(data, key), emits=data.get("emits") or [],
-            listens=data.get("listens") or [],
+            **_parse_manifest_v2_fields(data, key),
+            emits=list(raw_emits) if isinstance(raw_emits, list) else raw_emits,
+            listens=list(raw_listens) if isinstance(raw_listens, list) else raw_listens,
             provides_locales=provides_locales, locale_metadata=locale_metadata,
         )
     except Exception as exc:

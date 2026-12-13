@@ -775,7 +775,12 @@ def test_live_local_backend_noclobber_startup_keeps_caller_input(configured_pass
     temp = tmp_path / "tmp"
     temp.mkdir()
     monkeypatch.setenv("TERMINAL_TEMP_DIR", str(temp))
-    env = LocalEnvironment(cwd=str(tmp_path), timeout=10, env={"TMPDIR": str(temp), "BASH_ENV": str(startup)})
+    # The capability probe starts outside the session snapshot. Give it a separate
+    # fake so the assertion below still proves the export survived the next command.
+    probe = _write_fake_sudo(tmp_path / "probe-bin")
+    env = LocalEnvironment(cwd=str(tmp_path), timeout=10, env={
+        "TMPDIR": str(temp), "BASH_ENV": str(startup), "PATH": _fake_path(probe),
+    })
     try:
         assert env.execute(f"export PATH={fake.parent}:$PATH")["returncode"] == 0
         # The export must survive into the next command under noclobber, or the host's sudo runs.

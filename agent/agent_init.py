@@ -367,10 +367,10 @@ def _finalize_routing(agent, api_mode, credential_pool):
         if agent.provider not in _AGGREGATOR_PROVIDERS:
             agent.model = normalize_model_for_provider(agent.model, agent.provider)
 
-    # Nous model policy follows the ROUTE (the welcome host serves one model); a credential-pool
-    # swap can change the route later, so ``_swap_credential`` applies the same helper again.
-    from hermes_cli.anon_auth import pin_model_for_route
-    agent.model = pin_model_for_route(agent.provider, agent.base_url, agent.model)
+    # Nous model policy follows the ROUTE (welcome host serves one model); _swap_credential reapplies it.
+    if agent.provider == "nous":
+        from hermes_cli.anon_auth import pin_model_for_route
+        agent.model = pin_model_for_route(agent.provider, agent.base_url, agent.model)
 
     # Auto-upgrade to Responses for GPT-5.x-style models and direct OpenAI URLs, unless
     # api_mode was explicit, the runtime is ACP (`acp://` clients route themselves, no
@@ -796,10 +796,9 @@ def _apply_openai_header_policy(agent, client_kwargs: dict[str, Any]) -> None:
     OpenRouter Claude beta header → model.default_headers → custom-provider TLS/extra_headers."""
     # Fine-grained tool streaming for Claude on OpenRouter: without the beta header
     # Anthropic buffers the whole tool call and OpenRouter's proxy times out.
-    from agent.anthropic_adapter import _TOOL_STREAMING_BETA
-
     _effective_base = str(client_kwargs.get("base_url", "")).lower()
     if base_url_host_matches(_effective_base, "openrouter.ai") and "claude" in (agent.model or "").lower():
+        from agent.anthropic_adapter import _TOOL_STREAMING_BETA
         headers = client_kwargs.get("default_headers") or {}
         existing_beta = headers.get("x-anthropic-beta", "")
         if _TOOL_STREAMING_BETA not in existing_beta:
@@ -810,14 +809,13 @@ def _apply_openai_header_policy(agent, client_kwargs: dict[str, Any]) -> None:
     try:
         from agent.custom_entry_pool import custom_header_name
         from hermes_cli.config import (apply_custom_provider_extra_headers_to_client_kwargs,
-            apply_custom_provider_tls_to_client_kwargs, get_compatible_custom_providers, load_config)
-        _cp_entries = get_compatible_custom_providers(load_config())
-        _cp_base_url = str(client_kwargs.get("base_url") or agent.base_url or "")
+            apply_custom_provider_tls_to_client_kwargs, get_compatible_custom_providers, _load_config_ro)
+        _cp_cfg, _cp_base_url = _load_config_ro(), str(client_kwargs.get("base_url") or agent.base_url or "")
+        _cp_entries = get_compatible_custom_providers(_cp_cfg)
         apply_custom_provider_tls_to_client_kwargs(client_kwargs, _cp_base_url, _cp_entries)
-        # Per-provider extra_headers applied last so the most specific config level wins; a named route sends
-        # only its own entry's, never another account's at its URL. SECURITY: values may carry credentials — never log them.
-        apply_custom_provider_extra_headers_to_client_kwargs(client_kwargs, _cp_base_url, _cp_entries, provider_name=(
-            custom_header_name(agent.provider, agent.requested_provider, _cp_base_url, client_kwargs.get("api_key"))))
+        # Per-provider extra_headers last (most specific wins; never log credential values).
+        apply_custom_provider_extra_headers_to_client_kwargs(client_kwargs, _cp_base_url, _cp_entries, config=_cp_cfg,
+            provider_name=custom_header_name(agent.provider, agent.requested_provider, _cp_base_url, client_kwargs.get("api_key")))
     except Exception:
         logger.debug("custom-provider TLS resolution skipped", exc_info=True)
 
@@ -872,12 +870,13 @@ def _construct_openai_client(agent, client_kwargs, base_url):
         agent.api_mode = "chat_completions"
         if hasattr(agent, "_transport_cache"):
             agent._transport_cache.clear()
-    try:
-        from agent.bedrock_adapter import configure_bedrock_openai_client_kwargs
-        configure_bedrock_openai_client_kwargs(client_kwargs, timeout=client_kwargs.get("timeout"))
-    except Exception:
-        if agent.provider == "bedrock" and "bedrock-mantle." in str(client_kwargs.get("base_url", "")):
-            raise
+    if agent.provider == "bedrock" or "bedrock-mantle." in str(client_kwargs.get("base_url", "")):
+        try:
+            from agent.bedrock_adapter import configure_bedrock_openai_client_kwargs
+            configure_bedrock_openai_client_kwargs(client_kwargs, timeout=client_kwargs.get("timeout"))
+        except Exception:
+            if agent.provider == "bedrock" and "bedrock-mantle." in str(client_kwargs.get("base_url", "")):
+                raise
 
     agent._client_kwargs = client_kwargs  # stored for rebuilding after interrupt
     _apply_openai_header_policy(agent, client_kwargs)
@@ -1062,8 +1061,8 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
     # Process-scoped --yolo is persisted so `hermes --resume` restores the bypass
     # (SessionDB.session_yolo_enabled); session-scoped /yolo toggles persist separately.
     with suppress(Exception):
-        from approval.gate import _YOLO_MODE_FROZEN
-        if _YOLO_MODE_FROZEN:
+        from approval.context import _YOLO_MODE_FROZEN
+        if bool(getattr(sys.modules.get("approval.gate"), "_YOLO_MODE_FROZEN", _YOLO_MODE_FROZEN)):
             agent._session_init_model_config["yolo_mode"] = True
 
     # In-memory todo list for task planning (one per agent/session)
@@ -1801,20 +1800,21 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
         )
     _bind_session_state = getattr(agent.context_compressor, "bind_session_state", None)
     if callable(_bind_session_state):
-        from agent.conversation_compression import context_engine_persistence, context_engine_session_db
         with suppress(Exception):
-            _bind_session_state(session_db=context_engine_session_db(agent, session_db), session_id=agent.session_id,
-                                **context_engine_persistence(_bind_session_state, persistence))
+            if type(agent.context_compressor) is ContextCompressor:
+                _bind_session_state(session_db=session_db, session_id=agent.session_id, persistence=persistence)
+            else:
+                from agent.conversation_compression import context_engine_persistence, context_engine_session_db
+                _bind_session_state(session_db=context_engine_session_db(agent, session_db), session_id=agent.session_id,
+                                    **context_engine_persistence(_bind_session_state, persistence))
     agent.compression_enabled = cs.enabled
     agent.compression_in_place = cs.in_place
     _cc = agent.context_compressor
-    # Micro-compaction has no pre-compress checkpoint hook; suppress it while the gate is
-    # armed (mirrors native_compaction.py).
+    # Micro-compaction has no pre-compress checkpoint hook; suppress it while the gate is armed (mirrors native_compaction.py).
     if cs.checkpoint_required and cs.micro_compact:
         logger.warning(
-            "compression.checkpoint_required is enabled: post-turn "
-            "micro-compaction is disabled for this agent so every lossy "
-            "rewrite passes through the checkpoint-gated compressor."
+            "compression.checkpoint_required is enabled: post-turn micro-compaction is disabled "
+            "for this agent so every lossy rewrite passes through the checkpoint-gated compressor."
         )
         cs.micro_compact = False
     for _attr, _value in (

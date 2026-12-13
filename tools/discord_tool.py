@@ -6,23 +6,46 @@ MESSAGE_CONTENT is missing) and the ``discord.server_actions`` config allowlist.
 permissions are NOT pre-checked — a call-time 403 is mapped to guidance by :func:`_enrich_403`.
 """
 
+from __future__ import annotations
+
 import functools
 import hashlib
+import importlib
 import json
 import logging
 import re
 import threading
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+if TYPE_CHECKING:
+    import urllib.error
+    import urllib.parse
+    import urllib.request
 
 from agent.secret_scope import get_secret
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_urllib():
+    g = globals()
+    mod = g.get("urllib")
+    if mod is None or not hasattr(mod, "request") or not hasattr(mod, "error"):
+        importlib.import_module("urllib.error")
+        importlib.import_module("urllib.parse")
+        importlib.import_module("urllib.request")
+        mod = importlib.import_module("urllib")
+        g["urllib"] = mod
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "urllib":
+        return _ensure_urllib()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 DISCORD_API_BASE = "https://discord.com/api/v10"
 _DISCORD_RESPONSE_BODY_MAX_BYTES = 4 * 1024 * 1024
@@ -72,21 +95,22 @@ def _discord_request(
     method: str, path: str, token: str, params: Optional[dict[str, str]] = None,
     body: Optional[dict[str, Any]] = None, timeout: int = 15) -> Any:
     """Make a request to the Discord REST API."""
+    _urllib = _ensure_urllib()
     url = f"{DISCORD_API_BASE}{path}"
     if params:
-        url += "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(
+        url += "?" + _urllib.parse.urlencode(params)
+    req = _urllib.request.Request(
         url, data=None if body is None else json.dumps(body).encode("utf-8"), method=method,
         headers={
             "Authorization": f"Bot {token}", "Content-Type": "application/json",
             "User-Agent": "Hermes-Agent (https://github.com/NousResearch/hermes-agent)"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _urllib.request.urlopen(req, timeout=timeout) as resp:
             if resp.status == 204:
                 return None
             raw_body = _read_limited_response_body(resp, _DISCORD_RESPONSE_BODY_MAX_BYTES, label="response body")
             return json.loads(raw_body.decode("utf-8"))
-    except urllib.error.HTTPError as e:
+    except _urllib.error.HTTPError as e:
         try:
             error_body = _read_limited_response_body(
                 e, _DISCORD_ERROR_BODY_MAX_BYTES, label="error body").decode("utf-8", errors="replace")

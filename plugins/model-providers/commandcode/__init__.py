@@ -2,15 +2,34 @@
 ``commandcode-anthropic`` (anthropic_messages, Bearer auth — see
 ``agent/anthropic_adapter.py``). Same key and base URL for both."""
 
+from __future__ import annotations
+
 import json
 import logging
-import urllib.request
+from typing import TYPE_CHECKING, Any
 
-from hermes_cli.urllib_security import open_credentialed_url
+if TYPE_CHECKING:
+    import urllib.request
+    from hermes_cli.urllib_security import open_credentialed_url
+
 from providers import get_provider_profile, register_provider
 from providers.base import ProviderProfile, _profile_user_agent
 
 logger = logging.getLogger(__name__)
+
+
+def _open_credentialed_url():
+    fn = globals().get("open_credentialed_url")
+    if fn is None:
+        from hermes_cli.urllib_security import open_credentialed_url as fn  # health: allow PLC0415 -- defer urllib.request off provider discovery
+        globals()["open_credentialed_url"] = fn
+    return fn
+
+
+def __getattr__(name: str) -> Any:
+    if name == "open_credentialed_url":
+        return _open_credentialed_url()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _COMMANDCODE_BASE = "https://api.commandcode.ai/provider/v1"
 _COMMANDCODE_MODELS_URL = f"{_COMMANDCODE_BASE}/models"
@@ -28,10 +47,11 @@ class CommandCodeProfile(ProviderProfile):
         custom = caller_base and caller_base != _COMMANDCODE_BASE
         models_url = caller_base + "/models" if custom else _COMMANDCODE_MODELS_URL
         try:
+            import urllib.request  # health: allow PLC0415 -- defer urllib.request (~5 ms) until fetch_models
             req = urllib.request.Request(models_url)
             req.add_header("Accept", "application/json")
             req.add_header("User-Agent", _profile_user_agent())
-            with open_credentialed_url(req, timeout=timeout) as resp:
+            with _open_credentialed_url()(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode())
             return [m["id"] for m in data.get("data", []) if isinstance(m, dict) and "id" in m]
         except Exception as exc:

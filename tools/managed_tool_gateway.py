@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 from dataclasses import dataclass
 from typing import Callable, Optional
 
 from hermes_constants import get_hermes_home
-from tools.tool_backend_helpers import managed_nous_tools_enabled
+from tools.tool_backend_helpers import (
+    _auth_store_readers_unpatched, _has_any_auth_store_file, managed_nous_tools_enabled)
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +47,12 @@ def _read_nous_provider_state() -> Optional[dict]:
     uses: a profile created with ``share_auth`` has no ``auth.json`` of its own and signs in with
     the root identity. Reading only ``HERMES_HOME/auth.json`` made that profile look signed out to
     the connector gate alone, so ``manage_connections`` vanished from its tool list."""
+    if (
+        "hermes_cli.anon_auth" not in sys.modules
+        and _auth_store_readers_unpatched()
+        and not _has_any_auth_store_file()
+    ):
+        return None
     try:
         from hermes_cli.auth import get_provider_auth_state
 
@@ -77,9 +85,14 @@ def _read_user_token_override() -> Optional[str]:
 def peek_nous_access_token() -> Optional[str]:
     """Cheap token probe: env override or cached auth-store token, no expiry check and no network —
     availability scans must stay off the synchronous OAuth refresh path (:func:`read_nous_access_token`)."""
+    if explicit := _read_user_token_override():
+        return explicit
+    state = _read_nous_provider_state()
+    if not state:
+        return None
     from hermes_cli.anon_auth import held_connectors_token
 
-    return _read_user_token_override() or _clean(held_connectors_token(_read_nous_provider_state()))
+    return _clean(held_connectors_token(state))
 
 
 def read_nous_access_token() -> Optional[str]:

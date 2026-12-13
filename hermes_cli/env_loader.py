@@ -1474,10 +1474,14 @@ def _remediation_hint(source_name: str, error_kind, secrets_cfg: dict, *, scope:
 
 def _load_secrets_config(home_path: Path) -> dict:
     """Read just the ``secrets:`` section of config.yaml, isolated so a malformed config can't break dotenv."""
-    from hermes_cli.config_backend import config_exists, read_config_doc_readonly
+    from hermes_cli.config_backend import (
+        config_exists, config_may_have_top_level_key, read_config_doc_readonly,
+    )
 
     config_path = home_path / "config.yaml"
     if not config_exists(config_path):
+        return {}
+    if not config_may_have_top_level_key(config_path, "secrets"):
         return {}
     # Prefer the shared raw-config cache: this is the first config.yaml read of a normal startup, so
     # populating it lets main.py's early bridge and hermes_logging reuse one parse instead of 3-4.
@@ -1486,10 +1490,10 @@ def _load_secrets_config(home_path: Path) -> dict:
     # would otherwise get its own profile's secrets: section.
     if home_path == _process_hermes_home():
         try:
-            from hermes_cli.config import get_config_path, read_raw_config
+            from hermes_cli.config import get_config_path, read_raw_config_readonly
 
             if get_config_path() == config_path:
-                data = read_raw_config() or {}
+                data = read_raw_config_readonly() or {}
                 return data.get("secrets") or {}
         except Exception:
             pass

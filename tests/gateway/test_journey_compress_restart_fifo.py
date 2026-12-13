@@ -45,8 +45,10 @@ class CompactingModel(BaseHTTPRequestHandler):
             self.server.blocked.set()
             self.server.release.wait(60)
         # Only the pressure turns are large: the followers must not trigger a second compaction.
+        # Put PRESSURE_1 outside the recent-token window without changing the total history size.
+        repeats = {'PRESSURE_0': 200, 'PRESSURE_1': 1200}.get(str(text).partition(' ')[0], 700)
         reply = 'SUMMARY_RETAINED_FACTS' if body.get('model') == 'summary' else (
-            'ACK_' + str(text)[:40] + (' ' + 'historical detail ' * 700 if str(text).startswith('PRESSURE_') else ''))
+            'ACK_' + str(text)[:40] + (' ' + 'historical detail ' * repeats if str(text).startswith('PRESSURE_') else ''))
         message = {'role': 'assistant', 'content': reply}
         payload = json.dumps({'id': 'local', 'model': body.get('model'), 'choices': [
             {'index': 0, 'message': message, 'finish_reason': 'stop'}],
@@ -149,6 +151,7 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
             before.update(compacting=compacting, receipts=receipts, child=children[0]['id'],
                           compacting_requests=executed(compacting['text'][:12]))
             assert sum(r['model'] == 'summary' for r in peer.requests) == 1
+            assert 'PRESSURE_1 ' in next(r['wire'] for r in peer.requests if r['model'] == 'summary')
             # Restart while the compacted turn is still in flight: nothing behind it may run. A
             # graceful stop interrupts and settles it; a crash leaves it started (-> unknown).
             if restart == 'graceful':

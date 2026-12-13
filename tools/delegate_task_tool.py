@@ -1,13 +1,26 @@
 """The ``delegate_task`` model tool: its schema, the description built for each session, the shaping of a
 model-sent call and the registration. ``agent.subagents.spawn.delegate_task`` does the work."""
 
+import importlib
 from typing import Any
 
 from agent.subagents import config as delegate_tool_config
-from agent.subagents.spawn import delegate_task
 from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth, _get_orchestrator_enabled
 from tools.delegate_tool_tasks import _MAX_TASK_IMAGES
 from tools.registry import registry
+
+
+def __getattr__(name: str) -> Any:
+    if name == "delegate_task":
+        val = importlib.import_module("agent.subagents.spawn").delegate_task
+        globals()["delegate_task"] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _delegate_task_impl() -> Any:
+    fn = globals().get("delegate_task")
+    return fn if fn is not None else __getattr__("delegate_task")
 
 
 def check_delegate_requirements() -> bool:
@@ -272,7 +285,7 @@ registry.register(
     name="delegate_task",
     toolset="delegation",
     schema=DELEGATE_TASK_SCHEMA,
-    handler=lambda args, **kw: delegate_task(
+    handler=lambda args, **kw: _delegate_task_impl()(
         goal=args.get("goal"), context=args.get("context"), tasks=_strip_model_hidden_task_fields(args.get("tasks")),
         max_iterations=args.get("max_iterations"), role=args.get("role"),
         background=_model_background_value(args, kw.get("parent_agent")), output_schema=args.get("output_schema"),

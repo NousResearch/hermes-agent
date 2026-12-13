@@ -6,6 +6,12 @@ import pytest
 
 
 @pytest.fixture
+def no_running_desktop(monkeypatch):
+    """The temporary build has no running app. Don't inspect the developer's Desktop during promotion."""
+    monkeypatch.setattr("psutil.process_iter", lambda *args, **kwargs: iter(()))
+
+
+@pytest.fixture
 def all_assignees_spawnable(monkeypatch):
     """Pretend every assignee maps to a real Hermes profile.
 

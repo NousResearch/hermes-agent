@@ -8,6 +8,8 @@ model (multimodal tool-result envelope) or are described by the auxiliary vision
 
 import base64
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
@@ -15,10 +17,20 @@ import logging
 import os
 import uuid
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, NamedTuple, Optional
 from urllib.parse import urlparse
-import httpx
 from hermes_dir_acl import make_user_dir
+
+if TYPE_CHECKING:
+    import httpx
+
+
+def _httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod  # health: allow PLC0415 -- defer httpx until vision download/error inspection
+        globals()["httpx"] = mod
+    return mod
 
 # ``agent.auxiliary_client`` costs ~50 ms cold; only the handlers need it. Both names stay
 # module attributes so tests can patch ``tools.vision_tools.async_call_llm`` (truthy-skip: mocks win).
@@ -86,9 +98,16 @@ def _read_vision_setting(env_var: str, key: str, cast, minimum=None):
 
 
 # HTTP download timeout (separate from ``auxiliary.vision.timeout``, which governs the LLM call).
-_VISION_DOWNLOAD_TIMEOUT = _read_vision_setting("HERMES_VISION_DOWNLOAD_TIMEOUT", "download_timeout", float)
-if _VISION_DOWNLOAD_TIMEOUT is None:
-    _VISION_DOWNLOAD_TIMEOUT = 30.0
+# Resolved lazily so importing tools.vision_tools does not read config.yaml or spawn a pool.
+def _get_vision_download_timeout() -> float:
+    val = globals().get("_VISION_DOWNLOAD_TIMEOUT")
+    if val is None:
+        val = _read_vision_setting("HERMES_VISION_DOWNLOAD_TIMEOUT", "download_timeout", float)
+        if val is None:
+            val = 30.0
+        globals()["_VISION_DOWNLOAD_TIMEOUT"] = val
+    return val
+
 
 # Hard cap on downloaded media (50 MB): bounds memory/disk against attacker-hosted files.
 _VISION_MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
@@ -114,11 +133,34 @@ def _resolve_vision_cpu_workers() -> int:
     return val or _detect_host_cpus()
 
 
-_VISION_CPU_WORKERS = _resolve_vision_cpu_workers()
+def _get_vision_cpu_workers() -> int:
+    val = globals().get("_VISION_CPU_WORKERS")
+    if val is None:
+        val = _resolve_vision_cpu_workers()
+        globals()["_VISION_CPU_WORKERS"] = val
+    return val
 
-_vision_cpu_executor = ThreadPoolExecutor(
-    max_workers=_VISION_CPU_WORKERS, thread_name_prefix="vision-encode",
-)
+
+def _get_vision_cpu_executor() -> ThreadPoolExecutor:
+    ex = globals().get("_vision_cpu_executor")
+    if ex is None:
+        ex = ThreadPoolExecutor(
+            max_workers=_get_vision_cpu_workers(), thread_name_prefix="vision-encode",
+        )
+        globals()["_vision_cpu_executor"] = ex
+    return ex
+
+
+def __getattr__(name: str) -> Any:
+    if name == "httpx":
+        return _httpx()
+    if name == "_VISION_DOWNLOAD_TIMEOUT":
+        return _get_vision_download_timeout()
+    if name == "_VISION_CPU_WORKERS":
+        return _get_vision_cpu_workers()
+    if name == "_vision_cpu_executor":
+        return _get_vision_cpu_executor()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 async def _run_encode_on_cpu_executor(fn, *args, **kwargs):
@@ -126,7 +168,7 @@ async def _run_encode_on_cpu_executor(fn, *args, **kwargs):
     import functools
     loop = asyncio.get_running_loop()
     from agent.memory_provider import ctx_bound
-    return await loop.run_in_executor(_vision_cpu_executor, ctx_bound(functools.partial(fn, *args, **kwargs)))
+    return await loop.run_in_executor(_get_vision_cpu_executor(), ctx_bound(functools.partial(fn, *args, **kwargs)))
 
 
 async def _validate_image_url_async(url: str) -> bool:
@@ -143,7 +185,7 @@ def _is_retryable_download_error(error: Exception) -> bool:
     other 4xx, PermissionError (policy/SSRF block) and ValueError (too large / blocked redirect)."""
     if isinstance(error, (PermissionError, ValueError)):
         return False
-    if isinstance(error, httpx.HTTPStatusError):
+    if isinstance(error, _httpx().HTTPStatusError):
         status = error.response.status_code
         return status == 429 or not 400 <= status < 500
     return True
@@ -346,7 +388,7 @@ async def _download_image(image_url: str, destination: Path, max_retries: int = 
     return await _download_media(
         image_url, destination, max_retries,
         media_label="Image", accept="image/*,*/*;q=0.8",
-        max_bytes=_VISION_MAX_DOWNLOAD_BYTES, timeout=_VISION_DOWNLOAD_TIMEOUT, retry_all=False)
+        max_bytes=_VISION_MAX_DOWNLOAD_BYTES, timeout=_get_vision_download_timeout(), retry_all=False)
 
 
 def _image_to_base64_data_url(image_path: Path, mime_type: Optional[str] = None) -> str:
@@ -575,25 +617,65 @@ def _accepts_tool_result_images(provider: str, model: str, cfg: Optional[dict[st
     return _lookup_supports_vision(provider, model, cfg) is True
 
 
+_ORIG_ACCEPTS_TOOL_RESULT_IMAGES = _accepts_tool_result_images
+
+
 def _native_tool_result_images(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> bool:
     """THE gate for every tool that can hand the main model pixels (``vision_analyze``, browser and
     ``computer_use`` screenshots, MCP ``ImageContent``): image routing resolves to ``native``
     (``agent.image_input_mode``, an explicit ``auxiliary.vision`` backend, the catalog) AND the
     route accepts images inside tool results. One predicate, so the lane never depends on which
     tool produced the image."""
-    from agent.image_routing import decide_image_input_mode
-    return decide_image_input_mode(provider, model, cfg) == "native" and _accepts_tool_result_images(provider, model, cfg)
+    from agent import image_routing as _ir  # health: allow PLC0415 -- defer image_routing off vision_tools cold import
+    if _ir.decide_image_input_mode(provider, model, cfg) != "native":
+        return False
+    # Under auto mode, an unpatched decide_image_input_mode only returns "native" when
+    # _lookup_supports_vision(provider, model, cfg) just returned True; skip re-probing it inside
+    # _accepts_tool_result_images and only check the hard tool-media veto.
+    agent_cfg = cfg.get("agent") if isinstance(cfg, dict) else None
+    raw_mode = agent_cfg.get("image_input_mode") if isinstance(agent_cfg, dict) else None
+    if (
+        _accepts_tool_result_images is _ORIG_ACCEPTS_TOOL_RESULT_IMAGES
+        and getattr(_ir.decide_image_input_mode, "__module__", "") == "agent.image_routing"
+        and _ir._coerce_mode(raw_mode) == "auto"
+    ):
+        return not _profile_rejects_tool_media(provider, model)
+    return _accepts_tool_result_images(provider, model, cfg)
+
+
+_NATIVE_VISION_PASS_CACHE: ContextVar[Optional[dict[str, bool]]] = ContextVar(
+    "native_vision_pass_cache", default=None)
+
+
+@contextmanager
+def _scoped_native_vision_cache():
+    """Share one ``_should_use_native_vision_fast_path()`` verdict across a single schema-build pass
+    (``browser_exec`` dynamic header and ``vision_analyze`` check_fn otherwise probe twice)."""
+    if _NATIVE_VISION_PASS_CACHE.get() is not None:
+        yield
+        return
+    token = _NATIVE_VISION_PASS_CACHE.set({})
+    try:
+        yield
+    finally:
+        _NATIVE_VISION_PASS_CACHE.reset(token)
 
 
 def _should_use_native_vision_fast_path() -> bool:
     """:func:`_native_tool_result_images` for the active main model; any failure → False."""
+    cache = _NATIVE_VISION_PASS_CACHE.get()
+    if cache is not None and "v" in cache:
+        return cache["v"]
     try:
         from agent.auxiliary_client import _read_main_provider, _read_main_model
-        from hermes_cli.config import load_config
-        return _native_tool_result_images(_read_main_provider(), _read_main_model(), load_config())
+        from hermes_cli.config import _load_config_ro  # health: allow PLC0415 -- defer hermes_cli.config off vision_tools cold import
+        result = _native_tool_result_images(_read_main_provider(), _read_main_model(), _load_config_ro())
     except Exception as exc:
         logger.debug("Native vision fast-path check failed: %s", exc)
-        return False
+        result = False
+    if cache is not None:
+        cache["v"] = result
+    return result
 
 
 def _build_native_vision_tool_result(
@@ -944,14 +1026,23 @@ def check_video_requirements() -> bool:
 
     See #31179.
     """
-    from agent.auxiliary_client import aux_probe_mode, resolve_vision_provider_client
+    from agent import auxiliary_client as _aux  # health: allow PLC0415 -- defer auxiliary_client off vision_tools cold import
+    resolve_fn = _aux.resolve_vision_provider_client
     # No blanket except: a resolver crash must reach the registry, which logs it with a
     # traceback; a swallowed exception reads as "no vision backend configured" (#87950).
-    with aux_probe_mode():
-        return (
-            resolve_vision_provider_client()[1] is not None
-            or resolve_vision_provider_client(provider="auto")[1] is not None
-        )
+    with _aux.aux_probe_mode():
+        if resolve_fn()[1] is not None:
+            return True
+        # When the unpatched resolver already ran the "auto" chain (no explicit provider / base_url),
+        # repeating it with provider="auto" would redo the exact same probe sequence.
+        if getattr(resolve_fn, "__module__", "") == "agent.auxiliary_client":
+            requested, _, resolved_base_url, _, _ = _aux._resolve_task_provider_model("vision", None, None, None, None)
+            if not resolved_base_url and _aux._normalize_vision_provider(requested) == "auto":
+                return False
+        return resolve_fn(provider="auto")[1] is not None
+
+
+_ORIG_CHECK_VIDEO_REQUIREMENTS = check_video_requirements
 
 
 def check_vision_requirements() -> bool:
@@ -960,7 +1051,16 @@ def check_vision_requirements() -> bool:
     provider the aux resolver does not know (OAuth, local vLLM) must not hide a working tool (#47149).
     ``video_analyze`` keeps the aux-only gate — its handler has no native path.
     """
-    return _should_use_native_vision_fast_path() or check_video_requirements()
+    if _should_use_native_vision_fast_path():
+        return True
+    if check_video_requirements is _ORIG_CHECK_VIDEO_REQUIREMENTS:
+        from agent import auxiliary_client as _aux  # health: allow PLC0415 -- defer auxiliary_client off vision_tools cold import
+        if getattr(_aux.resolve_vision_provider_client, "__module__", "") == "agent.auxiliary_client":
+            from tools.registry import get_cached_check_fn_result  # health: allow PLC0415 -- read registry cache only on unpatched check_fn path
+            cached = get_cached_check_fn_result(check_video_requirements)
+            if cached is not None:
+                return cached
+    return check_video_requirements()
 
 
 from tools.registry import registry, tool_error

@@ -885,8 +885,8 @@ def _apply_user_default_headers(headers: dict | None) -> dict | None:
     """Merge user ``model.default_headers`` onto resolved headers (user wins; ``model.extra_headers``
     alias wins over both), case-insensitively so mixed-case overrides replace defaults. SECURITY: never log."""
     try:
-        from hermes_cli.config import cfg_get, load_config
-        _cfg = load_config()
+        from hermes_cli.config import _load_config_ro, cfg_get
+        _cfg = _load_config_ro()
         user_headers = cfg_get(_cfg, "model", "default_headers")
         alias_headers = cfg_get(_cfg, "model", "extra_headers")
     except Exception:

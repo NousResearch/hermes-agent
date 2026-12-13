@@ -22,6 +22,11 @@ from utils import env_var_enabled, is_truthy_value
 
 logger = logging.getLogger("approval.gate")
 
+# Frozen at import: reading os.environ per call would let any skill running in the process set
+# this and bypass every approval check (prompt-injection escalation path). Kept here so callers
+# checking startup YOLO state do not have to import approval.gate + approval.detection.patterns.
+_YOLO_MODE_FROZEN: bool = is_truthy_value(os.getenv("HERMES_YOLO_MODE", ""))
+
 
 def _ctx(name: str, default: str | None = "") -> contextvars.ContextVar:
     return contextvars.ContextVar(name, default=default)

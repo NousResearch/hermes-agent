@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
+import sys
 import tomllib
 
 
@@ -28,6 +29,7 @@ def native_manifest_file(plugin_dir: Path) -> Path | None:
 _PARSED_TOML: dict[str, dict] = {}
 _PARSED_MANIFESTS: dict[str, object] = {}
 _PARSED_MAX = 1024
+_ORIG_PATH_READ_TEXT = Path.read_text
 
 
 def _parsed(cache: dict, text: str, parse):
@@ -51,7 +53,14 @@ def read_native_manifest(path: Path) -> dict:
     import hermes_yaml as yaml
 
     try:
-        data = _parsed(_PARSED_MANIFESTS, path.read_text(encoding="utf-8-sig"), yaml.safe_load)
+        # Reuse the shared signature-validated YAML cache when utils.files is already loaded
+        # and Path.read_text has not been monkeypatched (PM's bootstrap runs before app packages
+        # exist, so never import utils.files here).
+        utils_files = sys.modules.get("utils.files")
+        if utils_files is not None and Path.read_text is _ORIG_PATH_READ_TEXT:
+            data = utils_files.load_yaml_file_cached_copy(path)
+        else:
+            data = _parsed(_PARSED_MANIFESTS, path.read_text(encoding="utf-8-sig"), yaml.safe_load)
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise ValueError(f"Could not read plugin manifest {path}: {exc}") from exc
     if data is None:

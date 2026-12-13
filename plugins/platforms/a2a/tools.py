@@ -5,19 +5,66 @@ capabilities}}``. Stdlib urllib; wire format is A2A v1.0 ``SendMessage`` (v0.3 r
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import logging
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-from gateway.platforms._shared import coerce_port as _coerce_int, get_scoped_secret as _get_scoped_secret
+if TYPE_CHECKING:
+    import urllib.error
+    import urllib.request
+    from hermes_cli.urllib_security import open_credentialed_url
 
 from . import protocol, security
-from hermes_cli.urllib_security import open_credentialed_url
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_urllib():
+    g = globals()
+    mod = g.get("urllib")
+    if mod is None or not hasattr(mod, "request") or not hasattr(mod, "error"):
+        importlib.import_module("urllib.error")
+        importlib.import_module("urllib.request")
+        mod = importlib.import_module("urllib")
+        g["urllib"] = mod
+    return mod
+
+
+def _open_credentialed_url():
+    fn = globals().get("open_credentialed_url")
+    if fn is None:
+        from hermes_cli.urllib_security import open_credentialed_url as fn  # health: allow PLC0415 -- defer urllib.request (~4.7 ms) off plugin discovery
+        globals()["open_credentialed_url"] = fn
+    return fn
+
+
+def __getattr__(name: str) -> Any:
+    if name == "urllib":
+        return _ensure_urllib()
+    if name == "open_credentialed_url":
+        return _open_credentialed_url()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _coerce_int(value: Any, default: int) -> int:
+    """``int(value)`` or ``default`` when unparseable (matches ``gateway.platforms._shared.coerce_port``)."""
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _get_scoped_secret(name: str, default: Any = None) -> Any:
+    """Read *name* via the profile secret scope without eagerly importing ``gateway.platforms``."""
+    from agent.secret_scope import UnscopedSecretError, get_secret
+    try:
+        val = get_secret(name, None)
+    except UnscopedSecretError:
+        from gateway.platforms._shared import get_scoped_secret as _shared_get
+        return _shared_get(name, default)
+    return val if val is not None else default
 
 _DEFAULT_TIMEOUT = 120
 _ORCHESTRATE_MAX_WORKERS = 6  # max parallel peers for fan-out
@@ -51,8 +98,8 @@ def _auth_header(auth: dict) -> dict:
 
 
 def _http_json(url: str, headers: dict, timeout: int, method: str, data: Optional[bytes] = None) -> dict:
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with open_credentialed_url(req, timeout=timeout) as resp:
+    req = _ensure_urllib().request.Request(url, data=data, headers=headers, method=method)
+    with _open_credentialed_url()(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -70,7 +117,7 @@ def _fetch_card(base_url: str, headers: dict, timeout: int) -> dict:
     base = base_url.rstrip("/")
     try:
         return _http_get_json(base + "/.well-known/agent-card.json", headers, timeout)
-    except urllib.error.HTTPError as e:
+    except _ensure_urllib().error.HTTPError as e:
         if e.code != 404:
             raise
     return _http_get_json(base + "/.well-known/agent.json", headers, timeout)
@@ -156,7 +203,7 @@ def a2a_discover(args: dict, **_: Any) -> str:
         return "Error: 'url' is required (e.g. http://localhost:9999)."
     try:
         card = _fetch_card(url, {}, _DEFAULT_TIMEOUT)
-    except urllib.error.HTTPError as e:
+    except _ensure_urllib().error.HTTPError as e:
         return f"Error: discovery failed — HTTP {e.code} from {url}."
     except Exception as e:
         return f"Error: could not reach {url} — {e}."
@@ -191,7 +238,7 @@ def a2a_call(args: dict, **_: Any) -> str:
         return f"Error: unknown agent '{agent}'. Configure it under 'a2a_agents' in config.yaml or pass a full http(s):// URL."
     try:
         reply, reply_ctx, state = _send_task(agent, peer, message, context_id)
-    except urllib.error.HTTPError as e:
+    except _ensure_urllib().error.HTTPError as e:
         return _HTTP_CALL_ERRORS.get(e.code, "Error: call to '{agent}' failed — HTTP {code}.").format(agent=agent, code=e.code)
     except ValueError as e:
         return str(e)

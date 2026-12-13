@@ -7,6 +7,7 @@ for a wedged inline call) and the shared "no visible text was delivered" check
 
 import contextlib
 import logging
+import sys
 import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -299,4 +300,101 @@ class StreamingWaitMonitor:
             if self.agent._interrupt_requested:
                 self._abort_for_interrupt(_stale_elapsed)
                 return
+
+
+class UnmanagedRelayStream:
+    """Zero-import fast path matching ``relay_llm.ManagedLlmStream`` when no Relay runtime is loaded."""
+
+    def __init__(
+        self,
+        request,
+        stream_factory,
+        *,
+        on_stream_created=None,
+        completed_response_predicate=None,
+        accept_chunk=None,
+    ):
+        self.final_response = None
+        self._raw = None
+        self._iter = None
+        self._closed = False
+        self._accept_chunk = accept_chunk
+        raw = stream_factory(request)
+        if completed_response_predicate is not None and completed_response_predicate(raw):
+            self.final_response = raw
+            self._iter = iter(())
+            return
+        self._raw = raw
+        if on_stream_created is not None:
+            on_stream_created(raw)
+        self._iter = iter(raw)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self._closed or self._iter is None:
+            raise StopIteration
+        chunk = next(self._iter, self)  # self: exhausted sentinel
+        if chunk is self or (self._accept_chunk is not None and not self._accept_chunk(chunk)):
+            self.close()
+            raise StopIteration
+        return chunk
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        raw, it = self._raw, self._iter
+        self._raw = None
+        self._iter = None
+        seen: set[int] = set()
+        for resource in (it, raw):
+            if resource is not None and id(resource) not in seen:
+                seen.add(id(resource))
+                close = getattr(resource, "close", None)
+                if callable(close):
+                    close()
+
+
+def _relay_execution_inactive() -> bool:
+    """True when ``relay_llm`` is unloaded and no active Relay turn or runtime exists."""
+    if "agent.relay_llm" in sys.modules:
+        return False
+    rr = sys.modules.get("agent.relay_runtime")
+    if rr is None:
+        return True
+    try:
+        return rr.active_turn() is None and rr.get_runtime(create=False) is None
+    except Exception:  # health: allow BLE001 -- fail-open to relay_llm on unexpected runtime probe error
+        return False
+
+
+def open_chat_stream(
+    request,
+    stream_factory,
+    *,
+    on_stream_created,
+    completed_response_predicate,
+    accept_chunk=None,
+    **relay_kwargs,
+):
+    """Open a chat stream via ``relay_llm.stream`` when Relay is active, else directly unmanaged."""
+    if _relay_execution_inactive():
+        return UnmanagedRelayStream(
+            request,
+            stream_factory,
+            on_stream_created=on_stream_created,
+            completed_response_predicate=completed_response_predicate,
+            accept_chunk=accept_chunk,
+        )
+    from agent import relay_llm  # health: allow PLC0415 -- deferred until relay is active
+    return relay_llm.stream(
+        request,
+        stream_factory,
+        on_stream_created=on_stream_created,
+        completed_response_predicate=completed_response_predicate,
+        accept_chunk=accept_chunk,
+        **relay_kwargs,
+    )
 

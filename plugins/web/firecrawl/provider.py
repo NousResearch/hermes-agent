@@ -8,9 +8,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
+
+
+def _httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod
+        globals()["httpx"] = mod
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "httpx":
+        return _httpx()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 from plugins.web._common import BaseWebSearchProvider, keyless_extract, keyless_search, search_fail, search_ok, setup_schema, with_origin_status
 from tools import managed_tool_gateway as _gateway
@@ -117,12 +132,13 @@ class _KeylessFirecrawlClient:
         self.api_url = api_url.rstrip("/")
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
-        response = httpx.post(f"{self.api_url}{path}", json=payload, headers={"Content-Type": "application/json"}, timeout=60.0)
+        hx = _httpx()
+        response = hx.post(f"{self.api_url}{path}", json=payload, headers={"Content-Type": "application/json"}, timeout=60.0)
         try:
             response.raise_for_status()
-        except httpx.HTTPStatusError as exc:
+        except hx.HTTPStatusError as exc:
             # Keep the vendor's reason (e.g. "your IP address looks suspicious") and the ring's ``HTTP <code>`` shape.
-            raise httpx.HTTPStatusError(f"HTTP {response.status_code}: {response.text.strip()[:300]}", request=exc.request, response=response) from exc
+            raise hx.HTTPStatusError(f"HTTP {response.status_code}: {response.text.strip()[:300]}", request=exc.request, response=response) from exc
         return response.json()
 
     search = lambda self, *, query, limit=5: self._post("/v2/search", {"query": query, "limit": limit})
@@ -154,7 +170,9 @@ def check_firecrawl_api_key() -> bool:
         return _get_direct_firecrawl_config() is not None or (selected is None and _is_tool_gateway_ready())
 
     # Search and extract can each pick their route (own key vs gateway); usable if either one is.
-    return any(_usable(read_web_capability_selection(cap)) for cap in ("search", "extract"))
+    # Deduplicate identical selections (both None on unconfigured installs) so gateway probing runs once.
+    selections = dict.fromkeys(read_web_capability_selection(cap) for cap in ("search", "extract"))
+    return any(_usable(selected) for selected in selections)
 
 
 def is_managed_route(capability: Optional[str] = None) -> bool:

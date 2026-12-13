@@ -1,15 +1,33 @@
 """Conservative recovery of the one router recorded by this managed runtime."""
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 import math
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import psutil
+if TYPE_CHECKING:
+    import psutil
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_psutil():
+    g = globals()
+    mod = g.get("psutil")
+    if mod is None:
+        mod = importlib.import_module("psutil")
+        g["psutil"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "psutil":
+        return _ensure_psutil()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def read_state() -> dict:
@@ -49,6 +67,7 @@ def _same_birth(proc, state: dict, prefix: str = "") -> bool:
 
 def recorded_process(state: dict):
     """Match a modern process incarnation, never just its reusable PID."""
+    _psutil = _ensure_psutil()
     try:
         pid, created = state["pid"], state["create_time"]
         owner_pid, owner_created = state["owner_pid"], state["owner_create_time"]
@@ -57,7 +76,7 @@ def recorded_process(state: dict):
                 or not _valid_pid(owner_pid) or not _valid_birth(owner_created)
                 or owner_created > created or not isinstance(exe, str) or not exe):
             return None
-        proc = psutil.Process(pid)
+        proc = _psutil.Process(pid)
         if (not proc.is_running() or not _same_birth(proc, state)
                 or Path(proc.exe()) != Path(exe)):
             return None
@@ -72,17 +91,18 @@ def recorded_process(state: dict):
             elif os.name == "nt" or not _owner_is_dead(state):
                 return None  # POSIX may reparent a router whose recorded owner exited.
         return proc
-    except (KeyError, TypeError, ValueError, OverflowError, OSError, psutil.Error):
+    except (KeyError, TypeError, ValueError, OverflowError, OSError, _psutil.Error):
         return None
 
 
 def _owner_is_dead(state: dict) -> bool:
+    _psutil = _ensure_psutil()
     try:
         pid, created = state["owner_pid"], state["owner_create_time"]
         if not _valid_pid(pid) or not _valid_birth(created):
             return False
         try:
-            owner = psutil.Process(pid)
+            owner = _psutil.Process(pid)
             if not owner.is_running():
                 return True
             if _valid_birth(state.get("owner_start_time")):
@@ -90,9 +110,9 @@ def _owner_is_dead(state: dict) -> bool:
             # Records that predate start_time: only a NEWER incarnation proves the owner exited. A
             # stepped clock (WSL) moves create_time, so inequality alone would bury a live owner.
             return owner.create_time() > created
-        except psutil.NoSuchProcess:
+        except _psutil.NoSuchProcess:
             return True
-    except (KeyError, TypeError, ValueError, OverflowError, OSError, psutil.Error):
+    except (KeyError, TypeError, ValueError, OverflowError, OSError, _psutil.Error):
         return False
 
 
@@ -110,10 +130,11 @@ def legacy_recorded_process(state: dict):
     # A damaged new record must not fall back to weaker legacy evidence.
     if is_modern(state):
         return None
+    _psutil = _ensure_psutil()
     try:
         if not _valid_pid(state["pid"]):
             return None
-        proc = psutil.Process(state["pid"])
+        proc = _psutil.Process(state["pid"])
         root = state_path().parent
         exe = Path(proc.exe())
         exe.relative_to(root)
@@ -140,7 +161,7 @@ def legacy_recorded_process(state: dict):
                 or (directory and Path(directory) == models_dir() and preset is None)):
             return None
         return proc
-    except (KeyError, TypeError, ValueError, OSError, psutil.Error):
+    except (KeyError, TypeError, ValueError, OSError, _psutil.Error):
         return None
 
 
@@ -153,6 +174,7 @@ def _legacy_orphan_process(state: dict):
     proc = legacy_recorded_process(state)
     if proc is None:
         return None
+    _psutil = _ensure_psutil()
     try:
         relative = Path(proc.exe()).relative_to(state_path().parent)
         if len(relative.parts) != 3 or relative.name.lower() != "llama-server.exe":
@@ -160,7 +182,7 @@ def _legacy_orphan_process(state: dict):
         if proc.parent() is not None or proc.ppid() <= 0:
             return None
         return proc
-    except (OSError, psutil.Error):
+    except (OSError, _psutil.Error):
         return None
 
 
@@ -176,8 +198,9 @@ def stop_recorded_orphan() -> bool:
         return False
     if not isinstance(state, dict) or not _valid_pid(state.get("pid")):
         return False
+    _psutil = _ensure_psutil()
     try:
-        if not psutil.pid_exists(state["pid"]):
+        if not _psutil.pid_exists(state["pid"]):
             return True  # keep the dead record; endpoint resolution rejects it
         if is_modern(state):
             proc = recorded_process(state)
@@ -192,6 +215,6 @@ def stop_recorded_orphan() -> bool:
         proc.wait(timeout=5)
         logger.info("stopped orphaned managed llama-server pid=%s", proc.pid)
         return True
-    except (OSError, psutil.Error):
+    except (OSError, _psutil.Error):
         logger.warning("could not verify or stop recorded managed llama-server")
         return False

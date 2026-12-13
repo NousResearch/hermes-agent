@@ -159,3 +159,29 @@ def test_sudo_wrong_password_failure_matches_all_rejection_forms():
         "Oct 26 10:00:01 host sudo: alice : 1 incorrect password attempt ; TTY=pts/0",
     ):
         assert not terminal_tool_sudo._sudo_wrong_password_failure(output), output
+
+
+def test_atexit_cleanup_guards_lifecycle_import_but_drains_loaded_teardown_modules(monkeypatch):
+    import sys
+
+    from tools import terminal_tool
+
+    monkeypatch.setattr(terminal_tool, "_active_environments", {})
+    monkeypatch.delitem(terminal_tool.__dict__, "drain_teardown_workers", raising=False)
+    for mod in ("terminal_backends.lifecycle", "terminal_backends.teardown_scope", "terminal_backends.docker"):
+        monkeypatch.delitem(sys.modules, mod, raising=False)
+
+    called = []
+    monkeypatch.setattr(terminal_tool, "_lazy", lambda name: (lambda: called.append(name)))
+
+    # Cold exit with no teardown module loaded must skip importing/calling drain_teardown_workers.
+    terminal_tool._atexit_cleanup()
+    assert called == []
+
+    # Loading teardown_scope or docker without lifecycle must still trigger drain_teardown_workers.
+    for mod in ("terminal_backends.teardown_scope", "terminal_backends.docker"):
+        called.clear()
+        monkeypatch.setitem(sys.modules, mod, object())
+        terminal_tool._atexit_cleanup()
+        assert called == ["drain_teardown_workers"], mod
+        monkeypatch.delitem(sys.modules, mod)

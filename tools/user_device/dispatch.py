@@ -11,17 +11,30 @@ started may still be read).
 """
 from __future__ import annotations
 
+import importlib
 import json
 from typing import Any, Callable
 
-from terminal_backends.process_registry import process_registry
 from tools.context import is_interrupted
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.registry import tool_error
-from tools.terminal_tool import record_session_cwd, register_task_env_overrides, resolve_task_overrides
 from tools.user_device.descriptor import device_tool_names
 from tools.user_device.binding import device_env_key, register_env_route, route_for_task
 from tools.user_device.routes import CallGrant, DeviceRequestError, current_call
+
+
+def _process_registry():
+    cached = globals().get("process_registry")
+    if cached is None:
+        cached = importlib.import_module("terminal_backends.process_registry").process_registry
+        globals()["process_registry"] = cached
+    return cached
+
+
+def __getattr__(name: str):
+    if name == "process_registry":
+        return _process_registry()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 NOT_CONNECTED_ERROR = (
     "The user's computer is not connected right now: the Hermes Desktop app with \"Execution on this "
@@ -120,10 +133,11 @@ def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrup
 def _ensure_device_env(route, env_task: str) -> None:
     """Key *env_task* to the ``device`` backend, starting in the device's own directory (once: the record
     then follows its ``cd``s, under the device task alone; ``terminal_tool.session_cwd_key``)."""
+    terminal_tool = importlib.import_module("tools.terminal_tool")
     register_env_route(env_task, route)
-    if resolve_task_overrides(env_task).get("env_type") != "device":
-        register_task_env_overrides(env_task, {"env_type": "device"})
-        record_session_cwd(env_task, str(route.descriptor.get("cwd") or ""))
+    if terminal_tool.resolve_task_overrides(env_task).get("env_type") != "device":
+        terminal_tool.register_task_env_overrides(env_task, {"env_type": "device"})
+        terminal_tool.record_session_cwd(env_task, str(route.descriptor.get("cwd") or ""))
 
 
 def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Callable[[Any, dict], Any]) -> Any:
@@ -164,7 +178,8 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         return fresh
     held = CallGrant(grant, reauthorize)
     token = current_call.set(held)
-    running_before = process_registry.snapshot_running_ids(env_task)
+    proc_reg = _process_registry()
+    running_before = proc_reg.snapshot_running_ids(env_task)
     try:
         return call(args, {**kwargs, "task_id": env_task})
     finally:
@@ -172,7 +187,7 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         current_call.reset(token)
         # A process the call left running (background=true, or a trailing `&` the terminal promoted) is polled
         # and killed later under the call's grant: keep it, whatever the arguments said.
-        keep = bool(process_registry.snapshot_running_ids(env_task) - running_before)
+        keep = bool(proc_reg.snapshot_running_ids(env_task) - running_before)
         for used in ([grant] if once else []) + renewed:
             if keep:
                 route.grants.keep_for_background(used)

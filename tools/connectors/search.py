@@ -1,12 +1,37 @@
 from __future__ import annotations
 
 import functools
+import importlib
 import logging
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 
-from tools.connectors.gateway.bridge import NOT_SET_UP, NOT_SET_UP_MESSAGE, SIGN_IN_EXPIRED, UNREACHABLE
+if TYPE_CHECKING:
+    from tools.connectors.gateway.bridge import (  # noqa: TC004 -- populated lazily via _ensure_bridge_constants()
+        NOT_SET_UP, NOT_SET_UP_MESSAGE, SIGN_IN_EXPIRED, UNREACHABLE,
+    )
+
 from tools.connectors.gateway.names import format_connector_name, is_connector_name, vendor_slug_candidates
 from tools.tool_search_catalog import CatalogEntry, _fn, _tokenize
+
+_BRIDGE_CONSTANTS = ("NOT_SET_UP", "NOT_SET_UP_MESSAGE", "SIGN_IN_EXPIRED", "UNREACHABLE")
+_BRIDGE_KEYS = frozenset(_BRIDGE_CONSTANTS)
+
+
+def _ensure_bridge_constants() -> None:
+    g = globals()
+    if _BRIDGE_KEYS <= g.keys():
+        return
+    bridge = importlib.import_module("tools.connectors.gateway.bridge")
+    for sym in _BRIDGE_CONSTANTS:
+        g.setdefault(sym, getattr(bridge, sym))
+
+
+def __getattr__(name: str) -> Any:
+    if name in _BRIDGE_KEYS:
+        val = getattr(importlib.import_module("tools.connectors.gateway.bridge"), name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +42,7 @@ def connections_in_scope(tool_defs: Iterable[dict[str, Any]]) -> bool:
 
 def connectors_unavailable(failure: str, *, verb: str,
                            names: Optional[list[str]] = None) -> dict[str, Any]:
+    _ensure_bridge_constants()
     if failure == NOT_SET_UP:
         from tools.connectors.gateway.config import guest_setup_failure
 
@@ -55,6 +81,7 @@ def connector_entries_by_group(
     connector_search: Optional[Any] = None,
     call: Optional[Any] = None,
 ) -> tuple[list[list[CatalogEntry]], Optional[str]]:
+    _ensure_bridge_constants()
     per_query: list[list[CatalogEntry]] = [[] for _ in queries]
     try:
         if connector_search is None:
@@ -112,6 +139,7 @@ def remote_schemas_for(
     connector_names = [n for n in names if is_connector_name(n)]
     if not connector_names or not connections_in_scope(current_tool_defs):
         return {}, None
+    _ensure_bridge_constants()
     try:
         if connector_describe is None:
             from tools.connectors.gateway.bridge import connector_describe as describe

@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import sys
 import threading
 import time
 from collections.abc import Iterable
@@ -622,8 +623,9 @@ def cleanup_all_browsers() -> None:
     _best_effort("Chromium stop", _stop_launched)
 
     def _stop_lightpanda():
-        from browser.lightpanda import stop_all_lightpanda
-        stop_all_lightpanda()
+        mod = sys.modules.get("browser.lightpanda")
+        if mod is not None:
+            mod.stop_all_lightpanda()
     _best_effort("Lightpanda stop", _stop_lightpanda)
     from browser.session_cloud import reset_caches
     reset_caches()

@@ -178,7 +178,7 @@ def source_checkout(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def source_products(source_checkout):
+def source_products(source_checkout, no_running_desktop):
     root, acquired = source_checkout
     (root / "product.mjs").write_text(
         "import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';\n"

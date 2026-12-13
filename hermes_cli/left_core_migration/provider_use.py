@@ -19,13 +19,12 @@ def _route_slots(home: Path) -> list[dict]:
     delegation backend route (:func:`_delegation_backend_routes`) and its chain, every MoA preset's reference
     models and aggregator (``normalize_moa_config``), the cron-wide ``cron.model_provider``, each cron job's pin
     and the user's own ``providers:`` / ``custom_providers:`` endpoints (``get_compatible_custom_providers``)."""
-    from cron.scheduler_preflight import cron_default_provider
     from gateway import config_loader
     from hermes_cli.config_providers import get_compatible_custom_providers
     from hermes_cli.fallback_config import get_fallback_chain
     from hermes_cli.moa_config import normalize_moa_config
     try:
-        cfg = config_loader.read_yaml_layers(home)
+        cfg = config_loader.read_yaml_layers_readonly(home)
     except Exception:  # malformed config.yaml: the agent reads nothing from it either
         logger.debug("left-core: unreadable config for %s", home, exc_info=True)
         cfg = {}
@@ -36,9 +35,11 @@ def _route_slots(home: Path) -> list[dict]:
 
     def with_chain(slot: dict) -> list[dict]:
         return [slot, *get_fallback_chain({"fallback_providers": slot.get("fallback_providers")})]
+    cron_block = block(cfg.get("cron"))
+    cron_provider = str(cron_block.get("model_provider") or "").strip()
     delegation = block(cfg.get("delegation"))
     slots = [block(cfg.get("model")), *get_fallback_chain(cfg), *map(block, block(cfg.get("auxiliary")).values()),
-             *with_chain(delegation), {"provider": cron_default_provider(cfg)}]
+             *with_chain(delegation), {"provider": cron_provider}]
     for preset in normalize_moa_config(cfg.get("moa"))["presets"].values():
         slots += [*map(block, preset.get("reference_models") or []), block(preset.get("aggregator"))]
     for route in _delegation_backend_routes(delegation):
@@ -103,7 +104,7 @@ def _names_custom_endpoint(home: Path, name: str) -> bool:
     from gateway import config_loader
     from hermes_cli.runtime_provider_custom import named_custom_provider_config_path
     try:
-        return named_custom_provider_config_path(name, config_loader.read_yaml_layers(home)) is not None
+        return named_custom_provider_config_path(name, config_loader.read_yaml_layers_readonly(home)) is not None
     except Exception:  # malformed config.yaml: the resolver finds no custom entry in it either
         logger.debug("left-core: unreadable config for %s", home, exc_info=True)
         return False
@@ -131,7 +132,7 @@ _GOOGLE_PREEMPTING_ENV_KEYS = ("OPENROUTER_API_KEY", "OPENAI_API_KEY")
 def _main_model_cfg(home: Path) -> dict:
     from gateway import config_loader
     try:
-        cfg = config_loader.read_yaml_layers(home)
+        cfg = config_loader.read_yaml_layers_readonly(home)
     except Exception:
         logger.debug("left-core: unreadable config for %s", home, exc_info=True)
         cfg = {}

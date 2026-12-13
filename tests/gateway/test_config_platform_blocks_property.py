@@ -21,6 +21,17 @@ _PLATFORMS = ("telegram", "irc")
 _DM = ("pair", "ignore", "bogus")
 
 
+def test_platform_blocks_isolate_nested_config_between_reads(tmp_path):
+    from gateway.config_loader import platform_blocks, read_yaml_layers
+
+    (tmp_path / "config.yaml").write_text(
+        "platforms:\n  telegram:\n    extra:\n      mention_patterns: [hello]\n", encoding="utf-8"
+    )
+    platform_blocks(tmp_path)["telegram"]["extra"]["mention_patterns"].append("other")
+    assert platform_blocks(tmp_path)["telegram"]["extra"]["mention_patterns"] == ["hello"]
+    assert read_yaml_layers(tmp_path)["platforms"]["telegram"]["extra"]["mention_patterns"] == ["hello"]
+
+
 def _aliases(name: str) -> list[str]:
     from gateway.config import Platform
     return [alias for alias, target in Platform._scan_bundled_plugin_platforms()[1].items() if target == name]

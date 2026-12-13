@@ -84,10 +84,13 @@ def _paused_past_start_window(agent: Any, now: float) -> bool:
     :data:`UPGRADE_AFTER_SECONDS` ago, a keep-alive still waiting for its reply included (read in one
     snapshot with the clock, so its fold can never fall between the two reads). A chat that never
     touched a cache has not paused."""
-    from agent.prompt_cache_clock import cache_certainly_warm
-    from agent.prompt_cache_lifecycle.warmer import cache_touch_snapshot
+    from agent.prompt_cache_clock import cache_certainly_warm, cache_window
 
-    window, in_flight = cache_touch_snapshot(agent)
+    if getattr(agent, "_prompt_cache_warmer", None) is None:
+        window, in_flight = cache_window(agent), None
+    else:
+        from agent.prompt_cache_lifecycle.warmer import cache_touch_snapshot  # health: allow PLC0415 -- deferred unless a warmer exists
+        window, in_flight = cache_touch_snapshot(agent)
     refreshed = getattr(window, "refreshed_at", None)
     if window is None or refreshed is None:
         return False

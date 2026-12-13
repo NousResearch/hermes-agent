@@ -1,5 +1,6 @@
 """Tests for agent/environment_probe.py — local Python toolchain probe."""
 
+import os
 import sys
 
 import pytest
@@ -277,3 +278,24 @@ class TestRunBoundedByTimeout:
         assert elapsed < 3.0, f"_run blocked on grandchild for {elapsed:.1f}s"
         assert rc == 0, f"expected clean exit, got rc={rc} err={err!r}"
         assert out == "ok"
+
+
+def test_probe_python_bundle_does_not_conflate_distinct_venv_symlink(tmp_path, monkeypatch):
+    """A separate venv symlinked to the same base interpreter binary has its own site-packages/pip."""
+    other_bin = tmp_path / "other_venv" / "bin"
+    other_bin.mkdir(parents=True)
+    symlink_py = other_bin / "python3"
+    symlink_py.symlink_to(os.path.realpath(sys.executable))
+
+    assert env_probe._same_python_env(str(symlink_py), sys.executable) is False
+
+    ran: list[list[str]] = []
+
+    def fake_run(cmd, timeout=3.0):
+        ran.append(list(cmd))
+        return 0, "3.14.0\n1\n0\n", ""
+
+    monkeypatch.setattr(env_probe, "_run", fake_run)
+    ver, has_pip, pep668 = env_probe._probe_python_bundle(str(symlink_py))
+    assert (ver, has_pip, pep668) == ("3.14.0", True, False)
+    assert ran and ran[0][0] == str(symlink_py)

@@ -9,11 +9,12 @@ from contextlib import nullcontext
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.context_compressor import (
-    COMPRESSED_SUMMARY_METADATA_KEY, _DB_PERSISTED_MARKER, ContextCompressor, _newest_checkpoint_carrier,
-    _strip_persistence_markers, drop_shadowed_checkpoints,
+from session_rules.turns import (
+    COMPRESSED_SUMMARY_METADATA_KEY,
+    _DB_PERSISTED_MARKER,
+    user_originated_turn_view,
+    sanitize_context,
 )
-from session_rules.turns import user_originated_turn_view, sanitize_context
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 
 from agent.trajectory import save_trajectory as _save_trajectory_to_file
@@ -87,15 +88,13 @@ def durable_user_row_content(agent, msg: dict, content: Any, api_content: Any) -
 def _summary_display_kind(msg: dict) -> Any:
     """Standalone handoffs are hidden so they never occupy the active user slot in retry/undo dispatch;
     merge-into-tail carriers keep their prior visibility."""
-    if (
-        msg.get(COMPRESSED_SUMMARY_METADATA_KEY)
-        and user_originated_turn_view(msg) is None
-        and (
+    if msg.get(COMPRESSED_SUMMARY_METADATA_KEY) and user_originated_turn_view(msg) is None:
+        from agent.context_compressor import ContextCompressor  # health: allow PLC0415 -- defer heavy compressor/aux import until compressed summary seen
+        if (
             ContextCompressor.classify_summary_content(msg.get("content")) == "standalone"
             or not msg.get("_compressed_summary_has_user_turn")
-        )
-    ):
-        return "hidden"
+        ):
+            return "hidden"
     return msg.get("display_kind")
 
 
@@ -371,11 +370,16 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
             compression_lock_holder=getattr(agent, "_active_compression_lock_holder", None), **guards)
     sync_flushed_message_markers(batch_msgs, batch_rows)
     _db_flush_store_uids(agent).update(uid for msg in batch_msgs if (uid := message_uid_or_none(msg)) is not None)
-    if _newest_checkpoint_carrier(batch_msgs, "codex_reasoning_items") >= 0:
-        # The insert already rewrote the older rows (SessionDB._drop_shadowed_checkpoint_rows); mirror it on
-        # the live transcript so forks/compaction built from memory carry one checkpoint too. Markers stay:
-        # the rows are durable exactly as the dicts now read.
-        drop_shadowed_checkpoints(messages)
+    if any(m.get("codex_reasoning_items") for m in batch_msgs):
+        from agent.context_compressor import (  # health: allow PLC0415 -- defer compressor import until codex checkpoints present
+            _newest_checkpoint_carrier,
+            drop_shadowed_checkpoints,
+        )
+        if _newest_checkpoint_carrier(batch_msgs, "codex_reasoning_items") >= 0:
+            # The insert already rewrote the older rows (SessionDB._drop_shadowed_checkpoint_rows); mirror it on
+            # the live transcript so forks/compaction built from memory carry one checkpoint too. Markers stay:
+            # the rows are durable exactly as the dicts now read.
+            drop_shadowed_checkpoints(messages)
 
 
 def _db_flush_adopt_compression_tip(agent) -> bool:
@@ -440,6 +444,7 @@ def _db_flush_failed(agent, e: Exception, batch_rows: list[dict[str, Any]], adop
         # upsert: only heal when the row is really gone, or the replay would duplicate a live transcript.
         if adoption_budget <= 0 or not _db_flush_session_row_gone(agent, agent.session_id):
             return None
+        from agent.context_compressor import _strip_persistence_markers  # health: allow PLC0415 -- error-recovery path only
         _strip_persistence_markers(messages)
         # The durable history prefix is gone with the row: keep a replay pending until a write succeeds, so
         # a failed recreate or a failed retry write can't let a later flush stamp that prefix durable.

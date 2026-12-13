@@ -57,6 +57,19 @@ def test_cache_hit_serves_copies_not_cache_objects(tmp_path):
     assert second is not first
 
 
+def test_cached_catalog_rechecks_required_app_availability(tmp_path, monkeypatch):
+    _write_skill(tmp_path, "cat", "ordinary")
+    gated = _write_skill(tmp_path, "cat", "gated")
+    (gated / "SKILL.md").write_text("---\nname: gated\nrequires_apps: [demo-app]\n---\n# gated\n")
+    ready = False
+    monkeypatch.setattr(st, "skill_matches_apps", lambda fm: not fm.get("requires_apps") or ready)
+    assert [s["name"] for s in st.find_all_skills()] == ["ordinary"]
+    ready = True
+    assert {s["name"] for s in st.find_all_skills()} == {"ordinary", "gated"}
+    ready = False
+    assert [s["name"] for s in st.find_all_skills()] == ["ordinary"]
+
+
 def test_disabled_and_full_views_cached_separately(tmp_path, monkeypatch):
     _write_skill(tmp_path, "cat-a", "skill-one")
     _write_skill(tmp_path, "cat-a", "skill-two")

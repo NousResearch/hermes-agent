@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
 
 # Frozen at import: reading os.environ per call would let any skill running in the process set
 # this and bypass every approval check (prompt-injection escalation path).
-_YOLO_MODE_FROZEN: bool = is_truthy_value(os.getenv("HERMES_YOLO_MODE", ""))
+from approval.context import _YOLO_MODE_FROZEN
 
 
 # --- Per-session approval state (thread-safe) -----------------------------------------------------------------------

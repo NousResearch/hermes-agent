@@ -39,10 +39,11 @@ def is_managed_provider(provider: str, base_url: str = "") -> bool:
 
 def _managed_entry(provider: str, base_url: str, model_id: str):
     """The catalog entry of a model this route serves from the managed server, else None."""
+    if not model_id or not is_managed_provider(provider, base_url):
+        return None
     from hermes_cli.local_runtime.catalog import entry_for_model
 
-    entry = entry_for_model(model_id) if model_id else None
-    return entry if entry is not None and is_managed_provider(provider, base_url) else None
+    return entry_for_model(model_id)
 
 
 def managed_reasoning_efforts(provider: str, base_url: str, model_id: str) -> tuple[str, ...] | None:

@@ -11,6 +11,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass
 import logging
+import sys
 import time
 from typing import Any, Dict, Optional
 
@@ -63,9 +64,10 @@ def _should_stream(agent: Any) -> bool:
     if not agent._has_stream_consumers():
         if agent.provider == "moa":
             return False
-        from unittest.mock import Mock
-        if isinstance(getattr(agent, "client", None), Mock):
-            return False
+        if "unittest.mock" in sys.modules:
+            from unittest.mock import Mock
+            if isinstance(getattr(agent, "client", None), Mock):
+                return False
     return True
 
 
@@ -102,7 +104,10 @@ def perform_api_call(
             return agent._interruptible_streaming_api_call(
                 next_api_kwargs, on_first_delta=_stop_spinner
             )
-        from agent import relay_llm
+        from agent.chat_completion_stream_monitor import _relay_execution_inactive  # health: allow PLC0415 -- reuse inactive check
+        if _relay_execution_inactive():
+            return agent._interruptible_api_call(next_api_kwargs)
+        from agent import relay_llm  # health: allow PLC0415 -- deferred until relay is active
 
         return relay_llm.execute(
             next_api_kwargs,

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -103,8 +104,10 @@ def _late_lsp_verdicts(agent) -> Optional[str]:
     issued = getattr(agent, "_lsp_turn_end_notes", 0)
     if not isinstance(issued, int) or issued >= _MAX_LSP_TURN_END_NOTES:
         return None
+    if "agent.lsp.deferred" not in sys.modules:
+        return None
     try:
-        from agent.lsp.deferred import settle_for_agent
+        from agent.lsp.deferred import settle_for_agent  # health: allow PLC0415 -- deferred unless LSP module is loaded
 
         notes = settle_for_agent(agent)
     except Exception:

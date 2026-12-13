@@ -131,6 +131,14 @@ class _OpenAIProxy:
         return "<lazy openai.OpenAI proxy>"
 
 
+def create_openai_or_fast_client(api_mode: Optional[str], **client_kwargs: Any) -> Any:
+    """Return ``FastOpenAIClient`` on unpatched ``chat_completions`` routes, else ``OpenAI``."""
+    if api_mode == "chat_completions" and isinstance(OpenAI, _OpenAIProxy):
+        from agent.fast_openai_client import FastOpenAIClient  # health: allow PLC0415 -- defer fast client until chat_completions client creation
+        return FastOpenAIClient(**client_kwargs)
+    return OpenAI(**client_kwargs)
+
+
 class _SafeWriter:
     """Transparent stdio wrapper swallowing OSError/ValueError from broken pipes.
 
@@ -307,7 +315,13 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
             )
 
             def _build_direct():
-                transport = transport_cls(verify=verify, limits=direct_limits)
+                # Default ``verify=True`` makes httpx parse certifi's CA bundle on every new transport;
+                # reuse the process-wide truststore-backed SSLContext when verify is the default True.
+                effective_verify = verify
+                if effective_verify is True:
+                    from agent.ssl_verify import platform_ssl_context
+                    effective_verify = platform_ssl_context()
+                transport = transport_cls(verify=effective_verify, limits=direct_limits)
                 # Async transports race natively (anyio happy_eyeballs_delay=0.25).
                 if happy_eyeballs:
                     _enable_happy_eyeballs(transport)
@@ -318,13 +332,13 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
             else:
                 key = _shared_transport_key(base_url, verify, proxy)
                 view_cls = _shared_transport_cls()
-                mounts = {
-                    f"{scheme}://": view_cls(_get_shared_transport((scheme, *key), _build_direct))
-                    for scheme in ("http", "https")
-                }
-                # Default transport = the https view; otherwise httpx builds a third, never-used
-                # direct transport (pool + SSL context) per client.
-                return client_cls(limits=limits, timeout=timeout, transport=mounts["https://"], mounts=mounts)
+                # One shared ConnectionPool handles both http:// and https:// (keyed per origin),
+                # and ONE _SharedTransport view per client stamps every scheme with the same owner id
+                # so force_close_tcp_sockets(client) finds this client's in-flight sockets cleanly.
+                shared = _get_shared_transport(key, _build_direct)
+                view = view_cls(shared)
+                mounts = {"http://": view, "https://": view}
+                return client_cls(limits=limits, timeout=timeout, transport=view, mounts=mounts)
         return client_cls(limits=limits, timeout=timeout, proxy=proxy, mounts=mounts or None, verify=verify)
     except Exception:
         return None

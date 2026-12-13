@@ -10,10 +10,12 @@ provider, timestamp line).  See ``references/system-prompt-invariant.md``.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -731,23 +733,39 @@ def _coding_parts(agent: Any) -> tuple[list[str], list[str], list[str]]:
     return [], [], []
 
 
-def _post_workspace_parts(agent: Any) -> list[str]:
+_ORIG_CODING_PARTS = _coding_parts
+_UNSET_PROBE = object()
+
+
+def _probe_environment_line() -> Optional[str]:
+    try:
+        from agent.environment_probe import get_environment_probe_line
+        return get_environment_probe_line()
+    except Exception:
+        logger.debug("environment probe failed", exc_info=True)
+        return None
+
+
+def _post_workspace_parts(agent: Any, *, env_probe_line: Any = _UNSET_PROBE) -> list[str]:
     """Blocks that follow the worktree-specific context: environment probe
     (config.yaml agent.environment_probe; one line, nothing when clean, skipped
     for remote backends), bot-mode protocol, platform hint."""
     parts: list[str] = []
     if getattr(agent, "_environment_probe", True):
-        try:
-            from agent.environment_probe import get_environment_probe_line
-            parts.append(get_environment_probe_line())
-        except Exception:
-            pass  # Probe failure must never block prompt build.
+        if env_probe_line is _UNSET_PROBE:
+            env_probe_line = _probe_environment_line()
+        if env_probe_line is not None:
+            parts.append(env_probe_line)
     if getattr(agent, "_bot_mode_protocol", True):
         parts.extend(_bot_mode_parts(agent))
     parts.append(platform_hint(agent))
     from agent.user_device_prompt import agent_user_device_block
     parts.append(agent_user_device_block(agent))  # "" unless the session has the user's computer
     return parts
+
+
+_ORIG_POST_WORKSPACE_PARTS = _post_workspace_parts
+_ORIG_BUILD_ENVIRONMENT_HINTS = _pb.build_environment_hints
 
 
 def _context_files_part(agent: Any, ctx_len: Optional[int], soul_loaded: bool) -> list[str]:
@@ -771,6 +789,77 @@ def _join_tier(parts: list[Optional[str]]) -> str:
     return "\n\n".join(p.strip() for p in parts if p and p.strip())
 
 
+def _run_coding_probe_worker(spec: tuple[Any, ...]) -> Optional[tuple[list[str], list[str], list[str]]]:
+    try:
+        from agent.coding_context import coding_system_prompt_parts
+        return coding_system_prompt_parts(
+            platform=spec[2], cwd=spec[0], model=spec[3], valid_tool_names=spec[4], workspace_block=None,
+        )
+    except Exception:
+        logger.debug("coding context probe failed", exc_info=True)
+        return None
+
+
+def _prepare_coding_probe_spec(agent: Any) -> Optional[tuple[Any, ...]]:
+    """Resolve cwd + session workspace pin on the main thread (SQLite affinity) before spawning."""
+    try:
+        cwd = resolve_context_cwd()
+        cwd_key = _workspace_pin_key()
+        if getattr(agent, "_frozen_workspace_snapshot", None) is None:
+            _seed_workspace_pin(agent, cwd_key)
+        pinned = getattr(agent, "_frozen_workspace_snapshot", None)
+        if pinned is not None and pinned[0] == cwd_key:
+            return None
+        return (cwd, cwd_key, agent.platform, agent.model, agent.valid_tool_names)
+    except Exception:
+        logger.debug("coding probe spec preparation failed", exc_info=True)
+        return None
+
+
+def _build_skills_and_probes(
+    agent: Any,
+) -> tuple[str, Optional[tuple[list[str], list[str], list[str]]], Any, Any]:
+    """Overlap subprocess-bound git/toolchain/scratch probes with the SKILL.md index scan when unpatched."""
+    can_overlap_coding = bool(agent.valid_tool_names) and _coding_parts is _ORIG_CODING_PARTS
+    can_overlap_env = bool(getattr(agent, "_environment_probe", True)) and _post_workspace_parts is _ORIG_POST_WORKSPACE_PARTS
+    can_overlap_hints = _pb.build_environment_hints is _ORIG_BUILD_ENVIRONMENT_HINTS
+    coding_spec = _prepare_coding_probe_spec(agent) if can_overlap_coding else None
+    if coding_spec is None and not can_overlap_env and not can_overlap_hints:
+        return _skills_prompt(agent), None, _UNSET_PROBE, _UNSET_PROBE
+    coding_result: Optional[tuple[list[str], list[str], list[str]]] = None
+    env_probe_line: Any = _UNSET_PROBE
+    env_hints: Any = _UNSET_PROBE
+    workers = int(coding_spec is not None) + int(can_overlap_env) + int(can_overlap_hints)
+    with ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="sysprompt-probe") as pool:
+        coding_fut = (
+            pool.submit(contextvars.copy_context().run, _run_coding_probe_worker, coding_spec)
+            if coding_spec is not None else None
+        )
+        env_fut = (
+            pool.submit(contextvars.copy_context().run, _probe_environment_line)
+            if can_overlap_env else None
+        )
+        hints_fut = (
+            pool.submit(contextvars.copy_context().run, _pb.build_environment_hints)
+            if can_overlap_hints else None
+        )
+        skills_prompt = _skills_prompt(agent)
+        if coding_fut is not None and coding_spec is not None:
+            probe_out = coding_fut.result()
+            if probe_out is not None:
+                coding_result = probe_out
+                agent._frozen_workspace_snapshot = (
+                    coding_spec[1], coding_result[1][0] if coding_result[1] else ""
+                )
+            else:
+                coding_result = ([], [], [])
+        if env_fut is not None:
+            env_probe_line = env_fut.result()
+        if hints_fut is not None:
+            env_hints = hints_fut.result()
+    return skills_prompt, coding_result, env_probe_line, env_hints
+
+
 def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) -> dict[str, str]:
     """Assemble the system prompt as three ordered cache tiers: ``stable`` (identity,
     guidance and the coding brief), ``context`` (caller ``system_message``, project
@@ -790,7 +879,7 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     _help_guidance_slot = len(stable_parts)
     stable_parts.append(HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS)
     stable_parts.extend(_guidance_parts(agent))
-    skills_prompt = _skills_prompt(agent)
+    skills_prompt, coding_parts_result, env_probe_line, _prefetched_hints = _build_skills_and_probes(agent)
     # Skill-pointer variant requires BOTH skill_view AND the hermes-agent skill
     # in the rendered index (pure string check — inherits the index's stability).
     if "skill_view" in (agent.valid_tool_names or set()) and "- hermes-agent:" in skills_prompt:
@@ -801,10 +890,17 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # Coding posture: the operating brief stays in the stable prefix. The
     # environment block contains the current cwd/backend and belongs after
     # project context, not ahead of a large shared AGENTS.md block.
-    environment_hints = _pb.build_environment_hints()
-    coding_prefix_parts, coding_workspace_parts, coding_trailing_parts = _coding_parts(agent)
+    environment_hints = (
+        _pb.build_environment_hints() if _prefetched_hints is _UNSET_PROBE else _prefetched_hints
+    )
+    coding_prefix_parts, coding_workspace_parts, coding_trailing_parts = (
+        coding_parts_result if coding_parts_result is not None else _coding_parts(agent)
+    )
     stable_parts.extend(coding_prefix_parts)
-    post_workspace_parts = _post_workspace_parts(agent)
+    post_workspace_parts = (
+        _post_workspace_parts(agent, env_probe_line=env_probe_line)
+        if _post_workspace_parts is _ORIG_POST_WORKSPACE_PARTS else _post_workspace_parts(agent)
+    )
     # ── Context tier (project/worktree-dependent, may change between sessions) ──
     context_parts: list[str] = []
     # ephemeral_system_prompt is injected at API-call time only, never cached.
@@ -843,6 +939,7 @@ def build_system_prompt(agent: Any, system_message: Optional[str] = None) -> str
     volatile so implicit longest-prefix caches keep the unchanged scaffold."""
     parts = build_system_prompt_parts(agent, system_message=system_message)
     agent._cached_system_prompt_static = parts["stable"]
+    agent._prompt_build_seq = getattr(agent, "_prompt_build_seq", 0) + 1
     # Surface context-file truncation warnings in chat, not only in logs.
     for warning in drain_truncation_warnings():
         agent._emit_diagnostic_status(warning)

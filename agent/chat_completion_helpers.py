@@ -34,7 +34,7 @@ from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
-from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
+from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded, open_chat_stream
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.reasoning_effort import clamp_config_to_levels
@@ -43,7 +43,7 @@ from agent.request_compat import apply_stream_policy, request_compat_inputs, res
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
 from agent.model_metadata import is_local_endpoint
 from agent.process_transport import waits_like_local
-from session_rules.turns import flatten_message_text
+from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
@@ -54,19 +54,20 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
-from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
-from session_rules.turns import _IMAGE_PART_TYPES
 
 logger = logging.getLogger(__name__)
+
+
+def is_persistent_env(task_id: str) -> bool:
+    lifecycle = sys.modules.get("terminal_backends.lifecycle")
+    return False if lifecycle is None else lifecycle.is_persistent_env(task_id)
+
 _OPENROUTER_PROVIDER_SORT_VALUES = {"throughput", "latency", "price"}
 _PROVIDER_STREAM_ERROR_FINISH_REASONS = {"error", "error_finish"}
 _PROVIDER_STREAM_SSE_FIELDS = {"event", "data", "id", "retry"}
 _PROVIDER_STREAM_ERROR_TEXT_LIMIT = 4096
-
-# Streaming 5xx unmask probe: one non-streaming re-issue per this window. Covers the
-# outer retry loop (up to ~3 attempts x backoff, well under 60s) so an outage doesn't
-# double traffic every attempt, while later turns re-arm automatically.
+# Streaming 5xx unmask probe: one non-streaming re-issue per 60s window.
 _STREAM_5XX_PROBE_WINDOW_S = 60.0
 
 
@@ -2250,10 +2251,10 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
 
 
 def cleanup_task_resources(agent, task_id: str) -> None:
-    """Per-turn VM + browser cleanup for a task. Skips ``cleanup_vm`` for persistent
-    terminal envs (``_cleanup_inactive_envs`` reaps them after ``terminal.lifetime_seconds``)
-    and ``cleanup_browser`` in headed mode (the inactivity reaper handles idle sessions)."""
+    """Per-turn VM + browser cleanup (skips persistent VMs and headed browsers for idle reapers)."""
     def _headed() -> bool:
+        if "browser.session_lifecycle" not in sys.modules and getattr(_ra().cleanup_browser, "__module__", "") == "run_agent":
+            return True  # no browser session was ever opened in this process
         from browser.session_cloud import is_headed_mode
         return is_headed_mode()
 
@@ -2367,11 +2368,10 @@ def _anthropic_connection_error_types() -> tuple:
 
 
 def _is_sse_connection_error(exc: BaseException) -> bool:
-    from openai import APIError as _APIError
-    if not isinstance(exc, _APIError) or getattr(exc, "status_code", None):
+    openai_mod = sys.modules.get("openai")
+    if openai_mod is None or not isinstance(exc, openai_mod.APIError) or getattr(exc, "status_code", None):
         return False
-    err_lower = str(exc).lower()
-    return any(phrase in err_lower for phrase in _SSE_CONN_PHRASES)
+    return any(phrase in str(exc).lower() for phrase in _SSE_CONN_PHRASES)
 
 
 def _relay_stream_identity(agent, name_default: str) -> dict:
@@ -2982,8 +2982,7 @@ class _StreamingCall(StreamingWaitMonitor):
             for text in pending_parts:
                 (self._route_suppressed_text if tool_calls_acc else self._emit_text)(text)
 
-        from agent import relay_llm
-        stream = self._set_managed_stream(relay_llm.stream(self.api_kwargs, _open_stream,
+        stream = self._set_managed_stream(open_chat_stream(self.api_kwargs, _open_stream,
             **_relay_stream_identity(self.agent, "provider"), finalizer=relay_response.finalize,
             on_stream_created=self._chat_stream_created, on_chunk=relay_response.observe,
             accept_chunk=lambda chunk: self._accept_chat_chunk(stream_attempt_id, chunk),

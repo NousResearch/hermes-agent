@@ -124,8 +124,8 @@ def _web_config_selects(name: str) -> bool:
 def provider_tier(name: str) -> str:
     """``web.provider_tier.<name>`` (``hermes tools`` Free/Paid rows): ``free``, ``paid``, or ``auto`` (anything else/unset)."""
     try:
-        from hermes_cli.config import load_config
-        tiers = (load_config().get("web") or {}).get("provider_tier") or {}
+        from hermes_cli.config import _load_config_ro
+        tiers = (_load_config_ro().get("web") or {}).get("provider_tier") or {}
         value = str(tiers.get(name, "") or "").lower().strip()
         return value if value in ("free", "paid") else "auto"
     except Exception as exc:

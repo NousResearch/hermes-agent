@@ -8,18 +8,48 @@ shlex quoting of JSON metadata, structured-JSON failures). Humans use CLI/dashbo
 from __future__ import annotations
 
 import functools
+import importlib
 import json
 import logging
 import os
 import time
 from contextlib import ExitStack, contextmanager
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+if TYPE_CHECKING:
+    from agent.redact import redact_sensitive_text
 
 from agent.delegation_context import owned_kanban_task
-from agent.redact import redact_sensitive_text
-from hermes_cli.goals import judge_goal
 from tools.registry import no_cache_check_fn, registry, tool_error
-from hermes_cli.config import cfg_get, load_config
+from hermes_cli.config import _load_config_ro, cfg_get, load_config
+
+
+def _ensure_judge_goal():
+    g = globals()
+    fn = g.get("judge_goal")
+    if fn is None:
+        fn = importlib.import_module("hermes_cli.goals").judge_goal
+        g["judge_goal"] = fn
+    return fn
+
+
+def _ensure_redact_sensitive_text():
+    g = globals()
+    fn = g.get("redact_sensitive_text")
+    if fn is None:
+        fn = importlib.import_module("agent.redact").redact_sensitive_text
+        g["redact_sensitive_text"] = fn
+    return fn
+
+
+def __getattr__(name: str):
+    if name == "judge_goal":
+        return _ensure_judge_goal()
+    if name == "redact_sensitive_text":
+        return _ensure_redact_sensitive_text()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+_ORIG_KANBAN_LOAD_CONFIG = load_config
 from hermes_cli.kanban_db_project_link import same_dir_workspace
 from tools.kanban_tools_schemas import (
     KANBAN_ATTACH_SCHEMA,
@@ -40,7 +70,7 @@ def _profile_has_kanban_toolset() -> bool:
     if requested:
         return True
     try:
-        config = load_config()
+        config = _load_config_ro() if load_config is _ORIG_KANBAN_LOAD_CONFIG else load_config()
         # Preserve the legacy profile-wide opt-in for callers using bundles.
         if "kanban" in (config.get("toolsets") or []):
             return True
@@ -362,7 +392,7 @@ def _ok_landed(kb, conn, tid: str, default_status: str, **extra: Any) -> str:
 
 
 def _redact(value: Any) -> str:
-    return redact_sensitive_text(str(value), force=True)
+    return _ensure_redact_sensitive_text()(str(value), force=True)
 
 
 def _redact_opt(value: Any) -> Any:
@@ -511,7 +541,7 @@ def _goal_gate(tool_name: str, task, tid: str, evidence: str) -> None:
         from agent.portal_tags import get_affinity_scope, reset_affinity_scope, set_affinity_scope
         affinity_token = None if get_affinity_scope() else set_affinity_scope(f"kanban:{tid}")
         try:
-            verdict, reason, _, _, transport_failed = judge_goal(
+            verdict, reason, _, _, transport_failed = _ensure_judge_goal()(
                 goal=f"{task.title}\n\n{task.body or ''}".strip(), last_response=evidence.strip())
         finally:
             if affinity_token is not None:

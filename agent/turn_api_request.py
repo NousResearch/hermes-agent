@@ -10,12 +10,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import sys
 import time
 from typing import Any
 
 from agent.message_sanitization import sanitize_outbound_kwargs, strip_images_for_rejecting_model
-from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming, start_in_flight_prompt_cache_warming
-from hermes_cli.observability.shared_metrics_efficiency import observe_request_prefix, observe_request_tools
 from utils import env_var_enabled
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -33,6 +32,23 @@ class ApiRequestBuild:
     api_kwargs: Any
     _original_api_kwargs: Any
     _llm_middleware_trace: Any
+
+
+def _may_arm_in_flight_warming(agent: Any, api_kwargs: Any) -> bool:
+    """True when ``start_in_flight_prompt_cache_warming`` could arm or cancel a warmer."""
+    if getattr(agent, "_prompt_cache_warmer", None) is not None or "agent.prompt_cache_lifecycle.warmer" in sys.modules:
+        return True
+    if not isinstance(api_kwargs, dict):
+        return False
+    if getattr(agent, "_skip_prompt_cache_warming", False) or getattr(agent, "_cache_disabled", False):
+        return False
+    if getattr(agent, "api_mode", None) not in ("anthropic_messages", "chat_completions"):
+        return False
+    if (getattr(agent, "_prompt_cache_attempt", None) or {}).get("marker_ttl") is not None:
+        return True
+    from agent.prompt_cache_clock import DECLARED, PROVEN, cache_window  # health: allow PLC0415 -- cheap check avoids importing warmer package
+    window = cache_window(agent)
+    return window is not None and window.confidence in (PROVEN, DECLARED)
 
 
 def _set_extra_header(api_kwargs: Any, key: str, value: str) -> None:
@@ -123,7 +139,9 @@ def build_request_payload(
     from agent.conversation_loop import _redecorate_prompt_cache_for_provider
 
     # The real request about to go out refreshes the cache entry itself.
-    cancel_prompt_cache_warming(agent, "new request in flight")
+    if getattr(agent, "_prompt_cache_warmer", None) is not None:
+        from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming  # health: allow PLC0415 -- deferred until a warmer exists
+        cancel_prompt_cache_warming(agent, "new request in flight")
     agent._reset_stream_delivery_tracking()
     # Per-attempt first-chunk timestamp so a stale value never leaks into post_api_request.
     agent._last_api_first_chunk_at = None
@@ -139,7 +157,10 @@ def build_request_payload(
     )
     # A model that rejected image content gets text only; history keeps the images.
     strip_images_for_rejecting_model(agent, api_messages)
-    observe_request_tools(agent, tools_for_api)
+    from agent.turn_facade import _shared_metrics_may_be_active  # health: allow PLC0415 -- avoid importing shared_metrics when disabled
+    if _shared_metrics_may_be_active():
+        from hermes_cli.observability.shared_metrics_efficiency import observe_request_tools  # health: allow PLC0415 -- deferred when shared metrics disabled
+        observe_request_tools(agent, tools_for_api)
     if tools_for_api == agent.tools:
         api_kwargs = agent._build_api_kwargs(api_messages)
     else:
@@ -199,9 +220,14 @@ def build_api_request(
         api_request_id=api_request_id, effective_task_id=effective_task_id, turn_id=turn_id,
     )
     # The request about to go out keeps its own prefix warm while its reply generates.
-    start_in_flight_prompt_cache_warming(agent, built.api_kwargs)
+    if _may_arm_in_flight_warming(agent, built.api_kwargs):
+        from agent.prompt_cache_lifecycle import start_in_flight_prompt_cache_warming  # health: allow PLC0415 -- deferred unless warming can arm
+        start_in_flight_prompt_cache_warming(agent, built.api_kwargs)
     api_kwargs, api_messages, _moa_prepared_request = built.api_kwargs, built.api_messages, built._moa_prepared_request
-    observe_request_prefix(agent, api_kwargs)
+    from agent.turn_facade import _shared_metrics_may_be_active  # health: allow PLC0415 -- avoid importing shared_metrics when disabled
+    if _shared_metrics_may_be_active():
+        from hermes_cli.observability.shared_metrics_efficiency import observe_request_prefix  # health: allow PLC0415 -- deferred when shared metrics disabled
+        observe_request_prefix(agent, api_kwargs)
     _fire_pre_api_request_hook(
         agent, api_kwargs, api_messages, built._llm_middleware_trace, messages=messages,
         original_user_message=original_user_message, approx_tokens=approx_tokens,

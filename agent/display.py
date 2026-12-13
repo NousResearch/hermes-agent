@@ -922,6 +922,7 @@ class KawaiiSpinner:
         self.message = message
         self.spinner_frames = self.SPINNERS.get(spinner_type, self.SPINNERS['dots'])
         self.running = False
+        self._stop_event = threading.Event()
         self.thread = self.start_time = None
         self.frame_idx = self.last_line_len = 0
         self._print_fn = print_fn  # when set, bypasses self._out so silenced agents stay silent
@@ -953,6 +954,8 @@ class KawaiiSpinner:
     def _is_patch_stdout_proxy(self) -> bool:
         """True for prompt_toolkit's StdoutProxy: it injects newlines around each flush so the
         \\r overwrite never lands, and the CLI drives its own TUI spinner widget in that mode."""
+        if "prompt_toolkit.patch_stdout" not in sys.modules:
+            return False
         try:
             from prompt_toolkit.patch_stdout import StdoutProxy
             return isinstance(self._out, StdoutProxy)
@@ -967,13 +970,15 @@ class KawaiiSpinner:
         # Under patch_stdout the \r animation would overdraw the TUI status bar.
         if not tty or self._is_patch_stdout_proxy():
             while self.running:
-                time.sleep(0.5 if not tty else 0.1)
+                if self._stop_event.wait(0.5 if not tty else 0.1):
+                    break
             return
         skin = _get_skin()
         wings = skin.get_spinner_wings() if skin else []
         while self.running:
             if os.getenv("HERMES_SPINNER_PAUSE"):
-                time.sleep(0.1)
+                if self._stop_event.wait(0.1):
+                    break
                 continue
             frame = self.spinner_frames[self.frame_idx % len(self.spinner_frames)]
             elapsed = f"({time.time() - self.start_time:.1f}s)" if self.start_time is not None else "(0.0s)"
@@ -982,11 +987,13 @@ class KawaiiSpinner:
             self._write(f"\r{line}{' ' * max(self.last_line_len - len(line), 0)}", end='', flush=True)
             self.last_line_len = len(line)
             self.frame_idx += 1
-            time.sleep(0.12)
+            if self._stop_event.wait(0.12):
+                break
 
     def start(self):
         if self.running:
             return
+        self._stop_event.clear()
         self.running, self.start_time = True, time.time()
         self.thread = threading.Thread(target=self._animate, daemon=True)
         self.thread.start()
@@ -1004,6 +1011,7 @@ class KawaiiSpinner:
 
     def stop(self, final_message: str | None = None):
         self.running = False
+        self._stop_event.set()
         if self.thread:
             self.thread.join(timeout=0.5)
         is_tty = self._is_tty

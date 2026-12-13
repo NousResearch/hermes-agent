@@ -114,9 +114,23 @@ def _verify_password(password: str, encoded: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
-# Verified against when the username is unknown so "no such user" and "wrong
-# password" take comparable time.
-_DUMMY_HASH = hash_password("dummy-password-for-constant-time-verify")
+_DUMMY_HASH_CACHE: Optional[str] = None
+
+
+def _get_dummy_hash() -> str:
+    """Compute the constant-time dummy scrypt hash on first login verify rather than at plugin import."""
+    global _DUMMY_HASH_CACHE
+    if _DUMMY_HASH_CACHE is None:
+        _DUMMY_HASH_CACHE = hash_password("dummy-password-for-constant-time-verify")
+    return _DUMMY_HASH_CACHE
+
+
+def __getattr__(name: str):
+    if name == "_DUMMY_HASH":
+        val = _get_dummy_hash()
+        globals()["_DUMMY_HASH"] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # ---- Token signing (stateless HMAC-signed blobs) ----
@@ -188,6 +202,9 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         self._revoked_path = get_hermes_home() / _REVOKED_PATH
         self._revoked: dict[str, int] = {}
         self._unsaved_revoked = process_unsaved_revocations(hermes_home_key())
+        # Pre-compute the constant-time dummy hash at provider instantiation (never at CLI import)
+        # so the very first unknown-username login runs the same 1x scrypt as a known username.
+        self._dummy_hash = globals().get("_DUMMY_HASH") or _get_dummy_hash()
 
     # ---- password login ----------------------------------------------------
 
@@ -196,7 +213,8 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         # and compare the username with compare_digest too, so neither the username nor
         # its length leaks via timing.
         username_ok = hmac.compare_digest(username.encode("utf-8"), self._username.encode("utf-8"))
-        password_ok = _verify_password(password, self._password_hash if username_ok else _DUMMY_HASH)
+        password_ok = _verify_password(
+            password, self._password_hash if username_ok else (globals().get("_DUMMY_HASH") or self._dummy_hash))
         if not (username_ok and password_ok):
             raise InvalidCredentialsError("invalid username or password")
         return self._mint_session(self._username)

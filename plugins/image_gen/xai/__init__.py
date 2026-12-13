@@ -8,16 +8,51 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-import requests
+if TYPE_CHECKING:
+    import requests
+    from hermes_cli.auth_xai import resolve_xai_http_credentials
+    from hermes_cli.version_info import hermes_user_agent
+
+
+def _requests():
+    mod = globals().get("requests")
+    if mod is None:
+        import requests as mod  # health: allow PLC0415 -- defer requests off plugin discovery
+        globals()["requests"] = mod
+    return mod
+
+
+def _resolve_xai_http_credentials():
+    fn = globals().get("resolve_xai_http_credentials")
+    if fn is None:
+        from hermes_cli.auth_xai import resolve_xai_http_credentials as fn  # health: allow PLC0415 -- defer auth_xai (~9 ms) off plugin discovery
+        globals()["resolve_xai_http_credentials"] = fn
+    return fn
+
+
+def _hermes_user_agent():
+    fn = globals().get("hermes_user_agent")
+    if fn is None:
+        from hermes_cli.version_info import hermes_user_agent as fn  # health: allow PLC0415 -- defer version_info off plugin discovery
+        globals()["hermes_user_agent"] = fn
+    return fn
+
+
+def __getattr__(name: str) -> Any:
+    if name == "requests":
+        return _requests()
+    if name == "resolve_xai_http_credentials":
+        return _resolve_xai_http_credentials()
+    if name == "hermes_user_agent":
+        return _hermes_user_agent()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, success_response
 from plugins.image_gen._common import (
     StaticImageGenProvider, catalog_rows, collect_source_images, error_factory,
     load_image_gen_config, materialize_image, post_json)
-from hermes_cli.auth_xai import resolve_xai_http_credentials
-from hermes_cli.version_info import hermes_user_agent
 from .storage import (
     build_xai_storage_options, maybe_mark_xai_storage_notice_seen, read_xai_imagine_storage_config,
     xai_storage_notice_text)
@@ -72,13 +107,13 @@ def _base_url(creds: dict[str, Any]) -> str:
 def _fetch_live_models(creds: Optional[dict[str, Any]] = None) -> dict[str, dict[str, Any]]:
     """``{model_id: {"input_modalities", "aliases"}}`` from the live endpoint; raises on failure."""
     if creds is None:
-        creds = resolve_xai_http_credentials()
+        creds = _resolve_xai_http_credentials()()
     api_key = str(creds.get("api_key") or "").strip()
     if not api_key:
         raise RuntimeError("no xAI credentials")
-    response = requests.get(
+    response = _requests().get(
         f"{_base_url(creds)}/image-generation-models",
-        headers={"Authorization": f"Bearer {api_key}", "User-Agent": hermes_user_agent("Hermes-Agent")},
+        headers={"Authorization": f"Bearer {api_key}", "User-Agent": _hermes_user_agent()("Hermes-Agent")},
         timeout=_LIVE_TIMEOUT)
     response.raise_for_status()
     payload = response.json()
@@ -106,7 +141,7 @@ def _live_models() -> dict[str, dict[str, Any]]:
     from agent.credential_persistence import fingerprint_secret_value
 
     try:
-        creds = resolve_xai_http_credentials()
+        creds = _resolve_xai_http_credentials()()
     except Exception as exc:
         logger.debug("xAI live image model catalog unavailable: %s", exc)
         creds = {}
@@ -217,7 +252,7 @@ class XAIImageGenProvider(StaticImageGenProvider):
     label = "xAI (Grok)"
 
     def is_available(self) -> bool:
-        return bool(resolve_xai_http_credentials().get("api_key"))
+        return bool(_resolve_xai_http_credentials()().get("api_key"))
 
     def list_models(self) -> list[dict[str, Any]]:
         return catalog_rows(_catalog(), ("display", "speed", "strengths"))
@@ -251,7 +286,7 @@ class XAIImageGenProvider(StaticImageGenProvider):
     ) -> dict[str, Any]:
         """Text-to-image, or editing via ``/v1/images/edits`` (JSON body — xAI does not support the
         SDK's multipart ``images.edit()``) when source images are supplied."""
-        creds = resolve_xai_http_credentials()
+        creds = _resolve_xai_http_credentials()()
         api_key = str(creds.get("api_key") or "").strip()
         provider_name = str(creds.get("provider") or "xai").strip() or "xai"
         if not api_key:
@@ -271,7 +306,7 @@ class XAIImageGenProvider(StaticImageGenProvider):
 
         headers = {
             "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
-            "User-Agent": hermes_user_agent("Hermes-Agent"),
+            "User-Agent": _hermes_user_agent()("Hermes-Agent"),
         }
         base_url = _base_url(creds)
         storage_options = build_xai_storage_options(

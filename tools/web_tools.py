@@ -55,8 +55,8 @@ def _has_env(name: str) -> bool:
 def _load_web_config() -> dict:
     """Load the ``web:`` section from config.yaml; always a dict (a null section yields ``{}``)."""
     try:
-        from hermes_cli.config import load_config
-        return load_config().get("web") or {}
+        from hermes_cli.config import _load_config_ro  # health: allow PLC0415 -- defer hermes_cli.config off web_tools cold import
+        return _load_config_ro().get("web") or {}
     except Exception:
         return {}
 
@@ -120,15 +120,19 @@ def _autodetect_backend() -> Optional[str]:
     probe (a Nous OAuth token's tier may not grant web access; the gateway then fails at runtime with no
     fallback). Free tiers trail paid."""
     backend_candidates = (
-        ("tavily", _has_env("TAVILY_API_KEY")), ("perplexity", _has_env("PERPLEXITY_API_KEY")),
-        ("exa", _has_env("EXA_API_KEY")),
-        ("parallel", _has_env("PARALLEL_API_KEY")), ("keenable", _has_env("KEENABLE_API_KEY")),
-        ("firecrawl", _has_env("FIRECRAWL_API_KEY") or _has_env("FIRECRAWL_API_URL")),
-        ("firecrawl", _is_tool_gateway_ready()), ("searxng", _has_env("SEARXNG_URL")),
-        ("brave-free", _has_env("BRAVE_SEARCH_API_KEY")), ("ddgs", _ddgs_package_importable()),
+        ("tavily", lambda: _has_env("TAVILY_API_KEY")),
+        ("perplexity", lambda: _has_env("PERPLEXITY_API_KEY")),
+        ("exa", lambda: _has_env("EXA_API_KEY")),
+        ("parallel", lambda: _has_env("PARALLEL_API_KEY")),
+        ("keenable", lambda: _has_env("KEENABLE_API_KEY")),
+        ("firecrawl", lambda: _has_env("FIRECRAWL_API_KEY") or _has_env("FIRECRAWL_API_URL")),
+        ("firecrawl", _is_tool_gateway_ready),
+        ("searxng", lambda: _has_env("SEARXNG_URL")),
+        ("brave-free", lambda: _has_env("BRAVE_SEARCH_API_KEY")),
+        ("ddgs", _ddgs_package_importable),
     )
-    for backend, available in backend_candidates:
-        if available:
+    for backend, check in backend_candidates:
+        if check():
             return backend
 
     # Plugin-contributed providers (built-ins are covered above); probe the held object directly.
@@ -181,7 +185,31 @@ def _get_search_backend() -> str:
     pin = _configured_backend("search_backend")
     if pin and pin != NOUS_MANAGED_PROVIDER:
         return pin
+    # Single-pass fast path when unconfigured and neither helper is test-patched: avoids running
+    # _autodetect_backend() twice (once in _managed_web_search, once in _get_backend).
+    if (
+        not pin
+        and _managed_web_search is _ORIG_MANAGED_WEB_SEARCH
+        and _get_backend is _ORIG_GET_BACKEND
+        and not _configured_backend()
+        and read_selection("web") is None
+    ):
+        backend = _autodetect_backend()
+        if backend == "firecrawl":
+            if not (_has_env("FIRECRAWL_API_KEY") or _has_env("FIRECRAWL_API_URL")) and _is_tool_gateway_ready():
+                return "perplexity"
+            return backend
+        if backend is None:
+            from tools.managed_tool_gateway import peek_nous_access_token, resolve_free_search_gateway  # health: allow PLC0415 -- match _managed_web_search lazily
+            if resolve_free_search_gateway(token_reader=peek_nous_access_token) is not None:
+                return "perplexity"
+            return _keyless_backend() or "firecrawl"
+        return backend
     return "perplexity" if _managed_web_search() else _get_backend()
+
+
+_ORIG_GET_BACKEND = _get_backend
+_ORIG_MANAGED_WEB_SEARCH = _managed_web_search
 
 
 def _get_extract_backend() -> str:
@@ -489,6 +517,11 @@ def _provider_is_ready(provider) -> bool:
 _WEB_CHECK_SKIP = frozenset({"xai"})
 
 
+# Cheap env-only probes before gateway/package/auth probes; deterministic order avoids hash-order
+# variance on _LEGACY_WEB_BACKENDS.
+_BUILTIN_PROBE_ORDER = ("exa", "parallel", "keenable", "tavily", "searxng", "brave-free", "ddgs", "firecrawl", "perplexity")
+
+
 def check_web_api_key() -> bool:
     """``check_fn`` gate for web_search / web_extract: is any web backend available?
 
@@ -497,16 +530,17 @@ def check_web_api_key() -> bool:
 
     See #28651, #31873.
     """
-    # Boolean OR over configured + built-ins — probe order is irrelevant here.
-    candidates = ([c for c in (_configured_backend(),) if c]
-                  + [b for b in _LEGACY_WEB_BACKENDS if b not in _WEB_CHECK_SKIP])
+    # Boolean OR over configured + built-ins — cheap env probes run before gateway/package probes.
+    extras = [b for b in _LEGACY_WEB_BACKENDS if b not in _WEB_CHECK_SKIP and b not in _BUILTIN_PROBE_ORDER]
+    candidates = ([c for c in (_configured_backend(),) if c] + list(_BUILTIN_PROBE_ORDER) + extras)
     if any(_is_backend_available(backend) for backend in candidates):
         return True
     # Plugin path. Discovery must run first: check_fn fires at tool-registration time, before any dispatch.
     try:
         _ensure_web_plugins_loaded()
         from agent.web_search_registry import get_active_search_provider, get_active_extract_provider
-        for provider in (get_active_search_provider(), get_active_extract_provider()):
+        for get_provider in (get_active_search_provider, get_active_extract_provider):
+            provider = get_provider()
             if provider is not None and getattr(provider, "name", None) in _WEB_CHECK_SKIP:
                 # The registry's single-eligible / legacy walk picked a built-in that _get_backend
                 # never autodetects (the explicit-config case was handled above): the dispatcher

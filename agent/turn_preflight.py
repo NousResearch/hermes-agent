@@ -15,16 +15,20 @@ from typing import Any, Dict, List, Optional
 
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import automatic_compaction_status_message
-from agent.conversation_compression import (
-    PRE_API_COMPRESSION_STATUS_TEMPLATE, _reset_read_dedup_caches, compression_blocked_transiently,
-    compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression,
-)
 from agent.conversation_compression_feasibility import ensure_compression_feasibility_checked
 from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
 from agent.turn_context_compaction import (
     _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
     _reanchor, _reset_retry_state_after_compaction,
 )
+
+
+def conversation_history_after_compression(agent: Any, messages: Any, conversation_history: Any = None) -> Any:
+    """Lazy forwarder keeping the ``agent.turn_preflight`` patch seam without eager import."""
+    from agent.conversation_compression import (  # health: allow PLC0415 -- deferred until compaction runs
+        conversation_history_after_compression as _impl,
+    )
+    return _impl(agent, messages, conversation_history)
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -129,6 +133,12 @@ def run_preflight_compression(
             f"{_context_length:,}" if getattr(compressor, "context_length", 0) else "unknown",
             v.compression_attempts,
             max_compression_attempts,
+        )
+        from agent.conversation_compression import (  # health: allow PLC0415 -- deferred until pre-API compression runs
+            PRE_API_COMPRESSION_STATUS_TEMPLATE,
+            compression_blocked_transiently,
+            compression_skipped_due_to_lock,
+            context_compression_timed_out,
         )
         _pre_api_status = automatic_compaction_status_message(
             compressor,
@@ -324,6 +334,7 @@ def compress_after_tool_results(
         messages, active_system_prompt = agent._compress_context(
             messages, system_message, approx_tokens=_real_tokens, task_id=effective_task_id, trigger="post_tool",
         )
+        from agent.conversation_compression import compression_skipped_due_to_lock  # health: allow PLC0415 -- deferred until post-tool compression runs
         if messages is _post_tool_input and compression_skipped_due_to_lock(agent):
             # Lock-skip no-op is a temporary defer, not evidence about compressibility:
             # refund so a lock-loser loop doesn't burn the budget toward exhausted.
@@ -438,5 +449,6 @@ def _proactive_tool_result_prune(
         # A committed prune is a content-loss boundary like compaction: demoted skill_view / read_file
         # bodies survive only as one-line markers, so the repeat-read dedup must stop answering
         # "unchanged" for them or the reload the marker asks for is refused.
+        from agent.conversation_compression import _reset_read_dedup_caches  # health: allow PLC0415 -- deferred until prune commits
         _reset_read_dedup_caches(effective_task_id, session_id=agent.session_id or "")
     return pruned_msgs

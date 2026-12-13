@@ -60,6 +60,12 @@ PERSISTENCE_ONLY_MESSAGE_FIELDS = frozenset(
 DATA_USE = "data_use"
 
 
+def extract_api_content_sidecar(msg: Mapping[str, Any]) -> Optional[str]:
+    """Extract the ``api_content`` sidecar; ``None`` when absent/non-string."""
+    v = msg.get("api_content")
+    return v if isinstance(v, str) else None
+
+
 def _set_display_metadata_key(message: MutableMapping[str, Any], key: str, value: Any) -> None:
     """Set *key* in *message*'s ``display_metadata`` as a new dict (a non-dict value starts empty)."""
     metadata = message.get("display_metadata")

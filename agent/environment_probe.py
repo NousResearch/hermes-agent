@@ -6,14 +6,19 @@ its own probe in agent/prompt_builder). Toggle: ``agent.environment_probe`` in c
 
 from __future__ import annotations
 
+import importlib.util
 import logging
+import os
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from typing import Optional
 
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_platform.resolver import locate_command
 
 logger = logging.getLogger(__name__)
 
@@ -93,8 +98,9 @@ def _python_version_of(binary: str) -> Optional[str]:
 
 
 def _has_pip_module(binary: str) -> bool:
-    """True if ``<binary> -m pip --version`` succeeds."""
-    return _py_out(binary, "-m", "pip", "--version") is not None
+    """True if ``<binary>`` has an importable ``pip`` module (``find_spec`` avoids importing pip)."""
+    code = "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('pip') else 1)"
+    return _py_out(binary, "-c", code) is not None
 
 
 def _detect_pep668(binary: str) -> bool:
@@ -105,6 +111,92 @@ def _detect_pep668(binary: str) -> bool:
     return (_py_out(binary, "-c", code) or "").strip() == "yes"
 
 
+def _pip_shebang_python(pip_path: str) -> Optional[str]:
+    """Resolve the Python binary from a POSIX pip console-script shebang, else None."""
+    try:
+        with open(pip_path, "rb") as f:
+            head = f.read(512)
+    except OSError:
+        return None
+    if not head.startswith(b"#!") or b"pip" not in head:
+        return None
+    first_line = head.splitlines()[0][2:].decode("utf-8", "replace").strip()
+    if not first_line:
+        return None
+    try:
+        parts = shlex.split(first_line)
+    except ValueError:
+        return None
+    if not parts:
+        return None
+    if os.path.basename(parts[0]) == "env":
+        idx = 1
+        while idx < len(parts) and parts[idx].startswith("-"):
+            idx += 1
+        if idx >= len(parts):
+            return None
+        interpreter = parts[idx]
+    else:
+        interpreter = parts[0]
+    command = locate_command(interpreter).command
+    if not command:
+        return None
+    candidate = command[0]
+    base = os.path.basename(candidate).lower()
+    return candidate if "python" in base else None
+
+
+def _same_python_env(path_a: str, path_b: str) -> bool:
+    """True only when *path_a* and *path_b* share both the underlying interpreter binary and its
+    containing ``bin`` directory (so ``pyvenv.cfg`` / ``site-packages`` and ``pip`` match)."""
+    try:
+        return (
+            os.path.realpath(path_a) == os.path.realpath(path_b)
+            and os.path.realpath(os.path.dirname(os.path.abspath(path_a)))
+            == os.path.realpath(os.path.dirname(os.path.abspath(path_b)))
+        )
+    except OSError:
+        return False
+
+
+def _probe_python_bundle(binary_path: str) -> tuple[Optional[str], bool, bool]:
+    """Return ``(version, has_pip, pep668)`` for *binary_path* in one process (or in-process if self)."""
+    if _same_python_env(binary_path, sys.executable):
+        ver = ".".join(map(str, sys.version_info[:3]))
+        has_pip = importlib.util.find_spec("pip") is not None
+        pep668 = os.path.exists(os.path.join(os.path.dirname(os.__file__), "EXTERNALLY-MANAGED"))
+        return ver, has_pip, pep668
+    code = (
+        "import importlib.util, os, sys; "
+        "print('.'.join(map(str, sys.version_info[:3]))); "
+        "print('1' if importlib.util.find_spec('pip') else '0'); "
+        "print('1' if os.path.exists(os.path.join(os.path.dirname(os.__file__), 'EXTERNALLY-MANAGED')) else '0')"
+    )
+    rc, out, _err = _run([binary_path, "-c", code])
+    if rc != 0 or not out:
+        return None, False, False
+    lines = out.splitlines()
+    if len(lines) < 3 or not lines[0]:
+        return None, False, False
+    return lines[0].strip(), lines[1].strip() == "1", lines[2].strip() == "1"
+
+
+def _pip_python_version_fast(py3_path: Optional[str], py3_ver: Optional[str], py3_has_pip: bool) -> Optional[str]:
+    """Fast path for :func:`_pip_python_version` using the pip script shebang before falling back to ``pip --version``."""
+    pip_command = locate_command("pip").command
+    if not pip_command:
+        return None
+    interp = _pip_shebang_python(pip_command[0])
+    if interp:
+        if py3_path and py3_ver and py3_has_pip and _same_python_env(interp, py3_path):
+            return ".".join(py3_ver.split(".")[:2])
+        code = "import importlib.util, sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}') if importlib.util.find_spec('pip') else sys.exit(1)"
+        rc, out, _err = _run([interp, "-c", code])
+        if rc == 0 and out:
+            return out.strip()
+    return _pip_python_version()
+
+
 def _pip_python_version() -> Optional[str]:
     """If ``pip`` is on PATH, the Python version it's bound to — the trailing
     ``(python X.Y)`` of ``pip --version`` (e.g. ``"3.12"``), else None."""
@@ -112,6 +204,9 @@ def _pip_python_version() -> Optional[str]:
     if "(python " in out and out.endswith(")"):
         return out.rsplit("(python ", 1)[1][:-1].strip()
     return None
+
+
+_DEFAULT_PROBE_HELPERS = (_python_version_of, _has_pip_module, _detect_pep668, _pip_python_version)
 
 
 def _resolve_terminal_backend() -> str:
@@ -128,11 +223,23 @@ def _resolve_terminal_backend() -> str:
 def _build_probe_line() -> str:
     """Build the one-liner; "" when nothing notable is detected — the goal is to
     save the model from an avoidable wall, not narrate a healthy environment."""
-    py3_ver = _python_version_of("python3")
-    py_ver = _python_version_of("python")  # for systems with a `python` alias
-    py3_has_pip = _has_pip_module("python3") if py3_ver else False
-    pip_bound_to = _pip_python_version()
-    py3_pep668 = _detect_pep668("python3") if py3_ver else False
+    if (_python_version_of, _has_pip_module, _detect_pep668, _pip_python_version) == _DEFAULT_PROBE_HELPERS:
+        py3_path = shutil.which("python3")
+        py3_ver, py3_has_pip, py3_pep668 = _probe_python_bundle(py3_path) if py3_path else (None, False, False)
+        py_path = shutil.which("python")
+        if not py_path:
+            py_ver = None
+        elif py3_path and os.path.realpath(py_path) == os.path.realpath(py3_path):
+            py_ver = py3_ver
+        else:
+            py_ver = _python_version_of("python")
+        pip_bound_to = _pip_python_version_fast(py3_path, py3_ver, py3_has_pip)
+    else:
+        py3_ver = _python_version_of("python3")
+        py_ver = _python_version_of("python")  # for systems with a `python` alias
+        py3_has_pip = _has_pip_module("python3") if py3_ver else False
+        pip_bound_to = _pip_python_version()
+        py3_pep668 = _detect_pep668("python3") if py3_ver else False
     # Bare which() is correct here (unlike Hermes's own uv call sites): this reports
     # the environment *the model will see* in the terminal tool, whose PATH includes
     # the Hermes-managed $HERMES_HOME/bin via local.py.

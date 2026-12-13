@@ -18,7 +18,6 @@ from typing import Any, Dict, List, Optional
 
 from agent.agent_init_session import agent_interface
 from persistence.core.errors import STORE_FAILURES
-from process_identity import holder_namespace_token
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
@@ -363,6 +362,7 @@ def admit_durable_turn_lease(
     # process-unique, and the first turn creates the row mid-turn, so a second writer would
     # otherwise find the row, take an unheld lease and interleave its turn into this one.
     # pidns stamp: see process_identity.holder_namespace_token.
+    from process_identity import holder_namespace_token  # health: allow PLC0415 -- deferred until a durable lease is acquired
     holder = (
         f"pid={os.getpid()}{holder_namespace_token()}:turn={relay_turn_id}"
         f":platform={task_context['platform'] or 'unknown'}"

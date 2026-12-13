@@ -384,7 +384,7 @@ def _select_named_custom_provider(
     shadowed = _shadowed_by_builtin(requested_norm)
     rp = _rp()
     if config is None:
-        config = rp.load_config()
+        config = rp._load_config_ro()
     providers = config.get("providers")
     if shadowed and isinstance(providers, dict):
         # A bare built-in name (any case) means the user's ``providers:`` entry under that KEY when
@@ -460,7 +460,7 @@ def _matching_custom_identities(matches: Callable[[dict[str, Any]], bool],
     from hermes_cli.config import is_provider_enabled
     rp = _rp()
     try:
-        config = rp.load_config() if config is None else config
+        config = rp._load_config_ro() if config is None else config
     except Exception:
         logger.debug("custom identity lookup could not load config", exc_info=True)
         return []
@@ -680,7 +680,7 @@ def is_routable_provider(provider: Optional[str]) -> bool:
     try:
         from hermes_cli.providers import resolve_provider_full
         rp = _rp()
-        config = rp.load_config()
+        config = rp._load_config_ro()
         return resolve_provider_full(name, config.get("providers"), rp.get_compatible_custom_providers(config)) is not None
     except Exception:
         return False
@@ -748,9 +748,18 @@ def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = Fa
     try:
         # A frozen route's entry owns the pool, never the live one (a live URL edit would drop it).
         frozen = rp._FROZEN_RUNTIME_CONFIG.get()
-        scope = {} if frozen is None else {"config": frozen}
-        raw_keys = list(rp.custom_provider_pool_key_candidates(base_url, provider_name, **scope))
-        owner = _owning_entry(rp, base_url, provider_name)
+        from agent.credential_pool import (
+            _load_config_safe, _pool_keys_for_custom_entry, custom_provider_pool_key_candidates as _orig_candidates,
+        )
+        if rp.custom_provider_pool_key_candidates is _orig_candidates:
+            cfg = frozen if frozen is not None else (_load_config_safe() or {})
+            match = custom_entry_for_endpoint(base_url, provider_name, cfg)
+            raw_keys = _pool_keys_for_custom_entry(*match) if match else []
+            owner = match[1] if match else None
+        else:
+            scope = {} if frozen is None else {"config": frozen}
+            raw_keys = list(rp.custom_provider_pool_key_candidates(base_url, provider_name, **scope))
+            owner = _owning_entry(rp, base_url, provider_name)
     except Exception:  # an unreadable config or auth store leaves the route to its config credential
         logger.debug("Custom pool lookup for %s failed", base_url, exc_info=True)
         raw_keys, owner = [], None
@@ -844,7 +853,7 @@ def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optiona
     rp = _rp()
     try:
         from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint
-        endpoint = resolve_llamacpp_endpoint(config=rp.load_config())
+        endpoint = resolve_llamacpp_endpoint(config=rp._load_config_ro())
     except Exception:
         endpoint = None
     if endpoint:
@@ -852,7 +861,7 @@ def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optiona
                            (explicit_api_key or "").strip() or endpoint["api_key"] or "no-key-required", source="local-runtime",
                            requested_provider=requested_provider)
     try:
-        enabled = bool((rp.load_config().get("local_runtime") or {}).get("enabled"))
+        enabled = bool((rp._load_config_ro().get("local_runtime") or {}).get("enabled"))
     except Exception:
         enabled = False
     if enabled:

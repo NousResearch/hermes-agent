@@ -13,6 +13,7 @@ import importlib
 import importlib.metadata
 import importlib.util
 import logging
+import queue
 import re
 import sys
 import threading
@@ -53,6 +54,116 @@ _PLUGIN_HOST_CREATE_LOCK = threading.Lock()
 _IN_PLUGIN_LOAD: contextvars.ContextVar[Optional[list[PluginContext]]] = contextvars.ContextVar(
     "hermes_plugin_load_scope", default=None,
 )
+_DISCOVERY_LOAD_WORKER: contextvars.ContextVar[Optional[_ReusableLoadWorker]] = contextvars.ContextVar(
+    "hermes_plugin_discovery_load_worker", default=None,
+)
+
+
+class _WorkerHandle:
+    """One dedicated daemon worker thread + queue; retiring detaches it safely on timeout."""
+
+    __slots__ = ("req", "retired", "thread")
+
+    def __init__(self) -> None:
+        self.req: queue.SimpleQueue = queue.SimpleQueue()
+        self.retired: bool = False
+        self.thread = threading.Thread(  # health: allow HX012 -- reusable worker runs each job under its copied Context via ctx_copy.run()
+            target=self._loop, name=f"{_LOADER_THREAD_PREFIX}idle", daemon=True,
+        )
+        self.thread.start()
+
+    def _loop(self) -> None:
+        while True:
+            item = self.req.get()
+            if item is None:
+                return
+            plugin_key, ctx_copy, scope, fn, outcome, failure, done = item
+            cur = threading.current_thread()
+            cur.name = f"{_LOADER_THREAD_PREFIX}{plugin_key}"
+
+            def _run() -> None:
+                token = _IN_PLUGIN_LOAD.set(scope)
+                try:
+                    outcome.append(fn())
+                except BaseException as exc:  # health: allow BLE001 -- re-raised on the loading thread, KeyboardInterrupt included
+                    failure.append(exc)
+                finally:
+                    _IN_PLUGIN_LOAD.reset(token)
+
+            try:
+                ctx_copy.run(_run)
+            finally:
+                if not self.retired:
+                    cur.name = f"{_LOADER_THREAD_PREFIX}idle"
+                done.set()
+            if self.retired:
+                return
+
+
+class _ReusableLoadWorker:
+    """Reuses a single daemon worker thread across sequential plugin loads in one discovery sweep.
+
+    Eliminates 30+ sequential OS thread spawns while keeping the exact per-plugin timeout,
+    contextvar isolation, thread-name convention, and abandoned-loader cap invariants."""
+
+    __slots__ = ("_handle", "_timeout")
+
+    def __init__(self) -> None:
+        self._handle: Optional[_WorkerHandle] = None
+        self._timeout: Optional[float] = None
+
+    @property
+    def timeout(self) -> float:
+        # Resolve inside the plugin's own load boundary. Discovery may load nothing.
+        if self._timeout is None:
+            self._timeout = _resolve_plugin_load_timeout()
+        return self._timeout
+
+    def run(self, plugin_key: str, scope: list, fn: Callable[[], Any], timeout: float) -> Any:
+        handle = self._handle
+        if handle is None or handle.retired or not handle.thread.is_alive():
+            handle = _WorkerHandle()
+            self._handle = handle
+        outcome: list[Any] = []
+        failure: list[BaseException] = []
+        done = threading.Event()
+        # Stamp the plugin name before enqueuing so even an instantaneous timeout records the right name.
+        handle.thread.name = f"{_LOADER_THREAD_PREFIX}{plugin_key}"
+        handle.req.put((plugin_key, contextvars.copy_context(), scope, fn, outcome, failure, done))
+        if not done.wait(timeout):
+            handle.retired = True
+            handle.req.put(None)
+            self._handle = None
+            for loaded_ctx in scope:
+                loaded_ctx._abandon_load()
+            with _ABANDONED_LOADERS_LOCK:
+                _ABANDONED_LOADERS.append(handle.thread)
+            raise PluginLoadTimeout(f"load timed out after {timeout:g}s (import + register() never returned)")
+        if failure:
+            raise failure[0]
+        return outcome[0]
+
+    def close(self) -> None:
+        handle = self._handle
+        self._handle = None
+        if handle is not None and not handle.retired and handle.thread.is_alive():
+            handle.req.put(None)
+            handle.thread.join(timeout=1.0)
+
+
+@contextmanager
+def _scoped_plugin_load_timeout():
+    """Cache ``_resolve_plugin_load_timeout()`` and share one reusable worker across a discovery pass."""
+    if _DISCOVERY_LOAD_WORKER.get() is not None:
+        yield
+        return
+    worker = _ReusableLoadWorker()
+    worker_token = _DISCOVERY_LOAD_WORKER.set(worker)
+    try:
+        yield
+    finally:
+        worker.close()
+        _DISCOVERY_LOAD_WORKER.reset(worker_token)
 
 
 class PluginLoadTimeout(Exception):
@@ -119,14 +230,16 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
             return fn()
         finally:
             outer_scope.remove(ctx)
-    timeout = _resolve_plugin_load_timeout()
+    pooled = _DISCOVERY_LOAD_WORKER.get()
+    timeout = pooled.timeout if pooled is not None else _resolve_plugin_load_timeout()
     if timeout <= 0:
         return fn()
     _reserve_abandoned_loader_slot()
+    scope = [ctx]
+    if pooled is not None and getattr(threading.Thread, "__module__", None) == "threading":
+        return pooled.run(plugin_key, scope, fn, timeout)
     outcome: list[Any] = []
     failure: list[BaseException] = []
-
-    scope = [ctx]
 
     def _worker() -> None:
         token = _IN_PLUGIN_LOAD.set(scope)
@@ -303,6 +416,36 @@ def _directory_requirements(path: Path) -> tuple[str, ...]:
         return ()
 
 
+def _dir_may_declare_core_requirement(plugin_dir: Path) -> bool:
+    """Cheap pre-filter: True only when *plugin_dir* has a ``pyproject.toml`` or a manifest whose
+    ``pip_dependencies``/``python_dependencies`` could pin ``hermes-agent``."""
+    if (plugin_dir / "pyproject.toml").is_file():
+        return True
+    from hermes_cli.plugins_manifest import load_plugin_yaml_readonly  # health: allow PLC0415 -- avoid re-parsing plugin.yaml via ruamel
+
+    for name in ("plugin.yaml", "plugin.yml"):
+        candidate = plugin_dir / name
+        if not candidate.is_file():
+            continue
+        try:
+            data = load_plugin_yaml_readonly(candidate)
+        except Exception:
+            logger.debug("core requirement pre-filter fell back for %s", candidate, exc_info=True)
+            return True
+        if not isinstance(data, dict):
+            return True
+        if str(data.get("python_runtime") or "").strip().lower() == "external":
+            return False
+        for key in ("pip_dependencies", "python_dependencies"):
+            vals = data.get(key)
+            if vals and (not isinstance(vals, list) or any(
+                not isinstance(v, str) or "hermes" in v.lower() for v in vals
+            )):
+                return True
+        return False
+    return False
+
+
 def hermes_fit_error(manifest: Any) -> Optional[str]:
     """Why this Hermes is not one the plugin accepts: ``requires_hermes``, then the plugin's own
     requirement on ``hermes-agent``. PM's build leaves such a plugin out by the same gate
@@ -312,12 +455,22 @@ def hermes_fit_error(manifest: Any) -> Optional[str]:
 
     reason = requires_hermes_error(manifest)
     path = getattr(manifest, "path", None)
-    if reason or not path or not Path(path).is_dir():
+    if reason or not path:
         return reason
+    plugin_dir = Path(path)
+    if not plugin_dir.is_dir():
+        return reason
+    if not _dir_may_declare_core_requirement(plugin_dir):
+        ws = sys.modules.get("pm.workspace")
+        pd = sys.modules.get("pm.plugin_declarations")
+        if (ws is None or getattr(getattr(ws, "core_requirement_error", None), "__module__", "") == "pm.workspace") and (
+            pd is None or getattr(getattr(pd, "read_python_declaration", None), "__module__", "") == "pm.plugin_declarations"
+        ):
+            return None
     from pm.plugin_declarations import read_python_declaration
     from pm.workspace import core_requirement_error
     try:
-        return core_requirement_error(read_python_declaration(Path(path)))
+        return core_requirement_error(read_python_declaration(plugin_dir))
     except (OSError, ValueError):  # a declaration PM cannot read is refused at admission, not ours to report
         return None
 

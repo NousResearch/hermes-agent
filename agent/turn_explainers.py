@@ -95,8 +95,8 @@ def _display_flag_enabled(agent, *, env_var: str, config_key: str, cache_attr: s
         if cached is not None:
             return cached
         try:
-            from hermes_cli.config import load_config as _load_config
-            _cfg = _load_config() or {}
+            from hermes_cli.config import _load_config_ro
+            _cfg = _load_config_ro() or {}
         except Exception:
             _cfg = {}
         _display = _cfg.get("display") if isinstance(_cfg, dict) else None

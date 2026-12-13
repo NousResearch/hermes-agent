@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -16,10 +17,62 @@ _DEFAULT_MODAL_MODE = "auto"
 _VALID_MODAL_MODES = {"auto", "direct", "managed"}
 
 
+def _has_any_auth_store_file() -> bool:
+    """Fast stat-only check for an active-profile or global-root ``auth.json``."""
+    from hermes_constants import get_default_hermes_root, get_hermes_home  # health: allow PLC0415 -- defer hermes_constants lookup
+    home = get_hermes_home()
+    if (home / "auth.json").exists():
+        return True
+    try:
+        root = get_default_hermes_root()
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return root != home and (root / "auth.json").exists()
+
+
+def _auth_store_readers_unpatched(
+    *, check_nous_account: bool = False, check_pool: bool = False, check_xai: bool = False,
+) -> bool:
+    """True when the auth/pool modules that read ``auth.json`` are either unloaded or unpatched."""
+    if check_nous_account and "hermes_cli.nous_account" in sys.modules:
+        return False
+    auth_mod = sys.modules.get("hermes_cli.auth")
+    if auth_mod is not None:
+        for attr in ("get_provider_auth_state", "_load_auth_store", "_auth_file_path", "_global_auth_file_path"):
+            if getattr(getattr(auth_mod, attr, None), "__module__", "") != "hermes_cli.auth":
+                return False
+        if check_xai and getattr(getattr(auth_mod, "_read_xai_oauth_tokens", None), "__module__", "") not in (
+            "hermes_cli.auth", "hermes_cli.auth_xai"
+        ):
+            return False
+    if check_xai:
+        xai_mod = sys.modules.get("hermes_cli.auth_xai")
+        if xai_mod is not None:
+            for attr in ("_read_xai_oauth_tokens", "_xai_oauth_state_from_store"):
+                if getattr(getattr(xai_mod, attr, None), "__module__", "") != "hermes_cli.auth_xai":
+                    return False
+        codex_mod = sys.modules.get("hermes_cli.auth_codex")
+        if codex_mod is not None and getattr(
+            getattr(codex_mod, "_load_auth_store_maybe_locked", None), "__module__", ""
+        ) != "hermes_cli.auth_codex":
+            return False
+    if check_pool:
+        pool_mod = sys.modules.get("agent.credential_pool")
+        if pool_mod is not None and getattr(getattr(pool_mod, "load_pool", None), "__module__", "") != "agent.credential_pool":
+            return False
+    return True
+
+
 def managed_nous_tools_enabled(*, force_fresh: bool = False) -> bool:
     """Coarse gate: entitled to the Nous Tool Gateway (paid Portal access OR a live free
     pool). Fails closed on unknown/error — never blocks startup. Callers narrow per category
     via ``tool_gateway_entitled_for``; ``force_fresh`` is for flows needing a just-bought grant."""
+    if (
+        not force_fresh
+        and _auth_store_readers_unpatched(check_nous_account=True, check_pool=True)
+        and not _has_any_auth_store_file()
+    ):
+        return False
     try:
         from hermes_cli.nous_account import get_nous_portal_account_info
         # Branched call, not ``force_fresh=force_fresh``: tests stub the reader with zero-arg lambdas.

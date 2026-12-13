@@ -12,9 +12,6 @@ from typing import Any, Callable, Optional
 
 from tools.connectors.catalog_tool import MANAGE_CATALOG_SCHEMA, manage_catalog
 from tools.connectors.gateway import config as gateway_config
-from tools.connectors.managed import run_managed_action
-from tools.connectors.mcp import run_mcp_operation
-from tools.connectors.mcp_ops import build_mcp_status_rows
 from tools.connectors.targets import (
     ALIAS_PATTERN,
     ALL_ACTIONS,
@@ -29,6 +26,21 @@ from tools.connectors.targets import (
     validate_action,
 )
 from tools.registry import registry, tool_error
+
+
+def run_managed_action(*args: Any, **kwargs: Any) -> str:
+    from tools.connectors.managed import run_managed_action as _impl  # health: allow PLC0415 -- keep managed connector runtime off agent cold start
+    return _impl(*args, **kwargs)
+
+
+def run_mcp_operation(*args: Any, **kwargs: Any) -> str:
+    from tools.connectors.mcp import run_mcp_operation as _impl  # health: allow PLC0415 -- keep MCP/OAuth/FastAPI stack off agent cold start
+    return _impl(*args, **kwargs)
+
+
+def build_mcp_status_rows(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    from tools.connectors.mcp_ops import build_mcp_status_rows as _impl  # health: allow PLC0415 -- keep MCP/FastAPI stack off agent cold start
+    return _impl(*args, **kwargs)
 
 
 def _filter_hosted_rows(rows: list[dict[str, Any]], *, state: Optional[str], query: Optional[str]) -> list[dict[str, Any]]:

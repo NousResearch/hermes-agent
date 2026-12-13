@@ -16,9 +16,24 @@ import mimetypes
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
-import requests
+if TYPE_CHECKING:
+    import requests
+
+
+def _requests():
+    mod = globals().get("requests")
+    if mod is None:
+        import requests as mod
+        globals()["requests"] = mod
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "requests":
+        return _requests()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 from agent.secret_scope import get_secret
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, save_url_image, success_response
@@ -232,13 +247,14 @@ def _poll_krea_job(
             return None
         return on_error(kind, detail)
 
+    req = _requests()
     while True:
         time.sleep(interval)
         interval = min(interval * _POLL_BACKOFF, _POLL_MAX_INTERVAL)
         try:
-            resp = requests.get(job_url, headers=headers, timeout=30)
+            resp = req.get(job_url, headers=headers, timeout=30)
             resp.raise_for_status()
-        except requests.HTTPError as exc:
+        except req.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else 0
             if not enhance:
                 logger.error("Krea poll failed (%d) for job %s", status, job_id)
@@ -246,7 +262,7 @@ def _poll_krea_job(
             if status not in _RETRYABLE_POLL_STATUSES or time.monotonic() >= deadline:
                 return give_up("http", status, "Krea enhance poll failed (%d) for job %s", status, job_id)
             continue
-        except (requests.Timeout, requests.ConnectionError) as exc:
+        except (req.Timeout, req.ConnectionError) as exc:
             if not enhance:
                 logger.warning("Krea poll transient error for job %s: %s", job_id, exc)
             if time.monotonic() >= deadline:
@@ -299,7 +315,7 @@ def _enhance_image(
     # The prompt guides detail; default ai_strength (0.4) adds detail without redrawing.
     payload = {"image_url": image_url, "image_scaling_factor": _ENHANCE_SCALE_FACTOR, "prompt": prompt}
     try:
-        resp = requests.post(
+        resp = _requests().post(
             f"{base_url}{_ENHANCE_PATH}", headers=_headers(auth_token, managed=managed, json_body=True),
             json=payload, timeout=30)
         resp.raise_for_status()

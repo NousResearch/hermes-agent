@@ -11,8 +11,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 import traceback
-from typing import Any, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
+
+if TYPE_CHECKING:
+    import websockets  # noqa: TC004 -- populated lazily via _ensure_websockets()
+    from websockets.exceptions import WebSocketException  # noqa: TC004 -- populated lazily via _ensure_websockets()
 
 from agent.redaction.cdp_path import redact_cdp_url
 from tools.registry import registry, tool_error
@@ -100,16 +105,32 @@ def _redact_cdp_output(
     return redacted
 
 
-# ``websockets`` is a direct dependency; wrap so a stale env yields a clean error.
-try:
-    import websockets
-    from websockets.exceptions import WebSocketException
+# ``websockets`` is a direct dependency; probe lazily via find_spec so cold import skips its 11 modules.
+import importlib as _importlib
+import importlib.util as _importlib_util
 
-    _WS_AVAILABLE = True
-except ImportError:
-    websockets = None  # type: ignore[assignment]
-    WebSocketException = Exception  # type: ignore[assignment,misc]
-    _WS_AVAILABLE = False
+_WS_AVAILABLE = _importlib_util.find_spec("websockets") is not None
+
+
+def _ensure_websockets() -> None:
+    g = globals()
+    if "websockets" in g and "WebSocketException" in g:
+        return
+    try:
+        ws = _importlib.import_module("websockets")
+        ws_exc = _importlib.import_module("websockets.exceptions").WebSocketException
+    except ImportError:
+        ws = None
+        ws_exc = Exception
+    g.setdefault("websockets", ws)
+    g.setdefault("WebSocketException", ws_exc)
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("websockets", "WebSocketException"):
+        _ensure_websockets()
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _run_async(coro):
@@ -184,6 +205,7 @@ def _current_page_private_url(endpoint: str, target_id: Optional[str]) -> Option
     from tools.browser_url_policy import url_blocked
     if not endpoint or not _WS_AVAILABLE:
         return _PAGE_URL_UNVERIFIED
+    _ensure_websockets()
     try:
         infos = _run_async(_cdp_call(endpoint, "Target.getTargets", {}, None, 5.0)).get("targetInfos") or []
     except (TimeoutError, RuntimeError, OSError, ValueError, WebSocketException) as exc:
@@ -277,6 +299,7 @@ async def _cdp_call(ws_url: str, method: str, params: dict[str, Any], target_id:
                     timeout: float) -> dict[str, Any]:
     """Make a single CDP call. With ``target_id``, ``Target.attachToTarget(flatten=True)`` multiplexes a
     page-level session over the browser-level WebSocket; without it ``method`` runs at browser level."""
+    _ensure_websockets()
     assert websockets is not None  # guarded by _WS_AVAILABLE at call-site
     from agent.proxy_bypass import loopback_connect_kwargs
     # max_size=None: CDP responses (e.g. DOM.getDocument) can be large; ping_interval=None: CDP
@@ -415,6 +438,7 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     except (TypeError, ValueError):
         safe_timeout = 30.0
     safe_timeout = max(1.0, min(safe_timeout, 300.0))
+    _ensure_websockets()
     try:
         result = _run_async(_cdp_call(endpoint, method, call_params, target_id, safe_timeout))
     except TimeoutError as exc:
@@ -501,9 +525,28 @@ def _browser_cdp_check() -> bool:
     ``cdp_url`` isn't surfaced) and the browser surface exists (browser-harness importable). Raw (no-I/O)
     gate: check_fns run at every startup, and resolving the endpoint over HTTP here would block launch on
     a stale endpoint."""
-    from browser.session_cdp import get_cdp_override_raw
-    from tools.browser_use_cli import browser_exec_available
-    return bool(browser_exec_available() and get_cdp_override_raw())
+    from tools.browser_use_cli import browser_exec_available  # health: allow PLC0415 -- defer browser_use_cli off browser_cdp_tool import
+    if not browser_exec_available():
+        return False
+    if "browser.session_cdp" in sys.modules or "browser.session_cloud" in sys.modules:
+        from browser.session_cdp import get_cdp_override_raw  # health: allow PLC0415 -- live override or patched browser.session_* path
+        return bool(get_cdp_override_raw())
+    # Neither browser.session_* module is loaded yet, so no live `/browser connect` override exists in
+    # this process; mirror env_cdp_url() + browser_cfg("cdp_url") directly without importing browser.*.
+    from agent.secret_scope import current_secret_scope, get_secret, serves_routed_profile  # health: allow PLC0415 -- match browser.session_cdp.env_cdp_url lazily
+    raw_env = (
+        (current_secret_scope() or {}).get("BROWSER_CDP_URL")
+        if serves_routed_profile()
+        else get_secret("BROWSER_CDP_URL")
+    )
+    if (raw_env or "").strip():
+        return True
+    try:
+        from hermes_cli.config_effective import _load_user_config_effective_ro  # health: allow PLC0415 -- match browser.session_cloud.browser_section lazily
+        section = _load_user_config_effective_ro().get("browser")
+        return bool(isinstance(section, dict) and str(section.get("cdp_url") or "").strip())
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 registry.register(

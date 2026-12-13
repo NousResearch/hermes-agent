@@ -105,6 +105,11 @@ def cmd_acp(args):
 def cmd_tools(args):
     from hermes_cli.main import _require_tty
     action = getattr(args, "tools_action", None)
+    if action == "list":
+        from hermes_cli.tools_cmd_fast import run_tools_list_fast  # health: allow PLC0415 -- avoids eager tools_config import (~55 ms)
+
+        if run_tools_list_fast(args):
+            return
     if action in {"list", "disable", "enable"}:
         from hermes_cli.tools_config import tools_disable_enable_command
         tools_disable_enable_command(args)

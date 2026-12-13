@@ -1,14 +1,33 @@
 """Native Anthropic provider profile."""
 
+from __future__ import annotations
+
 import json
 import logging
-import urllib.request
+from typing import TYPE_CHECKING, Any
 
-from hermes_cli.urllib_security import open_credentialed_url
+if TYPE_CHECKING:
+    import urllib.request
+    from hermes_cli.urllib_security import open_credentialed_url
+
 from providers import register_provider
 from providers.base import ProviderProfile
 
 logger = logging.getLogger(__name__)
+
+
+def _open_credentialed_url():
+    fn = globals().get("open_credentialed_url")
+    if fn is None:
+        from hermes_cli.urllib_security import open_credentialed_url as fn  # health: allow PLC0415 -- defer urllib.request off provider discovery
+        globals()["open_credentialed_url"] = fn
+    return fn
+
+
+def __getattr__(name: str) -> Any:
+    if name == "open_credentialed_url":
+        return _open_credentialed_url()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class AnthropicProfile(ProviderProfile):
@@ -21,13 +40,16 @@ class AnthropicProfile(ProviderProfile):
         (default page 20, smaller than the live catalog), so follow ``has_more``/``last_id``."""
         if not api_key:
             return None
+        import urllib.request  # health: allow PLC0415 -- defer urllib.request (~5 ms) until fetch_models
         from hermes_cli.models import _ANTHROPIC_MODELS_MAX_PAGES, _anthropic_models_url, _anthropic_next_cursor
+
+        opener = _open_credentialed_url()
 
         def _page(after_id: str | None):
             req = urllib.request.Request(_anthropic_models_url(base_url, after_id=after_id))
             for k, v in headers.items():
                 req.add_header(k, v)
-            with open_credentialed_url(req, timeout=timeout) as resp:
+            with opener(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode())
 
         try:

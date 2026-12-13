@@ -182,8 +182,8 @@ def _agent_config_value(config: Optional[dict[str, Any]], key: str, default: Any
     """``config["agent"][key]``, loading config when none was passed."""
     if config is None:
         try:
-            from hermes_cli.config import load_config, load_config_readonly
-            config = load_config_readonly() if readonly else load_config()
+            from hermes_cli.config import _load_config_ro, load_config_readonly
+            config = load_config_readonly() if readonly else _load_config_ro()
         except Exception:
             config = {}
     return ((config or {}).get("agent", {}) or {}).get(key, default)
@@ -535,6 +535,37 @@ def project_facts_for(cwd: Optional[str | Path] = None) -> Optional[dict[str, An
 WORKSPACE_BLOCK_HEADER = "Workspace (snapshot at session start — re-check with `git` before acting on it):"
 
 
+def _fast_git_dirs(root: Path) -> Optional[tuple[str, str]]:
+    """Resolve ``(git_dir, common_dir)`` from ``.git`` without spawning ``git rev-parse``."""
+    if os.environ.get("GIT_DIR") or os.environ.get("GIT_COMMON_DIR") or os.environ.get("GIT_WORK_TREE"):
+        return None
+    dot_git = root / ".git"
+    try:
+        if dot_git.is_dir():
+            s = str(dot_git)
+            return s, s
+        if not dot_git.is_file():
+            return None
+        first = dot_git.read_text(encoding="utf-8-sig", errors="replace").splitlines()[0].strip()
+        if not first.startswith("gitdir:"):
+            return None
+        raw_gd = first[len("gitdir:"):].strip()
+        if not raw_gd:
+            return None
+        gd = Path(raw_gd)
+        gd = (root / gd).resolve() if not gd.is_absolute() else gd.resolve()
+        common_file = gd / "commondir"
+        if common_file.is_file():
+            raw_cd = common_file.read_text(encoding="utf-8-sig", errors="replace").strip()
+            if raw_cd:
+                cd = Path(raw_cd)
+                cd = (gd / cd).resolve() if not cd.is_absolute() else cd.resolve()
+                return str(gd), str(cd)
+        return str(gd), str(gd)
+    except (OSError, IndexError):
+        return None
+
+
 def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
     """Workspace snapshot for the system prompt (empty outside a workspace): git state when
     in a repo, plus project facts — so marker-only (non-git) projects still get one."""
@@ -548,13 +579,44 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
         WORKSPACE_BLOCK_HEADER,
         f"- Root: {root}",
     ]
+    f: Optional[ProjectFacts] = None
     if git_root is not None:
         # ``status`` hashes re-timestamped files through the repo-named clean filter; skip it when
         # the filter overrides cannot be discovered rather than run it half-hardened.
+        from concurrent.futures import ThreadPoolExecutor
         from hermes_cli._subprocess_compat import workspace_git
+        fast_dirs = _fast_git_dirs(root)
         guarded = workspace_git(root)
-        status = "" if guarded is None else bounded_git_probe(
-            [guarded[0], "-C", str(root), "status", "--porcelain=2", "--branch"], timeout=_GIT_TIMEOUT, env=guarded[1])
+        # Run the independent read-only git probes and project-fact detection concurrently.
+        def _probe_status() -> str:
+            return "" if guarded is None else bounded_git_probe(
+                [guarded[0], "-C", str(root), "status", "--porcelain=2", "--branch"], timeout=_GIT_TIMEOUT, env=guarded[1])
+
+        def _probe_dirs() -> tuple[str, str]:
+            out = _git(root, "rev-parse", "--git-dir", "--git-common-dir")
+            parts = out.splitlines()
+            if len(parts) >= 2:
+                return parts[0], parts[1]
+            return _git(root, "rev-parse", "--git-dir"), _git(root, "rev-parse", "--git-common-dir")
+
+        def _probe_recent() -> str:
+            return "" if guarded is None else bounded_git_probe(
+                [guarded[0], "-C", str(root), "log", "--no-show-signature", "-3", "--pretty=%h %s"],
+                timeout=_GIT_TIMEOUT, env=guarded[1])
+
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="coding-git") as pool:
+            f_status = pool.submit(_probe_status)
+            f_recent = pool.submit(_probe_recent)
+            f_dirs = pool.submit(_probe_dirs) if fast_dirs is None else None
+            f = detect_project_facts(root)
+            status = f_status.result()
+            if fast_dirs is not None:
+                git_dir, common_dir = fast_dirs
+            else:
+                assert f_dirs is not None
+                git_dir, common_dir = f_dirs.result()
+            recent = f_recent.result()
+
         branch, counts = _parse_status(status)
         head = branch.get("head", "")
         if head == "(detached)":
@@ -569,7 +631,6 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
         # the primary tree path — a second absolute path makes the model run commands
         # in the wrong directory. Derived from the session's own cwd, so every surface
         # opened in a worktree (``hermes -w``, Ink, Desktop, ACP) gets the same guidance.
-        git_dir, common_dir = _git(root, "rev-parse", "--git-dir"), _git(root, "rev-parse", "--git-common-dir")
         if git_dir and common_dir and Path(git_dir).resolve() != Path(common_dir).resolve():
             on_branch = f" on branch {head}" if head and head != "(detached)" else ""
             lines.append(
@@ -581,13 +642,11 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
         # No porcelain output at all (refused, failed or timed out) is not a clean tree.
         lines.append(f"- Status: {', '.join(dirty) if dirty else 'clean'}" if status else "- Status: unavailable")
 
-        recent = "" if guarded is None else bounded_git_probe(
-            [guarded[0], "-C", str(root), "log", "--no-show-signature", "-3", "--pretty=%h %s"], timeout=_GIT_TIMEOUT,
-            env=guarded[1])
         if recent:
             lines.extend(["- Recent commits:", *(f"    {c}" for c in recent.splitlines())])
 
-    f = detect_project_facts(root)
+    if f is None:
+        f = detect_project_facts(root)
     if f.manifests:
         managers = f" ({'/'.join(f.package_managers)})" if f.package_managers else ""
         lines.append(f"- Project: {', '.join(f.manifests[:6])}{managers}")

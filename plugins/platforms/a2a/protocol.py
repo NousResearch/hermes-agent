@@ -17,8 +17,15 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Optional
 
-from gateway.platforms._shared import coerce_port as _coerce_int
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+
+
+def _coerce_int(value: Any, default: int) -> int:
+    """``int(value)`` or ``default`` when unparseable (avoids importing ``gateway.platforms`` at plugin discovery)."""
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 PROTOCOL_VERSION = "1.0"
 

@@ -528,3 +528,86 @@ class TestBOMToleranceSiblingSites:
         assert fm is not None
         assert fm.get("name") == "bp"
 
+
+class TestFastFrontmatterEquivalence:
+    """Behavior contract: ``parse_frontmatter`` must agree identically with
+    ``hermes_yaml.safe_load`` on valid YAML 1.1 inputs (including booleans,
+    numbers, dates, semver, duplicate keys, quotes, comments, nested mappings,
+    block/inline sequences, Unicode, and malformed YAML fallback)."""
+
+    CASES = [
+        "name: podcast\ndescription: Manage podcasts, feeds, and playlists\nversion: 1.0.0\n",
+        "name: yes\nflag: off\nother: on\nshort: y\nnull_val: ~\nempty:\n",
+        "on: reserved-key\nversion: 1.0\ncount: 42\ndate: 2026-01-01\nsexag: 1:2\n",
+        'desc: "hello \\n world"\nsingle: \'it\'\'s fine\'\nurl: https://example.com/a:b\n',
+        "tags: [a, b, c]\nquoted_tags: [\"a, b\", c]\nempty_list: []\nempty_map: {}\n",
+        "tags:\n- alpha\n- beta\nmeta:\n  nested:\n    key: val\n  items:\n    - one\n    - two\n",
+        "dup: first\ndup: second\n",
+        "unicode: 日本語 🚀 café\nmultiline: |\n  line one\n  line two\n",
+        "comment: hello # trailing\nonly_comment: # nothing\n",
+        "list_of_maps:\n  - name: API_KEY\n    required: true\n",
+        "version: 3.10+\nrequires: [torch>=2.0.0, transformers>=4.40]\nflag: true\noff_flag: false\n",
+        "block_strip: |-\n  alpha\n  beta\nblock_keep: |\n  gamma\n\n  delta\n",
+        "octal_val: 0755\nhex_val: 0x10\nsci_val: 1e5\nfloat_dot: .5\ntitle_bool: True\n",
+    ]
+
+    @pytest.mark.parametrize("yaml_block", CASES)
+    def test_parse_frontmatter_matches_yaml_safe_load(self, yaml_block):
+        import hermes_yaml
+
+        doc = f"---\n{yaml_block}---\n# Body\n"
+        got, body = parse_frontmatter(doc)
+        assert body == "# Body\n"
+        # parse_frontmatter consumes the newline immediately preceding the closing --- fence.
+        extracted = "\n" + yaml_block.removesuffix("\n")
+        try:
+            expected = hermes_yaml.safe_load(extracted)
+            expected = expected if isinstance(expected, dict) else {}
+        except Exception:
+            expected = {}
+            for line in extracted.strip().split("\n"):
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    expected[k.strip()] = v.strip()
+        assert got == expected
+        for k in expected:
+            assert type(got[k]) is type(expected[k])
+
+    def test_fast_frontmatter_hits_common_extended_shapes_and_defers_yaml11(self):
+        from agent.skill_utils import _fast_parse_frontmatter_yaml
+
+        fast_hit = _fast_parse_frontmatter_yaml(
+            "name: demo\nversion: 3.10+\nflag: true\n"
+            "deps: [torch>=2.0.0, numpy]\n"
+            "items:\n  - name: KEY\n    required: false\n"
+            "desc: |-\n  line 1\n  line 2\n"
+        )
+        assert fast_hit == {
+            "name": "demo",
+            "version": "3.10+",
+            "flag": True,
+            "deps": ["torch>=2.0.0", "numpy"],
+            "items": [{"name": "KEY", "required": False}],
+            "desc": "line 1\nline 2",
+        }
+        assert type(fast_hit["flag"]) is bool
+        assert _fast_parse_frontmatter_yaml("val: # comment\n") == {"val": None}
+        for deferred in (
+            "val: 0755\n",
+            "val: 2026-01-01\n",
+            "val: 1:30\n",
+            "val: True\n",
+            "val: .5\n",
+            "val: foo # comment\n",
+            "a: |\n    \n  line1\n",
+            "a: <<\n",
+            "tags: [<<]\n",
+            "",
+            "# comment only\n",
+        ):
+            assert _fast_parse_frontmatter_yaml(deferred) is None
+
+        # Non-ASCII whitespace (NBSP, ideographic space) is content in YAML, not stripped.
+        nbsp = _fast_parse_frontmatter_yaml("name: \u00a0foo\u00a0\ntags: [\u3000a\u3000]\n")
+        assert nbsp == {"name": "\u00a0foo\u00a0", "tags": ["\u3000a\u3000"]}
+        assert parse_frontmatter("---\n\n---\nbody") == ({}, "body")

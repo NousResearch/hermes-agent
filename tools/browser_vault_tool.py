@@ -54,10 +54,12 @@ def _check_vault_available() -> bool:
     """Schema-gate: the vault rides with the browser. An empty vault still needs save_login so the
     agent can offer to remember a login the first time it meets a form; hiding the tool until an item
     exists meant nobody ever discovered the feature. Deferral keeps that presence nearly free."""
+    from tools.browser_use_cli import browser_exec_available  # health: allow PLC0415 -- defer browser_use_cli off browser_vault_tool import
+    if browser_exec_available():
+        return True
     from agent.browser_page_registry import list_providers  # ty: ignore[missing-module-member]  # dynamically exported by ProviderRegistry.export(globals())
     from browser.session_cdp import get_cdp_override_raw
-    from tools.browser_use_cli import browser_exec_available
-    return bool(browser_exec_available() or get_cdp_override_raw() or list_providers())
+    return bool(get_cdp_override_raw() or list_providers())
 
 
 # ---------------------------------------------------------------------------

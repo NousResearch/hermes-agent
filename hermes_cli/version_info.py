@@ -11,17 +11,16 @@ Resolution order:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import subprocess
 import threading
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 
-from hermes_cli.steward import UPDATE_MECHANISMS
-from hermes_cli.update_channel import STABLE_TAG_RE
 from hermes_cli._startup_fast import project_root_str
 
 
@@ -82,6 +81,9 @@ def _run_git(repo_dir: Path, *args: str) -> str | None:
     return value if result.returncode == 0 and value else None
 
 
+_ORIG_RUN_GIT = _run_git
+
+
 def _resolve_repo_dir() -> Path | None:
     """Use the executing checkout before a profile's optional clone."""
     repo_dir = Path(project_root_str())
@@ -113,6 +115,9 @@ def _calver_release_version(repo_dir: Path) -> tuple[str, int] | None:
     checkout past such a release would compare as "unknown" against plugins'
     ``requires_hermes``.
     """
+    import tomllib  # health: allow PLC0415 -- only needed on legacy CalVer-only checkouts
+    from hermes_cli.update_channel import STABLE_TAG_RE  # health: allow PLC0415 -- keep version_info import fast so git probes start immediately
+
     described = _run_git(repo_dir, "describe", "--tags", "--long", "--match", "v2[0-9][0-9][0-9].*", "HEAD")
     if not described:
         return None
@@ -154,6 +159,8 @@ def _stamp_version_info() -> VersionInfo | None:
 
     # updateMechanism is required in every stamp. A stamp without it means
     # the writing build lane must be fixed, not tolerated.
+    from hermes_cli.steward import UPDATE_MECHANISMS  # health: allow PLC0415 -- only needed when an install stamp is present
+
     if data.get("updateMechanism") not in UPDATE_MECHANISMS:
         raise RuntimeError(
             f"install-stamp.json at {stamp_file} is missing a valid "
@@ -217,9 +224,206 @@ def _stamp_version_info() -> VersionInfo | None:
 # --- Git provenance (source/dev installs) -----------------------------------
 
 
-def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> VersionInfo:
-    from concurrent.futures import ThreadPoolExecutor
+def _semver_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
 
+
+def _probe_candidate_distance(repo_dir: Path, candidate: str, *, parallel: bool) -> tuple[bool, int | None]:
+    """Return ``(ok, distance)`` for ``v<candidate>`` -> ``HEAD``; ``ok=False`` signals a git error.
+
+    Running ``HEAD..tag`` (bounded by ``--max-count=1``) and ``tag..HEAD`` separately avoids
+    ``tag...HEAD`` symmetric-difference overhead (~12 ms faster on the common reachable case) and
+    short-circuits unreachable tags in ~6 ms.
+    """
+    tag = f"v{candidate}"
+    if parallel:
+        left_box: list[str | None] = [None]
+
+        def _probe_left() -> None:
+            left_box[0] = _run_git(repo_dir, "rev-list", "--count", "--max-count=1", f"HEAD..{tag}")
+
+        t_left = threading.Thread(target=_probe_left, name="version-ancestry-probe", daemon=True)  # health: allow HX012 -- process-wide git ancestry probe, no profile scope
+        t_left.start()
+        right_raw = _run_git(repo_dir, "rev-list", "--count", f"{tag}..HEAD")
+        t_left.join()
+        left = _parse_nonnegative(left_box[0])
+        if left is None:
+            return False, None
+        if left != 0:
+            return True, None
+        right = _parse_nonnegative(right_raw)
+        return (True, right) if right is not None else (False, None)
+    left = _parse_nonnegative(_run_git(repo_dir, "rev-list", "--count", "--max-count=1", f"HEAD..{tag}"))
+    if left is None:
+        return False, None
+    if left != 0:
+        return True, None
+    right = _parse_nonnegative(_run_git(repo_dir, "rev-list", "--count", f"{tag}..HEAD"))
+    return (True, right) if right is not None else (False, None)
+
+
+def _git_shallow_marker(repo_dir: Path) -> list[int] | None:
+    """Return ``[mtime_ns, size]`` of the repo's ``shallow`` file if shallow, else None."""
+    try:
+        dot_git = repo_dir / ".git"
+        git_dir = dot_git
+        if dot_git.is_file():
+            for line in dot_git.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+                key, _, val = line.partition(":")
+                if key.strip() == "gitdir" and val.strip():
+                    git_dir = (repo_dir / val.strip()).resolve()
+                    break
+        common_dir = git_dir
+        commondir_file = git_dir / "commondir"
+        if commondir_file.is_file():
+            rel = commondir_file.read_text(encoding="utf-8-sig", errors="replace").strip()
+            if rel:
+                common_dir = (git_dir / rel).resolve()
+        shallow = common_dir / "shallow"
+        if not shallow.is_file():
+            return None
+        st = shallow.stat()
+        return [st.st_mtime_ns, st.st_size]
+    except OSError:
+        return None
+
+
+def _release_cache_path(repo_dir: Path) -> Path | None:
+    try:
+        from hermes_constants import get_process_hermes_home  # health: allow PLC0415 -- process-scoped home avoids profile-override leak
+        from pm.environments import install_key  # health: allow PLC0415 -- lightweight install key helper
+
+        home = get_process_hermes_home()
+        if not home.is_dir():
+            return None
+        # Stored under source-checks/ with a non-.json suffix so source-checks/*.json
+        # globs never pick it up while read-only/profile-clone exclusions already cover it.
+        return home / "source-checks" / f"version-release-{install_key(repo_dir)}.cache"
+    except Exception:  # health: allow BLE001 -- cache is strictly optional
+        return None
+
+
+def _read_release_cache(
+    repo_dir: Path, head_sha: str, tags_digest: str, shallow: list[int] | None,
+) -> tuple[str, int] | None:
+    """Return cached ``(base_version, distance)`` when HEAD, all ``v*`` tag OIDs, and shallow state match."""
+    cache_path = _release_cache_path(repo_dir)
+    if cache_path is None:
+        return None
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("schemaVersion") != 1:
+        return None
+    if (
+        data.get("repo") != str(repo_dir.resolve())
+        or data.get("head") != head_sha
+        or data.get("tagsSha256") != tags_digest
+        or data.get("shallow") != shallow
+    ):
+        return None
+    base_version = data.get("baseVersion")
+    distance = data.get("distance")
+    if isinstance(base_version, str) and base_version and isinstance(distance, int) and not isinstance(distance, bool) and distance >= 0:
+        return base_version, distance
+    return None
+
+
+def _write_release_cache(
+    repo_dir: Path, head_sha: str, tags_digest: str, shallow: list[int] | None, base_version: str, distance: int,
+) -> None:
+    """Atomically persist a verified Merkle-DAG ``(base_version, distance)`` entry (best-effort)."""
+    cache_path = _release_cache_path(repo_dir)
+    if cache_path is None:
+        return
+    payload = json.dumps({
+        "schemaVersion": 1,
+        "repo": str(repo_dir.resolve()),
+        "head": head_sha,
+        "tagsSha256": tags_digest,
+        "shallow": shallow,
+        "baseVersion": base_version,
+        "distance": distance,
+    })
+    tmp_path = cache_path.with_name(f".{cache_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, cache_path)
+    except OSError:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+_UNSET: object = object()
+
+
+def _resolve_stable_release(
+    repo_dir: Path,
+    *,
+    tag_refs_raw: str | None | object = _UNSET,
+    head_sha: str | None = None,
+) -> tuple[str, int | None] | None:
+    """Highest reachable stable ``vX.Y.Z`` tag and commit distance to ``HEAD``, or None.
+
+    Lists tag refs without a graph walk, consults the content-addressed ``(HEAD, v-tag OIDs)``
+    cache when unpatched, then probes the highest candidates with separate ``HEAD..vX.Y.Z``
+    (``--max-count=1``) ancestry and ``vX.Y.Z..HEAD`` distance counts. Falls back to
+    ``git tag --merged HEAD`` when an old branch sits behind more than three newer unmerged releases.
+    """
+    use_cache = _run_git is _ORIG_RUN_GIT and bool(head_sha) and len(head_sha or "") == 40
+    if tag_refs_raw is _UNSET:
+        tag_refs_raw = _run_git(
+            repo_dir, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/tags/v[0-9]*",
+        )
+    if not isinstance(tag_refs_raw, str) or not tag_refs_raw:
+        return None
+    tags_digest = hashlib.sha256(tag_refs_raw.encode("utf-8")).hexdigest() if use_cache else ""
+    shallow = _git_shallow_marker(repo_dir) if use_cache else None
+    if use_cache and head_sha is not None:
+        cached = _read_release_cache(repo_dir, head_sha, tags_digest, shallow)
+        if cached is not None:
+            return cached
+
+    from hermes_cli.update_channel import STABLE_TAG_RE  # health: allow PLC0415 -- keep version_info import fast so git probes start immediately
+
+    tag_names = [line.split(" ", 1)[0] for line in tag_refs_raw.splitlines() if line]
+    candidates = sorted(
+        (tag[1:] for tag in tag_names if STABLE_TAG_RE.fullmatch(tag)),
+        key=_semver_key,
+        reverse=True,
+    )
+    if not candidates:
+        return None
+    resolved: tuple[str, int | None] | None = None
+    probe_limit = 3
+    for idx, candidate in enumerate(candidates[:probe_limit]):
+        ok, right = _probe_candidate_distance(repo_dir, candidate, parallel=(idx == 0))
+        if not ok:
+            break
+        if right is not None:
+            resolved = (candidate, right)
+            break
+    else:
+        if len(candidates) <= probe_limit:
+            return None
+    if resolved is None:
+        merged_tags = _run_git(repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*")
+        releases = [tag[1:] for tag in (merged_tags or "").splitlines() if STABLE_TAG_RE.fullmatch(tag)]
+        if not releases:
+            return None
+        base_version = max(releases, key=_semver_key)
+        distance = _parse_nonnegative(_run_git(repo_dir, "rev-list", "--count", f"v{base_version}..HEAD"))
+        resolved = (base_version, distance)
+    if use_cache and head_sha is not None and resolved[1] is not None:
+        _write_release_cache(repo_dir, head_sha, tags_digest, shallow, resolved[0], resolved[1])
+    return resolved
+
+
+def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> VersionInfo:
     if _git_unusable(repo_dir):
         return VersionInfo("unknown", "unknown", None, None, None, "git", False, None)
 
@@ -237,36 +441,55 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
         except (OSError, subprocess.SubprocessError):
             return False
 
-    # Run independent git probes concurrently: status (~0.3s) and merged-tag walk (~0.8s) overlap,
-    # and one log call supplies commit + short commit + commit timestamp instead of three spawns.
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        f_head = pool.submit(_run_git, repo_dir, "log", "--no-show-signature", "-1", "--abbrev=7", "--format=%H%n%h%n%ct", "HEAD")
-        f_branch = pool.submit(_run_git, repo_dir, "branch", "--show-current")
-        f_dirty = pool.submit(_dirty_probe)
-        f_tags = pool.submit(_run_git, repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*")
-        head_lines = (f_head.result() or "").splitlines()
-        branch = f_branch.result()
-        dirty = f_dirty.result()
-        tags = f_tags.result()
+    # Run independent fast git probes concurrently (head ~2ms, branch ~2ms, tags ~2.5ms, dirty ~10ms),
+    # then resolve the release distance immediately once head + tags land so dirty overlaps any rev-list.
+    head_box: list[str | None] = [None]
+    branch_box: list[str | None] = [None]
+    dirty_box: list[bool] = [False]
+    tags_box: list[str | None] = [None]
+
+    def _probe_head() -> None:
+        head_box[0] = _run_git(repo_dir, "log", "--no-show-signature", "-1", "--abbrev=7", "--format=%H%n%h%n%ct", "HEAD")
+
+    def _probe_branch() -> None:
+        branch_box[0] = _run_git(repo_dir, "branch", "--show-current")
+
+    def _probe_dirty() -> None:
+        dirty_box[0] = _dirty_probe()
+
+    def _probe_tags() -> None:
+        tags_box[0] = _run_git(
+            repo_dir, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/tags/v[0-9]*",
+        )
+
+    t_head = threading.Thread(target=_probe_head, name="version-head-probe", daemon=True)  # health: allow HX012 -- process-wide git identity probe, no profile scope
+    t_tags = threading.Thread(target=_probe_tags, name="version-tags-probe", daemon=True)  # health: allow HX012 -- process-wide git identity probe, no profile scope
+    t_branch = threading.Thread(target=_probe_branch, name="version-branch-probe", daemon=True)  # health: allow HX012 -- process-wide git identity probe, no profile scope
+    t_dirty = threading.Thread(target=_probe_dirty, name="version-dirty-probe", daemon=True)  # health: allow HX012 -- process-wide git identity probe, no profile scope
+    for worker in (t_head, t_tags, t_branch, t_dirty):
+        worker.start()
+    try:
+        t_head.join()
+        t_tags.join()
+        head_lines = (head_box[0] or "").splitlines()
+        commit = head_lines[0] if len(head_lines) >= 1 and head_lines[0] else None
+        resolved_release = _resolve_stable_release(repo_dir, tag_refs_raw=tags_box[0], head_sha=commit)
+    finally:
+        for worker in (t_head, t_tags, t_branch, t_dirty):
+            worker.join()
+
+    head_lines = (head_box[0] or "").splitlines()
+    branch = branch_box[0]
+    dirty = dirty_box[0]
 
     commit = head_lines[0] if len(head_lines) >= 1 and head_lines[0] else None
     short_commit = head_lines[1] if len(head_lines) >= 2 and head_lines[1] else None
     commit_date_raw = head_lines[2] if len(head_lines) >= 3 else None
     commit_date: int | None = int(commit_date_raw) if commit_date_raw and commit_date_raw.isdigit() else None
 
-    releases = [
-        tag[1:]
-        for tag in (tags or "").splitlines()
-        if STABLE_TAG_RE.fullmatch(tag)
-    ]
-    base_version = (
-        max(releases, key=lambda value: tuple(int(part) for part in value.split(".")))
-        if releases else "unknown"
-    )
-    distance = _parse_nonnegative(
-        _run_git(repo_dir, "rev-list", "--count", f"v{base_version}..HEAD")
-    ) if releases else None
-    if not releases:
+    if resolved_release is not None:
+        base_version, distance = resolved_release
+    else:
         base_version, distance = _calver_release_version(repo_dir) or ("unknown", None)
     if base_version == "unknown" and short_commit:
         display_version = f"git.{short_commit}{'.dirty' if dirty else ''}"

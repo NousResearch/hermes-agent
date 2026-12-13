@@ -1,6 +1,8 @@
 """Files on disk: atomic writes and replaces, temp files, directory sync, cleanup, file mode and
 owner, file signatures for caches, and the JSON and YAML file helpers."""
 
+import builtins
+import copy
 import errno
 import hashlib
 import json
@@ -9,6 +11,7 @@ import os
 import random
 import shutil
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -418,7 +421,8 @@ def rmtree_readonly(path: str | Path, *, ignore_errors: bool = False) -> None:
 
 
 def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mode: int | None = None,
-                  preserve_owner: bool = True, binary: bool = False, fsync_dir: bool = False) -> None:
+                  preserve_owner: bool = True, binary: bool = False, fsync_dir: bool = False,
+                  fsync: bool = True) -> None:
     """Temp file + fsync + :func:`atomic_replace`, then re-apply owner/mode.
 
     *write(f)* emits the payload into the open handle (text, or bytes when *binary*). The temp file
@@ -449,7 +453,8 @@ def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mo
                 os.fchmod(f.fileno(), mode)
             write(f)
             f.flush()
-            os.fsync(f.fileno())
+            if fsync:
+                os.fsync(f.fileno())
         replaced = Path(atomic_replace(tmp_path, path))  # symlink-preserving actual destination
         _restore_file_metadata(replaced, original_owner, mode)
         if fsync_dir:
@@ -510,19 +515,20 @@ def _dump_json(data: Any, f, *, indent: int | None, ensure_ascii: bool, dump_kwa
 
 def atomic_json_write(
     path: str | Path, data: Any, *, indent: int | None = 2, mode: int | None = None,
-    ensure_ascii: bool = False, fsync_dir: bool = False, **dump_kwargs: Any,
+    ensure_ascii: bool = False, fsync_dir: bool = False, fsync: bool = True, **dump_kwargs: Any,
 ) -> None:
     """Write JSON to *path* atomically (temp file + fsync + replace).
 
     Surrogate-escaped strings (non-UTF-8 argv/paths) are always persisted: the write falls back
     to ``ensure_ascii=True`` escapes for that payload only, so normal content keeps its raw UTF-8
     bytes. ``mode=0o600`` is the private-credential form: the temp file is 0600 from creation
-    (mkstemp), so the payload is never umask-readable.
+    (mkstemp), so the payload is never umask-readable. Pass ``fsync=False`` only for reconstructible
+    best-effort caches where atomic rename suffices without a disk barrier.
     """
     path = Path(path)
     _atomic_write(path, lambda f: _dump_json(data, f, indent=indent, ensure_ascii=ensure_ascii, dump_kwargs=dump_kwargs),
                   prefix=f".{path.stem}_", mode=mode if mode is not None else preserve_file_mode(path),
-                  fsync_dir=fsync_dir)
+                  fsync_dir=fsync_dir, fsync=fsync)
 
 
 def read_json_or_empty(path: str | Path) -> dict:
@@ -963,6 +969,36 @@ def fast_safe_load(stream: Any) -> Any:
 
 _YAML_FILE_CACHE: dict = {}
 _YAML_FILE_CACHE_LOCK = threading.Lock()
+_ORIG_FAST_SAFE_LOAD = fast_safe_load
+_ORIG_YAML_SAFE_LOAD = yaml.safe_load
+_ORIG_OPEN = builtins.open
+_IMMUTABLE_YAML_TYPES = (str, int, float, bool, bytes)
+
+
+def clone_yaml_value(val: Any) -> Any:
+    """Fast deep copy for parsed YAML trees; exotic scalars fall back to ``copy.deepcopy``."""
+    t = type(val)
+    if val is None or t in _IMMUTABLE_YAML_TYPES:
+        return val
+    if t is dict:
+        return {k: clone_yaml_value(v) for k, v in val.items()}
+    if t is list:
+        return [clone_yaml_value(v) for v in val]
+    if t is tuple:
+        return tuple(clone_yaml_value(v) for v in val)
+    return copy.deepcopy(val)
+
+
+def _yaml_read_seam_unpatched() -> bool:
+    """True unless a caller/test monkeypatched the low-level YAML or file read seams."""
+    utils_mod = sys.modules.get("utils")
+    if utils_mod is not None and getattr(utils_mod, "fast_safe_load", _ORIG_FAST_SAFE_LOAD) is not _ORIG_FAST_SAFE_LOAD:
+        return False
+    return (
+        fast_safe_load is _ORIG_FAST_SAFE_LOAD
+        and yaml.safe_load is _ORIG_YAML_SAFE_LOAD
+        and builtins.open is _ORIG_OPEN
+    )
 
 
 def load_yaml_file_readonly(path: str | Path) -> Any:
@@ -979,8 +1015,19 @@ def load_yaml_file_readonly(path: str | Path) -> Any:
     cached = _YAML_FILE_CACHE.get(key)
     if cached is not None and cached[0] == sig:
         return cached[1]
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:
         data = fast_safe_load(f)
     with _YAML_FILE_CACHE_LOCK:
         _YAML_FILE_CACHE[key] = (sig, data)
     return data
+
+
+def load_yaml_file_cached_copy(path: str | Path) -> Any:
+    """Fresh mutable copy of ``path``, sharing :func:`load_yaml_file_readonly`'s signature-validated
+    cache whenever the low-level YAML/file seams are unpatched."""
+    if _yaml_read_seam_unpatched():
+        return clone_yaml_value(load_yaml_file_readonly(path))
+    utils_mod = sys.modules.get("utils")
+    loader = getattr(utils_mod, "fast_safe_load", fast_safe_load) if utils_mod is not None else fast_safe_load
+    with open(path, encoding="utf-8-sig") as f:
+        return loader(f)

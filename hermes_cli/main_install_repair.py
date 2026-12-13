@@ -186,21 +186,87 @@ def _quarantine_stamp_ms(stale: Path) -> int | None:
         return None
 
 
+_FLEET_DEBT_MODULES = (
+    "hermes_cli.update_cmd_fleet",
+    "hermes_cli.update_cmd",
+    "hermes_cli.update_receipt",
+    "hermes_cli.update_serve_obligations",
+)
+
+
+def _dir_has_entries(directory: Path) -> bool:
+    """True when *directory* exists and is non-empty (or unreadable — fail safe)."""
+    try:
+        with os.scandir(directory) as entries:
+            return any(True for _ in entries)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _has_pending_fleet_restart_artifacts() -> bool:
+    """Cheap stdlib probe: True if any update debt file/receipt exists or a debt module is loaded."""
+    if any(mod in sys.modules for mod in _FLEET_DEBT_MODULES):
+        return True
+    try:
+        import hashlib  # health: allow PLC0415 -- only needed when probing host obligation path
+        from hermes_cli.update_restart_recovery import _host_state_dir  # health: allow PLC0415 -- stdlib-only path helper
+        from hermes_constants import get_default_hermes_root, get_hermes_home  # health: allow PLC0415 -- profile-aware home lookup
+
+        home = get_hermes_home()
+        root = get_default_hermes_root()
+        if (home / "fleet_restart_pending").exists():
+            return True
+        if _dir_has_entries(home / "serve_restart_pending"):
+            return True
+        if _dir_has_entries(root / "logs" / "update_receipts"):
+            return True
+        if home != root and _dir_has_entries(home / "logs" / "update_receipts"):
+            return True
+        install = os.path.normcase(str(Path(project_root_str()).resolve()))
+        key = hashlib.sha256(install.encode("utf-8")).hexdigest()[:16]
+        host_dir = Path(_host_state_dir())
+        if (host_dir / f"host-update-restart-{key}.json").exists():
+            return True
+        if (host_dir / "host-update-restart.json").exists():
+            return True
+        return False
+    except Exception:  # health: allow BLE001 -- fail safe to the full check on any probe error
+        return True
+
+
+def _has_paused_gateway_records() -> bool:
+    """Cheap stdlib probe: True if any paused-gateway record exists or module is already loaded."""
+    if "hermes_cli.update_pause_record" in sys.modules:
+        return True
+    try:
+        from hermes_constants import get_default_hermes_root  # health: allow PLC0415 -- profile-aware root lookup
+
+        with os.scandir(get_default_hermes_root()) as entries:
+            return any(entry.name.startswith(".hermes-update-paused-gateways") for entry in entries)
+    except FileNotFoundError:
+        return False
+    except Exception:  # health: allow BLE001 -- fail safe to full recovery on any probe error
+        return True
+
+
 def _recover_update_debts_on_startup() -> None:
     """The startup half of a previous update, run on every launch before dispatch."""
     # Dependency recovery already ran before imports. Report any fleet restart
     # still owed by a previous update without restarting services here.
-    if "update" not in sys.argv[1:]:
+    if "update" not in sys.argv[1:] and _has_pending_fleet_restart_artifacts():
         try:
-            from hermes_cli.update_cmd_fleet import _warn_pending_fleet_restart_on_startup
+            from hermes_cli.update_cmd_fleet import _warn_pending_fleet_restart_on_startup  # health: allow PLC0415 -- lazy import only when update debt exists
 
             _warn_pending_fleet_restart_on_startup()
         except Exception:  # a startup warning never blocks the launch it warns about
             logger.debug("pending fleet restart check failed", exc_info=True)
-    from hermes_cli.update_pause_record import recover as _recover_paused_gateways
-    # Unconditional: recover() itself skips the PARSED `update`/`gateway run` commands; a raw argv
-    # value equal to "update" (`--resume update`) is no reason to strand paused gateways.
-    _recover_paused_gateways()  # a killed `hermes update` left gateways paused (Windows)
+    if _has_paused_gateway_records():
+        from hermes_cli.update_pause_record import recover as _recover_paused_gateways  # health: allow PLC0415 -- lazy import only when paused records exist
+        # Unconditional: recover() itself skips the PARSED `update`/`gateway run` commands; a raw argv
+        # value equal to "update" (`--resume update`) is no reason to strand paused gateways.
+        _recover_paused_gateways()  # a killed `hermes update` left gateways paused (Windows)
 
 
 def _cleanup_quarantined_exes(scripts_dir: Path | None = None) -> None:

@@ -7,16 +7,138 @@ refs read ``os.environ`` without importing it.
 
 from __future__ import annotations
 
+import copy
 import functools
 import os
 import sys
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Iterator, Mapping, Optional, TypeVar, cast
 from hermes_cli.profile_env import is_global_env
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 _STAGED_ENVIRON: ContextVar[Optional[Mapping[str, str]]] = ContextVar("hermes_staged_environ", default=None)
+_IMMUTABLE_CONFIG_TYPES = (str, int, float, bool, bytes)
+_OS_ENVIRON_TYPE = type(os.environ)
+
+
+class EnvRefSnapshot(dict):
+    """Snapshot of ``${VAR}`` values with a lazily cached ``(missing_keys, present_items)`` split.
+
+    Behaves as an ordinary ``dict`` while letting :func:`env_ref_snapshot_matches` verify hundreds
+    of unset env refs in a single C-level ``frozenset.isdisjoint(os.environ)`` check. Any mutation
+    invalidates the split so in-place edits never read stale keys.
+    """
+
+    __slots__ = ("_split",)
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._split: Optional[tuple[frozenset[str], tuple[tuple[str, str], ...]]] = None
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        self._split = None
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key: Any) -> None:
+        self._split = None
+        super().__delitem__(key)
+
+    def clear(self) -> None:
+        self._split = None
+        super().clear()
+
+    def pop(self, *args: Any) -> Any:
+        self._split = None
+        return super().pop(*args)
+
+    def popitem(self) -> Any:
+        self._split = None
+        return super().popitem()
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:
+        if key not in self:
+            self._split = None
+        return super().setdefault(key, default)
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        self._split = None
+        super().update(*args, **kwargs)
+
+    def __ior__(self, other: Any) -> EnvRefSnapshot:
+        self._split = None
+        return super().__ior__(other)
+
+    def split_missing_present(self) -> tuple[frozenset[str], tuple[tuple[str, str], ...]]:
+        split = self._split
+        if split is None:
+            missing: list[str] = []
+            present: list[tuple[str, str]] = []
+            for k, v in self.items():
+                if v is None:
+                    missing.append(k)
+                else:
+                    present.append((k, v))
+            split = (frozenset(missing), tuple(present))
+            self._split = split
+        return split
+
+
+def clone_config_data(obj: Any) -> Any:
+    """Fast deep copy for parsed YAML/JSON config trees, matching ``copy.deepcopy`` semantics.
+
+    Plain ``dict``/``list``/``tuple`` containers and immutable scalars bypass ``copy.deepcopy``'s
+    id-keyed memo machinery (~15x faster on large configs); dict subclasses (``FailedConfigRead``,
+    ``EmptyConfigRead``) and arbitrary objects fall back to ``copy.deepcopy`` verbatim.
+    """
+    t = type(obj)
+    if obj is None or t in _IMMUTABLE_CONFIG_TYPES:
+        return obj
+    if t is dict:
+        return {k: clone_config_data(v) for k, v in obj.items()}
+    if t is list:
+        return [clone_config_data(v) for v in obj]
+    if t is tuple:
+        return tuple(clone_config_data(v) for v in obj)
+    return copy.deepcopy(obj)
+
+
+def env_ref_snapshot_matches(snapshot: Mapping[str, Optional[str]]) -> bool:
+    """True when every ``${VAR}`` recorded in *snapshot* still resolves to the same value.
+
+    Hoists the per-read scope/multiplex/staged-env dispatch once outside the key loop so configs
+    with hundreds of ``${VAR}`` references validate cache hits in microseconds instead of calling
+    ``_env_ref_lookup`` per key.
+    """
+    if not snapshot:
+        return True
+    ss = sys.modules.get("agent.secret_scope")
+    if ss is None or ss.current_secret_scope() is None:
+        if ss is not None and ss.is_multiplex_active() and ss.override_names_routed_home():
+            return all(_env_ref_lookup(k) == v for k, v in snapshot.items())
+        staged = _STAGED_ENVIRON.get()
+        if staged is None:
+            env = os.environ
+            # On POSIX, os._Environ keys are case-sensitive strings and values are never None,
+            # so iterating the smaller of (missing refs, os.environ) is exact and avoids O(refs)
+            # KeyError lookups when a config has hundreds of unset ${VAR} placeholders.
+            if os.name != "nt" and isinstance(snapshot, EnvRefSnapshot) and type(env) is _OS_ENVIRON_TYPE:
+                missing, present = snapshot.split_missing_present()
+                if missing:
+                    if len(missing) > len(env):
+                        if not missing.isdisjoint(env):
+                            return False
+                    elif any(k in env for k in missing):
+                        return False
+                if not present:
+                    return True
+                env_get = env.get
+                return all(env_get(k) == v for k, v in present)
+            env_get = env.get
+            return all(env_get(k) == v for k, v in snapshot.items())
+        return all(staged.get(process_env_key(k)) == v for k, v in snapshot.items())
+    get_secret = ss.get_secret
+    return all(get_secret(k) == v for k, v in snapshot.items())
 
 
 def process_env_key(name: str) -> str:
@@ -59,7 +181,7 @@ def _env_ref_lookup(name: str) -> Optional[str]:
 
 def env_snapshot_current(snapshot: Mapping[str, Any]) -> bool:
     """Whether every ``${VAR}`` recorded in *snapshot* still resolves to the same value."""
-    return all(_env_ref_lookup(k) == v for k, v in snapshot.items())
+    return env_ref_snapshot_matches(snapshot)
 
 
 def one_override_scope_per_read(read: _F) -> _F:
@@ -69,7 +191,9 @@ def one_override_scope_per_read(read: _F) -> _F:
     @functools.wraps(read)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         ss = sys.modules.get("agent.secret_scope")
-        with ss.override_scope_read() if ss is not None else nullcontext():
+        if ss is None or not ss.is_multiplex_active():
+            return read(*args, **kwargs)
+        with ss.override_scope_read():
             return read(*args, **kwargs)
 
     return cast(_F, wrapper)

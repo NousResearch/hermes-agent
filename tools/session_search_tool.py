@@ -10,7 +10,10 @@ alone; whole session or head/tail), BROWSE (no args).
 No LLM calls — every shape returns actual DB messages.
 """
 
+from __future__ import annotations
+
 import heapq
+import importlib
 import json
 import logging
 import re
@@ -19,16 +22,73 @@ from contextlib import ExitStack
 from itertools import islice, zip_longest
 from pathlib import Path
 from datetime import datetime, timezone, UTC
-from typing import Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
-from agent.message_metadata import DATA_USE
-from agent.redact import redact_derived_text
+if TYPE_CHECKING:
+    from agent.redact import redact_derived_text
+    from persistence import MessageId, RowVisibility  # noqa: TC004 -- loaded lazily via _ensure_persist_imports()
+    from persistence.conversation.messages import (  # noqa: TC004 -- loaded lazily via _ensure_persist_imports()
+        MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow, TranscriptView,
+    )
+    from persistence.conversation.search import SearchHit, SearchSort  # noqa: TC004 -- loaded lazily via _ensure_persist_imports()
+    from persistence.conversation.sessions import (  # noqa: TC004 -- loaded lazily via _ensure_persist_imports()
+        BOUNDARY_END_REASONS, BOUNDARY_END_REASONS as _FRESH_RESET_END_REASONS,
+        PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord,
+    )
+
+# Matches agent.message_metadata.DATA_USE; kept inline so cold import skips persistence.conversation.messages (~24 ms).
+DATA_USE = "data_use"
 from hermes_time import safe_strftime
-from persistence import MessageId, RowVisibility
-from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow, TranscriptView
-from persistence.conversation.search import SearchHit, SearchSort
-from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
 from tools.connectors.data_use import record_data_use
+
+# Defer persistence.* and agent.redact imports until session_search actually executes (~40 ms cold import).
+_PERSIST_LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "redact_derived_text": ("agent.redact", "redact_derived_text"),
+    "MessageId": ("persistence", "MessageId"),
+    "RowVisibility": ("persistence", "RowVisibility"),
+    **{name: ("persistence.conversation.messages", name) for name in (
+        "MessageRecord", "MessageStorageState", "TranscriptRead", "TranscriptRow", "TranscriptView",
+    )},
+    "SearchHit": ("persistence.conversation.search", "SearchHit"),
+    "SearchSort": ("persistence.conversation.search", "SearchSort"),
+    "BOUNDARY_END_REASONS": ("persistence.conversation.sessions", "BOUNDARY_END_REASONS"),
+    "_FRESH_RESET_END_REASONS": ("persistence.conversation.sessions", "BOUNDARY_END_REASONS"),
+    "RecentBrowseQuery": ("persistence.conversation.sessions", "RecentBrowseQuery"),
+    "SessionRecord": ("persistence.conversation.sessions", "SessionRecord"),
+    "PREVIEW_MAX_CHARS": ("persistence.conversation.sessions", "PREVIEW_MAX_CHARS"),
+}
+_PERSIST_LAZY_KEYS = frozenset(_PERSIST_LAZY_IMPORTS)
+
+
+def _ensure_persistence_imports() -> None:
+    g = globals()
+    if _PERSIST_LAZY_KEYS <= g.keys():
+        return
+    mods: dict[str, Any] = {}
+    for sym, (mod_name, attr) in _PERSIST_LAZY_IMPORTS.items():
+        if sym not in g:
+            mod = mods.get(mod_name)
+            if mod is None:
+                mod = mods[mod_name] = importlib.import_module(mod_name)
+            g.setdefault(sym, getattr(mod, attr))
+
+
+def _redact_derived(text: Any) -> Any:
+    fn = globals().get("redact_derived_text")
+    if fn is None:
+        from agent.redact import redact_derived_text as fn  # health: allow PLC0415 -- defer agent.redact off cold import
+        globals()["redact_derived_text"] = fn
+    return fn(text)
+
+
+def __getattr__(name: str) -> Any:
+    spec = _PERSIST_LAZY_IMPORTS.get(name)
+    if spec is not None:
+        mod_name, attr = spec
+        val = getattr(importlib.import_module(mod_name), attr)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # Hidden from browsing/searching — integrations (HERMES_SESSION_SOURCE=tool), delegate
 # subagent runs, kanban workers are not the user's history.
@@ -74,8 +134,7 @@ _DISCOVER_SEARCH_FIELDS = ("id", "session_id", "role", "snippet", "timestamp", "
 _COMPACTION_PREFIXES = ("[CONTEXT COMPACTION", "[CONTEXT SUMMARY]:")
 # /new, /reset, idle/daily expiry and CLI /new ("new_session") end the predecessor WITHOUT
 # carrying its transcript forward — unlike compression continuations and live delegation
-# children. The store's boundary set, so the two cannot drift.
-_FRESH_RESET_END_REASONS = BOUNDARY_END_REASONS
+# children. Resolved lazily from persistence.conversation.sessions.BOUNDARY_END_REASONS.
 
 
 def _quiet(fn, default, msg, *log_args, with_exc: bool = False):
@@ -115,7 +174,7 @@ def _get_session_meta(persistence, session_id: str) -> Optional[SessionRecord]:
 
 def _session_meta_block(meta: SessionRecord) -> dict[str, Any]:
     return {"when": _format_timestamp(meta.started_at), "source": meta.source,
-            "model": meta.model, "title": redact_derived_text(meta.title)}
+            "model": meta.model, "title": _redact_derived(meta.title)}
 
 
 def _ok(**payload) -> str:
@@ -300,12 +359,14 @@ def _is_search_echo(persistence, hit: SearchHit) -> bool:
 def _is_compacted_state(state: Optional[MessageStorageState]) -> bool:
     """Rows compaction took out of live context: archived rows and superseded originals (a demoted tool
     result's full text). Plain rewound (rewind/undo) rows must stay hidden."""
+    _ensure_persistence_imports()
     return state is not None and (state.visibility is RowVisibility.COMPACTION_ARCHIVED or state.superseded)
 
 
 def _is_compacted_message(persistence, message_id) -> bool:
     """True for a compaction-archived row: no longer in live context, so discoverable
     even on the current session. False on any error."""
+    _ensure_persistence_imports()
     return _is_compacted_state(_get_message_storage_state(persistence, message_id))
 
 
@@ -331,7 +392,7 @@ def _redact_derived_value(value: Any) -> Any:
     part lists, tool_calls), keeping the shape. Inline ``data:`` URLs (base64 images) are
     replaced outright: they are opaque to the redactor and never useful in recall output."""
     if isinstance(value, str):
-        return _DATA_URL_PLACEHOLDER if _DATA_URL_RE.match(value) else redact_derived_text(value)
+        return _DATA_URL_PLACEHOLDER if _DATA_URL_RE.match(value) else _redact_derived(value)
     if isinstance(value, (list, tuple)):
         return [_redact_derived_value(v) for v in value]
     if isinstance(value, dict):
@@ -442,7 +503,7 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
     view = None if anchor_id is None else _quiet(
         lambda: persistence.messages.read_anchored_view(session_id, anchor_id, window=5, bookend=3), None,
         "get_anchored_view failed for title match %s/%s", session_id, anchor_id)
-    title = redact_derived_text((session_meta and session_meta.title) or title_query)
+    title = _redact_derived((session_meta and session_meta.title) or title_query)
     # Same caps as FTS hits (_bookend / _hydrate_hit): a title match is a discovery entry too.
     def shape(rows, fallback, anchor=None, max_content_len=1200):
         return [_shape_message(m, anchor_id=anchor, max_content_len=max_content_len, derived=True)
@@ -533,7 +594,7 @@ def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: 
         when=_format_timestamp((session_meta.started_at if session_meta is not None else None) or hit.session_started),
         source=(session_meta and session_meta.source) or hit.source,
         model=(session_meta and session_meta.model) or hit.model or "unknown",
-        title=redact_derived_text(session_meta.title if session_meta else None) or None,
+        title=_redact_derived(session_meta.title if session_meta else None) or None,
         matched_role=hit.role, match_message_id=msg_id,
         snippet=_derived_snippet(hit.snippet, anchor),
         bookend_start=_bookend(view.bookend_start) if full else [],
@@ -764,6 +825,7 @@ def _cross_profile_reads_confined(*policy) -> bool:
     """
     from agent.secret_scope import serves_routed_profile
     from hermes_cli.profiles import get_profile_dir
+    _ensure_persistence_imports()
     from hermes_constants import get_hermes_home, hermes_home_key
     from approval.context import is_local_interactive_session
     if not serves_routed_profile() or is_local_interactive_session(*policy):
@@ -776,6 +838,7 @@ def _resolve_profile_db(profile: str, handles: ExitStack):
     if profile is None or not str(profile).strip():
         return None
     from hermes_cli import profiles as profiles_mod
+    _ensure_persistence_imports()
     from hermes_constants import get_hermes_home, hermes_home_key
     from persistence_assembly import open_persistence_reader
     canon = profiles_mod.normalize_profile_name(profile)
@@ -829,10 +892,11 @@ def _read_scoped(persistence, sid: str, profile: Optional[str]) -> str:
 def _derived_preview(preview: Any) -> str:
     """Strictly redacted browse preview. ``_shape_preview`` cut it at ``PREVIEW_MAX_CHARS``, which can
     leave a fixed-length key (``AKIA…``, ``AIza…``) too short for its pattern: drop the cut word first."""
+    _ensure_persistence_imports()
     text = "" if preview is None else str(preview)
     if len(text) == PREVIEW_MAX_CHARS + 3 and text.endswith("..."):
         text = re.sub(r"\S*$", "", text[:-3]) + "..."
-    return redact_derived_text(text)
+    return _redact_derived(text)
 
 
 def _list_recent_sessions(persistence, limit: int, current_session_id: str | None = None, link_profile: str | None = None) -> str:
@@ -853,7 +917,7 @@ def _list_recent_sessions(persistence, limit: int, current_session_id: str | Non
         hidden = {current_session_id, current_root if has_compression_hop and current_root else None}
         results = [{
             "session_id": s.session_id, "link": _session_link(s.session_id, link_profile),
-            "title": redact_derived_text(s.title) or None,
+            "title": _redact_derived(s.title) or None,
             "source": s.source, "started_at": s.started_at, "last_active": s.last_active,
             "message_count": s.message_count,
             "preview": _derived_preview(s.preview)}
@@ -1002,6 +1066,7 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
                    persistence=None) -> str:
     """Run session search through the ``persistence`` handle, or a reader over ``db``'s file without one, closing
     stores opened here. Positional order is frozen for old callers; new parameters are appended after ``detail``."""
+    _ensure_persistence_imports()
     from hermes_constants import get_hermes_home
     from storage_user_copy import format_session_db_unavailable
     from persistence_assembly import open_persistence_reader

@@ -24,6 +24,8 @@ from agent.skill_utils import (
 from tools.skills_tool_setup import (
     SkillReadinessStatus, _build_setup_note, _capture_required_environment_variables,
     _get_required_environment_variables, _is_env_var_persisted, _is_remote_env_backend)
+from agent import skill_utils
+from tools import skills_tool_plugin
 from tools.skills_tool_plugin import (
     MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, _INJECTION_PATTERNS, _fail, _json,
     _mark_background_review_read, _preprocess_skill, _read_skill_text, _safe_frontmatter,
@@ -293,7 +295,6 @@ _PARSE_MEMO_MAX = 4096
 
 
 def _parsers_in_effect() -> tuple:
-    from agent import skill_utils
     return (_parse_frontmatter, skill_utils.parse_frontmatter, skill_utils.yaml_load)
 
 
@@ -313,10 +314,9 @@ def _memo_parse(kind: str, path: Path, text: str, compute):
 
 def _declared_skill_name(skill_md: Path):
     """``_safe_frontmatter(skill_md).get("name")`` with the parse memoized on exact content."""
-    from tools import skills_tool_plugin  # its _read_skill_text, as _safe_frontmatter(path) reads
     try:
         text = skills_tool_plugin._read_skill_text(skill_md)
-    except Exception:
+    except (OSError, UnicodeError):
         return None
     return _memo_parse("name", skill_md, text, lambda t: _safe_frontmatter(content=t).get("name"))
 

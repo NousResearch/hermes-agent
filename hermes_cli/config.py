@@ -1206,6 +1206,10 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, A
         refused = floor_refused or unreadable  # below the floor: no stamp, but the MCP check's disables land
         written = commit_migration(config, original, None if floor_refused else stamp_to, current_ver, unreadable)
     _warn_invalid_platform_toolsets(config, results, quiet)
+    if written and not refused and failed is None and current_ver < latest_ver:
+        from hermes_cli.config_drift_warning import warn_default_drift
+
+        warn_default_drift(config, current_ver, results, quiet)
     if written and stamp_to is not None and current_ver < stamp_to and not quiet and not refused:
         print(f"Config version: {current_ver} → {stamp_to}")
 

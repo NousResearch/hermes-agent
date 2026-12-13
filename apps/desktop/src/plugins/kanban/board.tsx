@@ -346,6 +346,7 @@ function Card({
           data-pinned={pinned ? 'true' : undefined}
           data-task-id={task.id}
           draggable
+          onBlur={event => leaveHover(dependency, task.id, event.relatedTarget)}
           onClick={event => (event.metaKey || event.ctrlKey ? onToggleSelect(task.id) : onOpen(task.id))}
           onDragEnd={() => {
             setDragging(false)
@@ -360,6 +361,7 @@ function Card({
             setDragging(true)
             dependency.dragStart()
           }}
+          onFocus={() => dependency.enter(task.id)}
           onMouseEnter={() => dependency.enter(task.id)}
           onMouseLeave={event => leaveHover(dependency, task.id, event.relatedTarget)}
           style={{ '--kanban-tone': meta.tone, borderLeftColor: meta.tone } as CSSProperties}

@@ -20,6 +20,7 @@ from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
+from agent.tool_batch_replay import replay_local_tool_batches
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
 from agent.agent_init_session import agent_interface
@@ -2591,8 +2592,7 @@ def _realign_tool_result_names(messages: list[dict[str, Any]]) -> list[dict[str,
 
 def sanitize_api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Fix orphaned tool_call / tool_result pairs before every LLM call; runs unconditionally (not
-    gated on the compressor). Order matters: empty non-final messages are healed first so the
-    substituted turn participates in the pairing and dedup passes."""
+    gated on the compressor). Repair individual results before grouping them for replay."""
     messages = _drop_invalid_roles(messages)
     messages = repair_empty_non_final_messages(messages)
     messages = _drop_empty_tool_calls_arrays(messages)
@@ -2600,7 +2600,7 @@ def sanitize_api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     messages = _drop_results_without_ids(messages)
     messages = _pair_tool_calls_positionally(messages)
     messages = _dedupe_tool_call_ids(messages)
-    return _realign_tool_result_names(messages)
+    return _realign_tool_result_names(replay_local_tool_batches(messages))
 
 
 _ACK_FUTURE_RE = re.compile(r"\b(i['’]ll|i will|let me|i can do that|i can help with that)\b")

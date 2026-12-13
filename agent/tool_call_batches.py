@@ -1,64 +1,119 @@
-"""Normalize local bridge batches before persistence and per-tool execution."""
+"""Execute deferred batches per entry, replay them as the provider emitted them."""
 
 from copy import deepcopy
+from dataclasses import dataclass
 import json
 
+from agent.message_metadata import append_message
 from agent.message_sanitization import deterministic_call_id, uniquify_tool_call_ids
-from session_rules.turns import coalesce_tool_call_id
 from agent.transports.types import ToolCall
+from session_rules.turns import LOCAL_TOOL_BATCH, coalesce_tool_call_id, tool_call_id_variants
 from tools.connectors import is_connector_name
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
-from tools.tool_search_catalog import TOOL_CALL_NAME
 from tools.deferral import normalize_tool_call_entries
+from tools.tool_search_catalog import TOOL_CALL_NAME
 
 
-def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = None) -> list:
-    """Give every local entry the ordinary agent execution and persistence path.
+@dataclass(frozen=True)
+class LocalToolBatch:
+    """Arguments as emitted, with references to the entries whose ids are finalized after expansion."""
 
-    Registry-only batch dispatch loses the live agent's inline tools, guardrails,
-    and per-server concurrency policy. Split the *new* assistant turn instead,
-    before it is persisted; never rewrite an earlier conversation message.
-    Connector-only batches keep their existing dispatcher and wire shape.
+    arguments: str
+    children: tuple[ToolCall, ...]
+
+
+def _local_entries(call) -> list:
+    if call.function.name != TOOL_CALL_NAME:
+        return []
+    try:
+        args = call.function.arguments
+        entries, error = normalize_tool_call_entries(json.loads(args) if isinstance(args, str) else args)
+    except (TypeError, ValueError, AttributeError):
+        return []
+    if (error or not 1 < len(entries) <= MAX_CALLS_PER_DISPATCH
+            or all(is_connector_name(entry["name"]) for entry in entries)):
+        # The existing dispatcher owns connector batches and envelope errors.
+        return []
+    return entries
+
+
+def deduplicate_unbatched_calls(agent, calls: list) -> list:
+    """Repeated batches still owe a reply for each envelope. Deduplicate their entries at dispatch."""
+    unique = agent._deduplicate_tool_calls(calls)
+    if len(unique) == len(calls):
+        return calls
+    kept = {id(tc) for tc in unique}
+    return [tc for tc in calls if id(tc) in kept or _local_entries(tc)]
+
+
+def expand_local_tool_batches(tool_calls: list, *, taken=()) -> tuple[list, dict[str, LocalToolBatch]]:
+    """Plan local execution only. Never split the provider's ordered replay blocks.
+
+    Each entry needs the live agent's inline tools, guardrails and concurrency
+    policy. The first also carries the parent's id, signatures and output position.
+    Reserve every real id before assigning any local ones, even for later calls.
     """
-    expanded, replacements = [], {}
-    for call in tool_calls:
-        if call.function.name != TOOL_CALL_NAME:
+    planned = [(call, _local_entries(call)) for call in tool_calls]
+    if not any(entries for _, entries in planned):
+        return tool_calls, {}
+    reserved = set(taken) | {cid for tc in tool_calls for cid in tool_call_id_variants(tc)}
+    expanded, batches, internal = [], {}, []
+    for position, (call, entries) in enumerate(planned):
+        if not entries:
             expanded.append(call)
             continue
-        try:
-            args = call.function.arguments
-            entries, error = normalize_tool_call_entries(json.loads(args) if isinstance(args, str) else args)
-        except (TypeError, ValueError, AttributeError):
-            entries, error = [], True
-        if (error or not 1 < len(entries) <= MAX_CALLS_PER_DISPATCH
-                or all(is_connector_name(entry["name"]) for entry in entries)):
-            # Leave malformed/oversized requests intact for the dispatcher's error.
-            expanded.append(call)
-            continue
-        parent_id = coalesce_tool_call_id(call)
-        output_index = getattr(call, "_codex_output_index", None)
+        first = deepcopy(call)
+        if not coalesce_tool_call_id(first):
+            first.id = deterministic_call_id(first.function.name, first.function.arguments, position)
+            uniquify_tool_call_ids([first], taken=reserved)
+            reserved.add(first.id)
+        parent_id = coalesce_tool_call_id(first)
         children = []
         for index, entry in enumerate(entries):
             arguments = json.dumps({"calls": [entry]}, ensure_ascii=False)
             if index == 0:
-                child = deepcopy(call)
+                child = first
                 child.function.arguments = arguments
             else:
-                # A new entry must not inherit the parent's Responses item id or
-                # provider signature, only its response-local output position.
-                # IDs are deterministic for stable replay.
                 child = ToolCall(
-                    id=deterministic_call_id(TOOL_CALL_NAME, parent_id + arguments, index),
-                    name=TOOL_CALL_NAME, arguments=arguments,
-                    provider_data={"_codex_output_index": output_index} if type(output_index) is int else None,
+                    id=deterministic_call_id(call.function.name, parent_id + arguments, index),
+                    name=call.function.name, arguments=arguments,
                 )
-            expanded.append(child)
+                internal.append(child)
             children.append(child)
-        replacements[parent_id] = children
-    uniquify_tool_call_ids(expanded)
-    if provider_data and replacements:
-        replace_native_tool_blocks(provider_data, replacements)
-    return expanded
+        expanded.extend(children)
+        batches[parent_id] = LocalToolBatch(call.function.arguments, tuple(children))
+    uniquify_tool_call_ids(internal, taken=reserved)
+    return expanded, batches
+
+
+def stage_local_tool_batches(
+    agent, calls: list, batches: dict[str, LocalToolBatch], assistant: dict, messages: list,
+) -> list:
+    """Record the grouping before the first flush, and return the calls to dispatch."""
+    if not batches:
+        return calls
+    # The first entry owns the envelope in the durable tool_calls JSON. A
+    # resumed agent can reconstruct it without relying on a live dispatch plan.
+    for call in assistant["tool_calls"]:
+        if batch := batches.get(coalesce_tool_call_id(call)):
+            call[LOCAL_TOOL_BATCH] = {
+                "arguments": batch.arguments,
+                "ids": [coalesce_tool_call_id(tc) for tc in batch.children],
+            }
+
+    # Two distinct envelopes can share an entry. Keep the existing first-wins
+    # execution rule without dropping the slot (possibly the parent id itself).
+    unique = agent._deduplicate_tool_calls(calls)
+    if len(unique) < len(calls):
+        kept = {id(tc) for tc in unique}
+        for tc in calls:
+            if id(tc) not in kept:
+                append_message(messages, {
+                    "role": "tool", "name": tc.function.name, "tool_call_id": coalesce_tool_call_id(tc),
+                    "content": "Skipped duplicate tool call in this round.", "effect_disposition": "none",
+                })
+    return unique
 
 
 def replace_native_tool_blocks(provider_data: dict, replacements: dict) -> None:

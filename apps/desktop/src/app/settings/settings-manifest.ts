@@ -312,6 +312,12 @@ export const SETTINGS_MANIFEST = {
       'reasoningCollapsed',
       'collapseThinking'
     ),
+    turnWorkFold: redesignedAppearanceSetting(
+      'chat-display',
+      ['fold', 'worked for', 'work log', 'tool rows', 'narration', 'transcript'],
+      'turnWorkFold',
+      'turnWorkFold'
+    ),
     embeds: redesignedAppearanceSetting(
       'chat-display',
       ['external content', 'privacy', 'inline embeds', 'inline', 'embeds', 'link previews', 'links', 'previews'],

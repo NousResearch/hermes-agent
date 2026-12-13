@@ -41,6 +41,7 @@ const REDESIGN_QUERIES: ReadonlyArray<readonly [query: string, id: string, label
   ['Welcome screen', SETTING_IDS.appearance.introSplash, 'Welcome screen'],
   ['Interface scale', SETTING_IDS.appearance.uiScale, 'Interface scale'],
   ['Tool calls', SETTING_IDS.appearance.toolView, 'Tool calls'],
+  ['Fold finished turns', SETTING_IDS.appearance.turnWorkFold, 'Fold finished turns'],
   ['Link previews', SETTING_IDS.appearance.embeds, 'Link previews'],
   ['reading width', SETTING_IDS.appearance.readingWidth, 'Reading width'],
   ['cramped sidebar', SETTING_IDS.appearance.sidebarStyle, 'Sidebar view'],
@@ -119,7 +120,8 @@ describe('the redesign’s settings in search', () => {
     for (const [query, id] of [
       ['Tips & guided tours', SETTING_IDS.appearance.tips],
       ['Session List Density', SETTING_IDS.appearance.sessionDensity],
-      ['Collapse thinking by default', SETTING_IDS.appearance.reasoningCollapsed]
+      ['Collapse thinking by default', SETTING_IDS.appearance.reasoningCollapsed],
+      ['Fold finished turns into one line', SETTING_IDS.appearance.turnWorkFold]
     ] as const) {
       expect(matchedIds(query), query).toContain(id)
     }

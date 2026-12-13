@@ -10,6 +10,7 @@ import { $introSplash, setIntroSplash } from '@/store/intro-splash'
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $sessionListDensity, setSessionListDensity } from '@/store/session-list-density'
 import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
+import { $turnWorkFold, setTurnWorkFold } from '@/store/turn-work-fold'
 
 const resetSettings = () => {
   setSessionListDensity('compact')
@@ -17,6 +18,7 @@ const resetSettings = () => {
   setBackdrop(false)
   setIntroSplash(true)
   setReasoningCollapsedByDefault(false)
+  setTurnWorkFold(true)
   setComposerPopoutGesturesEnabled(true)
   setChatTextScale(110)
 }
@@ -34,6 +36,7 @@ describe('host.settings', () => {
     host.settings.set('backdrop.v1', true)
     host.settings.set('intro-splash.v1', false)
     host.settings.set('reasoning.collapsedByDefault', true)
+    host.settings.set('turnWorkFold.v1', false)
     host.settings.set('composerPopout.gesturesEnabled', false)
     host.settings.set('chatTextScale', 125)
 
@@ -42,6 +45,7 @@ describe('host.settings', () => {
     expect(host.settings.get('backdrop.v1')).toBe(true)
     expect(host.settings.get('intro-splash.v1')).toBe(false)
     expect(host.settings.get('reasoning.collapsedByDefault')).toBe(true)
+    expect(host.settings.get('turnWorkFold.v1')).toBe(false)
     expect(host.settings.get('composerPopout.gesturesEnabled')).toBe(false)
     expect(host.settings.get('chatTextScale')).toBe(125)
 
@@ -50,6 +54,7 @@ describe('host.settings', () => {
     expect($backdrop.get()).toBe(true)
     expect($introSplash.get()).toBe(false)
     expect($reasoningCollapsedByDefault.get()).toBe(true)
+    expect($turnWorkFold.get()).toBe(false)
     expect($composerPopoutGesturesEnabled.get()).toBe(false)
     expect($chatTextScale.get()).toBe(125)
   })
@@ -68,6 +73,7 @@ describe('host.settings', () => {
     host.settings.set('backdrop.v1', true)
     host.settings.set('intro-splash.v1', false)
     host.settings.set('reasoning.collapsedByDefault', true)
+    host.settings.set('turnWorkFold.v1', false)
     host.settings.set('composerPopout.gesturesEnabled', false)
     host.settings.set('chatTextScale', 150)
 
@@ -80,6 +86,7 @@ describe('host.settings', () => {
         ['hermes.desktop.backdrop.v1', 'true'],
         ['hermes.desktop.intro-splash.v1', 'false'],
         ['hermes.desktop.reasoning.collapsedByDefault', 'true'],
+        ['hermes.desktop.turnWorkFold.v1', 'false'],
         ['hermes.desktop.composerPopout.gesturesEnabled', 'false'],
         ['hermes.desktop.chat-text-scale.v1', '150']
       ])

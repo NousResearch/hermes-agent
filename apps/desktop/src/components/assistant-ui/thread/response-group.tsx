@@ -5,6 +5,7 @@ import { type ComponentProps, createContext, Fragment, memo, type ReactNode, use
 import { useSessionView } from '@/app/chat/session-view'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureOpen, setToolDisclosureOpen } from '@/store/tool-view'
+import { $turnWorkFold } from '@/store/turn-work-fold'
 import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
 import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
@@ -349,8 +350,11 @@ function TurnWorkSection({
   // The work log is the tool feed: with `display.tool_progress` off there is no
   // log to fold, and the calls the user still has to see stay where they are.
   const showToolActivity = useStore($showToolActivity)
+  // The fold is a preference, not a law: with it off the work rows and everything said
+  // between them stay in the transcript exactly as the live turn showed them.
+  const foldWork = useStore($turnWorkFold)
   const workFold = useTurnWorkFold(ids, promptId)
-  const fold = showToolActivity ? workFold : null
+  const fold = showToolActivity && foldWork ? workFold : null
   // An opened fold stays open while the turn is re-read under other ids and
   // bubbles (`ResponseKeys`) and while the stored chat's runtime attaches: the
   // key is the response's lasting identity in the chat's stored session.

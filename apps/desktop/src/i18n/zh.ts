@@ -845,6 +845,8 @@ export const zhOverrides = {
       hideThreadTimelineDesc: '隐藏每个对话右侧边缘的导航条。',
       reasoningCollapsedTitle: '默认折叠推理过程',
       reasoningCollapsedDesc: '保留流式推理内容，但在您打开前保持折叠。',
+      turnWorkFoldTitle: '将已结束的回合折叠为一行',
+      turnWorkFoldDesc: '回合结束后，把它的工具调用行和其中的说明折叠为一行“已工作”。关闭后，工作记录会保留在对话中。',
       uiScaleTitle: '界面缩放',
       uiScaleDesc: (percent: number) =>
         `缩放整个应用的文字和界面。也可使用 Cmd/Ctrl 加 +、- 或 0 调整。当前：${percent}%`,

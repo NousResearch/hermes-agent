@@ -68,6 +68,7 @@ import {
   TRANSLUCENCY_STEP,
   TRANSLUCENCY_SUPPORTED
 } from '@/store/translucency'
+import { $turnWorkFold, setTurnWorkFold } from '@/store/turn-work-fold'
 import { $userBubbleTransparency, setUserBubbleTransparency } from '@/store/user-bubble-transparency'
 import { $vibeHeartsEnabled, setVibeHeartsEnabled } from '@/store/vibe-hearts-enabled'
 import { $zoomPercent, setZoomPercent } from '@/store/zoom'
@@ -1121,6 +1122,26 @@ function CollapseThinkingRow({ copy }: RowProps) {
   )
 }
 
+/** The finished turn's work log: on folds its tool rows and the notes between them into the one
+ *  "Worked for" line the transcript ends a settled turn with; off leaves them where they landed, as
+ *  the live turn showed them. A running turn is always row-per-step, and with tool activity off
+ *  (`display.tool_progress`) there is no log to fold — see `store/turn-work-fold.ts`. */
+function TurnWorkFoldRow({ copy }: RowProps) {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const turnWorkFold = useStore($turnWorkFold)
+
+  return (
+    <ToggleRow
+      checked={turnWorkFold}
+      description={copy?.[1] ?? a.turnWorkFoldDesc}
+      id={settingElementId(ids.turnWorkFold)}
+      label={copy?.[0] ?? a.turnWorkFoldTitle}
+      onChange={setTurnWorkFold}
+    />
+  )
+}
+
 function LinkPreviewsRow({ copy }: RowProps) {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1168,6 +1189,7 @@ function AppearanceChatInteractionSettings() {
       <ToolCallsRow />
       <HideCodeDiffsRow />
       <CollapseThinkingRow />
+      <TurnWorkFoldRow />
       <LinkPreviewsRow />
     </>
   )
@@ -1392,6 +1414,7 @@ export function AppearanceAdvancedSettings() {
         <ToolCallsRow copy={copy.toolCalls} />
         <HideCodeDiffsRow copy={copy.hideCodeDiffs} />
         <CollapseThinkingRow copy={copy.collapseThinking} />
+        <TurnWorkFoldRow copy={copy.turnWorkFold} />
         <LinkPreviewsRow copy={copy.linkPreviews} />
         <ReactionsRow copy={copy.reactions} />
         {!portal && <VibeHeartsRow copy={copy.vibeHearts} />}

@@ -12,7 +12,7 @@ import { useI18n } from '@/i18n'
 import { CONVERSATION_SEARCH_EVENT } from '@/lib/find-in-page'
 import { ChevronDown, ChevronUp, Search, X } from '@/lib/icons'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $connection, getSessionOwnerHint } from '@/store/session'
+import { $connection } from '@/store/session'
 
 import { clearConversationHighlight, revealConversationMatch } from './conversation-search-jump'
 import { createConversationSearch } from './conversation-search-state'
@@ -21,16 +21,15 @@ import { useSessionView } from './session-view'
 export function ConversationSearch() {
   const { t } = useI18n()
   const copy = t.conversationSearch
-  const { searchAvailable } = useTranscriptWindow()
+  const { searchAvailable, searchOwner } = useTranscriptWindow()
   const view = useSessionView()
   const storedId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
   const connection = useStore($connection)
   const profile = useStore($activeGatewayProfile)
   const connectionId = connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')
-  const owner = storedId ? getSessionOwnerHint(storedId, { connectionId, profile }) : undefined
-  const ownerConnection = owner?.connectionId || connectionId
-  const ownerProfile = owner?.targetProfile || owner?.profile || profile
+  const ownerConnection = searchOwner ? searchOwner.connectionId : connectionId
+  const ownerProfile = searchOwner?.profile ?? profile
 
   const route = useMemo(
     () => ({

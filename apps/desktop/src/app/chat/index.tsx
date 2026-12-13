@@ -443,6 +443,7 @@ export function ChatRuntimeBoundary({
     () => ({
       olderAvailable,
       searchAvailable: !suppressMessages,
+      searchOwner: tailProfile ?? null,
       expandWindow,
       expandNewerWindow: revealNewer,
       revealRow,
@@ -457,6 +458,7 @@ export function ChatRuntimeBoundary({
       expandWindow,
       olderAvailable,
       suppressMessages,
+      tailProfile,
       revealNewer,
       revealRow,
       returnToLatest,

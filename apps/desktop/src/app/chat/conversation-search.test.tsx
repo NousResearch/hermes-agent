@@ -55,7 +55,7 @@ function VisibleWindow() {
   )
 }
 
-function mount() {
+function mount(routeOwner?: { connectionId: string; profile: string }) {
   const view = {
     ...PRIMARY_SESSION_VIEW,
     $messages: atom(live),
@@ -74,6 +74,7 @@ function mount() {
               onEdit={async () => {}}
               onReload={async () => {}}
               onThreadMessagesChange={() => {}}
+              routeOwner={routeOwner}
               suppressMessages={false}
             >
               <ChatHeader
@@ -154,6 +155,19 @@ const requests = (api: ReturnType<typeof vi.fn>, suffix: string) =>
   api.mock.calls.map(([request]) => new URL(request.path, 'http://test')).filter(url => url.pathname.endsWith(suffix))
 
 describe('stored conversation search', () => {
+  it('searches the same routed profile as the match window before a list hint exists', async () => {
+    const api = vi.spyOn(window.hermesDesktop, 'api').mockImplementation(async request =>
+      request.path.includes('/messages/match?') ? windowPage(40, 'user') : page()
+    )
+
+    mount({ connectionId: 'local', profile: 'beta' })
+    fireEvent.change(screen.getByRole('textbox', { name: copy.open }), { target: { value: 'needle' } })
+    fireEvent.click(await screen.findByText('needle archived'))
+    await waitFor(() => expect(requests(api, '/messages/match')).toHaveLength(1))
+    expect(requests(api, '/messages/match')[0].searchParams.get('profile')).toBe('beta')
+    expect(requests(api, '/messages/search')[0].searchParams.get('profile')).toBe('beta')
+  })
+
   it.each(['user', 'assistant', 'tool'])(
     'reveals unloaded %s matches and navigates bounded result pages without changing live history',
     async role => {

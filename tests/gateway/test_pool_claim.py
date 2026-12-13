@@ -15,7 +15,7 @@ from cron.scheduler_provider import InProcessCronScheduler
 from cron.scheduler_thread import SupervisedTickerThread
 from gateway import relay
 from gateway.config import GatewayConfig, Platform, PlatformConfig
-from gateway.pool_claim import apply_claim
+from gateway.pool_claim import apply_claim, apply_claim_verb
 from gateway.run_api import GatewayDashboardMount
 from gateway.run_platform_reconcile import GatewayPlatformReconcileMixin
 from gateway.run_shutdown import GatewayShutdownMixin
@@ -23,6 +23,7 @@ from gateway.webapp_listener import WebappMount
 from hermes_cli.config import load_config, load_env
 from hermes_cli.pool_claim import POOL_CLAIM_SECRET_ENV, claim_marker
 from hermes_constants import get_process_hermes_home
+from tests.gateway.status_report.support import Receiver, make_reporter, new_credential, stamped_url
 
 ROUTE = "/api/pool/claim"
 SECRET = "pool-claim-secret-" + "x" * 32
@@ -80,17 +81,19 @@ def test_a_claim_writes_the_owner_and_closes_the_route(client, slot, monkeypatch
     (slot / "SOUL.md").write_text("stock", encoding="utf-8")
     (slot / "auth.json").write_text("{}", encoding="utf-8")  # whatever the slot wrote for itself gives way
     assert load_config()["max_concurrent_sessions"] == 4  # the cached config the claim must show through
-    verbs = []
+    verbs, agent_pass = [], new_credential()
     monkeypatch.setattr("gateway.control_socket.query_gateway_control",
-                        lambda home, verb, **_: verbs.append(verb) or {"applied": True})
+                        lambda home, verb, **sent: verbs.append((verb, sent["params"])) or {"applied": True})
     login = {"nous": {"access_token": "access", "refresh_token": "refresh"}}
 
     response = client.post(ROUTE, headers=AUTH, json={
         "auth_json": {"active_provider": "nous", "providers": login}, "env": {"POOL_USER_KEY": "value"},
         "config": {"webapp": {"public_url": APP_URL}, "gateway": {"relay_display_name": "Alice"}},
-        "soul": "claimed"})
+        "soul": "claimed", "status_report_url": stamped_url(agent_pass)})
 
-    assert (response.status_code, response.json(), verbs) == (200, {"ok": True}, ["apply-claim"])
+    assert (response.status_code, response.json()) == (200, {"ok": True})
+    assert verbs == [("apply-claim", {"status_report_url": stamped_url(agent_pass)})]
+    assert not [path for path in slot.rglob("*") if path.is_file() and agent_pass.encode() in path.read_bytes()]
     assert json.loads((slot / "auth.json").read_text(encoding="utf-8"))["providers"] == login
     if os.name != "nt":
         assert stat.S_IMODE((slot / "auth.json").stat().st_mode) == 0o600
@@ -176,16 +179,23 @@ async def test_apply_claim_brings_the_running_gateway_in_line(slot, webapp_mount
     ticker_stop = threading.Event()
     ticker = threading.Thread(target=ticker_stop.wait, daemon=True)
     ticker.start()
+    receiver, agent_pass = Receiver(), new_credential()
+    reporter = make_reporter(receiver)
+    await reporter.poll()  # the slot's own beat: the next is an interval away
     runner = SimpleNamespace(
-        config=GatewayConfig(), adapters={}, session_api=SimpleNamespace(app=webapp_mount),
+        config=GatewayConfig(), adapters={}, session_api=SimpleNamespace(app=webapp_mount), _status_reporter=reporter,
         _cron_provider=InProcessCronScheduler(), _cron_ticker_stop=ticker_stop, _cron_thread=ticker,
         _scale_to_zero_should_arm=lambda: bool(relay.relay_wake_url()), _scale_to_zero_watcher=None,
         _spawn_supervised=lambda _target, name: steps.append(name), _retain_background_task=tasks.append,
         _on_relay_provisioned=lambda: None, reconcile_profile_platforms=reconcile,
         _start_relay_provision_retry=lambda: steps.append("retry"))
 
-    assert await apply_claim(runner) == {"applied": True}
+    assert await apply_claim(runner, stamped_url(agent_pass)) == {"applied": True}
     await asyncio.gather(*tasks)
+    await reporter.poll()
+
+    sent_as = [seen.headers["Authorization"] for seen in receiver.requests]
+    assert len(sent_as) == 2 and sent_as[1] == f"Bearer {agent_pass}" != sent_as[0]  # the claim's credential, at once
 
     assert webapp_mount._state.webapp.public_url == web_server.app.state.listener_public_url == APP_URL
     assert web_server._is_accepted_host("alice--app.agents.example.com", "10.0.0.5",
@@ -194,6 +204,25 @@ async def test_apply_claim_brings_the_running_gateway_in_line(slot, webapp_mount
     assert runner._cron_provider.name == "chronos" and not runner._cron_ticker_stop.is_set()
     assert isinstance(runner._cron_thread, SupervisedTickerThread)  # the one housekeeping watches from now on
     assert steps == ["scale_to_zero_watcher", "provision", "register", "pool-claim", "retry"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url, reports", [
+    ("https://elsewhere.example/v1/gateways/report?t=" + "x" * 32, True),  # only the launch env says where
+    ("not a report URL", True),
+    (stamped_url("x" * 32), False),  # nor does a claim turn reports on
+])
+async def test_a_claim_neither_moves_status_reports_nor_turns_them_on(slot, url, reports):
+    receiver = Receiver()
+    reporter = make_reporter(receiver) if reports else None
+
+    verb = apply_claim_verb(SimpleNamespace(_status_reporter=reporter), asyncio.get_running_loop())
+    with pytest.raises((RuntimeError, ValueError), match="status report"):  # before the gateway changes anything
+        await asyncio.to_thread(verb, {"status_report_url": url})
+
+    if reporter:
+        await reporter.poll()
+        assert [seen.headers["Authorization"] for seen in receiver.requests] == [f"Bearer {reporter._target.credential}"]
 
 
 def test_a_loopback_listener_refuses_a_public_address(webapp_mount, monkeypatch):

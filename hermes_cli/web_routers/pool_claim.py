@@ -25,6 +25,9 @@ class PoolClaimBody(BaseModel):
     env: dict[str, str] = {}
     config: dict[str, Any] = {}
     soul: Optional[str] = None
+    # With the credential that names the agent's address, for the gateway's memory alone: launch-only,
+    # so never in ``env`` or a file.
+    status_report_url: str = ""
 
 
 def _persist(body: PoolClaimBody) -> None:
@@ -63,7 +66,8 @@ async def claim_pool_instance(body: PoolClaimBody):
     await asyncio.to_thread(_persist, body)
     # The gateway owns the Webapp listener, the cron scheduler and the relay: it applies the rest live.
     applied = await asyncio.to_thread(
-        query_gateway_control, get_process_hermes_home(), "apply-claim", timeout=15.0)
+        query_gateway_control, get_process_hermes_home(), "apply-claim",
+        params={"status_report_url": body.status_report_url}, timeout=15.0)
     if not applied:
         raise HTTPException(status_code=502, detail="The gateway did not apply the claim.")
     return {"ok": True}

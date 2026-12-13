@@ -197,6 +197,7 @@ jobs:
       commit: ${{ inputs.commit }}
       event_name: ${{ needs.detect.outputs.event_name }}
       python: ${{ needs.detect.outputs.python == 'true' }}
+      frontend: ${{ needs.detect.outputs.frontend == 'true' }}
 
   js-tests:
     name: JS & TS checks

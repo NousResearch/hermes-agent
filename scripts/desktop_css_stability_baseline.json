@@ -1,0 +1,28 @@
+{
+  "files": {
+    "app/agent-settings/settings-editor.css": 1,
+    "app/chat/composer/compact-controls-sheet.css": 2,
+    "app/chat/composer/status-stack/drawer.css": 1,
+    "app/chat/sidebar/portal/portal-sidebar-indicators.css": 4,
+    "app/chat/sidebar/portal/portal-sidebar.css": 20,
+    "app/discovery/discovery.css": 1,
+    "app/redesign/portal-artwork.css": 1,
+    "app/redesign/portal-composer.css": 24,
+    "app/redesign/portal-controls.css": 3,
+    "app/redesign/portal-floating.css": 6,
+    "app/redesign/portal-hud.css": 2,
+    "app/redesign/portal-shell.css": 8,
+    "app/redesign/portal-status-bar.css": 1,
+    "app/routines/routines.css": 1,
+    "app/settings/portal-safety-fields.css": 1,
+    "components/assistant-ui/github-pr-link.css": 1,
+    "components/assistant-ui/linear-issue-link.css": 1,
+    "components/assistant-ui/thread/redesign.css": 2,
+    "components/assistant-ui/thread/review-note.css": 6,
+    "components/chat-identity-chip.css": 4,
+    "components/onboarding/first-run/intro-copy.css": 1,
+    "components/ui/portal-status-glyph.css": 1,
+    "lib/tour/app-tour.css": 3,
+    "styles.css": 106
+  }
+}

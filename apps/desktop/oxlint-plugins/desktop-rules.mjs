@@ -2,6 +2,116 @@
 // - no-portal-arbitrary: Drift guard G2 (DESIGN.md "Portal design language")
 // - no-atom-mirrored-ref: Ban mirroring reactive values into refs via useEffect
 // - no-inline-render: Ban calling render() callbacks inline in JSX (React #310)
+// - no-new-classic-shell-branch: Freeze the Classic/Portal shell bifurcation
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const realpathOrResolve = file => {
+  const resolved = path.resolve(file)
+
+  try {
+    return fs.realpathSync.native(resolved)
+  } catch {
+    return resolved
+  }
+}
+
+const DESKTOP_ROOT = realpathOrResolve(fileURLToPath(new URL('..', import.meta.url)))
+
+/** Modules and symbols that make a file take part in the Classic vs Portal shell choice. */
+export const SHELL_BRANCH_MODULE = /(?:^|\/)(shell-policy|shell-presentation|shell-variant)(?:\.[cm]?[jt]sx?)?$/
+
+export const SHELL_BRANCH_SYMBOLS = new Set([
+  '$portalPreferred',
+  '$portalShell',
+  '$shellChoice',
+  '$shellForced',
+  'PORTAL_SHELL_RELEASE_ENABLED',
+  'rendersPortalShell',
+  'setPortalPreferred',
+  'usePortalShell'
+])
+
+// The stores that DEFINE the branches. Everything else that reads them is frozen
+// to the baseline list so Classic can shrink without new readers appearing.
+const DEFINING_SHELL_STORES = new Set([
+  'src/store/shell-policy.ts',
+  'src/store/shell-presentation.ts',
+  'src/store/shell-variant.ts'
+])
+
+const frozenBaseline = new Set(
+  JSON.parse(fs.readFileSync(new URL('../classic-shell-freeze-baseline.json', import.meta.url), 'utf8')).files
+)
+
+const relativeToDesktop = filename =>
+  path.relative(DESKTOP_ROOT, realpathOrResolve(filename)).split(path.sep).join('/')
+
+function referencesShellBranchModule(sourceNode) {
+  return typeof sourceNode?.value === 'string' && SHELL_BRANCH_MODULE.test(sourceNode.value)
+}
+
+function importsShellBranch(node) {
+  if (referencesShellBranchModule(node.source)) {
+    return true
+  }
+
+  return (node.specifiers ?? []).some(specifier => {
+    if (specifier.type === 'ImportSpecifier') {
+      const name = specifier.imported?.name ?? specifier.imported?.value
+      return SHELL_BRANCH_SYMBOLS.has(name)
+    }
+
+    if (specifier.type === 'ExportSpecifier') {
+      const local = specifier.local?.name ?? specifier.local?.value
+      const exported = specifier.exported?.name ?? specifier.exported?.value
+      return SHELL_BRANCH_SYMBOLS.has(local) || SHELL_BRANCH_SYMBOLS.has(exported)
+    }
+
+    return false
+  })
+}
+
+const noNewClassicShellBranch = {
+  meta: {
+    type: 'problem',
+    messages: {
+      frozen:
+        'New Classic vs Portal shell branches are frozen. Build for the single Portal shell; do not add new files to classic-shell-freeze-baseline.json.'
+    },
+    schema: []
+  },
+  create(context) {
+    const file = relativeToDesktop(context.filename)
+
+    if (DEFINING_SHELL_STORES.has(file) || frozenBaseline.has(file)) {
+      return {}
+    }
+
+    const checkModuleNode = node => {
+      if (importsShellBranch(node)) {
+        context.report({ node, messageId: 'frozen' })
+      }
+    }
+
+    return {
+      ImportDeclaration: checkModuleNode,
+      ExportNamedDeclaration(node) {
+        if (node.source) {
+          checkModuleNode(node)
+        }
+      },
+      ExportAllDeclaration: checkModuleNode,
+      ImportExpression(node) {
+        if (referencesShellBranchModule(node.source)) {
+          context.report({ node, messageId: 'frozen' })
+        }
+      }
+    }
+  }
+}
 
 const VISUAL_ARBITRARY =
   /^-?(text|leading|tracking|rounded(-[a-z]{1,2})?|bg|border(-[a-z]{1,2})?|ring|shadow|fill|stroke|outline|decoration)-\[(.+)\]$/
@@ -209,6 +319,7 @@ export default {
   rules: {
     'no-portal-arbitrary': noPortalArbitrary,
     'no-atom-mirrored-ref': noAtomMirroredRef,
-    'no-inline-render': noInlineRender
+    'no-inline-render': noInlineRender,
+    'no-new-classic-shell-branch': noNewClassicShellBranch
   }
 }

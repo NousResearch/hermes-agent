@@ -997,6 +997,18 @@ export function resolveOwnerNow(owner?: OwnerScope): ResolvedOwner {
  *  priority `profileScoped` gives explicit profiles (voice is user-driven). */
 const inFlightGetsByTransport = new WeakMap<object, Map<string, Promise<unknown>>>()
 
+/**
+ * Gateway-switch generation. store/gateway-switch bumps it through
+ * bumpGatewaySwitchEpoch() (this module never imports the store, so the edge is
+ * cycle-free): a GET that started against the outgoing gateway must not coalesce
+ * with one made after the switch, even for the same path.
+ */
+let gatewaySwitchEpoch = 0
+
+export function bumpGatewaySwitchEpoch(): void {
+  gatewaySwitchEpoch += 1
+}
+
 /** Hermes Cloud machines whose socket is open now, as the gateway store reports them: one that is
  *  answering is not woken by a request. */
 const answeringCloudMachines = new Set<string>()
@@ -1053,7 +1065,7 @@ function callApiCoalesced<T>(request: HermesApiRequest): Promise<T> {
     inFlightGetsByTransport.set(transport, inFlight)
   }
 
-  const key = `${resolved.connectionId ?? ''}\0${resolved.profile ?? ''}\0${resolved.passive ? '1' : '0'}\0${resolved.priority ?? ''}\0${resolved.path}`
+  const key = `${gatewaySwitchEpoch}\0${resolved.connectionId ?? ''}\0${resolved.profile ?? ''}\0${resolved.passive ? '1' : '0'}\0${resolved.priority ?? ''}\0${resolved.path}`
   const existing = inFlight.get(key)
 
   if (existing) {

@@ -32,6 +32,9 @@ EXEMPT_CI_JOBS: tuple[str, ...] = (
     "Windows E2E (real processes)",
     "Desktop core E2E (Linux, */*)",
     "Desktop install/update E2E (Linux, *)",
+    # Playwright/Chromium fixture layout lane (js-tests.yml): bounded by its own
+    # 15-minute job timeout, like the E2E lanes above.
+    "Desktop UI fixture layout checks",
 )
 
 

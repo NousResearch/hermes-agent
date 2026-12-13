@@ -3,7 +3,7 @@ import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { catalogProviderMatches } from '@/lib/model-options'
+import { catalogProviderMatches, compareCatalogProviders } from '@/lib/model-options'
 import { withCustomModels } from '@/store/custom-models'
 import type { ModelFamily } from '@/store/model-visibility'
 
@@ -271,7 +271,8 @@ export function usePickerProviders({
 }): readonly ModelOptionProvider[] {
   const resolved = useMemo(
     () =>
-      withCustomModels(
+      // Nous first, then alphabetical: the provider filter list and every group below follow it.
+      [...withCustomModels(
         providers?.filter(
           provider =>
             provider.slug.toLowerCase() !== 'moa' &&
@@ -281,7 +282,7 @@ export function usePickerProviders({
             (localModelsShown || provider.slug !== LOCAL_PROVIDER_SLUG)
         ) ?? [],
         customModels
-      ),
+      )].sort(compareCatalogProviders),
     [providers, localModelsShown, customModels]
   )
 

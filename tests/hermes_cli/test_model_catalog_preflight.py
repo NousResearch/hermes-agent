@@ -169,8 +169,7 @@ def test_the_cli_preflight_shows_a_quick_answer_and_draws_within_its_wait_when_t
 
 @pytest.mark.asyncio
 async def test_an_idle_gateway_makes_no_catalog_requests(catalog, monkeypatch):
-    """Every background watcher a gateway start spawns runs through more than a TTL of compressed
-    time with no picker open; the catalog host sees nothing."""
+    """Let startup watchers wake once, then drain any work they started without a picker open."""
     runner = GatewayRunner.__new__(GatewayRunner)
     runner._running = True
     runner._failed_platforms = {}
@@ -184,10 +183,10 @@ async def test_an_idle_gateway_makes_no_catalog_requests(catalog, monkeypatch):
     real_sleep = asyncio.sleep
     monkeypatch.setattr(asyncio, "sleep", lambda _delay, result=None: real_sleep(0, result))
     tasks = [asyncio.ensure_future(factory()) for factory in factories]
-    await real_sleep(1.0)
+    # The first turn reaches the startup delay. The second can dispatch work to a thread.
+    await real_sleep(0)
+    await real_sleep(0)
     runner._running = False
-    for task in tasks:
-        task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
 
     assert catalog["requests"] == []

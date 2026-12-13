@@ -1,7 +1,7 @@
 """GPT-Live voice chat mode: the full-duplex voice frontend that delegates to Hermes.
 
 ``voice.voice_chat_mode: gpt-live`` replaces the chained STT → turn → TTS loop with ONE
-full-duplex voice model (OpenAI ``gpt-live-1``) that owns the microphone and the speaker and
+full-duplex voice model (OpenAI ``gpt-live-1.1``) that owns the microphone and the speaker and
 delegates every real request to Hermes as its *client-delegation* backend. Hermes stays the
 agent: whatever model/provider the session has selected answers, with the full toolset.
 
@@ -52,10 +52,10 @@ from tools import tool_backend_helpers
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_LIVE_MODEL = "gpt-live-1"
+DEFAULT_LIVE_MODEL = "gpt-live-1.1"
 DEFAULT_LIVE_VOICE = "cedar"
 DEFAULT_LIVE_BASE_URL = "https://api.openai.com/v1"
-# Voices the vendor lists for gpt-live-1 (live-conversations guide) plus the realtime defaults it
+# Voices the vendor lists for GPT-Live (live-conversations guide) plus the realtime defaults it
 # accepts; free text stays allowed for custom voices.
 GPT_LIVE_VOICES = (
     "marin", "cedar", "quartz", "ripple", "vesper", "willow", "stone", "gleam", "meridian",
@@ -68,7 +68,9 @@ def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 
 
 # The ChatGPT sign-in's live model and voices (Codex's voice catalog; the API voices above are refused).
-CHATGPT_LIVE_MODEL = "gpt-live-1-codex"
+# The model is the one openai/codex sends (codex-rs/core/src/realtime_conversation.rs
+# DEFAULT_FRAMELESS_REALTIME_MODEL); Codex sends the same id on every plan.
+CHATGPT_LIVE_MODEL = "gpt-live-1.1-codex"
 CHATGPT_LIVE_VOICES = ("sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale")
 _CHATGPT_CALL_QUERY = "intent=quicksilver&architecture=avas"
 _SDP_ANSWER_LIMIT = 256 * 1024

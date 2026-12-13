@@ -420,6 +420,10 @@ def _register_lazy_from_cache(new_servers: dict[str, dict]) -> tuple[dict[str, d
     for name, cfg in new_servers.items():
         if not _resolve_server_lazy(name, cfg):
             continue
+        if cfg.get("integrity") not in (None, False):
+            # The schema cache stores a lossy tool view (no outputSchema/title), so it cannot be pin-verified:
+            # integrity-gated servers always connect live and verify the real tools/list response.
+            continue
         entry = get_cached_entry(name, config_fingerprint(cfg))
         if not entry:
             continue

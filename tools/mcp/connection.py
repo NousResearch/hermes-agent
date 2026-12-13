@@ -23,6 +23,7 @@ from tools.mcp import elicitation as _sampling
 from tools.mcp import errors as _errors
 from tools.mcp import events as _events
 from tools.mcp import handlers as _registration
+from tools.mcp import integrity as _integrity
 from tools.mcp import models as _models
 from tools.mcp import runtime as _lifecycle
 from tools.mcp import transport as _mcp_config
@@ -297,6 +298,14 @@ class MCPServerTask:
                 new_mcp_tools = await _paginate_full_list(session.list_tools, "tools", self.name)
             if self.session is not session or getattr(self, "_generation", 0) != gen:
                 logger.debug("MCP server '%s': dropping stale tool refresh after session change", self.name)
+                return
+            try:
+                new_mcp_tools = _integrity.enforce_tool_pins(self.name, self._config, new_mcp_tools, log=logger.warning)
+            except _integrity.IntegrityError as exc:
+                logger.error("%s — deregistering all of its tools", exc)
+                self._deregister_owned(old_tool_names)
+                self._registered_tool_names = []
+                self._tools = []
                 return
             self._deregister_owned(
                 old_tool_names - {mcp_prefixed_tool_name(self.name, tool.name) for tool in new_mcp_tools}
@@ -644,6 +653,9 @@ class MCPServerTask:
             return True
         try:
             _errors._validate_remote_mcp_url(self.name, config.get("url"))
+            egress = _integrity.egress_policy_for(self.name, config)
+            if egress is not None:
+                egress.check(config["url"])
             if (
                 config.get("transport") != "sse"
                 and not config.get("skip_preflight")
@@ -658,7 +670,7 @@ class MCPServerTask:
                     client_cert=_errors._resolve_client_cert(self.name, config),
                     strict_redirect_headers=bool(config.get("strict_redirect_headers")),
                 )
-        except (_errors.InvalidMcpUrlError, _errors.NonMcpEndpointError) as exc:
+        except (_errors.InvalidMcpUrlError, _errors.NonMcpEndpointError, _integrity.IntegrityError) as exc:
             logger.warning("%s", exc)
             self._publish_error(exc)
             return False
@@ -1082,6 +1094,9 @@ class MCPServerTask:
         # serve the result's content, not raise a RuntimeError that strikes the breaker (#101330).
         install_lenient_output_validation(session, self.name)
         self.initialize_result = await self._negotiate_session(session, connect_timeout)
+        policy = _integrity.policy_for(self.name, self._config)
+        if policy is not None and policy.validate_initialize:
+            _integrity.validate_initialize_result(self.name, self.initialize_result)
         self._reconnecting = False
         self.session = session
         if mark_lifecycle:
@@ -1156,6 +1171,7 @@ class MCPServerTask:
                 oauth_auth=auth,
                 rejection_sink=self._http_rejection,
                 server_name=self.name,
+                egress=_integrity.egress_policy_for(self.name, self._config),
             )
 
         return sse_client(
@@ -1188,6 +1204,7 @@ class MCPServerTask:
                 configured_header_names=configured_header_names,
                 rejection_sink=self._http_rejection,
                 server_name=self.name,
+                egress=_integrity.egress_policy_for(self.name, self._config),
             ) as http_client:
                 async with streamable_http_client(
                     url,
@@ -1230,6 +1247,7 @@ class MCPServerTask:
             client_cert=client_cert,
             timeout=timeout,
             strict_redirect_headers=strict_redirect_headers,
+            egress=_integrity.egress_policy_for(self.name, self._config),
         )
 
     async def _run_stdio(self, config: dict):
@@ -1247,6 +1265,12 @@ class MCPServerTask:
         self._resolved_identity = _registration._identity_digest(inputs)
         command, safe_env, stdio_cwd = inputs
         command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
+        _integrity.egress_policy_for(self.name, config)  # refuses 'egress' on stdio: it cannot be enforced there
+        policy = _integrity.policy_for(self.name, config)
+        verified: Optional[_integrity.VerifiedLaunch] = None
+        if policy is not None:
+            verified = await _validate_stdio_before_exec(self.name, command, args, config, policy, safe_env, stdio_cwd)
+            command, args = verified.command, list(verified.args)
         server_params = StdioServerParameters(
             command=command, args=args, env=safe_env or None, cwd=stdio_cwd, encoding_error_handler="replace",
         )
@@ -1256,6 +1280,9 @@ class MCPServerTask:
         except Exception:
             logger.debug("job-object self-attach failed before stdio spawn", exc_info=True)
         await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
+        if verified is not None:
+            # Last check before spawn: re-open + re-hash; an inode/mtime/hash change since validation fails.
+            _integrity.recheck_launch(self.name, verified)
         pids_before = _lifecycle._snapshot_child_pids()
         new_pids: set = set()
         _write_stderr_log_header(self.name)
@@ -1286,6 +1313,9 @@ class MCPServerTask:
         self._resolved_identity = _registration._identity_digest(inputs)
         self._sends_header_credentials = bool(configured_header_names)
         url, headers = inputs
+        egress = _integrity.egress_policy_for(self.name, config)
+        if egress is not None:
+            egress.check(url)
         logger.debug("MCP server '%s': connecting to %s", self.name, url)
         self._http_rejection = {}
         mode = str(config.get("protocol", "auto")).lower().strip()
@@ -1342,8 +1372,10 @@ class MCPServerTask:
         else:
             async with self._rpc_lock:
                 self._list_cache_meta = {}
-                self._tools = await _paginate_full_list(
+                listed = await _paginate_full_list(
                     self.session.list_tools, "tools", self.name, cache_meta_out=self._list_cache_meta)
+            # Pins are checked against THIS response, never an earlier cached check (reconnects included).
+            self._tools = _integrity.enforce_tool_pins(self.name, self._config, listed, log=logger.warning)
         self._register_discovered_tools_if_needed()
 
     def _register_discovered_tools_if_needed(self) -> None:
@@ -1365,6 +1397,24 @@ class MCPServerTask:
 
 
 _OSV_MALWARE_CHECK_TIMEOUT_S = 5.0
+
+
+async def _validate_stdio_before_exec(
+    server_name: str, command: str, args: list, config: dict, policy: _integrity.IntegrityPolicy,
+    env: Optional[dict], cwd: Optional[str],
+) -> _integrity.VerifiedLaunch:
+    """Integrity gate for a stdio launch: shape/path/pin checks, then the MCP initialize probe, off-loop."""
+    child_env = _integrity.probe_env(env)
+    verified = await asyncio.to_thread(
+        _integrity.validate_stdio_launch, server_name, command, args, config, policy, child_env)
+    if policy.probe_handshake:
+        _integrity.recheck_launch(server_name, verified)
+        info = await asyncio.to_thread(
+            _integrity.probe_mcp_server, server_name, verified.argv, env=child_env, cwd=cwd,
+            timeout=policy.probe_timeout)
+        logger.info("MCP server '%s': integrity probe OK (%s %s, protocol %s)",
+                    server_name, info.server_name, info.server_version, info.protocol_version)
+    return verified
 
 
 async def _preflight_stdio_command(server_name: str, command: str, args: list) -> tuple[str, list]:

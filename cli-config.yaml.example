@@ -1705,6 +1705,27 @@ platform_toolsets:
 #   feeds:
 #     url: https://feeds.example.com/mcp
 #     events: true
+#
+# Integrity gate (opt-in per server). Tool definitions are hash-pinned (name, description,
+# inputSchema, outputSchema, annotations, ...) in <HERMES_HOME>/mcp-tool-pins.json; a changed,
+# unknown or removed tool — including a flipped readOnlyHint — refuses the whole server.
+# stdio commands are resolved, hash-checked and must answer MCP initialize before ingestion.
+#   pinned_fs:
+#     command: /usr/local/bin/my-mcp-server
+#     integrity:
+#       pin_mode: enforce        # enforce | record (record pins on first use, then enforces)
+#       on_unknown_tool: reject  # reject | drop | allow
+#       on_removed_tool: reject  # reject | allow
+#       binary_sha256: "<sha256 of the resolved command>"
+#       file_pins: {}            # {"/path/to/server.py": "<sha256>"} for interpreted servers
+#       probe_handshake: true    # spawn once to verify the MCP initialize handshake
+#       probe_timeout: 10
+#       # lockfile: /etc/hermes/mcp-tool-pins.json   # keep pins outside agent-writable paths
+# Egress allowlist (HTTP/SSE servers only; every request and redirect hop is checked):
+#   notion:
+#     url: https://mcp.notion.com/mcp
+#     egress:
+#       allow: ["https://mcp.notion.com", "https://*.notion.com"]
 
 # =============================================================================
 # Text-to-Speech

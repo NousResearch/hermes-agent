@@ -309,11 +309,13 @@ def _mcp_call_failed_message(exc: BaseException) -> str:
 def _classify_mcp_failure(exc: BaseException) -> str:
     """``'permanent'`` (``run()`` parks instead of burning the retry ladder: auth 401/403,
     HTTP credentials rejected, NonMcpEndpointError, InvalidMcpUrlError, missing stdio command, native
-    addon built for another Node) or ``'transient'`` (backoff retry)."""
+    addon built for another Node, an integrity-gate refusal) or ``'transient'`` (backoff retry)."""
+    from tools.mcp.integrity import IntegrityError  # health: allow PLC0415 -- integrity gate is opt-in per server
+
     root = _unwrap_exception_group(exc)
     permanent = (_is_auth_error(root)
                  or isinstance(root, (NonMcpEndpointError, McpCredentialsRejectedError, InvalidMcpUrlError,
-                                      FileNotFoundError, NodeAbiMismatchError))
+                                      FileNotFoundError, NodeAbiMismatchError, IntegrityError))
                  or (isinstance(root, OSError) and getattr(root, "errno", None) == errno.ENOENT)
                  or getattr(getattr(root, "response", None), "status_code", None) in (401, 403))
     return "permanent" if permanent else "transient"

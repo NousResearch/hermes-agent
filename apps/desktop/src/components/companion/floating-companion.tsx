@@ -125,6 +125,7 @@ export function FloatingCompanion() {
     // open chat's agent, and a saved event outlives window-agent switches. The
     // pull below asks the shown agent; an unchanged revision still
     // short-circuits there via hasCompanionSpriteForMeta + mergeCompanionInfoMeta.
+    // health: allow CC -- over target on main as the pet unit; this is the same code renamed
     const pull = async () => {
       try {
         if (active) {

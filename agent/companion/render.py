@@ -172,7 +172,7 @@ class CompanionRenderer:
             if self.mode in _ENCODERS:
                 return _ENCODERS[self.mode](frame)
             return encode_unicode(frame, target_cols=self.unicode_cols)
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
             logger.debug("companion frame encode failed (mode=%s): %s", self.mode, exc)
             return ""
 

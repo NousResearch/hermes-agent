@@ -153,7 +153,7 @@ def install_companion(slug: str, *, force: bool = False, timeout: float = _DOWNL
     if entry.companion_json_url and _is_companiondex_host(entry.companion_json_url):
         try:
             meta = data if isinstance(data := _http_get(entry.companion_json_url, timeout).json(), dict) else {}
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
             logger.debug("companion.json fetch failed for %s: %s", slug, exc)
     meta = meta or {"id": slug, "displayName": entry.display_name, "description": ""}
     meta["spritesheetPath"] = sprite_path.name  # key order matters: companion.json is written verbatim

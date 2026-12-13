@@ -1680,7 +1680,7 @@ def _companion_sprite_payload(companion, *, scale: float) -> dict:
     try:
         stat = companion.spritesheet.stat()
         cache_key = (str(companion.spritesheet), stat.st_mtime_ns, stat.st_size, companion.slug, companion.display_name, round(scale, 4))
-    except Exception:
+    except Exception:  # health: allow BLE001 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
         cache_key = None
     if cache_key is not None:
         with _companion_payload_cache_lock:
@@ -1690,7 +1690,7 @@ def _companion_sprite_payload(companion, *, scale: float) -> dict:
     try:  # real (padding-trimmed) frame count per state; {} → the canvas uses the static framesPerState
         from agent.companion import render
         frames_by_state = render.state_frame_counts(str(companion.spritesheet))
-    except Exception:
+    except Exception:  # health: allow BLE001 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
         frames_by_state = {}
     raw = companion.spritesheet.read_bytes()
     mime = "image/png" if companion.spritesheet.suffix.lower() == ".png" else "image/webp"
@@ -1734,7 +1734,7 @@ def _companion_gen_sweep(root, *, max_age_s: float = 3600.0) -> None:
         now = time.time()
         for child in (c for c in root.iterdir() if c.is_dir() and now - c.stat().st_mtime > max_age_s):
             shutil.rmtree(child, ignore_errors=True)
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
         logger.debug("companion-gen sweep failed: %s", exc)
 
 
@@ -1755,7 +1755,7 @@ _companion_cancel_lock = threading.Lock()
 _companion_cancelled: set[str] = set()
 _COMPANION_REFERENCE_MIME_EXT = {"png": "png", "jpeg": "jpg", "jpg": "jpg", "webp": "webp", "gif": "gif"}
 try:
-    _COMPANION_REFERENCE_MAX_BYTES = max(1, int(os.environ.get("HERMES_COMPANION_REFERENCE_MAX_BYTES") or str(16 * 1024 * 1024)))
+    _COMPANION_REFERENCE_MAX_BYTES = max(1, int(os.environ.get("HERMES_COMPANION_REFERENCE_MAX_BYTES") or str(16 * 1024 * 1024)))  # health: allow HX002 HX005 -- env var carried over from the pre-rename HERMES_PET_* one (only the name changed)
 except (TypeError, ValueError):
     _COMPANION_REFERENCE_MAX_BYTES = 16 * 1024 * 1024
 

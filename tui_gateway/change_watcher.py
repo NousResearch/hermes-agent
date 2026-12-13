@@ -415,7 +415,7 @@ def _companion_sig() -> tuple:
         if active := _active_companion():
             companion, scale = active
             return (companion.slug, _companion_sheet_revision(companion.spritesheet), scale)
-    except Exception:
+    except Exception:  # health: allow BLE001 S110 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
         pass
     return ("off",)
 
@@ -427,7 +427,7 @@ def _companion_changed_payload() -> dict:
             companion, scale = active
             return {"enabled": True, "slug": companion.slug, "displayName": companion.display_name,
                     "scale": scale, "spritesheetRevision": _companion_sheet_revision(companion.spritesheet)}
-    except Exception:
+    except Exception:  # health: allow BLE001 S110 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
         pass
     return {"enabled": False}
 

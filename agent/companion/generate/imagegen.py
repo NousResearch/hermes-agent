@@ -99,7 +99,7 @@ def resolve_provider(*, require_references: bool = True, prefer: str | None = No
     _discover()
     from agent.image_gen_registry import get_active_provider
 
-    forced = os.environ.get("HERMES_COMPANION_IMAGE_PROVIDER", "").strip().lower()
+    forced = os.environ.get("HERMES_COMPANION_IMAGE_PROVIDER", "").strip().lower()  # health: allow HX002 -- env var carried over from the pre-rename HERMES_PET_* one (only the name changed)
     for name in (forced, prefer):
         if name in _REF_CAPABLE and (sprite := _candidate(name)) is not None:
             return sprite

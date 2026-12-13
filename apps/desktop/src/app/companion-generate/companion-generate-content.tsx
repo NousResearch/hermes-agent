@@ -49,6 +49,7 @@ import { readReferenceImage } from './lib/read-reference-image'
 
 // The generate → hatch → adopt controller. A thin view over the `companion-generate`
 // store; the store owns the steps and persists inputs across close/reopen.
+// health: allow CC -- over target on main as the pet unit; this is the same code renamed
 export function CompanionGenerateContent() {
   const { t } = useI18n()
   const copy = t.commandCenter.generateCompanion

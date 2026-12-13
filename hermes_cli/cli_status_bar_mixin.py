@@ -761,7 +761,7 @@ class CLIStatusBarMixin:
                     self._companion_kitty_image_id = companion_render.kitty_image_id(companion.slug)
                     self._companion_frame_idx = 0
                 self._companion_enabled = True
-        except Exception:
+        except Exception:  # health: allow BLE001 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
             with self._companion_lock:
                 self._companion_clear_runtime()
 
@@ -788,7 +788,7 @@ class CLIStatusBarMixin:
         try:
             store = getattr(self.agent, "_todo_store", None)
             done = todos_all_done(store.read()) if store else False
-        except Exception:
+        except Exception:  # health: allow BLE001 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
             done = False
         self._companion_flash("jump" if done else "wave")
 
@@ -825,7 +825,7 @@ class CLIStatusBarMixin:
         try:
             count = renderer.frame_count(state) or 1
             grids = [renderer.cells(state, i, cols=self._companion_cols) for i in range(count)]
-        except Exception:
+        except Exception:  # health: allow BLE001 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
             grids = []
         self._companion_frames_cache[state] = grids
         return grids
@@ -843,7 +843,7 @@ class CLIStatusBarMixin:
         try:
             # PNG encoding outside _companion_lock: first visit of a state must not stall the prompt.
             payload = renderer.kitty_payload(state, image_id=image_id)
-        except Exception:
+        except Exception:  # health: allow BLE001 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
             payload = None
         if payload is not None:
             payload = {**payload, "image_id": image_id}
@@ -970,7 +970,7 @@ class CLIStatusBarMixin:
                     if getattr(exc, "errno", None) == errno.EIO:
                         self._mark_terminal_io_broken("companion_anim")
                         break
-                except Exception:
+                except Exception:  # health: allow BLE001 S110 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
                     pass
 
     def _companion_start_anim(self) -> None:

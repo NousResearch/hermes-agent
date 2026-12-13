@@ -164,7 +164,7 @@ def _companion_display_cfg() -> dict:
         cfg = load_config()
         display = cfg.get("display", {}) if isinstance(cfg.get("display"), dict) else {}
         return display.get("companion", {}) if isinstance(display.get("companion"), dict) else {}
-    except Exception:
+    except Exception:  # health: allow BLE001 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
         return {}
 
 
@@ -1518,7 +1518,7 @@ def _companion_config_followup(what: str, fn, *args) -> None:
     """Best-effort ``hermes_cli.companions`` active-slug update after a store op that already succeeded."""
     try:
         fn(*args)
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- blind catch carried over unchanged from the pre-rename pet code (upstream debt, only the unit name changed)
         logger.debug("%s config update failed: %s", what, exc)
 
 

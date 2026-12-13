@@ -1,7 +1,7 @@
 name: all-chats
 title: All Chats
 repo: https://github.com/werguit/hermes-all-chats
-sha: "449688eb056f97dcdbced4dda40dbebd302d61e2"
+sha: "5b07d6634316abc9482ad0b1846d3a021797db03"
 description: >-
   Flat, cross-agent chat list for the Hermes Desktop redesign: every chat from
   every profile in one list ordered by last activity, with search, day dividers
@@ -14,7 +14,8 @@ version: "1.0.0"
 docs_url: https://github.com/werguit/hermes-all-chats#readme
 readme: true
 screenshots:
-  - https://raw.githubusercontent.com/werguit/hermes-all-chats/449688eb056f97dcdbced4dda40dbebd302d61e2/docs/screenshot.png
+  - https://raw.githubusercontent.com/werguit/hermes-all-chats/5b07d6634316abc9482ad0b1846d3a021797db03/docs/screenshot.png
+  - https://raw.githubusercontent.com/werguit/hermes-all-chats/5b07d6634316abc9482ad0b1846d3a021797db03/docs/screenshot-ru.png
 platforms: []
 known_issues:
   - The SDK page is ordered by creation date; an agent with more than 500 chats can hide an old-but-recently-active chat (the page warns).

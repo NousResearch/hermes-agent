@@ -354,3 +354,55 @@ def test_moved_lock_releases_old_lock_when_new_lock_times_out(install):
                 os.close(probe)
     finally:
         os.close(fd)
+
+
+@pytest.mark.platforms("any")
+def test_root_lease_preserves_install_owner_for_lease_dirs_and_file(tmp_path, monkeypatch):
+    """When root (euid 0) leases a non-root generation, created lease dirs and file keep its owner."""
+    from types import SimpleNamespace
+    import hermes_cli.runtime_state as runtime_state
+
+    state = tmp_path / "installs" / "aaaa"
+    generation = _generation(state, "environments", "gen")
+    leases = state / "leases" / "environments" / "gen"
+
+    monkeypatch.setattr(runtime_state.os, "geteuid", lambda: 0, raising=False)
+    chowned: list[tuple[Path, int, int, bool]] = []
+    fchowned: list[tuple[int, int, int]] = []
+
+    def fake_chown(path, uid, gid, *, follow_symlinks=True):
+        chowned.append((Path(path), uid, gid, follow_symlinks))
+
+    def fake_fchown(fd, uid, gid):
+        fchowned.append((fd, uid, gid))
+
+    monkeypatch.setattr(runtime_state.os, "chown", fake_chown, raising=False)
+    monkeypatch.setattr(runtime_state.os, "fchown", fake_fchown, raising=False)
+
+    orig_stat = Path.stat
+    orig_lstat = Path.lstat
+
+    def fake_stat(self, *args, **kwargs):
+        if self == generation:
+            return SimpleNamespace(st_uid=10000, st_gid=10000)
+        return orig_stat(self, *args, **kwargs)
+
+    def fake_lstat(self, *args, **kwargs):
+        if self in (state / "leases", state / "leases" / "environments", leases):
+            return SimpleNamespace(st_uid=0, st_gid=0)
+        return orig_lstat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+
+    release = lease_directory(generation)
+    try:
+        assert chowned == [
+            (state / "leases", 10000, 10000, False),
+            (state / "leases" / "environments", 10000, 10000, False),
+            (leases, 10000, 10000, False),
+        ]
+        assert len(fchowned) == 1
+        assert fchowned[0][1:] == (10000, 10000)
+    finally:
+        release()

@@ -171,16 +171,49 @@ def lease_dirs(generation: Path) -> list[Path]:
     return [old]
 
 
+def _ensure_lease_dir(leases: Path, generation: Path) -> tuple[int, int] | None:
+    """Create *leases* and preserve *generation*'s non-root ownership when running as root.
+
+    On Docker/POSIX, a root ``docker exec ... hermes`` invocation would otherwise leave
+    ``leases/environments/<generation>/`` owned by ``root:root`` (0755), locking out
+    the unprivileged service user (e.g. ``hermes``) on subsequent restarts.
+    """
+    owner: tuple[int, int] | None = None
+    is_root = hasattr(os, "geteuid") and hasattr(os, "chown") and os.geteuid() == 0
+    if is_root:
+        with suppress(OSError):
+            st = generation.stat()
+            if st.st_uid != 0:
+                owner = (st.st_uid, st.st_gid)
+
+    anchor = generation.parent.parent if leases.is_relative_to(generation.parent.parent) else generation
+    if owner is None or not leases.is_relative_to(anchor) or leases == anchor:
+        leases.mkdir(parents=True, exist_ok=True)
+        return owner
+
+    current = anchor
+    for part in leases.relative_to(anchor).parts:
+        current = current / part
+        current.mkdir(exist_ok=True)
+        with suppress(OSError):
+            if not current.is_symlink() and current.lstat().st_uid == 0:
+                os.chown(current, owner[0], owner[1], follow_symlinks=False)
+    return owner
+
+
 def lease_directory(generation: Path) -> Callable[[], None]:
     """Pin a lease-managed generation directory for this process's lifetime."""
     if not (generation / ".lease-managed").is_file():
         return lambda: None  # Generations produced before leases stay conservatively retained.
     leases = lease_dirs(generation)[0]
-    leases.mkdir(parents=True, exist_ok=True)
+    owner = _ensure_lease_dir(leases, generation)
     _prune_unlocked_leases(leases)
     while True:
         lease = leases / uuid.uuid4().hex
         fd = os.open(lease, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        if owner is not None and hasattr(os, "fchown"):
+            with suppress(OSError):
+                os.fchown(fd, owner[0], owner[1])
         try:
             _lock(fd, wait=True)
         except BaseException:

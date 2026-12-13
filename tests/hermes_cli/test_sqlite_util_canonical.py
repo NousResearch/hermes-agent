@@ -132,6 +132,7 @@ def test_plugin_db_wal_goes_through_the_shared_fallback(monkeypatch, tmp_path):
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.requires_wal
 def test_run_idempotency_store_tightens_remaining_sidecars_when_wal_chmod_fails(monkeypatch, tmp_path, request):
     """Per-file best-effort chmod: an EPERM on -wal must not abort store setup or skip -shm."""
     import os

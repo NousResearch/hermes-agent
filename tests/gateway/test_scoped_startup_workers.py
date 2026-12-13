@@ -1,7 +1,6 @@
 """Startup discovery must retain per-profile context under bounded fan-out."""
 import asyncio
 import threading
-import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -35,7 +34,6 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
                     if active == 4:
                         gate.set()
                 gate.wait(2)
-                time.sleep(0.01)
                 with lock:
                     active -= 1
                     seen.append((home.name, (get_hermes_home() / "marker").read_text()))

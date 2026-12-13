@@ -98,48 +98,62 @@ export function modelOptionsParams(sessionId: string | null, refresh = false): M
   return params
 }
 
-/** While mounted, re-reads `model.options` on every `model_catalog.changed` and hands the reply to
- *  `apply`; a failed re-read keeps the list already on screen. Only the newest request's reply is
- *  applied. The returned `supersede` drops every reply still in flight: call it after changing the
- *  list locally (a saved key, a disconnect), since a reply begun earlier would undo that change. */
+/** Keep the list dirty until a read completes on a list stage. A key save or disconnect
+ *  supersedes older replies so they cannot undo a local provider change. */
 export function useCatalogChanges(
   gw: GatewayClient,
   sessionId: string | null,
-  apply: (next: ModelOptionsResult) => void
+  apply: (next: ModelOptionsResult) => void,
+  blocked = false
 ): () => void {
   const onReply = useEffectEvent(apply)
   const generation = useRef(0)
+  const dirty = useRef(false)
+  const supersede = useCallback(() => {
+    generation.current++
+  }, [])
 
   useEffect(() => {
-    const replies = generation
-
-    const onEvent = (ev: AnyGatewayEvent) => {
-      if (ev.type !== 'model_catalog.changed') {
+    const refresh = () => {
+      if (blocked) {
         return
       }
 
-      const asked = ++replies.current
-
-      gw.request<ModelOptionsResult>('model.options', modelOptionsParams(sessionId))
+      const asked = ++generation.current
+      void gw
+        .request<ModelOptionsResult>('model.options', modelOptionsParams(sessionId))
+        .catch(() => null)
         .then(raw => {
+          if (asked !== generation.current) {
+            return
+          }
+
+          dirty.current = false
           const r = asRpcResult<ModelOptionsResult>(raw)
 
-          if (r && asked === replies.current) {
+          if (r) {
             onReply(r)
           }
         })
-        .catch(() => undefined)
+    }
+
+    const onEvent = (ev: AnyGatewayEvent) => {
+      if (ev.type === 'model_catalog.changed') {
+        dirty.current = true
+        refresh()
+      }
     }
 
     gw.on('event', onEvent)
+    if (dirty.current) {
+      refresh()
+    }
 
     return () => {
-      replies.current++
+      supersede()
       gw.off('event', onEvent)
     }
-  }, [gw, sessionId])
+  }, [blocked, gw, sessionId, supersede])
 
-  return useCallback(() => {
-    generation.current++
-  }, [])
+  return supersede
 }

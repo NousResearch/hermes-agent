@@ -1,17 +1,18 @@
-import { EventEmitter } from 'events'
 import { PassThrough } from 'stream'
 
 import { renderSync } from '@hermes/ink'
 import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared/gateway-events'
 import React from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
+import { ModelPicker } from '../components/modelPicker.js'
 import {
   providerIndexAfterClearingFilter,
   reanchorCursor,
   useCatalogChanges
 } from '../components/modelPickerCatalog.js'
-import type { GatewayClient } from '../gatewayClient.js'
+import { GatewayClient } from '../gatewayClient.js'
+import { DEFAULT_THEME } from '../theme.js'
 
 const provider = (slug: string, name = slug, models: string[] = []): ModelOptionProvider => ({ models, name, slug })
 
@@ -84,28 +85,67 @@ describe('ModelPicker list replaced while open', () => {
 })
 
 describe('ModelPicker catalog re-reads', () => {
+  function mount(element: React.ReactElement) {
+    const stream = () => Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 })
+    const stdin = Object.assign(stream(), { isTTY: true, ref: vi.fn(), setRawMode: vi.fn(), unref: vi.fn() })
+    const stdout = stream()
+    const frames: string[] = []
+    stdout.on('data', chunk => frames.push(chunk.toString()))
+    const ink = renderSync(element, {
+      patchConsole: false,
+      stderr: stream() as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stdout: stdout as unknown as NodeJS.WriteStream
+    })
+
+    return { frames, ink }
+  }
+
+  it('shows the updated rows when the catalog changes before the opening reply', async () => {
+    const gw = new GatewayClient()
+    const request = vi
+      .spyOn(gw, 'request')
+      .mockImplementationOnce(async () => {
+        await new Promise(resolve => setImmediate(resolve))
+
+        return { providers: [provider('old-provider')] }
+      })
+      .mockResolvedValue({ providers: [provider('new-provider')] })
+    const { frames, ink } = mount(
+      React.createElement(ModelPicker, {
+        gw,
+        onCancel: vi.fn(),
+        onSelect: vi.fn(),
+        sessionId: null,
+        t: DEFAULT_THEME
+      })
+    )
+
+    try {
+      gw.emit('event', { type: 'model_catalog.changed', payload: {} })
+      gw.emit('event', { type: 'model_catalog.changed', payload: {} })
+      await vi.waitFor(() => expect(frames.join('')).toContain('new-provider'))
+      expect(request).toHaveBeenCalledTimes(2)
+    } finally {
+      ink.unmount()
+      ink.cleanup()
+    }
+  })
+
   it('drops a reply that started before the list was changed locally', async () => {
-    const gw = new EventEmitter()
+    const gw = new GatewayClient()
     const replies: ((r: ModelOptionsResult) => void)[] = []
-    Object.assign(gw, { request: () => new Promise<ModelOptionsResult>(resolve => replies.push(resolve)) })
+    vi.spyOn(gw, 'request').mockImplementation(() => new Promise<ModelOptionsResult>(resolve => replies.push(resolve)))
     const applied: string[][] = []
     let supersede = () => {}
 
     const Harness = () => {
-      supersede = useCatalogChanges(gw as unknown as GatewayClient, null, r =>
-        applied.push((r.providers ?? []).map(p => p.slug))
-      )
+      supersede = useCatalogChanges(gw, null, r => applied.push((r.providers ?? []).map(p => p.slug)))
 
       return null
     }
 
-    const stream = () => Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 })
-    const ink = renderSync(React.createElement(Harness), {
-      patchConsole: false,
-      stderr: stream() as unknown as NodeJS.WriteStream,
-      stdin: stream() as unknown as NodeJS.ReadStream,
-      stdout: stream() as unknown as NodeJS.WriteStream
-    })
+    const { ink } = mount(React.createElement(Harness))
     const changed = async (providers: ModelOptionProvider[]) => {
       gw.emit('event', { type: 'model_catalog.changed', payload: {} })
       replies.shift()?.({ providers })
@@ -118,6 +158,7 @@ describe('ModelPicker catalog re-reads', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
     await changed([provider('after-save')])
     ink.unmount()
+    ink.cleanup()
 
     expect(applied).toEqual([['after-save']])
   })

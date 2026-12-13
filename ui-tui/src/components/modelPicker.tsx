@@ -143,8 +143,14 @@ export function ModelPicker({
     (allowPersistGlobal ? M.persist.toggleHint : M.persist.onlySuffix)
 
   useEffect(() => {
+    let active = true
+    setLoading(true)
     gw.request<ModelOptionsResult>('model.options', modelOptionsParams(sessionId, initialRefresh))
       .then(raw => {
+        if (!active) {
+          return
+        }
+
         const r = asRpcResult<ModelOptionsResult>(raw)
 
         if (!r) {
@@ -169,9 +175,15 @@ export function ModelPicker({
         setLoading(false)
       })
       .catch((e: unknown) => {
-        setErr(rpcErrorMessage(e))
-        setLoading(false)
+        if (active) {
+          setErr(rpcErrorMessage(e))
+          setLoading(false)
+        }
       })
+
+    return () => {
+      active = false
+    }
   }, [gw, initialRefresh, sessionId])
 
   const providerRows = useMemo(() => pickerProviderRows(providers), [providers])
@@ -191,7 +203,7 @@ export function ModelPicker({
   // A list replaced while the picker is open keeps the cursor on the same provider and model id.
   // The key and disconnect stages own their provider row and keep the list they started with.
   const applyCatalogChange = (next: ModelOptionsResult) => {
-    if (loading || keySaving || stage === 'key' || stage === 'disconnect' || !next.providers) {
+    if (!next.providers) {
       return
     }
 
@@ -202,6 +214,7 @@ export function ModelPicker({
       stage
     })
 
+    setErr('')
     setProviders(next.providers)
     setCurrentModel(String(next.model ?? ''))
 
@@ -222,7 +235,8 @@ export function ModelPicker({
     setModelIdx(at.modelIdx)
   }
 
-  const supersedeCatalogReplies = useCatalogChanges(gw, sessionId, applyCatalogChange)
+  const listStage = stage === 'provider' || stage === 'model' || stage === 'reasoning'
+  const supersedeCatalogReplies = useCatalogChanges(gw, sessionId, applyCatalogChange, loading || keySaving || !listStage)
 
   // Keep the active selection within the (possibly filtered) list bounds.
   useEffect(() => {
@@ -280,7 +294,6 @@ export function ModelPicker({
 
   // On the list stages we capture printable keys (including 'q') into the
   // filter, so the shared overlay q/Esc handler must yield to our own handler.
-  const listStage = stage === 'provider' || stage === 'model' || stage === 'reasoning'
   useOverlayKeys({ disabled: listStage, onBack: back, onClose: onCancel })
 
   // health: allow CC -- usage-window plans: the cursor starts on the current model inside its section; this key handler was over target on main

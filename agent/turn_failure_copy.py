@@ -9,6 +9,7 @@ trailing "Provider said:" / "Details:" line.
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
@@ -565,14 +566,19 @@ def login_command_line(argv: list[str], env: Optional[dict] = None, *, windows: 
 
 
 def powershell_command_line(argv: list[str], env: Optional[dict] = None) -> str:
-    """``argv`` as one PowerShell line: ``$env:NAME="value"; & <exe> args`` (``&`` runs a quoted path)."""
-    import subprocess
+    """``argv`` as one PowerShell line: ``$env:NAME='value'; & '<exe>' args`` (``&`` runs a quoted path).
 
-    def _quoted(value: object) -> str:
-        return '"' + "".join("`" + ch if ch in '`"$' else ch for ch in str(value)) + '"'
+    Single-quoted literals, because PowerShell expands ``$`` and backticks inside double quotes, so a
+    ``C:\\Users\\Jane $Dev`` path would otherwise run a different path."""
+    def _literal(value: object) -> str:
+        return "'" + str(value).replace("'", "''") + "'"
 
-    assignments = "".join(f"$env:{name}={_quoted(value)}; " for name, value in (env or {}).items())
-    return f"{assignments}& {subprocess.list2cmdline(argv)}"
+    def _arg(value: object) -> str:
+        text = str(value)
+        return text if re.fullmatch(r"[\w\-./:\\=@]+", text) else _literal(text)
+
+    assignments = "".join(f"$env:{name}={_literal(value)}; " for name, value in (env or {}).items())
+    return f"{assignments}& {' '.join([_literal(argv[0]), *map(_arg, argv[1:])])}"
 
 
 def external_cli_relogin_command(slug: str) -> str:

@@ -286,8 +286,11 @@ def test_sign_in_line_keeps_the_login_env_on_every_platform():
     exe = r"C:\Users\Jane Doe\.local\bin\claude.exe"
     env = {"CLAUDE_CONFIG_DIR": r"C:\Users\Jane Doe\.claude-work"}
     assert login_command_line([exe, "auth", "login"], env, windows=True) == (
-        r'$env:CLAUDE_CONFIG_DIR="C:\Users\Jane Doe\.claude-work"; & "C:\Users\Jane Doe\.local\bin\claude.exe" auth login')
-    assert powershell_command_line([exe, "auth", "login"]) == r'& "C:\Users\Jane Doe\.local\bin\claude.exe" auth login'
+        r"$env:CLAUDE_CONFIG_DIR='C:\Users\Jane Doe\.claude-work'; & 'C:\Users\Jane Doe\.local\bin\claude.exe' auth login")
+    assert powershell_command_line([exe, "auth", "login"]) == r"& 'C:\Users\Jane Doe\.local\bin\claude.exe' auth login"
+    # PowerShell expands $ and backticks inside double quotes: these paths must stay literal.
+    assert powershell_command_line([r"C:\Jane $Dev\claude.exe", "auth", "login"], {"CLAUDE_CONFIG_DIR": r"C:\O'Neil `x"}) == (
+        r"$env:CLAUDE_CONFIG_DIR='C:\O''Neil `x'; & 'C:\Jane $Dev\claude.exe' auth login")
     assert login_command_line(["/opt/claude", "auth", "login"], {"CLAUDE_CONFIG_DIR": "/a b"}, windows=False) == (
         "CLAUDE_CONFIG_DIR='/a b' /opt/claude auth login")
 

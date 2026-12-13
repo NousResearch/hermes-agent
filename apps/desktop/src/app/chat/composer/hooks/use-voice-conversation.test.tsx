@@ -33,11 +33,19 @@ const stopVoicePlayback = vi.fn()
 const takeVoicePlaybackInterrupted = vi.fn(() => true)
 
 const playSpeechTextMock = vi.fn(async () => true)
+const playVoiceAckMock = vi.fn(async () => true)
 const startSpeechStreamMock = vi.fn(async () => null)
 
 vi.mock('@/lib/voice-playback', () => ({
   markVoicePlaybackInterrupted: () => markVoicePlaybackInterrupted(),
-  playSpeechText: (...args: unknown[]) => playSpeechTextMock(...(args as [])),
+  // A turn that thinks past VOICE_ACK_DELAY_MS (a slow runner) says its acknowledgement
+  // ("Got it", a progress line) through playSpeechText too. Those lines are prerendered
+  // clips: keep them off the reply's mock, or the ack consumes a case's queued
+  // *Once stub meant for the reply's first sentence.
+  playSpeechText: (...args: unknown[]) =>
+    (args[1] as { prerendered?: unknown } | undefined)?.prerendered
+      ? playVoiceAckMock()
+      : playSpeechTextMock(...(args as [])),
   startSpeechStream: (...args: unknown[]) => startSpeechStreamMock(...(args as [])),
   stopVoicePlayback: () => stopVoicePlayback(),
   takeVoicePlaybackInterrupted: () => takeVoicePlaybackInterrupted()
@@ -438,6 +446,43 @@ describe('useVoiceConversation full-duplex barge-in', () => {
   })
 })
 
+// A conversation unmounted mid-turn (chat closed while the agent works) goes
+// quiet: its acknowledgement gate polls on a timer and must not say "Checking
+// that now." from a composer that no longer exists.
+describe('useVoiceConversation unmounted mid-turn', () => {
+  beforeEach(() => {
+    monitorCalls.length = 0
+    vi.clearAllMocks()
+    micHandle.start.mockResolvedValue(undefined)
+    micHandle.stop.mockResolvedValue(null)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    cleanup()
+  })
+
+  it('says no acknowledgement after the hook unmounts', async () => {
+    const { hook } = renderConversation()
+
+    await enterThinking(hook)
+    hook.unmount()
+    // A slow runner may already have said the acknowledgement while mounted (a turn
+    // thinking past VOICE_ACK_DELAY_MS); only lines after unmount count.
+    playVoiceAckMock.mockClear()
+    playSpeechTextMock.mockClear()
+
+    // Every gate check from here on sees the acknowledgement (and progress) delays long past.
+    const later = performance.now() + 60_000
+    vi.spyOn(performance, 'now').mockImplementation(() => later)
+    // Several of the gate's 100 ms polls.
+    await new Promise(resolve => setTimeout(resolve, 400))
+
+    expect(playVoiceAckMock).not.toHaveBeenCalled()
+    expect(playSpeechTextMock).not.toHaveBeenCalled()
+  })
+})
+
 // #126708 — over speakers the reply bleeds into the mic and trips the
 // playback-phase barge. The CLI drops a capture that matches what it was
 // speaking (speech/voice_mode_transcript.is_tts_echo); the desktop loop must
@@ -606,7 +651,9 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(2))
 
     if (audioPlayed) {
-      await waitFor(() => expect(hook.result.current.status).toBe('idle'))
+      // The dropped echo resumes the loop: `idle` for one render, then the mic re-arms
+      // (`listening`). Polling for the transient `idle` alone races the re-arm.
+      await waitFor(() => expect(['idle', 'listening']).toContain(hook.result.current.status))
       expect(onSubmit).not.toHaveBeenCalledWith(echo)
     } else {
       await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(echo))
@@ -660,27 +707,30 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     [false, 0],
     [true, 0],
     [true, 6_000]
-  ])('a trip after only the first sentence played keeps words from the rest (during playback %s, gap %i ms)', async (duringPlayback, gapMs) => {
-    playSpeechTextMock.mockImplementationOnce(() => new Promise<boolean>(() => {}))
+  ])(
+    'a trip after only the first sentence played keeps words from the rest (during playback %s, gap %i ms)',
+    async (duringPlayback, gapMs) => {
+      playSpeechTextMock.mockImplementationOnce(() => new Promise<boolean>(() => {}))
 
-    const said = 'the build failed because of a missing dependency'
-    const { hook, onSubmit, onTranscribeAudio } = await speakReply(said)
+      const said = 'the build failed because of a missing dependency'
+      const { hook, onSubmit, onTranscribeAudio } = await speakReply(said)
 
-    await waitFor(() => expect(hook.result.current.status).toBe('speaking'))
-    act(() => playSentence(firstSentence))
-    vi.setSystemTime(Date.now() + gapMs)
+      await waitFor(() => expect(hook.result.current.status).toBe('speaking'))
+      act(() => playSentence(firstSentence))
+      vi.setSystemTime(Date.now() + gapMs)
 
-    const monitor = monitorCalls.at(-1)
+      const monitor = monitorCalls.at(-1)
 
-    act(() => {
-      monitor?.onSpeech(duringPlayback)
-    })
-    await act(async () => {
-      monitor?.onUtterance?.(new Blob(['e'], { type: 'audio/webm' }))
-    })
-    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(said))
-  })
+      act(() => {
+        monitor?.onSpeech(duringPlayback)
+      })
+      await act(async () => {
+        monitor?.onUtterance?.(new Blob(['e'], { type: 'audio/webm' }))
+      })
+      await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(said))
+    }
+  )
 
   // HADESK-565 review: the post-playback window is measured from when speech
   // was captured, not when the mic opened. The mic re-opens right after the
@@ -723,7 +773,6 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     }
   })
 })
-
 
 // #44263 — the "Read replies aloud" toggle ($autoSpeakReplies, the store the
 // settings toggle writes, seeded once from voice.auto_tts) must govern the

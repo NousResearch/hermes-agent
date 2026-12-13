@@ -46,23 +46,30 @@ const REACTIONS = new Set(
   ).split(' ')
 )
 
-/** One thing said: a sentence, or a part joined by "and" / "also" / "then" ("What's two plus two,
- *  and book a table at Nopa" is two). GPT-Live's input transcript drops punctuation, so the
- *  joining words split too. */
-const CLAUSE_RE = /[.!?;:]|\b(?:and|also|then)\b/i
+/** Sentences, each kept with its end mark. */
+const SENTENCE_RE = /[^.!?;:]+[.!?;:]*/g
+/** Parts of an unpunctuated sentence joined by "and" / "also" / "then" ("What's two plus two, and
+ *  book a table at Nopa" is two): GPT-Live's input transcript drops the marks that would tell. */
+const JOIN_RE = /\b(?:and|also|then)\b/i
+
+/** One thing said each: a sentence that ends in a question mark is one question ("What's the
+ *  difference between TCP and UDP?"); any other sentence splits at its joining words. */
+function parts(text: string): string[][] {
+  return (clean(text).match(SENTENCE_RE) ?? [])
+    .flatMap(sentence => (sentence.trim().endsWith('?') ? [sentence] : sentence.split(JOIN_RE)))
+    .map(words)
+    .filter(part => part.length)
+}
 
 /** Every part of the user's words is a question ("What's the tallest mountain in Japan", with or
  *  without the question mark GPT-Live drops) or a greeting or thanks: nothing in them asks for
  *  work ("book a table", "can you find…"), which stays for the request it opens. */
 function onlyAsks(text: string): boolean {
-  const parts = clean(text)
-    .split(CLAUSE_RE)
-    .map(words)
-    .filter(part => part.length)
+  const said = parts(text)
 
   return (
-    parts.length > 0 &&
-    parts.every(spoken => {
+    said.length > 0 &&
+    said.every(spoken => {
       const start = spoken.findIndex(word => !OPENERS.has(word))
       const first = spoken[start] ?? ''
       const asked = (WH.test(first) || AUX.test(first)) && !ASKS_FOR_WORK.test(spoken.slice(start).join(' '))

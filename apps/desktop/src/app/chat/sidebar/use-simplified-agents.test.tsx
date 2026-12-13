@@ -1,7 +1,11 @@
 import { act, renderHook } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import type { HermesApiRequest } from '@/global'
+import { createBrowserConnectionBridge } from '@/lib/browser-connection'
+import { createBrowserSavedConnections } from '@/lib/browser-saved-connections'
+import { browserApi } from '@/lib/browser-transport'
 import { $botMeta } from '@/plugins/hermes-bots/data'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -68,6 +72,48 @@ it('keeps a custom display_name for the default agent', () => {
   const { result } = renderHook(() => useSimplifiedAgents([]))
 
   expect(result.current.agents[0].label).toBe('Home')
+})
+
+it.each(['remote', 'ssh'])('shows each gateway’s own agent names in the Webapp sidebar (%s)', async kind => {
+  const responses: Record<string, unknown> = {
+    '/api/gateway-connections': { primary: 'local', connections: [{ id: 'mini', kind, label: 'Mini' }] },
+    '/api/profiles': { profiles: [{ name: 'default', display_name: 'Hub Helper' }] },
+    '/api/relay/mini/api/profiles': {
+      profiles: [
+        { name: 'default', display_name: 'Mini Helper 🌱', bot_title: '' },
+        { name: 'research', display_name: 'Research Helper', bot_title: 'Project Lead' }
+      ]
+    }
+  }
+  const bootstrap = { authRequired: true, basePath: '', privateSession: false, token: '' }
+  const api = <T,>(request: HermesApiRequest) => browserApi<T>(bootstrap, request)
+  const fetch = vi.spyOn(window, 'fetch').mockImplementation(async input => {
+    const url = new URL(input instanceof Request ? input.url : input, window.location.origin)
+
+    return Response.json(responses[url.pathname] ?? {})
+  })
+
+  try {
+    const relays = createBrowserSavedConnections({ api, bootstrap })
+    const bridge = createBrowserConnectionBridge({ api, bootstrap, relays })
+    const roster = await bridge.getAgentRoster!()
+    // The active gateway’s profile list would otherwise mask a missing name in the roster.
+    act(() => {
+      $profiles.set([])
+      $fleetRoster.set(roster)
+    })
+    const { result, unmount } = renderHook(() => useSimplifiedAgents([]))
+    const { agents } = result.current
+    unmount()
+    const label = (connectionId: string, profile: string) =>
+      agents.find(agent => agent.connectionId === connectionId && agent.profile === profile)?.label
+
+    expect(label('mini', 'default')).toBe('Mini Helper 🌱')
+    expect(label('local', 'default')).toBe('Hub Helper')
+    expect(label('mini', 'research')).toBe('Project Lead')
+  } finally {
+    fetch.mockRestore()
+  }
 })
 
 it('shows a roster agent on the default profile as Hermes', () => {

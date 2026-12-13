@@ -10,7 +10,10 @@ import { asRpcResult } from '../lib/rpc.js'
 
 export type Stage = 'provider' | 'key' | 'model' | 'reasoning' | 'disconnect'
 
-export type ProviderRow = { name: string; provider: ModelOptionProvider }
+export interface ProviderRow {
+  name: string
+  provider: ModelOptionProvider
+}
 
 /** What the cursor is on, by identity rather than row number. */
 export interface PickerCursor {

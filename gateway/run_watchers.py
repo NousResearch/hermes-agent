@@ -1,4 +1,4 @@
-"""Session housekeeping / stall / catalog-refresh watcher loops, bound onto ``GatewayRunner`` via the MRO.
+"""Session housekeeping and stall watcher loops, bound onto ``GatewayRunner`` via the MRO.
 
 ``gateway.run`` internals are imported lazily inside method bodies (import cycle), so
 ``patch("gateway.run.X")`` keeps intercepting them at call time.
@@ -50,7 +50,7 @@ def drain_pending_cache_releases(runner) -> None:
 
 
 class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
-    """Session housekeeping / stall / catalog-refresh watcher loops for GatewayRunner (and, through
+    """Session housekeeping and stall watcher loops for GatewayRunner (and, through
     ``GatewayAutoResumeMixin``, the ``delegation.auto_resume`` scheduler)."""
 
     async def _session_housekeeping_watcher(self, interval: int = 300):

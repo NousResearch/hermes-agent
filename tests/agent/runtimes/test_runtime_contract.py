@@ -1,8 +1,8 @@
 """The host reaches Hermes and the Codex app-server through one ``AgentRuntime`` boundary.
 
 ``steer()``, ``redirect()`` and ``interrupt()`` on an agent hand the same call to whichever runtime runs its turns
-(``agent.runtimes.send`` / ``interrupt``), and each runtime reports where the text went: a running Codex turn takes
-a redirect through ``turn/steer`` and the Hermes loop queues a steer.
+(``agent.runtimes.send`` / ``interrupt``), and each runtime reports honestly where the text went: a running Codex
+turn takes the user's guidance through ``turn/steer`` and the Hermes loop queues it.
 """
 
 import threading
@@ -77,22 +77,22 @@ def test_a_missed_send_is_not_reported_as_taken(monkeypatch):
     assert not getattr(agent, "_turn_user_intervened", False)
 
 
-def test_a_running_codex_turn_takes_a_redirect_natively_and_the_stop():
+def test_a_running_codex_turn_takes_steer_and_redirect_natively():
     agent = _bare_agent(CODEX_APP_SERVER.api_mode)
     agent._codex_session = session = _CodexSession()
 
+    assert agent.steer("use sqlite") is True
     assert agent.redirect("no, postgres") is True
     agent.interrupt()
 
-    assert session.steered == ["no, postgres"] and session.interrupts == 1
-    assert CODEX_APP_SERVER.send(agent, "use sqlite") is Fate.QUEUED  # the host's buffer, as before
-    assert agent._pending_steer == "use sqlite"
+    assert session.steered == ["use sqlite", "no, postgres"] and session.interrupts == 1
+    assert agent._pending_steer is None  # nothing was parked in the Hermes loop's buffer, which codex never reads
 
 
 def test_codex_without_a_running_turn_or_after_a_stop_takes_nothing():
     agent = _bare_agent(CODEX_APP_SERVER.api_mode)
     agent._codex_session = _CodexSession(active=False)
-    assert agent.redirect("between turns") is False  # the caller keeps it (busy input queues a next turn)
+    assert agent.steer("between turns") is False  # the caller keeps it (busy input queues a next turn)
 
     agent._codex_session = session = _CodexSession()
     agent._interrupt_requested = True

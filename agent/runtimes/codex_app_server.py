@@ -31,14 +31,9 @@ class CodexAppServerRuntime(AgentRuntime):
 
     def send(self, agent: Any, text: str, *, redirect: bool = False, ticket: Any = None,
              voice: Optional[str] = None) -> Fate:
-        """A redirect goes into the running codex turn (``turn/steer``); with no running turn, or one the user
-        already stopped, nothing takes it. A steer waits in the host's steer buffer, as it did before this runtime
-        had a ``send``."""
-        if redirect:
-            return Fate.DELIVERED if codex_runtime.steer_turn(agent, text) else Fate.MISSED
-        # Imported here: interrupt_control sends through this package, so a module-level import is a cycle.
-        from agent.interrupt_control import queue_steer
-        return Fate.QUEUED if queue_steer(agent, text, ticket=ticket, voice=voice) else Fate.MISSED
+        """A steer or redirect goes into the running codex turn (``turn/steer``): codex has one carrier for the
+        user's guidance. With no running turn, or one the user already stopped, nothing takes it."""
+        return Fate.DELIVERED if codex_runtime.steer_turn(agent, text) else Fate.MISSED
 
     def interrupt(self, agent: Any) -> None:
         codex_runtime.interrupt_turn(agent)

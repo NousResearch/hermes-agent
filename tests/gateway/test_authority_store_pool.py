@@ -90,6 +90,8 @@ def test_real_store_reads_finish_while_the_default_pool_is_saturated(sqlite_stor
 
 
 def test_drained_store_proxy_forwards_and_counts_aio_call():
+    from gateway.platforms import api_server_drain
+
     store = _store()
     gate = DrainGate()
     entered, release = threading.Event(), threading.Event()
@@ -97,6 +99,7 @@ def test_drained_store_proxy_forwards_and_counts_aio_call():
 
     def work():
         observed["live"] = gate.live_count()
+        observed["global"] = api_server_drain.live_count()
         entered.set()
         release.wait(10)
         return "ok"
@@ -106,13 +109,23 @@ def test_drained_store_proxy_forwards_and_counts_aio_call():
         task = asyncio.create_task(drained.aio.call(work))
         with ThreadPoolExecutor(max_workers=1) as watcher:
             assert await asyncio.get_running_loop().run_in_executor(watcher, entered.wait, 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # Even after caller cancellation, the worker thread is still parked: both gates must stay held.
+        observed["after_cancel_live"] = gate.live_count()
+        observed["after_cancel_global"] = api_server_drain.live_count()
         release.set()
-        return await task
+        assert gate.wait_idle(5.0)
+        return await drained.aio.call(lambda: "ok")
 
     try:
         assert asyncio.run(scenario()) == "ok"
-        assert observed["live"] == 1 and gate.live_count() == 0
+        assert observed["live"] == 1 and observed["global"] >= 1
+        assert observed["after_cancel_live"] == 1 and observed["after_cancel_global"] >= 1
+        assert gate.live_count() == 0
     finally:
+        release.set()
         store.executor.shutdown(wait=True)
 
 

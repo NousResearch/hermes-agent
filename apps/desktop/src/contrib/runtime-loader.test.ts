@@ -277,6 +277,108 @@ describe('plugin source reads (512 KiB preview-cap bug)', () => {
     })
   }
 
+  it('a plugin loads when the others are slow; a duplicate id goes to the folder that sorts first', async () => {
+    ;(window.hermesDesktop as unknown as { readPluginSource: unknown }).readPluginSource = readPluginSource
+    desktopPluginsRoot.mockResolvedValue('/local/.hermes/desktop-plugins')
+    const root = '/local/.hermes/desktop-plugins'
+    readDir.mockImplementation(async dir => {
+      if (dir === root) {
+        // filesystem order is not the load order
+        return {
+          entries: ['zz-late', 'mm-own', 'aa-first'].map(name => ({ isDirectory: true, name, path: `${root}/${name}` }))
+        }
+      }
+
+      return { entries: [{ isDirectory: false, name: 'plugin.js', path: `${dir}/plugin.js` }] }
+    })
+
+    const order: string[] = []
+    ;(globalThis as unknown as { __order: unknown }).__order = order
+    const pending = new Map<string, (value: { text: string }) => void>()
+    readPluginSource.mockImplementation(
+      path => new Promise(resolve => pending.set(path.split('/').at(-2)!, resolve))
+    )
+    watchPreviewFile.mockResolvedValue({ id: 'w' })
+    const source = (id: string, tag: string) =>
+      `export default { id: "${id}", register() { globalThis.__order.push("${tag}") } }`
+
+    const restore = blobToDataUrl()
+
+    try {
+      const scan = discoverRuntimePlugins()
+
+      // All three reads are in flight before any answers.
+      await vi.waitFor(() => expect(pending.size).toBe(3))
+
+      // The last folder in the sort answers first. The others' reads are stuck, so after the scout
+      // limit (500 ms) it loads without them.
+      pending.get('zz-late')!({ text: source('dup', 'zz') })
+      await vi.waitFor(() => expect(order).toEqual(['zz']), { timeout: 2000 })
+      expect($pluginRecords.get().dup).toMatchObject({ status: 'loaded', file: `${root}/zz-late/plugin.js` })
+
+      // The first folder in the sort claims the same id when it arrives: it wins, zz-late gets the error row.
+      pending.get('aa-first')!({ text: source('dup', 'aa') })
+      pending.get('mm-own')!({ text: source('own', 'mm') })
+      await scan
+
+      expect(order[0]).toBe('zz')
+      expect([...order].sort()).toEqual(['aa', 'mm', 'zz'])
+      expect($pluginRecords.get().dup).toMatchObject({ status: 'loaded', file: `${root}/aa-first/plugin.js` })
+      expect($pluginRecords.get()['zz-late']).toMatchObject({ status: 'error' })
+      expect($pluginRecords.get()['zz-late']?.error).toContain('duplicate id "dup"')
+      expect($pluginRecords.get().own).toMatchObject({ status: 'loaded' })
+    } finally {
+      restore()
+      delete (globalThis as unknown as { __order?: unknown }).__order
+      for (const id of ['dup', 'own']) {
+        unloadRuntimePlugin(id)
+      }
+    }
+  })
+
+  it('a theme plugin registers before the others, even when its source arrives last', async () => {
+    ;(window.hermesDesktop as unknown as { readPluginSource: unknown }).readPluginSource = readPluginSource
+    desktopPluginsRoot.mockResolvedValue('/local/.hermes/desktop-plugins')
+    const root = '/local/.hermes/desktop-plugins'
+    readDir.mockImplementation(async dir =>
+      dir === root
+        ? { entries: ['aa-tool', 'zz-theme'].map(name => ({ isDirectory: true, name, path: `${root}/${name}` })) }
+        : { entries: [{ isDirectory: false, name: 'plugin.js', path: `${dir}/plugin.js` }] }
+    )
+
+    const order: string[] = []
+    ;(globalThis as unknown as { __order: unknown }).__order = order
+    const pending = new Map<string, (value: { text: string }) => void>()
+    readPluginSource.mockImplementation(
+      path => new Promise(resolve => pending.set(path.split('/').at(-2)!, resolve))
+    )
+    watchPreviewFile.mockResolvedValue({ id: 'w' })
+
+    const restore = blobToDataUrl()
+
+    try {
+      const scan = discoverRuntimePlugins()
+
+      await vi.waitFor(() => expect(pending.size).toBe(2))
+      pending.get('aa-tool')!({ text: 'export default { id: "tool", register() { globalThis.__order.push("tool") } }' })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      // The tool's source is here, but it waits for the theme.
+      expect(order).toEqual([])
+      pending.get('zz-theme')!({
+        text: '/* THEMES_AREA */ export default { id: "look", register() { globalThis.__order.push("look") } }'
+      })
+      await scan
+
+      expect(order).toEqual(['look', 'tool'])
+    } finally {
+      restore()
+      delete (globalThis as unknown as { __order?: unknown }).__order
+      for (const id of ['look', 'tool']) {
+        unloadRuntimePlugin(id)
+      }
+    }
+  })
+
   it('loads the full source via readPluginSource when the shell offers it', async () => {
     ;(window.hermesDesktop as unknown as { readPluginSource: unknown }).readPluginSource = readPluginSource
     desktopPluginsRoot.mockResolvedValue('/local/.hermes/desktop-plugins')

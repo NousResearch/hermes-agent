@@ -390,12 +390,21 @@ export function unloadRuntimePlugin(id: string): void {
   })
 }
 
+/** A plugin module after import: its valid default export, or why it failed. */
+type ImportedPlugin = { error: unknown } | { plugin: HermesPlugin }
+
 /** Evaluate + register one runtime plugin. Returns its id, or null on failure. */
 export async function loadRuntimePlugin(
   source: string,
   origin: string,
   options: LoadOptions = {}
 ): Promise<null | string> {
+  return registerRuntimePlugin(await importRuntimePlugin(source, origin), origin, options)
+}
+
+/** The async half: check imports, evaluate the module, validate its export. Never throws, so
+ *  many can run at the same time and register later, in whatever order the caller needs. */
+async function importRuntimePlugin(source: string, origin: string): Promise<ImportedPlugin> {
   installPluginSdk()
 
   try {
@@ -436,6 +445,21 @@ export async function loadRuntimePlugin(
     if (!plugin?.id || typeof plugin.register !== 'function') {
       throw new Error(`${origin} has no valid default HermesPlugin export`)
     }
+
+    return { plugin }
+  } catch (error) {
+    return { error }
+  }
+}
+
+/** The sync half: bundled-shadow and duplicate-id checks, inventory row, register(). */
+function registerRuntimePlugin(imported: ImportedPlugin, origin: string, options: LoadOptions): null | string {
+  try {
+    if ('error' in imported) {
+      throw imported.error
+    }
+
+    const { plugin } = imported
 
     // A disk/runtime copy of a plugin that now ships BUNDLED (e.g. a
     // standalone install of hermes-bots predating its adoption in-tree) must
@@ -765,13 +789,20 @@ async function readPluginSourceText(file: string): Promise<string> {
 /** Returns false when the entry file could not be read (vanished mid-read) so
  *  the caller can reconcile/unload the registration instead of retaining a
  *  live ghost for a missing entry. */
-async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
+async function loadDiskPlugin(
+  entry: DiskPlugin,
+  prepared?: Promise<ImportedPlugin>,
+  beforeRegister?: (imported: ImportedPlugin) => void
+): Promise<boolean> {
   const prevId = entry.id
 
   try {
-    const text = await readPluginSourceText(entry.file)
+    const imported = await (prepared ??
+      readPluginSourceText(entry.file).then(text => importRuntimePlugin(text, entry.origin)))
 
-    const id = await loadRuntimePlugin(text, entry.origin, {
+    beforeRegister?.(imported)
+
+    const id = registerRuntimePlugin(imported, entry.origin, {
       defaultEnabled: entry.defaultEnabled,
       file: entry.file,
       packageName: entry.packageName,
@@ -961,6 +992,70 @@ async function scanDiskPlugins(reloadKnown = false): Promise<void> {
   return scanInFlight
 }
 
+/** One folder's reads for a scan, started together with every other folder's. A known entry reads
+ *  nothing more on a background tick (the 5 s poll must stay cheap); a new entry, or any entry on a
+ *  manual reload, also starts its identity and source reads. A failed read rejects only when the
+ *  scan awaits it, in order, through the same error paths as before. */
+interface PrefetchedFolder {
+  file: string
+  identity: Promise<Awaited<ReturnType<typeof readFolderIdentity>>> | null
+  /** The source read, started at once. Rejects only for a failed READ (vanished, oversize). */
+  source: Promise<string> | undefined
+}
+
+async function prefetchDiskFolder(
+  desktop: NonNullable<Window['hermesDesktop']>,
+  dir: { name: string; path: string },
+  root: DiskRoot,
+  reloadKnown: boolean
+): Promise<PrefetchedFolder | null> {
+  let file: string | null
+
+  try {
+    file = await resolveDiskPluginEntry(desktop, dir.path, root.entrySegments)
+  } catch {
+    return null // Folder changed during the metadata walk; the next tick reconciles.
+  }
+
+  if (!file) {
+    return null // Ordinary agent package with no Desktop half — not an error.
+  }
+
+  if (disk.has(file) && !reloadKnown) {
+    return { file, identity: null, source: undefined }
+  }
+
+  const identity = readFolderIdentity(desktop, dir.path)
+  const source = readPluginSourceText(file)
+
+  // Handled here so an early rejection is not reported as unhandled; loadDiskPlugin still sees it.
+  source.catch(() => undefined)
+
+  return { file, identity, source }
+}
+
+/** A theme plugin registers into the themes area. Only a hint for load ORDER (themes first, so the
+ *  app paints in its theme as early as possible); a wrong guess costs time, never correctness. */
+const providesTheme = (source: string) => source.includes('THEMES_AREA')
+
+/** How long a scan waits for the plugin reads to find the theme plugins before the rest load. */
+const THEME_SCOUT_MS = 500
+
+/** One painted frame (or 50 ms when frames are paused, as in a hidden window). */
+const nextPaint = () =>
+  new Promise<void>(resolve => {
+    const done = () => {
+      clearTimeout(fallback)
+      setTimeout(resolve, 0)
+    }
+
+    const fallback = setTimeout(resolve, 50)
+
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(done)
+    }
+  })
+
 async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKnown: boolean): Promise<void> {
   try {
     const roots = await diskRoots()
@@ -981,62 +1076,152 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
       }
 
       // Listing order is filesystem order; sorted so duplicate-id ownership
-      // (first loaded wins) is the same on every launch.
+      // (the first folder in this order wins) is the same on every launch.
       const folders = entries.filter(e => e.isDirectory).sort((a, b) => a.name.localeCompare(b.name))
 
-      for (const dir of folders) {
-        let file: string | null
+      // Every folder reads, imports and registers at the same time (each read is an IPC or HTTP round
+      // trip). One by one, a plugin late in the sort waited for every plugin before it (~3 s for 17
+      // in the Webapp). Arrival order now varies, so a duplicate id is settled by the sort instead.
+      const prefetched = await Promise.all(folders.map(dir => prefetchDiskFolder(desktop, dir, root, reloadKnown)))
+      const rank = new Map(prefetched.flatMap((fetched, index) => (fetched ? [[fetched.file, index] as const] : [])))
 
-        try {
-          file = await resolveDiskPluginEntry(desktop, dir.path, root.entrySegments)
-        } catch {
-          continue // Folder changed during the metadata walk; the next tick reconciles.
+      // Called just before a folder registers. If a folder that sorts AFTER it in this scan already
+      // owns the id (it arrived first), that folder gives the id up and shows the duplicate error.
+      const claimSortedOwnership = (file: string, imported: ImportedPlugin) => {
+        if (!('plugin' in imported)) {
+          return
         }
 
-        if (!file) {
-          continue // Ordinary agent package with no Desktop half — not an error.
+        const { id } = imported.plugin
+        const owner = $pluginRecords.get()[id]
+        const ownerEntry = owner?.file && owner.file !== file ? disk.get(owner.file) : undefined
+
+        if (!ownerEntry || (rank.get(ownerEntry.file) ?? -1) <= (rank.get(file) ?? -1)) {
+          return
         }
 
-        seen.add(file)
+        unloadRuntimePlugin(id)
+        dropPlugin(id)
+        ownerEntry.id = null
 
+        const error = new Error(`duplicate id "${id}", already loaded from ${file}`)
+
+        console.error(`[plugins] runtime load failed (${ownerEntry.origin})`, error)
+        notifyError(error, `Plugin "${ownerEntry.origin}" failed to load`)
+        publishPlugin({
+          id: ownerEntry.origin,
+          name: ownerEntry.origin,
+          kind: 'disk',
+          file: ownerEntry.file,
+          packageName: ownerEntry.packageName,
+          packageOrigin: ownerEntry.packageOrigin,
+          status: 'error',
+          error: error.message
+        })
+      }
+
+      const loadFolder = async (
+        dir: (typeof folders)[number],
+        fetched: PrefetchedFolder,
+        prepared: Promise<ImportedPlugin> | undefined
+      ): Promise<void> => {
+        const { file } = fetched
         const known = disk.get(file)
+        const claim = (imported: ImportedPlugin) => claimSortedOwnership(file, imported)
 
         if (known) {
           if (reloadKnown) {
             // An install can change what a loaded folder is after it loaded (a catalog install adopting a
             // copy an older build left, a Force reinstall that makes it a package's half or a standalone
             // plugin): re-read it, or the card keeps offering Install until restart.
-            Object.assign(known, await readFolderIdentity(desktop, dir.path))
+            Object.assign(known, (await fetched.identity) ?? (await readFolderIdentity(desktop, dir.path)))
 
-            if (await loadDiskPlugin(known)) {
+            if (await loadDiskPlugin(known, prepared, claim)) {
               await watchDiskPluginFile(desktop, known)
               await watchDiskPluginSource(desktop, known)
             }
           }
 
-          continue
+          return
         }
 
         const record: DiskPlugin = {
           file,
           id: null,
           origin: dir.name,
-          ...(await readFolderIdentity(desktop, dir.path)),
+          ...((await fetched.identity) ?? (await readFolderIdentity(desktop, dir.path))),
           sourceWatchId: null,
           watchId: null
         }
 
         disk.set(file, record)
 
-        if (!(await loadDiskPlugin(record))) {
+        if (!(await loadDiskPlugin(record, prepared, claim))) {
           disk.delete(file)
 
-          continue
+          return
         }
 
         await watchDiskPluginFile(desktop, record)
         await watchDiskPluginSource(desktop, record)
       }
+
+      // Themes first: a theme plugin imports and registers as soon as its source arrives. Every other
+      // plugin waits until each theme has registered and one frame is painted, then they all load at
+      // once. Evaluating 15 modules at the same moment would otherwise hold the main thread while the
+      // app tries to paint its theme. The reads already ran in parallel, so the wait costs ~1 frame.
+      // Finding the themes waits for the reads, but at most THEME_SCOUT_MS: one stuck read must not
+      // hold every other plugin.
+      const themeImports: Promise<unknown>[] = []
+
+      const scouted = Promise.allSettled(
+        prefetched.map((fetched, index) =>
+          fetched?.source?.then(text => {
+            if (providesTheme(text)) {
+              themeImports.push(imports[index] ?? Promise.resolve())
+            }
+          })
+        )
+      )
+
+      const tasks: (Promise<void> | undefined)[] = []
+      const imports: (Promise<ImportedPlugin> | undefined)[] = []
+      let othersMayStart: Promise<unknown> = Promise.resolve()
+
+      for (const [index, dir] of folders.entries()) {
+        const fetched = prefetched[index]
+
+        if (!fetched) {
+          continue // No Desktop half, or the folder changed during the walk; the next tick reconciles.
+        }
+
+        const prepared = fetched.source?.then(async text => {
+          if (!providesTheme(text)) {
+            await othersMayStart
+          }
+
+          return importRuntimePlugin(text, dir.name)
+        })
+
+        prepared?.catch(() => undefined)
+        imports[index] = prepared
+        seen.add(fetched.file)
+        tasks[index] = loadFolder(dir, fetched, prepared)
+      }
+
+      // Assigned before any task can read it: every task first awaits a read. A theme registers
+      // synchronously right after its import, so the frame after the imports shows the theme
+      // (its file watches are not waited for).
+      othersMayStart = Promise.race([scouted, new Promise(resolve => setTimeout(resolve, THEME_SCOUT_MS))]).then(
+        async () => {
+          if (themeImports.length > 0) {
+            await Promise.allSettled(themeImports)
+            await nextPaint()
+          }
+        }
+      )
+
+      await Promise.allSettled(tasks)
     }
 
     // Folder deleted -> plugin gone, cleanly (inventory row included).

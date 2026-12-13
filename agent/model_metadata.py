@@ -9,6 +9,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import re
 import time
 from pathlib import Path
@@ -576,21 +577,29 @@ def _longest_key_match(table: dict[str, int], model_lower: str) -> Optional[tupl
 
 def _ollama_show_context(data: dict[str, Any], *, gguf_first: bool, minimum: Optional[int] = None) -> Optional[int]:
     """Context length from an Ollama ``/api/show`` payload. ``parameters.num_ctx`` is the RUNTIME
-    window (Modelfile override), ``model_info.*.context_length`` the GGUF training max. Local users
-    control num_ctx (prefer it); hosted operators may cap it arbitrarily (``gguf_first``)."""
+    window (Modelfile override), ``serving_context_length`` is Ollama's effective served window
+    (incorporating ``OLLAMA_CONTEXT_LENGTH``), and ``model_info.*.context_length`` is the GGUF
+    training max. Local users control num_ctx/serving window (prefer them); hosted operators may
+    cap them arbitrarily (``gguf_first``)."""
     def _num_ctx():
         for line in data.get("parameters", "").split("\n"):
             parts = line.strip().split()
             if "num_ctx" in line and len(parts) >= 2:
                 try:
-                    yield int(parts[-1])
-                except ValueError:
+                    val = float(parts[-1])
+                    if math.isfinite(val) and val > 0 and val == int(val):
+                        yield int(val)
+                except (ValueError, OverflowError):
                     continue
+    def _serving_ctx():
+        val = data.get("serving_context_length")
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val > 0:
+            yield int(val)
     def _gguf():
         for key, value in data.get("model_info", {}).items():
             if "context_length" in key and isinstance(value, (int, float)):
                 yield int(value)
-    for reader in ((_gguf, _num_ctx) if gguf_first else (_num_ctx, _gguf)):
+    for reader in ((_gguf, _num_ctx) if gguf_first else (_num_ctx, _serving_ctx, _gguf)):
         for ctx in reader():
             if minimum is None or ctx >= minimum:
                 return ctx

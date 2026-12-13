@@ -3099,16 +3099,18 @@
     return React.useSyncExternalStore(store.subscribe, function () { return select(store.get()); });
   }
 
-  // Linked cards of `id` that are off screen, in reading order: column index, then top. A card is off screen when
-  // its middle is outside the column band or the lane window (read once per frame).
-  function offScreenLinks(ctl, id, geom) {
+  // Cards of the drawn scope of `id` that are off screen, in reading order: column index, then top. A card is off
+  // screen when its middle is outside the column band or the lane window (read once per frame). The candidates follow
+  // the scope, so a scope switch reuses the measure of the hover.
+  function offScreenLinks(ctl, id, geom, scope) {
     const found = [];
     const me = geom.cards.get(id);
     if (!me) return found;
     const from = ctl.lane.scrollLeft;
     const to = from + ctl.lane.clientWidth;
-    const adj = adjacency(ctl.links);
-    for (const k of new Set([...(adj.up.get(id) || []), ...(adj.down.get(id) || [])])) {
+    for (const k of litCards(ctl.links, id, scope)) {
+      // The source is always lit: it is never its own target.
+      if (k === id) continue;
       const box = geom.cards.get(k);
       if (!box) continue;
       const mid = (box.rect.left + box.rect.right) / 2;
@@ -3132,12 +3134,12 @@
 
   // The list is frozen by the first press (`frozen`) until the pin is released or the board changes. `ctl.carry` is the
   // held position a board reload keeps when the selected card left the board; it is used once, by the next nav.
-  function navFor(ctl, id, geom, prev) {
+  function navFor(ctl, id, geom, prev, scope) {
     const carry = ctl.carry;
     ctl.carry = null;
     if (!id || !geom) return null;
     if (prev && prev.id === id && prev.frozen) return prev;
-    const found = offScreenLinks(ctl, id, geom);
+    const found = offScreenLinks(ctl, id, geom, scope);
     if (!found.length) return null;
     const me = geom.cards.get(id);
     const place = found.filter(function (f) { return f.column < me.column || (f.column === me.column && f.top < me.rect.top); }).length;
@@ -3173,7 +3175,7 @@
         else el.removeAttribute("data-dimmed");
       }
     });
-    ctl.store.set({ shown: shown, geom: geom, nav: navFor(ctl, shown, geom, st.nav), hovered: ctl.hovered });
+    ctl.store.set({ shown: shown, geom: geom, nav: navFor(ctl, shown, geom, st.nav, st.scope), hovered: ctl.hovered });
   }
 
   // Controller: a hover only sets fields and asks for one animation frame, which applies the last state.

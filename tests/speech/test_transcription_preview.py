@@ -9,7 +9,8 @@ import pytest
 from speech.transcription import preview as tp
 from speech.transcription import transcriber as tt
 
-SECOND = b"\x01\x00" * tp.INPUT_RATE  # 1 s of 16 kHz s16le
+SECOND = (b"\xb8\x0b" + b"\x48\xf4") * (tp.INPUT_RATE // 2)  # 1 s of loud (+-3000) 16 kHz s16le
+QUIET = b"\x05\x00" * tp.INPUT_RATE  # 1 s of room tone
 
 
 def _push_seconds(session, seconds: int) -> None:
@@ -71,11 +72,34 @@ def test_a_run_that_finishes_after_cancel_shows_nothing():
     assert partials == []
 
 
+def test_silence_is_never_sent_and_noise_tails_are_dropped():
+    calls: list[str] = []
+    partials: list[str] = []
+
+    def transcribe(path: str) -> dict:
+        calls.append(path)
+        return {"success": True, "transcript": "Hey there, the weather // // //"}
+
+    session = tp.RetranscribeSession("local", partials.append, transcribe=transcribe, interval_s=0.0).start()
+    for _ in range(3):
+        session.push_audio(QUIET)
+    threading.Event().wait(0.3)
+    assert calls == []  # Whisper turns silence into "You": nothing is sent before speech
+    session.push_audio(SECOND)
+    for _ in range(40):
+        if partials:
+            break
+        threading.Event().wait(0.05)
+    session.cancel()
+
+    assert partials[0] == "Hey there, the weather"
+
+
 def test_too_little_audio_is_never_sent():
     calls: list[str] = []
     session = tp.RetranscribeSession("local", None, transcribe=lambda p: calls.append(p) or {"success": True},
                                      interval_s=0.0).start()
-    session.push_audio(b"\x01\x00" * int(tp.INPUT_RATE * 0.3))
+    session.push_audio(SECOND[: int(tp.INPUT_RATE * 0.3) * 2])
     session.finalize(timeout=5)
 
     assert calls == []

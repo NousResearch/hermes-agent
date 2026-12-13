@@ -10,6 +10,8 @@ transcribes it exactly as it does without a preview. The text sent to the agent 
 Runs are serialized on the session's worker (one in flight; the next one takes the newest buffer),
 a run that finishes after cancel is dropped, and past ``PREVIEW_MAX_AUDIO_S`` the preview stops
 refreshing (each run re-reads the whole utterance, so a long take would grow quadratically).
+Nothing is sent before the take holds speech (Whisper reads silence as "You" / "Thank you"), and a
+cut-off clip's trailing non-word tokens ("// //", "...") are dropped from the shown text.
 
 Who gets it (:func:`preview_available`), with no new setting:
 
@@ -27,6 +29,8 @@ import tempfile
 import time
 import wave
 from pathlib import Path
+import re
+from array import array
 from typing import Any, Callable, Optional
 
 from speech.transcription.streaming import (
@@ -47,6 +51,25 @@ PREVIEW_MAX_AUDIO_S = 30.0
 LOCAL_PROVIDERS = frozenset({"local", "local_command"})
 PREVIEW_ONLY = "live preview only: transcribe the recorded clip"
 _BYTES_PER_S = INPUT_RATE * 2
+# A 100 ms window this loud (s16 RMS) is speech; a quiet room reads < 200.
+SPEECH_RMS = 500
+_WINDOW_BYTES = _BYTES_PER_S // 10
+_TRAILING_NOISE = re.compile(r"(?:\s+[^\w\s]+)+\s*$")
+
+
+def has_speech(pcm: bytes) -> bool:
+    """Whether any 100 ms window of s16le ``pcm`` is louder than a quiet room."""
+    for start in range(0, len(pcm) - _WINDOW_BYTES + 1, _WINDOW_BYTES):
+        window = array("h")
+        window.frombytes(pcm[start:start + _WINDOW_BYTES])
+        if (sum(s * s for s in window) / len(window)) ** 0.5 >= SPEECH_RMS:
+            return True
+    return False
+
+
+def shown_text(transcript: str) -> str:
+    """A partial as shown: a cut-off clip's trailing punctuation-only tokens dropped."""
+    return _TRAILING_NOISE.sub("", transcript.strip())
 
 Transcribe = Callable[[str], dict[str, Any]]
 
@@ -70,6 +93,8 @@ class RetranscribeSession(StreamingSession):
     def _session(self) -> dict[str, Any]:
         heard = bytearray()
         sent = 0
+        spoke = False
+        checked = 0
         due = time.monotonic() + self._interval
         tmp = Path(tempfile.mkdtemp(prefix="stt-preview-"))
         try:
@@ -80,7 +105,10 @@ class RetranscribeSession(StreamingSession):
                 if chunk is None:
                     return self._error(PREVIEW_ONLY)
                 heard += chunk
-                grown = len(heard) > sent and PREVIEW_MIN_AUDIO_S * _BYTES_PER_S <= len(heard)
+                if not spoke and len(heard) - checked >= _WINDOW_BYTES:
+                    spoke = has_speech(bytes(heard[checked:]))
+                    checked = len(heard) - (len(heard) - checked) % _WINDOW_BYTES
+                grown = spoke and len(heard) > sent and PREVIEW_MIN_AUDIO_S * _BYTES_PER_S <= len(heard)
                 if grown and len(heard) <= PREVIEW_MAX_AUDIO_S * _BYTES_PER_S and time.monotonic() >= due:
                     sent = len(heard)
                     self._retranscribe(bytes(heard), tmp / f"take-{self.stats['runs']}.wav")
@@ -108,7 +136,7 @@ class RetranscribeSession(StreamingSession):
         self.stats["audio_s"] += len(pcm) / _BYTES_PER_S
         self.stats["compute_s"] += time.monotonic() - started
         if result.get("success") and not self._cancelled.is_set():
-            self._set_partial(str(result.get("transcript") or ""))
+            self._set_partial(shown_text(str(result.get("transcript") or "")))
 
 
 def _opted_in(stt_config: dict[str, Any], purpose: StreamPurpose,

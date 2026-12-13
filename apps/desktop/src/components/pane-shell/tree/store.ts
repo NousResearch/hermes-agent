@@ -17,8 +17,10 @@ import { Codecs } from '@/lib/persisted'
 import { writeKey } from '@/lib/storage'
 import { type InterfaceMode, modeLayout } from '@/store/interface-mode'
 import { notify } from '@/store/notifications'
-import { clearAllPaneSizeOverrides } from '@/store/panes'
+import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { clearAllPaneSizeOverrides, setPaneWidthOverride } from '@/store/panes'
 import { $portalShell, $shellChoice, rendersPortalShell } from '@/store/shell-variant'
+import { isSideTool } from '@/store/tool-panel-panes'
 import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
@@ -42,6 +44,7 @@ import {
   movePane as movePaneOp,
   movePanes as movePanesOp,
   normalize,
+  ownsDedicatedBand,
   removePane,
   reorderPanesInGroup as reorderPanesInGroupOp,
   setActivePane as setActivePaneOp,
@@ -55,6 +58,7 @@ import { $panesWithCloser, paneCloser, paneOpener, registerPaneCloser, registerP
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
+import { rowWithMain, sideOfColumn } from './side-layout'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
 import { findSplitWeights, keptAsViewSplit } from './store-view-splits'
 import { followTabOpeners } from './tab-opener'
@@ -417,18 +421,20 @@ $hiddenStripTabs.subscribe((hidden, previous) => {
   }
 })
 
-// TOOL PANELS (terminal, logs, …): their toggle COLLAPSES the zone to a rail
-// (tab stays) instead of hiding it, and the tab's ✕ REMOVES it (vs a session
-// tile, whose ✕ closes the session). Membership tells the renderer which
-// semantics a tab gets. See bindPaneCollapse in the controller.
-const collapsePanes = new Set<string>()
+// A tool's closer can leave a restore rail, hide the tab, or remove it (Logs).
+// Only the first outcome warrants a minimize chevron.
+const collapsePanes = new Map<string, () => boolean>()
 
-export function markCollapsePane(paneId: string) {
-  collapsePanes.add(paneId)
+export function markCollapsePane(paneId: string, keepsRail: () => boolean = () => false) {
+  collapsePanes.set(paneId, keepsRail)
 }
 
 export function isCollapsePane(paneId: string): boolean {
   return collapsePanes.has(paneId)
+}
+
+export function canMinimizePane(paneId: string): boolean {
+  return collapsePanes.get(paneId)?.() ?? true
 }
 
 const resetHandlers = new Set<() => void>()
@@ -888,70 +894,14 @@ export function removeTreePane(paneId: string) {
   }
 }
 
-/** The layout's root ROW — the split that contains main + the side columns.
- *  Usually the root itself (Default, Focus); in a column-root layout (Terminal
- *  deck, Quad) it's the row child that holds sessions/workspace/files. Returns
- *  null when the tree has no row split with side-eligible panes. */
 export function rootRow(): SplitNode | null {
-  const tree = $layoutTree.get()
-
-  if (!tree || tree.type !== 'split') {
-    return null
-  }
-
-  if (tree.orientation === 'row') {
-    return tree
-  }
-
-  // Column root: find the row child that contains the main pane — that's the
-  // row the side-collapse system operates on (sessions left, files right).
-  const panes = registry.getArea('panes')
-
-  const hasMain = (node: LayoutNode): boolean => {
-    if (node.type === 'group') {
-      return node.panes.some(
-        id => (panes.find(p => p.id === id)?.data as { placement?: string } | undefined)?.placement === 'main'
-      )
-    }
-
-    return node.children.some(hasMain)
-  }
-
-  return (
-    (tree.children.find(child => child.type === 'split' && child.orientation === 'row' && hasMain(child)) as
-      | SplitNode
-      | undefined) ?? null
-  )
+  return rowWithMain($layoutTree.get(), isMainStripPane)
 }
 
-/** Which root-row side a pane currently lives in, or null when it's nested
- *  with main (dragged into the middle) — where a side collapse can't hide it.
- *  Lets side-bound closers (files/sessions) fall back to dismissal. */
+/** The physical side that can hide this pane, or null for an independent column. */
 export function paneRootSide(paneId: string): null | TreeSide {
-  const row = rootRow()
-
-  if (!row) {
-    return null
-  }
-
-  const panes = registry.getArea('panes')
-  const index = row.children.findIndex(c => allPaneIds(c).includes(paneId))
-
-  const mainIndices = row.children.flatMap((child, i) =>
-    allPaneIds(child).some(
-      id =>
-        id === 'workspace' ||
-        (panes.find(p => p.id === id)?.data as { placement?: string } | undefined)?.placement === 'main'
-    )
-      ? [i]
-      : []
-  )
-
-  if (index < 0 || mainIndices.length === 0) {
-    return null
-  }
-
-  return index < mainIndices[0] ? 'left' : index > mainIndices[mainIndices.length - 1] ? 'right' : null
+  const docked = $portalShell.get() && !$narrowViewport.get()
+  return sideOfColumn(rootRow(), paneId, isMainStripPane, id => docked && isSideTool(id) && keepsOwnPlacement($layoutTree.get(), id))
 }
 
 /** The closer-less Close: dismiss the pane (removed + remembered; reveal
@@ -1134,6 +1084,12 @@ function restoreDismissedSidePanes(side: TreeSide) {
 
   for (const pane of registry.getArea('panes')) {
     if (!dismissed.has(pane.id)) {
+      continue
+    }
+
+    // The panel's + menu can explicitly reopen a closed tool. Merely showing
+    // Overview must not resurrect it and turn its menu checkmark back on.
+    if ($portalShell.get() && !$narrowViewport.get() && isSideTool(pane.id)) {
       continue
     }
 
@@ -1610,7 +1566,48 @@ function commit(next: LayoutNode | null) {
 
 export const $userPlacedPanes = modeLayout.atom<ReadonlySet<string>>(LAYOUT_KEYS.placed, () => new Set(), paneSetCodec)
 
+/** Pinned Overview identifies the real panel. Dragging a tab back into it
+ *  rejoins the panel even though its user-placed bit is still set. */
+export function independentToolZone(tree: LayoutNode | null, zone: GroupNode | null): boolean {
+  if (!zone || zone.panes.includes(OVERVIEW_PANE_ID) || zone.panes.includes('sessions')) {
+    return false
+  }
+
+  return (
+    zone.panes.some(isSessionStripPane) ||
+    ownsDedicatedBand(tree, zone.active) ||
+    (zone.panes.some(id => $userPlacedPanes.get().has(id)) && Boolean(tree && findGroupOfPane(tree, OVERVIEW_PANE_ID)))
+  )
+}
+
+export const keepsOwnPlacement = (tree: LayoutNode | null, paneId: string) =>
+  independentToolZone(tree, tree && findGroupOfPane(tree, paneId))
+
+/** A toggle can fold a detached tool without removing its placement or
+ *  hiding sibling tabs. Explicit Close still goes through the owning pane. */
+export function minimizeStandaloneTool(paneId: string): boolean {
+  const zone = paneGroup(paneId)
+
+  if (
+    !$portalShell.get() ||
+    $narrowViewport.get() ||
+    zone?.panes.length !== 1 ||
+    !independentToolZone($layoutTree.get(), zone)
+  ) {
+    return false
+  }
+
+  setTreeGroupMinimized(zone.id, true)
+
+  return true
+}
+
 function markPaneUserPlaced(paneId: string) {
+  // Returning to the shared panel drops only this detached tab's private width.
+  if ($portalShell.get() && paneGroup(paneId)?.panes.includes(OVERVIEW_PANE_ID)) {
+    setPaneWidthOverride(paneId, undefined)
+  }
+
   const next = toggledSet($userPlacedPanes.get(), paneId, true)
 
   if (next) {
@@ -1949,7 +1946,7 @@ export function isPaneVisible(paneId: string): boolean {
 }
 
 const paneVisibleCache = new Map<string, ReadableAtom<boolean>>()
-const paneVisibleStores = [$layoutTree, $dismissedPanes, $hiddenTreePanes, $collapsedTreeSides]
+const paneVisibleStores = [$layoutTree, $dismissedPanes, $hiddenTreePanes, $collapsedTreeSides, $userPlacedPanes]
 
 /** Reactive `isPaneVisible` for chrome that renders an on/off affordance
  *  (the statusbar's terminal button). Memoized per pane id so `useStore`
@@ -2029,7 +2026,7 @@ export function bindToolPaneCollapse(
   open: () => void,
   $rail?: { get(): boolean; listen(fn: (rail: boolean) => void): void }
 ) {
-  markCollapsePane(paneId)
+  markCollapsePane(paneId, () => $rail?.get() ?? true)
 
   if (!$open.get()) {
     setPaneCollapsed(paneId, true)

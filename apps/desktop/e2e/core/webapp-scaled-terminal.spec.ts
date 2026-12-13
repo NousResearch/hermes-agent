@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, chromium, expect, type Locator, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
 
 const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
@@ -139,6 +139,332 @@ async function dragRowPrefix(page: Page, row: number, colsToSelect: number) {
     return textarea?.value ?? ''
   })
 }
+
+async function dragSplitter(page: Page, splitter: Locator, dx: number, dy: number) {
+  const box = (await splitter.boundingBox())!
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + dx, y + dy, { steps: 5 })
+  await page.mouse.up()
+}
+
+test('right tools panel resizes beside a bottom terminal near the wide breakpoint at both UI scales', async () => {
+  const page = await browser.newPage({ viewport: { width: 1040, height: 900 } })
+
+  try {
+    await page.goto(`${url}?dock=tight`)
+    const panel = page.locator('[data-tree-group="panel"]')
+    const width = async () => (await panel.boundingBox())!.width
+    const dividers = page.locator('[role="separator"][aria-orientation="vertical"]')
+    await expect(page.locator('[data-persistent-terminal] .xterm-screen').first()).toBeVisible()
+
+    for (const scale of [1, 1.5]) {
+      await page.setViewportSize({ width: 1040 * scale, height: 900 * scale })
+      await setScale(page, scale * 100)
+      await expect(dividers).toHaveCount(2)
+      const initial = await width()
+
+      for (const dx of [-40, 40]) {
+        await dragSplitter(page, dividers.last(), dx * scale, 0)
+        const target = initial + (dx < 0 ? 40 * scale : 0)
+        await expect.poll(async () => Math.abs((await width()) - target), { timeout: 3000 }).toBeLessThanOrEqual(1)
+      }
+    }
+  } finally {
+    await page.close()
+  }
+})
+
+test('bottom terminal tracks the dock after rail and divider restores and a side-panel resize', async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
+
+  try {
+    await page.goto(`${url}?dock`)
+    const dock = page.locator('[data-tree-group="dock"]:not([data-pane-host])')
+    const panel = page.locator('[data-tree-group="panel"]')
+    const overlay = page.locator('[data-persistent-terminal]')
+    const aligned = async () => {
+      await expect(overlay).toHaveAttribute('aria-hidden', 'false')
+      await expect
+        .poll(async () => {
+          const { overlayDelta } = await readTerminalGeometry(page)
+          const band = (await dock.boundingBox())!
+          const surface = (await overlay.boundingBox())!
+
+          return Math.max(...Object.values(overlayDelta), Math.abs(surface.y + surface.height - band.y - band.height))
+        })
+        .toBeLessThanOrEqual(1)
+    }
+
+    await expect(overlay.locator('.xterm-screen').first()).toBeVisible()
+    await aligned()
+    await expect(dock.locator('[data-slot="zone-minimize"] .codicon-chevron-down')).toHaveCount(1)
+    await expect(page.getByRole('button', { name: 'Hide terminal', exact: true })).toHaveCount(0)
+    const width = (await panel.boundingBox())!.width
+
+    for (const dx of [-80, 80]) {
+      await dragSplitter(page, page.locator('[role="separator"][aria-orientation="vertical"]'), dx, 0)
+      await expect.poll(async () => (await panel.boundingBox())!.width).toBeCloseTo(dx < 0 ? width + 80 : width, 0)
+      await aligned()
+    }
+
+    for (const collapse of ['button', 'divider']) {
+      if (collapse === 'button') {
+        await dock.locator('[data-slot="zone-minimize"]').click()
+      } else {
+        const divider = page.locator('[role="separator"][aria-orientation="horizontal"]')
+        await dragSplitter(page, divider, 0, (await dock.boundingBox())!.height - 12)
+      }
+
+      await expect(overlay).toHaveAttribute('aria-hidden', 'true')
+      await expect(dock.locator('[data-tree-tab="terminal"]')).toBeVisible()
+      await dock.locator('[data-tree-tab="terminal"]').click()
+      await aligned()
+    }
+  } finally {
+    await page.close()
+  }
+})
+
+test('the terminal toolbar ✕ closes the selected session and keeps the dock open until the last one', async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
+
+  try {
+    await page.goto(`${url}?dock`)
+    const dock = page.locator('[data-tree-group="dock"]:not([data-pane-host])')
+    const overlay = page.locator('[data-persistent-terminal]')
+    const sessions = page.getByRole('tablist', { name: 'Terminals' }).getByRole('tab')
+    const close = page.getByRole('button', { name: 'Close terminal', exact: true })
+
+    await expect(overlay.locator('.xterm-screen').first()).toBeVisible()
+    await expect(sessions).toHaveCount(3)
+    const middle = page.getByRole('tab', { name: /Removed machine/ })
+    await middle.click()
+    await expect(middle).toHaveAttribute('aria-selected', 'true')
+    await close.click()
+    await expect(sessions).toHaveCount(2)
+    await expect(middle).toHaveCount(0)
+    await expect(overlay).toHaveAttribute('aria-hidden', 'false')
+
+    await sessions.first().click()
+    await close.click()
+    await expect(sessions).toHaveCount(1)
+    await expect(sessions).toHaveAccessibleName(/scaled-agent-proc/)
+    await expect(overlay).toHaveAttribute('aria-hidden', 'false')
+
+    await close.click()
+    await expect(overlay).toHaveAttribute('aria-hidden', 'true')
+    await expect(overlay.locator('[data-terminal]')).toHaveCount(0)
+    await dock.locator('[data-tree-tab="terminal"]').click()
+    await expect(sessions).toHaveCount(1)
+    await expect(overlay.locator('[data-interactive-terminal] .xterm-screen')).toBeVisible()
+  } finally {
+    await page.close()
+  }
+})
+
+async function openTerminalMenu(page: Page, checked: boolean) {
+  await page.getByRole('button', { name: 'Open in this panel' }).click()
+  const item = page.getByRole('menuitem', { name: 'Terminal', exact: true })
+  await expect(item).toBeVisible()
+  await expect(item.locator('.codicon-check')).toHaveCount(checked ? 1 : 0, { timeout: 5000 })
+
+  return item
+}
+
+test('the panel menu keeps a minimized Terminal checked until the dock is closed', async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
+
+  try {
+    await page.goto(`${url}?dock`)
+    const dock = page.locator('[data-tree-group="dock"]:not([data-pane-host])')
+    const panel = page.locator('[data-tree-group="panel"]')
+    const overlay = page.locator('[data-persistent-terminal]')
+    const tab = page.locator('[data-tree-tab="terminal"]')
+    const closePane = async () => {
+      await tab.hover()
+      await tab.getByRole('button', { name: 'Close', exact: true }).click()
+      await expect(tab).toHaveCount(0)
+      await expect(overlay).toHaveAttribute('aria-hidden', 'true')
+    }
+
+    await expect(overlay.locator('.xterm-screen').first()).toBeVisible()
+    await openTerminalMenu(page, true)
+    await page.keyboard.press('Escape')
+    await dock.locator('[data-slot="zone-minimize"]').click()
+    await expect(overlay).toHaveAttribute('aria-hidden', 'true')
+    const restore = await openTerminalMenu(page, true)
+    await restore.click()
+    await expect(dock.locator('[data-tree-tab="terminal"]')).toBeVisible()
+    await expect(overlay).toHaveAttribute('aria-hidden', 'false')
+
+    await closePane()
+    await expect(dock).toHaveCount(0)
+    const reopen = await openTerminalMenu(page, false)
+    await reopen.click()
+    await expect(panel.locator('[data-tree-tab="terminal"]')).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByRole('tablist', { name: 'Terminals' }).getByRole('tab')).toHaveCount(3)
+    const hide = page.getByRole('button', { name: 'Hide terminal', exact: true })
+    await expect(hide).toBeVisible()
+    await expect(hide.locator('.codicon-chevron-down')).toHaveCount(0)
+    await expect(panel.locator('[data-slot="zone-minimize"]')).toHaveCount(0)
+    await openTerminalMenu(page, true)
+    await page.keyboard.press('Escape')
+    await closePane()
+    await openTerminalMenu(page, false)
+  } finally {
+    await page.close()
+  }
+})
+
+test('Terminal in the chat tab strip keeps the chat controls and stays put across sidebar toggles', async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
+
+  try {
+    await page.goto(`${url}?dock=tab`)
+    const chat = page.locator('[data-tree-group="chat"]:not([data-pane-host])')
+    const terminal = chat.locator('[data-tree-tab="terminal"]')
+    const chats = chat.locator('[data-slot="portal-chats-toggle"]')
+    const sidebar = chat.locator('[data-slot="portal-side-panel-toggle"]')
+    const view = chat.getByRole('button', { name: 'View', exact: true })
+    const shell = page.locator('[data-persistent-terminal][aria-hidden="false"] .xterm-screen').first()
+
+    await expect(chats).toBeVisible()
+    await expect(sidebar).toHaveAttribute('aria-pressed', 'true')
+    await expect(view).toBeVisible()
+    await terminal.click()
+    await expect(shell).toBeVisible()
+    await expect(chats).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Hide terminal', exact: true })).toHaveCount(0)
+    await expect(chat.locator('[data-slot="zone-minimize"]')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Close terminal', exact: true })).toBeVisible()
+    await view.click()
+    await expect(page.getByRole('menu')).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    for (const open of ['false', 'true']) {
+      await sidebar.click()
+      await expect(sidebar).toHaveAttribute('aria-pressed', open)
+      await expect(terminal).toHaveAttribute('aria-selected', 'true')
+      await expect(shell).toBeVisible()
+    }
+
+    await openTerminalMenu(page, true)
+    await page.keyboard.press('Escape')
+    await chat.locator('[data-tree-tab="workspace"]').click()
+    await expect(shell).not.toBeVisible()
+    await expect(view).toBeVisible()
+    const refocus = await openTerminalMenu(page, true)
+    await refocus.click()
+    await expect(terminal).toHaveAttribute('aria-selected', 'true')
+    await expect(shell).toBeVisible()
+  } finally {
+    await page.close()
+  }
+})
+
+test('tools dragged out of Overview keep their tab, size and restore rail across sidebar toggles', async () => {
+  const page = await browser.newPage({ viewport: { width: 1580, height: 960 } })
+
+  try {
+    await page.goto(`${url}?dock=tools`)
+    const chat = page.locator('[data-tree-group="chat"]:not([data-pane-host])')
+    const panel = page.locator('[data-tree-group="panel"]:not([data-pane-host])')
+    const sidebar = chat.locator('[data-slot="portal-side-panel-toggle"]')
+    const drag = async (tab: Locator, x: number, y: number) => {
+      const start = (await tab.boundingBox())!
+      const box = (await chat.boundingBox())!
+      await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width * x, box.y + box.height * y, { steps: 12 })
+      await page.mouse.up()
+    }
+    const toolMenu = async (name: string, checked = true) => {
+      await panel.getByRole('button', { name: 'Open in this panel' }).click()
+      const tool = page.getByRole('menuitem', { name, exact: true })
+      await expect(tool).toBeVisible()
+      await expect(tool.locator('.codicon-check')).toHaveCount(checked ? 1 : 0, { timeout: 5000 })
+      await tool.click()
+    }
+    const files = page.locator('[data-tree-tab="files"]')
+    const review = page.locator('[data-tree-tab="review"]')
+    const browserTab = page.locator('[data-tree-tab^="preview-tile:"]')
+    await expect(files).toBeVisible()
+    await drag(files, 0.5, 0.5)
+    await expect(chat.locator('[data-tree-tab="files"]')).toHaveAttribute('aria-selected', 'true', { timeout: 5000 })
+    await expect(chat.getByRole('button', { name: 'View', exact: true })).toBeVisible()
+    await drag(review, 0.5, 0.94)
+    const dock = page.locator('[data-tree-group]:not([data-pane-host])').filter({ has: review })
+    await dock.locator('[data-slot="zone-minimize"]').click({ timeout: 5000 })
+    await drag(browserTab, 0.06, 0.5)
+    const browserZone = page.locator('[data-tree-group]:not([data-pane-host])').filter({ has: browserTab })
+    const dividers = page.locator('[role="separator"][aria-orientation="vertical"]')
+    await expect(dividers).toHaveCount(2, { timeout: 5000 })
+    const width = async (zone: Locator) => (await zone.boundingBox())!.width
+    const initial = await width(browserZone)
+    const panelWidth = await width(panel)
+    await dragSplitter(page, dividers.last(), -50, 0)
+    await expect.poll(() => width(panel)).toBeCloseTo(panelWidth + 50, 0)
+    expect(await width(browserZone)).toBeCloseTo(initial, 0)
+    await dragSplitter(page, dividers.first(), 60, 0)
+    await expect.poll(() => width(browserZone)).toBeCloseTo(initial + 60, 0)
+    expect(await width(panel)).toBeCloseTo(panelWidth + 50, 0)
+
+    for (const open of ['false', 'true']) {
+      await sidebar.click()
+      await expect(sidebar).toHaveAttribute('aria-pressed', open, { timeout: 5000 })
+      await expect(chat.locator('[data-tree-tab="files"]')).toHaveAttribute('aria-selected', 'true')
+      await expect(browserTab).toBeVisible()
+      await expect(review).toBeVisible()
+      await expect(page.locator('[data-test-tool="review"]')).not.toBeVisible()
+    }
+    await toolMenu('Review')
+    await expect(page.locator('[data-test-tool="review"]')).toBeVisible()
+    await toolMenu('Browser')
+    await toolMenu('Files')
+    await expect(panel.locator('[data-tree-tab]')).toHaveCount(1)
+    await expect(browserTab).toHaveCount(1)
+    await expect(chat.locator('[data-tree-tab="files"]')).toBeVisible()
+
+    await files.hover()
+    await files.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(files).toHaveCount(0)
+    await sidebar.click()
+    await sidebar.click()
+    await expect(files).toHaveCount(0)
+    await toolMenu('Files', false)
+    await expect(panel.locator('[data-tree-tab="files"]')).toHaveAttribute('aria-selected', 'true')
+  } finally {
+    await page.close()
+  }
+})
+
+test('terminal follows a position-only dock move in the same layout pass without hover', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+
+  try {
+    await page.goto(url)
+    await expect(page.locator('[data-persistent-terminal][aria-hidden="false"] .xterm-screen').first()).toBeVisible()
+    const { before, after, overlay } = await page.evaluate(() => {
+      const slot = document.querySelector<HTMLElement>('[data-terminal-slot]')!
+      const host = document.querySelector<HTMLElement>('[data-persistent-terminal]')!
+      const before = slot.getBoundingClientRect()
+      // Like restoring a kept pane, moving its sibling changes the slot's position
+      // without resizing it or mutating any of its ancestors.
+      document.querySelector<HTMLElement>('main > header')!.style.order = '1'
+
+      return { before, after: slot.getBoundingClientRect(), overlay: host.getBoundingClientRect() }
+    })
+
+    expect(after.top).toBeLessThan(before.top)
+    expect(after.height).toBe(before.height)
+    expect(Math.abs(overlay.top - after.top)).toBeLessThanOrEqual(1)
+  } finally {
+    await page.close()
+  }
+})
 
 test('terminal overlay, WebGL viewport, and pointer selection stay aligned across Webapp UI scales', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })

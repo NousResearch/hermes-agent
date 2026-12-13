@@ -7,6 +7,9 @@ import {
   $narrowViewport,
   dismissTreePane,
   isPaneVisible,
+  keepsOwnPlacement,
+  minimizeStandaloneTool,
+  setTreePaneHidden,
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
@@ -1503,7 +1506,8 @@ export function openPreview(
   if (
     (Boolean(existing?.pinned) || owner === focusedOwner) &&
     $portalShell.get() &&
-    !$narrowViewport.get()
+    !$narrowViewport.get() &&
+    !keepsOwnPlacement($layoutTree.get(), `${PREVIEW_TILE_PREFIX}:${id}`)
   ) {
     setTreeSideCollapsed(fileBrowserSide(), false)
   }
@@ -1574,10 +1578,16 @@ export function openBrowserTab() {
  *  preview-tile pane the layout tree keeps is actually visible, i.e. not
  *  dismissed/hidden/minimized AND holding its zone's active slot. */
 export function toggleBrowserTab() {
-  const id = browserTabId($visiblePreviewTabs.get())
+  const paneId = `${PREVIEW_TILE_PREFIX}:${browserTabId($visiblePreviewTabs.get())}`
 
-  if (isPaneVisible(`${PREVIEW_TILE_PREFIX}:${id}`)) {
-    dismissTreePane(`${PREVIEW_TILE_PREFIX}:${id}`)
+  if (isPaneVisible(paneId)) {
+    if ($portalShell.get() && !$narrowViewport.get() && keepsOwnPlacement($layoutTree.get(), paneId)) {
+      if (!minimizeStandaloneTool(paneId)) {
+        setTreePaneHidden(paneId, true)
+      }
+    } else {
+      dismissTreePane(paneId)
+    }
 
     return
   }

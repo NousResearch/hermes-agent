@@ -10,6 +10,13 @@
 const toolPanelPluginPanes = new Set<string>()
 let prepareToolPanelHook: ((paneId: string) => void) | null = null
 
+export const PANEL_TOOLS = ['files', 'review', 'terminal']
+export const PANEL_WIDTH_PROPERTY = '--developer-tool-panel-width'
+export const DEFAULT_TOOL_WIDTH = 'var(--portal-tool-panel-width)'
+export const DEVELOPER_TOOL_PANEL_WIDTH = `var(${PANEL_WIDTH_PROPERTY}, ${DEFAULT_TOOL_WIDTH})`
+
+export const isSideTool = (id: string) => PANEL_TOOLS.includes(id) || toolPanelPluginPanes.has(id)
+
 export function registerToolPanelPane(paneId: string): void {
   toolPanelPluginPanes.add(paneId)
 }

@@ -130,6 +130,11 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     }
   }
 
+  // A tool split out of the sidebar needs a handle even when it is the only tab.
+  if (zoneKind === 'standalone-tool') {
+    return { conversationBar: false, conversationHeader: null, stripless: true, stripVisible: true }
+  }
+
   if (zoneKind === 'side-panel') {
     const onlyOverview = options.shown.length <= 1 && options.shown[0] === OVERVIEW_PANE_ID
     const overflowCount = Math.max(0, options.shown.length - 3)

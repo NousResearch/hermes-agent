@@ -42,6 +42,7 @@ export function scheduleTerminalWorkspacePreload(): void {
 const $slot = atom<HTMLElement | null>(null)
 
 const SLOT_CLASS = 'relative flex min-h-0 min-w-0 flex-1 flex-col'
+const SLOT_ANCHOR = '--hermes-terminal-slot'
 
 export function TerminalSlot({ className = SLOT_CLASS }: { className?: string }) {
   const ref = useRef<HTMLDivElement | null>(null)
@@ -62,7 +63,7 @@ export function TerminalSlot({ className = SLOT_CLASS }: { className?: string })
     }
   }, [])
 
-  return <div className={className} data-terminal-slot="" ref={ref} />
+  return <div className={className} data-terminal-slot="" ref={ref} style={{ anchorName: SLOT_ANCHOR }} />
 }
 
 interface PersistentTerminalProps {
@@ -340,10 +341,17 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
 
   const visible = Boolean(terminalTakeover && rect && !rect.hidden && rect.width > 0 && rect.height > 0)
 
+  // Restoring a kept pane can move the slot without resizing it or changing
+  // takeover (divider collapse). Follow its position in layout itself. Keep
+  // the measured box for sizing, hidden PTYs and hosts without anchor support.
+  const anchored = visible && globalThis.CSS?.supports?.('top', 'anchor(top)')
+  const top = rect?.top ?? 0
+  const left = rect?.left ?? 0
   const style: CSSProperties = {
     position: 'fixed',
-    top: rect?.top ?? 0,
-    left: rect?.left ?? 0,
+    positionAnchor: SLOT_ANCHOR,
+    top: anchored ? `anchor(top, ${top}px)` : top,
+    left: anchored ? `anchor(left, ${left}px)` : left,
     width: rect?.width ?? 0,
     height: rect?.height ?? 0,
     display: 'flex',

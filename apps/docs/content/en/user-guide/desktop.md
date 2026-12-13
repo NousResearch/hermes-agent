@@ -374,6 +374,8 @@ The layout editor (titlebar button, or **Cmd/Ctrl+Shift+\\**) opens with an **In
 
 A layout says what is on screen, not just where things sit: applying one opens every pane it places and closes the ones it leaves *resting*, so **Ctrl+`**, **Cmd/Ctrl+J** and **Cmd/Ctrl+G** always agree with what you see. *Basic* is sessions and chat with the terminal resting as a collapsed rail under the chat and the file browser and review resting in a right column — **Ctrl+`** opens the terminal under the chat, **Cmd/Ctrl+J** opens the tree on the right. *Focus* keeps files and review as tabs behind the chat, with the same terminal rail. *Default*, *Terminal deck* and *Quad* open everything they place. A layout you save remembers which of its panes were closed.
 
+In the redesigned interface, drag a tool tab out of the right sidebar to put it beside a chat, below it, or in the chat's tab strip. Hiding and showing the sidebar leaves that tool in place. The sidebar's **+** menu keeps a checkmark next to open tools, including background tabs and minimized panes. Drag a tool back beside **Overview** to make it share the sidebar's width again.
+
 Each mode remembers its own arrangement: pane positions, sizes, active tabs, hidden tabs, dismissals, collapsed sides and floating-card positions. Returning to a mode restores that arrangement rather than reapplying a preset. Simple starts with the sidebar on the left; moving it to the right does not change Advanced. Conversations, drafts, previews and running work stay shared.
 
 Existing layouts are retained on upgrade. Advanced continues using the original storage keys. If you already explicitly selected Simple, its current layout is copied into Simple's separate storage without deleting the originals. An older arrangement that was overwritten before this separation cannot be reconstructed.
@@ -393,7 +395,7 @@ On macOS, the Dock icon hides only when no ordinary Hermes window remains visibl
 A real terminal lives in the right sidebar, next to the file browser:
 
 - **Ctrl+`** shows the terminal (opening one if none exist); **Ctrl+Shift+`** spawns an additional one. Multiple terminals stack in a tab rail — **Ctrl+Shift+↓/↑** walk between them, **Ctrl+Shift+W** closes the active one.
-- **Shells persist while hidden.** Closing or hiding the panel doesn't kill your shell — every open terminal stays mounted with its scrollback and running processes intact until you explicitly close it.
+- **Shells persist while hidden.** Closing or hiding the panel keeps the shells and their scrollback alive. In the redesigned interface, the **Close terminal** button on the row of shell tabs closes only the selected terminal. The down arrow on a dock folds it to a strip you can click to restore.
 - **Add to chat** — select terminal output and send it into the composer as context for your next message.
 
 **Per-machine terminals.** Each terminal tab runs on the machine it was opened on, and keeps running there

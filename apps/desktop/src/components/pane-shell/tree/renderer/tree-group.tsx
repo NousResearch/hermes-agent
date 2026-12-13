@@ -74,6 +74,7 @@ import {
   $treeDragging,
   $treePaneEpochs,
   activateTreePane,
+  canMinimizePane,
   closeAllTreeTabs,
   closeOtherTreeTabs,
   closeTabPane,
@@ -664,8 +665,14 @@ function zoneCollapse(opts: {
     }
   }
 
+  // Never strand the workspace behind a strip. The tool's own closer may
+  // also remove its tab entirely, in which case only the menu folds the zone.
+  const minimizable = !shown.some(id => paneChrome(paneFor(id)).uncloseable)
+
   return {
+    minimizable,
     minimizeZone: () => foldOrRail(() => setTreeGroupMinimized(node.id, true)),
+    showChevron: node.minimized || (minimizable && canMinimizePane(activeId)),
     toggleCollapse: () =>
       node.minimized ? restoreTreePane(activeId) : foldOrRail(() => collapseTreePane(activeId))
   }
@@ -879,10 +886,6 @@ export function TreeGroup({
     return chrome.uncloseable || chrome.hideOnly ? undefined : paneId
   }
 
-  // The zone hosting the uncloseable workspace never minimizes — collapsing
-  // MAIN strands the whole app behind a strip.
-  const minimizable = !shown.some(id => paneChrome(paneFor(id)).uncloseable)
-
   // Middle-click / ⌘-click on a tab: one routing for every tab kind, the same
   // one the zone menu's Close and ⌘W use.
   const closeTab = (paneId: string) => closeTabPane(paneId)
@@ -912,7 +915,9 @@ export function TreeGroup({
   // drag start, so a locale-following pane reads its LOADED-locale label.
   const tabText = (paneId: string) => paneChrome(paneFor(paneId)).tabTitleText?.() ?? paneFor(paneId)?.title ?? paneId
 
-  const { minimizeZone, toggleCollapse } = zoneCollapse({ activeId, node, parentAxis, paneFor, shown, zone: ref })
+  const { minimizable, minimizeZone, showChevron, toggleCollapse } = zoneCollapse({
+    activeId, node, parentAxis, paneFor, shown, zone: ref
+  })
 
   // Same menu on the header strip and the edit veil — one prop bag.
   const minimizeLabel = paneChrome(active).lifecycleKeepAlive ? t.preview.hide : t.zones.minimize
@@ -1036,7 +1041,7 @@ export function TreeGroup({
                 trailing={
                   <>
                     {stripTrailing}
-                    {minimizable && (
+                    {showChevron && (
                       <button
                         aria-label={node.minimized ? t.zones.restore : minimizeLabel}
                         className="mx-1 grid size-5 shrink-0 place-items-center self-center [-webkit-app-region:no-drag] rounded-md text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:opacity-100 group-hover/pane-header:opacity-100"

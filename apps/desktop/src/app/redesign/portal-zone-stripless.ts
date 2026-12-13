@@ -1,10 +1,10 @@
-import { type GroupNode, isOutsideChatRow, type LayoutNode } from '@/components/pane-shell/tree/model'
+import type { GroupNode, LayoutNode } from '@/components/pane-shell/tree/model'
 import { isSessionStripPane } from '@/components/pane-shell/tree/store'
 import { ROUTE_TILE_PREFIX } from '@/store/route-tiles'
 
-import { isSidePanelZone } from './developer-tool-panel'
+import { isChatTool, toolZoneKind } from './developer-tool-panel'
 
-export type PortalZoneKind = 'conversation' | 'page' | 'sessions' | 'side-panel' | 'standard'
+export type PortalZoneKind = 'conversation' | 'page' | 'sessions' | 'side-panel' | 'standalone-tool' | 'standard'
 
 export interface PortalZoneClassificationInput {
   active: string
@@ -31,11 +31,6 @@ export function isPageTabPane(paneId: string): boolean {
   )
 }
 
-/** True when a layout zone is the redesign's consolidated right-hand side panel. */
-export function isPortalSidePanelZone(node: GroupNode, tree: LayoutNode | null): boolean {
-  return !node.minimized && isSidePanelZone(node.panes) && !node.panes.some(id => isOutsideChatRow(tree, id))
-}
-
 /** Canonical Portal zone classification consumed by both `usePortalZoneHeader`
  *  (to choose each zone's chrome) and `isPortalZoneStripless` / `ShellMenuItems`
  *  (to decide whether toggling the tab strip can act on the zone). */
@@ -48,11 +43,12 @@ export function classifyPortalZone(node: GroupNode, opts: PortalZoneClassificati
     return 'sessions'
   }
 
-  if (isPortalSidePanelZone(node, opts.tree)) {
-    return 'side-panel'
+  const toolKind = toolZoneKind(node, opts.tree)
+  if (toolKind) {
+    return toolKind
   }
 
-  if (isConversationPane(opts.active) && !node.minimized) {
+  if (!node.minimized && (isConversationPane(opts.active) || isChatTool(opts.active, node))) {
     return 'conversation'
   }
 

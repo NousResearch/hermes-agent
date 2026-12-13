@@ -89,22 +89,55 @@ it('turns the legacy bottom-right tools into one side panel without losing chats
   expect(isPaneVisible('terminal')).toBe(true)
 })
 
-it('joins a browser to the existing panel without moving conversation tabs', () => {
+it('leaves a Browser stacked with a session in that chat strip on reveal', () => {
   $shellChoice.set(true)
   $layoutTree.set(split('row', [DEFAULT_TREE, group(['preview-tile:browser', 'session-tile:other'])]))
   prepareDeveloperToolPanel('terminal')
   const panel = findGroupOfPane($layoutTree.get()!, 'terminal')!
   prepareDeveloperToolPanel('preview-tile:browser')
-  expect(findGroupOfPane($layoutTree.get()!, 'preview-tile:browser')?.id).toBe(panel.id)
-  expect(findGroupOfPane($layoutTree.get()!, 'session-tile:other')?.id).not.toBe(panel.id)
+  const chat = findGroupOfPane($layoutTree.get()!, 'session-tile:other')!
+  expect(chat.id).not.toBe(panel.id)
+  expect(chat.panes).toContain('preview-tile:browser')
   const withBrowser = $layoutTree.get()
   prepareDeveloperToolPanel('terminal')
   expect($layoutTree.get()).toBe(withBrowser)
-  expect(hideDeveloperToolPanel('preview-tile:browser')).toBe(true)
-  expect(isPaneVisible('terminal')).toBe(false)
-  revealTreePane('terminal')
+  expect(hideDeveloperToolPanel('preview-tile:browser')).toBe(false)
   expect(isPaneVisible('terminal')).toBe(true)
-  expect(isPaneVisible('preview-tile:browser')).toBe(false)
+  expect(isPaneVisible('preview-tile:browser')).toBe(true)
+})
+
+it.each(['files', 'review', 'terminal', 'preview-tile:browser'])('preserves a moved %s through panel toggles and independent resizes', id => {
+  $shellChoice.set(true)
+  $layoutTree.set(split('row', [group(['workspace'], { id: 'main' }), group(['portal-overview', id], { id: 'panel' })]))
+  moveTreePane(id, { groupId: 'main', pos: 'right' })
+  const zone = findGroupOfPane($layoutTree.get()!, id)!
+  expect(zone.id).not.toBe('panel')
+  const stop = installDeveloperToolPanelWidth(document.createElement('div'))
+
+  try {
+    setPaneWidthOverride('portal-overview', 410)
+    setPaneWidthOverride(id, 530)
+    expect($developerToolPanelWidth.get()).toBe(410)
+    expect($paneStates.get()[id]?.widthOverride).toBe(530)
+    for (const shown of [false, true]) {
+      toggleDeveloperToolPanel()
+      expect($developerToolShown.get()).toBe(shown)
+      expect(isPaneVisible(id)).toBe(true)
+    }
+    prepareDeveloperToolPanel(id)
+    expect(findGroupOfPane($layoutTree.get()!, id)?.id).toBe(zone.id)
+
+    const panel = findGroupOfPane($layoutTree.get()!, 'portal-overview')!
+    moveTreePane(id, { groupId: panel.id, pos: 'center' })
+    expect($paneStates.get()[id]?.widthOverride).toBeUndefined()
+    expect($developerToolPanelWidth.get()).toBe(410)
+    expect(hideDeveloperToolPanel(id)).toBe(true)
+    expect(isPaneVisible(id)).toBe(false)
+  } finally {
+    setPaneWidthOverride(id, undefined)
+    $developerToolPanelWidth.set(null)
+    stop()
+  }
 })
 
 it('hides only the built-in tools: a plugin pane stacked into the panel stays shown, with its panel', () => {

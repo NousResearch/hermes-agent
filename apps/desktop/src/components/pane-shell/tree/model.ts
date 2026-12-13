@@ -182,6 +182,33 @@ export function isOutsideChatRow(tree: LayoutNode | null, paneId: string): boole
   return Boolean(findGroupOfPane(tree, paneId)) && !allPaneIds(row).includes(paneId)
 }
 
+/** A full-width band outside the chat row (Terminal deck, Quad), or a band
+ *  below the chat in its own column (Basic, Focus, drag-to-bottom). Follow
+ *  only the workspace branch: the bottom of a sidebar is still a sidebar. */
+export function ownsDedicatedBand(tree: LayoutNode | null, paneId: string): boolean {
+  if (isOutsideChatRow(tree, paneId)) {
+    return true
+  }
+
+  let node = tree
+
+  while (node?.type === 'split') {
+    const chat = node.children.findIndex(child => findGroupOfPane(child, 'workspace'))
+
+    if (chat < 0) {
+      return false
+    }
+
+    if (node.orientation === 'column' && node.children.some((child, i) => i > chat && findGroupOfPane(child, paneId))) {
+      return true
+    }
+
+    node = node.children[chat]
+  }
+
+  return false
+}
+
 // ---------------------------------------------------------------------------
 // Structural edits (pure)
 // ---------------------------------------------------------------------------

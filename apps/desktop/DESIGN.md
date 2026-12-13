@@ -579,7 +579,8 @@ A routed page waits for its code inside its own frame (`overlays/page-frame-fall
 page's panel and a header at the PageHeader geometry), never an empty window; rail buttons warm their
 page on hover and focus. A redesign confirm has one anatomy: no corner X, a bordered Cancel beside the
 solid action, and a destructive confirm opens on Cancel. The developer tool panel (Files, Terminal,
-Review, Browser) has one user-resizable width shared by every tool, never under a tool's own minimum.
+Review, Browser) shares one resizable width across its tabs. Tools dragged out keep their own placement
+and size across panel toggles. A tool stacked with a chat shares that chat's header and width.
 It belongs to the chat on screen (`app/redesign/chat-tool-panel.ts`): a page's right side is its own
 detail, so off a chat the panel and its rail are out of sight (route-collapsed: a running terminal or
 a loaded Browser page stays alive), and each chat comes back with the tools it had open. A chat never

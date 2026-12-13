@@ -817,7 +817,7 @@ it('updates a mounted non-fixed zone strip live when tabStripDefault changes', (
   }
 })
 
-it('does not attach right-sidebar controls to a dedicated bottom-row terminal zone (HADESK-461)', () => {
+it.each(['full row', 'chat column'])('keeps right-sidebar controls off a bottom terminal in the %s (HADESK-461)', placement => {
   const dispose = panes()
   const disposeTools = registry.registerMany([
     { area: 'panes', data: { placement: 'right', uncloseable: true }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' },
@@ -828,11 +828,12 @@ it('does not attach right-sidebar controls to a dedicated bottom-row terminal zo
 
   const rightGroup = group([OVERVIEW_PANE_ID], { active: OVERVIEW_PANE_ID, id: 'grp-side' })
   const bottomGroup = group(['terminal'], { active: 'terminal', id: 'grp-bottom-terminal' })
+  const sessions = group(['sessions'], { id: 'grp-sessions' })
+  const chat = group(['workspace'], { id: 'grp-main' })
   $layoutTree.set(
-    split('column', [
-      split('row', [group(['sessions'], { id: 'grp-sessions' }), group(['workspace'], { id: 'grp-main' }), rightGroup]),
-      bottomGroup
-    ])
+    placement === 'full row'
+      ? split('column', [split('row', [sessions, chat, rightGroup]), bottomGroup])
+      : split('row', [sessions, split('column', [chat, bottomGroup]), rightGroup])
   )
 
   try {

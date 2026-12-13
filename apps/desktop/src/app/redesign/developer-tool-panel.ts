@@ -8,7 +8,6 @@ import {
   split as createSplit,
   findGroupOfPane,
   type GroupNode,
-  isOutsideChatRow,
   type LayoutNode,
   normalize,
   removePane,
@@ -29,8 +28,11 @@ import {
   activateTreePane,
   closeTreePane,
   displayedPaneInGroup,
+  independentToolZone,
   isCollapsePane,
   isPaneVisible,
+  isSessionStripPane,
+  keepsOwnPlacement,
   markActivePreset,
   moveTreePane,
   noteActiveTreeGroup,
@@ -56,9 +58,14 @@ import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $focusedStoredSessionId, $lastApprovalContentPane } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
-import { isRegisteredToolPanelPane, registerToolPanelPreparer, toolOpenState } from '@/store/tool-panel-panes'
-const TOOLS = ['files', 'review', 'terminal']
-const WIDTH_PROPERTY = '--developer-tool-panel-width'
+import {
+  DEVELOPER_TOOL_PANEL_WIDTH,
+  isRegisteredToolPanelPane,
+  PANEL_TOOLS,
+  PANEL_WIDTH_PROPERTY,
+  registerToolPanelPreparer,
+  toolOpenState
+} from '@/store/tool-panel-panes'
 
 /** The redesign's tool panel has ONE width, whatever tool it shows: a user's resize (px), or null for
  *  the token default (tokens/space.css `--portal-tool-panel-width`). Global: it is about this
@@ -69,13 +76,10 @@ export const $developerToolPanelWidth = persistentAtom<null | number>(
   Codecs.json<null | number>(value => (typeof value === 'number' && value > 0 ? value : null))
 )
 
-/** The width every tool pane declares in the redesign. */
-export const DEVELOPER_TOOL_PANEL_WIDTH = `var(${WIDTH_PROPERTY}, var(--portal-tool-panel-width))`
-
 // The tools the app ships, each with an app store owning its visibility (bindPaneVisibility /
 // bindToolPaneCollapse). Overview is always pinned first in Portal's consolidated side panel;
 // Browser tabs and tool-panel plugin panes (such as Bot Screen, HADESK-194) join the same panel.
-const BUILT_IN_TOOLS = [OVERVIEW_PANE_ID, ...TOOLS]
+const BUILT_IN_TOOLS = [OVERVIEW_PANE_ID, ...PANEL_TOOLS]
 
 // The chat's overview, items, browser tabs, and tool-panel plugin panes share one side panel.
 export const isTool = (paneId: string) =>
@@ -83,11 +87,27 @@ export const isTool = (paneId: string) =>
   paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`) ||
   isRegisteredToolPanelPane(paneId)
 
-/** True when a layout zone is the consolidated right-hand side panel (never workspace or sessions). */
+export const isChatTool = (paneId: string, zone: GroupNode | null) =>
+  isTool(paneId) && Boolean(zone?.panes.some(isSessionStripPane))
+
+const canHostSidePanel = (panes: readonly string[]) => !panes.includes('sessions') && !panes.some(isSessionStripPane)
+
+/** True when a layout zone is the consolidated right-hand side panel (never a chat strip or sessions). */
 export const isSidePanelZone = (panes: readonly string[]) =>
-  !panes.includes('workspace') &&
-  !panes.includes('sessions') &&
+  canHostSidePanel(panes) &&
   panes.some(id => BUILT_IN_TOOLS.includes(id) || isRegisteredToolPanelPane(id))
+
+export function toolZoneKind(zone: GroupNode, tree: LayoutNode | null): 'side-panel' | 'standalone-tool' | null {
+  if (zone.minimized) {
+    return null
+  }
+
+  if (independentToolZone(tree, zone)) {
+    return zone.panes.length === 1 && isTool(zone.active) ? 'standalone-tool' : null
+  }
+
+  return isSidePanelZone(zone.panes) ? 'side-panel' : null
+}
 
 /** A tool pane's sizing in the redesign: the shared width, never under the tool's own minimum (the
  *  terminal and the browser need more room than the file tree). Classic keeps each pane's own. */
@@ -100,9 +120,9 @@ export function developerToolSizing(minWidth: string): PaneSizing {
 export function installDeveloperToolPanelWidth(root: HTMLElement = document.documentElement): () => void {
   const stopWidth = $developerToolPanelWidth.subscribe(width => {
     if (width === null) {
-      root.style.removeProperty(WIDTH_PROPERTY)
+      root.style.removeProperty(PANEL_WIDTH_PROPERTY)
     } else {
-      root.style.setProperty(WIDTH_PROPERTY, `${width}px`)
+      root.style.setProperty(PANEL_WIDTH_PROPERTY, `${width}px`)
     }
   })
 
@@ -111,8 +131,14 @@ export function installDeveloperToolPanelWidth(root: HTMLElement = document.docu
       return
     }
 
+    const tree = $layoutTree.get()
     for (const [paneId, state] of Object.entries($paneStates.get())) {
-      if (isTool(paneId) && state.widthOverride !== undefined) {
+      if (state.widthOverride === undefined || !isTool(paneId)) {
+        continue
+      }
+
+      const zone = tree && findGroupOfPane(tree, paneId)
+      if (!tree || (zone && !independentToolZone(tree, zone))) {
         $developerToolPanelWidth.set(Math.round(state.widthOverride))
         setPaneWidthOverride(paneId, undefined)
       }
@@ -122,7 +148,7 @@ export function installDeveloperToolPanelWidth(root: HTMLElement = document.docu
   const stopStates = $paneStates.subscribe(absorb)
   const stopShell = $portalShell.listen(absorb)
   const stopReset = onPaneWidthReset(paneId => {
-    if ($portalShell.get() && (paneId === null || isTool(paneId))) {
+    if ($portalShell.get() && (paneId === null || (isTool(paneId) && !keepsOwnPlacement($layoutTree.get(), paneId)))) {
       $developerToolPanelWidth.set(null)
     }
   })
@@ -137,18 +163,14 @@ export function installDeveloperToolPanelWidth(root: HTMLElement = document.docu
 
 const builtInTools = (zone: GroupNode) => zone.panes.filter(id => BUILT_IN_TOOLS.includes(id)).length
 
-// The tools gathered: a zone beside the chat that holds more than one of them, a built-in among
-// them. One tool alone in a zone is where a classic layout (or the user) put it, and is gathered on
-// its next reveal. A zone the user tiled with Browser tabs alone is theirs.
+// Overview can be the panel's only remaining tab after the user splits off its tools.
 const isToolPanel = (zone: GroupNode) =>
-  !zone.panes.includes('workspace') &&
-  !zone.panes.includes('sessions') &&
-  builtInTools(zone) > 0 &&
-  zone.panes.filter(isTool).length > 1
+  canHostSidePanel(zone.panes) &&
+  (zone.panes.includes(OVERVIEW_PANE_ID) || (builtInTools(zone) > 0 && zone.panes.filter(isTool).length > 1))
 
 const zones = (node: LayoutNode): GroupNode[] => (node.type === 'group' ? [node] : node.children.flatMap(zones))
 
-const sidePanelSearchRoot = (tree: LayoutNode): LayoutNode => rowHoldingChat(tree) ?? tree
+const sidePanelZones = (tree: LayoutNode) => zones(tree).filter(zone => !independentToolZone(tree, zone))
 
 /** The redesign's one tool panel: the zone holding the most built-in tools, the first in the tree's
  *  order on a tie. A tool can leave the tree (its tab's Close); the tools that remain are still the
@@ -156,7 +178,7 @@ const sidePanelSearchRoot = (tree: LayoutNode): LayoutNode => rowHoldingChat(tre
 function toolPanel(tree: LayoutNode): GroupNode | null {
   let panel: GroupNode | null = null
 
-  for (const zone of zones(sidePanelSearchRoot(tree))) {
+  for (const zone of sidePanelZones(tree)) {
     if (isToolPanel(zone) && builtInTools(zone) > (panel ? builtInTools(panel) : 0)) {
       panel = zone
     }
@@ -186,8 +208,8 @@ export function portalPreviewHostPane(): null | string {
   const candidates = (
     panel
       ? [panel.active, ...panel.panes]
-      : zones(sidePanelSearchRoot(tree))
-          .filter(zone => !zone.panes.includes('workspace') && !zone.panes.includes('sessions'))
+      : sidePanelZones(tree)
+          .filter(zone => canHostSidePanel(zone.panes))
           .flatMap(zone => zone.panes)
   ).filter((id): id is string => Boolean(id))
 
@@ -201,7 +223,7 @@ export function inDeveloperToolPanel(paneId: string): boolean {
   const tree = $portalShell.get() ? $layoutTree.get() : null
   const zone = tree ? findGroupOfPane(tree, paneId) : null
 
-  return zone !== null && isToolPanel(zone) && !isOutsideChatRow(tree, paneId)
+  return zone !== null && isToolPanel(zone) && !independentToolZone(tree, zone)
 }
 
 /** Replace the split node `row` with `nextRow`, preserving the rest of the tree. */
@@ -293,7 +315,7 @@ function visibleRightTool(tree: LayoutNode): null | string {
   }
 
   for (const zone of row.children.slice(mainIndex + 1).flatMap(zones)) {
-    if (zone.panes.includes('workspace') || zone.panes.includes('sessions')) {
+    if (!canHostSidePanel(zone.panes) || independentToolZone(tree, zone)) {
       continue
     }
 
@@ -336,7 +358,7 @@ export function prepareDeveloperToolPanel(paneId: string): void {
 
   const tree = $layoutTree.get()
 
-  if (!tree || isOutsideChatRow(tree, paneId)) {
+  if (!tree || keepsOwnPlacement(tree, paneId)) {
     return
   }
 
@@ -350,13 +372,13 @@ export function prepareDeveloperToolPanel(paneId: string): void {
   }
 
   const gatherable = (id: string) =>
-    Boolean(findGroupOfPane(tree, id)) && (id === paneId || !isOutsideChatRow(tree, id))
+    Boolean(findGroupOfPane(tree, id)) && (id === paneId || !keepsOwnPlacement(tree, id))
 
   if (panel && panelInRoot) {
     const inPanel = new Set(panel.panes)
     let gathered = false
 
-    for (const id of [...new Set([OVERVIEW_PANE_ID, ...TOOLS, ...trappedInSessions, paneId])]) {
+    for (const id of [...new Set([...BUILT_IN_TOOLS, ...trappedInSessions, paneId])]) {
       if (!inPanel.has(id) && gatherable(id)) {
         moveTreePane(id, { groupId: panel.id, pos: 'center' })
         inPanel.add(id)
@@ -379,7 +401,7 @@ export function prepareDeveloperToolPanel(paneId: string): void {
   }
 
   const panes = [
-    ...new Set([...(panel?.panes ?? []), ...trappedInSessions, OVERVIEW_PANE_ID, ...TOOLS, paneId])
+    ...new Set([...(panel?.panes ?? []), ...trappedInSessions, ...BUILT_IN_TOOLS, paneId])
   ].filter(gatherable)
   // Split the ROW holding the chat, never the group's own column: Basic/Focus
   // nest `workspace` in a column, where a group-relative move would park the
@@ -397,7 +419,7 @@ export function hideDeveloperToolPanel(paneId: string): boolean {
 
   const tree = $layoutTree.get()
 
-  if (!tree || isOutsideChatRow(tree, paneId)) {
+  if (!tree || keepsOwnPlacement(tree, paneId)) {
     return false
   }
 
@@ -454,8 +476,7 @@ function painted(id: string, displayed?: Map<GroupNode, string>): boolean {
   return front === id
 }
 
-// The side's tools on screen: built-in tools inside the chat row, and Browser tabs in the side
-// panel. Dedicated bottom-band tools (Terminal deck, Quad) and user-tiled Browser zones own themselves.
+// Only tools that still belong to the side panel participate in its toggle.
 const shownTools = (): string[] => {
   const tree = $layoutTree.get()
 
@@ -468,8 +489,8 @@ const shownTools = (): string[] => {
 
   return allPaneIds(tree).filter(
     id =>
-      !isOutsideChatRow(tree, id) &&
       (BUILT_IN_TOOLS.includes(id) || (isTool(id) && panel?.panes.includes(id))) &&
+      !keepsOwnPlacement(tree, id) &&
       painted(id, displayed)
   )
 }
@@ -485,6 +506,7 @@ export const $developerToolShown = computed(
   [
     $portalShell,
     $layoutTree,
+    $userPlacedPanes,
     $dismissedPanes,
     $hiddenTreePanes,
     $collapsedTreeSides,
@@ -574,7 +596,7 @@ function showSidePanel(): void {
   const inTree = new Set(current ? allPaneIds(current) : [])
   const chat = $focusedStoredSessionId.get()
   const hidden = hiddenByToggle.get(chat)
-  const restored = (hidden?.tools ?? []).filter(id => inTree.has(id))
+  const restored = (hidden?.tools ?? []).filter(id => inTree.has(id) && !keepsOwnPlacement(current, id))
   const front = hidden && restored.includes(hidden.front) ? hidden.front : null
   hiddenByToggle.delete(chat)
 

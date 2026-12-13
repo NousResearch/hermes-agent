@@ -37,6 +37,7 @@ import {
 } from '@/store/panes'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { usePortalShell } from '@/store/shell-variant'
+import { DEFAULT_TOOL_WIDTH, DEVELOPER_TOOL_PANEL_WIDTH, isSideTool } from '@/store/tool-panel-panes'
 
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
 import type { LayoutNode, SplitNode } from '../model'
@@ -44,8 +45,11 @@ import { allPaneIds } from '../model'
 import {
   $collapsedTreeSides,
   $hiddenTreePanes,
+  $layoutTree,
   $narrowViewport,
+  independentToolZone,
   isCollapsePane,
+  isSessionStripPane,
   paneRootSide,
   persistTree,
   presetSplitWeights,
@@ -63,6 +67,7 @@ import {
   dragFoldOf,
   edgeFixedZone,
   fixedTrackSize,
+  hostsMain,
   MIN_PANE_PX,
   MINIMIZED_TRACK,
   paneChrome,
@@ -186,7 +191,17 @@ export function TreeSplit({
     (!revealsHidden && (hiddenPanes.has(id) || routeCollapsed.has(id))) ||
     (narrow && Boolean(paneChrome(paneFor(id)).collapsible))
 
-  const trackCtx: TrackContext = { paneFor, paneGone, overrides, dockedSide: portal ? isPreviewTile : undefined }
+  const trackCtx: TrackContext = {
+    paneFor,
+    paneGone,
+    overrides,
+    dockedSide: portal ? isPreviewTile : undefined,
+    widthFor: (zone, width) =>
+      portal && width === DEVELOPER_TOOL_PANEL_WIDTH && independentToolZone($layoutTree.get(), zone)
+        ? DEFAULT_TOOL_WIDTH
+        : width
+  }
+  const fitsChat = (id: string) => portal && (isSideTool(id) || isPreviewTile(id))
 
   // Chrome-toggle collapse: a subtree whose every pane is gone renders
   // display:none (content stays MOUNTED — toggling back is instant), and its
@@ -226,13 +241,14 @@ export function TreeSplit({
     // zone; a sidebar pane fronted in a mixed flex stack must not cap it. In a
     // fixed stack caps stay unbounded unless EVERY pane declares one (a single
     // uncapped tenant uncaps the zone).
+    const chatStrip = shownIds.some(isSessionStripPane)
     const all = shownIds.map(id => (paneFor(id)?.data ?? {}) as PaneSizing)
 
     const cap = (pick: (s: PaneSizing) => string | undefined) =>
       track !== null && all.every(pick) ? cssMax(all.map(pick)) : undefined
 
     return {
-      minWidth: cssMax(all.map(s => s.minWidth)),
+      minWidth: cssMax(all.map((s, i) => (chatStrip && fitsChat(shownIds[i]) ? undefined : s.minWidth))),
       maxWidth: cap(s => s.maxWidth),
       minHeight: cssMax(all.map(s => s.minHeight)),
       maxHeight: cap(s => s.maxHeight)
@@ -246,14 +262,28 @@ export function TreeSplit({
   // A minimized zone is only its 28px strip along the section and asks nothing across.
   const sectionFloor = (section: SplitNode): PaneSizing => {
     const row = section.orientation === 'row'
+    const mainColumn = !row && hostsMain(allPaneIds(section), trackCtx)
 
     const kids = section.children
       .filter(kid => !isCollapsed(kid))
-      .map(kid =>
-        kid.type === 'group' && kid.minimized
-          ? { minWidth: row ? MINIMIZED_TRACK : undefined, minHeight: row ? undefined : MINIMIZED_TRACK }
-          : sizingFor(kid, null)
-      )
+      .map(kid => {
+        if (kid.type === 'group' && kid.minimized) {
+          return { minWidth: row ? MINIMIZED_TRACK : undefined, minHeight: row ? undefined : MINIMIZED_TRACK }
+        }
+
+        const sizing = sizingFor(kid, null)
+        // A bottom tool stretches across the chat. Its sidebar minimum would lock
+        // the divider when the chat and both sidebars all hit their width floors.
+        if (
+          mainColumn &&
+          kid.type === 'group' &&
+          shownPaneIds(kid, trackCtx).every(id => isCollapsePane(id) || fitsChat(id))
+        ) {
+          return { minHeight: sizing?.minHeight }
+        }
+
+        return sizing
+      })
 
     const floor = (pick: (s: PaneSizing) => string | undefined, along: boolean) => {
       const mins = kids.map(s => (s ? pick(s) : undefined)).filter((v): v is string => Boolean(v))
@@ -308,7 +338,10 @@ export function TreeSplit({
       // A tool panel (terminal / logs) may be dragged down to its collapsed
       // header — the generic 80px floor is not its floor. Below that the
       // release minimizes the zone instead of leaving a useless sliver.
-      const toolZone = allPaneIds(child).length > 0 && allPaneIds(child).every(isCollapsePane)
+      const ids = allPaneIds(child)
+      const bottomTools =
+        !horizontal && child.type === 'group' && ids.every(id => fitsChat(id) && !paneChrome(paneFor(id)).uncloseable)
+      const toolZone = ids.length > 0 && (ids.every(isCollapsePane) || bottomTools)
       const floor = toolZone ? COLLAPSED_ZONE_PX : MIN_PANE_PX
       const paneIds = zone ? shownPaneIds(zone, trackCtx) : []
 

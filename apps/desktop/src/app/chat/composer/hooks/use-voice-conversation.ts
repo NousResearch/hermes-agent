@@ -95,6 +95,8 @@ interface VoiceConversationOptions {
  */
 interface Conversation {
   owner: ResolvedOwner
+  /** This call talks back; false only once the agent reports it has no usable voice. */
+  speaks: boolean
   warmup: Promise<void>
 }
 
@@ -210,6 +212,26 @@ const VOICE_PROMPT_POLL_MS = 300
 const replyAudible = () => isVoiceReplyAudible()
 
 
+/** A call always talks back ("Read replies aloud" governs typed chats only, Teknium ruling). Only
+ *  an agent with no usable voice (text_to_speech unavailable) turns this call text-only, and the
+ *  call says so once, with the fix one click away, never a silently text-only call. */
+function whenCallCannotSpeak(call: { current: Conversation | null }): void {
+  const conversation = call.current
+
+  if (!conversation) {
+    return
+  }
+
+  void fetchVoiceClientConfigFor(conversation.owner)
+    .then(config => {
+      if (call.current === conversation && config?.tts.available === false) {
+        conversation.speaks = false
+        reportVoiceSpeechUnavailable()
+      }
+    })
+    .catch(() => undefined)
+}
+
 export function useVoiceConversation({
   activeToolLabel,
   asideRows,
@@ -265,9 +287,6 @@ export function useVoiceConversation({
   // replaces it), so a warm-up or transcript settling afterwards cannot
   // transcribe, submit, or move status.
   const conversationRef = useRef<Conversation | null>(null)
-  // Whether THIS call speaks its replies: latched at call start, and turned off once the agent
-  // reports it has no usable voice (the call then says so instead of going silently text-only).
-  const speaksRef = useRef(true)
   const responseIdRef = useRef<string | null>(null)
   // The reply text already fed to the live speech session.
   const spokenSourceRef = useRef('')
@@ -625,7 +644,7 @@ export function useVoiceConversation({
           if (live()) {
             setStatus('thinking')
             // A call that cannot speak never speaks, not even the ack.
-            ackGate.arm(!speaksRef.current)
+            ackGate.arm(conversationRef.current?.speaks === false)
           }
         } catch (error) {
           if (!live()) {
@@ -864,7 +883,7 @@ export function useVoiceConversation({
         const answer = pendingResponse()
         const awaiting = awaitingSpokenResponseRef.current
 
-        const readsAloud = speaksRef.current
+        const readsAloud = conversationRef.current?.speaks !== false
 
         if (!waitsForUnheardAnswer({ answer, awaiting, busy: busyRef.current, readsAloud, trippedMidTurn })) {
           return false
@@ -1010,7 +1029,7 @@ export function useVoiceConversation({
         if (live()) {
           setStatus('thinking')
           // A call that cannot speak never speaks, not even the ack.
-          ackGate.arm(!speaksRef.current)
+          ackGate.arm(conversationRef.current?.speaks === false)
         }
       } catch (error) {
         if (live()) {
@@ -1443,30 +1462,11 @@ export function useVoiceConversation({
     // A fresh conversation: its owner is resolved now and kept to the end.
     // Replacing the ref also fences any continuation of a previous one.
     const owner = resolveOwnerNow(ownerRef.current)
-    conversationRef.current = { owner, warmup: Promise.resolve() }
+    conversationRef.current = { owner, speaks: true, warmup: Promise.resolve() }
     stopPendingRef.current = false
     listener.probeStreaming(owner)
-    // A call speaks its replies whenever the agent can: "Read replies aloud" governs typed chats
-    // only (a voice call that answers in text is the bug a Nous-only Windows user hit).
-    speaksRef.current = true
-    const conversation = conversationRef.current
-    // An agent with no usable voice (text_to_speech unavailable) is told once, here, with the
-    // fix one click away, never a call that silently answers in text only.
-    void fetchVoiceClientConfigFor(owner)
-      .then(config => {
-        if (conversationRef.current === conversation && speaksRef.current && config?.tts.available === false) {
-          speaksRef.current = false
-          reportVoiceSpeechUnavailable()
-        }
-      })
-      .catch(() => undefined)
-
-    // A call that does not speak renders no acknowledgement.
-    if (speaksRef.current) {
-      void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], ownerRef.current, {
-        fresh: true
-      })
-    }
+    whenCallCannotSpeak(conversationRef)
+    void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], ownerRef.current, { fresh: true })
 
     pendingStartRef.current = true
     await startListening()
@@ -1684,9 +1684,8 @@ export function useVoiceConversation({
         return
       }
 
-      // A call that does not speak: the reply stays text on screen, the loop
-      // consumes it and re-arms the mic for the next turn without starting TTS.
-      if (response && !speaksRef.current) {
+      // A call that cannot speak: the reply stays text, the mic re-arms without starting TTS.
+      if (response && conversationRef.current?.speaks === false) {
         timing.finish()
         awaitingSpokenResponseRef.current = false
         dropSpeechSession()

@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { HermesConnection } from '@/global'
 import { onPersistenceEvent, readKey, writeKey } from '@/lib/storage'
 import { $sessions, $sessionsLoading, mergeSessionPage, setConnection, setSessions, setSessionsLoading } from '@/store/session'
+import { isSessionSettled } from '@/store/session-settlement-policy'
 import type { SessionInfo } from '@/types/hermes'
 
 import {
@@ -691,4 +692,24 @@ describe('sidebar snapshot write deduplication', () => {
       nowSpy.mockRestore()
     }
   })
+})
+
+
+it('keeps settled history and explicit active intent through actual snapshot save and cold hydration', () => {
+  saveSidebarSnapshot(localScope, [
+    row('handled', { settled_at: 3000, settlement_active_at: 2000, connection_id: 'local', profile: 'default' }),
+    row('returned', { settled_at: null, settlement_active_at: 4000, connection_id: 'local', profile: 'default' })
+  ])
+  const saved = readSidebarSnapshot(localScope)!
+  expect(saved.find(item => item.id === 'handled')).toMatchObject({ settled_at: 3000, settlement_active_at: 2000 })
+  expect(saved.find(item => item.id === 'returned')).toMatchObject({ settled_at: null, settlement_active_at: 4000 })
+  setSessions([])
+  _resetSidebarSnapshotForTests()
+  expect(hydrateSidebarSnapshot(localScope)).toBe(2)
+  const handled = $sessions.get().find(item => item.id === 'handled')!
+  const returned = $sessions.get().find(item => item.id === 'returned')!
+  expect(isSessionSettled(handled, 'idle')).toBe(true)
+  expect(isSessionSettled(returned, 'idle')).toBe(false)
+  expect(returned.settlement_active_at).toBe(4000)
+  expect(returned.last_active).toBe(1000)
 })

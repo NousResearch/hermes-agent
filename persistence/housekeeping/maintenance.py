@@ -84,8 +84,8 @@ IMPORT_MAX_TOTAL_BYTES = 25 * 1024 * 1024
 #: The ``sessions`` columns ``session_projection_digest`` hashes, in order (tui_gateway/change_watcher.py:193-198); the activity columns are left out because the heartbeat restamps them.
 SESSION_PROJECTION_FIELDS: tuple[str, ...] = (
     "id", "source", "session_key", "display_name", "model", "parent_session_id", "started_at", "ended_at", "end_reason", "message_count",
-    "tool_call_count", "cwd", "git_branch", "git_repo_root", "title", "title_source", "profile_name", "archived", "pinned", "hidden",
-    "last_read_at", "handoff_state", "project_id",
+    "tool_call_count", "cwd", "git_branch", "git_repo_root", "title", "title_source", "profile_name", "archived", "pinned", "hidden", "settled_at",
+    "last_read_at", "handoff_state", "project_id", "settlement_active_at",
 )
 
 #: One exported transcript row: the stored row ``MessageRepository.read_transcript`` serves; ``as_wire_row()`` is its exported wire dict.

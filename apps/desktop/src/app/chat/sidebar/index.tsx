@@ -133,6 +133,8 @@ import { $sessionDotStateById, sessionStatusBucket } from '@/store/session-dot-s
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
+import { $settlementRuntimeAttention } from '@/store/session-settlement-attention'
+import { isSessionSettled } from '@/store/session-settlement-policy'
 import { $workingSessionIds } from '@/store/session-states'
 import { ackAllSessionsRead } from '@/store/session-unread'
 import { markSessionUnread } from '@/store/session-unread-remote'
@@ -186,7 +188,9 @@ import {
   SidebarStorageCorruptNotice
 } from './section-states'
 import { buildSessionByAnyId, resolvePinnedSessions } from './session-index'
+import { currentVisibilityRow, restingSessionRows, usePinnedSessionIdentity } from './session-visibility'
 import { SidebarSessionsSection, VIRTUALIZE_THRESHOLD } from './sessions-section'
+import { SettledSessions } from './settled-sessions'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { useEnteredProjectSessions } from './use-entered-project-sessions'
 import { useServerSessionSearch } from './use-server-session-search'
@@ -392,6 +396,7 @@ export function ChatSidebar({
   const cardRows = useStore($sidebarCardRows)
   const archivedSessions = useStore($archivedSessions)
   const dotStates = useStore($sessionDotStateById)
+  const settlementAttention = useStore($settlementRuntimeAttention)
   // The active sort key as an id order. The flat list applies it within its
   // dividers; groups apply it to their own lanes.
   const sortOrderIds = useStore($sidebarSessionRankIds)
@@ -518,16 +523,15 @@ export function ChatSidebar({
   // rail — but the *data* still has to fan in when the persisted scope is ALL
   // (Grouping → Profile). Filtering that pool against the `__all__` sentinel
   // matches nothing and empties recents + pins.
-  // Archived rows are excluded from the sessions query, so Archived is a view of
-  // its own set rather than a filter over this one — a flat list of archived
-  // rows, no project tree, no date or status dividers.
+  // Archive uses its own query pool rather than the resting list, without
+  // project, date or status dividers.
   const { filterRows, hideMessaging, isHiddenRow, visibleMessagingSessions } = useClassicMessagingFilter(messagingSessions, displayScope)
 
   const scopedSessions = useMemo(() => {
     const pool = showArchived ? archivedSessions : sessions
 
-    return filterRows(filterSessionsByProfileScope(pool, displayScope))
-  }, [sessions, archivedSessions, showArchived, displayScope, filterRows])
+    return restingSessionRows(filterRows(filterSessionsByProfileScope(pool, displayScope)), dotStates, showArchived || Boolean(searchQuery.trim()), settlementAttention)
+  }, [sessions, archivedSessions, showArchived, displayScope, filterRows, searchQuery, dotStates, settlementAttention])
 
   // One predicate for the status/project filters, so the flat list and the
   // project lanes narrow by the same rule. A project lane holds rows the loaded
@@ -626,36 +630,18 @@ export function ChatSidebar({
   // can surface the same conversation under either its live tip or its root.
   // Comparing one identity against the other is how a pinned session ended up
   // rendered twice — once in Pinned, once in its project group.
-  const pinnedIdentitySet = useMemo(() => {
-    const ids = new Set(pinnedSessionIds)
-
-    for (const session of pinnedSessions) {
-      ids.add(session.id)
-
-      if (session._lineage_root_id) {
-        ids.add(session._lineage_root_id)
-      }
-    }
-
-    return ids
-  }, [pinnedSessionIds, pinnedSessions])
-
-  // A pinned session belongs to the Pinned section and nowhere else, so every
-  // other list filters it out. Match on either identity the row carries — a
-  // backend snapshot can surface either side of a compression tip rotation.
-  const isPinnedSession = useCallback(
-    (session: SessionInfo) =>
-      pinnedIdentitySet.has(session.id) ||
-      (session._lineage_root_id != null && pinnedIdentitySet.has(session._lineage_root_id)),
-    [pinnedIdentitySet]
-  )
+  const isPinnedSession = usePinnedSessionIdentity(pinnedSessionIds, pinnedSessions)
 
   // What the project tree drops: pins (they live in their own section) plus
   // anything the active filters exclude, so filtering works the same whether
   // you're looking at the flat list or the lanes.
   const isHiddenFromProjects = useCallback(
-    (session: SessionInfo) => isHiddenRow(session) || isPinnedSession(session) || (filtersNarrow && !sessionMatchesFilters(session)),
-    [isHiddenRow, isPinnedSession, filtersNarrow, sessionMatchesFilters]
+    (session: SessionInfo) =>
+      (!trimmedQuery && isSessionSettled(currentVisibilityRow(session, sessions), dotStates[session.id], settlementAttention)) ||
+      isHiddenRow(session) ||
+      isPinnedSession(session) ||
+      (filtersNarrow && !sessionMatchesFilters(session)),
+    [isHiddenRow, isPinnedSession, filtersNarrow, sessionMatchesFilters, trimmedQuery, dotStates, sessions, settlementAttention]
   )
 
   const { searchPending, serverMatches } = useServerSessionSearch(trimmedQuery, searchScope)
@@ -1967,6 +1953,12 @@ export function ChatSidebar({
             <ProfileRail />
           </div>
         )}
+        <SettledSessions
+          hidden={showArchived}
+            onResumeSession={onResumeSession}
+            query={searchQuery}
+            rows={filterSessionsByProfileScope(sessions, displayScope)}
+          />
       </SidebarContent>
       <ProjectDialog />
       {/* One mount for the whole app. The header of WorktreeDialog tells why. */}

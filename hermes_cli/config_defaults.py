@@ -2226,8 +2226,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Auto-archive (soft-hide, never delete) sessions with no activity for auto_archive_days,
         # once per min_interval_hours. Pinned sessions are exempt.
         "auto_archive": False,
-        # Idle days before auto-archive hides a session (only when auto_archive is true).
         "auto_archive_days": 3,
+        "auto_settle_days": 0,
         # List delegate_task subagent runs in session lists (desktop sidebar, dashboard, session.list),
         # nested under their parent. Off by default: they are machinery, not conversations.
         "show_subagents": False,

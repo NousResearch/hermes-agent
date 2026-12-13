@@ -44,6 +44,8 @@ import {
 import { $sessionDotStateById } from '@/store/session-dot-state'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
+import { $settlementRuntimeAttention } from '@/store/session-settlement-attention'
+import { isSessionSettled } from '@/store/session-settlement-policy'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { $sessionWindows } from '@/store/session-windows'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
@@ -105,6 +107,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const archivedSessions = useStore($archivedSessions)
   const dotStates = useStore($sessionDotStateById)
+  const settlementAttention = useStore($settlementRuntimeAttention)
   const statusOrArchivedFiltering = hasPortalSessionFilter(statusFilter, showArchived)
   const filtering = hasPortalSessionFilter(statusFilter, showArchived, hideMessaging)
   // Unsent new chats are never in `$sessions`; they ride one provisional row each
@@ -274,6 +277,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     const visible = searchRows.filter(
       row =>
         !row.hidden &&
+        (isSearching || !isSessionSettled(row, dotStates[row.id], settlementAttention)) &&
         !isDelegatedSubagent(row) &&
         (showArchived
           ? Boolean(row.archived)
@@ -298,6 +302,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     return provisional.length ? [...provisional, ...filtered] : filtered
   }, [
     dotStates,
+    settlementAttention,
     hideMessaging,
     isSearching,
     matches,
@@ -318,12 +323,26 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       showArchived
         ? []
         : filterPortalSessions(
-            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner),
+            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner).filter(
+              row => isSearching || !isSessionSettled(row, dotStates[row.id], settlementAttention)
+            ),
             statusFilter,
             dotStates,
             hideMessaging
           ),
-    [all, ambientOwner, dotStates, hideMessaging, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
+    [
+      all,
+      ambientOwner,
+      dotStates,
+      settlementAttention,
+      hideMessaging,
+      pinIds,
+      pinWrites.value,
+      showArchived,
+      statusFilter,
+      unconfirmed,
+      isSearching
+    ]
   )
   const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
   // Only a pinned main chat is held to one route, so the selection is read through the pins: opening

@@ -18,6 +18,7 @@ import {
   type SessionTombstoneGenerationSnapshot,
   tombstoneRowIds
 } from '@/store/session-removal'
+import { recordSettlementListAuthority } from '@/store/session-settlement-authority'
 
 interface ScopedProfileScanError {
   connection_id?: string
@@ -296,6 +297,10 @@ export function recordListSliceRefreshCommit(
   const coveredSessionKeys = excludedProfiles?.includes('all')
     ? sessionKeysForRows(params.fetchedRows, params.connectionId)
     : undefined
+  recordSettlementListAuthority(target, {
+    rows: params.fetchedRows ?? [], connectionId: params.connectionId,
+    excludedConnections: params.uncoveredConnections, excludedProfiles
+  })
   recordDeltaRefreshCommit({
     connectionId: params.connectionId,
     coveredSessionKeys,

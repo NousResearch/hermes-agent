@@ -33,6 +33,8 @@ import { $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from '@/s
 import { $connection, $sessions, setSessions, setSessionsLoading } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
+import { clearSettlementListAuthority } from './session-settlement-authority'
+
 export const SIDEBAR_SNAPSHOT_VERSION = 1
 export const SIDEBAR_SNAPSHOT_KEY_PREFIX = 'hermes.desktop.sidebar.snapshot.v1'
 /** A scope keeps the most-recent page(s) only. The sidebar's own default page
@@ -185,6 +187,8 @@ const SNAPSHOT_ROW_FIELDS = [
   'pinned',
   'unread',
   'archived',
+  'settled_at',
+  'settlement_active_at',
   'parent_session_id',
   '_reset_from',
   '_branched_from',
@@ -297,6 +301,8 @@ function parseStoredRow(value: unknown): null | SessionInfo {
     pinned: typeof row.pinned === 'boolean' ? row.pinned : undefined,
     unread: typeof row.unread === 'boolean' ? row.unread : undefined,
     archived: typeof row.archived === 'boolean' ? row.archived : undefined,
+    settled_at: optionalNumber(row.settled_at),
+    settlement_active_at: optionalNumber(row.settlement_active_at),
     parent_session_id: optionalString(row.parent_session_id),
     _reset_from: optionalString(row._reset_from),
     _branched_from: optionalString(row._branched_from),
@@ -573,6 +579,7 @@ export function hydrateSidebarSnapshot(scopeKey: string): number {
 
     if (painted.source === 'snapshot') {
       setSessions([])
+      clearSettlementListAuthority()
       painted = { key: null, source: 'none' }
     }
 
@@ -583,6 +590,7 @@ export function hydrateSidebarSnapshot(scopeKey: string): number {
     lastSavedRowsByScope.set(scopeKey, decoded.rowsJson)
   }
 
+  clearSettlementListAuthority()
   setSessions(rows)
   painted = { key: scopeKey, source: 'snapshot' }
   $sidebarSnapshotRefreshing.set(true)
@@ -607,6 +615,7 @@ export function isSidebarSnapshotLive(scopeKey: string): boolean {
  *  lists so the incoming gateway's initial refresh raises skeletons cleanly. */
 export function resetSidebarSnapshotLiveState(): void {
   cancelSnapshotPersist()
+  clearSettlementListAuthority()
   painted = { key: null, source: 'none' }
   $sidebarSnapshotRefreshing.set(false)
 }
@@ -642,6 +651,7 @@ export function ensureSidebarSnapshotForScope(scopeKey: string): void {
       setSessionsLoading(true)
     }
 
+    clearSettlementListAuthority()
     painted = { key: null, source: 'none' }
     $sidebarSnapshotRefreshing.set(false)
   } else if (painted.source === 'live' && $sessions.get().length > 0) {
@@ -652,6 +662,7 @@ export function ensureSidebarSnapshotForScope(scopeKey: string): void {
     // profile on the same machine: drop it before repainting from cache.
     cancelSnapshotPersist()
     setSessions([])
+    clearSettlementListAuthority()
     painted = { key: null, source: 'none' }
   }
 
@@ -691,6 +702,7 @@ function cancelSnapshotPersist(): void {
 export function clearAllSidebarSnapshots(): void {
   cancelSnapshotPersist()
   lastSavedRowsByScope.clear()
+  clearSettlementListAuthority()
   painted = { key: null, source: 'none' }
   $sidebarSnapshotRefreshing.set(false)
   const keys = new Set(readIndex().map(entry => entry.key))
@@ -811,6 +823,7 @@ export function _resetSidebarSnapshotForTests(): void {
   cancelSnapshotPersist()
   lastSavedRowsByScope.clear()
 
+  clearSettlementListAuthority()
   painted = { key: null, source: 'none' }
   observedMachine = 'local'
   connectionObserved = false

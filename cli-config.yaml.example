@@ -1110,9 +1110,14 @@ hosted_rooms:
 #
 # Uncomment to change the defaults shown; auto_prune: true bounds the file,
 # auto_prune: false keeps every ended session and silences the low-disk prompt.
+# Desktop can settle read, idle chats after auto_settle_days while it is open.
+# Explicit Return to Active / Undo renews that inactivity period without changing
+# conversation activity. Pins and unsent drafts are excluded. Enabled archive
+# deadlines take precedence, including a seven-day archive rule; retention is unchanged.
 # sessions:
 #   auto_prune: false
 #   retention_days: 90
+#   auto_settle_days: 0  # Desktop opt-in; 0 disables automatic settlement.
 #   vacuum_after_prune: true
 #   min_vacuum_interval_days: 30
 #   min_interval_hours: 24

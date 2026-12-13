@@ -132,6 +132,19 @@ describe('ChatSidebar navigation activity', () => {
     noteActiveTreeGroup(null)
   })
 
+  it('folds settled history separately from the classic active session list', () => {
+    $sessions.set([
+      ...Array.from({ length: 30 }, (_, index) =>
+        makeSessionInfo({ id: `handled-${index}`, title: `Handled ${index}`, profile: 'default', settled_at: 100 })
+      ),
+      makeSessionInfo({ id: 'active-settlement-control', title: 'Active control', profile: 'default' })
+    ])
+    renderSidebar('/chat', 'chat')
+    expect(screen.getByText('Settled (30)')).toBeTruthy()
+    expect(screen.getByText('Handled 0').closest('details')).toBe(screen.getByText('Settled (30)').closest('details'))
+    expect(screen.getByRole('button', { name: 'Active control' })).toBeTruthy()
+  })
+
   it('keeps navigation and session activity coherent with the focused pane', () => {
     renderSidebar('/kanban', 'extension')
     expectOnlyCurrent('Kanban')

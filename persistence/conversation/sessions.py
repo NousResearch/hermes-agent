@@ -159,7 +159,7 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "last_activity_provenance", "api_call_count", "handoff_state", "handoff_platform", "handoff_error",
     "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
     "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name",
-    "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
+    "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at", "settled_at", "settlement_active_at",
     "tool_names", "transcript_revision", "prompt_cache_clock", "project_id",
 )
 
@@ -458,6 +458,8 @@ class SessionRecord:
     transcript_revision: int
     runtime_revision: int
     runtime_generation: int
+    settled_at: Optional[float] = None
+    settlement_active_at: Optional[float] = None
     #: The session the fork marker names (``None`` for ``SessionLineageKind.NONE``); a continuation that inherited a marker names the original origin.
     lineage_origin_id: Optional[SessionId] = None
     model_config_corrupt: bool = False

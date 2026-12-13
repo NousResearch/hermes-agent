@@ -13,6 +13,7 @@ import {
   setSessionsLoadError,
   setSessionsLoading
 } from '@/store/session'
+import { hasSettlementListAuthority } from '@/store/session-settlement-authority'
 import {
   $sidebarSnapshotRefreshing,
   _resetSidebarSnapshotForTests,
@@ -103,6 +104,7 @@ it('paints the cached page before the first live sidebar RPC resolves', async ()
   // The RPC is still in flight, yet the sidebar already has rows.
   expect($sessions.get().map(session => session.id)).toEqual(['cached-b', 'cached-a'])
   expect($sidebarSnapshotRefreshing.get()).toBe(true)
+  expect($sessions.get().every(row => !hasSettlementListAuthority(row))).toBe(true)
 
   await act(async () => {
     pending.resolve(page([row('cached-b', { title: 'Live b' }), row('live-c')]))
@@ -110,6 +112,7 @@ it('paints the cached page before the first live sidebar RPC resolves', async ()
   })
 
   expect($sessions.get().map(session => session.id)).toEqual(['cached-b', 'live-c'])
+  expect($sessions.get().every(hasSettlementListAuthority)).toBe(true)
   expect($sidebarSnapshotRefreshing.get()).toBe(false)
   expect(readSidebarSnapshot(scope)!.map(session => session.id)).toEqual(['cached-b', 'live-c'])
 })
@@ -202,6 +205,7 @@ it('surfaces a hard failure over a cache-painted list and clears the quiet busy 
   })
 
   expect($sessionsLoadError.get()).toBe(true)
+  expect($sessions.get().every(row => !hasSettlementListAuthority(row))).toBe(true)
   expect($sidebarSnapshotRefreshing.get()).toBe(false)
   expect(readSidebarSnapshot(scope)!.map(session => session.id)).toEqual(['cached'])
 })
@@ -224,4 +228,18 @@ it('keeps the cache when every row failed to scan instead of marking an empty pa
 
   expect($sessionsLoadError.get()).toBe(true)
   expect(readSidebarSnapshot(scope)!.map(session => session.id)).toEqual(['kept'])
+})
+
+it('does not grant live settlement authority to selected survivors absent from the fresh page', async () => {
+  const held = row('selected-survivor')
+  setSessions([held])
+  $selectedStoredSessionId.set(held.id)
+  listSidebarSessions.mockResolvedValueOnce(page([row('fresh-answer')]))
+  const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+  await act(async () => {
+    await result.current.refreshSessions()
+  })
+  expect($sessions.get().find(row => row.id === held.id)).toBeTruthy()
+  expect(hasSettlementListAuthority($sessions.get().find(row => row.id === held.id)!)).toBe(false)
+  expect(hasSettlementListAuthority($sessions.get().find(row => row.id === 'fresh-answer')!)).toBe(true)
 })

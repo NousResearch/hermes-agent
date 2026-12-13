@@ -42,6 +42,7 @@ from persistence.sqlite.conversation._store.rules import (
     CANONICAL_ROW, DATA_USE, DB_ROW_SNAPSHOT, TOOL_CALL_UID, _is_checkpoint_item, _newest_checkpoint_carrier,
     _sanitize_surrogates, coerce_epoch, lift_data_use, stamp_message_uid,
 )
+from persistence.sqlite.conversation._store.settlement import wake_in_transaction
 from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
 
 
@@ -350,6 +351,8 @@ def append_message(
             turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds)
         msg_id = conn.execute(_INSERT_MESSAGE_SQL, params).lastrowid
         _bump_session_counters(conn, session_id, 1, _tool_calls_count(tool_calls), unit=True)
+        if role in {"user", "assistant", "tool"}:
+            wake_in_transaction(holder, conn, session_id)
         return msg_id
     # THE critical write (failure aborts the turn): long patience so a sibling legitimately
     # holding the lock for seconds (VACUUM, checkpoint) can't kill it.
@@ -396,6 +399,8 @@ def _append_messages_in_transaction(holder: StoreHolder, conn, session_id, messa
     )
     inserted, tool_calls_total = _insert_message_rows(holder, conn, session_id, inserted_rows)
     _bump_session_counters(conn, session_id, inserted, tool_calls_total, unit=False)
+    if inserted and any(row.get("role") in {"user", "assistant", "tool"} for row in inserted_rows):
+        wake_in_transaction(holder, conn, session_id)
     return inserted
 
 

@@ -83,8 +83,11 @@ import { ackStoredSessionId } from '@/store/session-unread'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenSessionInTerminal, canOpenSessionWindow, openSessionInTerminal } from '@/store/windows'
+import type { SessionInfo } from '@/types/hermes'
 
 import type { SessionTitleResponse } from '../../types'
+
+import { useSettlementMenuItems } from './session-settlement-menu'
 
 // Rename a session, preferring the gateway's session.title RPC over REST.
 //
@@ -201,6 +204,7 @@ export async function renameSessionPreferringRpc(
 }
 
 interface SessionActions {
+  settlementSession?: SessionInfo
   sessionId: string
   title: string
   pinned?: boolean
@@ -525,6 +529,7 @@ function openInNewTabMenuItem({
 }
 
 function useSessionActions({
+  settlementSession,
   sessionId,
   title,
   pinned = false,
@@ -546,6 +551,7 @@ function useSessionActions({
 }: SessionActions) {
   const { t } = useI18n()
   const r = t.sidebar.row
+  const settlementItems = useSettlementMenuItems(settlementSession)
   const scope = useStore($apiRequestScope)
   const ambientOnly = useStore($sessionListSpansProfiles)
   const portal = usePortalShell()
@@ -792,6 +798,7 @@ function useSessionActions({
 
   // DANGER — put it away / destroy it (delete stays last, destructive-red).
   const dangerItems: ActionItemSpec[] = [
+    ...settlementItems,
     spec({
       disabled: !onArchive,
       // Already archived (the Archived view): the same verb restores the row

@@ -52,6 +52,7 @@ import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
 import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
+import { isSessionSettled } from '@/store/session-settlement-policy'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
 
@@ -62,6 +63,8 @@ import { WorktreeDialog } from '../projects/worktree-dialog'
 import { $sessionListPinDragging } from '../reorderable-list'
 import { moveRowFocus } from '../row-focus'
 import { SidebarLoadErrorState, SidebarSessionSkeletons, SidebarStorageCorruptNotice } from '../section-states'
+import { currentVisibilityRow } from '../session-visibility'
+import { SettledSessions } from '../settled-sessions'
 import { SimplifiedAgentList } from '../simplified-agent-list'
 import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedNewSession } from '../simplified-new-session'
@@ -220,13 +223,13 @@ function isOwnerSessionPinned(
 function projectSessionFilter(
   statusFilter: ReturnType<typeof useAgentSidebar>['statusFilter'],
   dotStates: ReturnType<typeof useAgentSidebar>['dotStates'],
-  hideMessaging: boolean
-): ((row: SessionInfo) => boolean) | undefined {
-  if (statusFilter.length === 0 && !hideMessaging) {
-    return undefined
-  }
-
-  return row => filterPortalSessions([row], statusFilter, dotStates, hideMessaging).length > 0
+  hideMessaging: boolean,
+  searching: boolean,
+  allRows: readonly SessionInfo[]
+): (row: SessionInfo) => boolean {
+  return row =>
+    (searching || !isSessionSettled(currentVisibilityRow(row, allRows), dotStates[row.id])) &&
+    filterPortalSessions([row], statusFilter, dotStates, hideMessaging).length > 0
 }
 
 function resolveAgentProjectSessions(
@@ -806,7 +809,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const projectLoading = new Map<string, boolean>()
               const projectLoadingMore = new Map<string, boolean>()
               const projectFailed = new Map<string, boolean>()
-              const filterProjectRow = projectSessionFilter(statusFilter, dotStates, hideMessaging)
+              const filterProjectRow = projectSessionFilter(statusFilter, dotStates, hideMessaging, searching, all)
 
               if (!showArchived) {
                 for (const project of agentProjects.projects) {
@@ -976,6 +979,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           pendingSearch={searching && search.pending}
           showSkeletons={loading && rows.length === 0 && (showArchived || all.length === 0)}
         />
+        {!showArchived && <SettledSessions onResumeSession={props.onResumeSession} query={query} rows={all} />}
       </SidebarContent>
       <ProjectDialog />
       <PortalCreateProjectDialog />

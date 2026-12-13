@@ -623,12 +623,12 @@ export type ProjectMembershipEdit =
   | { state: 'auto' }
 
 export interface SessionInfo {
+  settled_at?: null | number
+  settlement_active_at?: null | number
   archived?: boolean
   cwd?: null | string
-  /** Git branch checked out in {@link cwd} when the session started/resumed.
-   *  The sidebar groups main-checkout sessions by this so feature-branch work
-   *  doesn't collapse under a single directory-named "main" row. Null for
-   *  non-git workspaces and sessions created before branch capture landed. */
+  /** Git branch at start/resume; the sidebar groups main-checkout sessions by it so feature-branch work
+   *  keeps its own row; null for non-git workspaces and pre-capture sessions. */
   git_branch?: null | string
   /** Git repo root that owns {@link cwd} — the authoritative project key,
    *  resolved server-side at cwd-set (and backfilled for history). The sidebar

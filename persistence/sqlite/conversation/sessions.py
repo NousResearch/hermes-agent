@@ -214,6 +214,8 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         pinned=bool(row.get("pinned")),
         hidden=bool(row.get("hidden")),
         last_read_at=row.get("last_read_at"),
+        settled_at=row.get("settled_at"),
+        settlement_active_at=row.get("settlement_active_at"),
         tool_pin=_tool_pin(row.get("tool_names")),
         transcript_revision=int(row.get("transcript_revision") or 0),
         runtime_revision=int(row.get("runtime_revision") or 0),

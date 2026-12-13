@@ -316,7 +316,11 @@ describe('SidebarSessionRow keyboard stops', () => {
       element => element.tabIndex >= 0
     )
 
-    expect(stops).toEqual(card ? [actions, primary] : [primary, actions])
+    expect(stops).toEqual(
+      card
+        ? [screen.getByRole('button', { name: 'Settle' }), actions, primary]
+        : [primary, screen.getByRole('button', { name: 'Settle' }), actions]
+    )
     actions.focus()
     expect(globalThis.document.activeElement).toBe(actions)
   })
@@ -346,7 +350,7 @@ describe('SidebarSessionRow keyboard stops', () => {
       element => element.tabIndex >= 0
     )
 
-    expect(stops).toEqual([primary, pullRequest, actions])
+    expect(stops).toEqual([primary, pullRequest, screen.getByRole('button', { name: 'Settle' }), actions])
     pullRequest.focus()
     expect(globalThis.document.activeElement).toBe(pullRequest)
     noop.mockClear()

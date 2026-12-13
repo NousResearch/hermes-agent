@@ -398,8 +398,8 @@ class ConfigStore:
 
         from hermes_cli import config as _config
         from hermes_cli.config_backend import (
-            CONFIG_MUTATION_LOCK, Changes, ConfigVersionConflictError, keeping_read_base,
-            refuse_ignored_write, supports_file_tooling, write_changes,
+            CONFIG_MUTATION_LOCK, Changes, ConfigVersionConflictError, ConfigWriteError,
+            keeping_read_base, refuse_ignored_write, supports_file_tooling, write_changes,
         )
         from hermes_cli.config_effective import RootConfigUnavailable
         from hermes_cli.config_strict_read import require_readable_strict_config
@@ -428,26 +428,32 @@ class ConfigStore:
         with CONFIG_MUTATION_LOCK:
             check_key_write_locks(target_home, sets.keys(), unsets)
             file_tooling = supports_file_tooling()
-            if file_tooling and not sets and not target_path.exists():
-                if expected_version is not _UNSET and self.cas_version() != expected_version:
-                    raise ConfigVersionConflictError()
-                return
-            file_lock = _config._path_write_lock(target_path, "config") if file_tooling else nullcontext()
-            with file_lock:
-                if expected_version is not _UNSET and self.cas_version() != expected_version:
-                    raise ConfigVersionConflictError()
-                if file_tooling:
-                    keeping_read_base(lambda: require_readable_strict_config(target_path))
-                if same_home:
-                    before_metrics = snapshot_before_write(target_path)
-                try:
-                    write_changes(target_path, Changes(set=sets, unset=unsets))
+            if expected_version is not _UNSET and not file_tooling:
+                raise ConfigWriteError(
+                    "expected_version CAS is only supported on local file-backed config stores.",
+                    code="config_cas_unsupported",
+                )
+            with _config._CONFIG_LOCK:
+                if file_tooling and not sets and not target_path.exists():
+                    if expected_version is not _UNSET and self.cas_version() != expected_version:
+                        raise ConfigVersionConflictError()
+                    return
+                file_lock = _config._path_write_lock(target_path, "config") if file_tooling else nullcontext()
+                with file_lock:
+                    if expected_version is not _UNSET and self.cas_version() != expected_version:
+                        raise ConfigVersionConflictError()
                     if file_tooling:
-                        _config._secure_file(target_path)
-                finally:
-                    _evict_caches(str(target_path), keep_lkg=True)
-                if before_metrics is not None:
-                    after_metrics = snapshot_before_write(target_path)
+                        keeping_read_base(lambda: require_readable_strict_config(target_path))
+                    if same_home:
+                        before_metrics = snapshot_before_write(target_path)
+                    try:
+                        write_changes(target_path, Changes(set=sets, unset=unsets))
+                        if file_tooling:
+                            _config._secure_file(target_path)
+                    finally:
+                        _evict_caches(str(target_path), keep_lkg=True)
+                    if before_metrics is not None:
+                        after_metrics = snapshot_before_write(target_path)
 
         if before_metrics is not None and after_metrics is not None:
             record_config_saved(before_metrics, after_metrics)

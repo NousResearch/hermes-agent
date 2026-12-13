@@ -2110,41 +2110,43 @@ def save_config(
     raw config before normalisation), so config.yaml is never contaminated with defaults that
     would hide future default changes. ``merge_existing`` deep-merges the on-disk raw config
     under *config* so partial callers cannot drop sections they omitted."""
-    if is_managed():
-        managed_error("save configuration")
-        return
-    config_path, source_config = get_config_path(), config
-    file_lock = _path_write_lock(config_path, "config") if supports_file_tooling() else nullcontext()
-    with file_lock, _CONFIG_LOCK:
-        _refuse_failed_read(config_path, config)
-        config = _strip_managed_keys_for_save(config)
+    with _CONFIG_LOCK:
+        if is_managed():
+            managed_error("save configuration")
+            return
 
-        ensure_hermes_home()
-        # Explicit paths come from the fail-closed raw read so _strip_default_values keeps user-set defaults (#113301).
-        from hermes_cli.config_backend import keeping_read_base
-        _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
-        from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
-        config = rebase_for_save(config, _raw_for_paths, merge_existing)
-        normalized = current_normalized = _canonicalize_config(config)
-        canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
-        if _raw_for_paths:
-            normalized = _preserve_env_ref_templates(
-                normalized, canonical_raw, _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
+        config_path, source_config = get_config_path(), config
+        file_lock = _path_write_lock(config_path, "config") if supports_file_tooling() else nullcontext()
+        with file_lock:
+            _refuse_failed_read(config_path, config)
+            config = _strip_managed_keys_for_save(config)
 
-        if strip_defaults:
-            effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ())
-            normalized = _strip_default_values(normalized, DEFAULT_CONFIG, preserve_keys=effective_preserve_keys)
+            ensure_hermes_home()
+            # Explicit paths come from the fail-closed raw read so _strip_default_values keeps user-set defaults (#113301).
+            from hermes_cli.config_backend import keeping_read_base
+            _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
+            from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
+            config = rebase_for_save(config, _raw_for_paths, merge_existing)
+            normalized = current_normalized = _canonicalize_config(config)
+            canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
+            if _raw_for_paths:
+                normalized = _preserve_env_ref_templates(
+                    normalized, canonical_raw, _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
 
-        _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)
-        note_first_stamp(config_path.parent, _raw_for_paths, normalized)
-        from hermes_cli.config_backups import backup_before_shrink
-        backup_before_shrink(config_path, canonical_raw, normalized)
-        normalized = EmptyConfigRead.carry(source_config, normalized)
-        atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
-        _mark_empty_read_saved(source_config)
-        _secure_file(config_path)
-        _RAW_CONFIG_CACHE.pop(str(config_path), None)
-        _LAST_EXPANDED_CONFIG_BY_PATH[str(config_path)] = copy.deepcopy(current_normalized)
+            if strip_defaults:
+                effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ())
+                normalized = _strip_default_values(normalized, DEFAULT_CONFIG, preserve_keys=effective_preserve_keys)
+
+            _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)
+            note_first_stamp(config_path.parent, _raw_for_paths, normalized)
+            from hermes_cli.config_backups import backup_before_shrink
+            backup_before_shrink(config_path, canonical_raw, normalized)
+            normalized = EmptyConfigRead.carry(source_config, normalized)
+            atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
+            _mark_empty_read_saved(source_config)
+            _secure_file(config_path)
+            _RAW_CONFIG_CACHE.pop(str(config_path), None)
+            _LAST_EXPANDED_CONFIG_BY_PATH[str(config_path)] = copy.deepcopy(current_normalized)
     from hermes_cli.observability.shared_metrics_disabled import record_config_saved
     record_config_saved(_raw_for_paths, current_normalized)
 
@@ -2242,20 +2244,14 @@ def _path_write_lock_holder(lock_path: Path) -> Any:
 
 @contextmanager
 def _path_write_lock(target_path: Path, label: str = "environment"):
-    """Cross-process advisory lock around a read-modify-write cycle on *target_path* (``.env`` or
-    ``config.yaml``). Reuses ``auth_store_paths.store_lock_path`` (symlink-aware so shared dotfiles
-    take one lock) and ``hermes_cli.auth._file_lock`` (fcntl flock / msvcrt byte lock, reentrant per
-    thread). Always taken OUTSIDE ``_CONFIG_LOCK`` (order: ``CONFIG_MUTATION_LOCK`` →
-    ``_path_write_lock`` → ``_CONFIG_LOCK``) so ``save_config`` and ``ConfigStore.patch_keys``
-    serialize across processes without lock-order cycles."""
+    """Cross-process lock for *target_path* (``.env``/``config.yaml``) via ``store_lock_path`` +
+    ``auth._file_lock``. Order: ``CONFIG_MUTATION_LOCK`` → ``_CONFIG_LOCK`` → ``_path_write_lock``."""
     from hermes_cli.auth import _file_lock
     from hermes_cli.auth_store_paths import store_lock_path
 
     lock_path = store_lock_path(target_path, append_suffix=True)
     with _file_lock(
-        lock_path,
-        _path_write_lock_holder(lock_path),
-        15.0,
+        lock_path, _path_write_lock_holder(lock_path), 15.0,
         f"Timed out waiting for the {label} file lock ({target_path})",
     ):
         yield

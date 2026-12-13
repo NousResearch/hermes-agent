@@ -157,7 +157,8 @@ def _openrouter_catalog_disk_path() -> Path:
 
 class _OpenRouterSnapshot(NamedTuple):
     curated: list[tuple[str, str]]
-    fresh: bool  # inside the TTL and filtered from the manifest now on disk
+    in_ttl: bool
+    matches_manifest: bool
 
 
 def _read_openrouter_catalog_disk() -> _OpenRouterSnapshot | None:
@@ -174,7 +175,7 @@ def _read_openrouter_catalog_disk() -> _OpenRouterSnapshot | None:
         in_ttl = time.time() - float(obj.get("fetched_at", 0)) <= _openrouter_catalog_disk_ttl()
     except (TypeError, ValueError):
         in_ttl = False
-    return _OpenRouterSnapshot(curated, in_ttl and obj.get("manifest_at") == manifest_written_at())
+    return _OpenRouterSnapshot(curated, in_ttl, obj.get("manifest_at") == manifest_written_at())
 
 
 def _write_openrouter_catalog_disk(curated: list[tuple[str, str]], manifest_at: float) -> None:
@@ -648,10 +649,12 @@ def fetch_openrouter_models(
     timeout: float = 8.0, *, force_refresh: bool = False, cache_only: bool = False) -> list[tuple[str, str]]:
     """Return the curated OpenRouter picker list, refreshed from the live catalog when possible.
 
-    ``cache_only`` never opens a socket: the persisted list (an out-of-date one is served while a
-    background refresh replaces it), then the in-repo snapshot."""
+    A list from the current manifest refreshes in the background on expiry. ``cache_only``
+    also avoids waiting when the manifest changed or the list is missing."""
     snapshot = _read_openrouter_catalog_disk()
-    if snapshot is not None and snapshot.fresh and not force_refresh:
+    if snapshot is not None and snapshot.matches_manifest and not force_refresh:
+        if not snapshot.in_ttl:
+            _spawn_swr_refresh("openrouter")
         return list(snapshot.curated)
     if cache_only:
         _spawn_swr_refresh("openrouter")
@@ -683,12 +686,9 @@ def fetch_openrouter_models(
     silent_default = get_preferred_silent_default_model("openrouter")
     for preferred_id, _ in fallback:
         live_item = live_by_id.get(preferred_id)
-        # Hide models without tool-calling support — selecting one fails at the first tool call.
+        # Models without tool support fail on the first tool call (Kilo-Org/kilocode#9068).
         if live_item is None or not _openrouter_model_supports_tools(live_item):
             continue
-        # Hide models that don't advertise tool-calling support — hermes-agent requires it and surfacing
-        # them leads to immediate runtime failures when the user selects them. Ported from
-        # Kilo-Org/kilocode#9068.
         if preferred_id == silent_default:
             desc = "default"  # keep the silent-default badge through the live refresh
         else:

@@ -25,16 +25,15 @@ def catalog(tmp_path, monkeypatch):
     """A catalog host that honours ``If-None-Match`` and records every request it gets. It also
     serves OpenRouter's live model list (every id tool-capable) at ``/openrouter/models``. Setting
     ``hold`` to an Event makes it answer the manifest only once that Event is set."""
-    state = {"body": _manifest("vendor/a"), "etag": '"v1"', "requests": [], "openrouter": [], "hold": None}
+    state = {"body": _manifest("vendor/a"), "etag": '"v1"', "requests": [], "available": "abc", "hold": None}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path == "/openrouter/models":
-                state["openrouter"].append(self.path)
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(json.dumps({"data": [
-                    {"id": f"vendor/{c}", "supported_parameters": ["tools"]} for c in "abc"]}).encode())
+                    {"id": f"vendor/{c}", "supported_parameters": ["tools"]} for c in state["available"]]}).encode())
                 return
             if state["hold"] is not None:
                 state["hold"].wait(10)
@@ -118,8 +117,8 @@ def test_a_stale_open_answered_200_replaces_the_list_and_revalidates_with_the_ne
 
 
 def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openrouter_models(catalog, clock, monkeypatch):
-    from hermes_cli.inventory import build_model_options_payload, load_picker_context
-    from hermes_cli.model_catalog import manifest_written_at
+    from hermes_cli import model_catalog
+    from hermes_cli.inventory import build_model_options_payload, build_models_payload, load_picker_context
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
     monkeypatch.setattr("agent.account_usage_cache.refresh_account_usage_async", lambda *a, **kw: None)
@@ -141,14 +140,21 @@ def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openroute
 
     assert openrouter_row() == ["vendor/a", "vendor/b"]
 
-    written = manifest_written_at()
+    written = model_catalog.manifest_written_at()
     catalog["etag"] = '"redeployed"'
     clock(PAST_TTL)
     _open_picker()
-    assert manifest_written_at() == written
+    assert model_catalog.manifest_written_at() == written
     clock(PAST_TTL)
     _open_picker()
     assert catalog["requests"][-1] == ("/model-catalog.json", '"redeployed"', 304)
+
+    monkeypatch.setattr("hermes_cli.models.time", model_catalog.time)
+    catalog["available"] = "b"
+    rows = build_models_payload(ctx, for_picker=True)["providers"]
+    shown = next(row["models"] for row in rows if row["slug"] == "openrouter")
+    _join_background_refreshes()
+    assert (shown, openrouter_row()) == (["vendor/a", "vendor/b"], ["vendor/b"])
 
 
 def test_the_cli_preflight_shows_a_quick_answer_and_draws_within_its_wait_when_the_host_is_slow(catalog, clock):

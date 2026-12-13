@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-11T19:38:20Z",
+  "updated_at": "2026-12-13T02:03:27Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -111,6 +111,10 @@
         {
           "id": "deepseek/deepseek-v4.1-flash-1017",
           "description": "dated snapshot of v4.1-flash"
+        },
+        {
+          "id": "qwen/qwen4-max",
+          "description": ""
         },
         {
           "id": "qwen/qwen3.8-max-0902",
@@ -279,6 +283,9 @@
         },
         {
           "id": "deepseek/deepseek-v4.1-flash-1017"
+        },
+        {
+          "id": "qwen/qwen4-max"
         },
         {
           "id": "qwen/qwen3.8-max-0902"

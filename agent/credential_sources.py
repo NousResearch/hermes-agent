@@ -49,6 +49,26 @@ def adopt_external_logins_enabled() -> bool:
     return enabled
 
 
+def cli_login_served_by(source: str) -> str:
+    """Display name of a registered provider that serves the CLI login *source* itself (its profile
+    lists it in ``serves_cli_logins``), else "". The built-in provider then leaves that login alone:
+    two providers on one refresh grant log each other out, and the user picked the plugin for it."""
+    try:
+        from providers import list_providers
+        for profile in list_providers():
+            if source in (getattr(profile, "serves_cli_logins", None) or ()):
+                return profile.display_name or profile.name
+    except Exception:
+        logger.debug("provider registry unavailable; %s login not claimed", source, exc_info=True)
+    return ""
+
+
+def adopt_claude_code_login_enabled() -> bool:
+    """Borrow Claude Code's login for the built-in Anthropic provider: ``auth.adopt_external_logins``
+    is on and no provider plugin (e.g. a Claude Code subscription provider) serves that login."""
+    return adopt_external_logins_enabled() and not cli_login_served_by("claude_code")
+
+
 @dataclass
 class RemovalResult:
     """Outcome of removing a credential source.

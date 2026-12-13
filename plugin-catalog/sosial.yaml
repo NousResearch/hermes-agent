@@ -1,0 +1,18 @@
+name: sosial
+title: Sosial
+repo: https://github.com/sosialapp/hermes-plugin
+sha: b8b7fe129230a8f075f3c9cfff32e2e173467700
+version: "1.0.0"
+description: "Run social media through Sosial's hosted MCP server (Streamable HTTP at https://sosial.app/api/mcp, OAuth sign-in, no keys in config): write, design, schedule and publish posts to X, Instagram, TikTok, Facebook, LinkedIn, YouTube, Threads, Pinterest, Bluesky, Mastodon, Telegram, Discord, VK, WordPress, Dev.to, Hashnode and Ghost, turn ideas into post cards and carousels, answer comments, and write from the brand's own content bank, across every Sosial team the user picks. Bundles the sosial workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: every tool call goes to Sosial's hosted server (sosial.app) and acts on the user's Sosial account with their own team role; the tool set is served by that server at runtime and is not covered by the pinned sha. Published posts go out to the user's connected social accounts, reply_to_comment posts a public reply as the channel, delete_post deletes a post from Sosial, and add_to_content_bank writes notes to the team's content bank. Sosial also makes the user approve in Sosial itself (an approval link with Approve or Deny) before scheduling or publishing, editing, unscheduling or deleting a post, or replying to a comment. Sign-in runs the pinned mcp-remote@0.1.49 through npx (Node.js 20.18.1+ and npm required), which opens a browser and a local callback port on first use and stores OAuth tokens under ~/.mcp-auth. The package marks the server untrusted, so Hermes asks before every tool the server does not mark read-only and refuses them in unattended runs."
+maintainer: Sosial
+tier: community
+category: tools
+docs_url: https://github.com/sosialapp/hermes-plugin#install
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

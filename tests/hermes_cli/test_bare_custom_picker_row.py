@@ -7,6 +7,8 @@ provider was active, and the unconfigured-canonical fallback substituted a
 misleading 0-model placeholder in its place.
 """
 
+import pytest
+
 import hermes_cli.providers as providers_mod
 from hermes_cli.model_switch import list_authenticated_providers
 
@@ -87,4 +89,44 @@ def test_bare_custom_row_config_fallback_tolerates_legacy_scalar_model(monkeypat
         probe_custom_providers=False,
     )
 
+    assert not any(p["slug"] == "custom" for p in providers)
+
+
+_LOCAL_URL = "http://127.0.0.1:11434/v1"
+
+
+def _picker_on_local_alias(monkeypatch, provider: str, user_providers: dict) -> list[dict]:
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
+    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config",
+        lambda: {"model": {"default": "qwen4", "provider": provider, "base_url": _LOCAL_URL}},
+    )
+    monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: [])
+    monkeypatch.setattr("hermes_cli.models.cached_fetch_api_models", lambda *_a, **_kw: None)
+    return list_authenticated_providers(
+        current_provider=provider, current_base_url=_LOCAL_URL, current_model="qwen4",
+        user_providers=user_providers, custom_providers=[], probe_custom_providers=False,
+    )
+
+
+@pytest.mark.parametrize("alias", ["ollama", "vllm", "local"])
+def test_local_server_alias_lists_the_active_bare_endpoint(monkeypatch, alias):
+    """Regression for #169172: the runtime folds these aliases into bare ``custom``, so the
+    picker must show the endpoint the session is actually running on."""
+    providers = _picker_on_local_alias(monkeypatch, alias, {})
+
+    current = [p for p in providers if p["is_current"]]
+    assert [p["slug"] for p in current] == ["custom"]
+    assert current[0]["api_url"] == _LOCAL_URL
+    assert current[0]["models"][0] == "qwen4"
+
+
+def test_named_provider_entry_keeps_the_alias_it_shares_a_name_with(monkeypatch):
+    """A ``providers.ollama`` entry wins over the alias at runtime (named-custom rung), so the
+    picker keeps that row current and adds no second, bare row for the same session."""
+    providers = _picker_on_local_alias(
+        monkeypatch, "ollama", {"ollama": {"base_url": _LOCAL_URL, "models": ["qwen4"]}})
+
+    assert [p["slug"] for p in providers if p["is_current"]] == ["ollama"]
     assert not any(p["slug"] == "custom" for p in providers)

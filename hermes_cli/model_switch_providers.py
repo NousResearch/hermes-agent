@@ -747,6 +747,18 @@ class _PickerBuild:
     def current_base_url_norm(self) -> str:
         return self.current_base_url.rstrip("/").lower()
 
+    def runs_as_bare_custom(self, provider: str) -> bool:
+        """``custom``, or a local-server alias the runtime folds into it (``ollama``, ``vllm``,
+        ``local``; #169172). A ``providers:`` row of the alias's own name has already claimed it,
+        as the runtime's named-custom rung does; ``llamacpp`` keeps its managed-runtime row."""
+        from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
+        from hermes_cli.runtime_provider import _resolves_to_custom
+
+        p = provider.strip().lower()
+        if p == "custom":
+            return True
+        return bool(p) and p not in self.seen_slugs and p not in LLAMACPP_ALIASES and _resolves_to_custom(p)
+
     @property
     def resolved_fast_custom_probe(self) -> bool:
         """None defers to for_picker so pre-existing callers keep their timeout."""
@@ -808,8 +820,8 @@ class _PickerBuild:
             str(slug).strip().lower() == self.current_provider_norm
             or self.current_provider_norm in aliases
             or (
-                self.current_provider_norm == "custom" and bool(self.current_base_url_norm)
-                and url_norm == self.current_base_url_norm and url_match_ok))
+                bool(self.current_base_url_norm) and url_norm == self.current_base_url_norm and url_match_ok
+                and self.runs_as_bare_custom(self.current_provider_norm)))
 
     def discover_endpoint(
         self, api_key: Any, api_url: str, native_provider: str, has_explicit_models: bool, *,
@@ -1075,7 +1087,8 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
     if "custom" in b.seen_slugs:
         return
     base_url = default_model = ""
-    if b.current_provider_norm == "custom" and b.current_base_url:
+    current_is_bare = b.runs_as_bare_custom(b.current_provider_norm)
+    if current_is_bare and b.current_base_url:
         base_url = b.current_base_url
         default_model = b.current_model
     else:
@@ -1089,7 +1102,7 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
         if not isinstance(cfg_model, dict):
             return
         base_url = str(cfg_model.get("base_url") or "").strip()
-        if str(cfg_model.get("provider") or "").strip().lower() != "custom" or not base_url:
+        if not b.runs_as_bare_custom(str(cfg_model.get("provider") or "")) or not base_url:
             return
         default_model = str(cfg_model.get("default", cfg_model.get("name", "")) or "").strip()
     if any(
@@ -1097,7 +1110,7 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
         for cp in (custom_providers or [])):
         return
     api_url = base_url.strip().rstrip("/")
-    is_current = b.current_provider_norm == "custom" and b.current_base_url_norm == _norm_url(api_url)
+    is_current = current_is_bare and b.current_base_url_norm == _norm_url(api_url)
     models = [default_model] if default_model else []
     native_catalog_empty = False
     try:

@@ -53,13 +53,24 @@ async def worker_child_request(connection, ref, params):
     require_serving(authority)
     workers = store.worker_executions
 
-    def reserve():
-        refused, limits = None, (0, 0)
+    def read_limits():
         try:
             authority._require_admission_open()
-            limits = delegation_limits(authority, params['execution_id'], params['session_id'])
+            return None, delegation_limits(authority, params['execution_id'], params['session_id'])
         except AuthorityRefusal as exc:
-            refused = exc.reason
+            return exc.reason, (0, 0)
+
+    # The limits read the profile's config.yaml (a file outside the store): asyncio.to_thread. The
+    # reservation is one SQLite write: the store's own pool, re-checking admission right before it.
+    refused, limits = await asyncio.to_thread(read_limits)
+
+    def reserve():
+        nonlocal refused, limits
+        if refused is None:
+            try:
+                authority._require_admission_open()
+            except AuthorityRefusal as exc:
+                refused, limits = exc.reason, (0, 0)
         reservation = workers.reserve_child(
             **{key: params[key] for key in ('epoch', 'execution_id', 'session_id', 'generation', 'sequence',
                                             'profile_id', 'pid', 'birth')},
@@ -70,4 +81,4 @@ async def worker_child_request(connection, ref, params):
             return {'refused': reservation.refused}
         return {'child': {'session_id': child.session_id, 'execution_id': child.execution_id,
                           'generation': child.generation}}
-    return await asyncio.to_thread(reserve)
+    return await store.aio.call(reserve)

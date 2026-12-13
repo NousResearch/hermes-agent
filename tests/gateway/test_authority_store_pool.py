@@ -20,6 +20,7 @@ from gateway.session_authority import SessionAuthority
 from persistence.core.aio import AwaitableStore
 
 _STORE_POOL = "authority-store"
+_REAL_STORE_POOL = "hermes-sqlite-store"  # the SQLite store's own executor
 
 
 @contextlib.asynccontextmanager
@@ -239,3 +240,213 @@ def test_claim_next_lists_and_claims_on_the_store_pool_while_default_is_saturate
     assert first is None and row.admission_id == "adm-1" and len(stamped) == 1
     assert [step for step, _ in threads] == ["list", "claim"]
     assert _on_store_pool([name for _, name in threads]), threads
+
+
+def _record_threads(patch, cls, name, threads):
+    """Wrap *cls*.*name* so each call records ``(name, thread)``; the real verb still runs."""
+    real = getattr(cls, name)
+
+    def recorded(self, *args, **kwargs):
+        threads.append((name, threading.current_thread().name))
+        return real(self, *args, **kwargs)
+    patch.setattr(cls, name, recorded)
+
+
+async def _real_local_session(tmp_path, monkeypatch):
+    """A real SessionStore, SessionAuthority and local (desktop/TUI) session on a SQLite state.db."""
+    from gateway import run, session_local
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_contract import SessionActor
+    monkeypatch.setattr(run, "_load_gateway_config", dict)
+    monkeypatch.setattr(session_local, "local_session_info", lambda *a: {})
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    runner = types.SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
+                                   _cached_agent_for=lambda *a, **k: None, _evict_cached_agent=lambda *a, **k: None)
+    runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+    authority = await initialize_session_authority(runner, profile_id="fixture", instance_id="first")
+    actor = SessionActor("owner", "fixture", frozenset({"session:create", "session:read", "session:control"}), "sock")
+    ref = session_local.create_local_session(authority, actor, dict(
+        request_id="pool", source="gui", cwd=str(tmp_path), model="frozen", toolsets=[]))
+    return authority, actor, ref
+
+
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+def test_attach_with_history_reads_on_the_store_pool_while_default_is_saturated(tmp_path, monkeypatch):
+    """F1 (#169185 review): ``SessionAuthority.attach`` end to end, history requested: the lineage prepare,
+    the locked read and the deferred-pick re-ask read all finish on the store pool while the default
+    executor stays full."""
+    from persistence.sqlite.authority.runtime import SQLiteSessionRuntimeRepository
+    from persistence.sqlite.conversation.messages import SQLiteMessageRepository
+    from tests.fixtures.storage_seed import seed_messages
+    threads = []
+
+    async def scenario():
+        authority, actor, ref = await _real_local_session(tmp_path, monkeypatch)
+        physical = authority.persistence.bindings.receipt(ref.session_id).entry["session_id"]
+        seed_messages(authority.persistence, physical, {"role": "user", "content": "hello"},
+                      {"role": "assistant", "content": "hi"})
+        authority.events[actor.transport_id] = object()
+        with pytest.MonkeyPatch.context() as patch:
+            _record_threads(patch, SQLiteMessageRepository, "read_conversation", threads)
+            _record_threads(patch, SQLiteSessionRuntimeRepository, "deferred_pick", threads)
+            async with _saturated_default_pool():
+                return await asyncio.wait_for(authority.attach(actor, ref, history=True), 10)
+
+    snapshot = asyncio.run(scenario())
+    assert [row["content"] for row in snapshot.history] == ["hello", "hi"]
+    steps = [step for step, _ in threads]
+    assert "read_conversation" in steps and "deferred_pick" in steps, steps
+    assert all(name.startswith(_REAL_STORE_POOL) for _, name in threads), threads
+
+
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+def test_local_queued_turn_claims_on_the_store_pool_while_default_is_saturated(tmp_path, monkeypatch):
+    """F2 (#169185 review): a real local (desktop/TUI) queued turn through ``SessionAuthority._claim_next``:
+    the deferred-pick read, the finalized row's reopen (a tracked write) and the claim all run on the
+    store pool while the default executor stays full, and the turn is claimed with its row live again."""
+    from gateway import session_operator
+    from persistence.sqlite.authority.admissions import SQLiteAdmissionRepository
+    from persistence.sqlite.authority.runtime import SQLiteSessionRuntimeRepository
+    from persistence.sqlite.conversation.sessions import SQLiteSessionRepository
+    threads = []
+
+    async def scenario():
+        authority, actor, ref = await _real_local_session(tmp_path, monkeypatch)
+        db = authority.persistence
+        physical = db.bindings.receipt(ref.session_id).current_target
+        db.sessions.end(physical, "tui_shutdown")  # a finalized local row: the first turn reopens it
+        queued, _ = db.admissions.admit(epoch=authority.epoch, principal_id=actor.subject, session_id=ref.session_id,
+                                        request_id="turn-1", payload={"text": "again"})
+        live = authority.sessions[ref.session_id]
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(session_operator, "check_local_input", lambda *a, **k: None)
+            for cls, name in ((SQLiteSessionRuntimeRepository, "deferred_pick"), (SQLiteSessionRepository, "reopen"),
+                              (SQLiteAdmissionRepository, "claim")):
+                _record_threads(patch, cls, name, threads)
+            async with _saturated_default_pool():
+                claimed, first = await asyncio.wait_for(authority._claim_next(ref, live), 10)
+        return queued, claimed, first, db.sessions.get(physical)
+
+    queued, claimed, first, row = asyncio.run(scenario())
+    assert first["admission_id"] == queued.admission_id
+    assert claimed and claimed["admission_id"] == queued.admission_id and claimed["status"] == "started"
+    assert row.end_reason is None  # reopened by the claim's tracked write
+    assert [step for step, _ in threads] == ["deferred_pick", "reopen", "claim"], threads
+    assert all(name.startswith(_REAL_STORE_POOL) for _, name in threads), threads
+
+
+def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
+    """F2 (#169185 review): an API-server head's reopen is a tracked write on the store pool, not to_thread."""
+    from gateway.config import Platform
+
+    threads = []
+
+    class _Admissions:
+        def list(self, *, session_id):
+            threads.append(("list", threading.current_thread().name))
+            return [{"admission_id": "adm-1", "request_id": "req-1", "status": "queued", "payload": {"text": "x"}}]
+
+        def claim(self, **kwargs):
+            threads.append(("claim", threading.current_thread().name))  # claims nothing: the head moved
+
+    class _Sessions:
+        def get(self, session_id):
+            threads.append(("get", threading.current_thread().name))
+            return types.SimpleNamespace(end_reason="api_closed")
+
+        def reopen(self, session_id):
+            threads.append(("reopen", threading.current_thread().name))
+
+    store = _store(admissions=_Admissions(), sessions=_Sessions())
+
+    async def no_classic_hold(_route):
+        return False
+
+    authority = types.SimpleNamespace(
+        persistence=store, epoch=1, _mutation_tasks=set(), _retired=False,
+        _classic_turn_holds=no_classic_hold, _require_admission_open=lambda: None,
+        gate_refusal=lambda: None, physical_target=lambda ref: "phys", _stamp_claim=lambda ref, live, row: row)
+    ref = types.SimpleNamespace(session_id="s1")
+
+    async def scenario():
+        live = types.SimpleNamespace(
+            claim_gate=asyncio.Lock(), mutation_lock=asyncio.Lock(),
+            source=types.SimpleNamespace(platform=Platform.API_SERVER),
+            detached=False, held_requests=set(), rescan=False, route="r1")
+        async with _saturated_default_pool():
+            return await asyncio.wait_for(SessionAuthority._claim_next(cast(Any, authority), ref, live), 10)
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("gateway.session_authority.admission_row", lambda record: record)
+            patch.setattr("gateway.session_api_turn.check_api_turn", lambda *a: None)
+            patch.setattr("gateway.session_api.authority_persistence", lambda authority: store)
+            asyncio.run(scenario())
+    finally:
+        store.executor.shutdown(wait=True)
+    assert [step for step, _ in threads] == ["list", "get", "reopen", "claim"], threads
+    assert _on_store_pool([name for _, name in threads]), threads
+
+
+def test_startup_handoff_repair_scans_lanes_off_the_store_pool(monkeypatch):
+    """F3 (#169185 review): the boot handoff repair resolves its messaging lanes (a plugin manifest scan) on
+    asyncio.to_thread and sends only the bindings write through the store pool."""
+    from gateway import session_local_recovery
+    threads = {}
+
+    def lanes():
+        threads["lanes"] = threading.current_thread().name
+        return frozenset({"telegram"})
+
+    class _Bindings:
+        def release_handed_off_receipts(self, *, epoch, lanes):
+            threads["write"] = threading.current_thread().name
+            assert epoch == 3 and lanes == frozenset({"telegram"})
+            return {"owner": ("row", "telegram")}
+
+    store = _store(bindings=_Bindings())
+    monkeypatch.setattr(session_local_recovery, "_messaging_lanes", lanes)
+    try:
+        asyncio.run(session_local_recovery.release_handed_off_receipts(store, epoch=3))
+    finally:
+        store.executor.shutdown(wait=True)
+    assert not threads["lanes"].startswith(_STORE_POOL), threads
+    assert threads["write"].startswith(_STORE_POOL), threads
+
+
+def test_worker_child_reserve_writes_on_the_store_pool(monkeypatch):
+    """``child.reserve``: the reservation write runs on the store pool, the config-backed limits off it."""
+    from gateway import session_worker_child
+    threads = {}
+
+    def limits(*args):
+        threads["limits"] = threading.current_thread().name
+        return 2, 1
+
+    def reserve_child(**kwargs):
+        threads["reserve"] = threading.current_thread().name
+        assert kwargs["max_concurrent_children"] == 2 and kwargs["refused"] is None
+        return types.SimpleNamespace(child=types.SimpleNamespace(session_id="c", execution_id="e/c", generation=1))
+
+    store = _store(worker_executions=types.SimpleNamespace(reserve_child=reserve_child))
+    authority = types.SimpleNamespace(_require_admission_open=lambda: None)
+    connection = types.SimpleNamespace(authority=authority, actor=types.SimpleNamespace(
+        subject="w", capabilities=frozenset({"worker:adopt"})))
+    params = {key: 1 for key in session_worker._SCOPE} | {
+        "epoch": 7, "sequence": 1, "operation": "child.reserve", "payload": {"secret": "x"}}
+    params.update(execution_id="e", session_id="s")
+    monkeypatch.setattr(session_worker_child, "authority_persistence", lambda authority: store)
+    monkeypatch.setattr(session_worker_child, "delegation_limits", limits)
+    monkeypatch.setattr(session_worker_child, "WorkerDelegationPayload", lambda payload: payload)
+    monkeypatch.setattr(session_worker, "_claim", lambda *a: "claim")
+    monkeypatch.setattr(session_worker, "_verify", lambda *a: None)
+    monkeypatch.setattr("gateway.session_authorities.require_serving", lambda authority: None)
+    try:
+        got = asyncio.run(session_worker_child.worker_child_request(connection, "ref", params))
+    finally:
+        store.executor.shutdown(wait=True)
+    assert got == {"child": {"session_id": "c", "execution_id": "e/c", "generation": 1}}
+    assert threads["reserve"].startswith(_STORE_POOL), threads
+    assert not threads["limits"].startswith(_STORE_POOL), threads

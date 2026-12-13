@@ -67,6 +67,9 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
         "--catalog-entry", metavar="ENTRY_YAML",
         help="The plugin-catalog entry being admitted: its maintainer-reviewed scanner findings "
              "(reviewed_scan_findings) apply when the directory is checked out at the entry's sha")
+    plugins_validate.add_argument(
+        "--require-sdk", action="store_true",
+        help="Require Python plugins to use public hermes_sdk APIs with zero Hermes core imports")
     add_json_flag(plugins_validate, "Print machine-readable JSON (for CI)")
 
     plugins_update = plugins_subparsers.add_parser(

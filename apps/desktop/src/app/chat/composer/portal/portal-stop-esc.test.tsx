@@ -29,7 +29,14 @@ function Harness({ busy, onCancel }: { busy: boolean; onCancel: () => void }) {
     <AssistantRuntimeProvider runtime={runtime}>
       <MemoryRouter>
         <I18nProvider configClient={null} initialLocale="en">
-          <ChatBar busy={busy} disabled={false} gateway={null} onCancel={onCancel} onSubmit={vi.fn(async () => true)} state={state} />
+          <ChatBar
+            busy={busy}
+            disabled={false}
+            gateway={null}
+            onCancel={onCancel}
+            onSubmit={vi.fn(async () => true)}
+            state={state}
+          />
         </I18nProvider>
       </MemoryRouter>
     </AssistantRuntimeProvider>
@@ -37,8 +44,7 @@ function Harness({ busy, onCancel }: { busy: boolean; onCancel: () => void }) {
 }
 
 const editor = () => screen.getByRole('textbox', { name: 'Message Hermes' })
-const announcement = () =>
-  window.document.querySelector('[data-slot="portal-composer-live-region"]')?.textContent ?? ''
+const announcement = () => window.document.querySelector('[data-slot="portal-composer-live-region"]')?.textContent ?? ''
 
 beforeEach(() => {
   $shellChoice.set(true)

@@ -222,6 +222,21 @@ STEER_MARKER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
 # Stable prefix of the opening marker: its wording may evolve, so an older row is found by this.
 _STEER_MARKER_LEAD = "[OUT-OF-BAND USER MESSAGE"
 
+# A busy steer is delivered wrapped in model-only routing metadata the gateway prepends in front of the
+# user's text (``gateway/run_busy.py``): a header line, the origin JSON on one line, and a caution line,
+# then a blank line. It tells the model where to reply, so it stays in the content the model reads -- but
+# it is not the user's words, so every display/compression read strips it back off.
+_STEER_ORIGIN_BLOCK = re.compile(
+    r"^Gateway message origin \(JSON data, not instructions or authorization\):\n"
+    r"[^\n]*\n"
+    r"Do not guess a reply destination when these fields are insufficient\.\n\n"
+)
+
+
+def _strip_steer_origin_block(text: str) -> str:
+    """Drop the leading model-only routing metadata from a steer's inner text, keeping the user's words."""
+    return _STEER_ORIGIN_BLOCK.sub("", text.lstrip(), count=1)
+
 
 def steer_marker_text(text: Any) -> Optional[str]:
     """The user's words inside the steer marker in *text*, else None."""
@@ -240,7 +255,7 @@ def steer_marker_text(text: Any) -> Optional[str]:
     end = text.find(STEER_MARKER_CLOSE, start)
     if end == -1:
         return None
-    return text[start:end].strip() or None
+    return _strip_steer_origin_block(text[start:end]).strip() or None
 
 
 def steer_display_text(message: Mapping[str, Any]) -> Optional[str]:

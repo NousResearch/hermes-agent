@@ -132,7 +132,6 @@ export const TABLER_PIXEL = {
   Plug: 'plug',
   Plus: 'plus', // band / page "New" buttons (906:19483, 747:3829)
   Power: 'power', // approval mode "Off" (895:20151)
-  Pushpin: KEEP_CLASSIC, // The pixel set's map marker denotes a place, not a thumbtack.
   Puzzle: 'blocks',
   QrCode: 'qr-code',
   RefreshCw: 'refresh',

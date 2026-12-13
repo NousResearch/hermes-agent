@@ -31,7 +31,6 @@ import {
   $updateStatus,
   resetUpdateApplyState
 } from '@/store/updates'
-import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { usePageSidebarOpen } from '../../overlays/page-sidebar'
 import { $widthClass } from '../../redesign/breakpoints'
@@ -915,34 +914,40 @@ describe('the rail signals a waiting update (HADESK-329)', () => {
 
 describe('hidden global navigation', () => {
   afterEach(() => {
-    vi.unstubAllGlobals()
     $widthClass.set('wide')
   })
 
-  it.each([true, false])('opens labelled destinations and pins the previous size (icons %s)', async icons => {
-    stubResizeObserver()
-    stubMenuDomApis()
+  it.each([true, false])('keeps one button and restores the last width (icons %s)', icons => {
     $globalNavWidth.set(225)
     $globalNavCollapsed.set(icons)
     $inboxAvailable.set(true)
     $inboxUnreadCount.set(2)
     const navigate = mount()
-    const root = screen.getByRole('navigation').ownerDocument.documentElement
-    const button = (name: string) => screen.getByRole('button', { name })
-    fireEvent.click(button('Hide navigation'))
+    const rail = screen.getByRole('navigation')
+    const root = rail.ownerDocument.documentElement
+    const button = screen.getByRole('button', { name: 'Hide navigation' })
+    const chats = $sidebarOpen.get()
+    expect(button.getAttribute('aria-controls')).toBe(rail.id)
+    button.focus()
+    fireEvent.click(button)
     expect(root.style.getPropertyValue('--portal-rail-width')).toBe('0px')
     expect(screen.queryByRole('navigation')).toBeNull()
-    expect(button('Open navigation').getAttribute('aria-description')).toBe(en.inbox.unreadCount(2))
-    fireEvent.click(button('Open navigation'))
-    fireEvent.click(button(en.simplifiedAgents.library))
-    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ id: 'artifacts' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect($globalNavHidden.get()).toBe(true)
-    fireEvent.click(button('Open navigation'))
-    fireEvent.click(button('Pin navigation'))
+    expect(screen.getByRole('button', { name: 'Show navigation' })).toBe(button)
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(button.getAttribute('aria-description')).toBe(en.inbox.unreadCount(2))
+    expect(button.ownerDocument.activeElement).toBe(button)
+    expect(screen.getByRole('button', { name: en.commandCenter.settings })).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(button)
+    expect(screen.getByRole('navigation')).toBe(rail)
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    expect(button.getAttribute('aria-description')).toBeNull()
+    expect(button.ownerDocument.activeElement).toBe(button)
     expect(root.style.getPropertyValue('--portal-rail-width')).toBe(icons ? '80px' : '225px')
     expect(root.hasAttribute('data-global-nav-hidden')).toBe(false)
     expect($globalNavWidth.get()).toBe(225)
+    expect($sidebarOpen.get()).toBe(chats)
+    expect(navigate).not.toHaveBeenCalled()
   })
 
   it('leaves compact navigation available and restores the hidden state after widening', () => {
@@ -953,8 +958,8 @@ describe('hidden global navigation', () => {
     expect(screen.queryByRole('button', { name: 'Hide navigation' })).toBeNull()
     expect(screen.getByRole('navigation').ownerDocument.documentElement.hasAttribute('data-global-nav-hidden')).toBe(false)
     act(() => $widthClass.set('wide'))
-    expect(screen.getByRole('button', { name: 'Open navigation' })).toBeTruthy()
-    fireEvent.keyDown(screen.getByRole('button', {name: 'Open navigation'}), { key: '[' })
+    expect(screen.getByRole('button', { name: 'Show navigation' })).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Show navigation' }), { key: '[' })
     expect(screen.getByRole('navigation')).toBeTruthy()
   })
 })

@@ -1,91 +1,57 @@
 import './floating-navigation.css'
 
-import { useStore } from '@nanostores/react'
-import { type ReactNode, useState } from 'react'
-import { createPortal } from 'react-dom'
+import type { CSSProperties, ReactNode } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { Pushpin } from '@/lib/icons'
-import { useRootAttribute } from '@/lib/root-attribute'
-import { openCommandPalette } from '@/store/command-palette'
+import { $globalNavHidden } from '@/store/global-nav'
 
 import { navigationCopy } from './navigation-copy'
-import { $navigationHost } from './navigation-host'
 
 interface FloatingNavigationProps {
+  footer: ReactNode
+  hidden: boolean
+  navId: string
+  railStyle: CSSProperties
   routinesAlert?: string
   unread: number
-  children: ReactNode
-  footer: ReactNode
-  inChats: boolean
-  onPin: () => void
 }
 
+/** One stable control for visibility. Dragging the rail still owns its width. */
 export function FloatingNavigation({
-  routinesAlert,
-  unread,
-  children,
   footer,
-  inChats,
-  onPin
+  hidden,
+  navId,
+  railStyle,
+  routinesAlert,
+  unread
 }: FloatingNavigationProps) {
   const { locale, t } = useI18n()
   const copy = navigationCopy(locale)
-  const alert = unread > 0 ? t.inbox.unreadCount(unread) : routinesAlert
-  const host = useStore($navigationHost)
-  const [open, setOpen] = useState(false)
-  const docked = inChats && host
-  useRootAttribute('data-navigation-at-floor', !docked)
-  const controls = (
-    <div className="portal-quick-nav" data-floating={!docked || undefined}>
-      <Popover onOpenChange={setOpen} open={open}>
-        <Tip label={copy.open}>
-          <PopoverTrigger asChild>
-            <button
-              aria-description={alert}
-              aria-label={copy.open}
-              className="portal-nav-row"
-              data-slot="navigation-trigger"
-              type="button"
-            >
-              <span aria-hidden className="portal-nav-row-icon">
-                <Codicon name="ellipsis" />
-                {alert && <span data-slot="rail-alert" data-tone="news" />}
-              </span>
-            </button>
-          </PopoverTrigger>
-        </Tip>
-        <PopoverContent
-          align="start"
-          aria-label={t.keybinds.categories.navigation}
-          className="portal-nav-popover"
-          side="top"
-          variant="menu"
+  const label = hidden ? copy.show : copy.hide
+  const alert = hidden ? (unread > 0 ? t.inbox.unreadCount(unread) : routinesAlert) : undefined
+
+  return (
+    <div className="portal-quick-nav" style={railStyle}>
+      <Tip label={label} placement="toolbar">
+        <button
+          aria-controls={navId}
+          aria-description={alert}
+          aria-expanded={!hidden}
+          aria-label={label}
+          className="portal-nav-row"
+          data-slot="navigation-toggle"
+          onClick={() => $globalNavHidden.set(!hidden)}
+          type="button"
         >
-          <button
-            className="portal-nav-row"
-            onClick={() => {
-              setOpen(false)
-              openCommandPalette()
-            }}
-            type="button"
-          >
-            <Codicon name="search" /> {t.titlebar.search}
-          </button>
-          <nav aria-label={t.keybinds.categories.navigation} onClick={() => setOpen(false)}>
-            {children}
-          </nav>
-          <button className="portal-nav-row" onClick={onPin} type="button">
-            <Pushpin aria-hidden size={16} /> {copy.pin}
-          </button>
-        </PopoverContent>
-      </Popover>
-      {footer}
+          <span aria-hidden className="portal-nav-row-icon">
+            <Codicon className="portal-navigation-glyph" name="layout-sidebar-right" />
+            {alert && <span data-slot="rail-alert" data-tone="news" />}
+          </span>
+        </button>
+      </Tip>
+      {hidden && footer}
     </div>
   )
-
-  return docked ? createPortal(controls, docked) : controls
 }

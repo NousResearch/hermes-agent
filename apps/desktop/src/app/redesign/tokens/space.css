@@ -288,10 +288,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-global-nav-hi
   --portal-radius-frame: 0px;
 }
 
-html[data-hermes-desktop-host='browser'][data-shell='portal'][data-global-nav-hidden]:not(
-    [data-portal-status-bar],
-    [data-navigation-at-floor]
-  ) {
+html[data-hermes-desktop-host='browser'][data-shell='portal'][data-global-nav-hidden]:not([data-portal-status-bar]) {
   --portal-workspace-inset-bottom: 0px;
 }
 

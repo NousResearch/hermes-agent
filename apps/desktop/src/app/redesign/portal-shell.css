@@ -311,6 +311,14 @@
   --portal-rail-popover-offset: calc(var(--portal-space-compact) + var(--portal-space-tight));
 }
 
+/* The bottom toggle and the rail's icon column share these insets, including
+   the intermediate positions while dragging between labels and icons. */
+:root[data-shell='portal'] :is([data-slot='global-nav'], .portal-quick-nav) {
+  --nav-rail-inset: var(--portal-space-compact);
+  --nav-row-padding: calc(0.625rem - 0.125rem * var(--nav-p));
+  --nav-row-margin: calc(0.5rem - 0.5rem * var(--nav-p));
+}
+
 :root[data-shell='portal'] [data-slot='global-nav'].portal-rail {
   position: relative;
   min-inline-size: var(--window-native-start, 0px);
@@ -318,7 +326,7 @@
   align-items: stretch;
   gap: var(--portal-rail-gap);
   /* Clears native OS window chrome across every zoom factor and platform (HADESK-303). */
-  padding: max(3.5rem, var(--window-native-top, 0px)) 0.75rem 1rem;
+  padding: max(3.5rem, var(--window-native-top, 0px)) var(--nav-rail-inset) 1rem;
 }
 
 html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='global-nav'].portal-rail {
@@ -466,8 +474,8 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   height: calc(2.5rem - 0.5rem * var(--nav-p));
   align-self: stretch;
   gap: calc(1rem - 0.375rem * var(--nav-p));
-  padding-inline: calc(0.625rem - 0.125rem * var(--nav-p));
-  margin-inline: calc(0.5rem - 0.5rem * var(--nav-p));
+  padding-inline: var(--nav-row-padding);
+  margin-inline: var(--nav-row-margin);
   border-radius: var(--nav-row-radius);
 }
 

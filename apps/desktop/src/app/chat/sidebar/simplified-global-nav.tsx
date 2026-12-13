@@ -78,7 +78,6 @@ import type { SidebarNavItem } from '../../types'
 
 import { FloatingNavigation } from './floating-navigation'
 import { INBOX_NAV_ITEM, inboxNavShown } from './inbox-nav-badge'
-import { navigationCopy } from './navigation-copy'
 import { useIaNavigationMetrics } from './use-ia-navigation-metrics'
 import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
 
@@ -773,7 +772,6 @@ function useGlobalNavResize() {
     dragging,
     effectiveWidth,
     hidden,
-    wide: widthClass === 'wide',
     navId,
     navRef,
     onResizeBlur,
@@ -788,23 +786,6 @@ function useGlobalNavResize() {
     suppressHover,
     tipOpen,
     toggleNav
-  }
-}
-
-// Transfer focus only for keyboard activation, never on preference sync or resize.
-function useToggleNavigation(hidden: boolean) {
-  const moveFocus = useRef(false)
-  useLayoutEffect(() => {
-    if (moveFocus.current) {
-      moveFocus.current = false
-      document
-        .querySelector<HTMLElement>(hidden ? '[data-slot="navigation-trigger"]' : '[data-slot="navigation-hide"]')
-        ?.focus({ preventScroll: true })
-    }
-  }, [hidden])
-  return function toggleHidden() {
-    moveFocus.current = hasKeyboardFocus()
-    $globalNavHidden.set(!hidden)
   }
 }
 
@@ -826,8 +807,7 @@ function useNavigationRoute() {
  *  labelled sidebar that resizes 200–240px and collapses to an 80px icon strip, one row tree at
  *  every width so the glyphs and their labels interpolate instead of swapping. */
 export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavProps) {
-  const { t, locale } = useI18n()
-  const copy = navigationCopy(locale)
+  const { t } = useI18n()
   const { view, pathname, focusedSessionIsTile } = useNavigationRoute()
   // Chats goes to the main chat's route, never a tile's: the route names the main chat, so a focused
   // tile returns to the layout it sits in instead of being pulled into the main pane.
@@ -844,7 +824,6 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     dragging,
     effectiveWidth,
     hidden,
-    wide,
     navId,
     navRef,
     onResizeBlur,
@@ -860,7 +839,6 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     tipOpen,
     toggleNav
   } = useGlobalNavResize()
-  const toggleHidden = useToggleNavigation(hidden)
   const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
   const inboxAvailable = useStore($inboxAvailable)
@@ -995,7 +973,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       active={item.active}
       alert={item.area === 'cron' ? routinesAlert : undefined}
       area={item.area}
-      collapsed={!hidden && collapsed}
+      collapsed={collapsed}
       key={item.id}
       label={item.label}
       metric={item.metric}
@@ -1018,21 +996,9 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       <PortalSettingsMenu active={view === 'settings'} />
     </>
   )
-  if (hidden) {
-    return (
-      <FloatingNavigation
-        footer={foot}
-        inChats={view === 'chat' && wide}
-        onPin={toggleHidden}
-        routinesAlert={routinesAlert}
-        unread={inboxAvailable ? inboxUnreadCount : 0}
-      >
-        {items.map(renderRailItem)}
-      </FloatingNavigation>
-    )
-  }
 
-  return (
+  const railStyle = navProgressStyle(effectiveWidth, direction)
+  const rail = (
     <nav
       aria-label={t.updates.appName}
       className="portal-rail portal-global-nav shrink-0"
@@ -1042,9 +1008,10 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       data-nav-direction={direction}
       data-slot="global-nav"
       data-suppress-hover={suppressHover ? 'true' : undefined}
+      hidden={hidden}
       id={navId}
       ref={navRef}
-      style={{ ...navProgressStyle(effectiveWidth, direction), width: `${effectiveWidth}px` }}
+      style={{ ...railStyle, width: `${effectiveWidth}px` }}
     >
       <div className="portal-nav-header" data-slot="global-nav-header">
         <GlobalNavWidthToggle collapsed={collapsed} compact={compact} navId={navId} onToggle={toggleNav} />
@@ -1082,23 +1049,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
         </>
       )}
       <div className="portal-rail-group portal-rail-foot">
-        {foot}
-        {!compact && (
-          <Tip disabled={!collapsed} label={copy.hide} placement="left-rail">
-            <button
-              aria-label={copy.hide}
-              className="portal-nav-row"
-              data-slot="navigation-hide"
-              onClick={toggleHidden}
-              type="button"
-            >
-              <span aria-hidden className="portal-nav-row-icon">
-                <Codicon className="rtl:rotate-180" name="chevron-left" />
-              </span>
-              <span className="portal-nav-row-label">{copy.hide}</span>
-            </button>
-          </Tip>
-        )}
+        {!hidden && foot}
       </div>
       {collapsingPreview && (
         <>
@@ -1133,5 +1084,21 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
         {announcement}
       </span>
     </nav>
+  )
+
+  return (
+    <>
+      {rail}
+      {!compact && (
+        <FloatingNavigation
+          footer={foot}
+          hidden={hidden}
+          navId={navId}
+          railStyle={railStyle}
+          routinesAlert={routinesAlert}
+          unread={inboxAvailable ? inboxUnreadCount : 0}
+        />
+      )}
+    </>
   )
 }

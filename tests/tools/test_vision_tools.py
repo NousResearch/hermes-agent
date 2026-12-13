@@ -1125,3 +1125,18 @@ class TestVisionCpuBurstCap:
             f"analyses were serialized to the cap (peak={calls_peak}); only the "
             "encode burst should be bounded, not the whole call"
         )
+
+
+def test_length_cut_analysis_keeps_partial_text_and_says_it_is_incomplete():
+    """A reply stopped at the output limit must not read as a finished analysis (qwen-code#19891)."""
+    from types import SimpleNamespace
+
+    from tools.vision_tools import _call_vision_llm
+
+    def reply(text, reason):
+        return SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content=text, tool_calls=None), finish_reason=reason)])
+
+    cut = asyncio.run(_call_vision_llm({}, "", reply("Line 1: the quick", "length")))
+    assert cut.startswith("Line 1: the quick") and "finish_reason=length" in cut
+    assert asyncio.run(_call_vision_llm({}, "", reply("Line 1: done.", "stop"))) == "Line 1: done."

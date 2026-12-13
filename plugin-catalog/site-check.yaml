@@ -1,6 +1,6 @@
 name: site-check
 repo: https://github.com/yangchangjiang/site-check
-sha: 58142cd0bbf9bc5e7fa4d63138ec47b52824ad24
+sha: 15e8bb42e608a28bedc3a891f1e21280900dd0b4
 description: One-line SEO quick check for any URL (title/description/H1/canonical/schema/hreflang/OG/size), Chinese report with prioritized fixes. Stdlib only.
 maintainer: yangchangjiang
 tier: community

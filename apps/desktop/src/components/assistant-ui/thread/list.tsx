@@ -583,7 +583,7 @@ function ThreadComposerClearance({
       className="shrink-0"
       data-slot={COMPOSER_CLEARANCE_SLOT}
       ref={clearanceRef}
-      style={{ height: 'var(--thread-last-message-clearance)' }}
+      style={{ height: 'calc(var(--thread-last-message-clearance) + var(--chat-overlay-clearance, 0px))' }}
     />
   )
 }

@@ -182,7 +182,7 @@ describe('kanban dashboard plugin: the navigation band opens on focus (non-regre
     await open(boardFixture(), withRects({ t_a: ABOVE(10), t_b: BELOW(10) }))
 
     hoverAndDraw('t_c')
-    expect(counter(), 'precondition: a hover of C counts its two off-screen linked cards').toEqual(['2'])
+    expect(counter(), 'precondition: a hover of C counts its three linked cards').toEqual(['3'])
     h.leave('t_c')
     h.nextFrame()
     expect(bandRoot(), 'precondition: the pointer left C, so the band is gone').toBeNull()
@@ -191,8 +191,8 @@ describe('kanban dashboard plugin: the navigation band opens on focus (non-regre
     h.nextFrame()
 
     expect(bandRoot(), 'the focus on C must open its band').not.toBeNull()
-    expect(counter(), 'the band opened by focus counts the same off-screen cards as the band opened by hover').toEqual([
-      '2'
+    expect(counter(), 'the band opened by focus counts the same linked cards as the band opened by hover').toEqual([
+      '3'
     ])
   })
 

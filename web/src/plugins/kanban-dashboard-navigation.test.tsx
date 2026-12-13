@@ -184,13 +184,13 @@ const requestedUrls = () => vi.mocked(fetch).mock.calls.map(([input]) => String(
 
 describe('kanban dashboard plugin: navigation to off-screen linked cards', () => {
   // Targets are the cards at the other end of a drawn arrow.
-  it('lists the linked cards that are off screen in one band on the hovered card', async () => {
+  it('lists every member of the direct scope in one band on the hovered card', async () => {
     await open(boardFixture(), withRects({ t_a: ABOVE(10), t_b: BELOW(10) }))
 
     hoverAndDraw('t_c')
 
     expect(controlRoot(), 'two linked cards are off screen: the band must appear').not.toBeNull()
-    expect(counter(), 'the band counts both off-screen cards').toEqual(['2'])
+    expect(counter(), 'the band lists the three linked cards of the direct scope').toEqual(['3'])
   })
 
   it('lists a linked card that is beyond the lane window in the band of the hovered card', async () => {
@@ -200,7 +200,7 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
     hoverAndDraw('t_c')
 
     expect(controlRoot(), 'the right card is outside the lane window: the band must appear').not.toBeNull()
-    expect(counter(), 'one card is off screen').toEqual(['1'])
+    expect(counter(), 'the three linked cards are listed, D beyond the window included').toEqual(['3'])
   })
 
   it('puts a card in the same column as the hovered card on the right side', async () => {
@@ -227,7 +227,7 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
 
     hoverAndDraw('t_c')
 
-    expect(counter(), 'only the card above the band is off screen, the card below is on screen').toEqual(['1'])
+    expect(counter(), 'the card above the band opens the list, which holds all three linked cards').toEqual(['3'])
   })
 
   it('counts a linked card below the visible band as off screen', async () => {
@@ -235,7 +235,7 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
 
     hoverAndDraw('t_c')
 
-    expect(counter(), 'only the card below the band is off screen').toEqual(['1'])
+    expect(counter(), 'the card below the band opens the list, which holds all three linked cards').toEqual(['3'])
   })
 
   it('keeps a card on screen while its middle is inside the band, even if its top edge is above it', async () => {
@@ -256,7 +256,7 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
 
     hoverAndDraw('t_c')
 
-    expect(counter(), 'both left cards are outside the scrolled window').toEqual(['2'])
+    expect(counter(), 'the left cards outside the window open the list, D inside it is listed too').toEqual(['3'])
   })
 
   // The control itself.
@@ -271,7 +271,7 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
     expect(stepButton(DOWN), 'the band must have a down step button').not.toBeNull()
     expect(stepButton(UP)?.type, 'the up step must be type="button"').toBe('button')
     expect(stepButton(DOWN)?.type, 'the down step must be type="button"').toBe('button')
-    expect(counter(), 'the band counts the two off-screen cards, one on each side').toEqual(['2'])
+    expect(counter(), 'the band lists the three linked cards: A above, B and D on screen').toEqual(['3'])
   })
 
   it('shows no control when every linked card is on screen', async () => {
@@ -338,7 +338,20 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
   })
 
   it('steps up from the source through the cards before it, the lower one of the column first', async () => {
-    await open(boardFixture(), withRects({ t_a: ABOVE(10), t_b: BELOW(10) }))
+    // C has two parents and no child: nothing follows it in the reading order.
+    await open(
+      boardOf(
+        [
+          ['ready', ['t_a', 't_b']],
+          ['running', ['t_c']]
+        ],
+        [
+          ['t_a', 't_c'],
+          ['t_b', 't_c']
+        ]
+      ),
+      withRects({ t_a: ABOVE(10), t_b: BELOW(10) })
+    )
     hoverAndDraw('t_c')
 
     // A and B are both read before C, so the down step has nothing after the source.
@@ -354,7 +367,17 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
   })
 
   it('with one target, up selects it and both arrows then stop on it, with no wrap', async () => {
-    await open(boardFixture(), withRects({ t_a: ABOVE(10) }))
+    // A feeds C, and C feeds nobody: one linked card.
+    await open(
+      boardOf(
+        [
+          ['ready', ['t_a']],
+          ['running', ['t_c']]
+        ],
+        [['t_a', 't_c']]
+      ),
+      withRects({ t_a: ABOVE(10) })
+    )
     hoverAndDraw('t_c')
 
     step(UP)
@@ -365,21 +388,23 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
     expect(stepButton(DOWN)?.disabled, 'the down step is disabled on the only target: no wrap').toBe(true)
   })
 
-  it('stops at both ends of a list of three targets, with no wrap', async () => {
-    // t_f is now on screen: the band holds t_p, t_o and t_n in reading order.
+  it('stops at both ends of the list, with no wrap', async () => {
+    // t_f is on screen: the band still holds it, with t_p, t_o and t_n in reading order.
     await open(sideBoard(), sideRects({ t_f: rect(400, 300) }))
     hoverAndDraw('t_s')
 
-    expect(counter(), 'three targets are off screen before any press').toEqual(['3'])
+    expect(counter(), 'four targets are listed before any press').toEqual(['4'])
     step(UP)
-    expect(lastScroll()?.el, 'the up step from the source selects the first of the three').toBe(h.cardOf('t_p'))
+    expect(lastScroll()?.el, 'the up step from the source selects the first of the four').toBe(h.cardOf('t_p'))
     step(DOWN)
-    expect(lastScroll()?.el, 'the down step selects the second of the three').toBe(h.cardOf('t_o'))
+    expect(lastScroll()?.el, 'the down step selects the second of the four').toBe(h.cardOf('t_o'))
     step(DOWN)
-    expect(lastScroll()?.el, 'the down step selects the last of the three').toBe(h.cardOf('t_n'))
+    expect(lastScroll()?.el, 'the down step selects the third of the four').toBe(h.cardOf('t_n'))
+    step(DOWN)
+    expect(lastScroll()?.el, 'the down step selects the last of the four').toBe(h.cardOf('t_f'))
 
     const before = scrolls.length
-    expect(stepButton(DOWN)?.disabled, 'the down step is disabled after the last of the three: no wrap').toBe(true)
+    expect(stepButton(DOWN)?.disabled, 'the down step is disabled after the last of the four: no wrap').toBe(true)
     step(DOWN)
     expect(scrolls.length, 'a press on the disabled down step scrolls nothing').toBe(before)
   })
@@ -432,17 +457,17 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
     await open(boardFixture(), withRects({ t_a: ABOVE(10), t_b: BELOW(10) }))
     hoverAndDraw('t_c')
     step(UP)
-    expect(counter(), 'after the first press the counter reads 2/2 on B, the lower card of the column').toEqual(['2/2'])
+    expect(counter(), 'after the first press the counter reads 2/3 on B, the lower card of the column').toEqual(['2/3'])
 
     h.setRects(withRects({}))
     scrollLane()
     h.nextFrame()
 
     expect(controlRoot(), 'the control must stay shown though no target is off screen now').not.toBeNull()
-    expect(counter(), 'the list keeps its two cards: the count stays 2/2').toEqual(['2/2'])
+    expect(counter(), 'the list keeps its three cards: the count stays 2/3').toEqual(['2/3'])
   })
 
-  it('resets the list to the cards off screen now when the pin is released', async () => {
+  it('resets the list to the whole scope when the pin is released', async () => {
     await open(boardFixture(), withRects({ t_a: ABOVE(10), t_b: BELOW(10) }))
     hoverAndDraw('t_c')
     step(UP)
@@ -451,13 +476,13 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
     h.setRects(withRects({ t_b: BELOW(10) }))
     scrollLane()
     h.nextFrame()
-    expect(counter(), 'the count keeps 2/2 after the first card is back on screen').toEqual(['2/2'])
+    expect(counter(), 'the count keeps 2/3 after the first card is back on screen').toEqual(['2/3'])
 
     h.pressKey('Escape')
     h.nextFrame()
 
     expect(pinnedIds(), 'Escape releases the pin').toEqual([])
-    expect(counter(), 'released: only B is off screen, so the list resets to one card').toEqual(['1'])
+    expect(counter(), 'released: the list resets to every member of the scope').toEqual(['3'])
     expect(focusedPaths(), 'the list reset clears the focused arrow').toEqual([])
   })
 
@@ -470,7 +495,7 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
     h.setRects(withRects({ t_b: BELOW(10) }))
     await h.refresh()
 
-    expect(counter(), 'after a reload only B is off screen, so the list resets to one card').toEqual(['1'])
+    expect(counter(), 'after a reload the list resets to the three members of the scope').toEqual(['3'])
   })
 
   // Counter and labels.
@@ -478,9 +503,9 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
     await open(boardFixture(), withRects({ t_a: ABOVE(10), t_b: BELOW(10) }))
     hoverAndDraw('t_c')
 
-    expect(counter(), 'before any press the counter shows the total alone').toEqual(['2'])
+    expect(counter(), 'before any press the counter shows the total alone').toEqual(['3'])
     step(UP)
-    expect(counter(), 'after the first step the counter reads 2/2 on B, the lower card of the column').toEqual(['2/2'])
+    expect(counter(), 'after the first step the counter reads 2/3 on B, the lower card of the column').toEqual(['2/3'])
   })
 
   // English labels, named by position, without a side.
@@ -494,10 +519,10 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
     step(UP)
 
     expect(stepButton(UP)?.getAttribute('aria-label'), 'the previous button names its position').toBe(
-      'Previous linked card (2 of 2)'
+      'Previous linked card (2 of 3)'
     )
     expect(stepButton(DOWN)?.getAttribute('aria-label'), 'the next button names its position').toBe(
-      'Next linked card (2 of 2)'
+      'Next linked card (2 of 3)'
     )
   })
 
@@ -548,10 +573,10 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
     await h.refresh()
 
     expect(h.cardOf('t_b'), 'the removed card must no longer be rendered').toBeNull()
-    expect(counter(), 'the removed card is no longer counted').toEqual(['1'])
+    expect(counter(), 'the removed card is no longer counted').toEqual(['2'])
     step(UP)
     expect(lastScroll()?.el, 'the next press selects the card that is still there').toBe(h.cardOf('t_a'))
-    expect(counter(), 'the counter reads 1/1 for the single remaining card').toEqual(['1/1'])
+    expect(counter(), 'the counter reads 1/2 for the two remaining cards').toEqual(['1/2'])
   })
 
   it('hides the control when the last off-screen card is removed from the board', async () => {
@@ -701,7 +726,7 @@ describe('kanban dashboard plugin: pointer bridge between a card and its navigat
 
     expect(h.pathPairs(), 'moving onto the control keeps the lines of C').toEqual(['t_a>t_c', 't_c>t_d'])
     expect(controlRoot(), 'moving onto the control keeps the control shown').not.toBeNull()
-    expect(counter(), 'moving onto the control keeps the count and does not reset it').toEqual(['1'])
+    expect(counter(), 'moving onto the control keeps the count and does not reset it').toEqual(['2'])
   })
 
   it('changes nothing when the pointer moves from the control back onto its card', async () => {

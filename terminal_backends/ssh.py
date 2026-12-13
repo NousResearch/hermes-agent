@@ -302,13 +302,17 @@ class SSHEnvironment(BaseEnvironment):
                 raise EnvironmentConnectionError(
                     "SSH bulk upload timed out",
                     retry_hint=f"Bulk file sync to {self.host} timed out — check the connection and retry.")
-            if tar_proc.returncode != 0:
-                raise RuntimeError(f"tar create failed (rc={tar_proc.returncode}): "
-                                   f"{tar_stderr_raw.decode(errors='replace').strip()}")
+            tar_err = tar_stderr_raw.decode(errors='replace').strip()
+            # A remote extract that exits unread (bad flag, missing -C dir, no tar, dropped link)
+            # breaks the local tar's pipe too; its "Write error"/SIGPIPE is the symptom, so the
+            # remote stderr leads and the local one rides along.
             if ssh_proc.returncode != 0:
+                local = f"; local tar rc={tar_proc.returncode}: {tar_err}" if tar_proc.returncode != 0 else ""
                 raise _sync_error(f"tar extract over SSH failed (rc={ssh_proc.returncode}): "
-                                  f"{ssh_stderr.decode(errors='replace').strip()}",
+                                  f"{ssh_stderr.decode(errors='replace').strip()}{local}",
                                   f"File sync over SSH to {self.host}", what="the connection")
+            if tar_proc.returncode != 0:
+                raise RuntimeError(f"tar create failed (rc={tar_proc.returncode}): {tar_err}")
         logger.debug("SSH: bulk-uploaded %d file(s) via tar pipe", len(files))
 
     def _ssh_bulk_download(self, dest: Path) -> None:

@@ -227,3 +227,43 @@ class TestSSHBulkUploadEdgeCases:
 
         mock_tar.kill.assert_called_once()
         mock_tar.wait.assert_called_once()
+
+
+class TestSSHBulkUploadRemoteFailureReporting:
+    """A remote extract that exits before reading the stream makes the local ``tar -c`` fail
+    too (bsdtar: rc=1 ``Write error``; GNU tar: killed by SIGPIPE). The remote stderr is the
+    cause and must be what the error reports."""
+
+    def test_remote_extract_error_wins_over_local_write_error(self, mock_env, tmp_path):
+        f1 = tmp_path / "w.txt"
+        f1.write_text("w")
+        files = [(str(f1), "/home/testuser/.hermes/skills/w.txt")]
+        mock_tar = _mock_proc(returncode=1, stderr_read=b"tar: Write error")
+        mock_ssh = _mock_proc(returncode=2, communicate_return=(b"", b"tar: example remote failure"))
+
+        def make_proc(cmd, **kwargs):
+            return mock_tar if cmd[0] == "tar" else mock_ssh
+
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)), \
+             patch.object(subprocess, "Popen", side_effect=make_proc):
+            with pytest.raises(ssh_env.EnvironmentConnectionError) as excinfo:
+                mock_env._ssh_bulk_upload(files)
+
+        message = str(excinfo.value)
+        assert "tar extract over SSH failed (rc=2): tar: example remote failure" in message
+        assert "local tar rc=1: tar: Write error" in message
+
+    @pytest.mark.platforms("linux", "macos")
+    def test_real_tar_pipe_reports_remote_stderr(self, mock_env, tmp_path, monkeypatch):
+        """Real local tar against a stand-in remote that exits without reading. The payload is
+        non-zero bytes (no sparse-file shrinking) and far larger than a pipe buffer, so the local
+        tar always hits the closed pipe."""
+        payload = tmp_path / "big.bin"
+        payload.write_bytes(b"x" * (1 << 20))
+        files = [(str(payload), "/home/testuser/.hermes/cache/big.bin")]
+        remote = "echo 'tar: example remote failure' >&2; exit 2"
+        monkeypatch.setattr(mock_env, "_build_ssh_command", lambda *a, **k: ["sh", "-c", remote])
+        monkeypatch.setattr(mock_env, "_run_ssh_checked", lambda *a, **k: None)
+
+        with pytest.raises(ssh_env.EnvironmentConnectionError, match="example remote failure"):
+            mock_env._ssh_bulk_upload(files)

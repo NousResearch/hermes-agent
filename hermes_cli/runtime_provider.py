@@ -852,7 +852,7 @@ def choose_pool_key(pool: Optional[CredentialPool], provider: str, *, model: Opt
     if mode == "select":
         entry = pool.select(model=model, **where)
     elif mode == "choose":
-        entry = pool.choose(model=model, as_called=as_called, **where)
+        entry = pool.choose(model=model, as_called=as_called, endpoint_url=endpoint_url)
     elif mode == "prepare":
         entry = pool.choose(model=model, refresh=True)
     else:

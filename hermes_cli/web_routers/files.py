@@ -1141,7 +1141,7 @@ def extract_managed_document(request: Request, path: str, max_chars: int = 400_0
     """
     from tools.read_extract import (
         ExtractionError,
-        extract_document_text,
+        extract_document_markdown,
         is_extractable_document,
     )
 
@@ -1151,7 +1151,7 @@ def extract_managed_document(request: Request, path: str, max_chars: int = 400_0
         raise HTTPException(status_code=415, detail="Unsupported document type")
     _refuse_live_database(target)
     try:
-        text = extract_document_text(str(target))
+        text = extract_document_markdown(str(target))
     except ExtractionError as exc:
         raise HTTPException(status_code=422, detail=f"Could not extract document: {exc}")
     except OSError as exc:

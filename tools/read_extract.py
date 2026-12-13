@@ -25,7 +25,7 @@ from typing import Any, Callable, Generator, Optional
 from xml.etree import ElementTree as ET
 
 __all__ = ["EXTRACTABLE_EXTENSIONS", "ExtractionError", "extract_document_bytes",
-           "extract_document_text", "is_extractable_document"]
+           "extract_document_markdown", "extract_document_text", "is_extractable_document"]
 
 EXTRACTABLE_EXTENSIONS = frozenset({".ipynb", ".docx", ".xlsx", ".db", ".sqlite", ".sqlite3"})
 ANYDOC_EXTENSIONS = frozenset({
@@ -118,6 +118,18 @@ def extract_document_text(path: str) -> str:
     if ext in ANYDOC_EXTENSIONS:
         return _extract_anydoc(path)
     raise ExtractionError(f"Unsupported document type: {path!r}")
+
+
+def extract_document_markdown(path: str) -> str:
+    """Markdown extraction for the desktop preview rail.
+
+    ``extract_document_text`` is tuned for the model: no markup, so tokens stay
+    cheap and tables do not bloat the context. The rail renders markdown, so DOCX
+    keeps its heading levels, bullet lists and tables.
+    """
+    if _extension(path) == ".docx":
+        return _extract_docx_markdown(path)
+    return extract_document_text(path)
 
 
 def extract_document_bytes(data: bytes, path: str) -> str:
@@ -488,6 +500,114 @@ def _extract_docx(path: str) -> str:
             for n in para.iter() if n not in guide)
         lines.extend(text.split("\n"))
     return _joined(lines, "DOCX contains no extractable text")
+
+
+def _docx_paragraph_text(para: ET.Element, w: str) -> str:
+    breaks = {f"{w}tab": "\t", f"{w}br": "\n", f"{w}cr": "\n"}
+    # w:rt is the ruby (phonetic) guide over w:rubyBase; it annotates the text, it is not text.
+    guide = {n for rt in para.iter(f"{w}rt") for n in rt.iter()}
+    return "".join(
+        (n.text or "") if n.tag == f"{w}t" else breaks.get(n.tag, "")
+        for n in para.iter() if n not in guide)
+
+
+def _docx_heading_level(para: ET.Element, w: str, style_names: dict[str, str]) -> int:
+    ppr = para.find(f"{w}pPr")
+    if ppr is None:
+        return 0
+    style = ppr.find(f"{w}pStyle")
+    if style is not None:
+        style_id = style.get(f"{w}val") or ""
+        name = style_names.get(style_id, style_id).strip().lower()
+        match = re.match(r"^(?:heading|标题)\s*([1-6])$", name)
+        if match:
+            return int(match.group(1))
+        # Chinese Word writes 标题1 as styleId "1" with the localized name in styles.xml.
+        match = re.match(r"^([1-6])$", style_id)
+        if match:
+            return int(match.group(1))
+    outline = ppr.find(f"{w}outlineLvl")
+    if outline is not None:
+        try:
+            value = int(outline.get(f"{w}val") or "")
+        except ValueError:
+            return 0
+        if 0 <= value <= 5:
+            return value + 1
+    return 0
+
+
+def _docx_table_markdown(table: ET.Element, w: str) -> list[str]:
+    rows: list[list[str]] = []
+    for tr in table.findall(f"{w}tr"):
+        cells = []
+        for tc in tr.findall(f"{w}tc"):
+            text = " ".join(
+                part for part in (_docx_paragraph_text(p, w).strip() for p in tc.findall(f"{w}p"))
+                if part)
+            cells.append(text.replace("|", "\\|").replace("\n", "<br>"))
+        if cells:
+            rows.append(cells)
+    if not rows:
+        return []
+    width = max(len(row) for row in rows)
+    rows = [row + [""] * (width - len(row)) for row in rows]
+    lines = ["| " + " | ".join(rows[0]) + " |", "|" + "|".join([" --- "] * width) + "|"]
+    lines.extend("| " + " | ".join(row) + " |" for row in rows[1:])
+    return lines
+
+
+def _extract_docx_markdown(path: str) -> str:
+    """DOCX → markdown, keeping heading levels, bullet lists and tables.
+
+    The plain ``_extract_docx`` walks paragraphs in XML order, so a table turns
+    into a column of loose paragraphs and every heading collapses into body text.
+    """
+    with _open_zip(path, "DOCX") as zf:
+        root = _zip_xml(zf, "word/document.xml")
+        styles = _zip_xml(zf, "word/styles.xml", optional=True)
+    w = f"{{{_NS_W}}}"
+    style_names = {
+        (style.get(f"{w}styleId") or ""): style.findtext(f"{w}name", default="")
+        for style in styles.iter(f"{w}style")
+    }
+    body = root.find(f"{w}body")
+    if body is None:
+        raise ExtractionError("DOCX contains no extractable text")
+    blocks: list[str] = []
+
+    def emit(element: ET.Element) -> None:
+        if element.tag == f"{w}sdt":
+            for child in element:
+                if child.tag == f"{w}sdtContent":
+                    for inner in child:
+                        emit(inner)
+            return
+        if element.tag == f"{w}p":
+            text = _docx_paragraph_text(element, w).strip()
+            if not text:
+                return
+            level = _docx_heading_level(element, w, style_names)
+            ppr = element.find(f"{w}pPr")
+            is_list = ppr is not None and ppr.find(f"{w}numPr") is not None
+            if level:
+                blocks.append("#" * level + " " + text)
+            elif is_list:
+                blocks.append("- " + text)
+            else:
+                blocks.append(text)
+            return
+        if element.tag == f"{w}tbl":
+            table = _docx_table_markdown(element, w)
+            if table:
+                blocks.append("\n".join(table))
+
+    for child in body:
+        emit(child)
+    text = "\n\n".join(blocks).strip()
+    if not text:
+        raise ExtractionError("DOCX contains no extractable text")
+    return text
 
 
 def _xlsx_string_text(item: ET.Element, s: str) -> str:

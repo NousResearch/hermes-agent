@@ -1,7 +1,7 @@
 name: accounts-limits
 title: "Accounts & Limits"
 repo: https://github.com/Eltaweeel/hermes-accounts-limits
-sha: 7caf6517e4841563cddcef33739a62f242dbf96a
+sha: 4a73fc4ad6e951fd386a4721839c3f159a893e32
 subdir: catalog
 version: "5.0.0"
 description: >-
@@ -11,7 +11,7 @@ description: >-
   interleaved schedule preview), and 90-day cost, token, and prompt-cache analytics
   for Hermes Desktop. Analytics aggregate local read-only numeric usage counters
   across Hermes Agent (active profile state.db by default; other profiles opt-in), Codex CLI, Claude Code, OpenCode,
-  Pi Agent, Grok Build, and Antigravity with 24h/7d/30d/90d DST-safe IANA timezone
+  Pi Agent, Grok Build, and Antigravity with 24h/7d/30d/90d/YTD/custom DST-safe IANA timezone
   charts, API-equivalent USD cost estimation, configurable retention (default 92
   days up to unlimited), custom per-model pricing overrides, model alias rules, and
   include/exclude filters. Native Hermes Desktop sidebar page, Command Palette
@@ -30,13 +30,13 @@ maintainer: Eltaweeel
 tier: community
 category: desktop
 requires_hermes: ">=0.22.2"
-docs_url: https://github.com/Eltaweeel/hermes-accounts-limits/blob/7caf6517e4841563cddcef33739a62f242dbf96a/catalog/README.md
+docs_url: https://github.com/Eltaweeel/hermes-accounts-limits/blob/4a73fc4ad6e951fd386a4721839c3f159a893e32/catalog/README.md
 readme: true
-image: https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/7caf6517e4841563cddcef33739a62f242dbf96a/docs/banner.png
+image: https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/4a73fc4ad6e951fd386a4721839c3f159a893e32/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/7caf6517e4841563cddcef33739a62f242dbf96a/docs/screenshots/limits-and-routing.png
-  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/7caf6517e4841563cddcef33739a62f242dbf96a/docs/screenshots/analytics-90d.png
-  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/7caf6517e4841563cddcef33739a62f242dbf96a/docs/screenshots/pricing-and-filters.png
+  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/4a73fc4ad6e951fd386a4721839c3f159a893e32/docs/screenshots/limits-and-routing.png
+  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/4a73fc4ad6e951fd386a4721839c3f159a893e32/docs/screenshots/analytics-90d.png
+  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/4a73fc4ad6e951fd386a4721839c3f159a893e32/docs/screenshots/pricing-and-filters.png
 platforms: [linux, macos, windows]
 capabilities:
   provides_tools: []

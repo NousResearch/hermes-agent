@@ -14,7 +14,15 @@ interface DisclosureCaretProps extends Omit<CodiconProps, 'name'> {
 // Chrome caret for collapsible sections: points right when closed (▶),
 // rotates to point down (▼) when open. Override `className` to layer
 // hover/opacity styling; twMerge resolves transition conflicts.
-export function DisclosureCaret({ className, durationMs, ease, instant, open, size = '0.75rem', ...props }: DisclosureCaretProps) {
+export function DisclosureCaret({
+  className,
+  durationMs,
+  ease,
+  instant,
+  open,
+  size = '0.75rem',
+  ...props
+}: DisclosureCaretProps) {
   const style =
     instant || durationMs !== undefined || ease
       ? {

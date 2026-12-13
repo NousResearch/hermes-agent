@@ -1340,7 +1340,6 @@ class SessionStore(
             return 0
         old_ns, new_ns = f"agent:{old}:", f"agent:{new}:"
         self._ensure_loaded()
-        save = None
         with self._lock:
             held = self._state.unparsed_routes
             moving = [key for key in self._entries if key.startswith(old_ns)]
@@ -1365,9 +1364,8 @@ class SessionStore(
                 origin = data["origin"]
                 held[new_key] = {**data, "session_key": new_key,
                                  "origin": {**origin, "profile": new} if origin.get("profile") == old else origin}
-            if moving or moving_held:
-                self._state.drop_routes_locked([*moving, *moving_held])
-                save = self._routing_save_locked(*(new_ns + key[len(old_ns):] for key in moving))
+            self._state.drop_routes_locked([*moving, *moving_held])
+            save = self._routing_save_locked(*(new_ns + key[len(old_ns):] for key in moving)) if moving or moving_held else None
         if save is not None:
             self._persist_routing_data(*save)
         return len(moving) + len(moving_held)

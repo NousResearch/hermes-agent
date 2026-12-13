@@ -4,6 +4,7 @@ import type { ChangeEvent, ReactNode } from 'react'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type SetURLSearchParams, useSearchParams } from 'react-router'
 
+import { ErrorBoundary } from '@/components/error-boundary'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
@@ -85,6 +86,7 @@ import { EmptyState, ListRow, SettingsContent, SettingsSkeleton, ToggleRow } fro
 import { SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
 import { QuickEntrySettings } from './quick-entry-settings'
 import { SettingsCard, SettingsOverview } from './settings-card'
+import { SettingsErrorFallback } from './settings-error-fallback'
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
 import { SettingsPageSearchField, SettingsPageSearchResults, useSettingsPageSearch } from './settings-page-search'
@@ -403,18 +405,25 @@ function ModelSectionSlot({
 
   return (
     <div className={showModelSettings && !unifiedGlobalModel ? 'mb-6' : undefined}>
-      <ModelSettings
-        advancedChildren={agentModel ? children : undefined}
-        advancedOpen={advancedOpen}
-        agentLayout={agentModel}
-        defaultsExtra={defaultsExtra}
-        mainFooter={fallbackSection}
-        onMainModelChanged={onMainModelChanged}
-        onOpenSubpage={unifiedGlobalModel || agentModel ? onOpenSubpage : undefined}
-        scopeProfile={scopeProfile}
-        subpage={agentModel ? undefined : subpage}
-        unifiedLayout={unifiedGlobalModel}
-      />
+      <ErrorBoundary
+        fallback={({ error, reset }) => (
+          <SettingsErrorFallback error={error} reset={reset} />
+        )}
+        label="settings:model"
+      >
+        <ModelSettings
+          advancedChildren={agentModel ? children : undefined}
+          advancedOpen={advancedOpen}
+          agentLayout={agentModel}
+          defaultsExtra={defaultsExtra}
+          mainFooter={fallbackSection}
+          onMainModelChanged={onMainModelChanged}
+          onOpenSubpage={unifiedGlobalModel || agentModel ? onOpenSubpage : undefined}
+          scopeProfile={scopeProfile}
+          subpage={agentModel ? undefined : subpage}
+          unifiedLayout={unifiedGlobalModel}
+        />
+      </ErrorBoundary>
     </div>
   )
 }

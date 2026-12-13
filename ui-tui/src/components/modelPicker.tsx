@@ -209,9 +209,9 @@ export function ModelPicker({
 
     const at = reanchorCursor(next.providers, {
       filter,
-      modelId: models[modelIdx] ?? '',
+      modelId: stage === 'reasoning' ? pendingModel : (models[modelIdx] ?? ''),
       providerSlug: provider?.slug ?? '',
-      stage
+      stage: stage === 'reasoning' ? 'model' : stage
     })
 
     setErr('')
@@ -232,7 +232,10 @@ export function ModelPicker({
     }
 
     setProviderIdx(at.providerIdx)
-    setModelIdx(at.modelIdx)
+    setModelIdx(Math.max(0, at.modelIdx))
+    if (stage === 'reasoning' && at.modelIdx < 0) {
+      back()
+    }
   }
 
   const listStage = stage === 'provider' || stage === 'model' || stage === 'reasoning'

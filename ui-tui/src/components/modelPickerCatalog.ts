@@ -50,15 +50,13 @@ export function filterModelRows(models: string[], stage: Stage, filter: string):
   return fuzzyRank(models, filter, modelSearchText).map(r => r.item)
 }
 
-/** Row indices for `at` in a replaced provider list, under the same stage and filter: the same
- *  provider and model id when both are still listed, the first model row when the model is gone,
- *  and `providerIdx: -1` when the provider is gone. */
+/** Indices in the filtered replacement list, or -1 for a provider or model that disappeared. */
 export function reanchorCursor(next: ModelOptionProvider[], at: PickerCursor) {
   const rows = filterProviderRows(pickerProviderRows(next), at.stage, at.filter)
   const providerIdx = rows.findIndex(row => row.provider.slug === at.providerSlug)
   const models = filterModelRows(rows[providerIdx]?.provider.models ?? [], at.stage, at.filter)
 
-  return { modelIdx: Math.max(0, models.indexOf(at.modelId)), providerIdx }
+  return { modelIdx: models.indexOf(at.modelId), providerIdx }
 }
 
 export function providerIndexAfterClearingFilter(

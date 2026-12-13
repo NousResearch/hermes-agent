@@ -20,8 +20,22 @@
  * its own verdict (see `$cronRunReadOnlyVerdicts` below) so a live resume
  * cannot clear it, and `isStoredTranscriptReadOnly` reports both, so every
  * write path gets one answer.
+ *
+ * A third reason is the kanban worker watch: while a dispatcher run owns a
+ * chat, `session.resume` refuses with code 4132 by design (doctrine #68779) —
+ * a resumed session would be a write-capable second writer racing the worker.
+ * The server guard keys on PERSISTED kanban provenance, not run liveness, so
+ * live mode never returns for these transcripts and the same read-only
+ * recovery applies to them, plus a WATCH LATCH (see `$kanbanWorkerWatch`
+ * below): while latched, reconnect-driven re-resumes skip the
+ * guaranteed-to-fail live call entirely and refresh over the id-only REST
+ * read instead.
  */
+
+import type { JsonRpcGatewayError } from '@hermes/shared'
 import { atom } from 'nanostores'
+
+import { isKanbanWorkerResumeRefusal } from '@/lib/gateway-rpc'
 
 import type { SessionOwnerResolutionError } from './session-owner-resolution'
 import { isSessionOwnerResolutionError } from './session-owner-resolution'
@@ -102,6 +116,56 @@ export function isCronRunReadOnly(storedSessionId: null | string | undefined): b
   return Boolean(storedSessionId && $cronRunReadOnlyVerdicts.get().get(storedSessionId.trim()) === true)
 }
 
+/**
+ * Kanban worker watch latch (#68779 client side), one entry per worker chat the
+ * desktop has seen refused (4132). In-memory only — not a client-enforced
+ * lockout.
+ *
+ * While a dispatcher run owns a transcript, `session.resume` refuses by design
+ * and the tile serves the stored transcript read-only. The latch exists because
+ * the refusal does not go away between attempts: every gateway reconnect used
+ * to re-dispatch the same guaranteed-to-fail call (one refusal per watched
+ * tile per reconnect — the 171-refusal storm of t_af61cac4 r2). While latched,
+ * reconnect-driven `resumeTile` passes skip the live call and refresh over the
+ * id-only REST read.
+ *
+ * A live resume success clears it. That is a defensive client guarantee, not
+ * a promise the server keeps: the 4132 guard keys on persisted kanban
+ * provenance (`source='kanban'`), never on whether the run is still alive, so
+ * a finished worker transcript is still refused and the latch stands. Clearing
+ * on success keeps the client honest if the server verdict ever changes.
+ * Deliberately separate from the owner-recovery set: the write gate
+ * answers should be one question, the "do not keep dialling" verdict another.
+ */
+export const $kanbanWorkerWatch = atom<ReadonlySet<string>>(new Set())
+
+export function markKanbanWorkerWatch(storedSessionId: string): void {
+  const id = storedSessionId.trim()
+
+  if (!id || $kanbanWorkerWatch.get().has(id)) {
+    return
+  }
+
+  $kanbanWorkerWatch.set(new Set([...$kanbanWorkerWatch.get(), id]))
+}
+
+export function clearKanbanWorkerWatch(storedSessionId: string): void {
+  const id = storedSessionId.trim()
+
+  if (!id || !$kanbanWorkerWatch.get().has(id)) {
+    return
+  }
+
+  const next = new Set($kanbanWorkerWatch.get())
+
+  next.delete(id)
+  $kanbanWorkerWatch.set(next)
+}
+
+export function isKanbanWorkerWatch(storedSessionId: null | string | undefined): boolean {
+  return Boolean(storedSessionId && $kanbanWorkerWatch.get().has(storedSessionId.trim()))
+}
+
 /** Synthetic runtime-id namespace for read-only tiles: a stored transcript
  *  opened without a live runtime still needs a state-cache key, and this
  *  prefix guarantees it can never collide with (or be mistaken for) a real
@@ -118,11 +182,23 @@ export function isReadOnlyRuntimeId(runtimeId: null | string | undefined): boole
 
 export type StoredTranscriptResumeOutcome<TResumed, TTranscript> =
   | { mode: 'live'; resumed: TResumed }
-  | { error: SessionOwnerResolutionError; mode: 'read-only'; transcript: TTranscript }
+  | {
+      error: SessionOwnerResolutionError | JsonRpcGatewayError
+      /** True when the refusal was the kanban-ownership guard (4132): the
+       *  tile shows worker-watch copy and the watch latch keeps reconnect
+       *  re-resumes off the live RPC. */
+      kanbanWorker: boolean
+      mode: 'read-only'
+      transcript: TTranscript
+    }
 
 /**
  * Dispatch a live resume, recovering into a read-only stored-transcript open
- * when the owner is unresolvable. `fetchStoredTranscript` must be an id-only
+ * when the owner is unresolvable (#94724) or when the kanban-ownership guard
+ * refuses the transcript (4132, #68779 — the guard keys on persisted kanban
+ * provenance, so the refusal stands even after the run ends; `kanbanWorker:
+ * true`, and the watch latch keeps later reconnect passes off the live RPC).
+ * `fetchStoredTranscript` must be an id-only
  * stored read (REST `/api/sessions/:id/messages`) that performs NO gateway
  * routing — that is the whole point of the recovery path.
  *
@@ -139,13 +215,18 @@ export async function resumeWithStoredTranscriptFallback<TResumed, TTranscript>(
   try {
     const resumed = await resume()
 
-    // A live resume proves the owner is routable again (the backfill stamped
-    // the row, or a topology change resolved it) — drop the read-only latch.
+    // A live resume proves the session is routable again (the owner backfill
+    // stamped the row, or a topology change resolved it) — drop the read-only
+    // latches. For kanban-provenance transcripts the current server guard
+    // never lets this leg run; the clear is defensive (see $kanbanWorkerWatch).
     clearStoredTranscriptReadOnly(storedSessionId)
+    clearKanbanWorkerWatch(storedSessionId)
 
     return { mode: 'live', resumed }
   } catch (error) {
-    if (!isSessionOwnerResolutionError(error)) {
+    const ownerUnresolved = isSessionOwnerResolutionError(error)
+
+    if (!ownerUnresolved && !isKanbanWorkerResumeRefusal(error)) {
       throw error
     }
 
@@ -159,6 +240,15 @@ export async function resumeWithStoredTranscriptFallback<TResumed, TTranscript>(
 
     markStoredTranscriptReadOnly(storedSessionId)
 
-    return { error, mode: 'read-only', transcript }
+    if (!ownerUnresolved) {
+      markKanbanWorkerWatch(storedSessionId)
+    }
+
+    return {
+      error: error as SessionOwnerResolutionError | JsonRpcGatewayError,
+      kanbanWorker: !ownerUnresolved,
+      mode: 'read-only',
+      transcript
+    }
   }
 }

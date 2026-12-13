@@ -26,7 +26,7 @@ import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
 import { isTtsEcho, MIN_FRAGMENT_LENGTH_FOR_ECHO } from '@/lib/voice-tts-echo'
 import { notify, notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
-import { $autoSpeakReplies, $bargeInEnabled, $bargeInThresholdMultiplier, $voiceSilenceMs } from '@/store/voice-prefs'
+import { $bargeInEnabled, $bargeInThresholdMultiplier, $voiceSilenceMs } from '@/store/voice-prefs'
 import type { VoicePrompts } from '@/store/voice-prompts'
 
 import { useComposerScope } from '../scope'
@@ -1446,7 +1446,9 @@ export function useVoiceConversation({
     conversationRef.current = { owner, warmup: Promise.resolve() }
     stopPendingRef.current = false
     listener.probeStreaming(owner)
-    speaksRef.current = $autoSpeakReplies.get()
+    // A call speaks its replies whenever the agent can: "Read replies aloud" governs typed chats
+    // only (a voice call that answers in text is the bug a Nous-only Windows user hit).
+    speaksRef.current = true
     const conversation = conversationRef.current
     // An agent with no usable voice (text_to_speech unavailable) is told once, here, with the
     // fix one click away, never a call that silently answers in text only.

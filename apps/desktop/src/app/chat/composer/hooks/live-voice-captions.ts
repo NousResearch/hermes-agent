@@ -21,7 +21,8 @@
  *   replied (plus `REPLY_GRACE_MS`, the time a delegation takes to arrive behind its "On it.") or,
  *   with no reply, `UNANSWERED_HOLD_MS` after the user stopped. Words a Hermes turn took meanwhile
  *   (`delegated`: a request said in two breaths is one prompt row) are dropped; the rest become
- *   "You said" lines, each before the voice's reply to it.
+ *   "You said" lines, each before the voice's reply to it, and are the voice's (`filedHeard`): a
+ *   later request never repeats them.
  */
 import type { LiveTranscriptFragment } from '@/lib/voice-live'
 import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
@@ -31,6 +32,8 @@ interface LiveVoiceCaptionsOptions {
   begin: () => null | VoiceSpokenLineSink
   /** The voice is still producing audio. */
   isSpeaking: () => boolean
+  /** The user's words up to `endMs` (call clock) were filed as "You said": the voice handled them. */
+  filedHeard?: (endMs: number) => void
 }
 
 interface Line {
@@ -288,7 +291,7 @@ export class LiveVoiceCaptions {
     this.queue = sorted.filter(line => line.startMs >= open)
     this.clearTimer('releaseTimer')
 
-    for (const { backchannel, kind, relayed, show, text } of lines) {
+    for (const { backchannel, endMs, kind, relayed, show, text } of lines) {
       const clean = text.replace(/\s+/g, ' ').trim()
 
       if (relayed || backchannel || !WORD_RE.test(clean)) {
@@ -297,6 +300,7 @@ export class LiveVoiceCaptions {
 
       if (kind === 'heard') {
         show?.(clean, 'user')
+        this.options.filedHeard?.(endMs)
       } else {
         show?.(clean)
       }

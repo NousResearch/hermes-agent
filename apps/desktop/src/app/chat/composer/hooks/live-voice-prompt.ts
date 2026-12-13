@@ -56,20 +56,52 @@ function asks(text: string): boolean {
 }
 
 /** Words below which a voice line reads as an acknowledgement ("Go on.", "I'm all ears."). A
- *  shorter answer ("Mount Fuji.") is taken once the captions file it (`filedHeard`). */
+ *  shorter answer ("Mount Fuji.") is taken once the captions file it (`answeredByVoice`). */
 const ANSWER_MIN_WORDS = 5
 
-/** The voice answered the user's question itself: they asked one and it replied with a full
- *  sentence that is not a question back or a promise to look it up (the work is the request's). */
-function answered(question: Turn | undefined, reply: Turn): boolean {
+/** The voice answered the user's question itself: they asked one and it replied with at least
+ *  `minWords` words that are not a question back or a promise to look it up (the work is the
+ *  request's). */
+function answered(question: Turn | undefined, reply: Turn, minWords = ANSWER_MIN_WORDS): boolean {
   const line = clean(reply.text)
 
   return (
     question?.speaker === 'user' &&
     asks(question.text) &&
+    Boolean(line) &&
     !line.endsWith('?') &&
     !promisesWork(line) &&
-    line.split(' ').length >= ANSWER_MIN_WORDS
+    line.split(' ').length >= minWords
+  )
+}
+
+/** The voice answered the user's words ending at `filed` (their question, then its reply in
+ *  `context`), however short the answer: the captions filed that exchange as "You said" with no
+ *  hand-off, so those words are the voice's. A question back ("Book a table" / "Which day?") or a
+ *  promise leaves them for the request they open. */
+export function answeredByVoice(context: LiveTranscriptFragment[], filed: LiveTranscriptFragment): boolean {
+  const at = context.indexOf(filed)
+  let start = at
+
+  while (start > 0 && context[start - 1].speaker === 'user') {
+    start--
+  }
+
+  let end = at + 1
+
+  while (end < context.length && context[end].speaker === 'assistant') {
+    end++
+  }
+
+  const text = (fragments: LiveTranscriptFragment[]) => fragments.map(fragment => fragment.text).join('')
+
+  return (
+    at >= 0 &&
+    answered(
+      { speaker: 'user', text: text(context.slice(start, at + 1)) },
+      { speaker: 'assistant', text: text(context.slice(at + 1, end)) },
+      1
+    )
   )
 }
 
@@ -88,7 +120,7 @@ function answered(question: Turn | undefined, reply: Turn): boolean {
  *  asked and the voice answered in a full sentence ("What's 17 times 23?" /
  *  "17 times 23 is 391.", with or without the question mark) was the voice's to
  *  handle, and what came before it is not this request's. A shorter answer is
- *  taken when the captions file it as "You said" (the hook's `filedHeard`).
+ *  taken when the captions file it as "You said" (`answeredByVoice`).
  *  When unsure, the words stay in: a request missing its first half is the
  *  worse failure. */
 export function delegationPrompt(

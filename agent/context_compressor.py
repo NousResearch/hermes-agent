@@ -1288,7 +1288,7 @@ def _pending_tool_round(messages: list[dict[str, Any]]) -> range:
 # stripped, which over-counts the request and keeps the conservative anchor.
 _GATEWAY_REPLY_POINTER_RE = re.compile(
     r'\A(?:\[Triggering message id: [^\n]*\]\n\n)?'
-    r'\[Replying to(?: your previous message| an earlier scheduled cron delivery \([^)\n]*\))?: ".*?"\]\n\n',
+    r'\[Replying to(?: your previous message| an earlier scheduled cron delivery \([^)\n]*\)| [^\s:"\[\]][^\n:"\[\]]{0,63})?: ".*?"\]\n\n',
     re.DOTALL,
 )
 

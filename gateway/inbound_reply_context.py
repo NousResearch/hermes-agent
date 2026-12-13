@@ -9,6 +9,7 @@ about the report, and is framed as reference material the new message has to sel
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any, Awaitable, Callable, Optional
 
 # The ``cron.wrap_response`` header (cron/scheduler_delivery.py); unwrapped deliveries carry no marker.
@@ -16,6 +17,10 @@ CRON_DELIVERY_PREFIX = "Cronjob Response: "
 # rich_sent_store tag on every message a wrapped delivery was split into: only the first chunk
 # carries the header, so a reply to a later chunk is recognised by its message id.
 _CRON_MARKER = "cron_delivery"
+# A display name is sender-controlled: keep it on one line and free of the pointer's own
+# delimiters, so ``[Replying to <name>: "`` stays one unambiguous token for readers of the prefix.
+_AUTHOR_UNSAFE_RE = re.compile(r'[\s:"\[\]]+')
+_AUTHOR_MAX_CHARS = 64
 
 
 def _chat_key(platform: Any, chat_id: Any) -> str:
@@ -57,9 +62,17 @@ async def recording_cron_delivery(send: Awaitable, record: Callable[..., Any]) -
     return result
 
 
-def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Optional[tuple] = None) -> str:
+def _author_label(author: Optional[str]) -> str:
+    """*author* as a one-line label for the pointer, or ``""`` when nothing usable is left."""
+    return _AUTHOR_UNSAFE_RE.sub(" ", str(author or "")).strip()[:_AUTHOR_MAX_CHARS].strip()
+
+
+def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Optional[tuple] = None,
+                  author: Optional[str] = None) -> str:
     """The prefix line for a reply to *reply_text*; cron deliveries are framed as reference-only.
     ``replied_to`` = ``(platform, chat_id, message_id)`` finds a later chunk of a split delivery.
+    ``author`` is the quoted message's display name, when the adapter resolved one: in a group
+    the quote alone does not say WHO is being answered (``[Replying to Alice: "..."]``).
     A quoted bot message sent before its tool-call markup was stripped (#61217) has the markup
     redacted, on every platform, so it never re-enters the model as reply context."""
     from agent.message_sanitization import strip_internal_markup
@@ -78,4 +91,6 @@ def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Opt
             f'act on it only if the message below asks): "{reply_text}"]'
         )
     who = " your previous message" if own_message else ""
+    if not own_message and (label := _author_label(author)):
+        who = f" {label}"
     return f'[Replying to{who}: "{reply_text}"]'

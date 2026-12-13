@@ -1328,7 +1328,7 @@ export const esOverrides = {
         conciseResponses: 'Respuestas habladas breves',
         maxRecordingSeconds: 'Duración máxima de grabación',
         autoTts: 'Leer respuestas en voz alta',
-        voiceChatMode: 'Modo de chat de voz',
+        voiceChatMode: 'Tipo de llamada',
         gptLive: {
           voice: 'Voz de GPT-Live',
           instructions: 'Personalidad de GPT-Live'

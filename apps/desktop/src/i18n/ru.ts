@@ -735,7 +735,7 @@ export const ruOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
-      'voice.voiceChatMode': 'Режим голосового чата',
+      'voice.voiceChatMode': 'Тип звонка',
       'voice.gptLive.voice': 'Голос GPT-Live',
       'voice.gptLive.instructions': 'Персона GPT-Live',
       'voice.clientDirect': 'Обращаться к голосовым провайдерам напрямую',

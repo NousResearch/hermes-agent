@@ -494,7 +494,7 @@ export const arSettings = {
       }
     },
     fieldLabels: {
-      'voice.voiceChatMode': 'وضع المحادثة الصوتية',
+      'voice.voiceChatMode': 'نوع المكالمة',
       'voice.gptLive.voice': 'صوت GPT-Live',
       'voice.gptLive.instructions': 'شخصية GPT-Live',
       'voice.clientDirect': 'الاتصال بمزوّدي الصوت مباشرة',

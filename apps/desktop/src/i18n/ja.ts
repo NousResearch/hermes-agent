@@ -787,7 +787,7 @@ export const jaOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
-      'voice.voiceChatMode': '音声チャットモード',
+      'voice.voiceChatMode': '通話の種類',
       'voice.gptLive.voice': 'GPT-Live の音声',
       'voice.gptLive.instructions': 'GPT-Live ペルソナ',
       'voice.clientDirect': '音声プロバイダーに直接接続',

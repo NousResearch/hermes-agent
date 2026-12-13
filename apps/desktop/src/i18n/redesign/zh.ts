@@ -380,7 +380,7 @@ export const zhRedesign: RedesignOverlay = {
       }
     },
     fieldLabels: {
-      'voice.voiceChatMode': '语音对话模式'
+      'voice.voiceChatMode': '通话类型'
     },
     fieldDescriptions: {
       'display.personality': '新对话的默认助手风格。',

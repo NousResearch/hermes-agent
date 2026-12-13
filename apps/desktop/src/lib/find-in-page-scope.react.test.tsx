@@ -15,13 +15,19 @@
  * and the sibling variant the same way ("The node to be removed is not a
  * child of this node."). Either one blanks the view until a manual retry.
  *
+ * Wrapping the match in an element has the same effect by another route: the
+ * element becomes the text node's new parent, so React's anchor is no longer
+ * a child of the element it was rendered into. Cleaning the highlight up
+ * then merged React's text nodes away (`parent.normalize()`), which detached
+ * the anchor a third way.
+ *
  * This test drives the REAL walker against a REAL React tree and asserts the
- * ROOT CAUSE is gone: the anchor React holds stays attached, so the commit
+ * ROOT CAUSE is gone: every anchor React holds stays attached, so the commit
  * that used to throw now succeeds. The ErrorBoundary's DOM-desync recovery
  * (see error-boundary.test.tsx) is the containment for the other races; this
  * file is the proof that the walker no longer causes one.
  */
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { Fragment, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -38,6 +44,39 @@ function plantSurface(): HTMLElement {
   return root
 }
 
+/** A transcript whose text sits in TWO adjacent text nodes — React's own
+ *  shape for two expressions next to each other. The second one is the
+ *  anchor the walker used to move. */
+function Chat() {
+  const [version, setVersion] = useState(1)
+
+  ;(globalThis as unknown as { bump?: () => void }).bump = () => setVersion(2)
+
+  return (
+    <div>
+      <p>
+        {version === 1 ? (
+          [
+            <Fragment key="a">The user </Fragment>,
+            <Fragment key="t">workspace tail</Fragment>,
+          ]
+        ) : (
+          [
+            <Fragment key="a">The user </Fragment>,
+            <em key="x">X</em>,
+            <Fragment key="t">workspace tail</Fragment>,
+          ]
+        )}
+      </p>
+    </div>
+  )
+}
+
+/** Every text node React rendered inside the paragraph — the anchors. */
+function reactAnchors(paragraph: Element | null): Text[] {
+  return [...(paragraph?.childNodes ?? [])].filter(n => n.nodeType === Node.TEXT_NODE) as Text[]
+}
+
 afterEach(() => {
   releaseFindScope()
   cleanup()
@@ -47,101 +86,86 @@ afterEach(() => {
 })
 
 describe('find walker vs React reconciliation', () => {
-  it('keeps the anchor React holds attached, so the next commit does not throw', async () => {
+  it('keeps every anchor React holds attached, so the next commit does not throw', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    vi.useFakeTimers()
 
-    try {
-      const surface = plantSurface()
-      let bump = () => {}
+    const surface = plantSurface()
 
-      function Chat() {
-        const [version, setVersion] = useState(1)
+    render(<Chat />, { container: surface })
 
-        bump = () => setVersion(2)
+    const paragraph = surface.querySelector('p')
+    const anchors = reactAnchors(paragraph)
 
-        return (
-          <div>
-            <p>
-              {version === 1
-                ? [<span key="a">alpha</span>, <Fragment key="t">tail text</Fragment>]
-                : [<span key="a">alpha</span>, <em key="x">X</em>, <Fragment key="t">tail text</Fragment>]}
-            </p>
-          </div>
-        )
-      }
+    expect(anchors.length).toBeGreaterThan(0)
 
-      render(<Chat />, { container: surface })
+    // The walker highlights a word inside the SECOND text node.
+    captureFindScope()
+    performScopedFind(surface, 'workspace', { findNext: false, forward: true })
 
-      // The text node React rendered for "tail text" — this is the node its
-      // fiber holds and will use as the commit anchor.
-      const paragraph = surface.querySelector('p')
-      const anchor = paragraph?.lastChild as Text | null
-
-      expect(anchor?.nodeType).toBe(Node.TEXT_NODE)
-
-      // The walker highlights "tail" inside that very node.
-      captureFindScope()
-      performScopedFind(surface, 'tail', { findNext: false, forward: true })
-
-      // THE ROOT-CAUSE ASSERTION: the node React holds must still be a child
-      // of its parent. Detaching it is what made the next commit throw.
-      expect(anchor?.parentNode).toBe(paragraph)
-
-      // And the commit that used to throw now succeeds.
-      await act(async () => {
-        bump()
-      })
-
-      // The transcript updated in place; nothing was lost.
-      expect(screen.queryByText('alpha')).toBeTruthy()
-      expect(paragraph?.textContent).toContain('tail text')
-    } finally {
-      vi.useRealTimers()
+    // THE ROOT-CAUSE ASSERTION: every node React holds must still be a child
+    // of the paragraph. Moving one into a wrapper (or merging it away) is
+    // what made the next commit throw.
+    for (const anchor of anchors) {
+      expect(anchor.parentNode).toBe(paragraph)
     }
+
+    // And the commit that used to throw now succeeds.
+    await act(async () => {
+      ;(globalThis as unknown as { bump?: () => void }).bump?.()
+    })
+
+    expect(paragraph?.textContent).toContain('workspace tail')
   })
 
   it('leaves no thrown error behind when React commits over a highlighted match', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
 
-    try {
-      const surface = plantSurface()
-      let bump = () => {}
+    const surface = plantSurface()
 
-      function Chat() {
-        const [version, setVersion] = useState(1)
+    render(<Chat />, { container: surface })
 
-        bump = () => setVersion(2)
+    captureFindScope()
+    performScopedFind(surface, 'workspace', { findNext: false, forward: true })
 
-        return (
-          <div>
-            <p>
-              {version === 1
-                ? [<span key="a">alpha</span>, <Fragment key="t">tail text</Fragment>]
-                : [<span key="a">alpha</span>, <em key="x">X</em>, <Fragment key="t">tail text</Fragment>]}
-            </p>
-          </div>
-        )
-      }
+    await act(async () => {
+      ;(globalThis as unknown as { bump?: () => void }).bump?.()
+    })
 
-      render(<Chat />, { container: surface })
+    // React logs a caught render error through console.error; an uncaught
+    // NotFoundError from the commit phase would show up here.
+    const desyncErrors = errorSpy.mock.calls.filter(call =>
+      call.some(value => String(value).includes('is not a child of this node'))
+    )
 
-      captureFindScope()
-      performScopedFind(surface, 'tail', { findNext: false, forward: true })
+    expect(desyncErrors.length).toBe(0)
+  })
 
-      await act(async () => {
-        bump()
-      })
+  it('survives a cleanup that runs while React owns the text', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
 
-      // React logs a caught render error through console.error; an uncaught
-      // NotFoundError from the commit phase would show up here.
-      const desyncErrors = errorSpy.mock.calls.filter(call =>
-        call.some(value => String(value).includes('is not a child of this node'))
-      )
+    const surface = plantSurface()
 
-      expect(desyncErrors.length).toBe(0)
-    } finally {
-      errorSpy.mockRestore()
+    render(<Chat />, { container: surface })
+
+    const paragraph = surface.querySelector('p')
+    const anchors = reactAnchors(paragraph)
+
+    captureFindScope()
+    performScopedFind(surface, 'workspace', { findNext: false, forward: true })
+
+    // Clearing the highlights is the path that used to MERGE React's text
+    // nodes away (`parent.normalize()`), which detached the anchor the same
+    // way. The anchors must survive it.
+    performScopedFind(surface, '', { findNext: false, forward: true })
+
+    for (const anchor of anchors) {
+      expect(anchor.parentNode).toBe(paragraph)
     }
+
+    await act(async () => {
+      ;(globalThis as unknown as { bump?: () => void }).bump?.()
+    })
+
+    expect(paragraph?.textContent).toContain('workspace tail')
   })
 })

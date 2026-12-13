@@ -4531,3 +4531,32 @@ html[data-hermes-desktop-host='browser'] [data-remote-screen-cursor] {
   background: none;
   color: var(--err-ink);
 }
+
+/* Find-in-page matches.
+ *
+ * The matches are painted with the CSS Custom Highlight API: a Range over the
+ * matched characters, registered under a highlight name. That is a paint-only
+ * construct, so the transcript's DOM stays exactly as the framework built it
+ * — the framework holds each text node as the anchor for its next commit, and
+ * wrapping the text in an element would re-parent it and break that anchor.
+ *
+ * The `<mark class="find-hit">` elements in the transcript are position
+ * markers only (the bar's active-match tracking scrolls to them); they carry
+ * no text, so they paint nothing on their own.
+ */
+::highlight(hermes-find-hit) {
+  background-color: var(--portal-badge-warn-fill);
+  color: var(--portal-badge-warn-ink);
+}
+
+::highlight(hermes-find-active) {
+  background-color: var(--portal-raw-badge-amber-deep);
+  color: var(--portal-raw-pure-white);
+}
+
+/* The position marker itself: invisible, but it must not add any layout. */
+mark.find-hit {
+  all: unset;
+  display: inline;
+  unicode-bidi: isolate;
+}

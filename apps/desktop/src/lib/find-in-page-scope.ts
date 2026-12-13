@@ -26,24 +26,34 @@
  * reasoned about as "find wherever the user is reading".
  *
  * Implementation notes:
- * - We wrap each match in a `<mark class="find-hit">` so the active match is
- *   a single class toggle. Walking raw text nodes lets us split a node that
- *   spans a match boundary without disturbing the surrounding React tree
- *   (text nodes are inert for React reconciliation until the parent changes).
- * - The active ordinal is the 1-indexed position of the match whose
- *   `<mark>` carries `data-active`. We re-derive it on every step instead of
- *   keeping a counter, so a stale count after a DOM mutation self-heals on
- *   the next search.
+ * - The match is PAINTED with the CSS Custom Highlight API: a Range over the
+ *   matched characters, registered under a highlight name and styled by a
+ *   `::highlight()` rule. That is a paint-only construct — it touches no node,
+ *   so the transcript's DOM stays exactly as the framework built it.
+ * - The `<mark class="find-hit">` elements are POSITION MARKERS: they carry
+ *   the matched text in `data-find-match` and no text of their own, and they
+ *   sit as siblings of the text node. The active match is a single attribute
+ *   toggle on one of them. We re-derive the active ordinal on every step
+ *   instead of keeping a counter, so a stale count after a DOM mutation
+ *   self-heals on the next search.
+ * - Nothing may re-parent or merge the text nodes. React holds each of them as
+ *   the anchor for its next commit — `parent.insertBefore(newNode, anchor)` to
+ *   place a sibling, `parent.removeChild(anchor)` to drop one — and that only
+ *   works while the node stays a child of the element React rendered it into.
+ *   Wrapping the match in an element re-parents the node; `parent.normalize()`
+ *   merges it away. Either one makes the next commit throw NotFoundError and
+ *   blanks the panel until a manual retry. See the note above
+ *   `HIGHLIGHT_NAME` for the full story.
  * - The transcript is React-owned and re-renders while the bar is open —
  *   assistant responses stream through `markdown-text.tsx`, which rebuilds
  *   the markdown DOM on every delta, and a new message is appended whenever
- *   the assistant answers. React does not know about the `<mark>`s we insert,
- *   so a re-render of a region whose text or structure changed detaches our
- *   marks (React re-allocates those nodes) while leaving marks in untouched
+ *   the assistant answers. React does not know about the markers we insert,
+ *   so a re-render of a region whose text or structure changed detaches them
+ *   (React re-allocates those nodes) while leaving markers in untouched
  *   regions intact. To keep highlights consistent across those renders we
  *   watch the captured scope with a MutationObserver and re-apply the wrap
- *   whenever an unmarked occurrence of the query reappears — but ONLY then,
- *   so a responsive render that left every mark in place costs nothing and an
+ *   whenever the live text and the markers stop lining up — but ONLY then, so
+ *   a responsive render that left every marker in place costs nothing and an
  *   append that adds no matching text is a no-op. The observer is gated off
  *   while WE are mutating (a re-entrancy flag), coalesced to one re-apply per
  *   microtask, and torn down when the bar closes (#81726).
@@ -59,6 +69,62 @@ const SCOPE_SELECTOR = '[data-chat-surface]'
 const HIGHLIGHT_CLASS = 'find-hit'
 const ACTIVE_ATTR = 'data-find-active'
 const ROOT_ATTR = 'data-find-root'
+
+// ── How a match is marked ───────────────────────────────────────────────────
+// The transcript is React-owned. React's fiber keeps a reference to the text
+// node it rendered and uses that node as the anchor for its next commit —
+// `parent.insertBefore(newNode, anchor)` to place a sibling,
+// `parent.removeChild(anchor)` to drop one. That anchor only works while the
+// node stays a child of the element React rendered it into.
+//
+// So the walker must not move the node. Wrapping the match in a `<mark>` puts
+// the text node inside the wrapper, which re-parents it and breaks the anchor
+// the same way replacing it did; merging the run back afterwards
+// (`parent.normalize()`) detached it a third way. Any of the three throws
+// NotFoundError on React's next commit and blanks the panel.
+//
+// The match is therefore painted with the CSS Custom Highlight API: a Range
+// over the text, registered under a highlight name, styled by a `::highlight()`
+// rule. That is a paint-only construct — it touches no node, so React's tree
+// is exactly as it left it.
+//
+// The `<mark>` element stays as the find hit's position marker (the bar's
+// active-match tracking and the scroll-into-view need an element), but it is
+// inserted as a SIBLING of the text node and carries no text of its own: the
+// matched characters stay in the node React owns.
+//
+// Ranges are live: when React re-renders the region, the range follows the
+// text it covered, and the observer re-applies the highlight for the new
+// markup.
+const HIGHLIGHT_NAME = 'hermes-find-hit'
+const ACTIVE_HIGHLIGHT_NAME = 'hermes-find-active'
+
+/** The CSS Custom Highlight API is present in every current Chromium; the
+ *  fallback keeps the search usable (count and stepping) where it is not. */
+function supportsCssHighlights(): boolean {
+  return typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined'
+}
+
+/** The live ranges of the current query, in document order. */
+let hitRanges: Range[] = []
+
+/** Paint the ranges. Split out so the active match can be painted on top. */
+function paintHighlights(ranges: Range[], active: Range | null): void {
+  if (!supportsCssHighlights()) {
+    return
+  }
+
+  CSS.highlights.delete(HIGHLIGHT_NAME)
+  CSS.highlights.delete(ACTIVE_HIGHLIGHT_NAME)
+
+  if (ranges.length) {
+    CSS.highlights.set(HIGHLIGHT_NAME, new Highlight(...ranges))
+  }
+
+  if (active) {
+    CSS.highlights.set(ACTIVE_HIGHLIGHT_NAME, new Highlight(active))
+  }
+}
 
 // ── Re-render watch ─────────────────────────────────────────────────────────
 // The transcript is React-owned and re-renders under us (streaming markdown,
@@ -189,142 +255,85 @@ function isElementInHiddenPane(element: Element): boolean {
 }
 
 /**
- * Walk `root`'s text nodes in document order, wrapping every (case-
- * insensitive) occurrence of `query` in a `<mark class="find-hit">`.
+ * Walk `root`'s text nodes in document order and locate every
+ * (case-insensitive) occurrence of `query`.
  *
- * Splits text nodes that span a match boundary so React (or any other
- * framework holding the parent) sees the text-node change as a normal DOM
- * mutation. Returns the marks in document order — the same order the step
- * functions use to walk forward / backward.
+ * The match is located with a Range over the text node — no node is split,
+ * moved, replaced, or merged. That matters because the transcript is
+ * React-owned: React holds the text node as the anchor for its next commit,
+ * and any change to the node's parent breaks that anchor (see the note at
+ * the top of this file).
  *
- * Implementation: walk forward, accumulating the global text offset and the
- * active text node as we go. When we hit a match, split the text node,
- * wrap the matched slice, and JUMP the offset past the wrapped region so we
- * don't re-match inside our own `<mark>`. Crucially, we update the text-
- * node pointer AFTER the wrap, so the next search step sees the new node
- * layout rather than the (now detached) original.
+ * Two things come back for every match:
+ * - the Range, which paints the match through the CSS Custom Highlight API
+ * - a `<mark>` element inserted as a SIBLING of the text node, carrying no
+ *   text, used as the position marker for the active-match tracking and the
+ *   scroll-into-view
+ *
+ * Both are in document order — the same order the step functions walk.
  */
 function highlightMatches(root: Element, query: string): HTMLElement[] {
   const marks: HTMLElement[] = []
+  const ranges: Range[] = []
   const lowerQuery = query.toLowerCase()
 
   if (!lowerQuery) {
     return marks
   }
 
-  let current: Node | null = root.firstChild
-  let textNode: Text | null = null
+  // Collect the text nodes first, then search them. A TreeWalker gives the
+  // nodes in document order without us having to walk siblings by hand, and
+  // it never mutates anything.
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const textNodes: Text[] = []
 
-  // Outer loop: walk element children until we have a text node to search.
-  while (current) {
-    if (current.nodeType === Node.TEXT_NODE) {
-      textNode = current as Text
-    } else if (current.nodeType === Node.ELEMENT_NODE) {
-      const el = current as Element
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
 
-      // Skip elements we never want to search into. The walker is
-      // deliberately flat (no recursion); a nested <p> in a <section>
-      // becomes a fresh descendant scan via the recursive call below.
-      if (shouldSkipElement(el)) {
-        current = el.nextSibling
-
-        continue
-      }
-
-      // Recurse into the element's descendants.
-      const inner = highlightMatches(el, query)
-
-      marks.push(...inner)
-      current = el.nextSibling
-
-      continue
-    } else {
-      current = current.nextSibling
-
+    if (!node.parentElement || shouldSkipElement(node.parentElement)) {
       continue
     }
 
-    if (!textNode || !textNode.parentNode) {
-      current = textNode?.nextSibling ?? null
+    textNodes.push(node)
+  }
 
-      continue
-    }
+  for (const textNode of textNodes) {
+    const nodeValue = textNode.nodeValue ?? ''
+    const lower = nodeValue.toLowerCase()
+    let from = 0
+    // Where the next marker goes. Every marker for this text node sits right
+    // after it, and each new one goes AFTER the previous — inserting them all
+    // at `textNode.nextSibling` would reverse their order, and the step
+    // functions walk the marks in document order.
+    let anchor: Node | null = textNode
 
-    // Search within this text node. Splits may invalidate `textNode`'s
-    // identity, so we re-read it from the parent each iteration.
-    let nodeValue = textNode.nodeValue ?? ''
-    // Capture the text node's own next sibling BEFORE any replaceChild:
-    // once the original node is detached, `.nextSibling` reads null and
-    // the outer walker would stop, skipping every following sibling
-    // subtree (`<div>needle<span>needle</span></div>` searching "needle"
-    // matched only the first). `continueFrom` is the sibling AFTER this
-    // text node — for a fully-consumed match, the walker resumes there.
-    const continueFrom = textNode.nextSibling
-
-    while (true) {
-      const lower = nodeValue.toLowerCase()
-      const idx = lower.indexOf(lowerQuery)
+    while (from <= lower.length - lowerQuery.length) {
+      const idx = lower.indexOf(lowerQuery, from)
 
       if (idx === -1) {
         break
       }
 
-      const matchText = nodeValue.slice(idx, idx + lowerQuery.length)
-      const parent = textNode.parentNode
+      const range = document.createRange()
 
-      if (!parent) {
-        break
-      }
+      range.setStart(textNode, idx)
+      range.setEnd(textNode, idx + lowerQuery.length)
+      ranges.push(range)
 
-      // SPLIT, DON'T REPLACE. The transcript is React-owned: React's fiber
-      // keeps a reference to this exact text node and uses it as the anchor
-      // for its next commit — `parent.insertBefore(newNode, anchor)` to place
-      // a sibling, `parent.removeChild(anchor)` to drop one. Replacing the
-      // node (the old `replaceChild(fragment, textNode)`) DETACHES it, so
-      // that anchor is no longer a child of the parent and the next commit
-      // throws NotFoundError ("The node before which the new node is to be
-      // inserted is not a child of this node" / "The node to be removed is
-      // not a child of this node"), blanking the view until a manual retry.
-      //
-      // `splitText` truncates the node IN PLACE and returns a NEW node for
-      // the tail, so the original stays attached and React's anchor stays
-      // valid. Only the tail — a node we created — is replaced by the
-      // `<mark>`, and replacing a node React never tracked cannot desync it.
-      const tail = textNode.splitText(idx)
-
-      // The tail starts with the match. Split it once more so the matched
-      // run is its own node; that node is ours, so the `<mark>` can take
-      // its place without touching React's anchor.
-      const afterNode = tail.splitText(matchText.length)
+      // The position marker sits NEXT TO the text node, never around it.
       const mark = document.createElement('mark')
 
       mark.className = HIGHLIGHT_CLASS
-      mark.textContent = matchText
-      parent.replaceChild(mark, tail)
-
+      mark.dataset.findMatch = nodeValue.slice(idx, idx + lowerQuery.length)
+      textNode.parentNode?.insertBefore(mark, anchor.nextSibling)
+      anchor = mark
       marks.push(mark)
 
-      if (!afterNode.nodeValue) {
-        // Whole text node consumed — nothing left to scan in this region.
-        textNode = null
-
-        break
-      }
-
-      textNode = afterNode
-      nodeValue = afterNode.nodeValue ?? ''
-    }
-
-    if (textNode) {
-      current = textNode.nextSibling
-    } else {
-      // The whole text node was consumed by matches — `textNode` was
-      // detached by replaceChild so its own `.nextSibling` is null. Resume
-      // the outer walker from the parent's next sibling (captured before
-      // the first replaceChild), so the sibling subtree is still searched.
-      current = continueFrom
+      from = idx + lowerQuery.length
     }
   }
+
+  hitRanges = ranges
 
   return marks
 }
@@ -357,13 +366,24 @@ function shouldSkipElement(el: Element): boolean {
  * query can satisfy the per-mark text comparison yet leave live occurrences
  * unwrapped, and stepping on that set would never highlight them.
  */
-function hasUnmarkedMatch(root: Element, query: string): boolean {
+/**
+ * Count the (case-insensitive) occurrences of `query` in `root`'s text.
+ *
+ * The matches are painted with Ranges, so the text itself is never altered:
+ * every occurrence in the live text is an occurrence the find has to cover.
+ * Counting them is therefore the direct test for "the marks still cover every
+ * match" — a mark set that no longer lines up with the text (a re-render
+ * re-allocated the region, an external write changed it) counts differently
+ * and the search re-applies.
+ */
+function countOccurrences(root: Element, query: string): number {
   const lowerQuery = query.toLowerCase()
 
   if (!lowerQuery) {
-    return false
+    return 0
   }
 
+  let count = 0
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
 
   while (walker.nextNode()) {
@@ -374,37 +394,57 @@ function hasUnmarkedMatch(root: Element, query: string): boolean {
       continue
     }
 
-    if (node.nodeValue?.toLowerCase().includes(lowerQuery)) {
-      return true
+    const lower = node.nodeValue?.toLowerCase() ?? ''
+    let from = 0
+
+    while (from <= lower.length - lowerQuery.length) {
+      const idx = lower.indexOf(lowerQuery, from)
+
+      if (idx === -1) {
+        break
+      }
+
+      count += 1
+      from = idx + lowerQuery.length
     }
   }
 
-  return false
+  return count
 }
 
-/** Remove every find-hit mark we previously added, restoring original text. */
+/**
+ * Remove every find-hit mark we previously added.
+ *
+ * The marks are position markers we inserted as siblings; they carry no text
+ * of their own, so removing one cannot disturb the text around it. Nothing
+ * else is touched: in particular this does NOT call `parent.normalize()`,
+ * which would merge React's text nodes into one and detach the anchor React
+ * holds for its next commit.
+ */
 function clearHighlights(root: Element): void {
   const marks = root.querySelectorAll<HTMLElement>(`mark.${HIGHLIGHT_CLASS}`)
 
   for (const mark of marks) {
-    const parent = mark.parentNode
-
-    if (!parent) {
-      continue
-    }
-
-    while (mark.firstChild) {
-      parent.insertBefore(mark.firstChild, mark)
-    }
-
-    parent.removeChild(mark)
-    parent.normalize()
+    mark.remove()
   }
+
+  hitRanges = []
+  paintHighlights([], null)
 }
 
-/** Mark one element as the active match and scroll it into view. */
-function setActiveMark(mark: HTMLElement | null): void {
+/**
+ * Mark one element as the active match, paint it with the active highlight,
+ * and scroll it into view.
+ *
+ * `index` is the match's position in the hit list; the ranges are in the
+ * same order as the marks, so it selects the range to paint on top.
+ */
+function setActiveMark(mark: HTMLElement | null, index = -1): void {
   document.querySelectorAll(`mark[${ACTIVE_ATTR}]`).forEach(el => el.removeAttribute(ACTIVE_ATTR))
+
+  const active = index >= 0 && index < hitRanges.length ? hitRanges[index] : null
+
+  paintHighlights(hitRanges, active)
 
   if (!mark) {
     return
@@ -458,24 +498,25 @@ export function performScopedFind(root: Element, query: string, options: ScopedF
 
   const existingMarks = [...root.querySelectorAll<HTMLElement>(`mark.${HIGHLIGHT_CLASS}`)]
 
-  // The marks store the ORIGINAL-CASE source slice (`highlightMatches`
-  // writes `mark.textContent = matchText`), so byte-equality against the
-  // typed query fails on the first match whose casing differs — 'Hermes'
-  // for 'hermes', sentence-initial capitals, ALL-CAPS. Without the
-  // case-insensitive comparison, every Enter/⌘G step re-wraps all
-  // highlights, `data-find-active` is lost on the fresh DOM, and the
-  // active ordinal resets to 1 forever (triage finding on #81778).
-  // The per-mark comparison alone is not enough: a stale mark from an
-  // earlier query that survived a raced re-wrap (or external DOM writes)
-  // can match the current query case-insensitively while the mark set no
-  // longer covers every match — stepping would walk old highlights and
-  // never wrap the live ones. Only step when the marks match AND cover
-  // every occurrence (review finding on #81778).
+  // The marks store the ORIGINAL-CASE source slice (`highlightMatches` writes
+  // it to `data-find-match`), so byte-equality against the typed query fails
+  // on the first match whose casing differs — 'Hermes' for 'hermes',
+  // sentence-initial capitals, ALL-CAPS. Without the case-insensitive
+  // comparison, every Enter/⌘G step re-wraps all highlights,
+  // `data-find-active` is lost on the fresh DOM, and the active ordinal
+  // resets to 1 forever (triage finding on #81778).
+  //
+  // The per-mark comparison alone is not enough: a stale mark from an earlier
+  // query that survived a raced re-wrap (or external DOM writes) can match the
+  // current query case-insensitively while the mark set no longer covers every
+  // match — stepping would walk old highlights and never wrap the live ones.
+  // Only step when every mark is one of ours AND the live text holds exactly
+  // as many occurrences as there are marks (review finding on #81778).
   const sameQuery =
     options.findNext &&
     existingMarks.length > 0 &&
-    existingMarks.every(mark => mark.textContent.toLowerCase() === query.toLowerCase()) &&
-    !hasUnmarkedMatch(root, query)
+    existingMarks.every(mark => mark.getAttribute('data-find-match')?.toLowerCase() === query.toLowerCase()) &&
+    countOccurrences(root, query) === existingMarks.length
 
   let marks = existingMarks
 
@@ -519,7 +560,7 @@ export function performScopedFind(root: Element, query: string, options: ScopedF
     nextIndex = marks.length - 1
   }
 
-  setActiveMark(marks[nextIndex] ?? null)
+  setActiveMark(marks[nextIndex] ?? null, nextIndex)
 
   // A live search must survive React re-rendering the transcript under us.
   // Remember the query + active position and start watching the scope; the
@@ -580,9 +621,12 @@ function scheduleReapply(): void {
       return
     }
 
-    // Nothing to repair: every occurrence is still wrapped (React only
-    // touched a region that doesn't match the query).
-    if (!hasUnmarkedMatch(scopeRoot, activeQuery)) {
+    // Nothing to repair: the live text still holds exactly as many
+    // occurrences as there are marks (React only touched a region that
+    // doesn't match the query).
+    const marks = scopeRoot.querySelectorAll(`mark.${HIGHLIGHT_CLASS}`)
+
+    if (countOccurrences(scopeRoot, activeQuery) === marks.length) {
       return
     }
 
@@ -613,7 +657,7 @@ function reapplying(root: HTMLElement): void {
     // re-wrapped set, so a mid-stream re-render doesn't bounce their place
     // back to match #1.
     const nextIndex = Math.min(restoreOrdinal - 1, marks.length - 1)
-    setActiveMark(marks[nextIndex] ?? null)
+    setActiveMark(marks[nextIndex] ?? null, nextIndex)
     lastActiveOrdinal = nextIndex + 1
   } finally {
     applying = false

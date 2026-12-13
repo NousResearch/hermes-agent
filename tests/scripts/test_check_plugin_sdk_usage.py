@@ -63,6 +63,37 @@ def test_sdk_purity_scans_even_type_only_imports(tmp_path, capsys, source):
     assert "hermes_sdk/lib/impl.py:" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("manifest, source, issue", [
+    ("provides_hooks: [kanban_task_claimed]", "", "plugin.yaml:1 deprecated hook 'kanban_task_claimed'"),
+    ("kind: platform", "import gateway.hooks", "Hermes core import: gateway.hooks"),
+    ("", "@plugin.on(hooks.kanban_task_claimed)\ndef fn(): pass", "deprecated hook 'kanban_task_claimed'"),
+    ("", "hooks.on_stream_delta", "deprecated hook 'on_stream_delta'"),
+    ("", 'ctx.register_hook("on_stream_end", fn)', "deprecated hook 'on_stream_end'"),
+    ("provides_hooks: [pre_command, on_tool_start]", "plugin.on(hooks.pre_command)\nplugin.on(hooks.on_tool_start)", ""),
+])
+def test_bundled_hook_rules_only_for_new_plugins(tmp_path, capsys, manifest, source, issue):
+    plugin = tmp_path / "plugins" / "demo"
+    _write(plugin / "plugin.yaml", "name: demo\n" + manifest)
+    _write(plugin / "__init__.py", "from hermes_sdk import hooks\n" + source)
+    assert _check(tmp_path) == int(bool(issue))
+    err = capsys.readouterr().err
+    assert issue in err if issue else not err
+    _write(tmp_path / "scripts" / "plugin_sdk_baseline.json", '["plugins/demo"]')
+    _write(plugin / "old" / "HOOK.yaml", "name: old")
+    assert _check(tmp_path) == 0
+
+
+@pytest.mark.parametrize("name", ["HOOK.yaml", "HOOK.yml"])
+def test_hook_only_bundle_is_discovered(tmp_path, capsys, name):
+    plugin = tmp_path / "plugins" / "demo"
+    _write(plugin / "test" / name, "")
+    _write(plugin / "handler.py", "import hermes_sdk")
+    assert _check(tmp_path) == 0
+    _write(plugin / name, "name: demo")
+    assert _check(tmp_path) == 1
+    assert f"plugins/demo/{name}:1 legacy HOOK.yaml" in capsys.readouterr().err
+
+
 def test_new_plugin_cannot_grandfather_itself_in_diff(tmp_path, capsys):
     def git(*args):
         subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, timeout=30)
@@ -75,12 +106,17 @@ def test_new_plugin_cannot_grandfather_itself_in_diff(tmp_path, capsys):
     plugin = tmp_path / "plugins" / "new"
     _write(plugin / "plugin.yaml", "name: new")
     _write(plugin / "__init__.py", "import run_agent")
+    hook = plugin.parent / "hook" / "HOOK.yaml"
+    _write(hook, "name: hook")
+    _write(hook.parent / "handler.py", "import hermes_sdk")
     assert _check(tmp_path, "--update-baseline") == 0
     git("add", ".")
     git("commit", "-qm", "add")
     _write(plugin / "__init__.py", "import hermes_sdk")
+    hook.unlink()
     assert _check(tmp_path, "--base", "HEAD^", "--head", "HEAD") == 1
-    assert "run_agent" in capsys.readouterr().err
+    errors = capsys.readouterr().err
+    assert "run_agent" in errors and "plugins/hook/HOOK.yaml:1 legacy HOOK.yaml" in errors
     assert _check(tmp_path, "--base", "HEAD^") == 0
 
 

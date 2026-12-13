@@ -40,7 +40,10 @@ def _paths(root: Path, tree: str | None) -> list[Path]:
 
 def _plugins(paths: Iterable[Path]) -> set[Path]:
     """Match native, portable, dashboard, and manifest-less category plugins, not discovery packages."""
+    from hermes_cli.plugin_validate_sdk import HOOK_MANIFESTS
+
     dirs = set()
+    hook_dirs = set()
     category_roots = {
         "memory", "context_engine", "cron_providers", "computer_use",
         "platforms", "image_gen", "video_gen", "web", "browser",
@@ -50,9 +53,11 @@ def _plugins(paths: Iterable[Path]) -> set[Path]:
     for path in paths:
         if path.parts[0] != "plugins" or len(path.parts) < 3:
             continue
-        if any(p.startswith(".") or p in {"tests", "node_modules", "venv"} for p in path.parts[:-1]):
+        if any(p.startswith(".") or p in {"test", "tests", "node_modules", "venv"} for p in path.parts[:-1]):
             continue
-        if path.name in _MANIFESTS:
+        if path.name in HOOK_MANIFESTS:
+            hook_dirs.add(path.parent)
+        elif path.name in _MANIFESTS:
             dirs.add(path.parent)
         elif path.match("plugins/*/dashboard/manifest.json"):
             dirs.add(path.parent.parent)
@@ -63,7 +68,8 @@ def _plugins(paths: Iterable[Path]) -> set[Path]:
             and path.name == "__init__.py"
         ):
             dirs.add(path.parent)
-    return dirs
+    # Nested HOOK files belong to the enclosing plugin, including grandfathered ones.
+    return dirs | {d for d in hook_dirs if dirs.isdisjoint(d.parents)}
 
 
 def _purity(path: Path, read: Callable[[Path], str]) -> list[str]:
@@ -107,7 +113,7 @@ def _check_tree(root: Path, base: str | None, head: str | None) -> list[str]:
     for plugin in sorted(_plugins(paths) - legacy):
         from hermes_cli.plugin_validate_sdk import scan_plugin
 
-        files = [p for p in python if p.is_relative_to(plugin)]
+        files = [p for p in paths if p.is_relative_to(plugin)]
         scan = scan_plugin(plugin, paths=files, read=read)
         issues.extend(f"{plugin.as_posix()}/{issue}" for issue in scan.violations)
     return issues

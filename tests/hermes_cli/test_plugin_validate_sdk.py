@@ -34,18 +34,89 @@ def test_legacy_registration_warns_unless_required(tmp_path):
     assert any("__init__.py:1" in error and "hermes_sdk" in error for error in strict.failures)
 
 
-def test_strict_dispatch_returns_json_failure(tmp_path, capsys):
+def test_legacy_hooks_only_warn_by_default(tmp_path):
+    _write(tmp_path / "plugin.yaml", "name: demo\nversion: 1.0.0\ndescription: demo\n"
+           "provides_hooks: [kanban_task_claimed, on_stream_delta]\n")
+    _write(tmp_path / "HOOK.yaml", "name: legacy")
+    _write(tmp_path / "__init__.py", 'def register(ctx):\n    ctx.register_hook("kanban_task_claimed", print)\n')
+    report = validate_plugin_dir(tmp_path)
+    assert report.ok and report.exit_code == 0, report.failures
+    warnings = " ".join(report.warnings)
+    assert "HOOK.yaml:1 legacy HOOK.yaml" in warnings
+    assert "plugin.yaml:1 deprecated hook 'on_stream_delta'" in warnings
+    assert "__init__.py:2 deprecated hook 'kanban_task_claimed'" in warnings
+
+
+@pytest.mark.parametrize("statement, hook", [
+    ("from hermes_sdk.hooks import on_kanban_worker_exited as exited", "on_kanban_worker_exited"),
+    ("from hermes_sdk import hooks\n@plugin.on(hooks.kanban_task_claimed)\ndef fn(): pass", "kanban_task_claimed"),
+    ("from hermes_sdk import hooks as events\nevents.kanban_task_completed", "kanban_task_completed"),
+    ("import hermes_sdk.hooks as h\nh.on_stream_delta", "on_stream_delta"),
+    ("import hermes_sdk.hooks\nhermes_sdk.hooks.kanban_task_blocked", "kanban_task_blocked"),
+    ("import hermes_sdk as sdk\nsdk.hooks.on_kanban_dispatch_tick", "on_kanban_dispatch_tick"),
+    ('ctx.register_hook("on_stream_end", fn)', "on_stream_end"),
+    ('plugin.on("on_stream_start")', "on_stream_start"),
+    ('ctx.register_hook(hook_name="on_kanban_task_updated", callback=fn)', "on_kanban_task_updated"),
+    ('plugin.on(event="on_kanban_worker_spawned")', "on_kanban_worker_spawned"),
+    ('ctx.register_hook(event="on_kanban_worker_stale_claim")', "on_kanban_worker_stale_claim"),
+])
+def test_strict_deprecated_hook_references(tmp_path, statement, hook):
+    report = _check(tmp_path, "import hermes_sdk\n" + statement)
+    assert report.exit_code == 1
+    assert any(f"deprecated hook '{hook}' cannot be used by new plugins" in msg for msg in report.failures)
+
+
+def test_strict_hook_manifests_and_exclusions(tmp_path):
+    _write(tmp_path / "plugin.yml", "{kind: platform, provides_hooks: [null, {}, kanban_task_claimed]}")
+    _write(tmp_path / "legacy" / "HOOK.yml", "")
+    for skip in ("test", "tests", ".hidden", ".git"):
+        _write(tmp_path / skip / "fixture" / "HOOK.yaml", "")
+    assert scan_plugin(tmp_path).violations == [
+        "plugin.yml:1 deprecated hook 'kanban_task_claimed' cannot be used by new plugins",
+        "legacy/HOOK.yml:1 legacy HOOK.yaml is retired for new plugins; use @plugin.on(hooks.*) instead",
+    ]
+
+
+def test_gateway_hooks_never_get_public_api_exception(tmp_path, monkeypatch):
+    monkeypatch.setattr("hermes_cli.plugin_validate_sdk.is_public_import", lambda *args: True)
+    _write(tmp_path / "plugin.yaml", "kind: platform")
+    report = _check(tmp_path, "from gateway import hooks\nfrom gateway.hooks import Handler")
+    assert any("main.py:1 Hermes core import: gateway.hooks" in msg for msg in report.failures)
+    assert any("main.py:2 Hermes core import: gateway.hooks.Handler" in msg for msg in report.failures)
+
+
+def test_hook_checks_ignore_unrelated_names_and_nonliteral_events(tmp_path):
+    report = _check(tmp_path, """
+from hermes_sdk import hooks
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from hermes_sdk.hooks import on_stream_delta
+plugin.on(hooks.pre_command)
+plugin.on(hooks.on_tool_start)
+ctx.register_hook(event_name, fn, label="on_stream_end")
+other.on_stream_delta()
+""")
+    assert report.ok and not report.warnings
+
+
+@pytest.mark.parametrize("hook_file", [False, True])
+def test_strict_dispatch_returns_json_failure(tmp_path, capsys, hook_file):
     from argparse import Namespace
 
     from hermes_cli.plugins_cmd import plugins_command
 
     _write(tmp_path / "plugin.yaml", "name: example\nversion: 1.0.0\ndescription: demo\n")
-    _write(tmp_path / "__init__.py", "def register(ctx): pass")
+    source = "def register(ctx): pass"
+    if hook_file:
+        _write(tmp_path / "HOOK.yaml", "name: legacy")
+        source = "import hermes_sdk\n" + source
+    _write(tmp_path / "__init__.py", source)
     with pytest.raises(SystemExit) as exit_info:
         plugins_command(Namespace(plugins_action="validate", path=str(tmp_path), require_sdk=True, json=True))
     assert exit_info.value.code == 1
     result = json.loads(capsys.readouterr().out)
-    assert any(not c["ok"] and "hermes_sdk" in c["detail"] for c in result["checks"])
+    issue = "HOOK.yaml:1 legacy HOOK.yaml" if hook_file else "no runtime import of hermes_sdk"
+    assert any(not c["ok"] and issue in c["detail"] for c in result["checks"])
 
 
 def test_runtime_only_and_own_imports(tmp_path):
@@ -119,7 +190,7 @@ def test_fixed_name_sdk_plugin_validates_with_no_private_import_warnings(tmp_pat
     _write(
         tmp_path / "plugin.yaml",
         "name: fixed-sdk-demo\nversion: 1.0.0\ndescription: SDK plugin\n"
-        "provides_tools: [greet]\nprovides_hooks: [on_tool_start]\n",
+        "provides_tools: [greet]\nprovides_hooks: [on_tool_start, pre_command]\n",
     )
     _write(
         tmp_path / "__init__.py",
@@ -131,6 +202,9 @@ def test_fixed_name_sdk_plugin_validates_with_no_private_import_warnings(tmp_pat
         "@plugin.on(hooks.on_tool_start)\n"
         "def observe(event: hooks.ToolStarted) -> None:\n"
         "    _ = event.tool_name\n\n"
+        "@plugin.on(hooks.pre_command)\n"
+        "def before(event: hooks.CommandSeen) -> None:\n"
+        "    pass\n\n"
         "register = plugin.register\n",
     )
     report = validate_plugin_dir(tmp_path, require_sdk=True)

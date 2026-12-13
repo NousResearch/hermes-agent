@@ -66,6 +66,54 @@ def test_only_additions_require_sdk_and_capped_pins_keep_json_probe(tmp_path, mo
     assert "--json" in commands[2]
 
 
+@pytest.mark.parametrize("manifest, source, hook_file, issue", [
+    ("", "", True, "legacy HOOK.yaml"),
+    ("kind: platform", "import gateway.hooks", False, "Hermes core import: gateway.hooks"),
+    ("provides_hooks: [kanban_task_claimed]", "", False, "deprecated hook 'kanban_task_claimed'"),
+    ("", "@plugin.on(hooks.kanban_task_claimed)\ndef fn(): pass", False, "deprecated hook 'kanban_task_claimed'"),
+    ("", "hooks.on_stream_delta", False, "deprecated hook 'on_stream_delta'"),
+    ("", 'ctx.register_hook("on_stream_end", fn)', False, "deprecated hook 'on_stream_end'"),
+    ("", "plugin.on(hooks.on_tool_start)\nplugin.on(hooks.pre_command)", False, ""),
+    ("provides_hooks: [kanban_task_claimed, on_stream_delta]", 'ctx.register_hook("kanban_task_claimed", print)',
+     True, "deprecated hook 'kanban_task_claimed'"),
+])
+def test_catalog_hook_policy_for_additions_vs_repins(tmp_path, monkeypatch, capfd, manifest, source, hook_file, issue):
+    from hermes_cli.plugin_validate import validate_plugin_dir
+
+    entry = tmp_path / "demo.yaml"
+    entry.touch()
+    monkeypatch.setenv("CHANGED_FILES", str(entry))
+    monkeypatch.delenv("ADDED_FILES", raising=False)
+    monkeypatch.setattr(gate, "core_version", lambda: "1.0.0")
+    monkeypatch.setattr(gate, "_read_fields", lambda path: {"ATTESTED": "", "REQUIRES_HERMES": ""})
+    monkeypatch.setattr(gate, "_check_payloads", lambda path: None)
+    monkeypatch.setattr(gate, "_check_self_updater", lambda *args: None)
+
+    def checkout(repo, sha, dest):
+        plugin = Path(dest)
+        (plugin / "plugin.yaml").write_text("name: demo\nversion: 1.0.0\ndescription: demo\n" + manifest, encoding="utf-8")
+        (plugin / "__init__.py").write_text("def register(ctx): pass", encoding="utf-8")
+        (plugin / "helper.py").write_text("from hermes_sdk import hooks\n" + source, encoding="utf-8")
+        if hook_file:
+            (plugin / "HOOK.yaml").touch()
+
+    def cli(argv, **kwargs):
+        if "--help" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=b"--require-sdk")
+        report = validate_plugin_dir(Path(argv[-1]), require_sdk="--require-sdk" in argv)
+        print(*report.failures)
+        return subprocess.CompletedProcess(argv, report.exit_code)
+
+    monkeypatch.setattr(gate, "_checkout_pin", checkout)
+    monkeypatch.setattr(gate, "_run", cli)
+    assert gate.main(["--require-sdk-for-added"]) == 0
+    capfd.readouterr()
+    monkeypatch.setenv("ADDED_FILES", str(entry))
+    assert gate.main(["--require-sdk-for-added"]) == int(bool(issue))
+    if issue:
+        assert issue in capfd.readouterr().out
+
+
 def test_older_cli_still_enforces_sdk_without_loading_plugin(tmp_path, monkeypatch):
     run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=b"usage: hermes plugins validate"))
     monkeypatch.setattr(gate, "_run", run)

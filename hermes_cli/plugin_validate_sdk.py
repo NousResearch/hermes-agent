@@ -18,6 +18,15 @@ if TYPE_CHECKING:
 
 
 _GUIDANCE = "Import the public hermes_sdk API and use public ctx methods instead of Hermes internals."
+# Admission policy only: installed plugins still receive these PLG-08 events.
+_DEPRECATED_HOOKS = frozenset({
+    "kanban_task_claimed", "kanban_task_completed", "kanban_task_blocked",
+    "on_kanban_dispatch_tick", "on_kanban_task_updated", "on_kanban_worker_exited",
+    "on_kanban_worker_spawned", "on_kanban_worker_stale_claim",
+    "on_stream_start", "on_stream_delta", "on_stream_end",
+})
+DEPRECATED_HOOKS = _DEPRECATED_HOOKS
+HOOK_MANIFESTS = frozenset({"HOOK.yaml", "HOOK.yml"})
 _VENDOR = frozenset({"vendor", "vendored", "_vendor", "third_party", "third-party"})
 _TRANSITIONAL_KINDS = frozenset({
     "platform", "model-provider", "model_provider", "context_engine", "secret_source",
@@ -31,16 +40,15 @@ def runtime_python_file(rel: Path) -> bool:
 
 
 def _aliases(tree: ast.AST) -> dict[str, str]:
-    """Resolve conventional aliases for literal dynamic imports and typing guards."""
+    """Resolve conventional aliases for dynamic imports, typing guards and SDK hooks."""
+    modules = {"typing", "typing_extensions", "importlib", "builtins", "hermes_sdk"}
     aliases = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name in {"typing", "typing_extensions", "importlib", "builtins"}:
+                if alias.name in modules or alias.name == "hermes_sdk.hooks":
                     aliases[alias.asname or alias.name] = alias.name
-        elif isinstance(node, ast.ImportFrom) and node.module in {
-            "typing", "typing_extensions", "importlib", "builtins",
-        }:
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module in modules:
             for alias in node.names:
                 aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
     return aliases
@@ -181,8 +189,18 @@ def _private_context_accesses(tree: ast.AST, skipped: set[ast.AST]) -> Iterator[
     yield from _walk_scope(body, root_ctx)
 
 
+def _hook_arguments(node: ast.Call) -> Iterator[str]:
+    if not isinstance(node.func, ast.Attribute) or node.func.attr not in {"register_hook", "on"}:
+        return
+    if node.args:
+        yield _literal(node.args[0])
+    for kw in node.keywords:
+        if kw.arg in {"hook_name", "event"}:
+            yield _literal(kw.value)
+
+
 def references(tree: ast.AST, *, runtime_only: bool) -> Iterator[tuple[int, str, str]]:
-    """Yield (line, kind, target) for each imported name and private context access."""
+    """Yield (line, kind, target) for imports, hook references and private context accesses."""
     aliases = _aliases(tree)
     skipped = _type_only(tree, aliases) if runtime_only else set()
     for node in ast.walk(tree):
@@ -198,6 +216,10 @@ def references(tree: ast.AST, *, runtime_only: bool) -> Iterator[tuple[int, str,
         elif isinstance(node, ast.Call):
             for target in _dynamic(node, aliases):
                 yield node.lineno, "import", target
+            for hook in _hook_arguments(node):
+                yield node.lineno, "hook", hook
+        elif isinstance(node, ast.Attribute) and _name(node.value, aliases) == "hermes_sdk.hooks":
+            yield node.lineno, "hook", node.attr
     for line, target in _private_context_accesses(tree, skipped):
         yield line, "attribute", target
 
@@ -210,7 +232,7 @@ def _package(plugin_dir: Path) -> str:
     return f"plugins.{plugin_dir.name}"
 
 
-def _manifest_kind(plugin_dir: Path, read: Callable[[Path], str]) -> str:
+def _scan_manifest(plugin_dir: Path, read: Callable[[Path], str], scan: SDKScan) -> None:
     import hermes_yaml
 
     for name in ("plugin.yaml", "plugin.yml"):
@@ -219,15 +241,19 @@ def _manifest_kind(plugin_dir: Path, read: Callable[[Path], str]) -> str:
         except OSError:
             continue
         except Exception:  # health: allow BLE001 -- validate_plugin_dir reports decoding and YAML errors
-            return ""
+            return
         if not isinstance(manifest, dict):
-            return ""
-        kind = str(manifest.get("kind") or "standalone").strip().lower()
-        role = str(manifest.get("sdk_provider_role") or "").strip().lower()
-        if kind not in _TRANSITIONAL_KINDS and role in _TRANSITIONAL_KINDS:
-            return role
-        return kind
-    return ""
+            return
+        hooks = manifest.get("provides_hooks")
+        if isinstance(hooks, list):
+            for hook in hooks:
+                scan.record_hook(f"{name}:1", hook)
+        for key in ("kind", "sdk_provider_role"):
+            kind = str(manifest.get(key) or "").strip().lower()
+            if kind in _TRANSITIONAL_KINDS:
+                scan.transitional_kind = kind
+                break
+        return
 
 
 def _resolve_local_import(rel: Path, target: str, all_files: dict[Path, Path]) -> list[Path]:
@@ -259,13 +285,28 @@ class SDKScan:
     violations: list[str] = field(default_factory=list)
     transitional_kind: str = ""
 
+    def record_hook(self, loc: str, hook: object) -> None:
+        if isinstance(hook, str) and hook in _DEPRECATED_HOOKS:
+            self.violations.append(f"{loc} deprecated hook '{hook}' cannot be used by new plugins")
+
+    def _allow_transitional_public(self, target: str) -> bool:
+        if not self.transitional_kind or target == "gateway.hooks" or target.startswith("gateway.hooks."):
+            return False
+        mod, _, attr = target.rpartition(".")
+        return is_public_import(target, "") or (bool(mod) and is_public_import(mod, attr))
+
     def record(
         self, loc: str, kind: str, target: str, package: str, depth: int,
     ) -> None:
         top = target.partition(".")[0]
         if kind == "attribute":
             self.violations.append(f"{loc} private context access: {target}")
+        elif kind == "hook":
+            self.record_hook(loc, target)
         elif top == "hermes_sdk":
+            module, _, name = target.rpartition(".")
+            if module in {"hermes_sdk", "hermes_sdk.hooks"}:
+                self.record_hook(loc, name)
             if any(part.startswith("_") for part in target.split(".")[1:]):
                 self.private_sdk.append(f"{loc} {target}")
             else:
@@ -274,29 +315,41 @@ class SDKScan:
             if len(target) - len(target.lstrip(".")) > depth:
                 self.violations.append(f"{loc} import outside the plugin: {target}")
         elif top in _hermes_packages() and target != package and not target.startswith(package + "."):
-            mod, _, attr = target.rpartition(".") if "." in target else (target, "", "")
-            if self.transitional_kind and (
-                is_public_import(target, "") or (mod and is_public_import(mod, attr))
-            ):
-                return
-            self.violations.append(f"{loc} Hermes core import: {target}")
+            if not self._allow_transitional_public(target):
+                self.violations.append(f"{loc} Hermes core import: {target}")
 
 
 def read_python(path: Path) -> str:
     return path.read_text(encoding="utf-8-sig")
 
 
+def _scan_files(plugin_dir: Path, paths: Iterable[Path] | None, scan: SDKScan) -> dict[Path, Path]:
+    python = {}
+    for path in plugin_dir.rglob("*") if paths is None else paths:
+        if path.suffix != ".py" and path.name not in HOOK_MANIFESTS:
+            continue
+        if paths is None and not path.is_file():
+            continue
+        rel = path.relative_to(plugin_dir)
+        if path.suffix == ".py":
+            python[rel] = path
+        elif not any(p.startswith(".") or p in {"tests", "test"} for p in rel.parts[:-1]):
+            scan.violations.append(
+                f"{rel.as_posix()}:1 legacy HOOK.yaml is retired for new plugins; use @plugin.on(hooks.*) instead"
+            )
+    return python
+
+
 def scan_plugin(plugin_dir: Path, *, paths: Iterable[Path] | None = None,
                 read: Callable[[Path], str] = read_python) -> SDKScan:
     """Check one plugin as a unit. A git-backed caller can supply paths and a blob reader."""
     package = _package(plugin_dir)
-    manifest_kind = _manifest_kind(plugin_dir, read)
-    raw_paths = sorted(plugin_dir.rglob("*.py") if paths is None else paths)
-    all_files = {p.relative_to(plugin_dir): p for p in raw_paths}
+    scan = SDKScan()
+    _scan_manifest(plugin_dir, read, scan)
+    all_files = _scan_files(plugin_dir, paths, scan)
     queue = [rel for rel in sorted(all_files) if runtime_python_file(rel)]
     root_entrypoints = [rel for rel in queue if len(rel.parts) == 1]
     scanned: set[Path] = set()
-    scan = SDKScan(transitional_kind=manifest_kind if manifest_kind in _TRANSITIONAL_KINDS else "")
     while queue:
         rel = queue.pop(0)
         if rel in scanned:

@@ -240,6 +240,11 @@ def get_secret_source_values(hermes_home: str | os.PathLike) -> dict[str, str]:
     return dict(_SECRET_SOURCE_VALUES_BY_HOME.get(hermes_home_key(hermes_home), {}))
 
 
+def get_secret_source_overrides(hermes_home: str | Path) -> dict[str, str]:
+    """The names in that snapshot a source applied over the home's ``.env`` (``AppliedVar.authoritative``)."""
+    return dict(_SECRET_SOURCE_RESTORE_BY_HOME.get(hermes_home_key(hermes_home), {}))
+
+
 def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, str]:
     """Resolve one profile's configured sources without mutating ``os.environ``: multiplex gateways route
     turns to profiles that never ran the process-global dotenv path, so resolve against a private mapping
@@ -328,6 +333,8 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
         _SECRET_SOURCES[name] = applied.source
         values[name] = value
     _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
+    _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = {n: values[n] for n, a in report.provenance.items()
+                                                if a.authoritative and n in values}
     from agent.redact_secret_sources import publish_secret_source_values
 
     publish_secret_source_values(home, values)

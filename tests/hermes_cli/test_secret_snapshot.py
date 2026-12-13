@@ -21,8 +21,20 @@ def home(tmp_path, monkeypatch):
     return profile
 
 
-def _sources(monkeypatch, home: Path, values: dict[str, str]) -> None:
+def _sources(monkeypatch, home: Path, values: dict[str, str], *, override: bool = True) -> None:
     monkeypatch.setitem(env_loader._SECRET_SOURCE_VALUES_BY_HOME, hermes_home_key(home), values)
+    monkeypatch.setitem(env_loader._SECRET_SOURCE_RESTORE_BY_HOME, hermes_home_key(home), values if override else {})
+
+
+def test_a_source_without_override_fills_only_a_gap_and_a_later_dotenv_edit_wins(home, monkeypatch):
+    # Without override_existing the recorded value is what the name held at the load: the .env's.
+    (home / ".env").write_text("KEY=edited\n")
+    _sources(monkeypatch, home, {"KEY": "at-load", "ONLY_SOURCE": "s"}, override=False)
+
+    snap = build_profile_secret_snapshot(home, process_home=False)
+
+    assert (snap.values["KEY"], snap.provenance["KEY"]) == ("edited", Layer.PROFILE_DOTENV)
+    assert (snap.values["ONLY_SOURCE"], snap.provenance["ONLY_SOURCE"]) == ("s", Layer.SOURCE_FILL)
 
 
 def test_each_name_takes_the_highest_layer_and_records_it(home, monkeypatch):

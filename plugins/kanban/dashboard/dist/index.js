@@ -3099,24 +3099,27 @@
     return React.useSyncExternalStore(store.subscribe, function () { return select(store.get()); });
   }
 
-  // Cards of the drawn scope of `id` that are off screen, in reading order: column index, then top. A card is off
-  // screen when its middle is outside the column band or the lane window (read once per frame). The candidates follow
-  // the scope, so a scope switch reuses the measure of the hover.
+  // The cards of the drawn scope of `id` in reading order: column index, then top. The list is returned only
+  // when a member is off screen (its middle outside the column band or the lane window, read once per frame),
+  // and it then holds every member, the on-screen ones included. The candidates follow the scope, so a scope
+  // switch reuses the measure of the hover.
   function offScreenLinks(ctl, id, geom, scope) {
     const found = [];
     const me = geom.cards.get(id);
     if (!me) return found;
     const from = ctl.lane.scrollLeft;
     const to = from + ctl.lane.clientWidth;
+    let offScreen = false;
     for (const k of litCards(ctl.links, id, scope)) {
       // The source is always lit: it is never its own target.
       if (k === id) continue;
       const box = geom.cards.get(k);
       if (!box) continue;
       const mid = (box.rect.left + box.rect.right) / 2;
-      if (!edgeAnchor(box, mid).clamped && mid >= from && mid <= to) continue;
+      if (edgeAnchor(box, mid).clamped || mid < from || mid > to) offScreen = true;
       found.push({ id: k, column: box.column, top: box.rect.top });
     }
+    if (!offScreen) return [];
     return found.sort(function (a, b) { return a.column - b.column || a.top - b.top; });
   }
 

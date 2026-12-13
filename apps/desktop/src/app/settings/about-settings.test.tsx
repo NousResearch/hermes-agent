@@ -442,6 +442,21 @@ describe('AboutSettings', (): void => {
       expect(rowTitles(container).find(row => row.thisWindow)?.name).toBe('Studio box')
     })
 
+    it('reads the window machine’s whole row from its live update check, so status and Update never disagree', () => {
+      registry(FLEET)
+      $connection.set({ ...connection('remote'), connectionId: 'studio' })
+      // An earlier answer said current; the live check (say, after a channel switch) has a release waiting.
+      $machineVersions.set({
+        studio: { behind: false, checked: true, cloud: false, current: '1.0.3', state: 'known', target: null, updatable: true }
+      })
+      $backendUpdateStatus.set({ supported: true, behind: 2, currentVersion: '1.0.3', latestTag: 'v1.0.4' })
+      const { container } = render(<AboutSettings />)
+
+      const row = container.querySelector('[data-machine-id=studio]')!.closest('[data-slot=settings-row]')!
+      expect(within(row as HTMLElement).queryByText(/Up to date/)).toBeNull()
+      expect(within(row as HTMLElement).getByText(machineCopy.updateAvailableMove('1.0.3', '1.0.4'))).toBeTruthy()
+    })
+
     it('updates This device through the app’s own update, from whichever machine the window is on', async () => {
       const updateAll = vi.fn()
       vi.stubGlobal('hermesDesktop', { connections: { updateAll } })

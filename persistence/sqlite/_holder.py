@@ -1492,6 +1492,15 @@ class StoreHolder:
                 # last descriptor (the capture raises and the handle stays open when it fails).
                 retire_without_close = generation_lost and self._settle_lost_generation_locked()
                 quarantine_reason = None if generation_lost else self._quarantine_reason()
+                # Without Connection.setconfig (Python < 3.12), sqlite3.Connection.close()
+                # runs SQLite's internal last-connection checkpoint even when we skip the
+                # explicit PRAGMA. Retire the quarantined connection unclosed instead.
+                if (
+                    quarantine_reason is not None
+                    and not _close_time_checkpoint_configurable()
+                    and self._retire_connection is not None
+                ):
+                    retire_without_close = True
                 if quarantine_reason is not None:
                     logger.warning(
                         "Skipping the close-time WAL checkpoint for %s: this "
@@ -1499,6 +1508,11 @@ class StoreHolder:
                         "before restarting, then run `hermes sessions recover --source %s --inspect-only`.",
                         self.db_path, quarantine_reason, self.db_path,
                     )
+                    if retire_without_close:
+                        logger.warning(
+                            "Retaining the quarantined connection for %s unclosed: this runtime cannot "
+                            "switch off SQLite's close-time checkpoint.", self.db_path,
+                        )
                 elif not self.read_only and not generation_lost:  # PASSIVE, not TRUNCATE (see docstring)
                     try:
                         # Every cron run_agent opens+closes a transient store, so a TRUNCATE here fires

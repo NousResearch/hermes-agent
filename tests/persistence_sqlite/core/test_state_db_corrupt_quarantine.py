@@ -133,6 +133,29 @@ class TestQuarantinedHandleStopsTouchingTheFile:
         assert real_conn.getconfig(flag) is True
         db.close()
 
+    def test_close_retires_unclosed_when_checkpoint_cannot_be_disabled(self, tmp_path, monkeypatch, caplog):
+        """On Python < 3.12 (no SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE), retire the
+        quarantined connection unclosed so sqlite3.Connection.close() cannot
+        run an implicit last-connection checkpoint."""
+        db, real_conn = _quarantined_db(tmp_path)
+        retired = []
+        monkeypatch.setattr(
+            "persistence.sqlite._holder._close_time_checkpoint_configurable",
+            lambda: False,
+        )
+        db._retire_connection = retired.append
+        recorder = _RecordingConn(real_conn)
+        db._conn = recorder
+        try:
+            with caplog.at_level("WARNING"):
+                db.close()
+            assert recorder.recorded == []
+            assert retired == [recorder]
+            assert db._conn is None
+            assert db._connection_pinned is True
+        finally:
+            real_conn.close()
+
     def test_reopen_after_close_refused_when_quarantined(self, tmp_path, monkeypatch):
         from unittest.mock import MagicMock
 

@@ -82,8 +82,7 @@ class _ToolContext(_runner.Context):
 if __name__ == "__main__":
     # Launched by absolute filename with -I, never import hermes_cli in the child.
     # Only the middleware worker needs a richer registration context.
-    _runner.Context = _ToolContext
-    raise SystemExit(_runner.main(int(sys.argv[1])))
+    raise SystemExit(_runner.main(int(sys.argv[1]), context_cls=_ToolContext))
 
 
 @dataclass(frozen=True, slots=True)

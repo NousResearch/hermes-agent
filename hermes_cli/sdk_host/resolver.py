@@ -39,7 +39,7 @@ class Identity:
 
 
 def _floor(dist: metadata.Distribution, ep: metadata.EntryPoint) -> str:
-    raw = dist.read_text("hermes_sdk.json")
+    raw = dist.read_text("hermes_sdk.json")  # windows-footgun: ok (importlib.metadata.Distribution reads UTF-8)
     if raw is None:
         floor = dist.metadata.get("Requires-Hermes")
     else:

@@ -381,9 +381,9 @@ def _serve(ctx: Context) -> None:
             )
 
 
-def run(wire: Channel) -> None:
+def run(wire: Channel, *, context_cls: type[Context] = Context) -> None:
     hello = wire.recv()
-    ctx = Context(hello.get("plugin", ""), wire)
+    ctx = context_cls(hello.get("plugin", ""), wire)
     try:
         try:
             _load(hello, ctx)
@@ -399,7 +399,7 @@ def run(wire: Channel) -> None:
         _close(ctx)
 
 
-def main(fd: int) -> int:
+def main(fd: int, *, context_cls: type[Context] = Context) -> int:
     # Never consume unchecked bytecode from the plugin's excluded __pycache__.
     with (
         Channel(socket.socket(fileno=fd)) as wire,
@@ -407,7 +407,7 @@ def main(fd: int) -> int:
     ):
         sys.pycache_prefix = cache
         try:
-            run(wire)
+            run(wire, context_cls=context_cls)
         except (EOFError, ConnectionError):
             return 0
         except (ProtocolError, _Refused):

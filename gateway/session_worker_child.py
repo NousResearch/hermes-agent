@@ -44,10 +44,10 @@ async def worker_child_request(connection, ref, params):
     from gateway.session_worker import _SCOPE, _claim, _verify
     if set(params) != _SCOPE | {'epoch', 'sequence', 'operation', 'payload'}:
         raise AuthorityRefusal('invalid_params')
-    claim = await asyncio.to_thread(_claim, connection, ref, params)
+    claim = await authority_persistence(connection.authority).aio.call(_claim, connection, ref, params)
     if 'worker:adopt' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
-    await asyncio.to_thread(_verify, connection, ref, params, claim)
+    await authority_persistence(connection.authority).aio.call(_verify, connection, ref, params, claim)
     require_serving(connection.authority)
     authority = connection.authority
     workers = authority_persistence(authority).worker_executions

@@ -1,0 +1,171 @@
+"""Latency-critical authority storage runs on the store's own pool, never on asyncio.to_thread's shared one.
+
+Slow background work (MCP rescans, media staging, config and model discovery, shell and git calls) shares the
+loop's default executor. A session attach, admission read or worker persist queued behind it stalled the session
+it served. Event-based, no sleeps: the default executor is saturated by workers parked on a ``threading.Event``,
+and every storage step below must still finish while they stay parked.
+"""
+import asyncio
+import contextlib
+import contextvars
+import threading
+import types
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, cast
+
+import pytest
+
+from gateway import session_worker
+from gateway.session_authority import SessionAuthority
+from persistence.core.aio import AwaitableStore
+
+_STORE_POOL = "authority-store"
+_marker = contextvars.ContextVar("marker", default="unset")
+
+
+@contextlib.asynccontextmanager
+async def _saturated_default_pool():
+    """The running loop's default executor with every worker parked until the block exits. Yields a probe
+    ``to_thread`` call queued behind them: still pending at the end of the block proves the pool stayed full."""
+    loop = asyncio.get_running_loop()
+    default = ThreadPoolExecutor(max_workers=2, thread_name_prefix="default-pool")
+    loop.set_default_executor(default)
+    release = threading.Event()
+    started = [threading.Event() for _ in range(2)]
+
+    def park(event):
+        event.set()
+        release.wait(30)
+
+    parked = [asyncio.ensure_future(asyncio.to_thread(park, event)) for event in started]
+    with ThreadPoolExecutor(max_workers=1) as watcher:
+        assert await loop.run_in_executor(watcher, lambda: all(event.wait(10) for event in started))
+    probe = asyncio.ensure_future(asyncio.to_thread(lambda: None))
+    try:
+        yield probe
+        assert not probe.done(), "the default pool was not saturated"
+    finally:
+        release.set()
+        await asyncio.gather(*parked, probe)
+        default.shutdown(wait=True)
+
+
+def _store(**repositories):
+    store = types.SimpleNamespace(executor=ThreadPoolExecutor(max_workers=2, thread_name_prefix=_STORE_POOL),
+                                  **repositories)
+    store.aio = AwaitableStore(store)
+    return store
+
+
+def _on_store_pool(threads):
+    return bool(threads) and all(name.startswith(_STORE_POOL) for name in threads)
+
+
+@pytest.fixture
+def sqlite_store():
+    from hermes_constants import get_hermes_home
+    from persistence import ProfileScope
+    from persistence.sqlite import SQLiteBackend, _registry
+    home = get_hermes_home() / "profiles" / "pool"
+    home.mkdir(parents=True, exist_ok=True)
+    scope = ProfileScope(profile_dir=home, name="pool")
+    backend = SQLiteBackend({scope.hermes_home_key: home / "state.db"})
+    try:
+        yield backend.open(scope)
+    finally:
+        backend.close()
+        _registry.close_all()
+
+
+def test_real_store_reads_finish_while_the_default_pool_is_saturated(sqlite_store):
+    async def scenario():
+        async with _saturated_default_pool():
+            got = await asyncio.wait_for(sqlite_store.aio.admissions.get(admission_id="missing"), 10)
+            listed = await asyncio.wait_for(sqlite_store.aio.call(sqlite_store.admissions.list, session_id="s"), 10)
+            thread = await asyncio.wait_for(sqlite_store.aio.call(lambda: threading.current_thread().name), 10)
+        return got, listed, thread
+
+    got, listed, thread = asyncio.run(scenario())
+    assert got is None and listed == []
+    assert not thread.startswith(("default-pool", "asyncio")), thread
+
+
+@pytest.mark.parametrize("hop", ["store", "to_thread"])
+def test_call_copies_the_context_like_to_thread(hop):
+    store = _store()
+
+    async def scenario():
+        run = store.aio.call if hop == "store" else asyncio.to_thread
+        _marker.set("caller")
+        seen = await run(_marker.get)
+        await run(_marker.set, "inside")  # a set in the worker lands on its copy, never the caller's
+        return seen, _marker.get()
+
+    try:
+        assert asyncio.run(scenario()) == ("caller", "caller")
+    finally:
+        store.executor.shutdown(wait=True)
+
+
+def test_receipt_reads_its_admission_on_the_store_pool():
+    threads = []
+
+    class _Admissions:
+        def get(self, *, admission_id):
+            threads.append(threading.current_thread().name)
+            return {"target_session_id": "s1", "principal_id": "p1", "status": "terminal"}
+
+    store = _store(admissions=_Admissions())
+    authority = types.SimpleNamespace(
+        persistence=store, _receipt=lambda row: row, authorize=lambda *args: None,
+        sessions={"s1": types.SimpleNamespace(settling={}, shown={},
+                                              event_stream=types.SimpleNamespace(lock=threading.Lock()))})
+    actor = types.SimpleNamespace(subject="p1", capabilities={"session:control"})
+
+    async def scenario():
+        async with _saturated_default_pool():
+            return await asyncio.wait_for(
+                SessionAuthority.receipt(cast(Any, authority), actor, types.SimpleNamespace(session_id="s1"), "adm-1"), 10)
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("gateway.session_authority.admission_row", lambda record: record)
+            patch.setattr("gateway.session_retirement.restore_retired", lambda *args: None)
+            assert asyncio.run(scenario())["status"] == "terminal"
+    finally:
+        store.executor.shutdown(wait=True)
+    assert _on_store_pool(threads), threads
+
+
+def test_worker_persist_claims_verifies_and_writes_on_the_store_pool(monkeypatch):
+    threads = {}
+
+    def record(name, value=None):
+        def step(*args, **kwargs):
+            threads.setdefault(name, []).append(threading.current_thread().name)
+            return value
+        return step
+
+    store = _store(worker_executions=types.SimpleNamespace(persist_operation=record("persist", {"value": 1})))
+    authority = types.SimpleNamespace(profile_id="p", epoch=7, retired=False, sessions={},
+                                      wake_after_worker=lambda session_id: None)
+    connection = types.SimpleNamespace(authority=authority, actor=types.SimpleNamespace(
+        profile_id="p", subject="w", capabilities=frozenset({"worker:adopt"})))
+    params = {"profile_id": "p", "session_id": "s", "execution_id": "e", "generation": 1, "pid": 4242,
+              "birth": 1.0, "secret": "s" * 32, "epoch": 7, "sequence": 1, "operation": "execution.step",
+              "payload": {}}
+    monkeypatch.setattr(session_worker, "authority_persistence", lambda authority: store)
+    monkeypatch.setattr(session_worker, "_claim", record("claim", "claim"))
+    monkeypatch.setattr(session_worker, "_verify", record("verify"))
+
+    async def scenario():
+        async with _saturated_default_pool():
+            return await asyncio.wait_for(
+                session_worker.worker_request(connection, "ref", params, operation="persist"), 10)
+
+    try:
+        assert asyncio.run(scenario()) == {"value": 1}
+    finally:
+        store.executor.shutdown(wait=True)
+    assert set(threads) == {"claim", "verify", "persist"}
+    assert all(_on_store_pool(names) for names in threads.values()), threads

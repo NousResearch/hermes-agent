@@ -28,6 +28,7 @@ export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   noColor: 'Keine Farbe',
   menuAddFolder: 'Ordner hinzufügen',
   menuSetActive: 'Als aktiv festlegen',
+  menuClearActive: 'Nicht mehr aktiv',
   menuDelete: 'Löschen',
   moveToProject: 'In Projekt verschieben',
   movedTo: name => `In ${name} verschoben`,

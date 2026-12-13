@@ -59,7 +59,7 @@ async def test_rejected_media_is_not_silent_and_is_in_session_history(tmp_path, 
         assert "was not attached" in history[-1]["content"]
         assert "private report" not in history[-1]["content"]
     finally:
-        store._db.close()
+        store.close_all_db_handles()
 
 
 @pytest.mark.asyncio

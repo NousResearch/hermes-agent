@@ -10,13 +10,17 @@ deny), ``_check_binary_document_write``, ``_check_protected_instruction_write``
 whole-file overwrite of content this task never saw or that changed since.
 """
 
+import difflib
 import fnmatch
+import hashlib
+import logging
 import os
 import unicodedata
 from pathlib import Path
 
 from approval import preapproved
 from agent.file_safety import deny_key, get_nt_namespace_error, is_pseudo_filesystem_write_path
+from agent.redact import redact_approval_display
 from hermes_constants import get_hermes_home, named_profile_home
 from tools.builtin.files import state as file_state
 from tools.builtin.files.binary import (
@@ -28,7 +32,10 @@ from tools.builtin.files.binary import (
 from terminal_backends.workspace_paths import (
     _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
+from utils.text import sanitize_display_text
 import itertools
+
+logger = logging.getLogger(__name__)
 
 # Prefixes matched after realpath. macOS: /private/var mirrors /var — block the
 # sensitive subtrees only; a blanket "/private/var/" refuses every temp-file
@@ -272,19 +279,70 @@ _APPROVAL_UNAVAILABLE = "requires approval but the approval subsystem is unavail
 _NO_HUMAN = "requires approval but no interactive user or gateway is present to approve it."
 
 
-def _request_protected_instruction_approval(reasons: list[str], task_id: str = "default") -> str | None:
+_PROTECTED_PREVIEW_MAX_CHARS = 1500
+# difflib can go quadratic; past this many characters (current + proposed) the prompt shows the new
+# content instead, so a huge file cannot stall the approval before the user is asked.
+_PROTECTED_DIFF_MAX_CHARS = 400_000
+
+
+def _protected_instruction_preview(op: str, path: str, payload: str, *, old: str | None = None,
+                                   body: str | None = None, payload_label: str = "full new content") -> str:
+    """What the approval prompt shows for a protected write (#101655): the operation and path,
+    the size and sha256 of the FULL ``payload`` the tool will apply (so the decision is bound to the
+    exact bytes even when the excerpt is cut), then a bounded excerpt of what changes.
+
+    ``old`` (current file text) turns ``payload`` into a unified diff; ``body`` is shown as-is (a V4A
+    patch); otherwise ``payload`` is shown as new content. A long excerpt keeps its head AND tail, so a
+    payload cannot hide its end past the cut, and says it is partial. Terminal escapes and control
+    characters are stripped; gateway renderers size their code fence from the text (``code_fence``).
+    """
+    if body is None and old is not None and len(old) + len(payload) > _PROTECTED_DIFF_MAX_CHARS:
+        body = f"(current file too large to diff: showing the new content)\n{payload}"
+    elif body is None and old is not None:
+        # Lines without their endings, so a last line lacking "\n" cannot run into the next diff line;
+        # the ---/+++ header is dropped, the path is already on the first line.
+        body = "\n".join(list(difflib.unified_diff(old.splitlines(), payload.splitlines(), lineterm=""))[2:])
+        if not body:
+            body = "(no change)" if old == payload else "(only line endings change)"
+    elif body is None:
+        body = payload
+    body = sanitize_display_text(body)
+    cap = _PROTECTED_PREVIEW_MAX_CHARS
+    if len(body) > cap:
+        half = cap // 2
+        hidden = len(body) - 2 * half
+        body = (f"{body[:half]}\n⚠ partial preview: {hidden:,} characters not shown, "
+                f"check the size and hash above\n{body[-half:]}")
+    raw = payload.encode("utf-8", "surrogatepass")
+    footer = f"{payload_label}: {len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()}"
+    # Size and hash right after the operation: surfaces that shorten a long prompt cut its end.
+    return sanitize_display_text(f"{op} {path}\n{footer}\n{body.rstrip(chr(10))}")
+
+
+def _request_protected_instruction_approval(reasons: list[str], task_id: str = "default",
+                                            preview=None) -> str | None:
     """Ask the human to approve a write to protected instruction file(s); ``None`` when approved.
 
     Deliberately NOT routed through ``_run_approval_gate`` (honors --yolo and
     allowlists): this gate is one-operation approval EVERY time, no persisted
     scope, fail-closed without a human channel.
+
+    ``preview`` is a zero-argument callable built by the write tool; it runs only once a protected
+    target is found. A failing preview falls back to the target label: the prompt is never skipped.
     """
     targets = ", ".join(dict.fromkeys(reasons))
     description = (
         f"Write to protected agent-instruction file(s): {targets}. "
         "These files steer future agent behavior; approval is always "
         "required (not bypassed by auto-approve).")
-    display = f"<write to {targets}>"
+    try:
+        display = (preview() if preview is not None else None) or f"<write to {targets}>"
+    except Exception:  # boundary: a broken preview must degrade to the label, never skip the prompt
+        logger.warning("protected-write preview failed; prompting with the target label", exc_info=True)
+        display = f"<write to {targets}>"
+    # The prompt now carries file content: hooks and the gateway payload get the same redacted text
+    # as the screen (secrets masked, bidi/TAG made visible). Idempotent with the surfaces' own pass.
+    display = redact_approval_display(display)
     blocked = (
         f"BLOCKED: write to protected agent-instruction file(s) ({targets}) "
         "{why} The user has NOT consented to this write. Do NOT retry it or "
@@ -357,9 +415,10 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
     return timed_out if timed else denied
 
 
-def _check_protected_instruction_write(paths: list[str], task_id: str = "default") -> str | None:
+def _check_protected_instruction_write(paths: list[str], task_id: str = "default", preview=None) -> str | None:
     """Gate a write/patch touching protected instruction files. ONE protected file gates
-    the ENTIRE multi-file patch (one prompt, all-or-nothing)."""
+    the ENTIRE multi-file patch (one prompt, all-or-nothing). ``preview``: see
+    ``_request_protected_instruction_approval``."""
     enabled, extra = _protected_instruction_config()
     if not enabled:
         return None
@@ -367,7 +426,7 @@ def _check_protected_instruction_write(paths: list[str], task_id: str = "default
                            for p in paths) if r]
     if not reasons:
         return None
-    return _request_protected_instruction_approval(reasons, task_id)
+    return _request_protected_instruction_approval(reasons, task_id, preview)
 
 
 # Approval key -> (prompt noun, why it is gated). One key per class so an approve-always for one

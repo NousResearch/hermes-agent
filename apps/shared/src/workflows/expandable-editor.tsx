@@ -6,12 +6,13 @@ interface ExpandableEditorProps {
   label: string
   title: string
   controls: ReactNode
+  action?: ReactNode
   children: ReactNode
   footer?: ReactNode
 }
 
 /** Expand the current editor without replacing its buffer or undo history. */
-export function ExpandableEditor({ label, title, controls, children, footer }: ExpandableEditorProps) {
+export function ExpandableEditor({ label, title, controls, action, children, footer }: ExpandableEditorProps) {
   const { Button } = useWorkflowHost()
   const dialog = useRef<HTMLDialogElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
@@ -36,6 +37,7 @@ export function ExpandableEditor({ label, title, controls, children, footer }: E
     }}>
     <div className="workflows-actions workflows-editor-toolbar">
       {expanded ? <h2>{title}</h2> : controls}
+      {action}
       <Button ref={toggle} type="button" aria-label={expanded ? `Exit ${expandLabel.toLowerCase()}` : expandLabel}
         onClick={() => setFullScreen(!expanded)}>{expanded ? 'Exit full screen' : 'Full screen'}</Button>
     </div>

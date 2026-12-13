@@ -1,4 +1,5 @@
-import { createContext, type ComponentProps, type ComponentType, type ReactNode, useContext } from 'react'
+import type { EditorView } from '@codemirror/view'
+import { createContext, type ComponentProps, type ComponentType, type ReactNode, type RefObject, useContext } from 'react'
 
 export type WorkflowMethod = 'GET' | 'PUT' | 'POST' | 'DELETE'
 export type WorkflowRequest = <T>(suffix: string, method?: WorkflowMethod, body?: unknown) => Promise<T>
@@ -34,7 +35,7 @@ export interface WorkflowHost {
   Combobox: ComponentType<{ id: string; value: string; placeholder: string; onChange: (value: string) => void
     browseOnFocus: boolean; options: readonly string[]; renderOption: (value: string) => ReactNode }>
   CodeEditor: ComponentType<{ ariaLabel: string; autoFocus: boolean; filePath: string; initialValue: string; framed?: boolean
-    disabled: boolean; onChange: (value: string) => void; onSave?: () => void }>
+    editorRef?: RefObject<EditorView | null>; disabled: boolean; onChange: (value: string) => void; onSave?: () => void }>
 }
 
 const HostContext = createContext<WorkflowHost | undefined>(undefined)

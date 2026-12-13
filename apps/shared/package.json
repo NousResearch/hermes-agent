@@ -66,6 +66,8 @@
     "@codemirror/view": "6.43.14",
     "@lezer/highlight": "1.2.5",
     "@tanstack/react-query": "5.104.1",
+    "@wasm-fmt/ruff_fmt": "0.15.20",
+    "prettier": "3.10.1",
     "radix-ui": "1.7.0",
     "react": "19.3.0"
   }

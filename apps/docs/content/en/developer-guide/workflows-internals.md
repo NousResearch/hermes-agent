@@ -7,7 +7,7 @@ title: "Workflow internals"
 A workflow definition belongs to one Hermes profile. Every run holds a copy of
 its definition and input. Webhook and schedule admissions snapshot the saved
 definition. An editor test can snapshot an unsaved draft.
-See the [workflow setup guide](../user-guide/messaging/webhooks.md#route-a-signed-webhook-to-a-workflow)
+See the [workflow setup guide](../user-guide/messaging/webhooks.mdx#route-a-signed-webhook-to-a-workflow)
 for operator configuration.
 
 ## Follow an event through the code
@@ -29,6 +29,21 @@ existing authenticated REST session for script authoring. The run panel renders 
 definition saved with the selected run. An Agent node records the destination
 profile and session ID, so **Open session** opens the chat on the same connection
 even if the workflow belongs to a different profile.
+
+## Toolbar and script editing
+
+The shared canvas groups catalog entries by kind. An enabled plugin supplies
+an optional icon name. Each host maps allowed names to its own glyphs. A drop
+resolves the block ID, kind and version against the current profile's catalog.
+A removed or incompatible registration cannot create a step from stale drag data.
+The workflow stores the block reference and title, leaving icons out of the run contract.
+
+Both editor sizes use the same CodeMirror view. **Format code** loads the
+selected formatter on demand and applies the result as a single undoable edit.
+The Python formatter uses a bundled Ruff WebAssembly module. JavaScript uses
+Prettier with its Babel and ESTree plugins. The action skips stale results after
+edits, editor changes, and read-only transitions. It leaves invalid scripts
+and outputs above the 64 KiB source limit unchanged.
 
 ## Run ownership and checkpoints
 

@@ -47,7 +47,7 @@ function languageFor(filePath: string) {
 
 /** Mount a code buffer that the workflow draft can reset by changing its React key. */
 export const WorkflowCodeEditor: WorkflowHost["CodeEditor"] = ({
-  ariaLabel, autoFocus, disabled = false, filePath, framed = false, initialValue, onChange, onSave,
+  ariaLabel, autoFocus, disabled = false, editorRef, filePath, framed = false, initialValue, onChange, onSave,
 }) => {
   const { theme } = useTheme();
   const dark = readableOn(theme.palette.background.hex, [lightInk, darkInk]) === lightInk;
@@ -91,12 +91,14 @@ export const WorkflowCodeEditor: WorkflowHost["CodeEditor"] = ({
       ],
     });
     editor.current = view;
+    if (editorRef) editorRef.current = view;
     if (initial.autoFocus) view.focus();
     return () => {
       editor.current = null;
+      if (editorRef) editorRef.current = null;
       view.destroy();
     };
-  }, [initial]);
+  }, [initial, editorRef]);
 
   useEffect(() => {
     editor.current?.dispatch({ effects: [

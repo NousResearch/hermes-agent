@@ -306,6 +306,48 @@ it('configures a bounded retry without an array and shows its completion ports',
   }
 })
 
+it('formats the unsaved editor buffer and lets the user undo it without saving', async () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  request.mockClear()
+  request.mockResolvedValue([])
+  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+
+  // jsdom has no text geometry. CodeMirror measures the selection when format restores focus.
+  const descriptors = Object.getOwnPropertyDescriptors(Range.prototype)
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+  })
+
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Script step' }))
+    await chooseOption('Language', 'JavaScript')
+    const input = await screen.findByLabelText('Script source')
+    const editor = EditorView.findFromDOM(input.closest<HTMLElement>('.cm-editor')!)!
+    const replace = (insert: string) => act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert } }))
+    const format = () => fireEvent.click(screen.getByRole('button', { name: 'Format code' }))
+
+    replace('const x={a:1}')
+    format()
+    await waitFor(() => expect(editor.state.doc.toString()).toContain('const x = { a: 1 };'))
+    fireEvent.keyDown(input, { key: 'z', ctrlKey: true })
+    expect(editor.state.doc.toString()).toBe('const x={a:1}')
+    replace('const x = {')
+    format()
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(editor.state.doc.toString()).toBe('const x = {')
+    expect(request.mock.calls.some(([call]) => call.method === 'PUT')).toBe(false)
+  } finally {
+    view.unmount()
+    query.clear()
+    for (const key of ['getClientRects', 'getBoundingClientRect']) {
+      if (descriptors[key]) Object.defineProperty(Range.prototype, key, descriptors[key])
+      else Reflect.deleteProperty(Range.prototype, key)
+    }
+  }
+})
+
 it('expands the same script editor and restores the inspector on Escape', async () => {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   request.mockResolvedValue([])
@@ -321,6 +363,7 @@ it('expands the same script editor and restores the inspector on Escape', async 
     const expand = screen.getByRole('button', { name: 'Full-screen script editor' })
     fireEvent.click(expand)
     expect(panel.showModal).toHaveBeenCalledOnce()
+    expect(within(panel).getByRole('button', { name: 'Format code' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Exit full-screen script editor' })).toBe(expand)
     expect(screen.getByLabelText('Script source')).toBe(editor)
     fireEvent.keyDown(editor, { key: 'Escape' })

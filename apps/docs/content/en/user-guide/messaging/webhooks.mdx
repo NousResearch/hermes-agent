@@ -833,7 +833,12 @@ Ctrl/Cmd+Z undoes an edit. Ctrl/Cmd+Shift+Z or Ctrl+Y redoes it. While typing in
 a field or the script editor, those shortcuts apply to the text there. Saving
 keeps the current edit history available until you open another workflow.
 
-Drag steps from the canvas dock, or select a step type there to add it. Drag an
+The canvas toolbar groups triggers, processing nodes, and editing tools between
+thin dividers. Plugin triggers appear after Schedule and Webhook. Plugin actions
+and conditions appear after the built-in nodes. Hover over an icon to see the
+block name and plugin. If space is tight, open the ellipsis in that group.
+
+Click a button to add a step or drag it onto the canvas to place it. Drag an
 output port to another step to connect them. You can also select an output and
 then its destination, or use the step tray's **Connections** tab. Click a step to
 open its tray, where **Settings**, **Test**, and **Connections** each have their
@@ -857,6 +862,11 @@ different branches or feed the same downstream step.
 - **Script** has a built-in editor for Python and JavaScript. Select **Full screen**
   for more room. Press **Escape** or select **Exit full screen** to return to the
   workflow with your edits and undo history.
+  Choose **Format code** in either view to format the current draft with Ruff
+  for Python or Prettier for JavaScript. Formatting stays in the editor and
+  never runs or saves the script. If the parser reports an error, the original
+  text stays in place. Use Ctrl/Cmd+Z in the editor to undo the change.
+  The canvas **Format** button only arranges nodes.
   The step reads one JSON document on stdin and prints one JSON value to stdout.
   Save the definition to use the edited source in future runs. On an existing
   file-based step, **Open in editor** copies the file into the workflow.

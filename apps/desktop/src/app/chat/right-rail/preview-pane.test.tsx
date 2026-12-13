@@ -575,6 +575,67 @@ describe('PreviewPane console state', () => {
       expect(loaded).toEqual(['https://example.com/three'])
     })
 
+    it('waits for dom-ready to load only the last typed address without showing a load error', async () => {
+      const rendered = render(<PreviewPane tabId="early-address" target={at('https://example.com/one')} />)
+      const webview = rendered.container.querySelector('webview') as HTMLElement
+      const address = rendered.getByRole('textbox', { name: 'Address' })
+      Object.assign(webview, {
+        loadURL: () => {
+          throw UNATTACHED
+        }
+      })
+
+      for (const value of ['https://example.com/two', 'https://example.com/three']) {
+        await act(async () => {
+          fireEvent.change(address, { target: { value } })
+          fireEvent.keyDown(address, { key: 'Enter' })
+        })
+        expect(rendered.container.textContent).not.toContain(UNATTACHED.message)
+        expect(webview.parentElement?.className).not.toContain('opacity-0')
+      }
+
+      const attachedLoad = vi.fn(async () => undefined)
+      Object.assign(webview, { loadURL: attachedLoad })
+      act(() => void webview.dispatchEvent(new Event('dom-ready')))
+      expect(attachedLoad.mock.calls).toEqual([['https://example.com/three']])
+    })
+
+    it('does not let a late address lookup override a newer target', async () => {
+      const lookup = Promise.withResolvers<string>()
+      const reachPreviewUrl = vi.fn(() => lookup.promise)
+      $connection.set({ mode: 'remote' } as never)
+      vi.stubGlobal('hermesDesktop', { reachPreviewUrl })
+      const rendered = render(<PreviewPane tabId="probe" target={at('https://example.com/one')} />)
+      const loadURL = vi.fn(async () => undefined)
+      Object.assign(rendered.container.querySelector('webview')!, { loadURL })
+      const address = rendered.getByRole('textbox', { name: 'Address' })
+      fireEvent.change(address, { target: { value: 'http://localhost:5174/old' } })
+      fireEvent.keyDown(address, { key: 'Enter' })
+      expect(reachPreviewUrl).toHaveBeenCalledOnce()
+      rendered.rerender(<PreviewPane tabId="probe" target={at('https://example.com/new')} />)
+      await act(async () => lookup.resolve('http://localhost:5174/old'))
+      expect(loadURL.mock.calls).toEqual([['https://example.com/new']])
+    })
+
+    it('ignores early DevTools, Escape and registered history commands', () => {
+      const target = at('https://example.com/one')
+      const tabId = previewTabId(target)
+      $previewTabs.set([{ id: tabId, target }])
+      const rendered = render(<PreviewPane tabId={tabId} target={target} />)
+      const webview = rendered.container.querySelector('webview') as HTMLElement
+      const refuse = vi.fn(() => {
+        throw UNATTACHED
+      })
+      Object.assign(webview, { canGoBack: refuse, canGoForward: refuse, isDevToolsOpened: refuse, openDevTools: refuse })
+
+      fireEvent.click(rendered.getByRole('button', { name: /DevTools/i }))
+      expect(fireEvent.keyDown(webview, { key: 'Escape' })).toBe(true)
+      const nav = activePreviewNav()!
+      expect(nav.back).not.toThrow()
+      expect(nav.forward).not.toThrow()
+      expect(refuse).toHaveBeenCalledTimes(4)
+    })
+
     it('builds a rebuilt guest at the new address instead of steering it there', async () => {
       const loadURL = vi.fn(() => {
         throw UNATTACHED

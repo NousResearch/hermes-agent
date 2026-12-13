@@ -180,6 +180,9 @@ def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monk
     assert "side questions" in sent and "do not stop, replace or re-send the running task" in sent
     # Hermes answers a side question too (it joins the running task as a note); the voice never does.
     assert "never answer it yourself" in sent and "hermes answers it" in sent
+    if engine != "gpt-live":
+        # A function-calling engine has no quiet note path: any tool call mid-task interrupts it.
+        assert "call no tool for a side question" in sent and "right after the result" in sent
     assert "how it is going" in sent and "status note" in sent and "never guess a result" in sent
     assert "going with emmer and rye" in sent and "cancelled." in sent
     assert "stay silent until the result" not in sent

@@ -138,9 +138,10 @@ def tool_guidance(result_delivery: str) -> str:
         "Delegation tools: call ask_hermes with the user's whole request for anything the "
         "delegation policy sends to Hermes, in the same turn as the sentence that restates it; never "
         "promise work without calling it, and never call it for greetings or thanks. While Hermes is "
-        "already working, a side question goes to it with steer_hermes, which adds it to the running "
-        "task. Call steer_hermes to change the task Hermes is already working on, and cancel_hermes only to stop it; confirm either in a few words about the task, never naming "
-        "the tool. "
+        "already working, call no tool for a side question (any call would interrupt the task): say "
+        "you will ask once it is done, then call ask_hermes with it right after the result. Call "
+        "steer_hermes to change the task Hermes is already working on, and cancel_hermes only to stop "
+        "it; confirm either in a few words about the task, never naming the tool. "
         f"{result_delivery}"
     )
 

@@ -491,4 +491,24 @@ describe('Review: a filed exchange never drops request words', () => {
 
     expect(onSubmit.mock.calls.map(call => call[0])).toEqual(['Busca vuelos a Madrid para el viernes'])
   })
+  it('Greptile: a question that joins two things ("TCP and UDP?") is still one the voice answered', async () => {
+    const { handlers, onSubmit, wait } = await liveCall(() => () => {})
+    const asked = heard("What's the difference between TCP and UDP?", 1, 0)
+    const answer = said('TCP is reliable and ordered; UDP is not.', { endMs: 2_000, startMs: 1_200 })
+    const ask = heard('Look up the weather in Tokyo right now', 2, 8_000)
+
+    transport.context = [asked, answer]
+    act(() => handlers.onTranscript?.(asked))
+    act(() => handlers.onTranscript?.(answer))
+    await wait(5_000)
+    transport.context = [asked, answer, ask]
+    act(() => handlers.onTranscript?.(ask))
+    act(() => {
+      handlers.onDelegation('d1', [asked, answer, ask])
+    })
+    await wait(3_000)
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual(['Look up the weather in Tokyo right now'])
+  })
 })
+

@@ -7,10 +7,12 @@ import os
 import re
 import shutil
 import ssl
-import subprocess
 import sys
 from pathlib import Path
 from hermes_cli.colors import Colors, color
+# Startup/doctor probes are bounded: ``subprocess.run(timeout=)`` kills only the direct child and then
+# drains captured pipes with no deadline, so a descendant holding them hangs the caller forever.
+from hermes_cli._subprocess_compat import bounded_probe_run
 from hermes_cli.config import is_nix_install_method, recommended_update_command_for_method
 from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_fail, check_info, check_ok, check_warn, doctor_check,
@@ -348,10 +350,9 @@ def _desktop_app_bundle() -> Path | None:
 def _macos_desktop_dr(app: Path) -> str | None:
     """Return the bundle's designated requirement string, or None on failure (a hanging codesign must never abort doctor)."""
     codesign = shutil.which("codesign")
-    try:
-        proc = subprocess.run([codesign, "-d", "--requirements", "-", str(app)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, check=False) if codesign else None
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    if codesign is None:
         return None
+    proc = bounded_probe_run([codesign, "-d", "--requirements", "-", str(app)], timeout=15)
     return None if proc is None or proc.returncode != 0 else (proc.stdout or "") + (proc.stderr or "")
 
 
@@ -558,19 +559,13 @@ def _check_web_dashboard_import(should_fix: bool, f: Finding) -> None:
     from hermes_cli.doctor import PROJECT_ROOT
 
     env = dict(os.environ, HERMES_DISABLE_LAZY_INSTALLS="1")
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-c", "import hermes_cli.web_server"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-            cwd=str(PROJECT_ROOT),
-            env=env,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
+    proc = bounded_probe_run(
+        [sys.executable, "-c", "import hermes_cli.web_server"],
+        timeout=120,
+        cwd=str(PROJECT_ROOT),
+        env=env,
+    )
+    if proc is None:
         _fail_and_issue(
             "Dashboard web surface",
             "(import probe timed out)",

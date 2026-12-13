@@ -704,6 +704,40 @@ def missing_timeout(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
                 yield node.lineno
 
 
+def captured_timeout_run(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
+    """``subprocess.run(..., timeout=)`` that CAPTURES output — still unbounded on Windows.
+
+    ``run()`` kills the direct child on ``TimeoutExpired`` and then drains the captured pipes with
+    **no** deadline, so a descendant that inherited the stdout handle keeps the caller waiting for
+    ever: that stalled every kanban worker before its first turn (the version stamp inside
+    ``AIAgent.__init__``) and the same-shape child harness. ``HX006`` owns a *missing* timeout; this
+    rule owns the capture that makes a present one insufficient, on the startup paths where the hang
+    lands before any user-visible action. ``bounded_probe_run`` (``hermes_cli._subprocess_compat``)
+    tree-kills and drains with a 1 s deadline instead. A probe that inherits our stdio captures no
+    pipe and takes ``# health: allow HX019 -- <why>``.
+    """
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        head, _, leaf = _call_name(node).rpartition(".")
+        if head != "subprocess" or leaf not in _SUBPROCESS_WAITS:
+            continue
+        if not _deadline(node):
+            continue  # HX006 reports a missing timeout; a capture without one is already caught
+        if _captured_pipe(node):
+            yield node.lineno
+
+
+def _captured_pipe(call: ast.Call) -> bool:
+    """``capture_output=<not literal False>`` or ``stdout``/``stderr=subprocess.PIPE``."""
+    for kw in call.keywords:
+        if kw.arg == "capture_output":
+            return not (isinstance(kw.value, ast.Constant) and kw.value.value is False)
+        if kw.arg in {"stdout", "stderr"} and _dotted(kw.value).rpartition(".")[-1] == "PIPE":
+            return True
+    return False
+
+
 def sync_config_in_async(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
     for func in ast.walk(tree):
         if not isinstance(func, ast.AsyncFunctionDef):
@@ -927,4 +961,5 @@ CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {
     "HX016": legacy_profile_setter,
     "HX017": user_content_in_log,
     "HX018": product_reach,
+    "HX019": captured_timeout_run,
 }

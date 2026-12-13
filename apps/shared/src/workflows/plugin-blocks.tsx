@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { createContext, useContext, useMemo } from 'react'
 
 import { useWorkflowHost } from './host'
-import { KIND_LABEL, type Step } from './model'
+import type { Step } from './model'
 
 /** The host sends data, never executable UI or plugin callbacks. */
 export interface PluginBlock {
@@ -10,6 +10,7 @@ export interface PluginBlock {
   kind: 'plugin_trigger' | 'plugin_condition' | 'plugin_action'
   version: number
   title: string
+  icon?: string
   description: string
   fields: Record<string, string>
 }
@@ -43,23 +44,6 @@ export function useBlockFields(steps: Step[]): BlockFields {
 
     return block ? [{ id: step.id, trigger: step.kind === 'plugin_trigger', fields: block.fields }] : []
   }), [blocks, steps])
-}
-
-export function PluginPicker({ add, disabled }: { add: (block: PluginBlock) => void; disabled: boolean }) {
-  const blocks = useContext(PluginBlocks)
-  const { Select } = useWorkflowHost()
-
-  if (!blocks.length) { return null }
-
-  return <Select change={key => {
-      const block = blocks.find(item => item.block === key)
-
-      if (block) { add(block) }
-    }}
-    disabled={disabled} label="Add plugin block"
-    options={blocks.map(b => ({ value: b.block, label: `${b.title} · ${KIND_LABEL[b.kind]} · ${b.block.split(':')[0]}` }))}
-    placeholder="Plugins"
-    value="" />
 }
 
 export function BlockInspector({ step }: { step: Step }) {

@@ -1,22 +1,33 @@
-import type { ComponentProps } from 'react'
-
-import { useWorkflowHost } from './host'
+import { type ComponentProps, type DragEvent, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { HistoryCommands } from './draft-history'
+import { useWorkflowHost } from './host'
 import { KIND_LABEL, type StepKind } from './model'
-import { type PluginBlock, PluginPicker } from './plugin-blocks'
+import { type PluginBlock, PluginBlocks } from './plugin-blocks'
 
 export const STEP_DRAG_TYPE = 'application/x-hermes-workflow-step'
-const STEP_TYPES = ['schedule', 'webhook', 'script', 'if', 'switch', 'agent', 'approval', 'wait', 'loop'] as const satisfies readonly StepKind[]
+const TRIGGERS = ['schedule', 'webhook'] as const
+const NODES = ['script', 'if', 'switch', 'agent', 'approval', 'wait', 'loop'] as const
+const STEP_TYPES = [...TRIGGERS, ...NODES] as const satisfies readonly StepKind[]
 export type AddableStep = typeof STEP_TYPES[number]
+type Item = AddableStep | PluginBlock
 
 const STEP_ICON: Record<AddableStep, string> = {
   schedule: 'calendar', webhook: 'broadcast', script: 'code', if: 'git-branch', switch: 'type-hierarchy-sub', agent: 'hubot', approval: 'pass', wait: 'watch', loop: 'sync'
 }
+// Only names with a glyph in both Desktop and Dashboard can reach the icon renderer.
+const PLUGIN_ICONS = new Set([...Object.values(STEP_ICON), 'mail', 'bell', 'package', 'database',
+  'file', 'filter', 'git-pull-request', 'globe', 'link', 'send', 'tools', 'zap', 'play'])
+const FALLBACK = { plugin_trigger: 'zap', plugin_action: 'play', plugin_condition: 'filter' }
 
-/** Decode a step from a drag that began in the workflow dock. */
-export function draggedStep(data: DataTransfer): AddableStep | undefined {
-  return STEP_TYPES.find(kind => kind === data.getData(STEP_DRAG_TYPE))
+function dragKey(item: Item) {
+  return typeof item === 'string' ? item : JSON.stringify([item.block, item.version, item.kind])
+}
+
+/** Resolve the identity in this profile. A drag never supplies a step definition. */
+export function draggedStep(data: DataTransfer, blocks: PluginBlock[]): Item | undefined {
+  const key = data.getData(STEP_DRAG_TYPE)
+  return STEP_TYPES.find(kind => kind === key) ?? blocks.find(block => dragKey(block) === key)
 }
 
 interface CanvasIconProps extends ComponentProps<'button'> {
@@ -26,39 +37,135 @@ interface CanvasIconProps extends ComponentProps<'button'> {
   flip?: boolean
 }
 
-/** Use the app tooltip while keeping the native button's focus, drag, and accessible name. */
+function Glyph({ icon, flip }: Pick<CanvasIconProps, 'icon' | 'flip'>) {
+  const { Icon } = useWorkflowHost()
+  return <Icon name={icon} size="1.05rem" className={flip ? 'workflows-flip-icon' : undefined} />
+}
+
 function CanvasIcon({ icon, label, tip = label, flip, ...button }: CanvasIconProps) {
-  const { Button, Icon, Tip } = useWorkflowHost()
+  const { Button, Tip } = useWorkflowHost()
   return <Tip label={tip}>
     <Button {...button} type="button" aria-label={label} icon>
-      <Icon name={icon} size="1.05rem" className={flip ? 'workflows-flip-icon' : undefined} />
+      <Glyph icon={icon} flip={flip} />
     </Button>
   </Tip>
 }
 
 interface CanvasDockProps {
-  add: (kind: AddableStep | PluginBlock) => void
+  add: (kind: Item) => void
   format: () => void
   full: boolean
   history: HistoryCommands
 }
 
-/** Offer step creation by click, keyboard, or drag, followed by graph-editing actions. */
-export function CanvasDock({ add, format, full, history }: CanvasDockProps) {
-  return <div className="workflows-dock" role="toolbar" aria-label="Canvas tools">
-    {STEP_TYPES.map(kind => <CanvasIcon key={kind} icon={STEP_ICON[kind]} label={`Add ${KIND_LABEL[kind]} step`}
-      tip={KIND_LABEL[kind]} disabled={full} draggable={!full} onClick={() => add(kind)}
-      onDragStart={event => {
-        event.dataTransfer.setData(STEP_DRAG_TYPE, kind)
-        event.dataTransfer.effectAllowed = 'copy'
-      }} />)}
-    <PluginPicker add={add} disabled={full} />
-    <span className="workflows-dock-rule" aria-hidden="true" />
-    <CanvasIcon icon="layout" label="Format" tip="Format workflow" onClick={format} />
-    <CanvasIcon icon="redo" flip label="Undo" tip="Undo (Ctrl/Cmd+Z)" aria-keyshortcuts="Control+Z Meta+Z"
-      disabled={!history.canUndo} onClick={history.undo} />
-    <CanvasIcon icon="redo" label="Redo" tip="Redo (Ctrl/Cmd+Shift+Z)" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
-      disabled={!history.canRedo} onClick={history.redo} />
+function stepTool(item: Item, { add, full }: CanvasDockProps): CanvasIconProps & { idKey: string } {
+  const builtIn = typeof item === 'string'
+  const tip = builtIn ? KIND_LABEL[item] : `${item.title} · ${item.block.split(':')[0]}`
+  const icon = builtIn ? STEP_ICON[item]
+    : item.icon && PLUGIN_ICONS.has(item.icon) ? item.icon : FALLBACK[item.kind]
+  return {
+    idKey: dragKey(item), icon, tip, label: `Add ${tip} step`, disabled: full, draggable: !full, onClick: () => add(item),
+    onDragStart(event: DragEvent<HTMLButtonElement>) {
+      event.dataTransfer.setData(STEP_DRAG_TYPE, dragKey(item))
+      event.dataTransfer.effectAllowed = 'copy'
+    },
+  }
+}
+
+/** Leave at least one slot per group, including the group's own overflow button. */
+function slots(capacity: number, triggers: number, nodes: number) {
+  const edit = capacity >= 8 ? 3 : 1
+  const available = capacity - edit
+  const preferred = available >= 5 ? Math.max(3, Math.ceil(available / 3)) : Math.ceil(available / 3)
+  const left = Math.min(triggers, Math.max(available - nodes, preferred))
+  return [left, Math.min(nodes, available - left), edit]
+}
+
+function useDockSize() {
+  const space = useRef<HTMLDivElement>(null)
+  const [capacity, setCapacity] = useState(Infinity)
+  useLayoutEffect(() => {
+    const element = space.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(([entry]) => {
+      const unit = element.querySelector<HTMLElement>('.workflows-dock-group button')?.getBoundingClientRect().width
+      // Reserve padding, borders and the two rules, independent of the number of tools.
+      if (unit) setCapacity(Math.max(3, Math.floor((entry.contentRect.width - 40) / unit)))
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  return { space, capacity }
+}
+
+interface ToolGroupProps {
+  name: string
+  tools: (CanvasIconProps & { idKey?: string })[]
+  limit: number
+}
+
+/** Use a disclosure so overflow actions keep native focus, keyboard and drag behaviour. */
+function ToolGroup({ name, tools, limit }: ToolGroupProps) {
+  const { Button } = useWorkflowHost()
+  const [open, setOpen] = useState(false)
+  const group = useRef<HTMLDivElement>(null)
+  const more = tools.length > limit
+  const visible = more ? limit - 1 : tools.length
+  const close = () => {
+    group.current?.querySelector<HTMLButtonElement>('button[aria-expanded]')?.focus()
+    setOpen(false)
+  }
+  useEffect(() => {
+    if (!open) return
+    if (!more) { setOpen(false); return }
+    const dismiss = (event: PointerEvent) => {
+      if (!group.current?.contains(event.target as Node)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    return () => document.removeEventListener('pointerdown', dismiss)
+  }, [open, more])
+  return <div className="workflows-dock-group" ref={group} role="group" aria-label={name}
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}
+    onKeyDown={event => {
+      if (open && event.key === 'Escape') { event.stopPropagation(); close() }
+    }}>
+    {tools.slice(0, visible).map(({ idKey, ...tool }) => <CanvasIcon key={idKey ?? tool.label} {...tool}
+      onClick={event => { setOpen(false); tool.onClick?.(event) }} />)}
+    {more && <CanvasIcon label={`More ${name.toLowerCase()}`} icon="ellipsis" aria-expanded={open}
+      onClick={() => setOpen(!open)} />}
+    {open && more && <div className="workflows-dock-more">
+      {tools.slice(visible).map(({ idKey, tip, label, icon, flip, onClick, ...button }) =>
+        <Button key={idKey ?? label} {...button} type="button" aria-label={label} onDragEnd={close}
+          onClick={event => { close(); onClick?.(event) }}>
+          <Glyph icon={icon} flip={flip} />
+          <span>{tip ?? label}</span>
+        </Button>)}
+    </div>}
+  </div>
+}
+
+export function CanvasDock(props: CanvasDockProps) {
+  const blocks = useContext(PluginBlocks)
+  const { space, capacity } = useDockSize()
+  const triggers = [...TRIGGERS, ...blocks.filter(b => b.kind === 'plugin_trigger')]
+  const nodes = [...NODES, ...blocks.filter(b => b.kind === 'plugin_action' || b.kind === 'plugin_condition')]
+  const [left, center, right] = slots(capacity, triggers.length, nodes.length)
+  const { history, format } = props
+  const edit = [
+    { icon: 'layout', label: 'Format', tip: 'Format workflow', onClick: format },
+    { icon: 'redo', flip: true, label: 'Undo', tip: 'Undo (Ctrl/Cmd+Z)', 'aria-keyshortcuts': 'Control+Z Meta+Z',
+      disabled: !history.canUndo, onClick: history.undo },
+    { icon: 'redo', label: 'Redo', tip: 'Redo (Ctrl/Cmd+Shift+Z)', 'aria-keyshortcuts': 'Control+Shift+Z Meta+Shift+Z Control+Y',
+      disabled: !history.canRedo, onClick: history.redo },
+  ]
+  return <div className="workflows-dock-space" ref={space}>
+    <div className="workflows-dock" role="toolbar" aria-label="Canvas tools">
+      <ToolGroup name="Triggers" tools={triggers.map(item => stepTool(item, props))} limit={left} />
+      <span className="workflows-dock-rule" aria-hidden="true" />
+      <ToolGroup name="Nodes" tools={nodes.map(item => stepTool(item, props))} limit={center} />
+      <span className="workflows-dock-rule" aria-hidden="true" />
+      <ToolGroup name="Editor tools" tools={edit} limit={right} />
+    </div>
   </div>
 }
 

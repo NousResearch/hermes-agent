@@ -34,7 +34,7 @@ def inbox(monkeypatch):
         return {"tracked": True}
 
     handles = [
-        ctx.register_workflow_block("new", kind="trigger", title="New message", fields={"subject": "string"}),
+        ctx.register_workflow_block("new", kind="trigger", title="New message", icon="mail", fields={"subject": "string"}),
         ctx.register_workflow_block("shipping", kind="condition", title="Shipped",
                                     handler=lambda data, origin: data["inputs"]["new"]["subject"] == "Shipped"),
         ctx.register_workflow_block("track", kind="action", title="Track", fields={"tracked": "boolean"}, handler=track),
@@ -55,7 +55,10 @@ def test_catalog_and_durable_delivery_across_concurrent_retries(inbox):
     ctx, store, calls, _ = inbox
     assert ctx.workflow_targets("new") == [{"id": "inbox", "name": "Inbox"}]
     catalog = workflow_blocks()
-    assert next(b for b in catalog if b["block"] == "mail:new")["fields"] == {"subject": "string"}
+    entry = next(b for b in catalog if b["block"] == "mail:new")
+    assert entry["fields"] == {"subject": "string"}
+    assert entry["icon"] == "mail"
+    assert "icon" not in next(b for b in catalog if b["block"] == "mail:track")
     assert all("handler" not in b and "owner" not in b for b in catalog)
     with ThreadPoolExecutor(3) as pool:
         ids = list(pool.map(send, [ctx] * 3))
@@ -119,6 +122,8 @@ def test_profile_and_trigger_ownership(inbox, tmp_path, monkeypatch):
 
 def test_reject_invalid_registration_and_graph(inbox):
     ctx, _, _, _ = inbox
+    with pytest.raises(ValueError, match="icon"):
+        ctx.register_workflow_block("bad", title="Bad", kind="trigger", icon="https://example.org/icon.svg")
     with pytest.raises(ValueError, match="Duplicate"):
         ctx.register_workflow_block("new", title="Duplicate", kind="trigger")
     with pytest.raises(ValueError, match="handler"):

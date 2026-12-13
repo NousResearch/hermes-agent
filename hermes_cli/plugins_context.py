@@ -925,10 +925,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         _facade().logger.debug("Plugin %s subscribed to event: %s", self.manifest.name, event)
 
     def register_workflow_block(self, key: str, *, kind: str, title: str, version: int = 1,
-                                description: str = "", fields=None, handler=None) -> PluginRegistration:
+                                description: str = "", fields=None, handler=None, icon: str = "") -> PluginRegistration:
         """Declare a trigger, action or condition in this profile’s workflow editor."""
         from hermes_cli.workflows.blocks import register
-        return register(self, key, kind, title, version, description, fields, handler)
+        return register(self, key, kind, title, version, description, fields, handler, icon)
 
     def deliver_workflow_trigger(self, key: str, *, workflow: str, delivery: str, payload: dict,
                                  version: int = 1) -> str:

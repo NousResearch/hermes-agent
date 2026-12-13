@@ -1,6 +1,7 @@
 """Profile-owned workflow extensions. Persist stable names, never plugin code."""
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Callable
 
 from agent.runtime_scope import bind_profile_scope
@@ -20,14 +21,17 @@ class Block:
     version: int
     fields: dict[str, str]
     handler: Callable | None
+    icon: str
 
 
-def register(ctx, key, kind, title, version, description, fields, handler):
+def register(ctx, key, kind, title, version, description, fields, handler, icon):
     """Use the host registration ledger so reload, rollback and unload remove callbacks."""
     name = f"{ctx.plugin_id}:{identifier(key)}"
     registry = ctx._manager._workflow_blocks
     if name in registry or f"plugin_{kind}" not in PLUGIN_KINDS:
         raise ValueError("Duplicate or invalid workflow block")
+    if not isinstance(icon, str) or (icon and not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", icon)):
+        raise ValueError("Expected a short workflow icon name")
     if type(version) is not int or version < 1:
         raise ValueError("Workflow version must be a positive integer")
     if not isinstance(title, str) or not title.strip() or len(title) > 120:
@@ -45,7 +49,7 @@ def register(ctx, key, kind, title, version, description, fields, handler):
         identifier(field)
         if not isinstance(value, str) or value not in _TYPES:
             raise ValueError("Unsupported workflow field type")
-    block = Block(ctx, f"plugin_{kind}", title, description, version, dict(fields), handler)
+    block = Block(ctx, f"plugin_{kind}", title, description, version, dict(fields), handler, icon)
     return ctx._register_entry("workflow_block", name, registry, block,
                                "Plugin %s registered workflow block %s", name)
 
@@ -62,7 +66,7 @@ def _registry(home: Path) -> dict[str, Block]:
 def catalog(home: Path) -> list[dict]:
     """Expose metadata for installed blocks in the requested profile only."""
     return [{"block": name, "kind": b.kind, "version": b.version, "title": b.title,
-             "description": b.description, "fields": b.fields.copy()}
+             "description": b.description, "fields": b.fields.copy(), **({"icon": b.icon} if b.icon else {})}
             for name, b in sorted(_registry(home).items())]
 
 

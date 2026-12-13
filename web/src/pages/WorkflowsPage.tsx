@@ -8,8 +8,9 @@ import { Input } from "@nous-research/ui/ui/components/input";
 import { TabsList, TabsTrigger } from "@nous-research/ui/ui/components/tabs";
 import { Toast } from "@nous-research/ui/ui/components/toast";
 import {
-  Bot, Calendar, CircleCheck, Code, GitBranch, Maximize, Network, PanelsTopLeft,
-  Radio, Redo, Repeat2, Timer, Workflow, ZoomIn, ZoomOut,
+  Bell, Bot, Calendar, CircleCheck, Code, Database, Ellipsis, File, Filter, GitBranch,
+  GitPullRequest, Globe, Link, Mail, Maximize, Network, Package, PanelsTopLeft,
+  Play, Radio, Redo, Repeat2, Send, Timer, Workflow, Wrench, Zap, ZoomIn, ZoomOut,
 } from "lucide-react";
 import { cloneElement, type ReactElement, useId, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
@@ -22,6 +23,9 @@ import "./workflows-dashboard.css";
 import { WorkflowCodeEditor } from "./workflow-code-editor";
 
 const icons: Record<string, typeof Workflow> = {
+  mail: Mail, package: Package, database: Database, file: File, filter: Filter, bell: Bell,
+  "git-pull-request": GitPullRequest, globe: Globe, link: Link, send: Send, tools: Wrench,
+  zap: Zap, play: Play, ellipsis: Ellipsis,
   calendar: Calendar, broadcast: Radio, code: Code, "git-branch": GitBranch,
   "type-hierarchy-sub": Network, hubot: Bot, pass: CircleCheck, watch: Timer,
   layout: PanelsTopLeft, redo: Redo, sync: Repeat2, "zoom-in": ZoomIn, "zoom-out": ZoomOut, "screen-full": Maximize,

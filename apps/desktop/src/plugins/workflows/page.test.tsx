@@ -377,13 +377,15 @@ it('highlights a Markdown prompt and preserves edits across full screen and work
   }
 })
 
-it('discovers a profile plugin trigger, exposes its fields and preserves its version when saved', async () => {
+it('adds a trigger by click and a node by drag using only the current plugin catalog', async () => {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   let saved: Workflow | undefined
   request.mockImplementation(async ({ path, method, body }) => {
     if (path === '/api/workflows/blocks?profile=career') {
       return [
-        { block: 'mail:new', version: 2, kind: 'plugin_trigger', title: 'New email', fields: { subject: 'string' } }
+        { block: 'mail:new', version: 2, kind: 'plugin_trigger', title: 'New email', icon: 'mail', fields: { subject: 'string' } },
+        { block: 'mail:flag', version: 1, kind: 'plugin_action', title: 'Flag', fields: {} },
+        { block: 'mail:check', version: 1, kind: 'plugin_condition', title: 'Has subject', fields: {} }
       ]
     }
 
@@ -399,13 +401,27 @@ it('discovers a profile plugin trigger, exposes its fields and preserves its ver
 
   try {
     fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
-    await screen.findByRole('combobox', { name: 'Add plugin block' })
-    await chooseOption('Add plugin block', /New email/)
+    const triggers = within(screen.getByRole('group', { name: 'Triggers' }))
+    const nodes = within(screen.getByRole('group', { name: 'Nodes' }))
+    const email = await triggers.findByRole('button', { name: /New email.*mail/ })
+    const flag = nodes.getByRole('button', { name: /Flag.*mail/ })
+    expect(nodes.getByRole('button', { name: /Has subject.*mail/ })).toBeTruthy()
+    fireEvent.click(email)
     expect(screen.getByText('payload.subject')).toBeTruthy()
+
+    const canvas = screen.getByLabelText('Workflow canvas')
+    const data = new Map<string, string>()
+    const dataTransfer = { setData: (key: string, value: string) => data.set(key, value),
+      getData: (key: string) => data.get(key) ?? '' }
+    fireEvent.dragStart(flag, { dataTransfer })
+    fireEvent.drop(canvas, { dataTransfer, clientX: 210, clientY: 120 })
+    fireEvent.drop(canvas, { dataTransfer: { getData: () => JSON.stringify(['mail:flag', 2, 'plugin_action']) } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(saved?.scenario.steps[1]).toMatchObject({
       kind: 'plugin_trigger', config: { block: 'mail:new', version: 2, title: 'New email' }
     }))
+    expect(saved?.scenario.steps).toHaveLength(3)
+    expect(saved?.scenario.steps[2]).toMatchObject({ kind: 'plugin_action', config: { block: 'mail:flag', version: 1 } })
   } finally {
     view.unmount()
     query.clear()

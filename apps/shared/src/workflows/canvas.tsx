@@ -1,4 +1,4 @@
-import { type DragEvent, type PointerEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type DragEvent, type PointerEvent, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { MAX_ZOOM, MIN_ZOOM, useCanvasCamera } from './canvas-camera'
 import { CanvasDock, CanvasNavigation, draggedStep, STEP_DRAG_TYPE, type AddableStep } from './canvas-dock'
@@ -6,7 +6,7 @@ import { formatScenario, graphBounds, MAX_NODE_WIDTH, MIN_NODE_HEIGHT, MIN_NODE_
 import type { HistoryCommands } from './draft-history'
 import { edgeKey, isTrigger, ports, type Edge, type Position, position, type Run,
   type Step, stepKindLabel, stepOutcome, stepTitle, type Workflow } from './model'
-import type { PluginBlock } from './plugin-blocks'
+import { PluginBlocks, type PluginBlock } from './plugin-blocks'
 
 interface CanvasProps {
   scenario: Workflow['scenario']
@@ -56,6 +56,7 @@ function wire(from: Position, to: Position): string {
 export function Canvas({ scenario, selection, run, choose, move, add, connect, format, history, frameRevision }: CanvasProps) {
   const graph = useRef<HTMLDivElement>(null)
   const arrow = useId()
+  const blocks = useContext(PluginBlocks)
   const [widths, setWidths] = useState<ReadonlyMap<string, number>>(() => new Map())
   useLayoutEffect(() => {
     const nodes = graph.current?.querySelectorAll<HTMLElement>('[data-workflow-node]')
@@ -126,7 +127,7 @@ export function Canvas({ scenario, selection, run, choose, move, add, connect, f
 
   /** Drop a dock item at the pointer in the transformed canvas. */
   function drop(event: DragEvent) {
-    const kind = draggedStep(event.dataTransfer)
+    const kind = draggedStep(event.dataTransfer, blocks)
     if (!kind || !graph.current) return
     event.preventDefault()
     const point = graphPoint(graph.current, zoom, event.clientX, event.clientY)

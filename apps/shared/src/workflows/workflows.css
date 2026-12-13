@@ -55,8 +55,54 @@
   background: var(--ui-bg-elevated);
   box-shadow: var(--shadow-nous);
 }
-.workflows-dock { inset-inline-start: 50%; transform: translateX(-50%); }
-.workflows-navigation { inset-inline-start: 1rem; }
+.workflows-dock-space {
+  position: absolute;
+  inset: auto 14rem 1rem;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.workflows-dock {
+  position: relative;
+  inset-block-end: auto;
+  max-width: 100%;
+  gap: 4px;
+  padding: 6px;
+  pointer-events: auto;
+  overflow: visible;
+}
+.workflows-dock-group { display: flex; align-items: center; }
+.workflows-dock-group > button {
+  flex: none;
+  inline-size: 2.375rem;
+  block-size: 2.375rem;
+  padding: 0;
+}
+.workflows-dock-more {
+  position: absolute;
+  inset-block-end: calc(100% + .375rem);
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  width: min(20rem, 100%);
+  max-height: min(20rem, 40vh);
+  overflow: auto;
+  padding: .375rem;
+  background: var(--ui-bg-elevated);
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-md, 0);
+  box-shadow: var(--shadow-nous);
+}
+.workflows-dock-more button {
+  width: 100%;
+  height: auto;
+  min-height: 2.375rem;
+  justify-content: start;
+  gap: .5rem;
+  text-align: start;
+  white-space: normal;
+}
+.workflows-dock-more button span { min-width: 0; overflow-wrap: anywhere; }
+.workflows-navigation { inset-inline-start: 1rem; z-index: 2; }
 .workflows-navigation output {
   min-inline-size: 3rem;
   text-align: center;
@@ -64,7 +110,7 @@
   color: var(--ui-text-secondary);
 }
 .workflows-flip-icon { transform: scaleX(-1); }
-.workflows-dock-rule { width: 1px; align-self: stretch; margin-inline: .125rem; background: var(--dt-border); flex: none; }
+.workflows-dock-rule { width: 1px; align-self: stretch; margin: 4px 1px; background: var(--dt-border); flex: none; }
 .workflows-dock button[draggable=true] { cursor: grab; }
 .workflows-wires { position: absolute; inset: 0; overflow: visible; color: var(--dt-ring); pointer-events: none; }
 .workflows-wires > path { fill: none; stroke: currentColor; stroke-width: 1.7; }
@@ -217,8 +263,13 @@
 .workflows-run pre, .workflows-step-data pre { max-height: 14rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) { .workflows-tray { transition: none; } }
-@container workflows (width < 52rem) {
-  .workflows-navigation { inset-block-end: 4.5rem; }
+@container workflows (width < 66rem) {
+  .workflows-dock-space { inset-inline: .5rem; }
+  .workflows-navigation { inset-block-end: 5rem; }
+}
+@media (pointer: coarse) {
+  .workflows-dock-group > button { inline-size: 44px; block-size: 44px; }
+  .workflows-dock-more button { min-height: 44px; }
 }
 
 .workflows-loop-history > :not(summary) { margin-block-start: .625rem; }

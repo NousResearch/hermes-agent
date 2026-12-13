@@ -2627,12 +2627,14 @@ def register(ctx):
 
 ### Register workflow triggers, actions and conditions
 
-An enabled plugin can offer blocks in the workflow editor's **Plugins** menu. A trigger starts a saved workflow when the plugin receives an event. Actions return JSON objects. Conditions return a boolean to select the true or false branch.
+Enabled plugins add buttons to the workflow toolbar. Triggers follow Schedule and Webhook. Actions and conditions follow the built-in nodes. Click a button or drag it onto the canvas. When space runs out, open the ellipsis in that group. A trigger starts a saved workflow when the plugin receives an event. Actions return JSON objects. Conditions return a boolean to select the true or false branch.
+
+The optional `icon` names a glyph supplied by the host. Supported names include `mail`, `calendar`, `bell`, `package`, `database`, `file`, `filter`, `git-pull-request`, `globe`, `link`, `send`, `tools` and `zap`. Missing or unfamiliar names use the default icon for the block kind. Changing an icon leaves saved workflows and contract versions intact.
 
 ```python
 def register(ctx):
     ctx.register_workflow_block(
-        "received", kind="trigger", title="Message received",
+        "received", kind="trigger", title="Message received", icon="mail",
         fields={"subject": "string", "message_id": "string"},
     )
     ctx.register_workflow_block(

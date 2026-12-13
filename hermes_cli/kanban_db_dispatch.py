@@ -135,6 +135,14 @@ class DispatchResult:
     deferred_budget: list[str] = field(default_factory=list)
     """Task ids that were ready, assigned, unguarded — spawnable — but had no
     budget this tick. These are the cards to raise the cap for."""
+    spawn_failed: list[tuple[str, str]] = field(default_factory=list)
+    """``(task_id, error)`` rows that WERE claimed and then released because the
+    spawn itself failed (missing interpreter, unplaceable workspace, host
+    refusal). Each consumed one slot of this tick's spawn budget: the cap bounds
+    claims, not just live workers, so a broken environment cannot claim-and-drop
+    the whole ready lane inside one tick (5 cards at ``max_in_progress: 1``,
+    2026-12-13 11:14:03). Named in :func:`describe_suppression` so the
+    "dispatcher stuck" warning says why nothing spawned instead of a bare zero."""
 
 
 def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
@@ -155,6 +163,8 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
             continue
         for _task_id, reason in res.respawn_guarded:
             counts[reason] = counts.get(reason, 0) + 1
+        if res.spawn_failed:
+            counts["spawn_failed"] = counts.get("spawn_failed", 0) + len(res.spawn_failed)
         if res.rate_limited:
             counts["rate_limited"] = counts.get("rate_limited", 0) + len(res.rate_limited)
         if res.skipped_scope_wait:
@@ -2040,12 +2050,13 @@ def _dispatch_lane_task(
         else:
             workspace = _kbw.resolve_workspace(claimed, board=board)
     except Exception as exc:
+        result.spawn_failed.append((claimed.id, f"workspace: {exc}"))
         if _record_task_failure(
             conn, claimed.id, f"workspace: {exc}",
             outcome="spawn_failed", failure_limit=failure_limit, release_claim=True, end_run=True,
         ):
             result.auto_blocked.append(claimed.id)
-        return False
+        return True  # the claim happened; it spent this tick's slot
     _kbw.set_workspace_path(conn, claimed.id, str(workspace))
     if claimed.workspace_kind == "worktree":
         _kbw.set_branch_name(conn, claimed.id, resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}")
@@ -2075,13 +2086,14 @@ def _dispatch_lane_task(
         infrastructure = isinstance(exc, (RestartSafeScopeUnavailable, ProfileConfigUnavailable))
         if infrastructure:
             _kb._log.warning("kanban dispatcher: spawn of %s deferred, host cannot place the worker: %s", claimed.id, exc)
+        result.spawn_failed.append((claimed.id, str(exc)))
         if _record_task_failure(
             conn, claimed.id, str(exc),
             outcome="spawn_failed", failure_limit=failure_limit, release_claim=True, end_run=True,
             infrastructure=infrastructure,
         ):
             result.auto_blocked.append(claimed.id)
-        return False
+        return True  # the claim happened; it spent this tick's slot
 
 
 def _run_reclaim_phase(
@@ -2387,9 +2399,14 @@ def _dispatch_once_locked(
         failure_limit=failure_limit, spawn_fn=spawn_fn,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
     )
-    spawned = 0
+    # One slot = one CLAIM, not one live worker: a claim writes a run row, a
+    # `claimed` event and a retry tick even when its spawn then fails, so a tick
+    # that could not spawn anything must still stop at the cap. Charging only
+    # successful spawns let one broken tick claim-and-drop the ENTIRE ready lane
+    # (5 cards at max_in_progress: 1, 2026-12-13 11:14:03).
+    slots_used = 0
     for row in ready_rows:
-        if ready_budget is not None and spawned >= ready_budget:
+        if ready_budget is not None and slots_used >= ready_budget:
             if not dry_run:
                 break
             # The budget is spent; keep naming the rest for the dry run instead
@@ -2405,14 +2422,14 @@ def _dispatch_once_locked(
             if not row_assignee:
                 continue
         if _dispatch_lane_task(conn, row, row_assignee, result, lane="ready", **lane_kwargs):
-            spawned += 1
+            slots_used += 1
 
     # A review agent (sdlc-review) approves (→ done) or requests changes
     # (→ ready/todo). Review spawns share max_spawn with ready tasks. The loop
     # checks the FULL shared ``spawn_budget`` — the reservation above caps the
     # ready lane, it grants no extra capacity here.
     for row in review_rows:
-        if spawn_budget is not None and spawned >= spawn_budget:
+        if spawn_budget is not None and slots_used >= spawn_budget:
             if not dry_run:
                 break
             _note_row_without_budget(
@@ -2424,7 +2441,7 @@ def _dispatch_once_locked(
             result.skipped_unassigned.append(row["id"])
             continue
         if _dispatch_lane_task(conn, row, row["assignee"], result, lane="review", **lane_kwargs):
-            spawned += 1
+            slots_used += 1
     return result
 
 
@@ -2826,9 +2843,20 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
         )
     except FileNotFoundError:
         log_f.close()
+        # Popen raises FileNotFoundError when argv[0] is gone. ``cwd`` is only
+        # passed when the workspace exists, so the missing path is the program:
+        # normally this process's own interpreter (sys.executable). Reporting
+        # that as "`hermes` not on PATH" sent a real incident (2026-12-13
+        # 11:14:03, an MSIX update replacing the payload under a running
+        # gateway) hunting a PATH problem that did not exist.
+        missing = cmd[0] if not os.path.exists(str(cmd[0])) else "(argv[0] exists; exec failed)"
         raise RuntimeError(
-            "`hermes` executable not found on PATH. "
-            "Install Hermes Agent or activate its venv before running the kanban dispatcher."
+            f"cannot exec the kanban worker: {missing!r} does not exist. "
+            "The dispatcher runs workers with this process's own interpreter "
+            "(sys.executable), so a payload update that removes or replaces the "
+            "files under a running gateway breaks every spawn until it restarts. "
+            "Verify `hermes --version` and a bare `bash -lc true`, then restart "
+            "the gateway (the next tick re-resolves the interpreter)."
         )
     # Intentionally NOT closing log_f: the child keeps writing after return;
     # the OS-level FD stays open in the child until it exits.

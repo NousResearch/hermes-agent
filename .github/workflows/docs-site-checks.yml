@@ -67,6 +67,10 @@ jobs:
       - name: Build the Next.js docs server
         run: just docs-build
 
+      - name: Check that translated section links name real anchors
+        working-directory: apps/docs
+        run: node --import tsx scripts/check-fragments.mjs
+
       - name: Check the bilingual search index without publishing
         working-directory: apps/docs
         run: npm run search:sync -- --dry-run

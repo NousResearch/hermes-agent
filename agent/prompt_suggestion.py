@@ -49,11 +49,9 @@ class _Backoff:
 
 PROMPT = (
     "[Composer prediction] Predict the next message the user is most likely to type into this chat, "
-    "in their own words and style (for example: running or testing what was just written, answering a "
-    "question you asked, picking an option you offered, or the next step in their task). Reply with "
-    "only that message: one short line of 2 to 12 words, no quotes, no explanation, no tools. Never "
-    "write in your own voice and never praise or thank. Reply NONE only if the conversation is clearly "
-    "finished with no plausible follow-up."
+    "in their own words and style. Reply with only that message: one short line of 2 to 12 words, "
+    "no quotes, no explanation, no tools. Never write in your own voice and never praise or thank. "
+    "Reply NONE only if the conversation is clearly finished with no plausible follow-up."
 )
 
 _LABEL = re.compile(r"^(?:suggestion|prediction|next|user|me)\s*:\s*", re.IGNORECASE)

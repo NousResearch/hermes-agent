@@ -57,7 +57,7 @@ const FullEmojiPicker: FC<{ onSelect: (emoji: string) => void }> = ({ onSelect }
         components={{
           CategoryHeader: ({ category, ...props }) => (
             <div
-              className="bg-(--ui-bg-elevated) px-1.5 pt-2 pb-1 text-[0.6875rem] text-(--ui-text-tertiary)"
+              className="bg-(--popover-surface) px-1.5 pt-2 pb-1 text-[0.6875rem] text-(--ui-text-tertiary)"
               {...props}
             >
               {category.label}

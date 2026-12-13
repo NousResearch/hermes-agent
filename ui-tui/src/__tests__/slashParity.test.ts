@@ -14,7 +14,7 @@ interface CommandRegistryLoad {
   names: string[]
 }
 
-const NATIVE_MUTATING_COMMANDS = new Set(['browser', 'busy', 'fast', 'reload-mcp', 'rollback', 'stop'])
+const NATIVE_MUTATING_COMMANDS = new Set(['browser', 'busy', 'fast', 'reload', 'rollback', 'stop'])
 
 const MUTATING_COMMANDS = [
   'bg',
@@ -30,7 +30,7 @@ const MUTATING_COMMANDS = [
   'personality',
   'queue',
   'reasoning',
-  'reload-mcp',
+  'reload',
   'retry',
   'rollback',
   'steer',

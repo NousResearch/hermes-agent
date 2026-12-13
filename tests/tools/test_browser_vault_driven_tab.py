@@ -20,7 +20,7 @@ import threading
 
 import pytest
 
-from tools.browser_supervisor import _SupervisorRegistry
+from browser.supervisor import _SupervisorRegistry
 
 _ORIGIN = "https://accounts.example"
 _TABS = [
@@ -36,6 +36,7 @@ class _FakeCDP:
     def __init__(self) -> None:
         self.attached: list[str] = []
         self.formless: set[str] = set()  # sessions whose form probe is falsy (form not rendered yet)
+        self.tabs = _TABS
         self.url = ""
         self.loop = asyncio.new_event_loop()
         ready = threading.Event()
@@ -59,7 +60,7 @@ class _FakeCDP:
             method, params = msg["method"], msg.get("params") or {}
             result: dict = {}
             if method == "Target.getTargets":
-                result = {"targetInfos": _TABS}
+                result = {"targetInfos": self.tabs}
             elif method == "Target.attachToTarget":
                 self.attached.append(params["targetId"])
                 result = {"sessionId": f"S-{params['targetId']}"}
@@ -103,6 +104,26 @@ def test_driven_tab_elsewhere_falls_back_to_the_origin_walk(supervisor):
     assert cdp.attached == ["T-stale"]
 
 
+def test_the_driven_tab_wins_across_every_saved_origin_of_the_item(supervisor):
+    """A login saved for two sites (#129715): another session's login tab on the first site must not
+    outrank the tab browser_exec drives on the second, or the password lands in the wrong tab."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from tools import browser_vault_tool
+
+    sup, cdp = supervisor
+    cdp.tabs = [{"targetId": "T-other", "type": "page", "url": "https://first.example/login"},
+                {"targetId": "T-own", "type": "page", "url": f"{_ORIGIN}/login"}]
+    sup.set_driven_target("T-own")
+    meta = SimpleNamespace(id="h", kind="login", origin="https://first.example",
+                           allowed_origins=("https://first.example", _ORIGIN))
+    with patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup):
+        page = browser_vault_tool._bound_page_origin("t", meta, "login")
+    assert (page.origin, page.session) == (_ORIGIN, "S-T-own")
+    assert cdp.attached == ["T-own"]
+
+
 @pytest.mark.platforms("linux", "macos")
 def test_harness_current_target_reads_the_daemons_attached_tab():
     """The daemon socket the harness binds for ``env`` answers ``current_tab`` with its targetId."""
@@ -139,8 +160,8 @@ def test_browser_exec_records_its_daemons_tab_on_the_vault_supervisor(tmp_path, 
     import stat
 
     import tools.browser_use_cli as bu_cli
-    from tools import browser_session as bs
-    from tools import browser_supervisor
+    from browser import session as bs
+    from browser import supervisor as browser_supervisor
 
     recorded: list = []
 
@@ -174,8 +195,8 @@ def test_a_call_the_bot_desktop_fence_refuses_leaves_the_driven_tab_alone(tmp_pa
     import stat
 
     import tools.browser_use_cli as bu_cli
-    from tools import browser_session as bs
-    from tools import browser_supervisor
+    from browser import session as bs
+    from browser import supervisor as browser_supervisor
 
     recorded: list = []
 

@@ -145,6 +145,16 @@ def _os_release(os_family: str) -> str:
     return (platform.mac_ver()[0] if os_family == "darwin" else "") or platform.release()
 
 
+_OS_NAMES = {"darwin": "macOS", "win32": "Windows", "linux": "Linux"}
+
+
+def os_label() -> str:
+    """This host's OS as a person names it, with its release (``macOS 26.1``, ``Windows 11``,
+    ``Linux 6.8.0-44-generic``): the light part of :func:`summary`, nothing else measured."""
+    os_family = host.os_family()
+    return f"{_OS_NAMES.get(os_family, platform.system() or os_family)} {_os_release(os_family)}".strip()
+
+
 @functools.cache
 def summary() -> dict:
     """This machine and account as measured. ``machine`` leaves out a key that was not measured;

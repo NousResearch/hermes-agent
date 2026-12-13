@@ -8,20 +8,31 @@ The chain rules (``chain_admit``) end an exchange long before that budget: a hum
 new chain; each bot message after it is one hop and ``max_hops`` caps them; a bot repeating the same
 text inside one chain is one hop, not a new ask; and with ``bot_replies_expect_reply`` false (the
 default) a bot answering the reply this bot delivered to it is not answered again (#137027).
+
+After a turn there fails on billing or authentication (``hold``), no bot message starts a turn in that
+conversation until a human message arrives or a turn succeeds (or, for a limit with a reset time, until it resets):
+every such turn would fail the same way (#143940).
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Deque, Dict, Hashable, Tuple
 
+from hermes_time import deadline_clock
+
+logger = logging.getLogger(__name__)
+
 __all__ = ["BotLoopGuard", "BotLoopGuardSettings", "configured_bot_user", "load_settings", "settings_from_config"]
 
 _TRUTHY = frozenset({"true", "1", "yes", "on"})
+# Turn failures no retry fixes until someone fixes the account (agent.error_classifier.FailoverReason).
+_HOLDING_FAILURE_REASONS = frozenset({"billing", "billing_unverified", "auth", "auth_permanent"})
 _FALSY = frozenset({"false", "0", "no", "off"})
 
 
@@ -108,7 +119,7 @@ class BotLoopGuard:
     def __init__(
         self,
         settings: Callable[[], BotLoopGuardSettings] = load_settings,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = deadline_clock,
     ) -> None:
         self._settings = settings
         self._clock = clock
@@ -159,7 +170,7 @@ class BotLoopGuard:
 
     def chain_admit(self, conversation: Hashable, sender: str, text: str, *, is_bot: bool) -> tuple[bool, str]:
         """Apply the chain rules to one admitted inbound message. Returns ``(allowed, state)``; state is
-        ``disabled``, ``human`` (chain reset), ``ok``, ``max_hops``, ``duplicate`` or ``reply_to_reply``."""
+        ``disabled``, ``human`` (chain reset), ``ok``, ``held``, ``max_hops``, ``duplicate`` or ``reply_to_reply``."""
         settings = self._settings()
         if not settings.enabled:
             return True, "disabled"
@@ -170,6 +181,10 @@ class BotLoopGuard:
                 self._chains.pop(conversation, None)
                 return True, "human"
             chain = self._chains.get(conversation)
+            if chain is not None and chain.held:
+                if chain.held_until is None or now < chain.held_until:
+                    return False, "held"
+                chain = None  # the limit reset: this message starts a fresh chain
             if chain is None or now - chain.updated > settings.cooldown_seconds:
                 chain = self._chains[conversation] = _Chain()
             chain.updated = now
@@ -183,6 +198,48 @@ class BotLoopGuard:
             chain.hops += 1
             chain.asks.add(ask)
             return True, "ok"
+
+    def settle_turn(self, conversation: Hashable, result) -> None:
+        """A finished turn's result (``failed`` / ``failure_reason`` / ``failure_retryable`` / ``completed``):
+        a billing or authentication failure no retry fixes holds the conversation, a completed turn
+        releases it, anything else (interrupted, deferred, other failures) leaves it alone."""
+        result = result if isinstance(result, dict) else {}
+        if not self._settings().enabled:
+            return
+        if result.get("completed") is True and not result.get("failed") and not result.get("interrupted"):
+            self.release(conversation)
+        elif result.get("failure_reason") in _HOLDING_FAILURE_REASONS and result.get("failure_retryable") is not True:
+            resets_at = result.get("failure_resets_at")
+            if not isinstance(resets_at, (int, float)) or isinstance(resets_at, bool):
+                self.hold(conversation)
+                logger.info("Bot loop guard is holding %r after a %s failure: bot messages start no turn until a "
+                            "human message arrives.", conversation, result.get("failure_reason"))
+            elif (remaining := resets_at - time.time()) > 0:
+                self.hold(conversation, seconds=remaining)
+                logger.info("Bot loop guard is holding %r for %.0fs, until its %s limit resets.",
+                            conversation, remaining, result.get("failure_reason"))
+
+    def hold(self, conversation: Hashable, *, seconds: float | None = None) -> None:
+        """A turn in ``conversation`` failed on billing or authentication: bot messages start no turn
+        there until a human message or a succeeding turn (``release``) ends the hold, or, for a limit
+        the provider says resets (``seconds``), until then. Without a reset time it never times out:
+        a retry cannot succeed until someone fixes the account."""
+        if not self._settings().enabled:
+            return
+        with self._lock:
+            now = self._clock()
+            chain = self._chains.setdefault(conversation, _Chain())
+            chain.held = True
+            chain.held_until = None if seconds is None else now + seconds
+            chain.updated = now
+
+    def release(self, conversation: Hashable) -> None:
+        """A turn in ``conversation`` succeeded, so the account works again: end any hold. A human
+        message admitted while a failing turn still ran reset the chain before that failure held it."""
+        with self._lock:
+            chain = self._chains.get(conversation)
+            if chain is not None and chain.held:
+                del self._chains[conversation]
 
     def note_reply(self, conversation: Hashable, recipient: str) -> None:
         """Record that this bot's reply to bot ``recipient`` went out. Only a delivered reply makes the
@@ -205,15 +262,19 @@ class BotLoopGuard:
             del self._events[key]
         for key in [k for k, until in self._cooldown_until.items() if until <= now]:
             del self._cooldown_until[key]
-        for key in [k for k, chain in self._chains.items() if now - chain.updated > settings.cooldown_seconds]:
+        for key in [k for k, chain in self._chains.items()
+                    if not (chain.held and (chain.held_until is None or now < chain.held_until))
+                    and now - chain.updated > settings.cooldown_seconds]:
             del self._chains[key]
 
 
 class _Chain:
     """One bot-to-bot exchange since the last human message in a conversation."""
-    __slots__ = ("asks", "hops", "replied_to", "updated")
+    __slots__ = ("asks", "held", "held_until", "hops", "replied_to", "updated")
 
     def __init__(self) -> None:
+        self.held = False
+        self.held_until: float | None = None  # guard clock (counts suspend); None = until a human or a success
         self.hops = 0
         self.asks: set[tuple[str, str]] = set()
         self.replied_to: str = ""

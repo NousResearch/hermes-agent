@@ -145,7 +145,7 @@ def test_a_secondary_whose_credentials_come_from_its_secret_scope_uses_dingtalk(
 def test_child_processes_keep_the_dingtalk_strip_set_core_had():
     """While core shipped DingTalk its manifest kept these out of every child; the row keeps them out with the
     plugin absent (same set as main: CLIENT_SECRET a secret, the rest provider env)."""
-    from tools.environments import local_env_policy as policy
+    from terminal_backends import local_env_policy as policy
     assert {n for n in policy._HERMES_PROVIDER_ENV_BLOCKLIST if n.startswith("DINGTALK_")} == {
         "DINGTALK_ALLOWED_USERS", "DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET", "DINGTALK_HOME_CHANNEL",
         "DINGTALK_HOME_CHANNEL_NAME", "DINGTALK_WEBHOOK_URL"}
@@ -165,7 +165,7 @@ def test_yuanbao_tools_stay_off_in_dingtalk_sessions():
 def test_a_restart_keeps_non_platform_left_core_secrets():
     """Only platform rows' secrets are adapter secrets (a supervised restart strips those); a service unit's
     CAMOFOX_API_KEY / HERMES_LANGFUSE_SECRET_KEY still reaches the restarted gateway."""
-    from tools.environments import local_env_policy as policy
+    from terminal_backends import local_env_policy as policy
     assert "DINGTALK_CLIENT_SECRET" in policy._ADAPTER_SECRET_ENV
     assert not {"CAMOFOX_API_KEY", "HERMES_LANGFUSE_SECRET_KEY"} & policy._ADAPTER_SECRET_ENV
 

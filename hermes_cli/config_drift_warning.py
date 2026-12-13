@@ -3,18 +3,6 @@
 from typing import Any
 
 
-def persist_and_warn_default_drift(
-    previous_version: int, latest_version: int, results: dict[str, Any], quiet: bool
-) -> None:
-    """Keep version persistence and its informational warning in the same migration step."""
-    from hermes_cli.config import _persist_migration, read_raw_config
-
-    config = read_raw_config()
-    config["_config_version"] = latest_version
-    _persist_migration(config)
-    warn_default_drift(read_raw_config(), previous_version, results, quiet)
-
-
 def warn_default_drift(
     config: dict[str, Any], previous_version: int, results: dict[str, Any], quiet: bool
 ) -> None:

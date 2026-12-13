@@ -11,26 +11,29 @@ Browser-based dashboard for managing Hermes Agent configuration, API keys, and m
 ## Development
 
 ```bash
+# Pick a session token both processes share (no page carries it)
+export HERMES_DASHBOARD_SESSION_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+
 # Start the backend API server
 cd ../
 python -m hermes_cli.main web --no-open
 
-# In another terminal, start the Vite dev server (with HMR + API proxy)
+# In another terminal (with the same HERMES_DASHBOARD_SESSION_TOKEN), start the Vite dev server
 cd web/
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
-Open the **Vite URL** printed in the terminal (usually `http://localhost:5173`). That is the live-reload UI.
+The Vite dev server prints a one-use sign-in link (`http://localhost:5173/__hermes/dev-launch#ticket=…`) to its terminal. Open it within 60 seconds: it signs that tab in (the token goes to the tab's sessionStorage, never into a page or URL) and opens the live-reload UI. Reloads keep the sign-in. The link works once; restart the dev server (`r` + Enter) for a new one. Run `pnpm run dev` in a terminal: with piped output it prints no link. Only a loopback connection can exchange the link, even when the dev server listens on every interface (`--host`): the exchange answers with the backend token over plain HTTP. The check applies to the dev server's immediate TCP peer, so do not expose the dev server through a local reverse proxy or tunnel: every request through one arrives from loopback. Give the dev server the plain token value: with a `file:<path>` value it refuses to start, because it serves files from disk and a token file under one of its directories would be readable without a ticket.
 
-`hermes dashboard` on port 9119 serves the **built** bundle from `hermes_cli/web_dist/`, not the Vite dev server — changes in `web/src/` will not appear there until you run `npm run build` and restart the dashboard (or use `web --no-open` + Vite as above).
+`hermes dashboard` on port 9119 serves the **built** bundle from `hermes_cli/web_dist/`, not the Vite dev server — changes in `web/src/` will not appear there until you run `pnpm run build` and restart the dashboard (or use `web --no-open` + Vite as above).
 
-The Vite dev server proxies `/api` requests to `http://127.0.0.1:9119` (the FastAPI backend).
+The Vite dev server proxies `/api` and `/dashboard-plugins` to `http://127.0.0.1:9119` (the FastAPI backend).
 
 ## Build
 
 ```bash
-npm run build
+pnpm run build
 ```
 
 This outputs to `../hermes_cli/web_dist/`, which the FastAPI server serves as a static SPA. The built assets are included in the Python package via `pyproject.toml` package-data.
@@ -81,20 +84,20 @@ Read before adding or editing UI styles. These rules keep the dashboard legible 
 
 ### Fonts
 
-Typography is **opt-in per surface**, not global on layout shells — the app shell and page header keep their original theme/expanded fonts; Mondwest applies only where explicitly set.
+Typography is **opt-in per surface**, not global on layout shells — the app shell and page header keep their original theme/expanded fonts; `font-mondwest` applies only where explicitly set. The class name is historical: its token renders Oswald, and the Mondwest face is no longer shipped.
 
 | Tier | Classes | Use for |
 |------|---------|---------|
 | Brand chrome | `font-mondwest text-display` (or `themedChrome`) | Sidebar nav, card section headers (`CardTitle`), Segmented filter buttons, filter panel headings |
 | Themed body | `font-mondwest normal-case` (or `themedBody`) | Card content (`Card`, `CardDescription`), session/platform rows, analytics tables — **scoped to the component** |
 | Page chrome | `font-expanded` | Page header h1 (`PageHeaderProvider`) — sentence case, not `text-display` |
-| Wordmark | `Typography` + size/tracking only | Sidebar/mobile “Hermes Agent” — mixed case, no Mondwest, no `text-display` |
+| Wordmark | `Typography` + size/tracking only | Sidebar/mobile “Hermes Agent” — mixed case, no `font-mondwest`, no `text-display` |
 | Technical | `font-mono-ui` / `font-mono` / `font-courier` | Model slugs, env keys, schedules, YAML, repo URLs |
 
 - Do **not** put `themedBody` or `themedFont` on `<main>`, `App`, or other layout wrappers — it overrides component-scoped styles.
 - **`Card`** applies `themedBody`; **`CardTitle`** uses `text-display` (uppercase chrome); **`CardDescription`** uses `themedBody`.
 - **`NouiTypography`** defaults to `font-sans` unless a font prop is passed.
-- Do **not** use raw `font-sans` or `font-display` (theme sans variable) on new dashboard UI — prefer Mondwest tiers above where brand-appropriate.
+- Do **not** use raw `font-sans` or `font-display` (theme sans variable) on new dashboard UI — prefer the `font-mondwest` tiers above where brand-appropriate.
 
 ### Color tokens
 

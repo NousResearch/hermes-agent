@@ -680,7 +680,29 @@ def _check_secondary_port_binders(plan: MigrationPlan, configs: dict[str, object
                 )
 
 
+def _check_shared_systemd_units(plan: MigrationPlan, _configs: dict[str, object]) -> None:
+    """Do not uninstall a unit another profile also claims (#169136)."""
+    from hermes_cli import gateway as gw
+
+    owners: dict[tuple[bool, Path], str] = {}
+    for profile in (plan.default, *plan.standalone_secondaries):
+        with _home_env(profile.home):
+            for kind, system in profile.services:
+                if kind != "systemd":
+                    continue
+                # Match the service entry that uninstall removes, not its symlink target.
+                unit = gw.get_systemd_unit_path(system=system)
+                key = (system, unit)
+                owner = owners.setdefault(key, profile.name)
+                if owner != profile.name:
+                    plan.blockers.append(
+                        f"Profiles '{owner}' and '{profile.name}' both resolve to systemd unit {unit}. "
+                        "Give each profile a distinct service unit before migrating."
+                    )
+
+
 _PREFLIGHT_CHECKS: tuple[Callable[[MigrationPlan, dict[str, object]], None], ...] = (
+    _check_shared_systemd_units,
     _check_duplicate_credentials,
     _check_secondary_port_binders,
 )

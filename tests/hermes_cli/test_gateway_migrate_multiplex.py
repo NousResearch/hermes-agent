@@ -144,6 +144,31 @@ def _config_flag(root: Path):
     return (raw.get("gateway") or {}).get("multiplex_profiles")
 
 
+def test_shared_systemd_unit_blocks_manual_and_update_migration(fleet, monkeypatch, capsys):
+    from hermes_cli import gateway as gw
+
+    fleet.services["default"] = ("systemd", False)
+    shared_unit = fleet.root / "hermes-gateway.service"
+    monkeypatch.setattr(
+        gw, "get_systemd_unit_path",
+        lambda system=False: fleet.root / "system" / shared_unit.name if system else (
+            fleet.root / "hermes-gateway-ops.service"
+            if _name(hermes_constants.get_hermes_home()) == "ops" else shared_unit
+        ),
+    )
+
+    plan = gm.build_migration_plan()
+    assert plan.blocked
+    assert any("hermes-gateway.service" in b and "default" in b and "coder" in b for b in plan.blockers)
+    assert not gm.apply_migration(plan)
+    assert "Migration refused" in capsys.readouterr().out
+    warning = gm.maybe_auto_migrate_after_update()
+    assert warning and "hermes-gateway.service" in warning
+    assert not fleet.ops
+    assert _config_flag(fleet.root) is None
+    assert not gm._manifest_path(fleet.root).exists()
+
+
 def test_dry_run_and_blocked_preflight_change_nothing(fleet, capsys):
     plan = gm.build_migration_plan()
     assert not plan.blocked and plan.eligible_for_migration()
@@ -702,7 +727,10 @@ def test_failed_legacy_disable_during_default_install_runs_migration_recovery(fl
     )
     new_unit = tmp_path / "user-units" / "hermes-gateway.service"
     monkeypatch.setattr(gw, "_legacy_unit_search_paths", lambda: [(False, legacy_dir)])
-    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: new_unit)
+    unit_path = gw.get_systemd_unit_path
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: new_unit
+                        if not system and _name(hermes_constants.get_hermes_home()) == "default"
+                        else unit_path(system=system))
     monkeypatch.setattr(gw, "generate_systemd_unit", lambda **kw: "[Service]\n")
     monkeypatch.setattr(gw, "_prepare_service_launcher", lambda **kw: None)
     monkeypatch.setattr(gw, "_ensure_linger_enabled", lambda: None)

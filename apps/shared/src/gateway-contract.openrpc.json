@@ -55632,6 +55632,18 @@
       ]
     },
     {
+      "name": "model_catalog.changed",
+      "summary": "A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ChangeSignalPayload"
+          }
+        }
+      ]
+    },
+    {
       "name": "notice",
       "summary": "Informational one-liner for the session (capabilities refreshed).",
       "params": [

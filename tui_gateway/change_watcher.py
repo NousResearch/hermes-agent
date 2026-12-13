@@ -698,6 +698,13 @@ def _projects_changed_payload(before: dict, after: dict) -> dict | None:
     }
 
 
+def _model_catalog_sig() -> tuple:
+    """mtime of each watched profile's cached model catalog manifest. It moves only when a fetch
+    replaces the manifest; a 304 renews the sidecar's clock and leaves the file alone."""
+    return tuple(sorted((profile, _watcher_mtime_ns(root / "cache" / "model_catalog.json"))
+                        for profile, root in _watched_profile_homes().items()))
+
+
 def _pairing_sig():
     """Per-file stat signature of every profile's pairing ledgers (legacy ``pairing/`` and
     ``platforms/pairing/``): the gateway process writes pending codes, so the files are the only
@@ -919,6 +926,8 @@ _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]]
     "projects.changed": (2.0, _projects_sig, dict, _projects_changed_payload),
     "pairing.changed": (2.0, _pairing_sig, dict),
     "skills.changed": (5.0, _skills_sig, dict, _skills_changed_payload),
+    # A stale /model open revalidates the manifest off-thread; an open picker re-reads model.options on this.
+    "model_catalog.changed": (2.0, _model_catalog_sig, dict),
     # 1s so a queued DM envelope reaches the Desktop's push-triggered drain fast.
     "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, dict),
     # An open room view re-reads its log delta + status on this; its slow poll is only the backstop.

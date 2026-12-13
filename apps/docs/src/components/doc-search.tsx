@@ -5,14 +5,25 @@ import { useI18n } from 'fumadocs-ui/contexts/i18n';
 import { useTheme } from 'fumadocs-ui/provider/base';
 import type { SharedProps } from 'fumadocs-ui/contexts/search';
 import config from '../../public/search-config.json';
+import { fumadocsSearch } from '@/lib/fumadocs-search';
 import { searchFacetFilters, transformResultUrl } from '@/lib/search';
 
+const FumadocsDialog = dynamic(() => import('./fumadocs-search-dialog'), { ssr: false });
 const SearchModal = dynamic(() => import('@docsearch/react').then((module) => module.DocSearchModal), { ssr: false });
 
 export function DocSearchDialog({ open, onOpenChange }: SharedProps) {
   const { locale = 'en' } = useI18n();
   const { resolvedTheme } = useTheme();
   if (!open) return null;
+  if (fumadocsSearch) {
+    return (
+      <FumadocsDialog
+        open={open}
+        onOpenChange={onOpenChange}
+        searchOptions={fumadocsSearch.dialog(locale === 'zh-Hans' ? locale : 'en')}
+      />
+    );
+  }
   return (
     <SearchModal
       theme={resolvedTheme === 'dark' ? 'dark' : 'light'}

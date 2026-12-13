@@ -9,8 +9,9 @@ import { parseArgs } from 'node:util';
 import { parse } from 'parse5';
 import { parse as parseYaml } from 'yaml';
 import { exportedRoutes, htmlPath, rscPath, redirectEntries, sitemapXml, redirectHtml, redirectScriptAsset } from './postbuild.mjs';
-import { LOCALES, SITE_URL, DOCS_BASE_PATH, canonicalUrl, localizedHref, publicHref, splitLocalePath } from '../src/lib/urls.ts';
+import { LOCALES, SITE_URL, DOCS_BASE_PATH, canonicalUrl, exportPath, publicHref, splitLocalePath } from '../src/lib/urls.ts';
 import { openSearchXml } from './opensearch.mjs';
+import { checkFeeds } from './validate-feeds.mjs';
 import { checkExportLinks } from './check-export-links.mjs';
 import { readDocumentMetadata, documentSlugs } from '../src/lib/content.mjs';
 
@@ -40,7 +41,7 @@ function readJson(file) {
 }
 
 /** Read a JSON artifact from out/, reporting absence/corruption once. */
-function readExportedJson(outDir, fail, relative, origin, kind = 'object') {
+function readExportedJson(outDir, fail, relative, origin) {
   const file = path.join(outDir, relative);
   if (!existsSync(file)) {
     fail(`out/${relative} is missing from the export — ${origin}`);
@@ -52,8 +53,8 @@ function readExportedJson(outDir, fail, relative, origin, kind = 'object') {
     return null;
   }
   const value = parsed.value;
-  if (!value || typeof value !== 'object' || Array.isArray(value) !== (kind === 'array')) {
-    fail(`out/${relative} must be a JSON ${kind}`);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    fail(`out/${relative} must be a JSON object`);
     return null;
   }
   return value;
@@ -121,47 +122,31 @@ function checkSourceRoutes(appDir, fail, ctx) {
   const known = new Set(ctx.routes);
   for (const [route, source] of sourceDocRoutes(appDir, 'en')) {
     if (!known.has(route)) fail(`source document ${source} has no exported page at ${route}`);
-    const zhRoute = localizedHref(route, 'zh-Hans');
+    const zhRoute = exportPath(route, 'zh-Hans');
     if (!known.has(zhRoute)) {
       fail(`English document ${source} has no zh-Hans fallback page at ${zhRoute} — every English route must exist in zh-Hans (translated or en-fallback)`);
     }
   }
   for (const [route, source] of sourceDocRoutes(appDir, 'zh-Hans')) {
-    const zhRoute = localizedHref(route, 'zh-Hans');
+    const zhRoute = exportPath(route, 'zh-Hans');
     if (!known.has(zhRoute)) fail(`source document ${source} has no exported page at ${zhRoute}`);
   }
 }
 
 function checkCatalogRoutes(appDir, fail, ctx) {
   if (!ctx.routes) return;
-  const plugins = readExportedJson(
-    path.join(appDir, 'out'), fail, 'api/plugins.json', 'extract-plugins.py generates it in prebuild', 'array',
-  );
-  ctx.plugins = plugins;
-  if (plugins === null) return;
-  for (const [index, entry] of plugins.entries()) {
-    if (!entry || typeof entry !== 'object' || typeof entry.name !== 'string' || !entry.name) {
-      fail(`out/api/plugins.json entry ${index} is missing a non-empty name`);
-    }
-  }
-  const names = plugins.map((entry) => entry?.name).filter((name) => typeof name === 'string' && name);
-  const seen = new Set();
-  for (const name of names) {
-    if (seen.has(name)) fail(`out/api/plugins.json has duplicate entries for ${name}`);
-    seen.add(name);
-  }
   const known = new Set(ctx.routes);
   for (const locale of LOCALES) {
     // The marketplace owns the catalogs: the edge 308s the hubs, plugin pages and
     // author pages there, so an exported copy would be unreachable and stale.
     for (const hub of ['plugins', 'skills']) {
-      const route = localizedHref(`/${hub}`, locale);
+      const route = exportPath(`/${hub}`, locale);
       if (known.has(route) || existsSync(htmlPath(path.join(appDir, 'out'), route))) {
         fail(`the ${locale} ${hub} hub page ${route} is exported, but the marketplace owns it`);
       }
     }
     // Any page under /plugins/ (a plugin or author page), whether Next listed it or not.
-    const prefix = `${localizedHref('/plugins', locale)}/`;
+    const prefix = `${exportPath('/plugins', locale)}/`;
     const pluginsDir = path.join(appDir, 'out', ...prefix.split('/').filter(Boolean));
     const exported = new Set([...known].filter((route) => route.startsWith(prefix)));
     if (existsSync(pluginsDir)) {
@@ -314,7 +299,7 @@ function checkHtmlAssets(appDir, fail, ctx) {
     const refs = [];
     const searchLinks = [];
     collectAssetRefs(parse(readFileSync(file, 'utf8')), refs, searchLinks);
-    const expectedSearch = publicHref(localizedHref('/opensearch.xml', splitLocalePath(route).locale));
+    const expectedSearch = publicHref(exportPath('/opensearch.xml', splitLocalePath(route).locale));
     if (!searchLinks.includes(expectedSearch)) fail(`page ${route} is missing OpenSearch autodiscovery for ${expectedSearch}`);
     // The browser's base: pages are served slashless, so `x` resolves beside the page.
     const pageBase = new URL(canonicalUrl(route)).pathname;
@@ -343,141 +328,6 @@ function checkHtmlAssets(appDir, fail, ctx) {
 }
 
 // ── JSON contracts (schemas the producers actually emit) ──────────────────────
-
-function checkSkillsJson(appDir, fail) {
-  const outDir = path.join(appDir, 'out');
-  const skills = readExportedJson(outDir, fail, 'api/skills.json', 'extract-skills.py generates it in prebuild', 'array');
-  if (skills === null) return;
-  for (const [index, skill] of skills.entries()) {
-    for (const field of ['name', 'category', 'source']) {
-      if (!skill || typeof skill !== 'object' || typeof skill[field] !== 'string' || !skill[field]) {
-        fail(`out/api/skills.json entry ${index} is missing a non-empty ${field}`);
-      }
-    }
-  }
-  const meta = readExportedJson(outDir, fail, 'api/skills-meta.json', 'extract-skills.py generates it in prebuild');
-  if (meta !== null) {
-    if (typeof meta.totalSkills !== 'number' || meta.totalSkills !== skills.length) {
-      fail(`out/api/skills-meta.json totalSkills ${meta.totalSkills} does not match the ${skills.length} entries in skills.json`);
-    }
-    const bySource = (meta.bySource && typeof meta.bySource === 'object') ? meta.bySource : {};
-    const actual = new Map();
-    for (const skill of skills) {
-      if (skill?.source) actual.set(skill.source, (actual.get(skill.source) ?? 0) + 1);
-    }
-    for (const [source, count] of Object.entries(bySource)) {
-      if (count !== (actual.get(source) ?? 0)) {
-        fail(`out/api/skills-meta.json bySource['${source}'] (${count}) does not match ${actual.get(source) ?? 0} entries in skills.json`);
-      }
-    }
-    for (const source of actual.keys()) {
-      if (!(source in bySource)) fail(`out/api/skills-meta.json bySource is missing the '${source}' source`);
-    }
-    if (typeof meta.localSkills === 'number' && typeof meta.externalSkills === 'number'
-      && meta.localSkills + meta.externalSkills !== skills.length) {
-      fail(`out/api/skills-meta.json localSkills + externalSkills (${meta.localSkills} + ${meta.externalSkills}) does not match the ${skills.length} entries in skills.json`);
-    }
-  }
-  if (skills.length === 0) {
-    const sources = countSourceSkills(path.resolve(appDir, '../..'));
-    if (sources > 0) {
-      fail(`out/api/skills.json is empty but the repository has ${sources} SKILL.md sources — extract-skills.py did not run or wrote its empty fallback`);
-    }
-  }
-  const indexFile = path.join(outDir, 'api', 'skills-index.json');
-  if (existsSync(indexFile)) {
-    const index = readJson(indexFile);
-    if (index.error) fail(`out/api/skills-index.json is not valid JSON: ${index.error}`);
-    else if (!index.value || typeof index.value !== 'object' || !Array.isArray(index.value.skills)) {
-      fail(`out/api/skills-index.json must have a 'skills' array`);
-    } else if (typeof index.value.skill_count === 'number' && index.value.skill_count !== index.value.skills.length) {
-      fail(`out/api/skills-index.json skill_count ${index.value.skill_count} does not match its ${index.value.skills.length} skills entries`);
-    }
-  }
-}
-
-function checkPluginsJson(appDir, fail, ctx) {
-  const plugins = ctx.plugins ?? [];
-  const outDir = path.join(appDir, 'out');
-  const meta = readExportedJson(outDir, fail, 'api/plugins-meta.json', 'extract-plugins.py generates it in prebuild');
-  if (meta !== null) {
-    if (typeof meta.total !== 'number' || meta.total !== plugins.length) {
-      fail(`out/api/plugins-meta.json total ${meta.total} does not match the ${plugins.length} entries in plugins.json`);
-    }
-    const byTier = (meta.byTier && typeof meta.byTier === 'object') ? meta.byTier : {};
-    for (const tier of ['official', 'verified', 'community']) {
-      const actual = plugins.filter((plugin) => plugin?.tier === tier).length;
-      if (typeof byTier[tier] !== 'number') fail(`out/api/plugins-meta.json byTier is missing the '${tier}' tier`);
-      else if (byTier[tier] !== actual) {
-        fail(`out/api/plugins-meta.json byTier['${tier}'] (${byTier[tier]}) does not match ${actual} entries in plugins.json`);
-      }
-    }
-    const byCategory = (meta.byCategory && typeof meta.byCategory === 'object') ? meta.byCategory : {};
-    for (const [category, count] of Object.entries(byCategory)) {
-      const actual = plugins.filter((plugin) => plugin?.category === category).length;
-      if (count !== actual) {
-        fail(`out/api/plugins-meta.json byCategory['${category}'] (${count}) does not match ${actual} entries in plugins.json`);
-      }
-    }
-  }
-  const raw = readExportedJson(outDir, fail, 'api/plugin-catalog.json', 'extract-plugins.py generates it in prebuild');
-  if (raw !== null) {
-    if (!Array.isArray(raw.entries) || !Array.isArray(raw.removed)) {
-      fail(`out/api/plugin-catalog.json must have 'entries' and 'removed' arrays`);
-    } else {
-      const names = new Set(raw.entries.map((entry) => entry?.name));
-      for (const plugin of plugins) {
-        if (!names.has(plugin?.name)) fail(`out/api/plugin-catalog.json is missing the raw catalog entry for '${plugin.name}'`);
-      }
-      if (meta && typeof meta === 'object' && typeof meta.removedCount === 'number' && meta.removedCount !== raw.removed.length) {
-        fail(`out/api/plugins-meta.json removedCount ${meta.removedCount} does not match the ${raw.removed.length} removed entries in plugin-catalog.json`);
-      }
-    }
-  }
-  if (ctx.plugins && plugins.length === 0) {
-    const valid = countValidCatalogEntries(path.resolve(appDir, '../..'));
-    if (valid > 0) {
-      fail(`out/api/plugins.json is empty but plugin-catalog/ has ${valid} valid entries — extract-plugins.py did not run or wrote its empty fallback`);
-    }
-  }
-}
-
-function checkBlueprintsJson(appDir, fail) {
-  const blueprints = readExportedJson(
-    path.join(appDir, 'out'), fail, 'api/automation-blueprints-index.json', 'extract-automation-blueprints.py generates it in prebuild', 'array',
-  );
-  if (blueprints === null) return;
-  for (const [index, entry] of blueprints.entries()) {
-    for (const field of ['key', 'title']) {
-      if (!entry || typeof entry !== 'object' || typeof entry[field] !== 'string' || !entry[field]) {
-        fail(`out/api/automation-blueprints-index.json entry ${index} is missing a non-empty ${field}`);
-      }
-    }
-  }
-}
-
-function checkModelCatalogJson(appDir, fail) {
-  const catalog = readExportedJson(
-    path.join(appDir, 'out'), fail, 'api/model-catalog.json', 'it is committed in apps/docs/public',
-  );
-  if (catalog === null) return;
-  const providers = catalog.providers;
-  if (!providers || typeof providers !== 'object' || Array.isArray(providers) || Object.keys(providers).length === 0) {
-    fail('out/api/model-catalog.json has no providers — the committed model catalog is missing or gutted');
-    return;
-  }
-  for (const [provider, data] of Object.entries(providers)) {
-    if (!data || typeof data !== 'object' || !Array.isArray(data.models)) {
-      fail(`out/api/model-catalog.json provider '${provider}' must have a models array`);
-      continue;
-    }
-    for (const [index, model] of data.models.entries()) {
-      if (!model || typeof model !== 'object' || typeof model.id !== 'string' || !model.id) {
-        fail(`out/api/model-catalog.json provider '${provider}' model ${index} is missing a non-empty id`);
-      }
-    }
-  }
-}
 
 function checkOauthMetadata(appDir, fail) {
   const metadata = readExportedJson(
@@ -523,9 +373,9 @@ function checkSearchConfig(appDir, fail) {
 
 function checkOpenSearch(appDir, fail, ctx) {
   for (const locale of LOCALES) {
-    const route = localizedHref('/search', locale);
+    const route = exportPath('/search', locale);
     if (ctx.routes && !ctx.routes.includes(route)) fail(`full search page ${route} is missing from the export`);
-    const relative = localizedHref('/opensearch.xml', locale).slice(1);
+    const relative = exportPath('/opensearch.xml', locale).slice(1);
     const file = path.join(appDir, 'out', relative);
     if (!isNonempty(file)) fail(`out/${relative} is missing or empty`);
     else if (readFileSync(file, 'utf8') !== openSearchXml(locale)) fail(`out/${relative} does not match its OpenSearch recipe`);
@@ -536,7 +386,7 @@ function checkOpenSearch(appDir, fail, ctx) {
 function checkLlmsFiles(appDir, fail) {
   for (const name of ['llms.txt', 'llms-full.txt']) {
     if (!isNonempty(path.join(appDir, 'out', name))) {
-      fail(`out/${name} is missing or empty — generate-llms-txt.py did not run (prebuild generates it)`);
+      fail(`out/${name} is missing or empty — generate-llms-txt.py did not run`);
     }
   }
 }
@@ -583,10 +433,10 @@ const CHECKS = [
   checkLocalizedArtifacts,
   checkHtmlAssets,
   checkExportLinks,
-  checkSkillsJson,
-  checkPluginsJson,
-  checkBlueprintsJson,
-  checkModelCatalogJson,
+  (appDir, fail) => checkFeeds(path.join(appDir, 'out/api'), fail, {
+    allowEmptySkills: () => countSourceSkills(path.resolve(appDir, '../..')) === 0,
+    allowEmptyPlugins: () => countValidCatalogEntries(path.resolve(appDir, '../..')) === 0,
+  }),
   checkOauthMetadata,
   checkSearchConfig,
   checkOpenSearch,

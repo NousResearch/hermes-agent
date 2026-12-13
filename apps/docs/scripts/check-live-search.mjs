@@ -8,7 +8,8 @@
 // the site is actually serving, queries Algolia with the site's Origin, opens
 // the top hits, and then drives the real search modal in a headless browser.
 //
-// Usage: node apps/docs/scripts/check-live-search.mjs [--no-browser]
+// Usage: node apps/docs/scripts/check-live-search.mjs [--no-browser | --fumadocs]
+//   --fumadocs checks the browser's index and locale instead of the crawler config.
 //   DOCS_URL       site to probe (default https://hermesagent.com/docs)
 //   PLAYWRIGHT_DIR directory holding node_modules/playwright (browser check)
 // Exit 0 = search works; exit 1 = broken. Reasons go to stderr and, in
@@ -19,6 +20,8 @@ import { appendFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
+import { FUMADOCS_INDEX } from '../src/lib/search.ts';
+import { splitLocalePath } from '../src/lib/urls.ts';
 import { QUERIES, UA, checkAlgolia, checkHitPagesOpen, readDeployedConfig } from './live-search-probe.mjs';
 
 const DOCS_URL = (process.env.DOCS_URL || 'https://hermesagent.com/docs').replace(/\/$/, '');
@@ -34,12 +37,50 @@ const fail = (msg) => {
 };
 const ok = (msg) => console.log(`ok   ${msg}`);
 
+async function checkFumadocs(page) {
+  for (const [locale, prefix, query] of [['en', '', 'install'], ['zh-Hans', '/zh-Hans', '安装']]) {
+    const searches = [];
+    const observe = (response) => {
+      if (!response.ok() || response.request().method() !== 'POST'
+        || !new URL(response.url()).pathname.endsWith('/indexes/*/queries')) return;
+      searches.push(...response.request().postDataJSON().requests);
+    };
+    const verifySearch = (surface) => {
+      if (!searches.some((r) => r.indexName === FUMADOCS_INDEX && r.query === query && r.facetFilters?.includes(`tag:${locale}`))) {
+        throw new Error(`${locale} ${surface} did not query the localized Fumadocs index`);
+      }
+      searches.length = 0;
+    };
+    page.on('response', observe);
+    await page.goto(`${DOCS_URL}${prefix}/search?q=${encodeURIComponent(query)}`);
+    const form = page.locator('form[data-search-provider="fumadocs"]');
+    if (await form.getByRole('searchbox').inputValue() !== query) throw new Error(`Missing ${locale} query`);
+    const link = form.locator('..').locator('ul > li > a[href*="#"]').first();
+    const target = new URL(await link.getAttribute('href'), DOCS_URL);
+    verifySearch('page');
+    if (target.origin !== new URL(DOCS_URL).origin || splitLocalePath(target.pathname).locale !== locale) {
+      throw new Error(`Invalid ${locale} result link`);
+    }
+    await page.locator('[data-search-full]:visible, [data-search]:visible').first().click();
+    await page.getByRole('dialog').getByRole('combobox').fill(query);
+    await page.getByRole('dialog').getByRole('option').first().waitFor();
+    verifySearch('modal');
+    page.off('response', observe);
+    await page.keyboard.press('Escape');
+    await link.click();
+    await page.waitForURL(target.href);
+    await page.waitForFunction((id) => document.getElementById(id), decodeURIComponent(target.hash.slice(1)));
+    ok(`browser: ${locale} Fumadocs page, section target and modal for "${query}"`);
+  }
+}
+
 async function checkBrowser() {
   const require = createRequire(path.join(process.env.PLAYWRIGHT_DIR || process.cwd(), 'noop.js'));
   const { chromium } = require('playwright');
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ userAgent: UA });
+    if (process.argv.includes('--fumadocs')) return await checkFumadocs(page);
     const algoliaErrors = [];
     page.on('response', (r) => {
       if (r.url().includes('algolia') && r.status() >= 400) algoliaErrors.push(`${r.status()} ${r.url().split('?')[0]}`);
@@ -106,6 +147,10 @@ async function checkBrowser() {
 }
 
 async function probe() {
+  if (process.argv.includes('--fumadocs')) {
+    if (process.argv.includes('--no-browser')) throw new Error('Fumadocs checks require a browser');
+    return checkBrowser();
+  }
   const found = await readDeployedConfig(DOCS_URL);
   if (found.error) {
     fail(found.error);

@@ -1,7 +1,9 @@
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { defineConfig, defineDocs } from 'fumadocs-mdx/config';
 import { pageSchema } from 'fumadocs-core/source/schema';
 import { remarkDirectiveAdmonition, remarkHeading, remarkMdxMermaid, remarkStructure } from 'fumadocs-core/mdx-plugins';
+import { remarkLLMs, type LLMsOptions } from 'fumadocs-core/mdx-plugins/remark-llms';
 import remarkDirective from 'remark-directive';
 import rehypeRaw from 'rehype-raw';
 import type { Pluggable } from 'unified';
@@ -10,6 +12,7 @@ import { readDocumentMetadata } from './src/lib/content.mjs';
 import { remarkAdmonitionLabels } from './src/remark/admonition-labels.mjs';
 import { remarkCodeLanguages, remarkDocumentLinks } from './src/remark/docs.mjs';
 import { remarkPreserveDirectives } from './src/remark/preserve-directives.mjs';
+import { remarkMarkdownSource } from './src/lib/markdown-source.ts';
 import { rehypeFenceMeta } from './src/rehype/fence-meta.mjs';
 
 const contentDir = path.resolve('content');
@@ -31,6 +34,15 @@ const directiveHandling: Pluggable[] = [
   remarkPreserveDirectives,
 ];
 
+const markdownOptions: LLMsOptions = {
+  headingIds: false,
+  filterElement(node) {
+    if (node.type === 'mdxFlowExpression' || node.type === 'mdxTextExpression') return false;
+    if (node.type === 'mdxJsxFlowElement' && node.name === 'div') return 'children-only';
+    return true;
+  },
+};
+
 function isPlugin(entry: Pluggable, plugin: unknown) {
   return Array.isArray(entry) ? entry[0] === plugin : entry === plugin;
 }
@@ -41,7 +53,11 @@ function isPlugin(entry: Pluggable, plugin: unknown) {
  * iron-proxy `...bind-host:9090...` heading break). The other custom
  * plugins keep their default position before remarkStructure. */
 function remarkChain(preset: Pluggable[]): Pluggable[] {
-  const body: Pluggable[] = [remarkMdxMermaid, remarkCodeLanguages, [remarkDocumentLinks, { contentDir }]];
+  const body: Pluggable[] = [
+    remarkMdxMermaid, remarkCodeLanguages, [remarkDocumentLinks, { contentDir }],
+    // Keep the renderer with replaceSource: externalized fumadocs-mdx has its own stringifier state.
+    remarkMarkdownSource, [remarkLLMs, markdownOptions],
+  ];
   const headAt = preset.findIndex((entry) => isPlugin(entry, remarkHeading));
   if (headAt === -1) return [...directiveHandling, ...body, ...preset];
   const withDirectives = [...preset.slice(0, headAt), ...directiveHandling, ...preset.slice(headAt)];
@@ -51,13 +67,32 @@ function remarkChain(preset: Pluggable[]): Pluggable[] {
     : [...withDirectives.slice(0, structureAt), ...body, ...withDirectives.slice(structureAt)];
 }
 
+// Dynamic MDX compiles on the server, where Git is unavailable. Store dates in the build's page index.
+function documentDates() {
+  const result = spawnSync('git', ['-c', 'core.quotepath=off', 'log', '--relative', '--format=@%aI', '--name-only', '--', 'content'], {
+    encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
+  });
+  const dates = new Map<string, string>();
+  if (result.status !== 0) return dates;
+  let date = '';
+  for (const line of result.stdout.split('\n')) {
+    if (line.startsWith('@')) date = line.slice(1);
+    else if (line && date && !dates.has(line)) dates.set(line, date);
+  }
+  return dates;
+}
+
+let dates: ReturnType<typeof documentDates> | undefined;
+
 export const docs = defineDocs({
   dir: 'content',
   docs: {
     dynamic: true,
     schema: ({ path: file }) => {
       const metadata = readDocumentMetadata(file);
+      const modified = (dates ??= documentDates()).get(path.relative(process.cwd(), file).split(path.sep).join('/'));
       return pageSchema.extend({
+        gitDate: z.string().optional().transform(() => modified ?? null),
         title: z.string().default(metadata.title),
         seo_title: z.string().optional(),
         description: z.string().optional().transform((value) => value?.trim() || metadata.description),

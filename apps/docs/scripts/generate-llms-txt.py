@@ -31,8 +31,8 @@ The `/docs/` prefix is not a mistake — the Next app is exported with
 `/llms.txt` root will miss these. Document the canonical URLs in the docs
 index and in the repo README.
 
-Called from `apps/docs/scripts/prebuild.mjs` on every `npm run start` /
-`npm run build` so the output stays in sync with the docs tree.
+Only the pinned Pages renderer needs static copies. The Next.js server uses
+the Fumadocs source for both routes.
 """
 
 from __future__ import annotations

@@ -39,6 +39,7 @@ export interface AlgoliaSearchResult {
   query: string;
 }
 
+export const FUMADOCS_INDEX = 'hermes-docs-fumadocs-v1';
 export const SEARCH_HITS_PER_PAGE = 20;
 export const HIGHLIGHT_PRE_TAG = '<mark>';
 export const HIGHLIGHT_POST_TAG = '</mark>';

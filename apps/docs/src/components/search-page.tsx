@@ -9,8 +9,8 @@ import {
   resultBreadcrumb,
   resultTitle,
   transformResultUrl,
-  type SearchHit,
 } from '@/lib/search';
+import { fumadocsSearch } from '@/lib/fumadocs-search';
 import { splitLocalePath, type Locale } from '@/lib/urls';
 
 interface SearchCopy {
@@ -55,6 +55,16 @@ const COPY: Record<Locale, SearchCopy> = {
 
 type Status = 'idle' | 'loading' | 'error' | 'done';
 
+async function searchPage(query: string, locale: Locale, signal: AbortSignal, page = 0) {
+  if (fumadocsSearch) return fumadocsSearch.page(query, locale, page);
+  const result = await algoliaSearch(config, query, locale, { page, signal });
+  const hits = result.hits.flatMap((hit) => {
+    const href = transformResultUrl(hit.url);
+    return href ? [{ id: hit.objectID ?? hit.url, href, title: resultTitle(hit), breadcrumb: resultBreadcrumb(hit) }] : [];
+  });
+  return { ...result, hits };
+}
+
 /** Where a hit lives in the docs, for a muted URL line under each result. */
 function resultPath(url: string): string {
   return splitLocalePath(url).path;
@@ -69,7 +79,7 @@ export function SearchPage({ locale }: { locale: Locale }) {
 
   const [inputValue, setInputValue] = useState(qParam);
   const [status, setStatus] = useState<Status>(qParam ? 'loading' : 'idle');
-  const [hits, setHits] = useState<SearchHit[]>([]);
+  const [hits, setHits] = useState<Awaited<ReturnType<typeof searchPage>>['hits']>([]);
   const [nbHits, setNbHits] = useState(0);
   const [page, setPage] = useState(0);
   const [nbPages, setNbPages] = useState(1);
@@ -116,7 +126,7 @@ export function SearchPage({ locale }: { locale: Locale }) {
     }
     const controller = new AbortController();
     setStatus('loading');
-    algoliaSearch(config, query, locale, { signal: controller.signal })
+    searchPage(query, locale, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
         setHits(result.hits);
@@ -145,7 +155,7 @@ export function SearchPage({ locale }: { locale: Locale }) {
     setAppending(true);
     setAppendError(false);
     try {
-      const result = await algoliaSearch(config, query, locale, { page: nextPage, signal: controller.signal });
+      const result = await searchPage(query, locale, controller.signal, nextPage);
       if (controller.signal.aborted) return;
       setHits((current) => [...current, ...result.hits]);
       setPage(result.page);
@@ -171,7 +181,7 @@ export function SearchPage({ locale }: { locale: Locale }) {
 
   return (
     <div className="mt-6">
-      <form onSubmit={submit} role="search">
+      <form onSubmit={submit} role="search" data-search-provider={fumadocsSearch ? 'fumadocs' : 'docsearch'}>
         <div className="flex flex-col gap-2 sm:flex-row">
           <label htmlFor="docs-search-input" className="sr-only">
             {copy.label}
@@ -216,13 +226,9 @@ export function SearchPage({ locale }: { locale: Locale }) {
 
       {hits.length > 0 && (
         <ul className={`mt-4 space-y-2 ${status === 'loading' ? 'opacity-60' : ''}`}>
-          {hits.map((hit) => {
-            const href = transformResultUrl(hit.url);
-            if (href === null) return null;
-            const title = resultTitle(hit);
-            const breadcrumb = resultBreadcrumb(hit);
+          {hits.map(({ id, href, title, breadcrumb }) => {
             return (
-              <li key={hit.objectID ?? hit.url}>
+              <li key={id}>
                 <a
                   href={href}
                   className="block rounded-lg border border-fd-border p-4 transition-colors hover:bg-fd-accent hover:transition-none"

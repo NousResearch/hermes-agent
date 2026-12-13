@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { canonicalUrl, localizedHref, publicHref, splitLocalePath, LOCALES } from '../src/lib/urls.ts';
+import { canonicalUrl, exportPath, publicHref, splitLocalePath, LOCALES } from '../src/lib/urls.ts';
 import { writeOpenSearch } from './opensearch.mjs';
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -110,7 +110,7 @@ const redirectScript = `(() => {
 export function redirectEntries(routes) {
   const known = new Set(routes);
   return LOCALES.flatMap((locale) => Object.entries(LEGACY_REDIRECTS).map(([from, to]) => {
-    const entry = { from: localizedHref(from, locale), to: localizedHref(to, locale), locale };
+    const entry = { from: exportPath(from, locale), to: exportPath(to, locale), locale };
     if (!known.has(entry.to)) throw new Error(`Missing legacy redirect target: ${entry.to}`);
     if (known.has(entry.from)) throw new Error(`Legacy redirect would replace a page: ${entry.from}`);
     return entry;
@@ -158,7 +158,7 @@ export function sitemapXml(routes) {
   const listed = routes.filter((route) => !SITEMAP_EXCLUDED_PATHS.has(splitLocalePath(route).path));
   const entries = listed.map((route) => {
     const { path: logicalPath } = splitLocalePath(route);
-    const alternates = LOCALES.map((locale) => [locale, localizedHref(logicalPath, locale)])
+    const alternates = LOCALES.map((locale) => [locale, exportPath(logicalPath, locale)])
       .filter(([, href]) => knownRoutes.has(href))
       .map(([locale, href]) => `    <xhtml:link rel="alternate" hreflang="${locale}" href="${escapeMarkup(canonicalUrl(href))}"/>`);
     const defaultRoute = knownRoutes.has(logicalPath) ? logicalPath : route;

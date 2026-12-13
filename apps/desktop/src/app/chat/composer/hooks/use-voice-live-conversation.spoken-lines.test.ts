@@ -11,6 +11,8 @@ import type { LiveTranscriptFragment, VoiceLiveHandlers } from '@/lib/voice-live
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 
 const transport = vi.hoisted(() => ({
+  /** The transport's window: every fragment as it arrives (empty unless a test fills it). */
+  context: [] as LiveTranscriptFragment[],
   handlers: [] as VoiceLiveHandlers[],
   sessions: [] as { speak: ReturnType<typeof vi.fn> }[]
 }))
@@ -31,7 +33,7 @@ vi.mock('@/lib/voice-live', async importOriginal => {
       speak = vi.fn()
       think = vi.fn()
       wrapUp = vi.fn()
-      contextWindow = () => []
+      contextWindow = () => transport.context
 
       constructor(handlers: VoiceLiveHandlers) {
         transport.handlers.push(handlers)
@@ -63,6 +65,7 @@ const heard = (text: string, utterance: number, startMs: number): LiveTranscript
 })
 
 beforeEach(() => {
+  transport.context = []
   transport.handlers.length = 0
   transport.sessions.length = 0
   vi.useFakeTimers()
@@ -336,6 +339,35 @@ describe('live voice spoken lines', () => {
     expect(show.mock.calls).toEqual([
       ['Perfect, Sunday it is. Thanks!', 'user'],
       ["You're welcome, enjoy the hike!"]
+    ])
+  })
+})
+
+describe('Words filed as "You said" are the voice\'s', () => {
+  it('live repro: an exchange the captions filed never opens the next request', async () => {
+    const lines: string[] = []
+    const { handlers, onSubmit, wait } = await liveCall(() => text => lines.push(text))
+    // GPT-Live's transcript: no question mark, and an answer too short to read as a full sentence.
+    const asked = heard("What's the tallest mountain in Japan", 1, 0)
+    const answer = said('Mount Fuji.', { endMs: 2_000, startMs: 1_500 })
+    const weather = heard('Nice. Can you look up the weather at Mount Fuji right now', 2, 7_000)
+
+    transport.context = [asked, answer]
+    act(() => handlers.onTranscript?.(asked))
+    act(() => handlers.onTranscript?.(answer))
+    await wait(5_000)
+
+    expect(lines).toEqual(["What's the tallest mountain in Japan", 'Mount Fuji.'])
+
+    transport.context = [asked, answer, weather]
+    act(() => handlers.onTranscript?.(weather))
+    act(() => {
+      handlers.onDelegation('d1', [asked, answer, weather])
+    })
+    await wait(3_000)
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual([
+      'Nice. Can you look up the weather at Mount Fuji right now'
     ])
   })
 })

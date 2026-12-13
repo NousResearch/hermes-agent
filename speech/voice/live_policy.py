@@ -114,8 +114,8 @@ def voice_live_turn_note(context: str = "") -> str:
 # The engine modules render them as Gemini functionDeclarations or OpenAI-style functions.
 LIVE_TOOLS: tuple[tuple[str, str, dict[str, str]], ...] = (
     ("ask_hermes",
-     "Hand a request to Hermes, the full agent: anything needing tools, the user's files, accounts, "
-     "apps or memory, or current information. Returns at once; Hermes works in the background.",
+     "Hand the user's question or request to Hermes, the full agent with tools, the user's files, "
+     "accounts, apps and memory, which answers it. Returns at once; Hermes works in the background.",
      {"request": "The user's whole request restated completely: every name, number, constraint "
                  "and correction they gave, not just their last words."}),
     ("steer_hermes",

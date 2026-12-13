@@ -101,13 +101,12 @@ describe('delegationPrompt: request boundaries', () => {
     }
   })
 
-  // GPT-Live's input transcript ends a spoken question with no question mark, and the voice's
-  // answer to small talk is often a name ("Mount Fuji.", "Canberra."): live takes voc7 and ack1-04
-  // handed Hermes every exchange the voice had already answered, shown again in its prompt row.
-  it('live repro: a question GPT-Live transcribed without "?" and answered in a word is not this request', () => {
+  // GPT-Live's input transcript ends a spoken question with no question mark: live takes voc7 and
+  // ack1-04 handed Hermes every exchange the voice had already answered, shown again in its row.
+  it('live repro: a question GPT-Live transcribed without "?" and answered in full is not this request', () => {
     const { prompt } = delegationPrompt([
       user("Hey, quick question. What's the tallest mountain in Japan", 0),
-      voice('Mount Fuji.', 200),
+      voice('Mount Fuji, at 3,776 meters.', 200),
       user('Nice. Can you look up the weather at Mount Fuji right now', 400),
       voice("I'll check the weather at Mount Fuji.", 600)
     ])
@@ -115,12 +114,11 @@ describe('delegationPrompt: request boundaries', () => {
     expect(prompt).toBe('Nice. Can you look up the weather at Mount Fuji right now')
   })
 
-  it('every answered small-talk exchange of a long chat stays out of the next request', () => {
+  it('every answered small-talk exchange of a chat stays out of the next request', () => {
     const CHAT: [string, string][] = [
-      ["Hi. Quick one to start. What's the capital of Australia", 'Canberra.'],
-      ['What about Brazil', 'Brasília.'],
+      ["Hi. Quick one to start. What's the capital of Australia", 'The capital of Australia is Canberra.'],
       ['And about how long does it take to climb it', 'About six hours up and three or four down.'],
-      ['Cool. Remind me, what was the height you said, in meters', '3,776 meters.'],
+      ['Cool. Remind me, what was the height you said, in meters', 'It is 3,776 meters tall.'],
       ['Is that climb okay for a beginner in summer', 'Yes, with care: go slowly on the Yoshida Trail.']
     ]
 
@@ -129,6 +127,14 @@ describe('delegationPrompt: request boundaries', () => {
       const { prompt } = delegationPrompt([user(question, 0), voice(answer, 200), user(ask, 400)])
 
       expect(prompt, `${question} / ${answer}`).toBe(ask)
+    }
+  })
+
+  it('Greptile: a request phrased as a question keeps its halves across any listening reply', () => {
+    for (const reply of ["I'm all ears.", "Sure, I'm all ears, go ahead.", 'Go on.', 'Mm-hmm, I am listening now.']) {
+      const context = [user('Can you find a restaurant', 0), voice(reply, 200), user('near the office', 400)]
+
+      expect(delegationPrompt(context).prompt, reply).toBe('Can you find a restaurant near the office')
     }
   })
 

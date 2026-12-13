@@ -282,24 +282,16 @@ describe('GPT-Live delegation → Hermes turn', () => {
     expect(prompt).toBe('Yes, first prep the A2P call then build the dashboard and refresh UAT.')
   })
 
-  it("a listening reply never cuts the user's words: an earlier delegation or the voice's answer bounds a request", () => {
-    const asked = { endMs: 1000, speaker: 'user' as const, startMs: 0, text: 'Can you find dinner' }
+  it("a voice reply never cuts the user's words: only an earlier delegation bounds a request", () => {
+    const asked = { endMs: 1000, speaker: 'user' as const, startMs: 0, text: 'What time is it?' }
     const context = [
       asked,
-      { endMs: 1500, speaker: 'assistant' as const, startMs: 1000, text: 'Go on.' },
-      { endMs: 2500, speaker: 'user' as const, startMs: 1500, text: 'somewhere nearby' }
-    ]
-
-    expect(delegationPrompt(context).prompt).toBe('Can you find dinner somewhere nearby')
-    expect(delegationPrompt(context, asked).prompt).toBe('somewhere nearby')
-
-    const answered = [
-      { endMs: 1000, speaker: 'user' as const, startMs: 0, text: 'What day is it' },
-      { endMs: 1500, speaker: 'assistant' as const, startMs: 1000, text: 'Saturday.' },
+      { endMs: 1500, speaker: 'assistant' as const, startMs: 1000, text: 'Nine PM.' },
       { endMs: 2500, speaker: 'user' as const, startMs: 1500, text: 'Find dinner nearby' }
     ]
 
-    expect(delegationPrompt(answered).prompt).toBe('Find dinner nearby')
+    expect(delegationPrompt(context).prompt).toBe('What time is it? Find dinner nearby')
+    expect(delegationPrompt(context, asked).prompt).toBe('Find dinner nearby')
   })
 
   it('splits a long reply into vendor-sized commentary appends on sentence boundaries', () => {

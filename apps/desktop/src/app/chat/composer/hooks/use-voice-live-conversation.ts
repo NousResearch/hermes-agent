@@ -247,6 +247,18 @@ export function useVoiceLiveConversation({
     () =>
       new LiveVoiceCaptions({
         begin: () => latest.current.beginSpokenLine?.() ?? null,
+        // Words shown as "You said" were the voice's to answer: like a hand-off, they are taken.
+        filedHeard: endMs => {
+          const window = sessionRef.current?.contextWindow() ?? []
+          const from = delegatedThroughRef.current ? window.indexOf(delegatedThroughRef.current) : -1
+          const filed = window.findLast(
+            (fragment, index) => index > from && fragment.speaker === 'user' && fragment.endMs <= endMs
+          )
+
+          if (filed) {
+            delegatedThroughRef.current = filed
+          }
+        },
         isSpeaking: () => speakingRef.current
       })
   )

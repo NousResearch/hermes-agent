@@ -230,11 +230,37 @@ def _is_single_query_approval_context() -> bool:
     return is_truthy_value(_session_env("HERMES_SINGLE_QUERY_SESSION"))
 
 
+def has_human_approver() -> bool:
+    """True if there is at least one subscriber with the 'session:approve' capability.
+    This is the authoritative check for whether a human can respond to approvals."""
+    try:
+        from gateway.session_ingress import viewer_turn
+    except ImportError:
+        return False
+    live = viewer_turn.get()
+    if live is None:
+        return False
+    with live.event_stream.lock:
+        return any("session:approve" in member.capabilities 
+                   for member in live.subscribers.values())
+
+
 def _no_user_can_answer() -> bool:
-    """True in single-query (-q), cron and unattended-platform sessions. `hermes chat -q` still registers the
-    CLI panel callback, so a prompt that only checks for a callback would wait the full timeout for nobody."""
-    return (_is_single_query_approval_context() or _is_cron_approval_context()
-            or _is_unattended_platform_approval_context())
+    """True when no human can answer an approval.
+    
+    Includes:
+    - Single-query (-q)
+    - Cron
+    - Unattended platforms (webhook, api_server, etc.)
+    - Sessions without any subscriber holding 'session:approve' capability
+      (covers headless profiles like reviewer, orchestrator, deployer, etc.)
+    """
+    if (_is_single_query_approval_context() or 
+        _is_cron_approval_context() or 
+        _is_unattended_platform_approval_context()):
+        return True
+    
+    return not has_human_approver()
 
 
 def _is_gateway_approval_context() -> bool:

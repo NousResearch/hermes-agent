@@ -257,7 +257,9 @@ describe('portal composer live dictation transcript (HADESK-621)', () => {
 
     // The draft keeps the editor it was typed in — never a second copy inside the pane.
     expect(editor!.textContent).toBe('Hi, can you summarize')
-    await waitFor(() => expect(container.querySelector('.portal-composer-body')!.hasAttribute('data-empty')).toBe(false))
+    await waitFor(() =>
+      expect(container.querySelector('.portal-composer-body')!.hasAttribute('data-empty')).toBe(false)
+    )
     expect(editor!.compareDocumentPosition(pane!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(pane!.textContent).toBe('three?')
     // Directly above the strip, inside the same card.
@@ -300,15 +302,11 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
     expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy()
 
     fireEvent.compositionStart(editor!)
-    await waitFor(() =>
-      expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull()
-    )
+    await waitFor(() => expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull())
 
     // Composition ended with nothing committed: the headline may return.
     fireEvent.compositionEnd(editor!)
-    await waitFor(() =>
-      expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy()
-    )
+    await waitFor(() => expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy())
   })
 
   it('keeps the headline hidden when the composition commits text', async () => {
@@ -317,15 +315,11 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
 
     fireEvent.compositionStart(editor!)
     editor!.textContent = 'こんにちは'
-    await waitFor(() =>
-      expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull()
-    )
+    await waitFor(() => expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull())
 
     // The preedit became real draft text; the field is no longer empty.
     fireEvent.compositionEnd(editor!)
-    await waitFor(() =>
-      expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull()
-    )
+    await waitFor(() => expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull())
     expect(editor!.textContent).toBe('こんにちは')
   })
 
@@ -367,15 +361,11 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
     const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
 
     fireEvent.compositionStart(editor!)
-    await waitFor(() =>
-      expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull()
-    )
+    await waitFor(() => expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull())
 
     // compositionend was missed; Chromium stamps isComposing=false on the next key.
     fireEvent.keyDown(editor!, { isComposing: false, key: 'a' })
-    await waitFor(() =>
-      expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy()
-    )
+    await waitFor(() => expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy())
   })
 
   it('clears a stuck composing state when the session switches', async () => {
@@ -383,14 +373,10 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
     const view = render(<Harness sessionId="rt-ime-before" />)
 
     fireEvent.compositionStart(view.container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")!)
-    await waitFor(() =>
-      expect(view.container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull()
-    )
+    await waitFor(() => expect(view.container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull())
 
     view.rerender(<Harness sessionId="rt-ime-after" />)
-    await waitFor(() =>
-      expect(view.container.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy()
-    )
+    await waitFor(() => expect(view.container.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy())
   })
 
   it('clears a stuck composing state when the editor becomes disabled', async () => {
@@ -399,14 +385,10 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
     const view = render(<Harness sessionId="rt-ime-disabled" />)
 
     fireEvent.compositionStart(view.container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")!)
-    await waitFor(() =>
-      expect(view.container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull()
-    )
+    await waitFor(() => expect(view.container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull())
 
     view.rerender(<Harness disabled />)
-    await waitFor(() =>
-      expect(view.container.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy()
-    )
+    await waitFor(() => expect(view.container.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy())
   })
 })
 
@@ -440,7 +422,9 @@ describe('status drawer sibling order the drawer relations read', () => {
     $shellChoice.set(portal)
     const { container } = render(<Harness />)
 
-    expect(container.querySelector("[data-slot='composer-dock'] > .status-drawer ~ [data-slot='composer-root']")).toBeTruthy()
+    expect(
+      container.querySelector("[data-slot='composer-dock'] > .status-drawer ~ [data-slot='composer-root']")
+    ).toBeTruthy()
     expect(container.querySelector(".status-drawer-toggle ~ [data-slot='composer-surface']")).toBeTruthy()
   })
 

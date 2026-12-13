@@ -110,11 +110,20 @@ export function repoStatusForCwd(cwd?: null | string): ReadableAtom<HermesRepoSt
  * backend-routed (`desktopGit()` returns the REST mirror), so a VPS path is
  * judged by the VPS's git — not by this machine's filesystem (#81724).
  */
-export async function isGitRepoPath(cwd: string): Promise<boolean> {
+export async function isGitRepoPath(cwd: string, owner?: GitOwnerRoute): Promise<boolean> {
   const key = repoStatusKey(cwd)
 
   if (!key) {
     return false
+  }
+
+  // Foreign gateways don't share the window's path-only cache.
+  if (owner) {
+    return Boolean(
+      await desktopGitFor(owner)
+        ?.repoStatus(cwd)
+        .catch(() => null)
+    )
   }
 
   if (key in $repoStatusByCwd.get()) {
@@ -571,15 +580,7 @@ async function resolveWorktreeRepoPath(owner?: GitOwnerRoute): Promise<string> {
     }
     seen.add(key)
 
-    // Never validate a foreign repo against the window's cwd-only cache.
-    const isRepo = owner
-      ? Boolean(
-          await desktopGitFor(owner)
-            ?.repoStatus(path)
-            .catch(() => null)
-        )
-      : await isGitRepoPath(path)
-    if (isRepo) {
+    if (await isGitRepoPath(path, owner)) {
       return path
     }
   }
@@ -587,14 +588,12 @@ async function resolveWorktreeRepoPath(owner?: GitOwnerRoute): Promise<string> {
   return ''
 }
 
-export async function openWorktreeDialog(
-  options?: Pick<WorktreeDialogState, 'base' | 'owner'> & { repoPath?: string }
-): Promise<void> {
+export async function openWorktreeDialog(options?: Partial<WorktreeDialogState>): Promise<void> {
   const explicitPath = options?.repoPath?.trim()
   const owner = explicitPath ? options?.owner : focusedWorktreeGitOwner()
   const repoPath = explicitPath || (await resolveWorktreeRepoPath(owner))
 
   if (repoPath) {
-    $worktreeDialog.set({ base: options?.base, owner, repoPath })
+    $worktreeDialog.set({ base: options?.base, owner, repoPath, sessionOwner: options?.sessionOwner })
   }
 }

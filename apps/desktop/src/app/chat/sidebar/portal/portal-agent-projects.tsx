@@ -10,11 +10,12 @@ import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
-import { ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
+import { ChevronRight, GitBranch, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { isGitRepoPath, openWorktreeDialog } from '@/store/coding-status'
 import { confirm } from '@/store/confirm'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
@@ -54,6 +55,7 @@ import {
   renamePortalProjectSynced,
   setPortalProjectAppearanceSynced
 } from '@/store/portal-projects-sync'
+import type { AgentProfileRoute } from '@/store/profile'
 import {
   $activeProjectId,
   copyPath,
@@ -280,6 +282,57 @@ interface ProjectRowHeaderProps {
   renaming: boolean
   rowTooltip: string
   truncated: boolean
+}
+
+/** Keyed by folder and owner so a stale probe cannot reveal another row's action. */
+function ProjectWorktreeButton({
+  foreign,
+  repoPath,
+  sessionOwner
+}: {
+  foreign: boolean
+  repoPath: string
+  sessionOwner: AgentProfileRoute
+}) {
+  const { t } = useI18n()
+  const [isRepo, setIsRepo] = useState(false)
+  const { connectionId, profile, targetProfile } = sessionOwner
+  useEffect(() => {
+    let current = true
+    const owner = foreign ? { connectionId, profile: targetProfile ?? profile } : undefined
+    void isGitRepoPath(repoPath, owner).then(valid => {
+      if (current) {
+        setIsRepo(valid)
+      }
+    })
+    return () => {
+      current = false
+    }
+  }, [connectionId, foreign, profile, repoPath, targetProfile])
+
+  if (!isRepo) {
+    return null
+  }
+
+  const label = t.sidebar.projects.newWorktreeTitle
+  return (
+    <Tip label={label}>
+      <Button
+        aria-label={label}
+        className="portal-project-action-btn portal-project-worktree"
+        onClick={event => {
+          event.stopPropagation()
+          const owner = foreign ? { connectionId, profile: targetProfile ?? profile } : undefined
+          void openWorktreeDialog({ owner, repoPath, sessionOwner })
+        }}
+        size="icon-xs"
+        type="button"
+        variant="ghost"
+      >
+        <GitBranch aria-hidden />
+      </Button>
+    </Tip>
+  )
 }
 
 /** The project's name row: an inline rename field or the disclosure button. */
@@ -572,6 +625,14 @@ function PortalProjectRow({
     Boolean(owner.connectionId && ids.has(owner.connectionId))
   )
 
+  const here = activeGatewayConnectionId() ?? 'local'
+  const projectSessionOwner: AgentProfileRoute = {
+    connectionId: owner.connectionId ?? here,
+    profile: agent.profile,
+    ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
+  }
+  const foreign = projectSessionOwner.connectionId !== here
+
   useEffect(() => {
     if (open && !project.backend && !searching && gatewayOpen && !ownerConnecting) {
       void fetchLocalPortalProjectSessions(owner, project.id)
@@ -739,6 +800,14 @@ function PortalProjectRow({
                   <Plus aria-hidden />
                 </Button>
               </Tip>
+              {project.path && (!foreign || (gatewayOpen && !ownerConnecting)) && (
+                <ProjectWorktreeButton
+                  foreign={foreign}
+                  key={JSON.stringify([project.path, here, projectSessionOwner])}
+                  repoPath={project.path}
+                  sessionOwner={projectSessionOwner}
+                />
+              )}
               <PortalProjectMenu {...menuProps} />
             </div>
           )}

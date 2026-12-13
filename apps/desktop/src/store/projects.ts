@@ -38,6 +38,7 @@ import {
   $newChatProfile,
   $profiles,
   $profileScope,
+  type AgentProfileRoute,
   ALL_PROFILES,
   normalizeProfileKey,
   requestFreshSession
@@ -1782,8 +1783,8 @@ export interface StartWorkSessionRequest {
   draft?: string
   /** Stack the fresh session as a tab when main already holds a chat (palette/⌘O opens-from-nowhere). */
   openTab?: boolean
-  /** The gateway the worktree was made on, when it is not the window's: the session starts there. */
-  owner?: GitOwnerRoute
+  /** Explicit destination for a session started from someone else's project. */
+  owner?: AgentProfileRoute
   /** `null` = Home: a session with no folder. */
   path: null | string
   token: number
@@ -1829,6 +1830,8 @@ export interface WorktreeDialogState {
   base?: string
   /** The gateway owning `repoPath` when it is another gateway's project: git runs there. */
   owner?: GitOwnerRoute
+  /** The agent receiving the new chat, even when Git runs on the window's gateway. */
+  sessionOwner?: AgentProfileRoute
 }
 
 export const $worktreeDialog = atom<null | WorktreeDialogState>(null)
@@ -1842,7 +1845,7 @@ let startWorkToken = 0
 export function requestStartWorkSession(
   path: string,
   draft?: string,
-  options?: { openTab?: boolean; owner?: GitOwnerRoute }
+  options?: { openTab?: boolean; owner?: AgentProfileRoute }
 ): void {
   const target = path.trim()
 

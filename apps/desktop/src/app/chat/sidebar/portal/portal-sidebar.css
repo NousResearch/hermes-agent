@@ -2486,6 +2486,11 @@ button.portal-section-title:hover {
   opacity: 1;
 }
 
+/* The third action must not paint over the project name on a narrow sidebar. */
+.portal-project-item:has(.portal-project-worktree):is(:hover, :focus-within, :has([data-state='open'])) > .portal-project-row {
+  padding-inline-end: 5.125rem;
+}
+
 /* No hover on touch: keep the project menu visible (it carries New chat), drop the separate plus
    button as agent cards do, and reserve the trailing lane so count and chevron stay legible. */
 @media (hover: none), (pointer: coarse) {
@@ -2507,6 +2512,11 @@ button.portal-section-title:hover {
     padding-inline-end: 2.5rem;
   }
 
+  .portal-project-item:has(.portal-project-worktree) > .portal-project-row,
+  .portal-project-item:has(.portal-project-worktree):is(:hover, :focus-within, :has([data-state='open'])) > .portal-project-row {
+    padding-inline-end: calc(var(--portal-touch-target) + 2rem);
+  }
+
   html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-actions {
     inset-inline-end: 0;
   }
@@ -2519,6 +2529,10 @@ button.portal-section-title:hover {
 
   html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-row {
     padding-inline-end: var(--portal-touch-target);
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-item:has(.portal-project-worktree) > .portal-project-row {
+    padding-inline-end: calc(var(--portal-touch-target) + 2rem);
   }
 }
 

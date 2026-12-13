@@ -400,8 +400,8 @@ def get_container_exec_info() -> Optional[dict]:
     which decides for the module's own home, is read by ``main_container.container_exec_info``).
     Written by the NixOS module when container.enable = true; tells the host CLI to
     exec into the container instead of running locally. None when container mode is off, when
-    already inside the container, or when HERMES_DEV=1 is set at launch. Only FileNotFoundError is
-    swallowed; other errors (permissions, malformed data) propagate."""
+    already inside the container, or when HERMES_DEV=1 is set at launch. A missing file, or a home path
+    through a regular file, means no container mode; other errors propagate."""
     from hermes_cli.main_container import parse_container_mode, routing_off_at_launch
 
     if routing_off_at_launch():
@@ -409,7 +409,7 @@ def get_container_exec_info() -> Optional[dict]:
     try:
         with open(get_hermes_home() / ".container-mode", "r", encoding="utf-8-sig") as f:
             return parse_container_mode(f)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 

@@ -271,14 +271,21 @@ async def _release_turn_marker(authority, event):
         await authority.runner._clear_durable_active_turn(event)
 
 
+_PAUSE_RENOTIFY_INTERVAL_SECONDS = 900.0
+
+
 def pause_notice(authority, ref, reason):
     """The committed input stays queued behind a paused FIFO (a turn lost across an owner
     restart, or a head the preflight refused). Tell the platform user once per pause episode
-    through the ordinary reply path; later messages onto the same pause are admitted silently."""
+    through the ordinary reply path, and re-notify periodically for unknown_execution."""
     live = authority.sessions[ref.session_id]
+    now = time.monotonic()
     if live.pause_notified:
-        return None
+        last_notified = getattr(live, 'pause_notified_at', None)
+        if reason != 'unknown_execution' or last_notified is None or (now - last_notified) < _PAUSE_RENOTIFY_INTERVAL_SECONDS:
+            return None
     live.pause_notified = True
+    live.pause_notified_at = now
     if reason == 'runtime_draining':
         # Transient: the row runs when the restarted owner drains it, so /reset would be wrong advice.
         return '⏳ Hermes is restarting — your message is saved and will be answered when it is back.'

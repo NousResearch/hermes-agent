@@ -32,7 +32,7 @@ def main() -> None:
     base, cand, dest = sys.argv[1:4]
     per = int(sys.argv[4]) if len(sys.argv) > 4 else 8
     rng = random.Random(20261213)
-    rows = []
+    rows: list[dict] = []
     for mode, n, reps in SHAPES:
         for case in range(per):
             order = ["base", "cand"] if rng.random() < 0.5 else ["cand", "base"]

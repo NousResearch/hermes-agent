@@ -35,7 +35,7 @@ def build_messages(n_turns: int = 200, seed: int = 0) -> list[dict]:
         msgs.append({"role": "user", "content": _text(rng, rng.randint(5, 60), t % 7 == 0),
                      "message_uid": f"u{t}", "timestamp": 1.7e9 + t})
         calls = rng.randint(1, 3)
-        tcs = [{"id": f"call_{t}_{c}", "type": "function",
+        tcs: list[dict] = [{"id": f"call_{t}_{c}", "type": "function",
                 "function": {"name": rng.choice(["terminal", "read_file", "search_files", "patch"]),
                              "arguments": json.dumps({"path": f"src/m{c}.py", "q": _text(rng, 8)})}}
                for c in range(calls)]

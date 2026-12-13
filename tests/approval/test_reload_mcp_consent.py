@@ -42,22 +42,29 @@ def test_one_parser_decides_reload_consent(params, gate, refused):
         assert refusal == {"status": "confirm_required", "message": slash_confirm.MCP_RELOAD_CONFIRM_MESSAGE}
 
 
-@pytest.mark.parametrize(("params", "landed", "opted_out"), [
-    ({"answer": "always"}, True, True),
-    ({"always": True}, True, True),
-    ({"answer": "always"}, False, False),
-    ({"answer": "now"}, True, False),
-    ({"confirm": True}, True, False),
+@pytest.mark.parametrize(("params", "opted_out"), [
+    ({"answer": "always"}, True),
+    ({"always": True}, True),
+    ({"answer": "now"}, False),
+    ({"confirm": True}, False),
 ])
-def test_only_an_always_consent_that_landed_reports_the_opt_out(monkeypatch, params, landed, opted_out):
-    import cli
-
-    saved = []
-    monkeypatch.setattr(cli, "save_config_value", lambda key, value: saved.append((key, value)) or landed)
+def test_an_always_consent_writes_the_opt_out_to_the_profile_config(params, opted_out):
+    _confirm_gate(True)
 
     assert slash_confirm.mcp_reload_opt_out(params) is opted_out
-    expect_write = params.get("always") is True or params.get("answer") == "always"
-    assert saved == ([("approvals.mcp_reload_confirm", False)] if expect_write else [])
+    # The next bare /reload mcp asks again only when the opt-out was not written.
+    assert (slash_confirm.mcp_reload_refusal({}) is None) is opted_out
+
+
+def test_an_always_consent_that_could_not_be_saved_does_not_report_the_opt_out(monkeypatch):
+    """``--ignore-user-config`` refuses every config write."""
+    _confirm_gate(True)
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+
+    assert slash_confirm.mcp_reload_opt_out({"answer": "always"}) is False
+
+    monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG")
+    assert slash_confirm.mcp_reload_refusal({}) is not None
 
 
 def _connection():

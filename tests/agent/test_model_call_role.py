@@ -1,76 +1,89 @@
-"""A subagent's own model calls are labelled ``call_role="delegated"`` in relay metadata on every path
-(chat completions, streaming chat, Codex Responses stream); the marker is ``_delegate_depth > 0``."""
+"""A subagent's own model calls carry ``call_role="delegated"`` in relay metadata on every path: streaming
+chat completions, non-streaming chat completions (``model.streaming: false``) and the Codex Responses
+stream. The parent and the child are real ``AIAgent`` instances (the child built by delegation's own
+``_build_child_agent``), each running a turn against a loopback model server.
+
+The relay entry points are wrapped only to read the metadata each call hands them; the real ones run.
+"""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+import json
+import os
+from pathlib import Path
 
 import pytest
 
 from agent import relay_llm
+from tests.fakes.fake_llm_provider import FakeLLMServer, Text
+from tests.fakes.providers.openai_responses import FakeResponsesServer, Message, Turn
 
 
-@pytest.mark.parametrize(("depth", "fallback_index", "role"), [
-    (0, 0, "primary"), (0, 1, "fallback"), (1, 0, "delegated"), (2, 1, "delegated"),
-])
-def test_model_call_role_reads_the_delegate_depth(depth, fallback_index, role):
-    agent = SimpleNamespace(_delegate_depth=depth, _fallback_index=fallback_index)
-    assert relay_llm.model_call_role(agent) == role
+@pytest.fixture
+def call_roles(monkeypatch):
+    """``(entry point, call_role)`` for every call the relay entry points receive."""
+    roles = []
+    for name in ("execute", "stream"):
+        real = vars(relay_llm)[name]
+
+        def spy(*args, _real=real, _name=name, metadata=None, **kwargs):
+            roles.append((_name, (metadata or {}).get("call_role")))
+            return _real(*args, metadata=metadata, **kwargs)
+
+        monkeypatch.setattr(relay_llm, name, spy)
+    return roles
 
 
-def test_streaming_chat_metadata_labels_a_subagent_delegated():
-    from agent.chat_completion_helpers import _relay_stream_metadata
+@pytest.fixture
+def db(tmp_path):
+    from persistence_assembly import open_persistence, profile_scope
 
-    agent = SimpleNamespace(_delegate_depth=1, _fallback_index=0, _current_api_request_id="req")
-    assert _relay_stream_metadata(agent, "chat_completions")["call_role"] == "delegated"
-
-
-class _StopAtRelay(Exception):
-    pass
+    store = open_persistence(profile_scope(home=tmp_path))
+    yield store
+    store.close()
 
 
-def test_codex_stream_metadata_labels_a_subagent_delegated(monkeypatch):
-    from agent.codex_runtime import run_codex_stream
-
-    seen = []
-
-    def _stream(*_args, metadata=None, **_kwargs):
-        seen.append(metadata)
-        raise _StopAtRelay
-
-    monkeypatch.setattr(relay_llm, "stream", _stream)
-    agent = SimpleNamespace(
-        _interrupt_requested=False, _current_api_request_id="req", _fallback_index=0, _delegate_depth=1,
-        model="gpt-5.6-sol", provider="openai-codex", session_id="", _client_log_context=lambda: "",
-        _buffer_diagnostic_status=lambda message: None,
-    )
-    with pytest.raises(_StopAtRelay):
-        run_codex_stream(agent, {"model": "gpt-5.6-sol"}, client=SimpleNamespace(responses=SimpleNamespace()))
-    assert seen and seen[0]["call_role"] == "delegated"
+def _configure(*, streaming: bool) -> None:
+    (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(
+        json.dumps({"model": {"streaming": streaming}}), encoding="utf-8")  # JSON is YAML
 
 
-def test_chat_completion_call_metadata_labels_a_subagent_delegated(monkeypatch):
-    from agent import turn_api_call
-    from hermes_cli import middleware
+def _parent(server, db, **kwargs):
+    from run_agent import AIAgent
 
-    seen = []
+    return AIAgent(base_url=server.base_url, api_key="sk-fake-e2e", provider="custom", model="fake-model",
+                   quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"],
+                   session_id="parent", persistence=db, **kwargs)
 
-    def _execute(request, callback, *, metadata, **_kwargs):
-        seen.append(metadata)
-        return SimpleNamespace(choices=[])
 
-    monkeypatch.setattr(turn_api_call, "_should_stream", lambda agent: False)
-    monkeypatch.setattr(middleware, "run_llm_execution_middleware", lambda kwargs, call, **_kw: call(kwargs))
-    monkeypatch.setattr(relay_llm, "execute", _execute)
-    agent = SimpleNamespace(
-        api_mode="chat_completions", session_id="s", provider="custom", model="m", platform="cli", base_url="",
-        _delegate_depth=1, _fallback_index=0, _interruptible_api_call=lambda kwargs: None,
-        _has_pending_redirect=lambda: False,
-    )
-    verdict = turn_api_call.perform_api_call(
-        agent, api_kwargs={"model": "m"}, _original_api_kwargs={"model": "m"}, _llm_middleware_trace=[],
-        _moa_prepared_request=None, _retry=SimpleNamespace(), thinking_spinner=None, retry_count=0,
-        api_call_count=0, api_request_id="req", effective_task_id=None, turn_id="turn", interrupted=False,
-    )
-    assert verdict.action == "fallthrough"
-    assert seen == [{"api_mode": "chat_completions", "api_request_id": "req", "call_role": "delegated", "retry_count": 0}]
+def _child(parent):
+    """Built after the parent's first turn, as delegation does: the child's transcript row names the
+    parent's session, which exists only once the parent has run."""
+    from agent.subagents.spawn import _build_child_agent
+
+    return _build_child_agent(0, "say ok", None, ["todo"], None, 3, 1, parent)
+
+
+def _calls_of_one_turn(agent, call_roles):
+    del call_roles[:]
+    agent.run_conversation("say ok")
+    return set(call_roles)
+
+
+@pytest.mark.parametrize(("streaming", "entry"), [(True, "stream"), (False, "execute")])
+def test_chat_completions_label_the_childs_calls_delegated(call_roles, db, streaming, entry):
+    _configure(streaming=streaming)
+    with FakeLLMServer([Text("ok"), Text("ok")]) as server:
+        parent = _parent(server, db)
+
+        assert _calls_of_one_turn(parent, call_roles) == {(entry, "primary")}
+        assert _calls_of_one_turn(_child(parent), call_roles) == {(entry, "delegated")}
+
+
+def test_codex_responses_label_the_childs_calls_delegated(call_roles, db):
+    _configure(streaming=True)
+    with FakeResponsesServer([Turn([Message("ok")]), Turn([Message("ok")])]) as server:
+        parent = _parent(server, db, api_mode="codex_responses")
+
+        assert _calls_of_one_turn(parent, call_roles) == {("stream", "primary")}
+        assert _calls_of_one_turn(_child(parent), call_roles) == {("stream", "delegated")}

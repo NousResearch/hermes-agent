@@ -330,8 +330,10 @@ def test_adopter_revival_preserves_admission_on_unresolved_header_secret_and_ser
 def test_adopter_restore_refuses_a_publish_after_the_generation_advanced_on_the_same_session(
     tmp_path, monkeypatch
 ) -> None:
-    """The publish fence reads the server's live ``_generation``: a reconnect or rebind that keeps the
-    same session object between the pre-check and the publish must not register the adopter overlay."""
+    """The publish fence reads the server's live ``_generation``. ``shutdown()`` advances it first and clears
+    the session only after its task has stopped, so a publish that lands in between still sees the same
+    session object: the advance alone must refuse the adopter overlay. The hook runs that first step of the
+    real ``shutdown()`` between the fence's pre-check and its publish."""
     with multiplex_profiles(True), RunningFakeHttpMcpServer() as srv:
         cfg_yaml = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
         owner_home, adopter_home, _, _, task_obj = connect_shared_http_server(tmp_path, cfg_yaml, cfg_yaml, prefix="gen")
@@ -343,7 +345,7 @@ def test_adopter_restore_refuses_a_publish_after_the_generation_advanced_on_the_
 
         def _digest_then_advance_generation(name, cfg):
             digest = real_digest(name, cfg)
-            task_obj._advance_generation()  # same session object, newer generation
+            task_obj._advance_generation()  # shutdown()'s first step; the session is still live
             return digest
 
         monkeypatch.setattr(mcp_handlers, "_adopter_identity_digest", _digest_then_advance_generation)

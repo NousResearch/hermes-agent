@@ -270,7 +270,11 @@ export function secretKit(): SecretKit {
           }
         }
 
-        for (let set: Element | null = node.closest('fieldset'); set; set = set.parentElement && up.call(set.parentElement, 'fieldset')) {
+        for (
+          let set: Element | null = node.closest('fieldset');
+          set;
+          set = set.parentElement && up.call(set.parentElement, 'fieldset')
+        ) {
           mark(set.querySelector(':scope > legend'), node)
         }
       }

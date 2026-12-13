@@ -4,7 +4,11 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TtsProviderError } from '@/lib/voice-client-direct'
-import { clearVoiceSpeechFailure, reportVoiceSpeechFailure, reportVoiceSpeechUnavailable } from '@/lib/voice-speech-failure'
+import {
+  clearVoiceSpeechFailure,
+  reportVoiceSpeechFailure,
+  reportVoiceSpeechUnavailable
+} from '@/lib/voice-speech-failure'
 
 import { VoiceSpeechFailureNotice } from './voice-speech-failure-notice'
 

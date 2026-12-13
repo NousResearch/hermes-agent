@@ -143,6 +143,7 @@ it('Simple mode at wide widths keeps its own Hide chats toggle beside the right-
     const chats = screen.getByRole('button', { name: en.simplifiedAgents.hideChats })
     expect(chats.getAttribute('data-slot')).toBe('portal-simple-chats-toggle')
     expect(chats.getAttribute('aria-expanded')).toBe('true')
+    expect(chats.hasAttribute('data-active')).toBe(false)
   } finally {
     dispose()
   }

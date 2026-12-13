@@ -486,7 +486,6 @@ export function PortalChatsToggle({ variant = 'chrome' }: { variant?: 'chrome' |
           aria-expanded={open}
           aria-label={label}
           className="portal-simple-panel-toggle portal-simple-panel-toggle-left [-webkit-app-region:no-drag]"
-          data-active={open || undefined}
           data-slot="portal-simple-chats-toggle"
           onClick={toggle}
           onPointerDown={event => event.stopPropagation()}

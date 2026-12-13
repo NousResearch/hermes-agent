@@ -1211,7 +1211,7 @@ the workspace page; drop the leftover `.rss-browser-frame-host webview` CSS.
 
 `TRANSCRIPT_DIRECTIVE_AREA` makes the transcript itself a contribution area.
 Register a named directive and the agent can render your component inline in
-an assistant message by emitting a paragraph of the form `::name{key="value"}`:
+an assistant message by writing `::name{key="value"}`.
 
 ```javascript
 import { TRANSCRIPT_DIRECTIVE_AREA } from '@hermes/plugin-sdk'
@@ -1247,14 +1247,16 @@ function TaskCard({ taskId, sessionId }) {
 Addressed verbs fail closed: when the card's chat has no visible composer,
 `submit` returns `false` and nothing is sent anywhere else.
 
-Rules the host enforces so the surface stays safe:
+The host applies these rules when rendering a message.
 
-- The directive must be the **entire paragraph** — `::name` mid-prose stays
-  prose, so plugin components can never hijack running text.
+- Desktop recognizes a directive at the start of a paragraph or after
+  whitespace. For example, `See ::tasks{view="today"} for details.` keeps
+  the surrounding prose and renders the registered `tasks` component between
+  the two phrases. You can also put directives on consecutive lines.
+  A double colon inside a word, as in `std::vector`, stays literal.
 - Attributes are **untrusted model output** (`key="value"` pairs, string-only).
   Validate your own fields; render nothing on garbage rather than guessing.
-- An **unclaimed** directive (no plugin registered for the name) renders as
-  the plain paragraph it always was — nothing breaks when a plugin is off.
+- If no plugin has registered the name, the directive stays in the text.
 - Renders are wrapped in the contribution error boundary: a throw degrades to
   an inline error chip, never a dead message.
 - First registration wins on a name collision; namespace adventurous names

@@ -457,7 +457,7 @@ describe('kanban dashboard plugin: linked cards off screen follow one reading or
     await open(readingBoard(), readingRects())
     hoverAndDraw('S')
     expect(band().getAttribute('aria-label'), 'the band group is named in English, without a side').toBe(
-      'Linked cards off screen'
+      'Linked cards'
     )
 
     step(DOWN)
@@ -487,7 +487,7 @@ describe('kanban dashboard plugin: linked cards off screen follow one reading or
     await open(readingBoard(), readingRects())
 
     expect(document.querySelector('.hermes-kanban-edges-hint')?.textContent, 'the keys hint in English').toBe(
-      'Hover a card and press P to pin its lines; G shows the whole group; \u2191/\u2193 step through linked cards off screen; O returns to the source card; Esc releases the pin.'
+      'Hover a card and press P to pin its lines; G shows the whole group; \u2191/\u2193 step through linked cards; O returns to the source card; Esc releases the pin.'
     )
   })
 })

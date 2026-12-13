@@ -513,7 +513,7 @@ describe('kanban dashboard plugin: navigation to off-screen linked cards', () =>
     await open(boardFixture(), withRects({ t_a: ABOVE(10), t_b: BELOW(10) }))
     hoverAndDraw('t_c')
     expect(controlRoot()?.getAttribute('aria-label'), 'the band group is named in English, without a side').toBe(
-      'Linked cards off screen'
+      'Linked cards'
     )
 
     step(UP)

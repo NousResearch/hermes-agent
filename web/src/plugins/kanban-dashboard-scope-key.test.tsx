@@ -15,7 +15,7 @@ const h = installKanbanHarness()
 
 // The hint also names the O key that returns to the source card.
 const HINT =
-  'Hover a card and press P to pin its lines; G shows the whole group; \u2191/\u2193 step through linked cards off screen; O returns to the source card; Esc releases the pin.'
+  'Hover a card and press P to pin its lines; G shows the whole group; \u2191/\u2193 step through linked cards; O returns to the source card; Esc releases the pin.'
 
 const scopeButton = () => document.querySelector<HTMLButtonElement>('[data-kanban-edges-scope]')
 const scopePressed = () => scopeButton()?.getAttribute('aria-pressed')

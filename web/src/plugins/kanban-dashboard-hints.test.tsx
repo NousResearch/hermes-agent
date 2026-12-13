@@ -23,11 +23,11 @@ type Rect = { left: number; top: number; right: number; bottom: number }
 
 // The hint names the O key that returns to the source card, and the arrows that step through the order.
 const HINT =
-  'Hover a card and press P to pin its lines; G shows the whole group; ↑/↓ step through linked cards off screen; O returns to the source card; Esc releases the pin.'
+  'Hover a card and press P to pin its lines; G shows the whole group; ↑/↓ step through linked cards; O returns to the source card; Esc releases the pin.'
 const PIN_TIP = 'Pin the lines of this card (P)'
 const UNPIN_TIP = 'Release the pin (P or Esc)'
-const COUNT_TIP_BEFORE = '3 linked cards off screen'
-const COUNT_TIP_AFTER = '3 of 3 linked cards off screen'
+const COUNT_TIP_BEFORE = '3 linked cards'
+const COUNT_TIP_AFTER = '3 of 3 linked cards'
 
 const UP = '\u2191'
 
@@ -228,7 +228,7 @@ describe('kanban dashboard plugin: hint and tooltip i18n keys', () => {
     expect(enKanban.dependencyPinTooltip, 'en: kanban.dependencyPinTooltip must be the pin tooltip').toBe(PIN_TIP)
     expect(enKanban.dependencyUnpinTooltip, 'en: kanban.dependencyUnpinTooltip must be the release tooltip').toBe(UNPIN_TIP)
     expect(enKanban.dependencyNavCountTooltip, 'en: kanban.dependencyNavCountTooltip must keep the position and the total').toBe(
-      '{pos} of {total} linked cards off screen'
+      '{pos} of {total} linked cards'
     )
   })
 

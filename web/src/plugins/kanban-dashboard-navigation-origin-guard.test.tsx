@@ -255,9 +255,9 @@ const NEW_KEYS = [
 const STEP_EN: Record<string, string> = {
   dependencyNavPrevLabel: 'Previous linked card ({pos} of {total})',
   dependencyNavNextLabel: 'Next linked card ({pos} of {total})',
-  dependencyNavGroupLabel: 'Linked cards off screen',
-  dependencyNavCountTooltip: '{pos} of {total} linked cards off screen',
-  dependencyNavTotalTooltip: '{total} linked cards off screen'
+  dependencyNavGroupLabel: 'Linked cards',
+  dependencyNavCountTooltip: '{pos} of {total} linked cards',
+  dependencyNavTotalTooltip: '{total} linked cards'
 }
 
 // Side words of the retired labels (left and right, in every locale): no text may name a side any more.

@@ -217,8 +217,9 @@ def stale_catalog_pin(plugin_dir: Path, entry: PluginCatalogEntry) -> Optional[s
     When the live catalog cannot be read only this checkout's catalog answers (``shipped_fallback``), and
     a release's copy is frozen at release time: an install made later from the live catalog is then NEWER
     than the pin it offers (#153636). Such a pin is trusted only when this checkout's catalog changed
-    after the install (the ``hermes update`` that bumped it, dated by its catalog commit, else its catalog
-    files); the install time is when its catalog sidecar was written, else the plugin folder's mtime."""
+    after the install (the ``hermes update`` that bumped it, dated by its catalog commit); a release or
+    pip copy has no such date and its file mtimes say only when it was unpacked, so it is never trusted
+    here. The install time is when its catalog sidecar was written, else the plugin folder's mtime."""
     if not entry.shipped_fallback:
         return None
     from hermes_cli import plugin_catalog
@@ -227,7 +228,7 @@ def stale_catalog_pin(plugin_dir: Path, entry: PluginCatalogEntry) -> Optional[s
             Path(plugin_dir) / CATALOG_SIDECAR, Path(plugin_dir)) if p.exists())
     except (OSError, StopIteration):
         installed_at = None
-    tree_time = plugin_catalog.in_tree_catalog_time() or plugin_catalog._catalog_worktree_mtime()
+    tree_time = plugin_catalog.in_tree_catalog_time()
     if tree_time is not None and installed_at is not None and tree_time > installed_at:
         return None
     return (f"the live plugin catalog could not be read, and the catalog shipped with this Hermes is not newer "

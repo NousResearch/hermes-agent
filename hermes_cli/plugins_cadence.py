@@ -14,6 +14,7 @@ Pure, injectable clock/check/update seams for hermetic tests.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from pathlib import Path
@@ -123,15 +124,20 @@ def auto_apply_enabled(config_get: Callable | None = None) -> bool:
     user's opt-out may be in it."""
     try:
         value = (config_get or _read_config_value)("plugins", "auto_apply")
-    except Exception:
+    except (Exception, SystemExit):  # SystemExit: ConfigBackendUnavailable
+        logging.getLogger(__name__).debug("plugins.auto_apply unreadable; not applying", exc_info=True)
         return False
     return is_truthy_value(value, default=True)
 
 
 def _read_config_value(section: str, key: str):
     from hermes_cli.config import cfg_get, load_config_readonly
+    from hermes_cli.config_read_errors import FailedConfigRead
 
-    return cfg_get(load_config_readonly(), section, key, default=None)
+    config = load_config_readonly()
+    if isinstance(config, FailedConfigRead):  # its defaults stand in for the file holding the user's choice
+        raise RuntimeError("config.yaml could not be read")
+    return cfg_get(config, section, key, default=None)
 
 
 def _default_config_get(section: str, key: str):
@@ -199,8 +205,8 @@ def run_scheduled_check(
         _tick_lock.release()
 
 
-def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callable[[str], Optional[bool]], log
-                ) -> list[dict]:
+def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callable[[str], Optional[bool]], log,
+                plugins_dir: Optional[Path] = None) -> list[dict]:
     """Apply each update row the tick may move; one ``{name, status, detail, current, latest}`` per row.
     ``status`` is ``updated`` / ``current`` / ``held`` (left where the user or the running Hermes keeps it)
     / ``needs_review`` (a widened plugin, new dependencies or a caution scan: never decided on the
@@ -220,11 +226,18 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
                 else held_for_newer_hermes(r))
         if held:
             log.info("plugin %s not auto-updated: %s", r.name, held)
-            outcomes.append({**row, "status": "held", "detail": held})
+            # a --ref hold is the user's own choice; a too-new requires_hermes is news they can act on
+            outcomes.append({**row, "status": "held" if held_with_ref(checked_installs.get(r.name))
+                             else "needs_hermes", "detail": held})
             continue
         try:
             changed = apply_updates_fn(r.name)
-            outcomes.append({**row, "status": "current" if changed is False else "updated"})
+            if changed is False:
+                outcomes.append({**row, "status": "current"})
+            else:  # name what landed: the remote may have moved past the checked revision
+                installed = (snapshot_installs(plugins_dir).get(r.name) or {}) if plugins_dir else {}
+                outcomes.append({**row, "status": "updated",
+                                 "latest": str(installed.get("revision") or row["latest"])})
         except HeldWithRef as exc:  # held with --ref while the check ran
             log.info("plugin %s not auto-updated: %s", r.name, exc)
             outcomes.append({**row, "status": "held", "detail": str(exc)})
@@ -252,23 +265,38 @@ def _short(rev: str) -> str:
     return rev[:8] if len(rev) >= 40 else rev
 
 
-def _notice_lines(outcomes: list[dict], already_told: dict) -> list[str]:
-    """What the user is told about one auto-apply pass: every update applied, and each review or failure
-    not already reported for that same target revision (a pending review is not repeated every day)."""
+def _notice_lines(outcomes: list[dict], already_told: dict) -> list[tuple[Optional[dict], str]]:
+    """What the user is told about one auto-apply pass, as ``(outcome told once or None, line)``: every
+    update applied, and each review or failure not already reported for that same target revision (a
+    pending review is not repeated every day)."""
     updated = [o for o in outcomes if o["status"] == "updated"]
-    pending = [o for o in outcomes if o["status"] in ("needs_review", "failed")
+    pending = [o for o in outcomes if o["status"] in _TOLD_ONCE
                and already_told.get(o["name"]) != [o["status"], o["latest"]]]
-    lines = []
+    lines: list[tuple[Optional[dict], str]] = []
     if updated:
         names = ", ".join(f"{o['name']} ({_short(o['current'])} → {_short(o['latest'])})"
                           if o["current"] and o["latest"] else o["name"] for o in updated)
-        lines.append(f"✓ Plugins updated automatically: {names}. "
-                     "Turn this off with `hermes plugins auto-update off`.")
+        lines.append((None, f"✓ Plugins updated automatically: {names}. "
+                            "Turn this off with `hermes plugins auto-update off`."))
     for o in pending:
-        verb = "needs your review" if o["status"] == "needs_review" else "could not be applied"
-        lines.append(f"Plugin update for {o['name']} {verb}; nothing was changed. "
-                     f"Run `hermes plugins update {o['name']}` in a terminal. ({o['detail']})")
+        lines.append((o, _TOLD_ONCE[o["status"]].format(name=o["name"], detail=_clip(o["detail"]))))
     return lines
+
+
+# Outcomes told once per target revision. "nothing was changed" only where the refusal comes before the
+# new tree is published (consent, scan, requires_hermes); a failure may have stopped after it.
+_TOLD_ONCE = {
+    "needs_review": ("Plugin update for {name} needs your review; nothing was changed. "
+                     "Run `hermes plugins update {name}` in a terminal. ({detail})"),
+    "needs_hermes": ("Plugin update for {name} needs a newer Hermes; nothing was changed. "
+                     "Run `hermes update`, and it applies on the next check. ({detail})"),
+    "failed": ("Plugin update for {name} could not be applied automatically. "
+               "Run `hermes plugins update {name}` in a terminal to see why. ({detail})"),
+}
+
+
+def _clip(detail: str, limit: int = 200) -> str:
+    return detail if len(detail) <= limit else detail[: limit - 1] + "…"
 
 
 def _report_auto_apply(outcomes: list[dict], log) -> None:
@@ -279,22 +307,24 @@ def _report_auto_apply(outcomes: list[dict], log) -> None:
     from utils import atomic_write_text
 
     try:
-        path = _marker_path().parent / "auto-apply.json"
+        path = _markers_dir() / "auto-apply.json"
         try:
             told = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             told = {}
         told = told if isinstance(told, dict) else {}
-        lines = _notice_lines(outcomes, told)
-        for o in outcomes:
-            told.pop(o["name"], None)
-            if o["status"] in ("needs_review", "failed"):
+        from hermes_cli.left_core_migration import keep_startup_notice
+
+        kept = set()
+        for outcome, line in _notice_lines(outcomes, told):
+            if keep_startup_notice(line) and outcome is not None:
+                kept.add(outcome["name"])
+        for o in outcomes:  # a review whose notice could not be queued is not marked told: next pass retries
+            if o["name"] in kept:
                 told[o["name"]] = [o["status"], o["latest"]]
-        atomic_write_text(_markers_dir() / "auto-apply.json", json.dumps(told, indent=2) + "\n")
-        if lines:
-            from hermes_cli.left_core_migration import defer_startup_notice
-            for line in lines:
-                defer_startup_notice(line, log=False)
+            elif o["status"] not in _TOLD_ONCE:
+                told.pop(o["name"], None)
+        atomic_write_text(path, json.dumps(told, indent=2) + "\n")
     except Exception:
         log.debug("plugin auto-update notice not kept", exc_info=True)
 
@@ -357,7 +387,7 @@ def _run_check_locked(
     # widened plugin, new dependencies or a too-new requires_hermes without a terminal. Pinned/manual/
     # drift/pip are never auto-applied (their update_available is False/None or their class excludes it).
     if apply_updates_fn and updates and auto_apply_enabled(config_get):
-        _report_auto_apply(_auto_apply(updates, checked_installs, apply_updates_fn, log), log)
+        _report_auto_apply(_auto_apply(updates, checked_installs, apply_updates_fn, log, plugins_dir), log)
 
     # stamp the marker AFTER a completed run (even a failed one — a
     # failing check retrying every tick would hammer the network)

@@ -287,6 +287,27 @@ def opens_with_silence_sentinel(response: Any) -> bool:
         _strip_leading_code_span(stripped)).startswith(_SENTINEL_PREFIX_MARKERS)
 
 
+# The opening sentinel as models write it: any case, padding inside the brackets, optionally in
+# a code span of its own. Matched on the text with format characters removed.
+_SENTINEL_WORDS = "|".join(re.escape(m[1:-1]) for m in _SENTINEL_PREFIX_MARKERS)
+_OPENING_SENTINEL = re.compile(rf"\s*(`*)\s*\[\s*(?:{_SENTINEL_WORDS})\s*\]\s*\1\s*", re.IGNORECASE)
+
+
+def strip_opening_silence_sentinel(response: Any) -> Any:
+    """The note after the sentinel a reply opens with: ``[SILENT] Blocked? No, CI is running``
+    gives ``Blocked? No, CI is running``. For a turn that is owed a reply, where the marker is a
+    runtime token and the note is what the model has to say. Format characters are skipped only
+    up to the note, which keeps its own (emoji joiners). A reply that does not open with the
+    sentinel, or has nothing after it, is returned unchanged."""
+    if not opens_with_silence_sentinel(response):
+        return response
+    kept = [i for i, ch in enumerate(response) if unicodedata.category(ch) != "Cf"]
+    match = _OPENING_SENTINEL.match("".join(response[i] for i in kept))
+    if match is None or match.end() >= len(kept):
+        return response
+    return response[kept[match.end()]:]
+
+
 def is_autonomous_silence_response(response: Any) -> bool:
     """Loose silence matcher for autonomous lanes (cron, webhook).
 

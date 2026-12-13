@@ -607,8 +607,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     # gateway's whole-response filter runs too late for a streamed
                     # preview, so retract it here instead of finalizing. A reply that opens
                     # with the marker ([SILENT] nothing new) is retracted too and left to the
-                    # gateway: a machinery turn returns the bare marker and stays silent
-                    # (agent/turn_final_response.py), a human turn gets the text re-sent.
+                    # gateway: a machinery turn returns the bare marker and stays silent, a turn
+                    # owed a reply gets the note after the marker (agent/turn_final_response.py).
                     _shown = self._clean_for_display(self._accumulated)
                     if _is_intentional_silence_response(_shown) or _opens_with_silence_sentinel(_shown):
                         await self._suppress_silence_marker()

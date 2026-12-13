@@ -43,6 +43,19 @@ afterEach(() => {
 })
 
 describe('desktop slash description localization', () => {
+  it('keeps terminal-only reasoning options out of help even when the gateway includes its usage', () => {
+    const usage = 'Manage reasoning effort and display (usage: /reasoning [level|show|hide|full|clamp] [--global])'
+
+    for (const locale of Object.keys(TRANSLATIONS) as Locale[]) {
+      setRuntimeI18nLocale(locale)
+      const help = renderCommandsCatalog({ pairs: [['/reasoning', usage]] }, resolveTranslations(locale).desktop)
+
+      expect(help, locale).not.toMatch(/\b(full|clamp)\b/)
+      expect(help, locale).toContain('--global')
+      expect(help, locale).toContain('show|hide')
+    }
+  })
+
   it('uses the active catalog across aliases and help while preserving unknown descriptions and usage syntax', () => {
     for (const locale of Object.keys(TRANSLATIONS) as Locale[]) {
       const copy = resolveTranslations(locale)

@@ -235,7 +235,7 @@ const METADATA_MUTATIONS: Record<string, (params: Record<string, unknown>) => Mu
 }
 
 // The levels `hermes_constants.parse_reasoning_effort` accepts: a session `/reasoning <level>` is the
-// owner's `reasoning` mutation; the display words (show/hide/full/clamp) are config.yaml writes.
+// owner's `reasoning` mutation; the display words (show/hide) are config.yaml writes.
 const REASONING_EFFORTS = new Set(['none', 'false', 'disabled', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
 
 // Frozen-policy edits: a session-scope `/reasoning <level>` (`--global` stays the named refusal, no

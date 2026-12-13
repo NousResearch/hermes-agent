@@ -4182,7 +4182,7 @@ export const esOverrides = {
       '/diff': 'Mostrar los cambios de git en el directorio de trabajo',
       '/yolo': 'Activar o desactivar YOLO: aprobar automáticamente los comandos peligrosos',
       '/approvals': 'Mostrar o establecer el modo persistente de aprobación de comandos peligrosos',
-      '/reasoning': 'Esfuerzo o visualización del razonamiento [<level> [--global]|show|hide|full|clamp]',
+      '/reasoning': 'Esfuerzo o visualización del razonamiento',
       '/skin': 'Cambiar el tema de escritorio o pasar al siguiente',
       '/wake': 'Controlar la escucha de la palabra de activación del escritorio [on|off|status]',
       '/tools': 'Gestionar herramientas: /tools [list|disable|enable] [name...]',

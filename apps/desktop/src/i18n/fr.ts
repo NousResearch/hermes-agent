@@ -4196,7 +4196,7 @@ export const frOverrides = {
       '/diff': 'Afficher les modifications git dans le répertoire de travail',
       '/yolo': 'Activer/désactiver YOLO — approuver automatiquement les commandes dangereuses',
       '/approvals': 'Afficher ou définir le mode d’approbation persistant des commandes dangereuses',
-      '/reasoning': 'Effort ou affichage du raisonnement [<level> [--global]|show|hide|full|clamp]',
+      '/reasoning': 'Effort ou affichage du raisonnement',
       '/skin': 'Changer de thème de bureau ou passer au suivant',
       '/wake': 'Contrôler l’écoute du mot d’activation du bureau [on|off|status]',
       '/tools': 'Gérer les outils : /tools [list|disable|enable] [name...]',

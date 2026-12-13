@@ -1371,7 +1371,7 @@
 
 /* Why the wake word could not turn on — the switch has already flipped back. */
 :root[data-shell='portal'] .portal-composer-voice-hint[data-tone='error'] {
-  color: var(--portal-status-error);
+  color: var(--portal-status-error-ink);
 }
 
 /* ── Live transcript (HADESK-621) ─────────────────────────────────────────── */

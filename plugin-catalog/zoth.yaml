@@ -1,20 +1,37 @@
 name: zoth
+title: Zoth Studio + ZOTHOS
 repo: https://github.com/1nc0gn30/hermes-zoth
-sha: 3531a9b5ff15e21ce6c6212c30ed0827914f22e6
-description: Zoth Studio tool catalog and ZOTHOS local-service tools (search/open Studio tools, probe Zoth services on 127.0.0.1, pull published tools)
+sha: ed2b99e6e148e2c56b35dd4831b01bf90e77f3f0
+description: >-
+  87-tool Zoth Studio catalog, ZOTHOS loopback service prober (including read-only
+  hermes-gateway telemetry), safe NullAITech/1nc0gn30 repo puller, Sovereign Agent Bridge
+  (:8102) broadcaster, /zoth slash command, and Zoth/NullAI ecosystem & directory helpers
+  (7 tools, 1 skill; stdlib-only, no API keys). Disclosure: zoth_studio_tool(check_live=true)
+  sends one HTTPS GET to zoth.nullai.tech (same-origin redirects only); zoth_status and
+  zoth_bridge_post probe/POST loopback (127.0.0.1/localhost/::1) only with proxies and
+  redirects disabled, and zoth_status runs read-only `systemctl --user show` and `ss -tlnp`
+  on Linux to discover the local hermes-gateway loopback port; zoth_pull_tool runs hardened
+  `git` against github.com for NullAITech/1nc0gn30 repos only and writes exclusively under
+  <HERMES_HOME>/plugin-data/zoth; zoth_ecosystem_targets and zoth_growth_directories perform
+  existence-only checks under ZOTH_WORKSPACE_ROOT / ZOTH_WORLD_DIR / ZOTH_GROWTH_HUB_DIR;
+  bin/hermes-gateway is an optional standalone ZothOS CLI wrapper not loaded by Hermes runtime.
 maintainer: 1nc0gn30
 tier: community
 category: tools
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/1nc0gn30/hermes-zoth#readme
-version: "1.1.6"
+version: "1.4.0"
+readme: true
 platforms: []
 capabilities:
   provides_tools:
-  - zoth_studio_search
-  - zoth_studio_tool
-  - zoth_status
-  - zoth_pull_tool
+    - zoth_studio_search
+    - zoth_studio_tool
+    - zoth_status
+    - zoth_pull_tool
+    - zoth_bridge_post
+    - zoth_ecosystem_targets
+    - zoth_growth_directories
   provides_hooks: []
   provides_middleware: []
   requires_env: []

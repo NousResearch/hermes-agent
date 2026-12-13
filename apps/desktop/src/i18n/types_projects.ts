@@ -27,11 +27,14 @@ export interface SidebarProjectsTranslations {
   noColor: string
   menuAddFolder: string
   menuSetActive: string
+  /** The active project's menu: clears the active pointer again. */
+  menuClearActive: string
   menuDelete: string
   moveToProject: string
   movedTo: (name: string) => string
   moveFailed: string
   moveNoFolder: string
+  moveBusy: string
   moveNoProjects: string
   reveal: string
   copyPath: string

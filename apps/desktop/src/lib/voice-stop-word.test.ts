@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { interceptsTypedVoiceStop, isVoiceStopCommand } from './voice-stop-word'
+import { interceptsTypedVoiceStop, isVoiceStatusQuestion, isVoiceStopCommand } from './voice-stop-word'
 
 describe('isVoiceStopCommand', () => {
   it('matches bare stop commands', () => {
@@ -112,5 +112,37 @@ describe('interceptsTypedVoiceStop', () => {
 
   it('passes through when attachments ride along (real payload)', () => {
     expect(interceptsTypedVoiceStop(true, 'stop', 1)).toBe(false)
+  })
+})
+
+describe('isVoiceStatusQuestion', () => {
+  it('matches a whole-utterance question about how the task is going', () => {
+    for (const phrase of [
+      'How far along are you?',
+      'How far on are you',
+      'How far are you',
+      "how's it going?",
+      'So, how is that coming along?',
+      'Are you done yet?',
+      'Is it finished?',
+      'Any update?',
+      "What's the status?",
+      'Still working on it?',
+      'How much longer?'
+    ]) {
+      expect(isVoiceStatusQuestion(phrase)).toBe(true)
+    }
+  })
+
+  it('does not match a request or a question about something else', () => {
+    for (const phrase of [
+      'How far is it to Muir Woods?',
+      'How is the weather going to be on Sunday?',
+      'Are you done with the hike plan? Then email it to Sam.',
+      'Any update on the Warriors game?',
+      'And save it to a file called hike plan dot md'
+    ]) {
+      expect(isVoiceStatusQuestion(phrase)).toBe(false)
+    }
   })
 })

@@ -6,32 +6,28 @@ export const frSharedMetrics = {
   whatIsCollected: 'Ce qui est compté',
   collectedActivity: 'Sessions : durée, résultat, type d’erreur, temps actif par jour',
   collectedModels: 'Modèles : lesquels, totaux de tokens',
-  collectedNames: 'Fonctionnalités : outils intégrés, commandes, zones de l’app et réglages utilisés ou désactivés',
+  collectedNames: 'Fonctionnalités : outils intégrés, commandes et zones de l’app utilisés, réglages modifiés ou désactivés',
   collectedMilestones:
     'Configuration : étapes terminées, connexions aux fournisseurs, nombre de skills, plugins et tâches',
   collectedReliability:
-    'Santé de l’app : plantages, vitesse de démarrage et de réponse, mises à jour, connexions de messagerie',
+    'Santé de l’app : plantages, vitesse de démarrage et de réponse, mises à jour, connexions de messagerie, combien de passerelles de chaque type vous connectez, comment elles se connectent et démarrent, et si la connexion réussit',
   collectedUsage:
     'Qualité de l’agent : modifications manquées, appels d’outils défaillants, boucles bloquées, coût par tâche',
   collectedMachine:
     'Machine : système d’exploitation, plage de RAM, type de GPU, version de Hermes, utilisation de modèles locaux',
   sending:
-    'Les statistiques restent sur cet ordinateur sauf si vous choisissez Partager. Les statistiques partagées sont envoyées à Nous une fois par jour avec un identifiant aléatoire propre à ce profil. Hormis une note unique indiquant que Hermes a été installé, comptée seulement après votre accord, les statistiques d’avant votre accord ne sont jamais envoyées. Modifiez ce choix à tout moment dans les Paramètres.',
+    'Si vous partagez, Hermes envoie les statistiques à Nous une fois par jour avec un identifiant aléatoire propre à ce profil. Hormis une note unique indiquant que Hermes a été installé, les statistiques d’avant votre accord ne sont jamais envoyées. Modifiez ce choix à tout moment dans les Paramètres.',
   readDocs: 'Lire tous les détails',
   share: 'Partager avec Nous',
-  local: 'Garder sur cet ordinateur',
   off: 'Non merci',
   saveFailed: 'Impossible d’enregistrer votre choix',
-  collectLabel: 'Collecter les statistiques d’utilisation',
-  collectDesc:
-    'Uniquement des comptages, conservés sur cet ordinateur. Jamais vos messages, fichiers, chemins ni textes d’erreur.',
   sendLabel: 'Partager les statistiques d’utilisation avec Nous',
   sendDesc:
-    'Envoie les statistiques à Nous une fois par jour avec un identifiant aléatoire pour ce profil. Hormis la note unique d’installation, les statistiques d’avant votre accord ne sont jamais envoyées. Nécessite la collecte activée.',
+    'Uniquement des comptages, envoyés une fois par jour avec un identifiant aléatoire pour ce profil. Jamais vos messages, fichiers, chemins ni textes d’erreur.',
   unavailable: 'Mettez à jour le backend Hermes pour modifier ce réglage.',
   stripBody: 'Uniquement des comptages. Jamais vos messages ni vos fichiers.',
   stripReaskBody:
     'Nouvelle demande : une version précédente pouvait enregistrer « Non merci » avant que vous ne voyiez cette question.',
-  stripChoices: { share: 'Partager avec Nous', local: 'Garder sur cet ordinateur', off: 'Non merci' },
+  stripChoices: { share: 'Partager avec Nous', off: 'Non merci' },
   stripDetails: 'Détails'
 }

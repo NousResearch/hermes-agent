@@ -27,6 +27,7 @@ def test_bootstrap_and_pm_cli_work_without_site_packages(tmp_path, prefix):
     result = subprocess.run(
         [sys.executable, "-S", "-m", "hermes_cli.main", *prefix, "pm", "repair", "--help"],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     assert "hermes pm repair" in result.stdout
@@ -134,7 +135,7 @@ def test_pid_liveness_counts_a_zombie_as_dead():
     pid = os.fork()
     assert pid >= 0
     if pid == 0:
-        os._exit(0)  # noqa: P111 — child exits without running pytest teardown
+        os._exit(0)  # child exits without running pytest teardown
 
     # Do NOT wait() yet: the child must linger unreaped (a zombie). Poll until
     # the state probe actually reports 'Z' so the assertion can't race the exit.

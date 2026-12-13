@@ -37,6 +37,8 @@ export function createAppInstallerStrategy(deps: AppInstallerClientDeps, target?
     module: deps.module,
     run: (python, module) =>
       runAppInstallerChecker(python, module, {
+        // Windows may need to retry MSIX range reads after a Connected Cache timeout.
+        timeoutMs: 90_000,
         env: { ...deps.env, PYTHONPATH: deps.pythonPath },
         onStderr: stderr => console.error(`[app-installer] checker stderr: ${stderr.slice(0, 400)}`)
       }),

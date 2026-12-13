@@ -39,16 +39,16 @@ class Layer(str, enum.Enum):
     ``os.environ`` (bridged by ``gateway.config_loader``)."""
     SOURCE_FILL = "source_fill"
     """A name a secret source supplied but did not apply over the ``.env`` (``override_existing`` off, or the
-    name in ``preserve_existing``): it fills a name the ``.env`` lacks, and a later ``.env`` edit beats it (the
-    recorded value is what the name held at the load). One the ``.env`` leaves empty the source fills, as the
-    load does: that name ranks as ``SECRET_SOURCES``."""
+    name in ``preserve_existing``): it fills a name the ``.env`` lacks or leaves empty once expanded (the load
+    treats both as unset), and a later ``.env`` edit beats it (the recorded value is what the name held at the
+    load)."""
     PROFILE_DOTENV = "profile_dotenv"
     """``<home>/.env``, launch-only keys dropped, ``${VAR}`` expanded as the load expands it (a templated
     process-global name the managed ``.env`` also sets takes the managed file's value)."""
     SECRET_SOURCES = "secret_sources"
     """The names a secret source applied over the ``.env`` (``override_existing`` on, not in
-    ``preserve_existing``), and those it filled where the ``.env`` left them empty, as ``load_hermes_dotenv`` /
-    ``hydrate_profile_secret_sources`` recorded them."""
+    ``preserve_existing``) where its two records agree (``get_secret_source_overrides``), as
+    ``load_hermes_dotenv`` / ``hydrate_profile_secret_sources`` recorded them."""
     MANAGED_DOTENV = "managed_dotenv"
     """The administrator-managed ``.env``: policy beats a user's own value, as in the launch process."""
 
@@ -101,6 +101,10 @@ def _walk(home: Path, layers: Mapping[Layer, Mapping[str, str]], *, process_home
             provenance[name] = layer
     _expand_winning_templates(home, values, provenance, managed_applied=layers[Layer.MANAGED_DOTENV].keys(),
                               process_home=process_home, template_env=template_env)
+    # A source fills a name the .env leaves empty as well as one it lacks: the load treats both as unset.
+    for name, value in layers[Layer.SOURCE_FILL].items():
+        if provenance.get(name) is Layer.PROFILE_DOTENV and values[name] == "":
+            values[name], provenance[name] = value, Layer.SOURCE_FILL
     return ProfileSecretSnapshot(home, values, provenance)
 
 
@@ -112,48 +116,53 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
     """The snapshot of the profile this code runs for: the active secret scope's home, else ``get_hermes_home()``.
     Empty in a frozen-policy worker, whose installed scope is its only source. Under multiplexing with no scope
     bound, only that home's own ``.env`` as written, as the readers read it before: no profile is named, so no
-    source or managed value is lent. For a home not the process's own, no process-global name (the process's,
-    read from its env). Cached per home until a layer, or what its templates resolve against,
-    changes; a build whose inputs moved while it ran is returned but not cached."""
+    source or managed value is lent. A bound scope's home not the process's own sets no process-global name (the
+    process's, as ``get_secret`` reads it). A home whose files hold a template is cached until the layers, the
+    files, or the env the templates resolve against change; a build whose inputs moved while it ran is returned
+    but not cached."""
     from agent.safe_worker_policy import worker_config_snapshot
     from agent.secret_scope import current_secret_scope, current_secret_scope_home, is_multiplex_active
     from hermes_constants import get_hermes_home, hermes_home_key
 
-    home = Path(current_secret_scope_home() or get_hermes_home())
+    scope_home = current_secret_scope_home()
+    home = Path(scope_home or get_hermes_home())
     if worker_config_snapshot() is not None:
         return ProfileSecretSnapshot(home, {}, {})
     if is_multiplex_active() and current_secret_scope() is None:
         own = profile_env.load_env_file(home / ".env")
         return ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
+    routed = scope_home is not None and not _owns(home, None)
+    layers, inputs = _current_inputs(home, routed=routed)
+    if inputs is None:  # nothing to resolve: the build is the layers' walk, no dearer than a cache check
+        return _walk(home, layers, process_home=None, template_env=None)
     key = hermes_home_key(home)
-    layers, inputs = _current_inputs(home)
     with _CURRENT_LOCK:
         cached = _CURRENT.get(key)
     if cached is not None and cached[0] == inputs:
         return cached[1]
     snapshot = _walk(home, layers, process_home=None, template_env=None)
-    if not inputs[0]:  # a process-global name is the process's, never a routed profile's file's
-        values = {k: v for k, v in snapshot.values.items() if not profile_env.is_global_env(k)}
-        snapshot = ProfileSecretSnapshot(home, values, {k: snapshot.provenance[k] for k in values})
-    if _current_inputs(home)[1] == inputs:
+    if _current_inputs(home, routed=routed)[1] == inputs:
         with _CURRENT_LOCK:
             _CURRENT[key] = (inputs, snapshot)
     return snapshot
 
 
-def _current_inputs(home: Path) -> tuple[dict[Layer, dict[str, str]], tuple]:
-    """*home*'s layers and everything the walk reads: whether *home* is the process's own, the layers, and when
-    one holds a template, both whole files (the layers drop some names) and the env the templates resolve
-    against."""
+def _current_inputs(home: Path, *, routed: bool) -> tuple[dict[Layer, dict[str, str]], Optional[tuple]]:
+    """*home*'s layers (a *routed* home's ``.env`` without process-global names), and when one holds a template,
+    everything the walk reads: the layers, both whole files (the layers drop some names) and the env the
+    templates resolve against. ``None`` without a template."""
     layers = _layers(home, process_home=None, launch_env=None)
-    inputs: tuple = (_owns(home, None), *(tuple(layers[layer].items()) for layer in PROFILE_SECRET_PRECEDENCE))
-    if any("${" in value for layer in layers.values() for value in layer.values()):
-        from hermes_cli.env_loader import dotenv_template_lookup
-        from hermes_cli.managed_scope import load_managed_env
+    if routed:
+        layers[Layer.PROFILE_DOTENV] = {k: v for k, v in layers[Layer.PROFILE_DOTENV].items()
+                                        if not profile_env.is_global_env(k)}
+    if not any("${" in value for layer in layers.values() for value in layer.values()):
+        return layers, None
+    from hermes_cli.env_loader import dotenv_template_lookup
+    from hermes_cli.managed_scope import load_managed_env
 
-        inputs += (tuple(profile_env.load_env_file(home / ".env").items()), tuple(load_managed_env().items()),
-                   tuple(dotenv_template_lookup(home).items()))
-    return layers, inputs
+    return layers, (routed, *(tuple(layers[layer].items()) for layer in PROFILE_SECRET_PRECEDENCE),
+                    tuple(profile_env.load_env_file(home / ".env").items()), tuple(load_managed_env().items()),
+                    tuple(dotenv_template_lookup(home).items()))
 
 
 def prefer_profile_value(name: str, values: Mapping[str, str],
@@ -187,17 +196,15 @@ def _layers(home: Path, *, process_home: Optional[bool],
     sources = {k: v for k, v in sources.items() if not profile_env.is_global_env(k)}
     if profiles_run_elsewhere.home_runs_elsewhere(home):  # that backend's, as its .env is
         sources = {}
-    # A source fills a name the .env leaves empty as well as one it lacks (the load treats both as unset).
-    over_dotenv = {k: v for k, v in sources.items() if k in overrides or dotenv.get(k) == ""}
     bridged = bridged_allow_all_users()
     # A secondary never inherits the process's own profile's grant (#80099 class).
     owned_grant = bridged is not None and _owns(home, process_home)
     return {
         Layer.LAUNCH_ENV: dict(launch_env or {}),
         Layer.ALLOW_ALL_BRIDGE: {"GATEWAY_ALLOW_ALL_USERS": bridged} if owned_grant else {},
-        Layer.SOURCE_FILL: {k: v for k, v in sources.items() if k not in over_dotenv},
+        Layer.SOURCE_FILL: {k: v for k, v in sources.items() if k not in overrides},
         Layer.PROFILE_DOTENV: dotenv,
-        Layer.SECRET_SOURCES: over_dotenv,
+        Layer.SECRET_SOURCES: {k: v for k, v in sources.items() if k in overrides},
         Layer.MANAGED_DOTENV: managed,
     }
 

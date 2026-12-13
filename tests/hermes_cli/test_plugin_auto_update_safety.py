@@ -124,3 +124,23 @@ def test_the_user_is_told_once_what_was_updated_and_what_needs_review(tmp_path, 
     # The same pending review is not repeated every day; a newer target is news again.
     assert tick([_Row("needs-deps", "3" * 40, "4" * 40)]) == []
     assert len(tick([_Row("needs-deps", "3" * 40, "5" * 40)])) == 1
+
+
+def test_a_gateway_whose_checkout_moved_waits_for_its_restart(tmp_path, monkeypatch):
+    """`hermes update` replaced the code under a running gateway and re-armed the check: applying now
+    would hot-load new plugin code into the pre-update process (#168534), so the tick waits."""
+    import gateway.code_skew as skew
+    import gateway.run as gateway
+    import hermes_constants
+    from hermes_cli import plugins_updates
+
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    checks = []
+    monkeypatch.setattr(plugins_updates, "run_checks", lambda d, **_k: checks.append(d) or [])
+    monkeypatch.setattr(skew, "_boot_fingerprint", "git:main:" + "1" * 40)
+    monkeypatch.setattr(skew, "_fingerprint", lambda: "git:main:" + "2" * 40)
+    gateway._housekeeping_plugin_update_check()
+    assert checks == [] and not (tmp_path / "plugin-update-checks" / "last-run").exists()  # still due
+    monkeypatch.setattr(skew, "_fingerprint", lambda: "git:main:" + "1" * 40)  # restarted onto it
+    gateway._housekeeping_plugin_update_check()
+    assert len(checks) == 1

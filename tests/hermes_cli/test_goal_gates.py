@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from hermes_cli.goals import (
+from hermes_cli.goals.manager import (
     DEFAULT_GATE_MAX_RETRIES,
     DEFAULT_GATE_TIMEOUT_SECONDS,
     GoalGate,
@@ -158,7 +158,7 @@ def test_gates_persist_and_reload():
 def test_failing_gate_short_circuits_judge():
     mgr = _mgr_with_goal("gate-fail-sid")
     mgr.add_gate("exit 5")
-    with patch("hermes_cli.goals.judge_goal") as mock_judge:
+    with patch("hermes_cli.goals.manager.judge_goal") as mock_judge:
         decision = mgr.evaluate_after_turn("I think it's done!")
     mock_judge.assert_not_called()
     assert decision["verdict"] == "gate_failed"
@@ -171,7 +171,7 @@ def test_passing_gates_fall_through_to_judge():
     mgr = _mgr_with_goal("gate-pass-sid")
     mgr.add_gate("true")
     with patch(
-        "hermes_cli.goals.judge_goal",
+        "hermes_cli.goals.manager.judge_goal",
         return_value=("done", "all good", False, None, False),
     ) as mock_judge:
         decision = mgr.evaluate_after_turn("finished")
@@ -186,7 +186,7 @@ def test_gate_retry_exhaustion_pauses_goal():
     mgr = _mgr_with_goal("gate-exhaust-sid")
     mgr.add_gate("exit 1")
     mgr.state.gates[0].max_retries = 2
-    with patch("hermes_cli.goals.judge_goal") as mock_judge:
+    with patch("hermes_cli.goals.manager.judge_goal") as mock_judge:
         d1 = mgr.evaluate_after_turn("attempt one")
         d2 = mgr.evaluate_after_turn("attempt two")
         d3 = mgr.evaluate_after_turn("attempt three")
@@ -204,26 +204,48 @@ def test_goal_resume_renews_exhausted_gate_retries():
 
     session_id = "gate-resume-sid"
     mgr = _mgr_with_goal(session_id)
-    mgr.add_gate(f'"{sys.executable}" -c "raise SystemExit(1)"', max_retries=1)
+    command = f'"{sys.executable}" -c "print(123); raise SystemExit(1)"'
+    mgr.add_gate(command, max_retries=1)
     assert mgr.evaluate_after_turn("first failure")["should_continue"]
     assert mgr.evaluate_after_turn("retries exhausted")["status"] == "paused"
 
     dispatch_goal_command(mgr, "resume", authorize_gate=lambda: None)
     mgr = GoalManager(session_id=session_id)
+    state = mgr.state
+    assert state is not None
+    assert state.status == "active"
+    assert state.turns_used == 0
+    gate = state.gates[0]
+    assert gate.command == command
+    assert gate.max_retries == 1
+    assert gate.last_exit_code == 1
+    assert "123" in gate.last_output_tail
+
     retry = mgr.evaluate_after_turn("first failure after resume")
     assert retry["verdict"] == "gate_failed"
     assert retry["should_continue"]
+    assert gate.attempts == 1
     assert mgr.evaluate_after_turn("retries exhausted again")["status"] == "paused"
 
 
 def test_resume_without_budget_reset_keeps_gate_retries_spent():
-    mgr = _mgr_with_goal("gate-resume-preserve-budget-sid")
+    session_id = "gate-resume-preserve-budget-sid"
+    mgr = _mgr_with_goal(session_id)
     mgr.add_gate(f'"{sys.executable}" -c "raise SystemExit(1)"', max_retries=1)
     assert mgr.evaluate_after_turn("first failure")["should_continue"]
     assert mgr.evaluate_after_turn("retries exhausted")["status"] == "paused"
 
     mgr.resume(reset_budget=False)
-    assert mgr.evaluate_after_turn("failure after resume")["status"] == "paused"
+    mgr = GoalManager(session_id=session_id)
+    state = mgr.state
+    assert state is not None
+    assert state.status == "active"
+    assert state.turns_used == 2
+    assert state.gates[0].attempts == 2
+    failure = mgr.evaluate_after_turn("failure after resume")
+    assert failure["verdict"] == "gate_failed"
+    assert failure["status"] == "paused"
+    assert not failure["should_continue"]
 
 
 def test_failed_gate_reruns_when_untracked_file_content_changes(tmp_path, monkeypatch):
@@ -239,7 +261,7 @@ def test_failed_gate_reruns_when_untracked_file_content_changes(tmp_path, monkey
 
     mgr = _mgr_with_goal("gate-content-sid")
     mgr.add_gate(f"grep -q after {result}")
-    with patch("hermes_cli.goals.judge_goal", return_value=("done", "ok", False, None, False)) as judge:
+    with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "ok", False, None, False)) as judge:
         d1 = mgr.evaluate_after_turn("turn 1")
         result.write_text("after", encoding="utf-8")
         d2 = mgr.evaluate_after_turn("turn 2")
@@ -253,7 +275,7 @@ def test_gate_continuation_respects_turn_budget():
     mgr = GoalManager(session_id="gate-budget-sid", default_max_turns=1)
     mgr.set("budget goal")
     mgr.add_gate("exit 1")
-    with patch("hermes_cli.goals.judge_goal"):
+    with patch("hermes_cli.goals.manager.judge_goal"):
         decision = mgr.evaluate_after_turn("only turn")
     assert decision["status"] == "paused"
     assert decision["should_continue"] is False
@@ -263,7 +285,7 @@ def test_gate_continuation_respects_turn_budget():
 def test_no_gates_behaves_exactly_as_before():
     mgr = _mgr_with_goal("gate-none-sid")
     with patch(
-        "hermes_cli.goals.judge_goal",
+        "hermes_cli.goals.manager.judge_goal",
         return_value=("continue", "keep going", False, None, False),
     ) as mock_judge:
         decision = mgr.evaluate_after_turn("wip")
@@ -297,7 +319,7 @@ def backend_and_session(tmp_path, monkeypatch):
 
 
 def _evaluate_with_done_judge(mgr):
-    with patch("hermes_cli.goals.judge_goal", return_value=("done", "all good", False, None, False)) as judge:
+    with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "all good", False, None, False)) as judge:
         return mgr.evaluate_after_turn("ready"), judge
 
 
@@ -325,7 +347,7 @@ def test_missing_session_workspace_pauses_instead_of_running_elsewhere(backend_a
     mgr.add_gate("sh check.sh")
     unbind = bind(missing)
     try:
-        with patch("hermes_cli.goals.run_gate") as run:
+        with patch("hermes_cli.goals.manager.run_gate") as run:
             decision, judge = _evaluate_with_done_judge(mgr)
     finally:
         unbind()
@@ -409,7 +431,7 @@ def test_frozen_gate_fails_when_the_agent_rewrites_its_test(tmp_path, monkeypatc
     assert list(mgr.state.gates[0].frozen) == ["tests"]
     mgr.state.gates[0].max_retries = 10  # one red per bypass attempt below
 
-    with patch("hermes_cli.goals.judge_goal", return_value=("done", "ok", False, None, False)) as judge:
+    with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "ok", False, None, False)) as judge:
         assert mgr.evaluate_after_turn("turn 1")["verdict"] == "gate_failed"  # honest red
 
         check.write_text("raise SystemExit(0)\n", encoding="utf-8")  # the shortcut

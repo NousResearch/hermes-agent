@@ -246,7 +246,52 @@ describe('probePluginRepo', () => {
       agentName: 'pinned-agent',
       sha: pin
     })
-    expect(await probePluginRepo('git', identifier, { ref: 'main' })).toMatchObject({ ok: false })
+    expect(await probePluginRepo('git', identifier, { ref: 'main' })).toMatchObject({
+      ok: false,
+      error: 'A pinned revision must be a full 40-character commit SHA.'
+    })
+    const missing = await probePluginRepo('git', identifier, { ref: 'f'.repeat(40) })
+    expect(missing.ok).toBe(false)
+    expect(missing.error).toContain('The pinned commit (ffffffffffff) could not be checked out.')
+    expect(missing.error).not.toContain('catalog')
+  }, 30_000)
+
+  it('reports the manifest capability ids as declared, and an empty declaration as empty', async () => {
+    // The ids are reported as written (the host decides which it supports); a manifest that declares none
+    // reports `[]`, so the install dialog knows there is nothing for the host to decide.
+    const repo = mkdtemp('hermes-plugin-declared-')
+    roots.push(repo)
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
+
+    const write = (folder: string, files: Record<string, string>) => {
+      fs.mkdirSync(path.join(repo, folder), { recursive: true })
+
+      for (const [name, body] of Object.entries(files)) {
+        fs.writeFileSync(path.join(repo, folder, name), body)
+      }
+    }
+
+    write('declares', {
+      'plugin.yaml':
+        'name: declares\ncapabilities:\n  - llm.session_fork\n  - conversation.cards\n  - " conversation.cards "\n  - future.unsupported\n',
+      '__init__.py': 'def register(ctx): pass\n'
+    })
+    write('plain', { 'plugin.yaml': 'name: plain\n', '__init__.py': 'def register(ctx): pass\n' })
+    write('portable', { 'plugin.json': JSON.stringify({ name: 'portable', capabilities: ['conversation.cards'] }) })
+    git('init', '-q')
+    git('config', 'uploadpack.allowFilter', 'true')
+    git('add', '.')
+    git('-c', 'user.email=fixture@example.com', '-c', 'user.name=Fixture', 'commit', '-qm', 'init')
+    const probe = (folder: string) => probePluginRepo('git', `${pathToFileURL(repo).href}#${folder}`)
+
+    expect(await probe('declares')).toMatchObject({
+      ok: true,
+      agent: true,
+      declaredCapabilities: ['conversation.cards', 'future.unsupported', 'llm.session_fork']
+    })
+    expect(await probe('plain')).toMatchObject({ ok: true, agent: true, declaredCapabilities: [] })
+    // Agent Plugins v1 drops unknown top-level fields: a portable `capabilities` list declares nothing.
+    expect(await probe('portable')).toMatchObject({ ok: true, agent: true, declaredCapabilities: [] })
   }, 30_000)
 })
 

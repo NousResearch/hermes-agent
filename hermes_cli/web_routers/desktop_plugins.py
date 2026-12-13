@@ -21,10 +21,12 @@ import stat
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 
 from hermes_cli.desktop_plugin_halves import (
     INSTALL_ORIGIN,
     PACKAGE_MARKER,
+    adopt_desktop_half,
     reconcile_desktop_halves,
     reconcile_desktop_halves_report,
 )
@@ -123,6 +125,25 @@ async def reconcile_desktop_plugins() -> dict:
     name each package whose desktop half it refused and no later profile published, so the install tab does not
     report it as installed."""
     return await asyncio.to_thread(reconcile_desktop_halves_report, get_default_hermes_root(), desktop_plugins_root())
+
+
+class AdoptDesktopHalf(BaseModel):
+    name: str
+    profile: str
+
+
+@router.post("/api/desktop-plugins/adopt")
+async def adopt_desktop_plugin_half(body: AdoptDesktopHalf) -> dict:
+    """Electron's ``adoptDesktopHalf``: "Use vX in the app" makes the app's copy of a package the desktop half
+    from that agent's installed package."""
+    try:
+        return await asyncio.to_thread(
+            adopt_desktop_half, get_default_hermes_root(), desktop_plugins_root(), body.profile, body.name
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except OSError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
 @router.get("/api/desktop-plugins/list")

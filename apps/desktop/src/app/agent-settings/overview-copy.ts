@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 /** Copy for the agent page's Overview, its sheets, collection pages and Instructions page
@@ -28,6 +29,7 @@ const en = {
   providersDescription: 'Shared by all your agents',
   openInSettings: 'Open in Settings',
   moreSettings: 'More settings',
+  contextEngineLink: 'Context engine is chosen in Memory & Context',
   noModels: 'No models are available yet.',
   settings: 'Settings',
   connectedApps: 'Connected apps',
@@ -37,7 +39,7 @@ const en = {
   skillsValue: (on: number, total: number) => `${on} of ${total} on`,
   actions: 'Actions',
   actionsDescription: 'Things it can do, like search the web or run code',
-  actionsValue: (n: number) => `${n} on`,
+  actionsValue: (on: number, total: number) => `${on} of ${total} on`,
   plugins: 'Plugins',
   pluginsDescription: 'Extra features from Hermes Market',
   pluginsNone: 'None',
@@ -129,6 +131,7 @@ const copy = {
     providersDescription: 'Partagés par tous vos agents',
     openInSettings: 'Ouvrir dans Réglages',
     moreSettings: 'Plus de réglages',
+    contextEngineLink: 'Le moteur de contexte se choisit dans Mémoire et contexte',
     noModels: 'Aucun modèle n’est disponible pour le moment.',
     settings: 'Réglages',
     connectedApps: 'Applications connectées',
@@ -138,7 +141,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${on} sur ${total} activées`,
     actions: 'Actions',
     actionsDescription: 'Ce qu’il peut faire, comme rechercher sur le web ou exécuter du code',
-    actionsValue: (n: number) => `${n} activées`,
+    actionsValue: (on: number, total: number) => `${on} sur ${total} activées`,
     plugins: 'Plugins',
     pluginsDescription: 'Fonctions supplémentaires de Hermes Market',
     pluginsNone: 'Aucune',
@@ -226,6 +229,7 @@ const copy = {
     providersDescription: 'Für alle deine Agenten gemeinsam',
     openInSettings: 'In Einstellungen öffnen',
     moreSettings: 'Weitere Einstellungen',
+    contextEngineLink: 'Die Kontext-Engine wählst du unter Gedächtnis & Kontext',
     noModels: 'Noch keine Modelle verfügbar.',
     settings: 'Einstellungen',
     connectedApps: 'Verbundene Apps',
@@ -235,7 +239,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${on} von ${total} an`,
     actions: 'Aktionen',
     actionsDescription: 'Was es tun kann, etwa im Web suchen oder Code ausführen',
-    actionsValue: (n: number) => `${n} an`,
+    actionsValue: (on: number, total: number) => `${on} von ${total} an`,
     plugins: 'Plugins',
     pluginsDescription: 'Zusatzfunktionen aus dem Hermes Market',
     pluginsNone: 'Keine',
@@ -322,6 +326,7 @@ const copy = {
     providersDescription: 'Compartidos por todos tus agentes',
     openInSettings: 'Abrir en Ajustes',
     moreSettings: 'Más ajustes',
+    contextEngineLink: 'El motor de contexto se elige en Memoria y contexto',
     noModels: 'Todavía no hay modelos disponibles.',
     settings: 'Ajustes',
     connectedApps: 'Apps conectadas',
@@ -331,7 +336,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${on} de ${total} activas`,
     actions: 'Acciones',
     actionsDescription: 'Lo que puede hacer, como buscar en la web o ejecutar código',
-    actionsValue: (n: number) => `${n} activas`,
+    actionsValue: (on: number, total: number) => `${on} de ${total} activas`,
     plugins: 'Plugins',
     pluginsDescription: 'Funciones extra de Hermes Market',
     pluginsNone: 'Ninguno',
@@ -418,6 +423,7 @@ const copy = {
     providersDescription: 'すべてのエージェントで共有',
     openInSettings: '設定で開く',
     moreSettings: 'その他の設定',
+    contextEngineLink: 'コンテキストエンジンは「メモリとコンテキスト」で選びます',
     noModels: '利用できるモデルがまだありません。',
     settings: '設定',
     connectedApps: '接続済みアプリ',
@@ -427,7 +433,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${total}件中${on}件オン`,
     actions: 'アクション',
     actionsDescription: 'ウェブ検索やコード実行など、できること',
-    actionsValue: (n: number) => `${n}件オン`,
+    actionsValue: (on: number, total: number) => `${total}件中${on}件オン`,
     plugins: 'プラグイン',
     pluginsDescription: 'Hermes Marketの追加機能',
     pluginsNone: 'なし',
@@ -512,6 +518,7 @@ const copy = {
     providersDescription: '由你的所有智能体共享',
     openInSettings: '在设置中打开',
     moreSettings: '更多设置',
+    contextEngineLink: '上下文引擎在“记忆与上下文”中选择',
     noModels: '尚未有可用的模型。',
     settings: '设置',
     connectedApps: '已连接的应用',
@@ -521,7 +528,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${total} 个中 ${on} 个已开启`,
     actions: '动作',
     actionsDescription: '它能做的事，例如搜索网页或运行代码',
-    actionsValue: (n: number) => `${n} 个已开启`,
+    actionsValue: (on: number, total: number) => `${total} 个中 ${on} 个已开启`,
     plugins: '插件',
     pluginsDescription: '来自 Hermes Market 的额外功能',
     pluginsNone: '无',
@@ -606,6 +613,7 @@ const copy = {
     providersDescription: '由你的所有智慧體共用',
     openInSettings: '在設定中開啟',
     moreSettings: '更多設定',
+    contextEngineLink: '上下文引擎在「記憶與上下文」中選擇',
     noModels: '尚無可用模型。',
     settings: '設定',
     connectedApps: '已連結的應用',
@@ -615,7 +623,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${total} 個中 ${on} 個已開啟`,
     actions: '動作',
     actionsDescription: '它能做的事，例如搜尋網頁或執行程式碼',
-    actionsValue: (n: number) => `${n} 個已開啟`,
+    actionsValue: (on: number, total: number) => `${total} 個中 ${on} 個已開啟`,
     plugins: '外掛程式',
     pluginsDescription: '來自 Hermes Market 的額外功能',
     pluginsNone: '無',
@@ -701,6 +709,7 @@ const copy = {
     providersDescription: 'Общие для всех ваших агентов',
     openInSettings: 'Открыть в настройках',
     moreSettings: 'Другие настройки',
+    contextEngineLink: 'Движок контекста выбирается в разделе «Память и контекст»',
     noModels: 'Модели пока недоступны.',
     settings: 'Настройки',
     connectedApps: 'Подключённые приложения',
@@ -710,7 +719,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${on} из ${total} включено`,
     actions: 'Действия',
     actionsDescription: 'Что он умеет, например искать в интернете или запускать код',
-    actionsValue: (n: number) => `${n} включено`,
+    actionsValue: (on: number, total: number) => `${on} из ${total} включено`,
     plugins: 'Плагины',
     pluginsDescription: 'Дополнительные функции из Hermes Market',
     pluginsNone: 'Нет',
@@ -796,6 +805,7 @@ const copy = {
     providersDescription: 'مشتركة بين كل وكلائك',
     openInSettings: 'فتح في الإعدادات',
     moreSettings: 'إعدادات إضافية',
+    contextEngineLink: 'يُختار محرك السياق في الذاكرة والسياق',
     noModels: 'لا توجد نماذج متاحة بعد.',
     settings: 'الإعدادات',
     connectedApps: 'التطبيقات المتصلة',
@@ -805,7 +815,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${on} من ${total} مفعّلة`,
     actions: 'الإجراءات',
     actionsDescription: 'ما يمكنه فعله، مثل البحث في الويب أو تشغيل الشيفرة',
-    actionsValue: (n: number) => `${n} مفعّلة`,
+    actionsValue: (on: number, total: number) => `${on} من ${total} مفعّلة`,
     plugins: 'الإضافات',
     pluginsDescription: 'ميزات إضافية من Hermes Market',
     pluginsNone: 'لا شيء',
@@ -868,7 +878,7 @@ const copy = {
   }
 } satisfies Record<BundledLocale, AgentOverviewCopy>
 
-export const agentOverviewCopy = (locale: string) => (isBundledLocale(locale) ? copy[locale] : copy.en)
+export const agentOverviewCopy = redesignCopy('agentOverview', copy)
 
 export function useAgentOverviewCopy() {
   const { locale } = useI18n()

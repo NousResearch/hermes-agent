@@ -84,3 +84,52 @@ async def test_final_restart_drain_skips_an_aged_isolated_worker(tmp_path, monke
         assert poll.await_count == 0
     finally:
         scheduler.release_running_job("aged")
+
+
+def test_graceful_restart_waits_for_scoped_agent_cron_worker(tmp_path, monkeypatch):
+    """Regression for #166197: a scoped agent cron worker runs its turn inside the gateway over
+    RPC, so graceful restart wait and final restart drain must wait for it instead of skipping."""
+    import json
+    from pathlib import Path
+    from gateway.systemd_scope import GatewayChildDispatch
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("cron.jobs.load_jobs", list)
+    monkeypatch.setattr(
+        "gateway.systemd_scope.restart_safe_gateway_child_argv",
+        lambda command, **_: GatewayChildDispatch("scoped", command),
+    )
+    monkeypatch.setattr(scheduler, "mark_execution_handoff_pending", lambda eid: {"id": eid})
+
+    class FakeProc:
+        pid = 4321
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+    def fake_popen(command, **_kwargs):
+        ack = Path(command[command.index("--ack-file") + 1])
+        ack.write_text(json.dumps({"pid": 4321, "execution_id": "exec-agent"}), encoding="utf-8")
+        return FakeProc()
+
+    monkeypatch.setattr(scheduler.subprocess, "Popen", fake_popen)
+    runner, _ = make_restart_runner()
+    runner._restart_requested = True
+    observed = {}
+
+    def mid_run(_proc, **_kw):
+        observed["awaitable"] = runner._awaitable_work_count()
+        observed["restart_safe"] = runner._restart_safe_cron_count()
+        observed["drain_cron"] = runner._drain_work_counts()[1]
+        return True
+
+    monkeypatch.setattr(scheduler, "_wait_for_external_cron_worker_body", mid_run)
+    job = {"id": "agent-cron", "execution_id": "exec-agent", "prompt": "do work"}
+    assert scheduler.try_register_running_job(job["id"])
+    try:
+        assert scheduler._launch_external_cron_worker(job) is True
+    finally:
+        scheduler.release_running_job(job["id"])
+
+    assert observed == {"awaitable": 1, "restart_safe": 0, "drain_cron": 1}

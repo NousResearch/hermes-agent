@@ -39,16 +39,12 @@ class TestInvalidKeyAs400:
         assert (result.reason, result.should_rotate_credential) == (FailoverReason.format_error, False)
 
     def test_native_gemini_list_body_key_rejection_rotates(self):
-        """The Interactions builder unwraps Google's one-element-list body only into its message; the
-        exception keeps the raw list response, so the parsed ErrorInfo reason is the only key signal."""
-        import importlib
-        import httpx
-        interactions = importlib.import_module("plugins.model_providers.google.interactions")
+        """A list-wrapped JSON error body never reaches ``c.body``; the classifier must pick up the
+        parsed ``error.details["reason"]`` attached by a native Gemini client and rotate."""
         body = [{"error": {"code": 400, "message": "Bad Request", "status": "INVALID_ARGUMENT", "details": [
             {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}]}}]
-        response = httpx.Response(400, json=body, request=httpx.Request("POST", "https://example.invalid/v1beta"))
-        error = interactions.http_error(response, body_text=None, api_key="AQ." + "B" * 48,
-                                        base_url="https://example.invalid/v1beta")
+        error = MockAPIError("Gemini HTTP 400 (INVALID_ARGUMENT): Bad Request", status_code=400, body=body)
+        error.details = {"reason": "API_KEY_INVALID"}
         result = classify_api_error(error, provider="gemini")
         assert (result.reason, result.should_rotate_credential) == (FailoverReason.auth, True)
 

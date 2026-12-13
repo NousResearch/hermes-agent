@@ -11,6 +11,7 @@ from typing import Any
 
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import (
+    AuthoritySupersededError,
     EventConflictError,
     EventCursorConflictError,
     HostedPlacement,
@@ -217,6 +218,48 @@ class HostedRoomLogMixin:
             for key in [key for key in meta if key.startswith(prefix)]:
                 del meta[key]
         return {"room_id": room_id, "disbanded_at": timestamp, "idempotent": False, "event": event}
+
+    def claim_authority(
+        self, *, placement: HostedPlacement, room_id: str, expected_gateway_id: str, expected_epoch: int,
+        new_gateway_id: str, event_id: str, now: float | None = None,
+    ) -> Mapping[str, JsonValue]:
+        timestamp = rules.clock(now)
+        target_epoch = expected_epoch + 1
+        actor_json = rules.system_actor_json("authority-control")
+        payload_json = rules.payload_json({
+            "previous_gateway_id": expected_gateway_id,
+            "authority_gateway_id": new_gateway_id,
+            "authority_epoch": target_epoch,
+        })
+        with write_tables(self._store, placement) as tables:
+            room = room_row(tables, room_id, include_disbanded=False)
+            existing = find_event(tables, room_id, event_id)
+            idempotent = existing is not None
+            if idempotent:
+                if (existing["kind"], existing["actor_json"], existing["authority_epoch"], existing["payload_json"]) != (
+                    "authority.claimed", actor_json, target_epoch, payload_json
+                ):
+                    raise EventConflictError("event_id already exists with different content")
+                if str(room["authority_gateway_id"]) != new_gateway_id or int(room["authority_epoch"]) != target_epoch:
+                    raise AuthoritySupersededError("authority claim succeeded but was later superseded")
+            else:
+                require_authority(room, expected_gateway_id, expected_epoch, "hosted room authority changed")
+                seq = int(room["next_seq"])
+                claim_bytes = prepare_event(tables, room, event_id, "authority.claimed", actor_json, payload_json, allow_control=True)
+                insert_event(tables, room_id, seq, event_id, "authority.claimed", actor_json, target_epoch, payload_json, timestamp)
+                existing = tables["hosted_room_events"][room_id][seq]
+                room.update(
+                    authority_gateway_id=new_gateway_id,
+                    authority_epoch=target_epoch,
+                    next_seq=seq + 1,
+                    event_bytes=int(room["event_bytes"]) + claim_bytes,
+                    revision=int(room["revision"]) + 1,
+                    updated_at=timestamp,
+                )
+            return {
+                **room_from_row(room, idempotent=idempotent),
+                "claim_event": event_from_row(existing, idempotent=idempotent),
+            }
 
     def prune_disbanded_rooms(self, *, placement: HostedPlacement, now: float | None = None) -> int:
         with write_tables(self._store, placement) as tables:

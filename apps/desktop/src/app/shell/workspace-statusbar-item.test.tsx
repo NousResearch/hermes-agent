@@ -30,7 +30,7 @@ interface HarnessProps {
   busy?: boolean
   changeSessionCwd?: (cwd: string, sessionId?: string) => Promise<void>
   currentCwd: string
-  focusedRowConnectionId?: string
+  focusedOnOtherGateway?: boolean
   focusedRuntimeId?: null | string
   portal?: boolean
   primaryFocused?: boolean
@@ -40,7 +40,7 @@ function WorkspaceBarHarness({
   busy = false,
   changeSessionCwd = async () => {},
   currentCwd,
-  focusedRowConnectionId = '',
+  focusedOnOtherGateway = false,
   focusedRuntimeId = null,
   portal = false,
   primaryFocused = true
@@ -49,7 +49,7 @@ function WorkspaceBarHarness({
     busy,
     changeSessionCwd,
     currentCwd,
-    focusedRowConnectionId,
+    focusedOnOtherGateway,
     focusedRuntimeId,
     focusedWorkspaceRemote: false,
     offerLocalReveal: true,
@@ -183,6 +183,33 @@ describe('useWorkspaceStatusbarItem', () => {
     pressAndRelease(screen.getByRole('button', { name: 'Hermes Desktop' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Hermes Desktop' }))
     expect(changeSessionCwd).toHaveBeenCalledTimes(1)
+  })
+
+  it('lists the chat’s own project with its checkmark past the first eight, and the rest under More projects', async () => {
+    $projectTree.set(
+      Array.from({ length: 11 }, (_, index) => ({
+        id: `proj-${index + 1}`,
+        label: `Project ${index + 1}`,
+        path: `/work/project-${index + 1}`,
+        repos: [],
+        sessionCount: 1
+      }))
+    )
+    const changeSessionCwd = vi.fn(async () => {})
+
+    render(<WorkspaceBarHarness changeSessionCwd={changeSessionCwd} currentCwd="/work/project-11" portal />)
+
+    pressAndRelease(screen.getByRole('button', { name: 'Project 11' }))
+
+    expect(await screen.findByRole('menuitem', { current: true, name: 'Project 11' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Project 8' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Project 9' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'More projects' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Project 10' }))
+
+    await waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/work/project-10', undefined))
+    expect(setActiveProject).toHaveBeenCalledWith('proj-10')
   })
 
   it('opens the directory picker without a stale defaultPath from a Home chat', async () => {

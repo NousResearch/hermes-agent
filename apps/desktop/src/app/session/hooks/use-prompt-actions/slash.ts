@@ -1,8 +1,7 @@
-import { skillInvocationText } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
 import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
-import { mergeOlderTranscriptPage } from '@/app/chat/transcript-backfill'
 import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { getProfiles } from '@/hermes'
@@ -10,6 +9,7 @@ import type { Translations } from '@/i18n'
 import { translateNow } from '@/i18n/runtime'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { sessionTitle } from '@/lib/chat-runtime'
+import { mergeCompressedTranscript } from '@/lib/compressed-transcript'
 import {
   type CommandsCatalogLike,
   type DesktopActionId,
@@ -31,8 +31,10 @@ import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
 import { $composerAttachments, setComposerDraft } from '@/store/composer'
 import { beginProfilePick } from '@/store/default-profile'
+import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { applyGoalStatusText } from '@/store/goals'
-import { dismissNotification, notify, notifyError } from '@/store/notifications'
+import { dismissNotification, notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { setPetScale } from '@/store/pet-gallery'
 import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import {
@@ -104,6 +106,9 @@ import {
 // host is still compressing (#97948).
 export const SESSION_COMPRESS_TIMEOUT_MS = 660_000
 const WAKE_START_TIMEOUT_MS = 180_000
+
+const compressNoticeAction = (summary: NonNullable<SessionCompressResponse['summary']>) =>
+  summary.blocked_by_data_policy ? { action: RECOVERY_ACTIONS.openCompressionModel() } : {}
 
 const wakeDeviceLabel = (device?: WakeInputDeviceStatus): string => {
   if (!device) {
@@ -944,16 +949,16 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             // publishes for the active runtime, guarding against a late result
             // clobbering the foreground after a session switch.
             // The pre-compression segment stays reachable in the active
-            // session (#105256): the rewrite shares no anchor with the live
-            // transcript, so grafting would drop everything before the
-            // summary. Prepend it instead (deduped by row/message id), keeping
-            // the post-compress history authoritative for overlapping rows.
+            // session (#105256). The two lists are aligned on the rows both
+            // hold, never merged as a backfill page: that anchored on a
+            // position-derived id and spliced the old turns into the middle of
+            // the new history (mergeCompressedTranscript).
             if (Array.isArray(result?.messages)) {
               updateSessionState(
                 sessionId,
                 state => ({
                   ...state,
-                  messages: mergeOlderTranscriptPage(toChatMessages(result.messages!), state.messages)
+                  messages: mergeCompressedTranscript(toChatMessages(result.messages!), state.messages)
                 }),
                 storedSessionId
               )
@@ -996,6 +1001,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               }
 
               notify({
+                ...compressNoticeAction(result.summary),
                 durationMs: 5_000,
                 id: noticeId,
                 kind: aborted ? 'error' : 'success',
@@ -1251,6 +1257,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             // Capture the source the swap landed on (null on the v1 profile path)
             // so the draft's owner matches the socket that will mint it.
             captureNewChatSource()
+            noteCommittedDraftOwner(
+              { connectionId: activeGatewayConnectionId() ?? LOCAL_CONNECTION_ID, profile: key },
+              currentNewChatIntent()
+            )
             notify({ kind: 'success', message: copy.newChatsProfile(match.name) })
           } catch (err) {
             if (intent === currentNewChatIntent()) {

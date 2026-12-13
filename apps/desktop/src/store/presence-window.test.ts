@@ -2,6 +2,7 @@
 // The window's reporter through its real seams: the HashRouter route and session stores decide what
 // is in view, the composer's owner ladder and the gateway registry decide which connection owns it,
 // and real HermesGateway clients over in-memory sockets carry the frames.
+import { registryBackendScopeKey } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { HermesGateway } from '@/api/client'
@@ -13,7 +14,13 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 
 import { $browserNotificationPermission } from './browser-notification-permission'
 import { $gateway, setPrimaryGateway, setPrimaryGatewayConnectionId } from './gateway'
-import { setNativeNotifyEnabled, setNativeNotifyKind } from './native-notifications'
+import { notePrimaryRider } from './gateway-shared-route'
+import {
+  __resetTrackedDesktopChatSessionsForTests,
+  dispatchNativeNotification,
+  setNativeNotifyEnabled,
+  setNativeNotifyKind
+} from './native-notifications'
 import { __resetNativeNotifyBaselineForTests, markNativeNotifyBaseline } from './notify-baseline'
 import { createPresenceReporter, startPresenceReporter } from './presence'
 import {
@@ -77,7 +84,7 @@ class Sock extends EventTarget {
 
 const URL_ = 'ws://example.invalid/api/ws'
 
-async function openGateway(answer: Record<string, unknown> = { client_activity: true }) {
+async function openGateway(answer: Record<string, unknown> = { client_activity: true, client_activity_connection: true }) {
   Sock.answers[Sock.sockets.length] = answer
   const gateway = new HermesGateway()
   const connected = gateway.connect(URL_)
@@ -119,11 +126,13 @@ beforeEach(() => {
   setNativeNotifyEnabled(true)
   setNativeNotifyKind('turnDone', true)
   __resetNativeNotifyBaselineForTests()
+  __resetTrackedDesktopChatSessionsForTests()
 })
 
 afterEach(() => {
   stop?.()
   stop = null
+  __resetTrackedDesktopChatSessionsForTests()
   Sock.sockets.forEach(socket => socket.close())
   setPrimaryGateway(null)
   $gateway.set(null)
@@ -219,9 +228,10 @@ describe('the report goes where a submit for the session in view goes', () => {
     })
   })
 
-  it('reports nothing for a draft, and never creates or resumes a session to report', async () => {
+  it('reports connection-level activity for a draft, and never creates or resumes a session to report', async () => {
     const { gateway, socket } = await openGateway()
     $gateway.set(gateway)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     window.location.hash = '#/'
     $activeSessionId.set('rt-draft')
 
@@ -229,13 +239,77 @@ describe('the report goes where a submit for the session in view goes', () => {
     document.dispatchEvent(new Event('keydown'))
     await settle(60_000)
 
-    expect(socket.methods().filter(method => /^(client\.activity|session\.)/.test(method ?? ''))).toEqual([])
+    expect(socket.methods().filter(method => /^session\./.test(method ?? ''))).toEqual([])
+    expect(reports(socket)).toEqual([
+      expect.objectContaining({ can_alert: true, sessions: [] }),
+      expect.objectContaining({ can_alert: true, sessions: [] })
+    ])
   })
 
-  it('withdraws when the window moves from the chat to the Settings route, focus and all', async () => {
+  it('a session-only backend gets the chat claim, one leave withdrawal on Settings, then nothing while drafting', async () => {
+    const { gateway, socket } = await openGateway({ client_activity: true })
+    $gateway.set(gateway)
+    expect(gateway.clientActivityConnection).toBe(false)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    showChat()
+
+    stop = startPresenceReporter()
+    document.dispatchEvent(new Event('keydown'))
+    await settle()
+    window.location.hash = '#/settings/notifications'
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    await settle()
+    window.location.hash = '#/'
+    $activeSessionId.set('rt-draft')
+    $selectedStoredSessionId.set(null)
+
+    for (let tick = 0; tick < 4; tick += 1) {
+      document.dispatchEvent(new Event('keydown'))
+      await settle(45_000)
+    }
+
+    expect(reports(socket)).toEqual([
+      expect.objectContaining({ can_alert: true, sessions: ['rt-1'] }),
+      expect.objectContaining({ can_alert: false, sessions: [] })
+    ])
+  })
+
+  it('a redial from a connection-level backend to a session-only one stops empty active claims', async () => {
+    const first = await openGateway()
+    const client = first.gateway
+    $gateway.set(client)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    window.location.hash = '#/settings'
+
+    stop = startPresenceReporter()
+    document.dispatchEvent(new Event('keydown'))
+    await settle()
+    expect(reports(first.socket)).toEqual([expect.objectContaining({ can_alert: true, sessions: [] })])
+
+    client.close()
+    Sock.answers[Sock.sockets.length] = { client_activity: true }
+    const reconnected = client.connect(URL_)
+    const second = Sock.sockets.at(-1)!
+    expect(client.clientActivityConnection).toBe(false)
+    second.open()
+    await reconnected
+    await settle()
+
+    for (let tick = 0; tick < 4; tick += 1) {
+      document.dispatchEvent(new Event('keydown'))
+      await settle(45_000)
+    }
+
+    expect(client.clientActivity).toBe(true)
+    expect(client.clientActivityConnection).toBe(false)
+    expect(reports(second).filter(params => params.can_alert === true)).toEqual([])
+  })
+
+  it('switches from session claim to connection-level activity on Settings while focused, and drops can_alert when unfocused without notifications', async () => {
     const { gateway, socket } = await openGateway()
     $gateway.set(gateway)
-    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    let focused = true
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => focused)
     setNativeNotifyEnabled(false)
     showChat()
 
@@ -245,12 +319,102 @@ describe('the report goes where a submit for the session in view goes', () => {
     window.location.hash = '#/settings/notifications'
     window.dispatchEvent(new HashChangeEvent('hashchange'))
     document.dispatchEvent(new Event('keydown'))
-    await settle(60_000)
+    await settle()
+    focused = false
+    window.dispatchEvent(new Event('blur'))
+    await settle()
 
     expect(reports(socket)).toEqual([
       expect.objectContaining({ can_alert: true, sessions: ['rt-1'] }),
-      expect.objectContaining({ sessions: [] })
+      expect.objectContaining({ can_alert: true, sessions: [] }),
+      expect.objectContaining({ can_alert: false, sessions: [] })
     ])
+  })
+
+  it('tracks viewed interactive chat so unfocused turnDone alerts even after navigating to Settings', async () => {
+    const { gateway } = await openGateway()
+    $gateway.set(gateway)
+    let focused = true
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => focused)
+    const notify = vi.fn(async () => true)
+    const supported = Promise.resolve(true)
+    window.hermesDesktop = { notify, notifySupported: () => supported } as never
+    $sessions.set([{ id: 'stored-1', title: 'Fix presence' } as never])
+    showChat('stored-1', 'rt-1')
+
+    stop = startPresenceReporter()
+    await supported
+    document.dispatchEvent(new Event('keydown'))
+    await settle()
+
+    // User switches to Settings (clearing active session) and alt-tabs to another app.
+    window.location.hash = '#/settings/notifications'
+    $activeSessionId.set(null)
+    $selectedStoredSessionId.set(null)
+    focused = false
+    window.dispatchEvent(new Event('blur'))
+    await settle()
+
+    expect(dispatchNativeNotification({ kind: 'turnDone', sessionId: 'rt-1', title: 'Hermes finished' })).toBe(true)
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: 'Hermes finished — Fix presence' }))
+  })
+
+  it('secondary profile riding the shared primary socket reports connection-level activity with sessions: []', async () => {
+    const { gateway, socket } = await openGateway()
+    setPrimaryGateway(gateway, 'default')
+    $gateway.set(gateway)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const riderScope = registryBackendScopeKey(null, 'work')
+    notePrimaryRider({ connectionId: null, gateway }, riderScope, true)
+    $sessions.set([{ id: 'stored-1', profile: 'work' } as never])
+    showChat('stored-1', 'rt-work-1')
+
+    try {
+      stop = startPresenceReporter()
+      document.dispatchEvent(new Event('keydown'))
+      await settle()
+
+      expect(reports(socket)).toEqual([expect.objectContaining({ can_alert: true, sessions: [] })])
+    } finally {
+      notePrimaryRider({ connectionId: null, gateway }, riderScope, false)
+    }
+  })
+
+  it('tracks a viewed shared-primary secondary profile chat so unfocused turnDone alerts after switching to Settings', async () => {
+    const { gateway, socket } = await openGateway()
+    setPrimaryGateway(gateway, 'default')
+    $gateway.set(gateway)
+    let focused = true
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => focused)
+    const notify = vi.fn(async () => true)
+    const supported = Promise.resolve(true)
+    window.hermesDesktop = { notify, notifySupported: () => supported } as never
+    const riderScope = registryBackendScopeKey(null, 'work')
+    notePrimaryRider({ connectionId: null, gateway }, riderScope, true)
+    $sessions.set([{ id: 'stored-1', profile: 'work', title: 'Work chat' } as never])
+    showChat('stored-1', 'rt-work-1')
+
+    try {
+      stop = startPresenceReporter()
+      await supported
+      document.dispatchEvent(new Event('keydown'))
+      await settle()
+
+      // Switch to Settings and alt-tab away without submitting a prompt.
+      window.location.hash = '#/settings/notifications'
+      $activeSessionId.set(null)
+      $selectedStoredSessionId.set(null)
+      focused = false
+      window.dispatchEvent(new Event('blur'))
+      await settle()
+
+      expect(reports(socket).at(-1)).toEqual(expect.objectContaining({ can_alert: true, sessions: [] }))
+      expect(reports(socket).every(report => Array.isArray(report.sessions) && report.sessions.length === 0)).toBe(true)
+      expect(dispatchNativeNotification({ kind: 'turnDone', sessionId: 'rt-work-1', title: 'Hermes finished' })).toBe(true)
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: 'Hermes finished — Work chat' }))
+    } finally {
+      notePrimaryRider({ connectionId: null, gateway }, riderScope, false)
+    }
   })
 })
 

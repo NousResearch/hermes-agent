@@ -122,12 +122,20 @@ class TestBrowserOpenUrl:
         assert opened == ["http://[::1]:9119/?profile=worker_x"]
 
     def test_start_server_banner_prints_bracketed_ipv6_url(self, monkeypatch, capsys):
-        """The no-browser startup banner must show a valid IPv6 URL."""
+        """The no-browser startup banner must show a valid IPv6 URL.
+
+        Which stream it lands on is not the contract and cannot be asserted: the dashboard imports
+        ``tui_gateway.server``, which rebinds ``sys.stdout = sys.stderr`` at module level so gateway
+        output never interleaves with the fd-1 sentinels Desktop parses. Whether that import happens
+        inside this test or in an earlier one of the session decides where the banner surfaces, so
+        asserting ``.err`` alone passes or fails purely on test order. Assert the banner.
+        """
         _stub_uvicorn(monkeypatch)
 
         web_server.start_server(host="::1", port=9119, open_browser=False)
 
-        assert "Hermes Web UI → http://[::1]:9119" in capsys.readouterr().err
+        captured = capsys.readouterr()
+        assert "Hermes Web UI → http://[::1]:9119" in captured.out + captured.err
 
 
 class TestAttachUrl:
@@ -147,6 +155,8 @@ class TestAttachUrl:
         monkeypatch.setattr(
             "hermes_cli.profiles.get_active_profile_name", lambda: "worker_x"
         )
+        monkeypatch.setattr(hr, "read_token", lambda _role: "")  # behind sign-in: no link to mint
+        monkeypatch.setattr("hermes_cli.auth_device_flow._can_open_graphical_browser", lambda: True)
 
         args = types.SimpleNamespace(
             host="::1", port=9119, no_open=False, isolated=False, open_profile=""

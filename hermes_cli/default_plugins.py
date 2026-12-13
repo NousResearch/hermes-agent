@@ -463,6 +463,11 @@ def install_defaults_all_homes(*, say: Callable[[str], None] = print, wait: floa
     return _install_defaults_for_homes(list(dependency_homes()), say=say, wait=wait)
 
 
+_LOCAL_LOCK_GUARD = threading.Lock()
+_LOCAL_LOCK_DEPTH: dict[Path, int] = {}
+
+
+@contextmanager
 def installer_lock(wait: float):
     """The OS-held lock every unattended plugin installer holds: this default set, the left-core migrator
     and the gateway-start catalog platform install (the kernel frees it when its holder dies). Raises
@@ -470,8 +475,36 @@ def installer_lock(wait: float):
     pass, never around a call that takes it again."""
     from hermes_cli.auth import _file_lock
     from pm.environments import dependency_home_root
-    return _file_lock(_state(Path(dependency_home_root()), "lock"), threading.local(), wait,
-                      "another default plugin install is running")
+    lock_path = _state(Path(dependency_home_root()), "lock").resolve()
+    with _file_lock(lock_path, threading.local(), wait, "another default plugin install is running"):
+        with _LOCAL_LOCK_GUARD:
+            _LOCAL_LOCK_DEPTH[lock_path] = _LOCAL_LOCK_DEPTH.get(lock_path, 0) + 1
+        try:
+            yield
+        finally:
+            with _LOCAL_LOCK_GUARD:
+                remaining = _LOCAL_LOCK_DEPTH.get(lock_path, 1) - 1
+                if remaining <= 0:
+                    _LOCAL_LOCK_DEPTH.pop(lock_path, None)
+                else:
+                    _LOCAL_LOCK_DEPTH[lock_path] = remaining
+
+
+def wait_out_other_pass(wait: float, *, on_wait: Callable[[], object] = lambda: None) -> bool:
+    """Wait up to *wait* seconds for an unattended installer pass another process runs (it holds
+    :func:`installer_lock`) to end, calling *on_wait* first when one does. A pass enables what it installs,
+    so a user's selection write read before one of those enables is refused as raced; the write waits here
+    before reading instead. This process's own pass is never waited on (an installer's own enable runs
+    under it). True once none runs."""
+    from pm.environments import dependency_home_root
+    if not _pass_in_flight(Path(dependency_home_root())):
+        return True
+    on_wait()
+    try:
+        with installer_lock(wait):
+            return True
+    except TimeoutError:
+        return False
 
 
 @contextmanager
@@ -519,9 +552,17 @@ def _pass_in_flight(root: Path) -> bool:
     """Another live process holds :func:`installer_lock` (a holder stamps its pid into the lock file
     while it holds it). Read, never acquired: a boot must not wait on it."""
     from hermes_cli._subprocess_compat import pid_exists_stdlib
+    lock_path = _state(root, "lock")
+    with _LOCAL_LOCK_GUARD:
+        if _LOCAL_LOCK_DEPTH.get(lock_path.resolve(), 0) > 0:
+            return False
     try:
-        pid = int(_state(root, "lock").read_text(encoding="utf-8-sig").split()[0])
-    except (OSError, ValueError, IndexError):
+        pid = int(lock_path.read_text(encoding="utf-8-sig").split()[0])
+    except OSError as exc:
+        # Windows msvcrt byte-0 locks are mandatory for other readers: the CRT read fails with EACCES
+        # (a PermissionError carrying no winerror). This process does not hold the lock, so another does.
+        return os.name == "nt" and isinstance(exc, PermissionError)
+    except (ValueError, IndexError):
         return False
     return pid > 0 and pid != os.getpid() and pid_exists_stdlib(pid)
 
@@ -551,7 +592,7 @@ def _live_cache_signature(max_age: Optional[float] = None) -> Optional[str]:
 
 def _read_settled_record(path: Path) -> dict:
     """Read ``cache/default-plugins.settled``; legacy plain-text identity files return ``defaults_hash=None``."""
-    empty = {"identity": "", "defaults_hash": None, "defaults": None, "live_cache_sig": None}
+    empty: dict = {"identity": "", "defaults_hash": None, "defaults": None, "live_cache_sig": {}}
     try:
         raw = path.read_text(encoding="utf-8-sig").strip() if path.is_file() else ""
     except OSError:
@@ -571,7 +612,9 @@ def _read_settled_record(path: Path) -> dict:
         "identity": data["identity"] if isinstance(data.get("identity"), str) else "",
         "defaults_hash": dhash if isinstance(dhash, str) and dhash else None,
         "defaults": [str(n) for n in defaults] if isinstance(defaults, list) else None,
-        "live_cache_sig": live_sig if isinstance(live_sig, str) and live_sig else None,
+        # One catalog-copy signature per home (each profile has its own copy); a legacy single string proves none.
+        "live_cache_sig": {str(k): v for k, v in live_sig.items() if isinstance(v, str) and v}
+        if isinstance(live_sig, dict) else {},
     }
 
 
@@ -582,14 +625,16 @@ def _read_settled(path: Path) -> tuple[str, Optional[str]]:
 
 
 def _write_settled(path: Path, identity: str, defaults_hash: str, *,
-                   default_names: Optional[list[str]] = None, live_cache_sig: Optional[str] = None) -> None:
+                   default_names: Optional[list[str]] = None, live_cache_sig: Optional[str] = None,
+                   other_sigs: Optional[dict] = None) -> None:
+    from hermes_cli.plugin_catalog import _live_cache_path
     from utils import atomic_write_text
     path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict = {"identity": identity, "defaults_hash": defaults_hash}
     if default_names is not None:
         payload["defaults"] = sorted(default_names)
     if live_cache_sig is not None:
-        payload["live_cache_sig"] = live_cache_sig
+        payload["live_cache_sig"] = {**(other_sigs or {}), str(_live_cache_path()): live_cache_sig}
     atomic_write_text(path, json.dumps(payload), tmp_prefix=f"{path.name}.tmp-")
 
 
@@ -605,13 +650,30 @@ def _fast_settled_hit(root: Path, allowed_homes: list[Path], *, max_age: Optiona
     if default_entries is not _UNPATCHED_DEFAULT_ENTRIES:
         return False
     rec = _read_settled_record(_state(root, "settled"))
-    if rec["defaults_hash"] is None or rec["live_cache_sig"] is None or rec["defaults"] is None:
+    if rec["defaults_hash"] is None or rec["defaults"] is None:
         return False
+    from hermes_cli.plugin_catalog import _live_cache_path
     live_sig = _live_cache_signature(max_age)
-    if live_sig is None or live_sig != rec["live_cache_sig"] or rec["identity"] != _identity():
+    if live_sig is None or live_sig != rec["live_cache_sig"].get(str(_live_cache_path())) or rec["identity"] != _identity():
         return False
     expected = rec["defaults"]
     return not expected or all(all(name in _recorded(home) for name in expected) for home in allowed_homes)
+
+
+def _note_home_settled(root: Path, entries: list, live_sig: Optional[str]) -> None:
+    """The parse proved this home's catalog copy (*live_sig*, taken before the parse) names the settled
+    default set: add its signature beside the other homes', so this home's next start skips the parse."""
+    if live_sig is None:
+        return
+    try:
+        with installer_lock(0):
+            rec = _read_settled_record(_state(root, "settled"))
+            if rec["defaults_hash"] == _defaults_hash(entries) and rec["identity"] == _identity():
+                _write_settled(_state(root, "settled"), rec["identity"], rec["defaults_hash"],
+                               default_names=[e.name for e in entries], live_cache_sig=live_sig,
+                               other_sigs=rec["live_cache_sig"])
+    except (TimeoutError, OSError):
+        return  # optional fast-path hint: never block on another pass or fail a settled read
 
 
 def _settled_on_stale_cache(root: Path, allowed_homes: list[Path]) -> bool:
@@ -772,12 +834,14 @@ def step_install_default_plugins() -> dict:
                 return {"ok": True}
             saved_id, saved_hash = _read_settled(_state(root, "settled"))
             if saved_hash is not None and saved_id == _identity():
+                live_sig = _live_cache_signature()
                 cached_entries = _cached_default_entries()
                 if (
                     cached_entries is not None
                     and saved_hash == _defaults_hash(cached_entries)
                     and _all_recorded(allowed_homes, cached_entries)
                 ):
+                    _note_home_settled(root, cached_entries, live_sig)
                     return {"ok": True}
         return {"ok": True, "spawned": spawn_install(), "owed": True}
     except (OSError, ValueError) as exc:  # unreadable profiles dir, failed spawn: still owed, retried next boot
@@ -790,7 +854,7 @@ __all__ = [
     "fetch_allowed", "fetch_policy", "install_and_record", "install_defaults",
     "install_defaults_all_homes", "installer_lock", "installing_in_background", "main", "refresh_in_background",
     "spawn_install", "start_waits_for",
-    "step_install_default_plugins",
+    "step_install_default_plugins", "wait_out_other_pass",
 ]
 
 

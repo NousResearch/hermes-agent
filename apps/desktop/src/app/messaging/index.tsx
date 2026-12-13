@@ -35,6 +35,7 @@ import { type Translations, useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { AlertTriangle, ExternalLink, RefreshCw, Save } from '@/lib/icons'
 import { platformStatusTone } from '@/lib/platform-status'
+import { messagingSessionSource, registerMessagingPlatformSources } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { confirmInScope } from '@/store/confirm'
@@ -43,6 +44,10 @@ import { $changeEventsAvailable, $pairingChangeTick, $platformsChangeTick } from
 import { notify, notifyError } from '@/store/notifications'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
+import {
+  resolveSidebarMessagingScopeKey,
+  setMessagingConfiguredPlatformsEnabledForKey
+} from '@/store/sidebar-messaging'
 import { $gatewayRestarting, runGatewayRestart, watchGatewayRestartOutcome } from '@/store/system-actions'
 
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
@@ -339,10 +344,22 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
         setRefreshing(true)
       }
 
-      try {
-        const result = await getMessagingPlatforms(scopeProfile)
+      const capturedScope = scopeProfile
+      const capturedScopeKey = resolveSidebarMessagingScopeKey(capturedScope)
 
-        if (scopeRef.current === scopeProfile) {
+      try {
+        const result = await getMessagingPlatforms(capturedScope)
+
+        registerMessagingPlatformSources([
+          ...result.platforms.map(platform => platform.id),
+          ...(result.available ?? []).map(entry => entry.name)
+        ])
+        setMessagingConfiguredPlatformsEnabledForKey(
+          capturedScopeKey,
+          result.platforms.some(platform => platform.enabled && messagingSessionSource(platform.id) !== null)
+        )
+
+        if (scopeRef.current === capturedScope) {
           setPlatforms(result.platforms)
           setAvailable(result.available ?? [])
         }

@@ -1,18 +1,18 @@
 name: opendockit
 repo: https://github.com/hyeonsang010716/OpenDocKit
-sha: c04b73d19849c0e62ee2947c6950b0e96fd6ef1f
-subdir: hermes-plugin
+sha: a239b35da8cb26ac90faec839411b9084a282a14
+subdir: plugins/hermes-plugin
 description: "Read local documents as Markdown: PDF, Word, PowerPoint, Excel, CSV, HWP/HWPX, OpenDocument, RTF, EPUB, HTML and email, whole or by page, slide or sheet, with a skill for reading long documents in parts. Portable Agent Plugins v1 package (mcp.json + skills/). Disclosure — runs a local stdio MCP server through uvx (opendockit[mcp]==0.4.1 with dependencies resolved as of 2026-12-04, downloaded from PyPI on first start); read-only; reads any file the user can read unless OPENDOCKIT_MCP_ROOTS names the allowed folders; no network when converting, no telemetry, no credentials; no OCR."
 maintainer: hyeonsang010716
 tier: community
 category: tools
 requires_hermes: ">=0.23.0"
-docs_url: https://github.com/hyeonsang010716/OpenDocKit/tree/main/hermes-plugin
+docs_url: https://github.com/hyeonsang010716/OpenDocKit/tree/main/plugins/hermes-plugin
 version: "0.4.1"
-image: https://raw.githubusercontent.com/hyeonsang010716/OpenDocKit/c04b73d19849c0e62ee2947c6950b0e96fd6ef1f/docs/assets/social-preview.png
+image: https://raw.githubusercontent.com/hyeonsang010716/OpenDocKit/a239b35da8cb26ac90faec839411b9084a282a14/docs/assets/social-preview.png
 screenshots:
-  - https://raw.githubusercontent.com/hyeonsang010716/OpenDocKit/c04b73d19849c0e62ee2947c6950b0e96fd6ef1f/docs/assets/hermes/demo-hwpx.gif
-  - https://raw.githubusercontent.com/hyeonsang010716/OpenDocKit/c04b73d19849c0e62ee2947c6950b0e96fd6ef1f/docs/assets/hermes/answer-hwpx.png
+  - https://raw.githubusercontent.com/hyeonsang010716/OpenDocKit/a239b35da8cb26ac90faec839411b9084a282a14/docs/assets/hermes/demo-hwpx.gif
+  - https://raw.githubusercontent.com/hyeonsang010716/OpenDocKit/a239b35da8cb26ac90faec839411b9084a282a14/docs/assets/hermes/answer-hwpx.png
 platforms: []
 capabilities:
   provides_tools: []

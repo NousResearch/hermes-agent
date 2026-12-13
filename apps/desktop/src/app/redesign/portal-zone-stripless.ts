@@ -1,5 +1,6 @@
 import { type GroupNode, isOutsideChatRow, type LayoutNode } from '@/components/pane-shell/tree/model'
 import { isSessionStripPane } from '@/components/pane-shell/tree/store'
+import { ROUTE_TILE_PREFIX } from '@/store/route-tiles'
 
 import { isSidePanelZone } from './developer-tool-panel'
 
@@ -19,6 +20,14 @@ export function isConversationPane(paneId: string): boolean {
     isSessionStripPane(paneId) ||
     paneId.startsWith('plugin-workspace:hermes-bots:group:') ||
     paneId.startsWith('hermes-bots:')
+  )
+}
+
+/** A page opened as a tab (a route tile) or a plugin's workspace tab: content that stands in a
+ *  chat's place, so in Simple mode its zone carries the chat column's right-sidebar toggle. */
+export function isPageTabPane(paneId: string): boolean {
+  return (
+    paneId.startsWith(`${ROUTE_TILE_PREFIX}:`) || (paneId.startsWith('plugin-workspace:') && !isConversationPane(paneId))
   )
 }
 

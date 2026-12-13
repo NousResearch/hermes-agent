@@ -758,17 +758,13 @@ describe('useVoiceConversation honors the read-aloud toggle (#44263)', () => {
     return { hook }
   }
 
-  it('does not start TTS for the reply when read-aloud is off', async () => {
+  it('a call speaks its reply even with read-aloud off (the pref governs typed chats)', async () => {
     $autoSpeakReplies.set(false)
 
     await driveOneTurn()
 
-    // The loop settles back into listening (mic re-armed for the next turn)
-    // without ever opening TTS for the reply.
-    await waitFor(() => expect(monitorCalls.length).toBeGreaterThanOrEqual(0))
-
-    expect(startSpeechStreamMock).not.toHaveBeenCalled()
-    expect(playSpeechTextMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(startSpeechStreamMock).toHaveBeenCalled())
+    await waitFor(() => expect(playSpeechTextMock).toHaveBeenCalled())
   })
 
   it('opens the live speech stream when read-aloud is on', async () => {

@@ -9,6 +9,7 @@ import sqlite3
 import time
 import uuid
 
+from . import blocks
 from .graph import TRIGGERS, Graph, identifier, json_text, parse
 
 _TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted"})
@@ -136,11 +137,11 @@ class Store:
             return self._insert(conn, uuid.uuid4().hex, document, payload, "test",
                                 trigger=selected, nodes=nodes, test={"through": through, "pins": pins})
 
-    @staticmethod
-    def _entry(graph: Graph, source: str, trigger: str | None, through: str | None = None) -> tuple[str, dict]:
+    def _entry(self, graph: Graph, source: str, trigger: str | None, through: str | None = None) -> tuple[str, dict]:
         """Checkpoint inactive trigger roots and steps outside an editor's partial test."""
         selected = graph.trigger(source, trigger, through)
         included = graph.upstream(through) if through is not None else graph.steps
+        blocks.validate(self.root.parent, graph, included)
         nodes = {key: {"status": "skipped"} for key, step in graph.steps.items()
                  if key != selected and step["kind"] in TRIGGERS}
         nodes.update({key: {"status": "excluded"} for key in graph.steps if key not in included})

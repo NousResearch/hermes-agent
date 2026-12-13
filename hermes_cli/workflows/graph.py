@@ -12,8 +12,9 @@ import re
 from typing import Any
 
 
-TRIGGERS = frozenset({"trigger", "schedule", "webhook"})
-KINDS = TRIGGERS | {"script", "if", "switch", "agent", "approval", "wait", "loop"}
+TRIGGERS = frozenset({"trigger", "schedule", "webhook", "plugin_trigger"})
+PLUGIN_KINDS = frozenset({"plugin_trigger", "plugin_action", "plugin_condition"})
+KINDS = TRIGGERS | PLUGIN_KINDS | {"script", "if", "switch", "agent", "approval", "wait", "loop"}
 MAX_LOOP_ITEMS = 100
 MAX_PAYLOAD_BYTES = 1024 * 1024
 MAX_SCRIPT_SOURCE_BYTES = 64 * 1024
@@ -56,6 +57,12 @@ class Graph:
         triggers = {key: self.steps[key]["kind"] for key in self.order
                     if key in included and self.steps[key]["kind"] in TRIGGERS}
         kind = source.split(":", 1)[0]
+        if kind == "plugin_trigger":
+            candidates = [key for key, candidate in triggers.items() if candidate == kind
+                          and plugin_source(self.steps[key]["config"], self.document["id"]) == source]
+            if len(candidates) != 1 or selected not in (None, candidates[0]):
+                raise ValueError("Workflow needs one matching plugin trigger")
+            return candidates[0]
         if selected is not None:
             if selected not in triggers or kind not in ("manual", "test", triggers[selected]):
                 raise ValueError("The requested trigger does not start this run")
@@ -168,8 +175,20 @@ def _loop_ports(config: dict) -> set[str]:
     return {"item", "success", "exhausted"}
 
 
+def plugin_source(config: dict, workflow: str) -> str:
+    """Bind a delivery to the plugin, contract version and intended saved workflow."""
+    return f"plugin_trigger:{config['block']}:{config['version']}:{workflow}"
+
+
 def _ports(kind: str, config: dict) -> set[str]:
     """Validate config for the step kind and return the output handles its edges can use."""
+    if kind in PLUGIN_KINDS:
+        _fields(config, {"block", "version"})
+        if not isinstance(config.get("block"), str) or not re.fullmatch(
+            r"[A-Za-z0-9_./-]{1,160}:[A-Za-z0-9_-]{1,64}", config["block"]
+        ) or type(config.get("version")) is not int or config["version"] < 1:
+            raise ValueError("Invalid plugin workflow block or version")
+        return {"true", "false"} if kind == "plugin_condition" else {"out"}
     if kind == "if":
         _fields(config, {"path", "op", "value"})
         _predicate_config(config)
@@ -272,6 +291,10 @@ def _execution_order(steps: dict, incoming: dict, outgoing: dict) -> tuple[str, 
         raise ValueError("Every workflow branch must start at a trigger node")
     if sum(steps[key]["kind"] == "trigger" for key in triggers) > 1:
         raise ValueError("A workflow supports one manual trigger")
+    plugins = [(steps[key]["config"]["block"], steps[key]["config"]["version"])
+               for key in triggers if steps[key]["kind"] == "plugin_trigger"]
+    if len(plugins) != len(set(plugins)):
+        raise ValueError("Each plugin trigger must be unique within a workflow")
     routes = [steps[key]["config"]["route"] for key in triggers if steps[key]["kind"] == "webhook"]
     if len(routes) != len(set(routes)):
         raise ValueError("Each webhook trigger needs its own route")

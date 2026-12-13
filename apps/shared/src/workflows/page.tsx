@@ -8,6 +8,7 @@ import { Inspector } from './inspector'
 import { type EditOptions, stepEditOptions, useDraftHistory } from './draft-history'
 import { addStep, canConnect, compatibleTestPins, isTrigger, type Edge, newWorkflow, ports, type Position, type Run, type ScriptSource, type StepConfig, stepTitle,
   testEntry, type TestPin, type TestPins, type Workflow } from './model'
+import { type PluginBlock, PluginBlocks, useBlockCatalog } from './plugin-blocks'
 import { Connections } from './connections'
 import { WorkflowTestControls } from './execution-controls'
 import { RunPanel, useWorkflowRuns } from './run-panel'
@@ -22,6 +23,7 @@ interface PageProps { connection: string; profile: string; workflowId?: string; 
 export function WorkflowPage({ connection, profile, workflowId, showTitle = true }: PageProps) {
   const { request, notify } = useWorkflowHost()
   const queryClient = useQueryClient()
+  const blocks = useBlockCatalog(connection, profile)
   const collectionKey = ['workflows', connection, profile]
   const collection = useQuery<Workflow[]>({
     queryKey: collectionKey,
@@ -145,9 +147,13 @@ export function WorkflowPage({ connection, profile, workflowId, showTitle = true
   }
 
   /** Create a step at a drop point or the next layout position. */
-  function add(kind: AddableStep, at?: Position) {
+  function add(kind: AddableStep | PluginBlock, at?: Position) {
     if (!scenario || scenario.steps.length >= 80) return
-    const step = addStep(kind, profile, scenario.steps.length)
+    const step = addStep(typeof kind === 'string' ? kind : kind.kind, profile, scenario.steps.length)
+
+    if (typeof kind !== 'string') {
+      step.config = { title: kind.title, block: kind.block, version: kind.version }
+    }
     graph(value => ({ ...value, steps: [...value.steps, { ...step, position: at ?? step.position }] }))
     if (at) setSelection(step.id)
     else inspect(step.id)
@@ -193,6 +199,7 @@ export function WorkflowPage({ connection, profile, workflowId, showTitle = true
       })} toggle={item => setPanel(panel === item ? null : item)} />
     {collection.error && <p role="alert">{collection.error.message}</p>}
     {error && <p role="alert">{error}</p>}
+    <PluginBlocks.Provider value={blocks}>
     {draft && scenario ? <section className="workflows-stage" aria-label="Workflow editor">
       <Canvas key={draft.id} scenario={scenario} selection={selection} choose={inspect} add={add} connect={connect}
         run={runs.run} history={commands} frameRevision={history.frameRevision}
@@ -200,12 +207,8 @@ export function WorkflowPage({ connection, profile, workflowId, showTitle = true
         move={(id, at) => graph(value => ({ ...value, steps: value.steps.map(item => item.id === id ? { ...item, position: at } : item) }))} />
       <WorkflowTray panel={visiblePanel} close={() => setPanel(null)} stepTitle={panel === 'step' && step ? stepTitle(step) : undefined}>
         {panel === 'step' && step && <StepTrayTabs key={`${draft.id}:${step.id}`}
-          settings={<Inspector step={step} connection={connection} profile={profile}
-            triggerSettings={<TriggerSettings step={step} workflow={draft.id} profile={profile} connection={connection}
-              stepSaved={Boolean(saved?.scenario.steps.some(item => item.id === step.id))} busy={busy} dirty={dirty}
-              request={request} change={configure} />}
-            busy={busy} sourceRevision={history.sourceRevision}
-            save={() => void perform(save)} edges={scenario.edges} exampleRun={runs.example} testPayload={payload} pins={pins}
+          settings={<Inspector busy={busy} change={configure} connection={connection} edges={scenario.edges}
+            exampleRun={runs.example}
             importScript={() => void perform(async () => {
               const code = await request<ScriptSource>(`/${draft.id}/scripts/${step.id}`)
               graph(value => ({
@@ -213,8 +216,13 @@ export function WorkflowPage({ connection, profile, workflowId, showTitle = true
                   ? { ...item, config: { title: item.config.title, ...code } }
                   : item)
               }))
-            })}
-            change={configure} remove={triggers.length > 1 || !isTrigger(step.kind) ? removeStep : undefined} />}
+            })} pins={pins}
+            profile={profile} remove={triggers.length > 1 || !isTrigger(step.kind) ? removeStep : undefined}
+            save={() => void perform(save)} sourceRevision={history.sourceRevision} step={step}
+            steps={scenario.steps}
+            testPayload={payload} triggerSettings={<TriggerSettings busy={busy} change={configure} connection={connection} dirty={dirty}
+              profile={profile} request={request} step={step}
+              stepSaved={Boolean(saved?.scenario.steps.some(item => item.id === step.id))} workflow={draft.id} />} />}
           test={<StepTest step={step} run={runs.run}
             pin={Object.hasOwn(pins, step.id) ? pins[step.id] : undefined} disabled={busy}
             error={testError?.through === step.id ? testError.message : undefined}
@@ -230,5 +238,6 @@ export function WorkflowPage({ connection, profile, workflowId, showTitle = true
           loadTestData={loadTestData} report={report} />}
       </WorkflowTray>
     </section> : <p className="workflows-empty">Select a saved workflow or create one.</p>}
+    </PluginBlocks.Provider>
   </main>
 }

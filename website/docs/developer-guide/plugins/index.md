@@ -2518,6 +2518,43 @@ def register(ctx):
     ctx.register_hook("post_llm_call", on_post_llm_call)
 ```
 
+### Register workflow triggers, actions and conditions
+
+An enabled plugin can offer blocks in the workflow editor's **Plugins** menu. A trigger starts a saved workflow when the plugin receives an event. Actions return JSON objects. Conditions return a boolean to select the true or false branch.
+
+```python
+def register(ctx):
+    ctx.register_workflow_block(
+        "received", kind="trigger", title="Message received",
+        fields={"subject": "string", "message_id": "string"},
+    )
+    ctx.register_workflow_block(
+        "has_subject", kind="condition", title="Has a subject",
+        handler=lambda data, origin: bool(data["payload"].get("subject")),
+    )
+    ctx.register_workflow_block(
+        "normalize", kind="action", title="Normalize subject",
+        fields={"subject": "string"},
+        handler=lambda data, origin: {"subject": data["payload"]["subject"].strip()},
+    )
+
+
+def on_message(ctx, selected_workflow, account_id, message):
+    return ctx.deliver_workflow_trigger(
+        "received", workflow=selected_workflow,
+        delivery=f"{account_id}:{message.id}",
+        payload={"subject": message.subject, "message_id": message.id},
+    )
+```
+
+1. Register blocks from the plugin entry point. Hermes scopes each key to the plugin and profile. Registrations return disposable handles. The editor stores the block ID and its positive integer `version` (default `1`). Missing or incompatible blocks remain editable and prevent new runs until resolved.
+2. Let the user choose a destination from `ctx.workflow_targets("received")`. Each entry contains the `id` and `name` of a saved workflow with that trigger. Pass the selected ID to the delivery call in your event callback. For a new contract, pass the same `version` to registration, lookup and delivery.
+3. Use a stable delivery ID for retries. Hermes returns the run ID once it has stored the run. Repeating a delivery for the same profile, workflow, trigger and version returns the original ID. Check run history for downstream failures. Make external writes idempotent as well.
+
+`fields` describes required top-level trigger payload or action output properties. The supported types are `string`, `boolean`, `integer`, `number`, `object` and `array`. The editor suggests these fields before the first run. Conditions have no field map.
+
+Handlers receive `data["payload"]`, direct `inputs` and ancestor `outputs`. Hermes supplies a separate `origin` with `workflow`, `run_id`, `step`, `source` and `test`. For actions that require a live event, reject tests and check the source against `plugin_trigger:<plugin_id>:<key>:<version>:<workflow_id>`. Treat payloads as untrusted data. Run history stores payloads and outputs, so leave out credentials and unnecessary private content.
+
 ### Add Automation Blueprints
 
 `ctx.register_automation_blueprint(key, *, title, description, schedule_template, prompt_template, category="general", slots=(), deliver_default="origin", skills=(), tags=())` adds a fill-in-the-blanks automation to the [Automation Blueprints catalog](../../reference/automation-blueprints-catalog.mdx). It appears next to the built-ins in `/blueprint` (CLI, TUI, messengers), the dashboard's Blueprints tab, and the Desktop Cron page, labelled with your plugin's name. The arguments are the fields of the built-in `AutomationBlueprint` (`cron/blueprint_catalog.py`); each slot is a dict of `BlueprintSlot` fields.

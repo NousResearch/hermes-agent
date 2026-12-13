@@ -1,13 +1,14 @@
 import { type ReactNode, useEffect, useId, useMemo, useState } from 'react'
 
-import { useWorkflowHost } from './host'
-
-import { conditionPaths } from './condition-paths'
 import { AgentSettings } from './agent-settings'
+import { conditionPaths } from './condition-paths'
+import { useWorkflowHost } from './host'
 import { type Edge, type LoopMode, type Operator, type Predicate, type Run, type Step, type StepConfig, type SwitchCase, type TestPins } from './model'
+import { BlockInspector, useBlockFields } from './plugin-blocks'
 import { ScriptEditor } from './script-editor'
 
 interface InspectorProps {
+  steps: Step[]
   step: Step
   triggerSettings: ReactNode
   connection: string
@@ -149,21 +150,25 @@ function LoopSettings({ step, change, options }: {
 }
 
 /** Select the configuration controls for the current step kind. */
-export function Inspector({ step, triggerSettings, connection, profile, edges, exampleRun, testPayload, pins, change, remove, importScript,
+export function Inspector({ steps, step, triggerSettings, connection, profile, edges, exampleRun, testPayload, pins, change, remove, importScript,
   save, busy, sourceRevision }: InspectorProps) {
   const { Button, Input, Textarea } = useWorkflowHost()
   const config = step.config
+  const schemas = useBlockFields(steps)
   const listLoop = step.kind === 'loop' && (config.mode ?? 'list') === 'list'
   const conditionalLoop = step.kind === 'loop' && !listLoop && Boolean(config.condition)
   const options = useMemo(() => {
     const types = step.kind === 'if' || step.kind === 'switch' || step.kind === 'loop'
-      ? conditionPaths(edges, step.id, testPayload, pins, exampleRun, listLoop, conditionalLoop) : new Map<string, string>()
+      ? conditionPaths(edges, step.id, testPayload, pins, exampleRun, listLoop, conditionalLoop, schemas) : new Map<string, string>()
     return { types, paths: [...types.keys()] }
-  }, [step.kind, step.id, edges, testPayload, pins, exampleRun, listLoop, conditionalLoop])
+  }, [step.kind, step.id, edges, testPayload, pins, exampleRun, listLoop, conditionalLoop, schemas])
   const controls: Record<Step['kind'], () => ReactNode> = {
     trigger: () => <p>Starts a manual run or test. Existing schedules and webhooks can still use a workflow with this entry alone.</p>,
     schedule: () => triggerSettings,
     webhook: () => triggerSettings,
+    plugin_trigger: () => <BlockInspector step={step} />,
+    plugin_action: () => <BlockInspector step={step} />,
+    plugin_condition: () => <BlockInspector step={step} />,
     script: () => <ScriptEditor config={config} change={change} importScript={importScript} save={save} busy={busy}
       sourceRevision={sourceRevision} />,
     if: () => <Condition predicate={config} change={predicate => change({ ...config, ...predicate })} options={options} />,

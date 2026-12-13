@@ -44,3 +44,17 @@ it('accepts in-progress payload editing and excludes the current step on a cycli
     'inputs.enrich', 'outputs.enrich', 'inputs.enrich.flag', 'outputs.enrich.flag'
   ])
 })
+
+it('suggests declared upstream plugin fields before the first run', () => {
+  const fields = [
+    { id: 'event', trigger: true, fields: { attachments: 'array', subject: 'string' } },
+    { id: 'unused', trigger: true, fields: { other: 'string' } }
+  ] as const
+
+  const paths = conditionPaths([{ source: 'event', target: 'check', sourceHandle: 'out' }],
+    'check', '{}', {}, undefined, false, false, [...fields])
+
+  expect(paths.get('payload.subject')).toBe('string')
+  expect(paths.get('inputs.event.attachments')).toBe('array')
+  expect(paths.has('payload.other')).toBe(false)
+})

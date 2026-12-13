@@ -10,7 +10,8 @@ from hermes_cli.web_models import CronJobCreate
 from hermes_cli.web_server_cron import _call_cron_for_profile, _create_cron_job_sync, _mutate_cron_for_profile
 from hermes_cli.active_sessions import _FileLock
 from hermes_cli.web_server_profiles import _resolve_profile_dir
-from hermes_cli.workflows.graph import parse
+from hermes_cli.workflows.blocks import catalog
+from hermes_cli.workflows.graph import PLUGIN_KINDS, parse
 from hermes_cli.workflows.runner import dispatch, start
 from hermes_cli.workflows.schedule import launcher_name, prepare
 from hermes_cli.workflows.steps import import_script
@@ -82,7 +83,13 @@ def _can_author_scripts(request: Request) -> bool:
 
 def _refuse_script_author() -> None:
     """Explain how to open the editor from a session with host execution access."""
-    raise HTTPException(403, "Script editing requires a local Desktop connection or an authorized browser editor")
+    raise HTTPException(403, "Editing scripts or plugin blocks requires a local Desktop connection or an authorized browser editor")
+
+
+@router.get("/blocks")
+def workflow_blocks(profile: str | None = None):
+    """List descriptive fields only. Plugin code stays in the host."""
+    return catalog(_store(profile).root.parent)
 
 
 @router.get("")
@@ -97,7 +104,7 @@ def save(document: dict, request: Request, profile: str | None = None):
     try:
         if not _can_author_scripts(request):
             graph = parse(document)
-            if any(step["kind"] == "script" and "source" in step.get("config", {})
+            if any(step["kind"] in PLUGIN_KINDS or (step["kind"] == "script" and "source" in step.get("config", {}))
                    for step in graph.steps.values()):
                 _refuse_script_author()
         return _store(profile).save(document)

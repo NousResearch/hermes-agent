@@ -376,3 +376,38 @@ it('highlights a Markdown prompt and preserves edits across full screen and work
     query.clear()
   }
 })
+
+it('discovers a profile plugin trigger, exposes its fields and preserves its version when saved', async () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  let saved: Workflow | undefined
+  request.mockImplementation(async ({ path, method, body }) => {
+    if (path === '/api/workflows/blocks?profile=career') {
+      return [
+        { block: 'mail:new', version: 2, kind: 'plugin_trigger', title: 'New email', fields: { subject: 'string' } }
+      ]
+    }
+
+    if (method === 'PUT') {
+      saved = body
+
+      return saved
+    }
+
+    return saved ? [saved] : []
+  })
+  const view = render(<QueryClientProvider client={query}><WorkflowPage connection="local" profile="career" /></QueryClientProvider>)
+
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    await screen.findByRole('combobox', { name: 'Add plugin block' })
+    await chooseOption('Add plugin block', /New email/)
+    expect(screen.getByText('payload.subject')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(saved?.scenario.steps[1]).toMatchObject({
+      kind: 'plugin_trigger', config: { block: 'mail:new', version: 2, title: 'New email' }
+    }))
+  } finally {
+    view.unmount()
+    query.clear()
+  }
+})

@@ -1,4 +1,5 @@
 import { type Edge, type Run, type TestPins } from './model'
+import type { BlockFields } from './plugin-blocks'
 
 type Example = { path: string; value: unknown }
 const MAX_OPTIONS = 240
@@ -49,7 +50,7 @@ function expand(examples: Example[], arrayOnly: boolean) {
 
 /** Suggest readable paths for the current graph from the editor payload, run, and pins. */
 export function conditionPaths(edges: Edge[], target: string, payload: string, pins: TestPins, run?: Run,
-  arrayOnly = false, includeLoopBody = false): Map<string, string> {
+  arrayOnly = false, includeLoopBody = false, schemas: BlockFields = []): Map<string, string> {
   const examples: Example[] = []
   try { examples.push({ path: 'payload', value: JSON.parse(payload) }) } catch { /* The sample may be mid-edit. */ }
   if (run) examples.push({ path: 'payload', value: run.payload })
@@ -73,5 +74,25 @@ export function conditionPaths(edges: Edge[], target: string, payload: string, p
     if (ancestry.direct.has(id)) examples.push({ path: `inputs.${id}`, value: example.output })
     examples.push({ path: `outputs.${id}`, value: example.output })
   }
-  return expand(examples, arrayOnly)
+
+  return withSchemas(expand(examples, arrayOnly), schemas, ancestry, arrayOnly)
+}
+
+/** Include only reachable plugin fields of the requested type. */
+function withSchemas(result: Map<string, string>, schemas: BlockFields, ancestry: ReturnType<typeof upstream>,
+  arrayOnly: boolean) {
+  for (const { id, trigger, fields } of schemas) {
+    if (!ancestry.upstream.has(id)) { continue }
+
+    for (const [name, type] of Object.entries(fields)) {
+      if (arrayOnly && type !== 'array') { continue }
+
+      if (trigger) { result.set(`payload.${name}`, type) }
+
+      if (ancestry.direct.has(id)) { result.set(`inputs.${id}.${name}`, type) }
+      result.set(`outputs.${id}.${name}`, type)
+    }
+  }
+
+  return result
 }

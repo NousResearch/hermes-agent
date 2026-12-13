@@ -4,6 +4,7 @@ import { useWorkflowHost } from './host'
 
 import type { HistoryCommands } from './draft-history'
 import { KIND_LABEL, type StepKind } from './model'
+import { type PluginBlock, PluginPicker } from './plugin-blocks'
 
 export const STEP_DRAG_TYPE = 'application/x-hermes-workflow-step'
 const STEP_TYPES = ['schedule', 'webhook', 'script', 'if', 'switch', 'agent', 'approval', 'wait', 'loop'] as const satisfies readonly StepKind[]
@@ -36,7 +37,7 @@ function CanvasIcon({ icon, label, tip = label, flip, ...button }: CanvasIconPro
 }
 
 interface CanvasDockProps {
-  add: (kind: AddableStep) => void
+  add: (kind: AddableStep | PluginBlock) => void
   format: () => void
   full: boolean
   history: HistoryCommands
@@ -51,6 +52,7 @@ export function CanvasDock({ add, format, full, history }: CanvasDockProps) {
         event.dataTransfer.setData(STEP_DRAG_TYPE, kind)
         event.dataTransfer.effectAllowed = 'copy'
       }} />)}
+    <PluginPicker add={add} disabled={full} />
     <span className="workflows-dock-rule" aria-hidden="true" />
     <CanvasIcon icon="layout" label="Format" tip="Format workflow" onClick={format} />
     <CanvasIcon icon="redo" flip label="Undo" tip="Undo (Ctrl/Cmd+Z)" aria-keyshortcuts="Control+Z Meta+Z"

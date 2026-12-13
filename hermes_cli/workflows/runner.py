@@ -9,7 +9,7 @@ import time
 from agent.memory_provider import spawn_context_thread
 from gateway.status import _try_acquire_file_lock
 from hermes_constants import get_hermes_home
-from . import steps
+from . import blocks, steps
 from .graph import TRIGGERS, json_text, matches, parse
 from .loops import ancestor_outputs, begin_loop, settle_loops
 from .store import Store
@@ -108,6 +108,8 @@ def _execute(home, state, step, data, cancelled, checkpoint):
     the session and submission with the same step.
     """
     kind, config = step["kind"], step.get("config", {})
+    if kind in ("plugin_action", "plugin_condition"):
+        return blocks.execute(home, state, step, data)
     if kind in TRIGGERS:
         return "out", data["payload"]
     if kind == "if":
@@ -203,7 +205,7 @@ def _run_one(home, store, state, step, data, cancelled):
     completed_execution = False
     try:
         port, output = _execute(home, state, step, data, cancelled, checkpoint)
-        completed_execution = step["kind"] in ("agent", "script")
+        completed_execution = step["kind"] in ("agent", "script", "plugin_action")
         json_text(output)
         result = {"status": "done", "port": port, "output": output}
     except (ValueError, OSError, RuntimeError) as exc:

@@ -6,6 +6,7 @@ import { formatScenario, graphBounds, MAX_NODE_WIDTH, MIN_NODE_HEIGHT, MIN_NODE_
 import type { HistoryCommands } from './draft-history'
 import { edgeKey, isTrigger, ports, type Edge, type Position, position, type Run,
   type Step, stepKindLabel, stepOutcome, stepTitle, type Workflow } from './model'
+import type { PluginBlock } from './plugin-blocks'
 
 interface CanvasProps {
   scenario: Workflow['scenario']
@@ -13,7 +14,7 @@ interface CanvasProps {
   run?: Run
   choose: (id: string) => void
   move: (id: string, to: Position) => void
-  add: (kind: AddableStep, to?: Position) => void
+  add: (kind: AddableStep | PluginBlock, to?: Position) => void
   connect: (edge: Edge) => void
   format: (scenario: Workflow['scenario']) => void
   history: HistoryCommands

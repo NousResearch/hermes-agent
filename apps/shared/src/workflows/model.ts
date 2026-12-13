@@ -1,5 +1,5 @@
-export type TriggerKind = 'trigger' | 'schedule' | 'webhook'
-export type StepKind = TriggerKind | 'script' | 'if' | 'switch' | 'agent' | 'approval' | 'wait' | 'loop'
+export type TriggerKind = 'trigger' | 'schedule' | 'webhook' | 'plugin_trigger'
+export type StepKind = TriggerKind | 'plugin_action' | 'plugin_condition' | 'script' | 'if' | 'switch' | 'agent' | 'approval' | 'wait' | 'loop'
 export type Operator = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'exists' | 'missing'
 export type ScriptLanguage = 'python' | 'javascript'
 export type LoopMode = 'list' | 'count' | 'while'
@@ -28,6 +28,8 @@ export interface SwitchCase extends Predicate {
 }
 
 export type StepConfig = Partial<Predicate & ScriptSource> & {
+  block?: string
+  version?: number
   title?: string
   file?: string
   profile?: string
@@ -143,6 +145,9 @@ export function stepOutcome(node?: RunNode): string {
 }
 
 export const KIND_LABEL: Record<StepKind, string> = {
+  plugin_trigger: 'Plugin trigger',
+  plugin_action: 'Plugin action',
+  plugin_condition: 'Plugin condition',
   trigger: 'Trigger',
   schedule: 'Schedule trigger',
   webhook: 'Webhook trigger',
@@ -158,6 +163,7 @@ export const KIND_LABEL: Record<StepKind, string> = {
 const PREDICATE: Predicate = { path: 'payload.type', op: 'eq', value: 'example' }
 
 const CONFIG: Record<StepKind, (profile: string) => StepConfig> = {
+  plugin_trigger: () => ({}), plugin_action: () => ({}), plugin_condition: () => ({}),
   trigger: () => ({}),
   schedule: () => ({ schedule: '0 9 * * *' }),
   webhook: () => ({ route: 'intake' }),
@@ -172,7 +178,7 @@ const CONFIG: Record<StepKind, (profile: string) => StepConfig> = {
 
 /** Entry nodes have an output and cannot receive a connection. */
 export function isTrigger(kind: StepKind): kind is TriggerKind {
-  return kind === 'trigger' || kind === 'schedule' || kind === 'webhook'
+  return kind === 'trigger' || kind === 'schedule' || kind === 'webhook' || kind === 'plugin_trigger'
 }
 
 /** Use the requested entry if it still exists, then fall back to manual. */
@@ -200,6 +206,7 @@ export function position(index: number): Position {
 /** Return the output names a node can select at runtime. */
 export function ports(step: Step): string[] {
   switch (step.kind) {
+    case 'plugin_condition':
     case 'if': return ['true', 'false']
     case 'switch': return [...(step.config.cases ?? []).map(item => item.id), 'default']
     case 'approval': return ['approved', 'rejected']

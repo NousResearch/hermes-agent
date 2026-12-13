@@ -107,6 +107,7 @@ async def test_callers_mcp_request_is_left_untouched(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 async def test_registration_failure_after_failed_discovery_leads_with_discovery(tmp_path, monkeypatch):
     """When every authorization-server metadata fetch fails, the SDK guesses ``/register`` on the MCP
     host; the surfaced error must name the metadata refusal first, not only the fallback 404 (#113771),

@@ -686,6 +686,7 @@ async def _drive_flow(provider, responder):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 async def test_concurrent_refresh_presents_single_use_token_exactly_once(tmp_path, monkeypatch):
     """Two providers on one token store: R1 is POSTed once, both end on the rotated pair."""
     from urllib.parse import parse_qs
@@ -719,6 +720,7 @@ async def test_concurrent_refresh_presents_single_use_token_exactly_once(tmp_pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 async def test_refresh_fails_closed_while_a_peer_holds_the_fence(tmp_path, monkeypatch):
     """A fence held elsewhere past the deadline aborts the refresh: no POST, tokens kept."""
     import functools
@@ -749,6 +751,7 @@ async def test_refresh_fails_closed_while_a_peer_holds_the_fence(tmp_path, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 async def test_refresh_adopts_expired_peer_pair_and_posts_its_refresh_token(tmp_path, monkeypatch):
     """A peer rotated to (A2, R2) but A2 already expired: we must POST R2, never R1.
 
@@ -778,6 +781,7 @@ async def test_refresh_adopts_expired_peer_pair_and_posts_its_refresh_token(tmp_
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 async def test_refresh_adopts_peer_pair_without_expiry_and_skips_the_post(tmp_path, monkeypatch):
     """A peer rotated to (A2, R2) with no ``expires_in`` (RFC 6749 optional): that pair is live.
 

@@ -89,6 +89,7 @@ def _drive_waiter(monkeypatch, paths: list[str]):
     return statuses, out["result"]
 
 
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 def test_favicon_right_after_callback_does_not_clobber_the_code(monkeypatch):
     statuses, result = _drive_waiter(
         monkeypatch, ["/callback?code=synthetic&state=s1&iss=https://as.example", "/favicon.ico"])
@@ -96,6 +97,7 @@ def test_favicon_right_after_callback_does_not_clobber_the_code(monkeypatch):
     assert (result.code, result.state, result.iss) == ("synthetic", "s1", "https://as.example")
 
 
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 def test_first_terminal_callback_wins_over_later_ones(monkeypatch):
     statuses, result = _drive_waiter(monkeypatch, [
         "/favicon.ico",

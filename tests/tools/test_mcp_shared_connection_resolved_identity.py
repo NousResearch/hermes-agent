@@ -112,7 +112,14 @@ def _discover_and_call(homes: dict, tool: str, args: dict) -> dict:
     return results
 
 
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 def test_profile_with_other_secret_source_value_gets_its_own_stdio_connection(two_profile_homes, tmp_path):
+    """Two profiles whose external secret source resolves ``GH_TOKEN`` differently must not share the
+    live stdio connection: the resolved value is part of the connection's identity.
+
+    ADR-003 F1 stopped copying the secret source wholesale into a stdio child (an operator-wide
+    allowlist, not a per-server one), so the entry opts the name in — which is also what makes the
+    *resolved* value a per-profile launch input rather than an ambient one."""
     server = tmp_path / "gh_server.py"
     server.write_text(textwrap.dedent(_STDIO_SERVER), encoding="utf-8")
     for name, home in two_profile_homes.items():
@@ -120,13 +127,15 @@ def test_profile_with_other_secret_source_value_gets_its_own_stdio_connection(tw
         (home / "config.yaml").write_text(yaml.safe_dump({
             "model": _MODEL,
             "secrets": {"command": {"enabled": True, "command": f"cat {home / 'secrets.env'}"}},
-            "mcp_servers": {"gh": {"command": sys.executable, "args": [str(server)]}}}), encoding="utf-8")
+            "mcp_servers": {"gh": {"command": sys.executable, "args": [str(server)],
+                                   "env_passthrough": ["GH_TOKEN"]}}}), encoding="utf-8")
 
     results = _discover_and_call(two_profile_homes, "mcp__gh__whoami", {})
 
     assert results == {"default": "GH_TOKEN=fake-token-default", "worker": "GH_TOKEN=fake-token-worker"}
 
 
+@pytest.mark.usefixtures("require_mcp_2_sdk")
 def test_profile_with_other_profile_identity_header_gets_its_own_http_connection(two_profile_homes, tmp_path):
     log, port_file = tmp_path / "calls.log", tmp_path / "port"
     script = tmp_path / "team_server.py"
@@ -138,6 +147,9 @@ def test_profile_with_other_profile_identity_header_gets_its_own_http_connection
             time.sleep(0.05)
         port = port_file.read_text(encoding="utf-8-sig")
         team = {"url": f"http://127.0.0.1:{port}/mcp",
+                # The fixture server is loopback, which the per-server address policy refuses
+                # unless the entry opts in (tools.mcp_tool_errors._address_policy_violation).
+                "allow_private_networks": True,
                 "identity_header": {"name": "X-Hermes-Profile", "value_from": "profile"}}
         for home in two_profile_homes.values():
             (home / "config.yaml").write_text(yaml.safe_dump({"model": _MODEL, "mcp_servers": {"team": team}}), encoding="utf-8")

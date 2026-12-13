@@ -8,6 +8,8 @@ is surfaced instead of dropped.
 
 from __future__ import annotations
 
+import json
+
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -211,13 +213,18 @@ class TestContinuationCeilingWedge:
 
 
 class TestTruncatedPartJoining:
-    """#78577 — parts joined with no separator glued text together."""
+    """#78577 — loose seams glued text together; #169181 — exact cuts must stay verbatim."""
 
     def test_glued_parts_get_a_newline(self):
         from agent.conversation_loop import _join_truncated_parts
         assert _join_truncated_parts(
-            [("Edited index.html", False), ("Review the 5 changes", False)]
+            [("Edited index.html", True), ("Review the 5 changes", False)]
         ) == "Edited index.html\nReview the 5 changes"
+
+    def test_output_limit_cut_inside_json_string_joins_verbatim(self):
+        from agent.conversation_loop import _join_truncated_parts
+        joined = _join_truncated_parts([('{"value":"abc', False), ('def"}', False)])
+        assert json.loads(joined) == {"value": "abcdef"}
 
     def test_existing_whitespace_is_not_doubled(self):
         from agent.conversation_loop import _join_truncated_parts
@@ -228,4 +235,5 @@ class TestTruncatedPartJoining:
         from agent.conversation_loop import _join_truncated_parts
         assert _join_truncated_parts([]) == ""
         assert _join_truncated_parts([("only", False)]) == "only"
-        assert _join_truncated_parts([("a", False), ("", False), ("b", False)]) == "a\nb"
+        assert _join_truncated_parts([("a", True), ("", True), ("b", False)]) == "a\nb"
+        assert _join_truncated_parts([("a", False), ("", False), ("b", False)]) == "ab"

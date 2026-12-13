@@ -1,0 +1,49 @@
+name: study-spaces
+title: Study Spaces
+repo: https://github.com/whg20001/study_space_pluging
+sha: 80d8bec126e961efcb85b585b4ba030ee4130a8d
+description: >-
+  Multi-session Study Spaces (学习空间) with bookshelf PDF/image/Markdown/code
+  close-reading in a modal reader, CAS-versioned Wiki with Unified Diff &
+  rollback, idle auto-digest, space skill promotion, select-to-quote, Dynamic
+  Island composer badge, and a 3-pose retro pixel companion with custom skin
+  upload. Bilingual English/Chinese UI. Disclosure: stores per-profile SQLite
+  WAL database, SHA-256 CAS blobs, and space files under
+  <HERMES_HOME>/study-spaces/ (promoted skills write to
+  <HERMES_HOME>/skills/study-spaces/<slug>/SKILL.md); opens
+  <HERMES_HOME>/state.db read-only (?mode=ro) to list sessions and read
+  incremental bound-chat messages for Digest; calls the configured LLM via
+  Hermes's public ctx.llm facade (never reads .env or auth.json); spawns a
+  per-profile daemon thread for background idle digests; invokes local poppler
+  CLIs (pdfinfo/pdftotext/pdftoppm, shell=False) only on user PDF uploads/views.
+  No external network calls, no telemetry, and no self-updater.
+maintainer: whg20001
+tier: community
+category: desktop
+requires_hermes: ">=0.21"
+version: "0.1.0"
+docs_url: https://github.com/whg20001/study_space_pluging#readme
+image: https://raw.githubusercontent.com/whg20001/study_space_pluging/80d8bec126e961efcb85b585b4ba030ee4130a8d/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/80d8bec126e961efcb85b585b4ba030ee4130a8d/docs/images/chat-companion.jpg
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/80d8bec126e961efcb85b585b4ba030ee4130a8d/docs/images/wiki-workbench.jpg
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/80d8bec126e961efcb85b585b4ba030ee4130a8d/docs/images/materials-bookshelf.jpg
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/80d8bec126e961efcb85b585b4ba030ee4130a8d/docs/images/reader-modal.jpg
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/80d8bec126e961efcb85b585b4ba030ee4130a8d/docs/images/companion-sprites.gif
+readme: true
+platforms: []
+known_issues:
+  - PDF text extraction and page rendering require local Poppler binaries (pdfinfo, pdftotext, pdftoppm); Markdown, code, text, and image materials work without Poppler.
+capabilities:
+  provides_tools:
+    - study_space_get_context
+    - study_space_read_wiki
+    - study_space_read_material
+    - study_space_apply_patch
+    - study_space_trigger_digest
+  provides_hooks:
+    - pre_llm_call
+    - post_llm_call
+    - on_session_end
+  provides_middleware: []
+  requires_env: []

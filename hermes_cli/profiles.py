@@ -784,21 +784,21 @@ def _served_by_running_multiplexer(profile_name: str) -> bool:
         return False
 
 
-# In-process skill-count cache. Counting walks every skill's sub-tree (~4 fs calls per
-# skill); ``list_profiles`` counts EVERY profile, and its two remaining Desktop callers
-# (``GET /api/profiles``, ``profiles.list``) are POLLED every few seconds. Keyed by skills
-# dir; a walk is repeated only when the tree signature changes (skill add/remove) or after
-# the TTL (deep edits). Polled callers never walk: ``lazy_skill_count`` serves the last known
-# value and refreshes stale entries on a background thread, at most once per recheck window
-# per profile — the TTL is decoupled from the poll rate (#114041).
+# In-process skill-count cache, keyed by skills dir. Counting walks every skill's sub-tree
+# (~4 fs calls per skill) for EVERY profile, and Desktop polls ``list_profiles``. A walk repeats
+# only on a tree-signature change (skill add/remove) or after the TTL (deep edits). Polled
+# callers never walk: ``lazy_skill_count`` serves the last known value and refreshes stale
+# entries in the background, at most once per recheck window per profile (#114041).
 _SKILL_COUNT_CACHE: dict[str, tuple[float, float, int]] = {}
-_SKILL_COUNT_TTL_SECONDS = 600.0
-_SKILL_COUNT_RECHECK_SECONDS = 60.0
+_SKILL_COUNT_TTL_SECONDS = 1800.0
+_SKILL_COUNT_RECHECK_SECONDS = 300.0
 _SKILL_COUNT_NEXT_CHECK: dict[str, float] = {}
 _SKILL_COUNT_LOCK = threading.Lock()
 # One scan lock per skills dir so concurrent cold scans of the SAME profile share one walk
-# while different profiles' scans still run in parallel.
+# while different profiles' synchronous scans still run in parallel.
 _SKILL_COUNT_SCAN_LOCKS: dict[str, threading.Lock] = {}
+# Background refreshes also share this one, so N profiles never means N CPU-bound walks at once.
+_SKILL_COUNT_REFRESH_LOCK = threading.Lock()
 
 
 def _skills_dir_signature(skills_dir: Path) -> float:
@@ -830,7 +830,7 @@ def _walk_skill_count(skills_dir: Path) -> int:
     return sum(1 for _ in iter_skill_index_files(skills_dir, "SKILL.md"))
 
 
-def _count_skills(profile_dir: Path) -> int:
+def _count_skills(profile_dir: Path, gate=contextlib.nullcontext()) -> int:
     """Count installed skills in a profile (cached by skills-dir signature + TTL). Walks
     synchronously when stale — detail surfaces (``hermes profile info``, ``profiles.describe``)
     want the fresh number; polled lists go through :func:`_cached_skill_count`."""
@@ -844,7 +844,7 @@ def _count_skills(profile_dir: Path) -> int:
         return cached[2]
     with _SKILL_COUNT_LOCK:
         scan_lock = _SKILL_COUNT_SCAN_LOCKS.setdefault(key, threading.Lock())
-    with scan_lock:
+    with gate, scan_lock:
         # Re-check under the lock: a concurrent caller may have just finished this walk.
         signature = _skills_dir_signature(skills_dir)
         cached = _SKILL_COUNT_CACHE.get(key)
@@ -868,7 +868,7 @@ def _cached_skill_count(profile_dir: Path) -> int:
         if due:
             _SKILL_COUNT_NEXT_CHECK[key] = now + _SKILL_COUNT_RECHECK_SECONDS
     if due:
-        threading.Thread(target=_count_skills, args=(profile_dir,),
+        threading.Thread(target=_count_skills, args=(profile_dir, _SKILL_COUNT_REFRESH_LOCK),
                          name="hermes-skill-count", daemon=True).start()
     cached = _SKILL_COUNT_CACHE.get(key)
     return cached[2] if cached is not None else 0

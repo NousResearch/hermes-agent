@@ -35,17 +35,21 @@ export function useVoiceSpokenLineBinding(
   const submittingFromDraftRef = useRef(false)
   // The call ended while the draft's chat was still being created: if none comes, its lines go too.
   const endedWhileCreatingRef = useRef(false)
+  // Every chat this surface showed since mount (a draft is null too): a request that waited for the
+  // call's chat proves it is still in the draft it was made in, not just a draft.
+  const shownRef = useRef(0)
   const startChatRef = useRef(startChat)
   startChatRef.current = startChat
 
   const [draft] = useState(() => createDraftSpokenLines(said => startVoiceChat(said)))
 
   /** The draft's submission created no chat: an ended call's lines, or a draft the user left, are
-   *  dropped (never filed in a later chat); a call still running asks again on its next exchange. */
-  const creationFailed = () => {
+   *  dropped (never filed in a later chat, nor in another draft the user came back to:
+   *  `shownAtStart`); a call still in its draft asks again on its next exchange. */
+  const creationFailed = (shownAtStart = shownRef.current) => {
     submittingFromDraftRef.current = false
 
-    if (endedWhileCreatingRef.current || $chat.get() !== null) {
+    if (endedWhileCreatingRef.current || $chat.get() !== null || shownRef.current !== shownAtStart) {
       endedWhileCreatingRef.current = false
       draft.abandon()
     } else {
@@ -71,6 +75,8 @@ export function useVoiceSpokenLineBinding(
     submittingFromDraftRef.current = true
     startedChatRef.current = null
     creatingRef.current = true
+    const shownAtStart = shownRef.current
+    const failed = () => creationFailed(shownAtStart)
     const starting = create(said)
       .then(created => {
         // The chat the create made, never the one on screen: the user can open another chat while
@@ -81,9 +87,9 @@ export function useVoiceSpokenLineBinding(
           startedChatRef.current = chat
           adopt(chat)
         } else {
-          creationFailed()
+          failed()
         }
-      }, creationFailed)
+      }, failed)
       .finally(() => {
         if (startingRef.current === starting) {
           startingRef.current = null
@@ -97,6 +103,8 @@ export function useVoiceSpokenLineBinding(
   useEffect(
     () =>
       $chat.listen(chat => {
+        shownRef.current += 1
+
         // A chat switch while the call's chat is being created: its create decides.
         if (chat === null || creatingRef.current) {
           return
@@ -142,12 +150,17 @@ export function useVoiceSpokenLineBinding(
 
   /** Run a voice submission; from a fresh draft, the chat it creates adopts the draft's lines. A
    *  chat the call's first exchange is creating is the one it goes to, never a second one; if the
-   *  user left for another chat meanwhile, the request is dropped, never sent there. */
+   *  user left for another chat (or another draft) meanwhile, the request is dropped, never sent there. */
   const submitFromVoice = async <T>(submit: () => Promise<T> | T): Promise<T | undefined> => {
     if (startingRef.current) {
+      const shown = shownRef.current
       await startingRef.current
+      // Made: only into that chat. Not made: only from the very draft it was said in (another chat
+      // and back to a blank draft is not that draft).
+      const made = startedChatRef.current
+      const sameSurface = made !== null ? $chat.get() === made : shownRef.current === shown
 
-      if ($chat.get() !== startedChatRef.current) {
+      if (!sameSurface) {
         return undefined
       }
     }

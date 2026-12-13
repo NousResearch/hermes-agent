@@ -30,7 +30,9 @@ export function voiceChatTitle(said: string): string {
  *  renames for the same reason). The chat of a voice call the voice answers
  *  itself (`voiceSaid`: the user's first words) is listed with no message
  *  (`voice_chat`) and named after those words at derived authority; a `/new`
- *  name stays the user's (set first, it outranks the voice chat's derived one). */
+ *  name stays the user's (set first, it outranks the voice chat's derived one).
+ *  The voice chat is marked even when that name is refused (another chat holds
+ *  it): it then takes the cheap name, `#N` when that one is held too. */
 export async function applyNewSessionTitle(
   runtimeSessionId: string,
   storedSessionId: string | null,
@@ -40,20 +42,25 @@ export async function applyNewSessionTitle(
 ): Promise<void> {
   const chosen = takeNewSessionTitle()
 
-  const writes = [
-    ...(chosen ? [{ session_id: runtimeSessionId, title: chosen }] : []),
-    ...(voiceSaid ? [{ session_id: runtimeSessionId, title: chosen ?? voiceChatTitle(voiceSaid), voice_chat: true }] : [])
-  ]
-
-  try {
-    for (const params of writes) {
+  const write = async (params: { session_id: string; title: string; voice_chat?: true }): Promise<boolean> => {
+    try {
       const result = await (route
         ? requestGatewayForAgent<SessionTitleResponse>(route.connectionId, route.profile, 'session.title', params)
         : requestGateway<SessionTitleResponse>('session.title', params))
 
       applySessionTitle(storedSessionId, (result?.title || params.title).trim())
+
+      return true
+    } catch (error) {
+      notifyError(error, translateNow('sidebar.row.renameFailed'))
+
+      return false
     }
-  } catch (error) {
-    notifyError(error, translateNow('sidebar.row.renameFailed'))
+  }
+
+  const named = chosen ? await write({ session_id: runtimeSessionId, title: chosen }) : false
+
+  if (voiceSaid) {
+    await write({ session_id: runtimeSessionId, title: named && chosen ? chosen : voiceChatTitle(voiceSaid), voice_chat: true })
   }
 }

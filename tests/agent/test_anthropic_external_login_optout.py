@@ -98,11 +98,17 @@ def test_provider_serving_the_claude_code_login_keeps_builtin_anthropic_off_it(t
         "accessToken": "sk-ant-oat01-cc", "refreshToken": "sk-ant-ort01-cc",
         "expiresAt": int(time.time() * 1000) + 3_600_000, "scopes": ["user:inference"]}}))
     _write_config(hermes_home, adopt=None)
-    assert [e.source for e in load_pool("anthropic").entries()] == ["claude_code"]
+    retained = load_pool("anthropic")  # a running chat's pool, loaded before the plugin was enabled
+    assert [e.source for e in retained.entries()] == ["claude_code"]
 
     plugin = ProviderProfile(name="cc-sub", display_name="Claude Code (subscription)",
                              serves_cli_logins=("claude_code",))
     monkeypatch.setattr(providers, "list_providers", lambda: [plugin])
+    monkeypatch.setattr(providers, "provider_source", lambda name: "global")  # another profile's registration
+    assert ac.resolve_anthropic_token() == "sk-ant-oat01-cc"
+    monkeypatch.setattr(providers, "provider_source", lambda name: "user")  # this profile's own plugin
+    assert retained.select() is None
+    assert retained._refresh_entry(retained.entries()[0], force=True) is None
     assert ac.resolve_anthropic_token() is None
     assert [e.source for e in load_pool("anthropic").entries()] == []
     out = io.StringIO()

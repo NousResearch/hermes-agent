@@ -1,0 +1,57 @@
+/* Window drag on the redesign's pages (Agents, Connections, Hermes Market, Library, Routines,
+   Settings, …). A chat zone's 48px band moves the window; a page has no band, so without this only
+   the 6px canvas strip above the frame did. Each page that sits at the window's top edge gets the
+   same 48px of its own top as a drag strip: the full-page overlay card, and a workspace page zone
+   with no tab strip of its own (a strip already drags). The strip passes the pointer through and
+   paints nothing; the page's controls carve themselves out, since content scrolls up under it.
+   Desktop canvas only: a phone's band and an open sheet keep their own handling. */
+@media (min-width: 640px) {
+  :root[data-shell='portal']:not([data-portal-sheet])
+    [data-overlay-surface][data-page-surface]:not([data-in-tile])
+    > div
+    > [data-glass-raised]::before,
+  :root[data-shell='portal']:not([data-portal-sheet])
+    [data-tree-group][data-zone-page][data-window-top]:not([data-zone-header])::before {
+    content: '';
+    position: absolute;
+    z-index: 1;
+    inset: 0 0 auto;
+    block-size: var(--portal-chat-bar-height);
+    pointer-events: none;
+    -webkit-app-region: drag;
+  }
+
+  /* The page card comes after the self-drawn - □ × in document order, so its strip would take
+     their clicks: stop it at their footprint (0 where the OS draws its own controls). */
+  :root[data-shell='portal']:not([data-portal-sheet])
+    [data-overlay-surface][data-page-surface]:not([data-in-tile])
+    > div
+    > [data-glass-raised]::before {
+    right: max(0px, calc(var(--window-controls-right, 0px) - var(--portal-workspace-inset-end)));
+  }
+
+  /* Later in document order than the strip, so these win wherever they cross it. */
+  :root[data-shell='portal']
+    :is([data-overlay-surface][data-page-surface], [data-tree-group][data-zone-page])
+    :is(
+      a[href],
+      button,
+      input,
+      select,
+      textarea,
+      summary,
+      [contenteditable='true'],
+      [role='button'],
+      [role='checkbox'],
+      [role='combobox'],
+      [role='link'],
+      [role='menuitem'],
+      [role='radio'],
+      [role='slider'],
+      [role='switch'],
+      [role='tab'],
+      [tabindex]:not([tabindex='-1'])
+    ) {
+    -webkit-app-region: no-drag;
+  }
+}

@@ -38,7 +38,8 @@ def test_glyph_layout_scrollback_is_width_independent(monkeypatch, modern):
     assert narrow == wide and not boxed, wide
     rows = "\n".join(wide).split("\n")
     thought = [line for line in rows if line.startswith("∴")]
-    assert len(thought) == 1 and "Planning the change" in thought[0], rows
+    # The summary never excerpts the reasoning (printed in full right above it): bare "∴ Thought for Ns".
+    assert len(thought) == 1 and "·" not in thought[0], rows
     # Reasoning streams in full like classic, under a fixed-width dim bar (never re-wraps on resize)
     # and closed by the ∴ summary; the answer opens under its own bar.
     start = rows.index("**Planning the change**")
@@ -46,6 +47,35 @@ def test_glyph_layout_scrollback_is_width_independent(monkeypatch, modern):
     assert rows[start + 2] == thought[0], rows
     assert rows[next(i for i, r in enumerate(rows) if r.startswith("☤ Hermes")) - 1] == "─" * 40, rows
     assert any("Added multiply to calc.py." in line for line in rows)
+
+
+@pytest.mark.parametrize("reasoning", [
+    "scripted reasoning about gamma zeta-reason",
+    # Long and multi-sentence blocks must not add an excerpt to the summary either.
+    "scripted reasoning about gamma zeta-reason that keeps going well past any short title length here",
+    "I will check the failure first. Then I will compare it with main.",
+])
+def test_one_line_reasoning_is_shown_once(monkeypatch, reasoning):
+    """Reasoning streams above its ∴ summary, so a one-sentence block must not reappear as the title."""
+    from cli import HermesCLI
+    import cli as climod
+
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._modern_layout, cli.show_reasoning, cli.reasoning_full = True, True, False
+    cli.final_response_markdown, cli.show_timestamps = "raw", False
+    cli._reset_stream_state()
+    emitted: list[str] = []
+    monkeypatch.setattr(climod, "_cprint", lambda s: emitted.append(_plain(s)))
+    monkeypatch.setattr(climod, "_terminal_width_for_streaming", lambda: 100)
+    monkeypatch.setattr(HermesCLI, "_scrollback_box_width", lambda self: 100)
+    cli._stream_reasoning_delta(reasoning)
+    cli._stream_delta("GAMMA answered.\n")
+    cli._flush_stream()
+
+    rows = "\n".join(emitted).split("\n")
+    assert sum(row.count(reasoning) for row in rows) == 1, emitted
+    thought = [row for row in rows if row.startswith("∴")]
+    assert len(thought) == 1 and "·" not in thought[0], thought
 
 
 @pytest.mark.parametrize("modern", [True, False])
@@ -159,7 +189,7 @@ def test_long_user_message_soft_wraps_so_a_resize_reflows_it(monkeypatch):
         for width in (60, 140):
             emitted: list[str] = []
             monkeypatch.setattr(climod, "_cprint", lambda s: emitted.append(_plain(s)))
-            monkeypatch.setattr(shutil, "get_terminal_size", lambda *_a, w=width: __import__("os").terminal_size((w, 40)))
+            monkeypatch.setattr(shutil, "get_terminal_size", lambda *_a, w=width, **_kw: __import__("os").terminal_size((w, 40)))
             cli._print_user_message_preview(text)
             out[width] = [line for line in "\n".join(emitted).split("\n") if line.strip()]
         assert out[60] == out[140], out
@@ -179,3 +209,117 @@ def test_tool_rows_keep_the_classic_tool_emoji():
         assert _plain(tool_row(name, args, 0.2)).startswith(classic_emoji + " "), (name, classic_emoji)
     failed = _plain(tool_row("terminal", {"command": "false"}, 0.2, result='{"exit_code": 1, "output": ""}'))
     assert failed.startswith("✗ ") and "[exit 1]" in failed, failed
+
+
+def test_refused_skill_write_reads_neutral_not_failed():
+    """A skill_manage write the agent will re-plan (size cap, stale old_string) keeps the tool's own
+    emoji and a dim reason: no red ✗ for the agent's routine retry loop."""
+    from agent.display import get_tool_emoji
+    from hermes_cli.cli_modern_layout import _RED, tool_row
+
+    refused = ('{"success": false, "error": "operations[0] (patch on \'hermes-agent-dev\') failed: '
+               'SKILL.md content is 100,193 characters (limit: 100,000).", '
+               '"file_preview": "Never ignore a ROLLBACK FAILED note."}')
+    row = tool_row("skill_manage", {"operations": [{"action": "patch", "name": "hermes-agent-dev"}]}, 1.1, refused)
+    assert _plain(row).startswith(get_tool_emoji("skill_manage") + " "), row
+    assert "[operations[0]" in _plain(row) and _RED not in row, row
+    # A failed rollback left partial changes on disk: that one stays a red failure.
+    broken = refused.replace('(limit: 100,000)."', '(limit: 100,000). — batch aborted, ROLLBACK FAILED for demo."')
+    assert _plain(tool_row("skill_manage", {"operations": []}, 1.1, broken)).startswith("✗ ")
+
+
+def test_every_block_is_framed_by_bars_and_blank_lines(monkeypatch):
+    """User message, reasoning and answer each read as: blank line, bar, content, bar, blank line.
+    The blank line after a closing bar is paid by whatever prints next (a tool row, the footer)
+    and never doubled when the next block opens with its own blank line + bar. Tool rows inside a
+    run stay tight."""
+    from cli import HermesCLI
+    import cli as climod
+    from hermes_cli import cli_modern_layout as layout
+
+    out: list[str] = []
+    monkeypatch.setattr(climod, "_cprint", lambda s: out.extend(_plain(s).split("\n")))
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._modern_layout, cli.show_timestamps = True, False
+    bar = "─" * 40
+
+    cli._print_user_message_preview("read the hostname")
+    for row in layout.thought_rows(2.0, "Plan the read.", full=True):
+        climod._cprint(row)
+    climod._cprint(layout.completed_tool_line(cli, "read_file", {"path": "/etc/hostname"}, 0.2))
+    climod._cprint(layout.completed_tool_line(cli, "terminal", {"command": "echo hi"}, 0.1))
+    climod._cprint(layout.answer_label())
+    climod._cprint("It is LINUX.")
+    climod._cprint(layout.closing_separator(True))
+    climod._cprint(layout.turn_footer("1.0s"))
+
+    rows = [r.rstrip() for r in out]
+    start = rows.index("❯ read the hostname") - 1
+    got = ["BAR" if r == bar else ("" if not r else r.split()[0]) for r in rows[start - 1:]]
+    assert got == ["", "BAR", "❯", "BAR",          # user message
+                   "", "BAR", "Plan", "∴", "BAR",  # reasoning
+                   "", "📖", "💻",                  # tool rows, tight
+                   "", "BAR", "☤", "It", "BAR",    # answer
+                   "", "─"], got                   # footer
+
+
+# ── display.answer_wrap ─────────────────────────────────────────────────────────────────────
+
+_PARAGRAPH = ("The factory conveyor moves each job from the research bay to the design bay and finally "
+              "to the listing bay, where a verifier checks every artifact before the gate opens.")
+
+
+def _run_wrapped_turn(monkeypatch, width: int, *, wrap: bool, modern: bool = True) -> list[str]:
+    from cli import HermesCLI
+    import cli as climod
+
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._modern_layout, cli._answer_wrap_word = modern, wrap
+    cli.show_reasoning, cli.reasoning_full = False, False
+    cli.final_response_markdown, cli.show_timestamps = "raw", False
+    cli._reset_stream_state()
+    emitted: list[str] = []
+    monkeypatch.setattr(climod, "_cprint", lambda s: emitted.append(_plain(s)))
+    monkeypatch.setattr(climod, "_terminal_width_for_streaming", lambda: width)
+    if not modern:
+        monkeypatch.setattr(HermesCLI, "_scrollback_box_width", lambda self: width)
+    cli._stream_delta(_PARAGRAPH + "\n")
+    cli._flush_stream()
+    # Keep only the answer prose: drop the block framing (bars, box edges, the "☤ Hermes" label).
+    rows = [line for row in emitted for line in row.split("\n")]
+    return [row for row in rows
+            if row.strip() and not set(row.strip()) <= set("─╭╮╰╯") and "☤" not in row]
+
+
+@pytest.mark.parametrize("modern", [True, False])
+def test_default_config_wraps_the_streamed_answer_between_words(monkeypatch, modern):
+    """Left to the terminal the paragraph is cut at the last cell, mid-word; the default config
+    breaks it on spaces instead, in both layouts, and display.answer_wrap: terminal opts out."""
+    from hermes_cli.cli_modern_layout import answer_wrap_from_config
+
+    wrapped = _run_wrapped_turn(monkeypatch, 40, wrap=answer_wrap_from_config({}), modern=modern)
+    assert len(wrapped) > 1
+    assert all(len(row) <= 40 for row in wrapped), wrapped
+    assert " ".join(wrapped) == _PARAGRAPH
+
+    monkeypatch.undo()
+    opted_out = answer_wrap_from_config({"answer_wrap": "terminal"})
+    assert _run_wrapped_turn(monkeypatch, 40, wrap=opted_out, modern=modern) == [_PARAGRAPH]
+
+
+def test_code_tables_and_wide_tokens_are_never_rewrapped():
+    """The rows a user copies stay whole: fenced code (also once strip mode deleted the fence
+    markers, and when the answer ends on the closing fence), a fence opened on a list item's
+    line, indented code, table rows, and a URL wider than the row; prose after a block wraps."""
+    from hermes_cli.cli_modern_layout import wrap_answer_rows
+
+    code = "print(" + ", ".join(f"value_{i}" for i in range(10)) + ")"
+    table = "alpha | beta | " + " | ".join(f"column_{i}" for i in range(8))
+    url = "https://example.com/" + "a-b" * 30
+    text = "\n".join(["```python", code, "```", "    " + code, table, "see " + url, _PARAGRAPH,
+                      "- ```sh", "  " + code, "  ```", "", _PARAGRAPH, "", "```", code, "```"])
+    for strip in (False, True):
+        rows = wrap_answer_rows(text, 40, strip=strip)
+        assert rows.count(code) == 2 and "    " + code in rows and "  " + code in rows, rows
+        assert table in rows and url in rows, rows
+        assert all(len(row) <= 40 for row in rows if row.startswith(("The", "to the", "where"))), rows

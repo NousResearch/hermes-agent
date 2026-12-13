@@ -250,7 +250,7 @@ class GatewayInboundHooksMixin:
                 canonical = definition.name if definition else command
                 raw_args = event.get_command_args().strip()
                 # The original access check covered neither a new command nor changed subcommands.
-                denied = await self._slash_access_reply(source, canonical, raw_args)
+                denied = await self._slash_access_reply(source, canonical, raw_args)  # ty: ignore[missing-attribute]
                 if denied is not None:
                     return True, denied, None
 

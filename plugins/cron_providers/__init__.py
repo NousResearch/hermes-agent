@@ -23,6 +23,8 @@ _BUILTIN_PROVIDER_NAMES = frozenset({"", "builtin", "in-process", "inprocess"})
 
 def _is_cron_provider_dir(path: Path) -> bool:
     """Cheap text heuristic: ``__init__.py`` mentions the cron scheduler contract."""
+    if (match := _loader.sdk_role_match(path, "cron_providers")) is not None:
+        return match
     init_file = path / "__init__.py"
     if not init_file.exists():
         return False

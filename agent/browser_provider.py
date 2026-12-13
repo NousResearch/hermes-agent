@@ -24,34 +24,4 @@ import abc
 from typing import Dict
 
 from agent.provider_base import ProviderBase
-
-
-class BrowserProvider(ProviderBase):
-    """Abstract base class for a cloud browser backend.
-
-    Subclasses implement :attr:`name` (the ``browser.cloud_provider`` value), :meth:`is_available`, and
-    the lifecycle trio :meth:`create_session` / :meth:`close_session` / :meth:`emergency_cleanup`.
-    ``get_setup_schema`` may add ``"post_setup"`` naming a ``hermes tools`` install hook.
-    """
-
-    @abc.abstractmethod
-    def is_available(self) -> bool:
-        """True when this provider can service calls. Cheap check only (env var, token readable, dep
-        importable) — must NOT make network calls; runs at tool-registration time and on every
-        ``hermes tools`` paint."""
-
-    @abc.abstractmethod
-    def create_session(self, task_id: str) -> dict[str, object]:
-        """Create a cloud browser session and return the metadata dict from the module docstring.
-        May raise ``ValueError`` (missing credentials) or ``RuntimeError`` (network / API failure);
-        the dispatcher surfaces these to the user."""
-
-    @abc.abstractmethod
-    def close_session(self, session_id: str) -> bool:
-        """Release a cloud session by provider session ID. Returns True on success, False on failure;
-        should not raise (log and return False so the dispatcher's cleanup loop keeps moving)."""
-
-    @abc.abstractmethod
-    def emergency_cleanup(self, session_id: str) -> None:
-        """Best-effort teardown from atexit / signal handlers. Must tolerate missing credentials and
-        network errors; must not raise."""
+from hermes_sdk.providers import BrowserProvider

@@ -40,6 +40,8 @@ def configured_engine(config: object) -> str:
 
 def _is_context_engine_dir(path: Path) -> bool:
     """Cheap text heuristic: ``__init__.py`` mentions the context engine contract."""
+    if (match := _loader.sdk_role_match(path, "context_engine")) is not None:
+        return match
     init_file = path / "__init__.py"
     try:
         source = init_file.read_text(errors="replace", encoding="utf-8-sig")[:8192]

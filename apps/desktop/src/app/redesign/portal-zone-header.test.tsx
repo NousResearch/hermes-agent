@@ -17,6 +17,7 @@ import {
   $layoutTree,
   $narrowViewport,
   $newSessionTabAction,
+  $userPlacedPanes,
   moveTreePane,
   registerPaneCloser
 } from '@/components/pane-shell/tree/store'
@@ -938,7 +939,7 @@ it('updates a mounted non-fixed zone strip live when tabStripDefault changes', (
   }
 })
 
-it('does not attach right-sidebar controls to a dedicated bottom-row terminal zone (HADESK-461)', () => {
+it.each(['full row', 'chat column'])('keeps right-sidebar controls off a bottom terminal in the %s (HADESK-461)', placement => {
   const dispose = panes()
   const disposeTools = registry.registerMany([
     { area: 'panes', data: { placement: 'right', uncloseable: true }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' },
@@ -949,11 +950,12 @@ it('does not attach right-sidebar controls to a dedicated bottom-row terminal zo
 
   const rightGroup = group([OVERVIEW_PANE_ID], { active: OVERVIEW_PANE_ID, id: 'grp-side' })
   const bottomGroup = group(['terminal'], { active: 'terminal', id: 'grp-bottom-terminal' })
+  const sessions = group(['sessions'], { id: 'grp-sessions' })
+  const chat = group(['workspace'], { id: 'grp-main' })
   $layoutTree.set(
-    split('column', [
-      split('row', [group(['sessions'], { id: 'grp-sessions' }), group(['workspace'], { id: 'grp-main' }), rightGroup]),
-      bottomGroup
-    ])
+    placement === 'full row'
+      ? split('column', [split('row', [sessions, chat, rightGroup]), bottomGroup])
+      : split('row', [sessions, split('column', [chat, bottomGroup]), rightGroup])
   )
 
   try {
@@ -1387,6 +1389,41 @@ it('Engineer mode: a row of split chats plus a stacked right column renders the 
   } finally {
     $layoutTree.set(null)
     disposeTiles()
+    dispose()
+  }
+})
+
+it('keeps one set of chat controls and merges both tabs when closing a split fronted by Files', () => {
+  const dispose = panes()
+  const placed = $userPlacedPanes.get()
+  const disposeTools = registry.registerMany([
+    { area: 'panes', data: { placement: 'main' }, id: 'session-tile:other', render: () => null, title: 'Other chat' },
+    { area: 'panes', data: { placement: 'right' }, id: 'files', render: () => null, title: 'Files' }
+  ])
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+  const left = group(['workspace'])
+  const right = group(['session-tile:other', 'files'], { active: 'files' })
+  $layoutTree.set(split('row', [left, right]))
+
+  try {
+    const leftView = renderZone(left)
+    const rightView = renderZone(right)
+    expect(leftView.container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
+    expect(rightView.container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
+
+    fireEvent.click(within(rightView.container).getByRole('button', { name: en.zones.closePane }))
+    expect($layoutTree.get()).toMatchObject({
+      type: 'group',
+      active: 'workspace',
+      panes: ['workspace', 'session-tile:other', 'files']
+    })
+  } finally {
+    cleanup()
+    $activeTreeGroup.set(null)
+    $userPlacedPanes.set(placed)
+    $layoutTree.set(null)
+    disposeTools()
     dispose()
   }
 })

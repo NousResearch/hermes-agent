@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { renderHook } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { createElement, type ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,9 +20,16 @@ import { useKeybinds } from '@/app/hooks/use-keybinds'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroupOfPane, group, type LayoutNode, split } from '@/components/pane-shell/tree/model'
-import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
+import {
+  $hiddenTreePanes,
+  $layoutTree,
+  $narrowViewport,
+  bindPaneVisibility,
+  registerPaneCloser
+} from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { isMacPlatform } from '@/lib/platform'
+import { $bindings } from '@/store/keybinds'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -124,4 +132,43 @@ describe('⌘J (view.toggleRightSidebar)', () => {
       window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, listener)
     }
   })
+})
+
+// Files is workspace-gated: its binding keeps it hidden in a chat with no folder, whatever its
+// store says. The key must not force the empty tree on screen there.
+it('view.showFiles leaves Files hidden in a redesign chat with no folder', () => {
+  const bindings = $bindings.get()
+  $bindings.set({ ...bindings, 'view.showFiles': ['mod+alt+shift+f'] })
+  $shellChoice.set(true)
+  $layoutTree.set(
+    split('row', [group(['sessions']), group(['workspace']), group([OVERVIEW_PANE_ID]), group(['files'])])
+  )
+  bindPaneVisibility(
+    'files',
+    atom(false),
+    () => undefined,
+    () => undefined
+  )
+
+  try {
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+        code: 'KeyF',
+        ctrlKey: !isMacPlatform(),
+        key: 'F',
+        metaKey: isMacPlatform(),
+        shiftKey: true
+      })
+    )
+
+    expect($hiddenTreePanes.get().has('files')).toBe(true)
+    // The key did run: it gathered Files into the panel it would show in.
+    expect(findGroupOfPane($layoutTree.get() as LayoutNode, 'files')?.panes).toContain(OVERVIEW_PANE_ID)
+  } finally {
+    $bindings.set(bindings)
+    registerPaneCloser('files')
+  }
 })

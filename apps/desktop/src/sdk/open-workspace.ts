@@ -3,6 +3,7 @@ import { createElement } from 'react'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $layoutTree,
+  keepsOwnPlacement,
   noteActiveTreeGroup,
   registerPaneCloser,
   removeTreePane,
@@ -70,7 +71,7 @@ export function openPluginWorkspace(id: string, options: PluginWorkspaceOptions)
 
   registerPaneCloser(paneId, close)
 
-  if (inToolPanel) {
+  if (inToolPanel && !keepsOwnPlacement($layoutTree.get(), paneId)) {
     openOverviewPane()
     setTreeSideCollapsed('right', false)
     prepareRegisteredToolPanel(paneId)

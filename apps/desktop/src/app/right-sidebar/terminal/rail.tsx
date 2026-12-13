@@ -1,6 +1,10 @@
 import { useStore } from '@nanostores/react'
+import { computed } from 'nanostores'
 
 import { ConnectionGlyph } from '@/app/chat/sidebar/connection-glyph'
+import { inDeveloperToolPanel, isChatTool } from '@/app/redesign/developer-tool-panel'
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { Codicon } from '@/components/ui/codicon'
 import {
   ContextMenu,
@@ -16,9 +20,9 @@ import { isMetaClose, middleClickHandlers } from '@/lib/middle-click'
 import { cn } from '@/lib/utils'
 import { $connectionsRegistry } from '@/store/connections'
 import { $bindings } from '@/store/keybinds'
-import { usePortalShell } from '@/store/shell-variant'
+import { $portalShell, usePortalShell } from '@/store/shell-variant'
 
-import { setTerminalTakeover } from '../store'
+import { $terminalCollapsedRail, setTerminalTakeover } from '../store'
 
 import { NewTerminalButton } from './rail-new-terminal'
 import { toggleTerminalPane } from './reveal-focus'
@@ -37,20 +41,31 @@ import {
 const RAIL_ACTION =
   'grid size-6 place-items-center rounded text-(--ui-text-tertiary) transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:bg-(--chrome-action-hover) focus-visible:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring'
 
+// Portal's dock has its own header chevron. Hiding the side panel is a different action.
+const $hideIcon = computed([$layoutTree, $portalShell, $terminalCollapsedRail], (tree, portal, keepsRail) => {
+  if (portal) {
+    return inDeveloperToolPanel('terminal') ? 'layout-sidebar-right-off' : null
+  }
+
+  const zone = tree && findGroupOfPane(tree, 'terminal')
+
+  return keepsRail && zone && !zone.minimized && !isChatTool('terminal', zone) ? 'chevron-down' : null
+})
+
 /** Thin strip blended into the terminal surface, shown whenever a terminal
  *  exists. Each square is a tab (name + hotkey on hover). The redesign lays tabs
  *  out in a wrapping, horizontally readable row: a long command title either
  *  truncates to its own pill or takes the next row, never pushes its siblings
  *  out of an unscrollable strip. Every redesigned pill carries its own × that
  *  closes only that shell; classic's icon squares close by middle/⌘-click or the
- *  context menu, so none of their pixels is a close target. The strip's trailing
- *  chevron HIDES the pane and keeps the tabs (and their shells) alive — it is
- *  not a close-all. */
+ *  context menu, so none of their pixels is a close target. */
 export function TerminalRail() {
   const redesigned = usePortalShell()
   const { t } = useI18n()
   const terminals = useStore($terminals)
   const activeId = useStore($activeTerminalId)
+  const hideIcon = useStore($hideIcon)
+  const hideLabel = redesigned ? t.titlebar.hideRightSidebar : t.rightSidebar.terminalHide
   const bindings = useStore($bindings)
   const toggleHint = bindings['view.showTerminal']?.[0]
 
@@ -91,27 +106,26 @@ export function TerminalRail() {
         <NewTerminalButton className={RAIL_ACTION} horizontal={redesigned} />
       </ul>
 
-      <div className={cn('flex shrink-0 items-center', !redesigned && 'flex-col pb-1.5')}>
-        <Tip
-          label={<TipHintLabel hint={toggleHint && formatCombo(toggleHint)} text={t.rightSidebar.terminalHide} />}
-          placement={redesigned ? 'toolbar' : 'right-rail'}
-        >
-          <button
-            aria-label={t.rightSidebar.terminalHide}
-            className={cn(
-              RAIL_ACTION,
-              !redesigned && 'opacity-0 transition-opacity focus-visible:opacity-100 group-hover/rail:opacity-100'
-            )}
-            onClick={() => (redesigned ? toggleTerminalPane() : setTerminalTakeover(false))}
-            type="button"
+      {hideIcon && (
+        <div className={cn('flex shrink-0 items-center', !redesigned && 'flex-col pb-1.5')}>
+          <Tip
+            label={<TipHintLabel hint={toggleHint && formatCombo(toggleHint)} text={hideLabel} />}
+            placement={redesigned ? 'toolbar' : 'right-rail'}
           >
-            {/* A chevron, not ×: this collapses the whole pane with its tabs and
-                live shells intact. The redesigned pill's per-tab × is the only
-                control that ends a single terminal. */}
-            <Codicon name="chevron-down" size="0.8125rem" />
-          </button>
-        </Tip>
-      </div>
+            <button
+              aria-label={hideLabel}
+              className={cn(
+                RAIL_ACTION,
+                !redesigned && 'opacity-0 transition-opacity focus-visible:opacity-100 group-hover/rail:opacity-100'
+              )}
+              onClick={() => (redesigned ? toggleTerminalPane() : setTerminalTakeover(false))}
+              type="button"
+            >
+              <Codicon name={hideIcon} size="0.8125rem" />
+            </button>
+          </Tip>
+        </div>
+      )}
     </div>
   )
 }
@@ -190,8 +204,7 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
               (middle/⌘-click and the context menu), so no pixel of a 28px tab
               can kill a running shell by accident. The close sits beside the tab
               button (a nested button is invalid and a click would select the tab
-              before closing it). The pane-wide control stays the trailing
-              chevron above; the context menu keeps Close others / Close all. */}
+              before closing it). The context menu keeps Close others / Close all. */}
           <TerminalTabClose horizontal={horizontal} term={term} />
         </li>
       </ContextMenuTrigger>

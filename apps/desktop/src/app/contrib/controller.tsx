@@ -79,7 +79,8 @@ import {
   setSidebarOpen,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
-  sidebarSide
+  sidebarSide,
+  WORKSPACE_MIN_WIDTH
 } from '@/store/layout'
 import { watchOpenChatRead } from '@/store/open-chat-read'
 import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
@@ -243,7 +244,7 @@ registry.registerMany([
     title: NEW_SESSION_TITLE,
     data: {
       placement: 'main',
-      minWidth: '22vw',
+      minWidth: WORKSPACE_MIN_WIDTH,
       tabDrag: workspaceTabDrag,
       tabActions: workspaceTabActions,
       tabWrap: wrapWorkspaceTab,
@@ -623,7 +624,7 @@ const syncWorkspaceTitle = () => {
           ? () => <Slot area={WORKSPACE_PAGE_HEADER_AREA} />
           : undefined,
       placement: 'main',
-      minWidth: '22vw',
+      minWidth: WORKSPACE_MIN_WIDTH,
       tabDrag: workspaceTabDrag,
       tabActions: workspaceTabActions,
       tabWrap: wrapWorkspaceTab,

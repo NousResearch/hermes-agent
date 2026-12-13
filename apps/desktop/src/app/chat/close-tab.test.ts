@@ -47,6 +47,7 @@ vi.mock('@/components/pane-shell/tree/store', () => ({
   $narrowViewport: atom(false),
   dismissTreePane: () => {},
   isPaneVisible: () => false,
+  keepsOwnPlacement: () => false,
   setTreeSideCollapsed: () => {}
 }))
 

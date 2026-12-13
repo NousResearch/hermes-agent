@@ -75,6 +75,7 @@ import {
   $treeDragging,
   $treePaneEpochs,
   activateTreePane,
+  canMinimizePane,
   closeAllTreeTabs,
   closeOtherTreeTabs,
   closeTabPane,
@@ -106,7 +107,8 @@ import { StripTab } from './strip-tab'
 import { useStripTabHandlers } from './strip-tab-handlers'
 import { resolveDisplayedGroupPanes } from './strip-visibility'
 import { useActiveTabVisible } from './tab-strip-scroll'
-import { dragFoldOf, paneChrome, type TrackContext } from './track-model'
+import { paneChrome, type TrackContext } from './track-model'
+import { dragFoldOf } from './zone-fold'
 import { useZoneFrameAttrs, zoneFrameStyle } from './zone-frame'
 import { useZoneHeaderLayout } from './zone-header-layout'
 import { useZoneHeader } from './zone-header-provider'
@@ -730,7 +732,7 @@ function zoneCollapse(opts: {
   const { activeId, node, parentAxis, paneFor, shown, zone } = opts
 
   const foldOrRail = (rail: () => void) => {
-    const fold = zone.current ? dragFoldOf(shown, paneFor, zone.current, parentAxis === 'row') : null
+    const fold = zone.current ? dragFoldOf(node, shown, paneFor, zone.current, parentAxis === 'row') : null
 
     if (fold) {
       fold.collapse()
@@ -739,8 +741,14 @@ function zoneCollapse(opts: {
     }
   }
 
+  // Never strand the workspace behind a strip. The tool's own closer may
+  // also remove its tab entirely, in which case only the menu folds the zone.
+  const minimizable = !shown.some(id => paneChrome(paneFor(id)).uncloseable)
+
   return {
+    minimizable,
     minimizeZone: () => foldOrRail(() => setTreeGroupMinimized(node.id, true)),
+    showChevron: node.minimized || (minimizable && canMinimizePane(activeId)),
     toggleCollapse: () =>
       node.minimized ? restoreTreePane(activeId) : foldOrRail(() => collapseTreePane(activeId))
   }
@@ -1014,10 +1022,6 @@ export function TreeGroup({
     return chrome.uncloseable || chrome.hideOnly ? undefined : paneId
   }
 
-  // The zone hosting the uncloseable workspace never minimizes — collapsing
-  // MAIN strands the whole app behind a strip.
-  const minimizable = !shown.some(id => paneChrome(paneFor(id)).uncloseable)
-
   const activateTab = (paneId: string) => {
     noteActiveTreeGroup(node.id)
     clearTabSelection()
@@ -1072,7 +1076,8 @@ export function TreeGroup({
     title: tabText(paneId)
   })
 
-  const { minimizeZone, toggleCollapse } = zoneCollapse({ activeId, node, parentAxis, paneFor, shown, zone: ref })
+  const collapse = zoneCollapse({ activeId, node, parentAxis, paneFor, shown, zone: ref })
+  const { minimizable, minimizeZone, showChevron, toggleCollapse } = collapse
 
   // Same menu on the header strip and the edit veil — one prop bag.
   const minimizeLabel = paneChrome(active).lifecycleKeepAlive ? t.preview.hide : t.zones.minimize
@@ -1154,7 +1159,7 @@ export function TreeGroup({
             )}
             data-panel-header="" {...portalDragRegion(portal)}
             data-window-drag-handle={topEdge && portal ? '' : undefined}
-            onDoubleClick={headerDoubleClick(minimizable && !node.minimized, toggleCollapse)}
+            onDoubleClick={headerDoubleClick(showChevron && !node.minimized, toggleCollapse)}
             style={topEdge ? { height: topHeaderHeightCss(portal, topHeaderHeight) } : undefined}
           >
             {topEdge && !portal && (
@@ -1202,7 +1207,7 @@ export function TreeGroup({
                   trailing={
                     <>
                       {stripTrailing}
-                      {minimizable && <CollapseButton minimized={Boolean(node.minimized)} minimizeLabel={minimizeLabel} toggleCollapse={toggleCollapse} />}
+                      {showChevron && <CollapseButton minimized={Boolean(node.minimized)} minimizeLabel={minimizeLabel} toggleCollapse={toggleCollapse} />}
                       <StripDropCaret groupId={node.id} stripRef={stripRef} />
                     </>
                   }

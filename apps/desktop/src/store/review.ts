@@ -2,7 +2,12 @@ import { atom, computed } from 'nanostores'
 
 import { $apiRequestScope } from '@/api/client'
 import { togglePaneReveal } from '@/components/pane-shell'
-import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
+import {
+  isNarrowViewport,
+  isPaneVisible,
+  minimizeStandaloneTool,
+  revealTreePane
+} from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile, HermesReviewList, HermesReviewScope, HermesReviewShipInfo } from '@/global'
 import { desktopFsCacheKey, type DesktopFsSessionScope, desktopGitRoot } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
@@ -924,7 +929,9 @@ export function toggleReview(scopeCwd: null | string = null, scopeTarget = 'main
   // read as a dead key. `revealReview` fronts and un-minimizes; only close when
   // the diff is genuinely the thing on screen.
   if (isPaneVisible(REVIEW_PANE_ID)) {
-    closeReview()
+    if (!minimizeStandaloneTool(REVIEW_PANE_ID)) {
+      closeReview()
+    }
   } else {
     revealReview(scopeCwd, scopeTarget)
   }

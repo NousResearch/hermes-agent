@@ -8,6 +8,9 @@ import {
   $narrowViewport,
   dismissTreePane,
   isPaneVisible,
+  keepsOwnPlacement,
+  minimizeStandaloneTool,
+  setTreePaneHidden,
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
@@ -989,10 +992,6 @@ export function browserTabFor(tabs: readonly PreviewTab[], activeTabId: RightRai
   return active && isBrowserTab(active) ? active : tabs.findLast(isBrowserTab)
 }
 
-function browserTabId(tabs: readonly PreviewTab[]): RightRailTabId {
-  return browserTabFor(tabs, $rightRailActiveTabId.get())?.id ?? mintBrowserTabId()
-}
-
 /** HTML files open rendered unless the caller asks for a mode. A re-open keeps
  *  the mode the tab is already in, so refreshing the target never undoes a
  *  user's Source pick. */
@@ -1572,7 +1571,8 @@ export function openPreview(
     !offscreen &&
     (tab.pinned || owner === focusedOwner) &&
     $portalShell.get() &&
-    !$narrowViewport.get()
+    !$narrowViewport.get() &&
+    !keepsOwnPlacement($layoutTree.get(), `${PREVIEW_TILE_PREFIX}:${id}`)
   ) {
     setTreeSideCollapsed(fileBrowserSide(), false)
   }
@@ -1650,15 +1650,16 @@ export function openBrowserTab() {
  *  preview-tile pane the layout tree keeps is actually visible, i.e. not
  *  dismissed/hidden/minimized AND holding its zone's active slot. */
 export function toggleBrowserTab() {
-  const id = browserTabFor($visiblePreviewTabs.get(), $rightRailActiveTabId.get())?.id ?? mintBrowserTabId()
+  const tab = browserTabFor($visiblePreviewTabs.get(), $rightRailActiveTabId.get())
+  const paneId = tab && `${PREVIEW_TILE_PREFIX}:${tab.id}`
 
-  if (isPaneVisible(`${PREVIEW_TILE_PREFIX}:${id}`)) {
-    dismissTreePane(`${PREVIEW_TILE_PREFIX}:${id}`)
-
-    return
+  if (!paneId || !isPaneVisible(paneId)) {
+    openBrowserTab()
+  } else if (!$portalShell.get() || $narrowViewport.get() || !keepsOwnPlacement($layoutTree.get(), paneId)) {
+    dismissTreePane(paneId)
+  } else if (!minimizeStandaloneTool(paneId)) {
+    setTreePaneHidden(paneId, true)
   }
-
-  openBrowserTab()
 }
 
 /** Another Browser, always — the strip's "+". */

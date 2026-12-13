@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router'
 
 import { closeActiveTab } from '@/app/chat/close-tab'
 import { hudTargetSessionId } from '@/app/hud/handoff'
-import { toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
+import { prepareDeveloperToolPanel, toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
 import { setTerminalTakeover } from '@/app/right-sidebar/store'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-sidebar/terminal/terminals'
@@ -21,6 +21,7 @@ import {
   $layoutTree,
   $narrowViewport,
   isPaneVisible,
+  reopenTreePane,
   restoreTreePane,
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
@@ -317,6 +318,14 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   }
 
   const showFiles = () => {
+    if ($portalShell.get() && !$narrowViewport.get()) {
+      prepareDeveloperToolPanel('files')
+      // Not restoreTreePane: Files stays hidden in a chat with no folder.
+      reopenTreePane('files')
+
+      return
+    }
+
     setFileBrowserOpen(true)
     setTerminalTakeover(false)
   }

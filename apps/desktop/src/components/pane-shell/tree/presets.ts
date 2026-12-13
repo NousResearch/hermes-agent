@@ -13,6 +13,7 @@ import { readJson, writeJson, writeKey } from '@/lib/storage'
 import { asPanelRestore } from '@/store/desktop-metrics-areas'
 import { asLayoutIntent, type Tiered } from '@/store/interface-mode'
 import { $paneStates, setPaneHeightOverride, setPaneWidthOverride } from '@/store/panes'
+import { isSideTool } from '@/store/tool-panel-panes'
 
 import { allPaneIds, findGroupOfPane, isLayoutNode, type LayoutNode } from './model'
 import { paneIntent } from './pane-handlers'
@@ -52,7 +53,7 @@ export interface LayoutPresetSpec extends Tiered {
  *  these overrides, which applying a preset otherwise clears. */
 export type PresetPaneSizes = Record<string, { height?: number; width?: number }>
 
-type PresetExtras = Pick<LayoutPresetSpec, 'resting' | 'tier'> & { sizes?: PresetPaneSizes }
+type PresetExtras = Pick<LayoutPresetSpec, 'resting' | 'tier'> & { placedTools?: string[]; sizes?: PresetPaneSizes }
 
 const specs = new Map<string, PresetExtras>()
 
@@ -73,8 +74,8 @@ export function registerBundledPresets(bundled: readonly LayoutPresetSpec[]) {
   )
 }
 
-function rememberSpec(id: string, { resting, sizes, tier }: PresetExtras) {
-  specs.set(id, { resting, sizes, tier })
+function rememberSpec(id: string, { placedTools, resting, sizes, tier }: PresetExtras) {
+  specs.set(id, { placedTools, resting, sizes, tier })
 }
 
 /** User decks have no tier, so every shelf carries them. */
@@ -110,6 +111,7 @@ export function registerPresetSizeSource(source: PresetSizeSource): () => void {
 
 interface StoredPreset {
   name: string
+  placedTools?: string[]
   resting?: string[]
   sizes?: PresetPaneSizes
   tree: LayoutNode
@@ -168,7 +170,8 @@ function loadUserPresets(): Record<string, StoredPreset> {
       healed = true
     }
 
-    out[id] = { name: preset.name, resting, sizes: presetSizes(preset.sizes, tree), tree }
+    const placedTools = Array.isArray(preset.placedTools) ? stripPresetResting(preset.placedTools, tree) : []
+    out[id] = { name: preset.name, placedTools, resting, sizes: presetSizes(preset.sizes, tree), tree }
     rememberSpec(id, out[id])
   }
 
@@ -208,7 +211,8 @@ export function saveLayoutPresetTree(
   name: string,
   tree: LayoutNode,
   resting: readonly string[] = [],
-  sizes?: PresetPaneSizes
+  sizes?: PresetPaneSizes,
+  placedTools?: readonly string[]
 ): string | null {
   const trimmed = name.trim()
 
@@ -234,6 +238,7 @@ export function saveLayoutPresetTree(
 
   userPresets[id] = {
     name: trimmed,
+    placedTools: stripPresetResting(placedTools, geometry),
     tree: geometry,
     resting: stripPresetResting(resting, geometry),
     sizes: presetSizes(sizes, geometry)
@@ -272,7 +277,8 @@ export function saveCurrentLayoutAs(name: string) {
       }
     }
 
-    saveLayoutPresetTree(name, tree, allPaneIds(tree).filter(rests), sizes)
+    const placedTools = [...$userPlacedPanes.get()].filter(isSideTool)
+    saveLayoutPresetTree(name, tree, allPaneIds(tree).filter(rests), sizes, placedTools)
   }
 }
 
@@ -310,7 +316,7 @@ export function applyLayoutPreset(id: string, tree: LayoutNode) {
 
   asPanelRestore(() =>
     asLayoutIntent(() => {
-      applyTree(geometry, id, spec?.resting)
+      applyTree(geometry, id, spec?.resting, spec?.placedTools)
 
       // applyTree clears every drag override; a saved deck restores its own.
       for (const [paneId, { height, width }] of Object.entries(spec?.sizes ?? {})) {

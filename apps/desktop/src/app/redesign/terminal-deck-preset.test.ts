@@ -329,3 +329,110 @@ describe('Terminal deck and multi-zone presets (HADESK-461)', () => {
     expect(app.tree.$hiddenTreePanes.get().has('terminal')).toBe(true)
   })
 })
+
+it('keeps Terminal in a split chat tab strip when toggling the side panel', async () => {
+  const app = await bootHarness(true)
+  const { registry } = await import('@/contrib/registry')
+  const chat = 'session-tile:second'
+  registry.register({ area: 'panes', data: { placement: 'main' }, id: chat, render: () => null, title: 'Second chat' })
+  const { group, split, findGroupOfPane } = app.model
+  const stack = group([chat, 'terminal'], { active: 'terminal' })
+  app.tree.$layoutTree.set(
+    split('row', [
+      group(['sessions']),
+      group(['workspace']),
+      stack,
+      group([app.overview.OVERVIEW_PANE_ID, 'files', 'review'])
+    ])
+  )
+  app.rightSidebar.setTerminalTakeover(true)
+  app.overview.closeOverviewPane()
+  app.layout.setFileBrowserOpen(false)
+  app.review.closeReview()
+
+  expect(app.tree.isPaneVisible('terminal')).toBe(true)
+  expect(app.devPanel.$developerToolShown.get()).toBe(false)
+
+  for (const open of [true, false]) {
+    app.devPanel.toggleDeveloperToolPanel()
+    expect(app.devPanel.$developerToolShown.get()).toBe(open)
+    expect(findGroupOfPane(app.tree.$layoutTree.get()!, 'terminal')?.id).toBe(stack.id)
+    expect(app.tree.isPaneVisible('terminal')).toBe(true)
+  }
+})
+
+describe('a terminal docked in the chat column', () => {
+  it('keeps Overview out of the terminal when switching from a consolidated panel to Focus', async () => {
+    const app = await bootHarness(true)
+    app.devPanel.prepareDeveloperToolPanel('terminal')
+    app.applyPreset('focus')
+
+    const band = app.model.findGroupOfPane(app.tree.$layoutTree.get()!, 'terminal')!
+    expect(band.panes).toEqual(['terminal'])
+    expect(band.minimized).toBe(true)
+    app.tree.restoreTreePane('terminal')
+    app.devPanel.toggleDeveloperToolPanel()
+
+    expect(app.tree.isPaneVisible(app.overview.OVERVIEW_PANE_ID)).toBe(true)
+    expect(app.devPanel.$developerToolShown.get()).toBe(true)
+    expect(app.tree.isPaneVisible('terminal')).toBe(true)
+    expect(app.model.findGroupOfPane(app.tree.$layoutTree.get()!, 'terminal')?.id).toBe(band.id)
+  })
+
+  it('does not reopen a former side-panel tab after Basic has folded it into a bottom rail', async () => {
+    const app = await bootHarness(true)
+    app.revealFocus.toggleTerminalPane()
+    expect(app.devPanel.inDeveloperToolPanel('terminal')).toBe(true)
+    app.devPanel.toggleDeveloperToolPanel()
+    app.applyPreset('basic')
+    app.devPanel.toggleDeveloperToolPanel()
+
+    expect(app.tree.isPaneVisible(app.overview.OVERVIEW_PANE_ID)).toBe(true)
+    expect(app.rightSidebar.$terminalTakeover.get()).toBe(false)
+    expect(app.model.findGroupOfPane(app.tree.$layoutTree.get()!, 'terminal')?.minimized).toBe(true)
+  })
+
+  it('keeps the terminal open through a sidebar round trip', async () => {
+    const app = await bootHarness(true)
+    app.applyPreset('basic')
+    app.revealFocus.toggleTerminalPane()
+
+    expect(app.tree.isPaneVisible('terminal')).toBe(true)
+    expect(app.devPanel.$developerToolShown.get()).toBe(false)
+
+    app.devPanel.toggleDeveloperToolPanel()
+    expect(app.devPanel.$developerToolShown.get()).toBe(true)
+    expect(app.tree.isPaneVisible('terminal')).toBe(true)
+
+    app.devPanel.toggleDeveloperToolPanel()
+    expect(app.devPanel.$developerToolShown.get()).toBe(false)
+    expect(app.tree.isPaneVisible('terminal')).toBe(true)
+    expect(app.rightSidebar.$terminalTakeover.get()).toBe(true)
+  })
+
+  it('Ctrl+` collapses to a rail and restores the same group beside an open panel', async () => {
+    const app = await bootHarness(true)
+    app.applyPreset('basic')
+    app.revealFocus.toggleTerminalPane()
+    expect(app.tree.isPaneVisible('terminal')).toBe(true)
+
+    app.devPanel.toggleDeveloperToolPanel()
+    expect(app.devPanel.$developerToolShown.get()).toBe(true)
+
+    const band = app.model.findGroupOfPane(app.tree.$layoutTree.get()!, 'terminal')!
+
+    app.revealFocus.toggleTerminalPane()
+    expect(app.tree.isPaneVisible('terminal')).toBe(false)
+    expect(app.tree.$hiddenTreePanes.get().has('terminal')).toBe(false)
+    expect(app.model.findGroupOfPane(app.tree.$layoutTree.get()!, 'terminal')?.minimized).toBe(true)
+
+    app.revealFocus.toggleTerminalPane()
+    expect(app.tree.isPaneVisible('terminal')).toBe(true)
+
+    const settled = app.model.findGroupOfPane(app.tree.$layoutTree.get()!, 'terminal')
+
+    expect(settled?.id).toBe(band.id)
+    expect(settled?.panes).toEqual(['terminal'])
+    expect(app.devPanel.$developerToolShown.get()).toBe(true)
+  })
+})

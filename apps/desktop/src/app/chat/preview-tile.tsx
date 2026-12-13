@@ -14,7 +14,6 @@ import { useStore } from '@nanostores/react'
 
 import {
   $developerToolShown,
-  DEVELOPER_TOOL_PANEL_WIDTH,
   hiddenByPanelToggle,
   hideDeveloperToolPanel,
   inDeveloperToolPanel,
@@ -22,12 +21,14 @@ import {
   prepareDeveloperToolPanel
 } from '@/app/redesign/developer-tool-panel'
 import { togglePaneReveal } from '@/components/pane-shell'
-import { findGroup } from '@/components/pane-shell/tree/model'
+import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $activeTreeGroup,
   $layoutTree,
   $narrowViewport,
   closeTabPane,
+  keepsOwnPlacement,
+  moveTreePane,
   revealTreePane,
   setTreePaneHidden,
   treePanesWithPrefix
@@ -67,6 +68,7 @@ import { $dirtyPreviewUrls, $pendingPreviewDiscards, dequeuePreviewDiscard } fro
 import { explicitOpenBlocksZone, PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $focusedTreePaneId } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
+import { DEVELOPER_TOOL_PANEL_WIDTH } from '@/store/tool-panel-panes'
 import { canOpenBrowserWindow } from '@/store/windows'
 
 import { paneMirror } from './pane-mirror'
@@ -260,6 +262,22 @@ function PreviewDraftDot({ tabId }: { tabId: string }) {
 
 const previewPaneId = (tabId: string) => `${PREVIEW_TILE_PREFIX}:${tabId}`
 
+// The strip's + belongs to the strip that was clicked. A new preview opened
+// from elsewhere still uses Overview, even if the last Browser moved out.
+function newBrowserInStrip(tabId: string) {
+  const paneId = previewPaneId(tabId)
+  const tree = $layoutTree.get()
+  const zone = tree && $portalShell.get() && !$narrowViewport.get() && keepsOwnPlacement(tree, paneId)
+    ? findGroupOfPane(tree, paneId)
+    : null
+  newBrowserTab()
+  const opened = $rightRailActiveTabId.get()
+
+  if (zone && opened && opened !== tabId) {
+    moveTreePane(previewPaneId(opened), { groupId: zone.id, pos: 'center' })
+  }
+}
+
 /** Where a NEW preview tile stacks. In the redesign's wide side panel every
  *  preview is one of its tabs, so it docks against the panel whatever its kind
  *  (a file peek used to open its own column while only a URL joined the panel).
@@ -347,10 +365,13 @@ export function watchPreviewTiles(): void {
 
     const paneId = `${PREVIEW_TILE_PREFIX}:${request.id}`
 
-    // The wide redesign's one side panel owns every page: open pinned Overview
-    // and gather the preview into it (root-row column, never a second split or
-    // a tab inside the chat's own column), then front the page.
     if (!$narrowViewport.get()) {
+      if (keepsOwnPlacement($layoutTree.get(), paneId)) {
+        revealTreePane(paneId)
+
+        return
+      }
+
       // A preview opened while it was stacked over a conversation (a session
       // tile's reveal) leaves that group active on a NEIGHBOUR when gathered;
       // remember the chat that owned the open and hand its group back below.
@@ -514,7 +535,7 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   // A file peek is one of a kind, but the preview zone's "+" is always a new
   // Browser: leaving it to "whatever else the zone holds" left a zone of only
   // file tabs with no "+" at all (#148954).
-  newTab: () => newBrowserTab,
+  newTab: tabId => () => newBrowserInStrip(tabId),
   // Pin/unpin rides the zone tab menu for every preview tab: pinned tabs are
   // the explicit cross-session workspace, everything else belongs to the
   // session that opened it (#73890).

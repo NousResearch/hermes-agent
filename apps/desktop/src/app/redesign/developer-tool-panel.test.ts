@@ -5,6 +5,7 @@ import { afterEach, expect, it } from 'vitest'
 import { closeFilesPane } from '@/app/contrib/close-files-pane'
 import { DEFAULT_TREE } from '@/app/contrib/layout-presets'
 import { allPaneIds, findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
+import { applyLayoutPreset, deleteUserPreset, saveCurrentLayoutAs } from '@/components/pane-shell/tree/presets'
 import {
   $collapsedTreeSides,
   $dismissedPanes,
@@ -14,6 +15,7 @@ import {
   $userPlacedPanes,
   bindPaneVisibility,
   bindToolPaneCollapse,
+  closeTabPane,
   dismissTreePane,
   displayedPaneInGroup,
   isPaneVisible,
@@ -32,7 +34,7 @@ import {
 } from '@/components/pane-shell/workspace-scope'
 import { registry } from '@/contrib/registry'
 import { $modeShadowed, setInterfaceMode } from '@/store/interface-mode'
-import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
+import { $fileBrowserOpen, $revealInTreeRequest, revealFileInTree, setFileBrowserOpen } from '@/store/layout'
 import { closeOverviewPane } from '@/store/overview-pane'
 import { $paneStates, clearAllPaneSizeOverrides, clearPaneWidthOverride, setPaneWidthOverride } from '@/store/panes'
 import { closeRightRail } from '@/store/preview'
@@ -73,6 +75,8 @@ it('turns the legacy bottom-right tools into one side panel without losing chats
   const tree = $layoutTree.get()!
   const panel = findGroupOfPane(tree, 'terminal')!
   expect(panel.panes).toEqual(['files', 'review', 'terminal'])
+  // The app gathered them; only a drag is the user's placement.
+  expect($userPlacedPanes.get().size).toBe(0)
   expect(allPaneIds(tree).sort()).toEqual(before.sort())
   expect(panel.active).toBe('terminal')
   expect(isPaneVisible('terminal')).toBe(true)
@@ -89,22 +93,96 @@ it('turns the legacy bottom-right tools into one side panel without losing chats
   expect(isPaneVisible('terminal')).toBe(true)
 })
 
-it('joins a browser to the existing panel without moving conversation tabs', () => {
+it('does not count topping up the panel as the user placing a tool', () => {
   $shellChoice.set(true)
-  $layoutTree.set(split('row', [DEFAULT_TREE, group(['preview-tile:browser', 'session-tile:other'])]))
+  $layoutTree.set(
+    split('row', [group(['workspace']), group(['portal-overview', 'files'], { id: 'panel' }), group(['review'])])
+  )
+  prepareDeveloperToolPanel('review')
+  expect(findGroupOfPane($layoutTree.get()!, 'review')?.id).toBe('panel')
+  expect($userPlacedPanes.get().size).toBe(0)
+})
+
+it('leaves a Browser the user dragged into a chat strip there on reveal', () => {
+  $shellChoice.set(true)
+  $layoutTree.set(
+    split('row', [DEFAULT_TREE, group(['session-tile:other'], { id: 'chat' }), group(['preview-tile:browser'])])
+  )
+  moveTreePane('preview-tile:browser', { groupId: 'chat', pos: 'center' })
   prepareDeveloperToolPanel('terminal')
   const panel = findGroupOfPane($layoutTree.get()!, 'terminal')!
   prepareDeveloperToolPanel('preview-tile:browser')
-  expect(findGroupOfPane($layoutTree.get()!, 'preview-tile:browser')?.id).toBe(panel.id)
-  expect(findGroupOfPane($layoutTree.get()!, 'session-tile:other')?.id).not.toBe(panel.id)
+  const chat = findGroupOfPane($layoutTree.get()!, 'session-tile:other')!
+  expect(chat.id).not.toBe(panel.id)
+  expect(chat.panes).toContain('preview-tile:browser')
   const withBrowser = $layoutTree.get()
   prepareDeveloperToolPanel('terminal')
   expect($layoutTree.get()).toBe(withBrowser)
-  expect(hideDeveloperToolPanel('preview-tile:browser')).toBe(true)
-  expect(isPaneVisible('terminal')).toBe(false)
-  revealTreePane('terminal')
+  expect(hideDeveloperToolPanel('preview-tile:browser')).toBe(false)
   expect(isPaneVisible('terminal')).toBe(true)
-  expect(isPaneVisible('preview-tile:browser')).toBe(false)
+  expect(isPaneVisible('preview-tile:browser')).toBe(true)
+})
+
+it.each(['files', 'review', 'terminal', 'preview-tile:browser'])('preserves a moved %s through panel toggles and independent resizes', id => {
+  $shellChoice.set(true)
+  $layoutTree.set(split('row', [group(['workspace'], { id: 'main' }), group(['portal-overview', id], { id: 'panel' })]))
+  moveTreePane(id, { groupId: 'main', pos: 'right' })
+  const zone = findGroupOfPane($layoutTree.get()!, id)!
+  expect(zone.id).not.toBe('panel')
+  const stop = installDeveloperToolPanelWidth(document.createElement('div'))
+
+  try {
+    setPaneWidthOverride('portal-overview', 410)
+    setPaneWidthOverride(id, 530)
+    expect($developerToolPanelWidth.get()).toBe(410)
+    expect($paneStates.get()[id]?.widthOverride).toBe(530)
+    for (const shown of [false, true]) {
+      toggleDeveloperToolPanel()
+      expect($developerToolShown.get()).toBe(shown)
+      expect(isPaneVisible(id)).toBe(true)
+    }
+    prepareDeveloperToolPanel(id)
+    expect(findGroupOfPane($layoutTree.get()!, id)?.id).toBe(zone.id)
+
+    const panel = findGroupOfPane($layoutTree.get()!, 'portal-overview')!
+    moveTreePane(id, { groupId: panel.id, pos: 'center' })
+    expect($paneStates.get()[id]?.widthOverride).toBeUndefined()
+    expect($developerToolPanelWidth.get()).toBe(410)
+    expect(hideDeveloperToolPanel(id)).toBe(true)
+    expect(isPaneVisible(id)).toBe(false)
+  } finally {
+    setPaneWidthOverride(id, undefined)
+    $developerToolPanelWidth.set(null)
+    stop()
+  }
+})
+
+it('restores a detached Files width separately from Overview when the saved layout is reapplied', () => {
+  $shellChoice.set(true)
+  const initial = split('row', [group(['workspace'], { id: 'main' }), group(['portal-overview', 'files'])])
+  $layoutTree.set(initial)
+  moveTreePane('files', { groupId: 'main', pos: 'left' })
+  const saved = $layoutTree.get()!
+  const stop = installDeveloperToolPanelWidth(document.createElement('div'))
+
+  try {
+    setPaneWidthOverride('portal-overview', 410)
+    setPaneWidthOverride('files', 530)
+    saveCurrentLayoutAs('Detached')
+    applyLayoutPreset('default', initial)
+    setPaneWidthOverride('portal-overview', 350)
+    applyLayoutPreset('user-detached', saved)
+    prepareDeveloperToolPanel('files')
+
+    expect(findGroupOfPane($layoutTree.get()!, 'files')?.panes).toEqual(['files'])
+    expect($paneStates.get().files?.widthOverride).toBe(530)
+    expect($developerToolPanelWidth.get()).toBe(410)
+  } finally {
+    deleteUserPreset('user-detached')
+    clearAllPaneSizeOverrides()
+    $developerToolPanelWidth.set(null)
+    stop()
+  }
 })
 
 it('hides only the built-in tools: a plugin pane stacked into the panel stays shown, with its panel', () => {
@@ -250,6 +328,38 @@ it('keeps one panel when it is closed and reopened with a Browser tab in it', ()
   expect(findGroupOfPane($layoutTree.get()!, 'review')?.id).toBe(panel.id)
   expect(findGroupOfPane($layoutTree.get()!, browser)?.id).toBe(panel.id)
 
+  registerPaneCloser('files')
+  unregister.forEach(stop => stop())
+})
+
+it('brings back a detached Files tab the user closed when a file is revealed in it', () => {
+  $shellChoice.set(true)
+
+  const unregister = [
+    registry.register({ id: 'workspace', area: 'panes', data: { placement: 'main' }, render: () => null }),
+    registry.register({
+      id: 'files',
+      area: 'panes',
+      data: { dock: { pane: 'workspace', pos: 'right' }, placement: 'right' },
+      render: () => null
+    })
+  ]
+
+  $layoutTree.set(split('row', [group(['workspace'], { id: 'main' }), group(['portal-overview', 'files'])]))
+  setFileBrowserOpen(true)
+  bindPaneVisibility('files', $fileBrowserOpen, closeFilesPane, () => setFileBrowserOpen(true))
+  moveTreePane('files', { groupId: 'main', pos: 'right' })
+  closeTabPane('files')
+  expect($dismissedPanes.get().has('files')).toBe(true)
+
+  // Showing the side alone leaves the closed tab closed.
+  setFileBrowserOpen(true)
+  expect($dismissedPanes.get().has('files')).toBe(true)
+
+  revealFileInTree('/repo/src/index.ts')
+  expect(isPaneVisible('files')).toBe(true)
+
+  $revealInTreeRequest.set(null)
   registerPaneCloser('files')
   unregister.forEach(stop => stop())
 })

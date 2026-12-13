@@ -4,11 +4,13 @@ import { togglePaneReveal } from '@/components/pane-shell'
 import { allPaneIds, type GroupNode } from '@/components/pane-shell/tree/model'
 import {
   $collapsedTreeSides,
+  $dismissedPanes,
   $hiddenTreePanes,
   $layoutTree,
   isNarrowViewport,
   layoutHasRootSide,
   paneRootSide,
+  reopenTreePane,
   restoreHiddenTreeSideTabs,
   restoreMinimizedTreeSide,
   restoreTreePane,
@@ -36,6 +38,8 @@ import type { SessionStatusBucket } from './session-dot-state'
 
 export const SIDEBAR_DEFAULT_WIDTH = 237
 export const SIDEBAR_MAX_WIDTH = 360
+// CSS zoom enlarges the webapp without reducing the viewport used by vw.
+export const WORKSPACE_MIN_WIDTH = 'calc(22vw / var(--browser-ui-scale, 1))'
 // Open at the same width as the sessions sidebar so the two rails match, but
 // allow shrinking well below that (~30% under the old 14rem floor) for users who
 // want a narrow tree.
@@ -823,6 +827,13 @@ export const $revealInTreeRequest = atom<null | string>(null)
 
 export function revealFileInTree(path: string): void {
   setFileBrowserOpen(true)
+
+  // Opening the side leaves a Files tab the user closed where it is (the wide
+  // redesign's restoreDismissedSidePanes). Asking for a file in it does not.
+  if ($dismissedPanes.get().has(FILES_PANE_ID)) {
+    reopenTreePane(FILES_PANE_ID)
+  }
+
   $revealInTreeRequest.set(path)
 }
 

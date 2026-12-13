@@ -192,39 +192,21 @@ export function resolveCssPx(container: HTMLElement, css: number | string, horiz
 export interface TrackContext {
   paneFor: (id: string) => Contribution | undefined
   paneGone: (id: string) => boolean
+  /** A detached tool has its own width rather than sharing the panel's live width. */
+  widthFor?: (zone: GroupNode, width: string) => string
   overrides: Record<string, { widthOverride?: number; heightOverride?: number }>
   /** A `placement: 'main'` pane that is docked beside the main column rather than being part of it
    *  (the redesign's Browser tiles): it does not hold the main floor in `subtreeGone`. */
   dockedSide?: (id: string) => boolean
 }
 
-/** A zone that folds away on a deep sash drag: every pane it shows declares `dragCollapseBelow`
- *  (the chat sidebar). `below` is the size under which the drag folds it; `collapse` hides its panes
- *  through their own toggles. Null when any pane opts out or the length resolves to nothing (the
- *  classic shell defines no fold width). The zone menu's Minimize reads the same answer, so the two
- *  gestures end in one state. */
-export function dragFoldOf(
-  paneIds: readonly string[],
-  paneFor: TrackContext['paneFor'],
-  container: HTMLElement,
-  horizontal: boolean
-): null | { below: number; collapse: () => void } {
-  const chromes = paneIds.map(id => paneChrome(paneFor(id)))
-
-  if (!horizontal || chromes.length === 0 || chromes.some(c => !c.dragCollapseBelow || !c.onDragCollapse)) {
-    return null
-  }
-
-  const below = Math.max(...chromes.map(c => resolveCssPx(container, c.dragCollapseBelow!, true) ?? 0))
-  const collapses = new Set(chromes.map(c => c.onDragCollapse!))
-
-  return below > 0 ? { below, collapse: () => collapses.forEach(collapse => collapse()) } : null
-}
-
 /** A group's panes that are actually on screen (not hidden / narrow-collapsed
  *  / unregistered). The one place the "shown" filter lives. */
 export const shownPaneIds = (group: GroupNode, ctx: TrackContext): string[] =>
   group.panes.filter(id => !ctx.paneGone(id))
+
+export const hostsMain = (ids: string[], ctx: TrackContext) =>
+  ids.some(id => paneChrome(ctx.paneFor(id)).placement === 'main' && !ctx.dockedSide?.(id))
 
 /** max() of the defined CSS lengths (deduped); undefined when none — the
  *  largest-tenant basis a fixed stack and its clamps both size from. */
@@ -243,8 +225,8 @@ export const cssMax = (values: (string | null | undefined)[]): string | undefine
  *    and the zone never resizes when tabs switch or a drop fronts a pane.
  *  - split ALONG the axis: the sum of its visible children — fixed only when
  *    every child is (one flex child makes the run flex).
- *  - split ACROSS the axis: the max of its visible fixed children (flex
- *    children just stretch to the container); flex only when none are fixed.
+ *  - split ACROSS the axis: the max of its visible fixed children, unless
+ *    a flexible main surface needs the remaining space.
  *
  * This is how "two right sidebars over a terminal row" sizes itself from its
  * content (237px, or 474px when review is visible) instead of taking a
@@ -309,7 +291,7 @@ export function fixedTrackSize(node: LayoutNode, axis: 'row' | 'column', ctx: Tr
         return `${override}px`
       }
 
-      return css
+      return axis === 'row' && css && ctx.widthFor ? ctx.widthFor(node, css) : css
     }
 
     // Which zones are FIXED tracks:
@@ -349,7 +331,12 @@ export function fixedTrackSize(node: LayoutNode, axis: 'row' | 'column', ctx: Tr
     return sizes.length === 1 ? sizes[0] : `calc(${sizes.join(' + ')})`
   }
 
-  // Across the axis a flex child just stretches; the fixed ones set the size.
+  // A terminal under the chat can declare the same width as the side panel.
+  // The chat column must still flex or both sides of the sash write that width.
+  if (visible.some((child, i) => sizes[i] === null && hostsMain(allPaneIds(child), ctx))) {
+    return null
+  }
+
   return cssMax(sizes) ?? null
 }
 
@@ -376,7 +363,7 @@ export function subtreeGone(node: LayoutNode, ctx: TrackContext): boolean {
     return false
   }
 
-  return !ids.some(id => paneChrome(ctx.paneFor(id)).placement === 'main' && !ctx.dockedSide?.(id))
+  return !hostsMain(ids, ctx)
 }
 
 /**

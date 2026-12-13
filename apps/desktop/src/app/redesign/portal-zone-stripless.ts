@@ -5,7 +5,6 @@ import {
   collectGroups,
   edgeGroupIds,
   type GroupNode,
-  isOutsideChatRow,
   type LayoutNode
 } from '@/components/pane-shell/tree/model'
 import { resolveDisplayedGroupPanes } from '@/components/pane-shell/tree/renderer/strip-visibility'
@@ -22,9 +21,9 @@ import { $registryVersion, contributionById, registry } from '@/contrib/registry
 import { ROUTE_TILE_PREFIX } from '@/store/route-tiles'
 import { $portalShell } from '@/store/shell-variant'
 
-import { isSidePanelZone } from './developer-tool-panel'
+import { isChatTool, toolZoneKind } from './developer-tool-panel'
 
-export type PortalZoneKind = 'conversation' | 'page' | 'sessions' | 'side-panel' | 'standard'
+export type PortalZoneKind = 'conversation' | 'page' | 'sessions' | 'side-panel' | 'standalone-tool' | 'standard'
 
 export interface PortalZoneClassificationInput {
   active: string
@@ -51,11 +50,6 @@ export function isPageTabPane(paneId: string): boolean {
   )
 }
 
-/** True when a layout zone is the redesign's consolidated right-hand side panel. */
-export function isPortalSidePanelZone(node: GroupNode, tree: LayoutNode | null): boolean {
-  return !node.minimized && isSidePanelZone(node.panes) && !node.panes.some(id => isOutsideChatRow(tree, id))
-}
-
 /** Canonical Portal zone classification consumed by both `usePortalZoneHeader`
  *  (to choose each zone's chrome) and `isPortalZoneStripless` / `ShellMenuItems`
  *  (to decide whether toggling the tab strip can act on the zone). */
@@ -68,11 +62,12 @@ export function classifyPortalZone(node: GroupNode, opts: PortalZoneClassificati
     return 'sessions'
   }
 
-  if (isPortalSidePanelZone(node, opts.tree)) {
-    return 'side-panel'
+  const toolKind = toolZoneKind(node, opts.tree)
+  if (toolKind) {
+    return toolKind
   }
 
-  if (isConversationPane(opts.active) && !node.minimized) {
+  if (!node.minimized && (isConversationPane(opts.active) || isChatTool(opts.active, node))) {
     return 'conversation'
   }
 
@@ -103,8 +98,7 @@ const NO_CONVERSATION_ZONES: PortalConversationZones = Object.freeze({
   trailingId: null
 })
 
-/** Visible conversation zones in the tree, classified exactly like `classifyConversation`:
- *  minimized zones, side panels, pages and header-veto panes are not conversations. */
+/** Match the zones that render chat chrome, including a tool fronting a chat strip. */
 export function visibleConversationGroups(tree: LayoutNode | null): GroupNode[] {
   if (!tree) {
     return []
@@ -119,18 +113,23 @@ export function visibleConversationGroups(tree: LayoutNode | null): GroupNode[] 
   const memoryKey = workspaceScopeKey($workspaceMode.get(), $workspaceOwnerKey.get())
 
   return collectGroups(tree).filter(node => {
-    if (node.minimized || isPortalSidePanelZone(node, tree)) {
+    if (node.minimized) {
       return false
     }
 
     // Same resolver TreeGroup renders from, so the count cannot disagree with a zone's chrome.
     const { activeId } = resolveDisplayedGroupPanes(node, { hiddenPanes, memoryKey, narrow, paneFor, routeCollapsed })
 
-    if (!activeId || activeId === 'sessions' || paneChrome(paneFor(activeId)).headerVeto) {
+    if (!activeId) {
       return false
     }
 
-    return !(activeId === 'workspace' && workspaceIsPage) && isConversationPane(activeId)
+    return classifyPortalZone(node, {
+      active: activeId,
+      headerVeto: paneChrome(paneFor(activeId)).headerVeto,
+      tree,
+      workspaceIsPage
+    }) === 'conversation'
   })
 }
 

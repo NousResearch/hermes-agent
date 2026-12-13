@@ -25,13 +25,19 @@ def _goal_rows(leg) -> list[tuple[str, dict]]:
     return [(key, json.loads(value)) for key, value in rows]
 
 
-def _age_goals(leg, seconds: float) -> None:
+def _session_key(leg) -> str:
+    return "goal:" + leg.eval("location.hash.slice(2).split('?')[0]")
+
+
+def _age_goal(leg, seconds: float) -> None:
+    """Backdate only this chat's goal: earlier shoots leave other goals in the leg's home."""
     db = leg.out_dir.parent / "legs" / leg.name / "home" / ".hermes" / "state.db"
+    key = _session_key(leg)
+    state = dict(_goal_rows(leg))[key]
+    state["last_turn_at"] = time.time() - seconds
+    state["created_at"] = state["last_turn_at"] - 600
     with sqlite3.connect(db, timeout=10) as conn:
-        for key, state in _goal_rows(leg):
-            state["last_turn_at"] = time.time() - seconds
-            state["created_at"] = state["last_turn_at"] - 600
-            conn.execute("update state_meta set value = ? where key = ?", (json.dumps(state), key))
+        conn.execute("update state_meta set value = ? where key = ?", (json.dumps(state), key))
 
 
 def _send(leg, text: str) -> None:
@@ -56,7 +62,7 @@ def run(leg):
     leg.wait_for(f"{CARD} === null", 20, "a chat with no goal")
     _send(leg, "/goal write a haiku about rain")
     leg.wait_for(f"({CARD_TEXT} ?? '').includes('Goal paused')", 180, "the judge to pause the goal")
-    _age_goals(leg, 2 * 86_400 + 3_600)
+    _age_goal(leg, 2 * 86_400 + 3_600)
     leg.cdp("Page.reload")
     time.sleep(3)
     leg.assert_redesign_shell(timeout=120)
@@ -81,5 +87,4 @@ def run(leg):
         leg.record("card_after", leg.eval(CARD_TEXT))
         leg.record("confirm_dialog", leg.eval("!!document.querySelector('[role=\"alertdialog\"]')"))
         leg.shot("dismissed")
-    session = leg.eval("location.hash.slice(2).split('?')[0]")
-    leg.record("goal_status_after", dict(_goal_rows(leg))[f"goal:{session}"]["status"])
+    leg.record("goal_status_after", dict(_goal_rows(leg))[_session_key(leg)]["status"])

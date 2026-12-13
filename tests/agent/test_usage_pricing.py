@@ -125,6 +125,44 @@ def test_normalize_usage_openai_reads_top_level_anthropic_cache_fields():
     assert normalized.output_tokens == 200
 
 
+def test_normalize_usage_openai_reads_vllm_created_cache_tokens():
+    """vLLM with --enable-prompt-tokens-details reports newly cached prompt
+    tokens as prompt_tokens_details.created_cache_tokens. Before this fix,
+    those tokens were counted as plain input (cache_write_tokens=0).
+
+    Numbers observed from a live vLLM server:
+    a) new prompt: cached_tokens=0, created_cache_tokens=9792
+    b) repeated prompt: cached_tokens=9792, created_cache_tokens=0
+    """
+    # a) First request for a prompt: the cacheable blocks are written, the tail stays input.
+    usage = SimpleNamespace(
+        prompt_tokens=9823,
+        completion_tokens=8,
+        prompt_tokens_details=SimpleNamespace(cached_tokens=0, created_cache_tokens=9792),
+    )
+
+    normalized = normalize_usage(usage, provider="custom", api_mode="chat_completions")
+
+    assert normalized.input_tokens == 31
+    assert normalized.cache_write_tokens == 9792
+    assert normalized.cache_read_tokens == 0
+    assert normalized.output_tokens == 8
+
+    # b) Repeat request: the same prompt now reads back as cache hits.
+    usage = SimpleNamespace(
+        prompt_tokens=9836,
+        completion_tokens=60,
+        prompt_tokens_details=SimpleNamespace(cached_tokens=9792, created_cache_tokens=0),
+    )
+
+    normalized = normalize_usage(usage, provider="custom", api_mode="chat_completions")
+
+    assert normalized.input_tokens == 44
+    assert normalized.cache_read_tokens == 9792
+    assert normalized.cache_write_tokens == 0
+    assert normalized.output_tokens == 60
+
+
 
 
 

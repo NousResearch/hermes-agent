@@ -1688,10 +1688,16 @@ export { type GrabScroll, useGrabScroll } from '@/hooks/use-grab-scroll'
  *  and is why plugin pane titles otherwise strand as hardcoded English. It
  *  samples the locale at call time, so React should still use the hooks. A
  *  pane whose label must track the locale pairs that `title` with
- *  `data.tabTitle: () => <LocalizedTabTitle select={t => ...} />`. */
+ *  `data.tabTitle: () => <LocalizedTabTitle select={t => ...} />`.
+ *  `useI18n` also carries `isLoadingConfig` / `configLoadError`;
+ *  `useI18nConfigStatus` reads just those, for a component that only needs the
+ *  status (the app's own `useI18n` omits them so a profile switch does not
+ *  re-render every component that only reads strings). */
 export {
   type AppLocaleRegistration,
   type BundledLocale,
+  type I18nConfigStatus,
+  type I18nContextWithConfigStatus,
   type LanguageOption,
   type Locale,
   LocalizedTabTitle,
@@ -1702,7 +1708,8 @@ export {
   type PluginShellWording,
   type PluginTranslate,
   translateNow,
-  useI18n,
+  useI18nWithConfigStatus as useI18n,
+  useI18nConfigStatus,
   usePluginI18n
 } from '@/i18n'
 /** Subscribe to live Webapp UI-scale changes across the two-frame Blink settle window. */
@@ -1749,9 +1756,9 @@ export * as icons from '@/lib/icons'
 /** IME-aware Enter: true only for a real submit Enter, never a CJK composition
  *  commit (`isComposing` or the legacy keyCode 229). Use it on every plugin
  *  text field whose bare Enter performs an action. */
-export { isSubmitEnter } from '@/lib/ime'
+export { isImeComposing, isSubmitEnter } from '@/lib/ime'
 export { type KeybindContribution, KEYBINDS_AREA, PLUGIN_APP_ACTIONS } from '@/lib/keybinds/actions'
-export { formatModifierToken } from '@/lib/keybinds/combo'
+export { formatModifierToken, isEditableTarget, OVERLAY_SURFACE } from '@/lib/keybinds/combo'
 /** A `Map` with a ceiling, for the module-level caches a plugin keeps across
  *  a renderer that stays open for days. Only for values that can be
  *  regenerated — eviction costs a recompute or a refetch, never correctness. */

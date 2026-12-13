@@ -1563,6 +1563,15 @@ export interface LocalModelsStatus {
   models_dir: string
 }
 
+export interface LocalHardwareGpu {
+  /** Card model name from the driver query; null when the driver reports none. */
+  name: string | null
+  /** 0-100 utilization; null when the driver reports N/A. */
+  util_percent: number | null
+  vram_total_bytes: number | null
+  vram_used_bytes: number | null
+}
+
 export interface LocalHardware {
   uma: boolean
   vram_total_bytes: number
@@ -1573,6 +1582,10 @@ export interface LocalHardware {
   gpu_name: string | null
   gpu_util_percent: number | null
   vram_used_bytes: number | null
+  /** One readout per physical card, in driver-query order. Absent on older
+   *  backends and empty without a supported GPU — fall back to the flat
+   *  fields above, which stay the primary card + summed memory. */
+  gpus?: LocalHardwareGpu[]
 }
 
 export interface LocalCatalogModel {

@@ -404,6 +404,12 @@ function writeIndex(entries: SnapshotIndexEntry[]): boolean {
   return writeKey(SIDEBAR_SNAPSHOT_INDEX_KEY, JSON.stringify(entries))
 }
 
+function isNewestInIndex(key: string): boolean {
+  const entries = readIndex()
+
+  return entries.length > 0 && entries.reduce((a, b) => (b.at >= a.at ? b : a)).key === key
+}
+
 /** Record `key` as freshly written, evicting the oldest scopes (and deleting
  *  their keys) past the cap. A corrupt index is replaced, not trusted. */
 function touchIndex(key: string, at: number, baseEntries: SnapshotIndexEntry[] = readIndex()): boolean {
@@ -519,6 +525,12 @@ export function saveSidebarSnapshot(scopeKey: string, rows: readonly SessionInfo
   }
 
   if (lastSavedRowsByScope.get(scopeKey) === rowsJson) {
+    // The rows are already stored; still mark the scope as recently used, or a scope the user
+    // keeps open but whose chats did not change would be the first one evicted.
+    if (!isNewestInIndex(scopeKey)) {
+      touchIndex(scopeKey, Date.now())
+    }
+
     return
   }
 

@@ -583,7 +583,9 @@ def _nvidia_smi_facts() -> dict:
     """GPU identity + live utilization (NVIDIA only; other vendors degrade to {} and the UI hides those readouts).
 
     Reads the shared cached query: one nvidia-smi spawn per poll window, hidden on Windows,
-    instead of a second bare one per request (#101895, #120262)."""
+    instead of a second bare one per request (#101895, #120262). ``gpus`` carries one entry
+    per physical card (nvidia-smi order) for the statusbar's per-GPU readout; the flat
+    fields stay the primary card's identity + the summed memory the budget probes on."""
     query = hardware._cached_nvidia_gpu_query()
     if query is None:
         return {}
@@ -591,6 +593,15 @@ def _nvidia_smi_facts() -> dict:
         gpu_name=query["gpu_name"],
         gpu_util_percent=query["gpu_util_percent"],
         vram_used_bytes=query["used_bytes"],
+        gpus=[
+            {
+                "name": gpu["name"],
+                "util_percent": gpu["util_percent"],
+                "vram_total_bytes": gpu["total_bytes"],
+                "vram_used_bytes": gpu["used_bytes"],
+            }
+            for gpu in query.get("gpus") or []
+        ],
     )
 
 
@@ -602,7 +613,7 @@ def local_models_hardware():
     out = {
         "uma": budget.uma, "vram_total_bytes": budget.total_device_bytes, "vram_usable_bytes": budget.usable_vram_bytes,
         "ram_total_bytes": ram_total, "ram_available_bytes": ram_avail, "vram_label": _human_gb(budget.total_device_bytes),
-        "gpu_name": None, "gpu_util_percent": None, "vram_used_bytes": None,
+        "gpu_name": None, "gpu_util_percent": None, "vram_used_bytes": None, "gpus": [],
     }
     out.update(_quiet(_nvidia_smi_facts, {}))
     return out

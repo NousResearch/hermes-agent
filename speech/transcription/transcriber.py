@@ -137,7 +137,8 @@ def _nous_stt_ready() -> bool:
         account = get_nous_portal_account_info()
         return bool(account.logged_in and account.tool_gateway_entitled_for("openai-audio")
                     and is_managed_tool_gateway_ready("openai-audio"))
-    except Exception:
+    except Exception:  # an unreadable account is "not signed in": the free local default runs
+        logger.debug("Nous account unreadable for STT resolution", exc_info=True)
         return False
 
 

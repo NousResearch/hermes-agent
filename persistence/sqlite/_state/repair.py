@@ -828,6 +828,66 @@ def _retired_cjk_snapshot_health(db_path: Path, conn: sqlite3.Connection) -> Opt
     return reason
 
 
+_FTS_UNSETTLED_META_KEYS = (
+    "fts_stale",
+    "fts_rebuild_high_water",
+    "fts_tool_full_content_high_water",
+)
+
+
+def _fts_index_is_unsettled(conn: sqlite3.Connection) -> bool:
+    """True when ``state_meta`` records an intentionally incomplete or pre-alignment FTS state.
+
+    During chunked deferred backfill (``fts_rebuild_high_water``), detached stale-FTS deferral
+    (``fts_stale``), or a pre-v23 raw-messages projection pending open-time realignment
+    (``fts_tool_full_content_high_water``), strict external-content parity (``rank=1``) is expected
+    to disagree with the source view; fall back to internal-only ``integrity-check`` (``rank=0``).
+    """
+    placeholders = ", ".join("?" for _ in _FTS_UNSETTLED_META_KEYS)
+    try:
+        return conn.execute(
+            f"SELECT 1 FROM state_meta WHERE key IN ({placeholders}) LIMIT 1",
+            _FTS_UNSETTLED_META_KEYS,
+        ).fetchone() is not None
+    except sqlite3.OperationalError as exc:
+        if _schema_not_built(exc):
+            return False
+        raise
+
+
+def _probe_fts_integrity(conn: sqlite3.Connection) -> Optional[_ProbeFailure]:
+    """Run FTS5's built-in ``integrity-check`` on each present FTS table.
+
+    ``PRAGMA integrity_check``, empty-phrase ``MATCH '""'``, and the rolled-back ``flush`` write
+    probe can all pass while an FTS5 shadow table (``_docsize``, ``_data`` totals/checksums, or
+    external-content alignment) is damaged. Uses strict ``rank=1`` on settled stores and ``rank=0``
+    while a deferred rebuild / stale-index marker is present.
+    """
+    from persistence.sqlite._schema import _is_fts5_unavailable_error
+
+    strict = not _fts_index_is_unsettled(conn)
+    for fts_table in _FTS_TABLES:
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+            (fts_table,),
+        ).fetchone() is None:
+            continue
+        sql = (
+            f"INSERT INTO {fts_table}({fts_table}, rank) VALUES('integrity-check', 1)"
+            if strict
+            else f"INSERT INTO {fts_table}({fts_table}) VALUES('integrity-check')"
+        )
+        try:
+            conn.execute(sql)
+        except sqlite3.DatabaseError as exc:
+            if not (
+                isinstance(exc, sqlite3.OperationalError)
+                and _is_fts5_unavailable_error(exc)
+            ):
+                return _ProbeFailure(f"fts5 integrity-check failed on {fts_table}: {exc}", exc)
+    return None
+
+
 def _db_opens_cleanly(db_path: Path) -> Optional[str]:
     """Probe a DB on a fresh connection. Returns None if healthy, else a reason.
 
@@ -903,6 +963,8 @@ def _db_opens_cleanly(db_path: Path) -> Optional[str]:
             finally:
                 with contextlib.suppress(sqlite3.Error):
                     conn.execute("ROLLBACK")
+            if (fts_failure := _probe_fts_integrity(conn)) is not None:
+                return fts_failure
             return None
     except (sqlite3.DatabaseError, OSError) as exc:
         return _ProbeFailure(str(exc), exc)

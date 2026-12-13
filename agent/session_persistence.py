@@ -413,6 +413,32 @@ def _db_flush_session_row_gone(agent, session_id: Optional[str]) -> bool:
         return False
 
 
+def _format_persistence_error(exc: BaseException) -> str:
+    """Format a persistence exception with SQLite extended error metadata and OS errno when present."""
+    sqlite_detail: Optional[str] = None
+    errno_detail: Optional[str] = None
+    seen: set[int] = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen and (sqlite_detail is None or errno_detail is None):
+        seen.add(id(cur))
+        if sqlite_detail is None:
+            name = getattr(cur, "sqlite_errorname", None)
+            code = getattr(cur, "sqlite_errorcode", None)
+            if name and code is not None:
+                sqlite_detail = f"sqlite={name}({code})"
+            elif name:
+                sqlite_detail = f"sqlite={name}"
+            elif code is not None:
+                sqlite_detail = f"sqlite_code={code}"
+        if errno_detail is None:
+            err_no = getattr(cur, "errno", None)
+            if isinstance(err_no, int) and not isinstance(err_no, bool):
+                errno_detail = f"errno={err_no}"
+        cur = cur.__cause__ or cur.__context__
+    details = [d for d in (sqlite_detail, errno_detail) if d]
+    return f"{exc} [{', '.join(details)}]" if details else str(exc)
+
+
 def _db_flush_failed(agent, e: Exception, batch_rows: list[dict[str, Any]], adoption_budget: int,
                      messages: list[dict]) -> Optional[str]:
     """Classify a failed flush and name the one retry the caller should take, or None to fail closed.
@@ -484,7 +510,7 @@ def _db_flush_failed(agent, e: Exception, batch_rows: list[dict[str, Any]], adop
         if adoption_budget > 0 and _db_flush_adopt_compression_tip(agent):
             return "adopted"
         agent._compression_adoption_failed = True  # lets the turn explanation name rotation, not full-disk advice
-    logger.warning("Session DB append_message failed: %s", e)
+    logger.warning("Session DB append_message failed: %s", _format_persistence_error(e))
     return None
 
 

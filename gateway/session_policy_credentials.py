@@ -376,6 +376,20 @@ def _refuse_or_drop(path, value, route, session, dropped, reported_as):
     dropped.append(tuple(path))
 
 
+def _same_endpoint(config, path, frozen, frozen_path):
+    """Whether the secret at *path* in the profile's current *config* authenticates the same endpoint
+    the session froze it against at *frozen_path* in *frozen* (a terminal-scope secret authenticates
+    no endpoint). A key is only re-bound to an endpoint it was frozen against. An unreadable route
+    is not a held endpoint."""
+    if not path or path[0] is None:
+        return True
+    try:
+        return _endpoint_snapshot(config, path)[1] == _endpoint_snapshot(frozen, frozen_path)[1]
+    except Exception:
+        logger.debug('Could not compare the endpoint of %s', _field(frozen_path), exc_info=True)
+        return False
+
+
 def _warn_once(reported_as, key, message, *args):
     """Log *message* the first time this process sees *key* for the reference *reported_as*: every turn
     re-reads the same never-pruned reference, so a drop and what it disables would otherwise re-log."""
@@ -425,6 +439,19 @@ def recover_config_secrets(authority, policy, skip=None):
             if actual is None or not hmac.compare_digest(actual, fingerprint):
                 if route is None:
                     route = _route_paths(policy)
+                if value is not _ABSENT and tuple(path) in route:
+                    # A rotated route credential continues on the profile's current value when the
+                    # endpoint did not move: a key switch is not a reason to strand the chat. A moved
+                    # endpoint (the key would go where it was not frozen) or a removed credential
+                    # still refuses.
+                    frozen = json.loads(policy.config_json) if frozen is None else frozen
+                    if _same_endpoint(config, lookup, frozen, path):
+                        _warn_once(reported_as, ('adopted', tuple(path)),
+                                   'Session %s: launch credential %s rotated in config.yaml; continuing on '
+                                   'the profile\'s current credential for the same endpoint',
+                                   source.get('session'), _field(path))
+                        values[tuple(path)] = value
+                        continue
                 _refuse_or_drop(path, value, route, source.get('session'), dropped, reported_as)
                 continue
             values[tuple(path)] = value

@@ -1,12 +1,14 @@
-"""A chat whose own route key changed since it started is refused by design (a session never sends a
-different key than it started with). The refusal must name the way out (/new), never /retry."""
+"""A chat that can no longer use its launch credentials is refused by design (a session never sends a
+different key than it started with to an endpoint it was not frozen against). The refusal must name
+the way out (/new), never /retry."""
 import json
 from types import SimpleNamespace
 
 
 def test_turn_on_a_chat_whose_route_key_changed_names_new_chat_not_retry(tmp_path, monkeypatch):
     """The refusal at turn entry used to escape as an exception: every surface showed "Something went
-    wrong ... Use /retry", which can never succeed, plus a false "some actions may have run" notice."""
+    wrong ... Use /retry", which can never succeed, plus a false "some actions may have run" notice.
+    (A rotated key is adopted now; a REMOVED route key still refuses, and carries the same copy.)"""
     from agent.error_surface import build_error_surface_from_result
     from gateway import session_authorities as authorities, session_policy
     from gateway.run_turn_runner import TurnRunner
@@ -15,7 +17,7 @@ def test_turn_on_a_chat_whose_route_key_changed_names_new_chat_not_retry(tmp_pat
 
     cfg = {'model': {'provider': 'custom', 'api_key': 'route-token', 'base_url': 'http://127.0.0.1:1234/v1'}}
     policy, owner, config_path = _bound_session(tmp_path, monkeypatch, cfg)
-    cfg['model']['api_key'] = 'rotated-token'
+    del cfg['model']['api_key']
     config_path.write_text(json.dumps(cfg))
     turn = TurnRunner(SimpleNamespace(), SimpleNamespace(source=None, session_id='session', session_key=None))
     monkeypatch.setattr(session_policy, 'policy_for_source', lambda runner, source: policy)

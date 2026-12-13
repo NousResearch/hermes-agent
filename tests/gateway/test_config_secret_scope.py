@@ -580,8 +580,8 @@ _PRE_151775 = {
 def test_a_binding_stamped_before_151775_keeps_its_unmoved_endpoint(tmp_path, monkeypatch, case):
     """#154342 class: any built-in name keyed under ``providers:`` (not only ``openrouter``), on a route
     that names its own base_url or none. The frozen key still authenticates the endpoint it was sent to;
-    a route key changed in config.yaml is still refused by name."""
-    from persistence.core.errors import AuthorityRefusal
+    a route key changed in config.yaml is adopted when that endpoint is unmoved (and refused when it
+    really moved: see test_a_pre_151775_binding_whose_endpoint_151775_really_moved_is_refused)."""
     from gateway.session_policy_credentials import PREFIX, _binding
     cfg, path = _PRE_151775[case]
     owner, policy = _bind(tmp_path, monkeypatch, cfg)
@@ -597,9 +597,8 @@ def test_a_binding_stamped_before_151775_keeps_its_unmoved_endpoint(tmp_path, mo
     _set(rotated, path, 'sk-really-rotated')
     (tmp_path / 'profile' / 'config.yaml').write_text(json.dumps(rotated))
     if path[0] == 'model':
-        with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
-            legacy.config(owner())
-        assert refused.value.field == '.'.join(path) and 'changed' in refused.value.detail
+        # same endpoint: the rotated route key is adopted
+        assert legacy.config(owner())['model']['api_key'] == _defined_value(rotated, path)
     else:  # an auxiliary key is not the session's route key: the task loses it, never takes the new one
         assert 'sk-really-rotated' not in json.dumps(legacy.config(owner()))
 

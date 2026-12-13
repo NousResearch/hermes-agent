@@ -56,14 +56,7 @@ it('shows Settings › Section › Page with the current page as plain text in t
   const group = { id: 'model', label: 'Model', active: true, icon: Wrench, onSelect: openGroup }
   const child = { ...group, id: 'main', label: 'Main model', onSelect: openChild }
 
-  render(
-    <OverlayBreadcrumbHeader
-      child={child}
-      group={group}
-      onRootClick={vi.fn()}
-      rootLabel="Settings"
-    />
-  )
+  render(<OverlayBreadcrumbHeader child={child} group={group} onRootClick={vi.fn()} rootLabel="Settings" />)
 
   const breadcrumb = screen.getByRole('navigation', { name: 'Settings' })
   expect(screen.getByRole('heading', { level: 1, name: 'Main model' })).toBeTruthy()

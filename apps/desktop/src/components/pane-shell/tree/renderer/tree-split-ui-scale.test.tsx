@@ -236,7 +236,13 @@ describe('TreeSplit under Webapp CSS zoom (UI scale != 100%)', () => {
   it('scales vertical column sash drags by UI zoom', () => {
     setZoom(1.25)
     disposers.push(
-      registry.register({ area: 'panes', data: { placement: 'main' }, id: 'workspace', render: () => null, title: 'Chat' }),
+      registry.register({
+        area: 'panes',
+        data: { placement: 'main' },
+        id: 'workspace',
+        render: () => null,
+        title: 'Chat'
+      }),
       registry.register({
         area: 'panes',
         data: { height: '200px', minHeight: '100px', placement: 'bottom' },
@@ -364,7 +370,13 @@ describe('TreeSplit under Webapp CSS zoom (UI scale != 100%)', () => {
       return rect(cssWidth * 1.25)
     })
     disposers.push(
-      registry.register({ area: 'panes', data: { placement: 'main' }, id: 'workspace', render: () => null, title: 'Chat' }),
+      registry.register({
+        area: 'panes',
+        data: { placement: 'main' },
+        id: 'workspace',
+        render: () => null,
+        title: 'Chat'
+      }),
       registry.register({
         area: 'panes',
         data: { placement: 'left', width: '250px' },

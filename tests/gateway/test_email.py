@@ -1105,6 +1105,9 @@ class TestSendEmailStandalone(unittest.TestCase):
             self.assertIn("Date", send_call)
             self.assertEqual(send_call["To"], "user@test.com")
             self.assertEqual(send_call["From"], "hermes@test.com")
+            # The cron path builds its own message, so it needs its own Auto-Submitted assertion;
+            # the _new_reply test does not cover it.
+            self.assertEqual(send_call["Auto-Submitted"], "auto-generated")
 
 
 class TestSmtpConnectionCleanup(unittest.TestCase):

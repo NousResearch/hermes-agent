@@ -278,6 +278,11 @@ def _finalize_voice_delivery(
         return (opus_path, True) if opus_path else (file_str, False)
     else:
         native = provider in _NATIVE_OPUS_PROVIDERS
+        # A .ogg from an _FFMPEG_OPUS_PROVIDER is Opus (the .ogg finalize forces Opus for
+        # .ogg), so it is voice-ready too; the old code fell through to the native-only
+        # check and dropped the [[audio_as_voice]] voice bubble for piper.
+        if want_opus and file_str.endswith(".ogg") and (native or provider in _FFMPEG_OPUS_PROVIDERS):
+            return file_str, True
         return file_str, native and want_opus and file_str.endswith(".ogg")
     if not opted_in:
         return file_str, False

@@ -560,6 +560,7 @@ export function ChatBar({
   // and threads it in so the draft↔queue coupling is an explicit dep, not a tangle.
   const {
     activeQueueSessionKeyRef,
+    attachEditor,
     clearDraft,
     draftScopeRef,
     draftRef,
@@ -1545,7 +1546,7 @@ export function ChatBar({
         onKeyUp={handleEditorKeyUp}
         onMouseUp={refreshTrigger}
         onPaste={handlePaste}
-        ref={editorRef}
+        ref={attachEditor}
         role="textbox"
         suppressContentEditableWarning
       />

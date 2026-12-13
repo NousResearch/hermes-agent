@@ -203,6 +203,18 @@ def test_the_prediction_lowers_effort_only_where_the_cached_prefix_survives(why,
                                        if lowered else [])
 
 
+def test_skip_cache_write_drops_only_the_trailing_prediction_breakpoint():
+    from agent.side_question_request import _strip_trailing_cache_control
+
+    prefix_msg = {"role": "assistant", "content": [{"type": "text", "text": "done", "cache_control": {"type": "ephemeral"}}]}
+    tail_msg = {"role": "user", "content": [{"type": "text", "text": PROMPT, "cache_control": {"type": "ephemeral"}}]}
+    api_kwargs = {"messages": [prefix_msg, tail_msg]}
+
+    assert _strip_trailing_cache_control(api_kwargs) is True
+    assert "cache_control" in api_kwargs["messages"][0]["content"][0], "prefix cache marker preserved"
+    assert "cache_control" not in api_kwargs["messages"][1]["content"][0], "throwaway tail unmarked"
+
+
 @pytest.mark.parametrize("raw, expected", [
     ("run the tests", "run the tests"),
     ('"commit and push it"', "commit and push it"),

@@ -402,6 +402,11 @@ def _is_aws_sdk(pconfig) -> bool:
     return bool(pconfig) and getattr(pconfig, "auth_type", "") == "aws_sdk"
 
 
+def _uses_curated_openrouter(slug: str) -> bool:
+    from hermes_cli.models import _configured_relay_base_url
+    return slug == "openrouter" and not _configured_relay_base_url(slug)
+
+
 def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_models_dev: bool = True,
                          non_blocking: bool = False) -> list:
     """Read the provider catalog, falling back to the curated list when live is empty.
@@ -409,12 +414,12 @@ def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_mo
     contributes its curated list instead of stalling the whole picker (#114215)."""
     from hermes_cli.chat_catalog import without_generation_models
     from hermes_cli.models import (
-        _MODELS_DEV_PREFERRED, _configured_relay_base_url, _merge_with_models_dev,
+        _MODELS_DEV_PREFERRED, _merge_with_models_dev,
         cached_provider_model_ids, fetch_openrouter_models,
     )
 
     # Only OpenRouter's curated cache tracks the manifest. A relay owns its own catalog instead.
-    if slug == "openrouter" and not _configured_relay_base_url(slug):
+    if _uses_curated_openrouter(slug):
         model_ids = [mid for mid, _ in fetch_openrouter_models(cache_only=non_blocking)]
     else:
         model_ids = cached_provider_model_ids(slug, non_blocking=non_blocking)
@@ -699,9 +704,9 @@ def _collect_authed_provider_slugs(
         if has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug):
             _emit(cp.slug, cp.slug)
 
-    # Nous excluded: its picker branch builds from the curated list and never reads the
-    # api_key-only cache entry a prefetch would write.
-    return [s for s in slugs if s != "nous"]
+    # The curated readers never use the generic cache. Prefetch would force a live
+    # download and make even a picker with a saved list wait for it.
+    return [s for s in slugs if s != "nous" and not _uses_curated_openrouter(s)]
 
 
 @dataclass

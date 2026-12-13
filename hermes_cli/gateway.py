@@ -2379,9 +2379,11 @@ def _preflight_user_systemd(*, auto_enable_linger: bool = True) -> None:
                         f"  Or reboot and run: systemctl --user start {get_service_name()}"
                     ),
                 )
+            detail = ("did not finish within 30s" if result is None
+                      else _completed_process_detail(result))
             _raise_user_systemd_unavailable(
                 username,
-                reason=f"loginctl enable-linger was denied: {_completed_process_detail(result)}",
+                reason=f"loginctl enable-linger was denied: {detail}",
                 fix_hint=sudo_hint,
             )
 

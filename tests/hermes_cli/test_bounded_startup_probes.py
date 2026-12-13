@@ -25,7 +25,8 @@ from hermes_cli._subprocess_compat import bounded_probe_run
 from tests._fixtures.fake_git import install_stub, prepend_path, stub_available
 from tests.waiting import wait_until
 
-pytestmark = pytest.mark.platforms("windows")
+pytestmark = [pytest.mark.platforms("windows"),
+              pytest.mark.spawns_gateway_lookalike]  # the stub probe is named systemctl/launchctl and reaped
 
 # The stub's default sleep is ten minutes; every assertion here is a BOUND (a few seconds), never a
 # delay, so a healthy run returns immediately and only a hang waits this long.
@@ -56,6 +57,18 @@ def _live_stub_processes(exe: Path) -> list[int]:
 def _assert_tree_gone(exe: Path, what: str) -> None:
     """The failed probe's grandchild must not survive the tree-kill (a leak would wedge every retry)."""
     wait_until(lambda: not _live_stub_processes(exe), what=f"{what}: the stub tree was killed")
+
+
+def _reap(exe: Path) -> None:
+    """Kill any stub process left by a child we already killed (taskkill's tree walk can miss a
+    grandchild whose parent exited first — that is the very shape under test)."""
+    import psutil
+
+    for pid in _live_stub_processes(exe):
+        try:
+            psutil.Process(pid).kill()
+        except psutil.Error:
+            pass
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
@@ -106,6 +119,7 @@ def test_the_same_stub_wedges_the_old_subprocess_run_shape(probe_bin):
             blocked = False
     finally:
         _kill_tree(child)
+        _reap(exe)
 
     assert blocked, f"the old shape returned ({out!r}): the stub no longer reproduces the hang"
     _assert_tree_gone(exe, "old shape")
@@ -188,10 +202,13 @@ def test_doctor_tool_probe_reads_a_wedge_as_failure_within_the_bound(probe_bin, 
 def test_the_gh_auth_check_goes_through_the_bounded_probe(probe_bin, monkeypatch):
     """``_gh_authenticated`` kept a raw ``subprocess.run(..., capture_output=True)``; a wedged gh read
     as a hang instead of "not authenticated"."""
-    from hermes_cli import doctor_state
+    from hermes_cli import doctor_state, doctor_tools
 
     exe = probe_bin("gh")
     prepend_path(monkeypatch, exe.parent)
+    monkeypatch.setenv("FAKE_PROBE_MODE", "exit:0")  # the production call passes no flags
+    # The pm store resolves before PATH (a real gh lives there), so pin the resolver to the stub.
+    monkeypatch.setattr(doctor_tools, "_safe_which", lambda name: str(exe) if name == "gh" else None)
 
     assert doctor_state._gh_authenticated() is True, "a gh that exits 0 is authenticated"
     _assert_tree_gone(exe, "_gh_authenticated")

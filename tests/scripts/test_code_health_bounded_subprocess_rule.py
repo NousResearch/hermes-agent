@@ -10,11 +10,19 @@ from __future__ import annotations
 
 import ast
 import re
+import shutil
+import sys
+from pathlib import Path
 
 import pytest
 
 from scripts.code_health.py_rules import CHECKERS, Ctx, canonical_tree
 from tests.scripts.test_code_health import _repo, _verdict
+
+
+def _ratchet_ruff_ready() -> bool:
+    """The repo-level run needs the pinned ruff; this host may not have it (CI installs it)."""
+    return bool(shutil.which("ruff")) or (Path(sys.prefix) / "Scripts" / "ruff.exe").exists()
 
 _CAPTURED_RUN = """\
 import subprocess
@@ -38,6 +46,7 @@ def waived():
 """
 
 
+@pytest.mark.skipif(not _ratchet_ruff_ready(), reason="needs the pinned ruff (CI installs it)")
 def test_captured_timeout_run_blocks_on_a_startup_path_and_honours_the_waiver(tmp_path, capsys):
     repo, base = _repo(tmp_path)
     tree: dict[str, str | None] = {
@@ -58,6 +67,9 @@ def test_captured_timeout_run_blocks_on_a_startup_path_and_honours_the_waiver(tm
     ('import subprocess\nsubprocess.run(["a"], timeout=5)\n', False),
     ('import subprocess\nsubprocess.run(["a"], timeout=5, stdout=subprocess.DEVNULL)\n', False),
     ('import subprocess\nsubprocess.run(["a"], timeout=5, capture_output=False)\n', False),
+    ('import subprocess\n_CAP = dict(capture_output=True)\n'
+     'subprocess.run(["a"], timeout=5, **_CAP)\n', True),  # the shape every converted gateway site had
+    ('import subprocess\nsubprocess.run(["a"], timeout=5, **{"stdout": None})\n', False),
     ('import subprocess\nsubprocess.run(["a"], capture_output=True)\n', False),  # HX006's shape
     ('from hermes_cli._subprocess_compat import bounded_probe_run\n'
      'bounded_probe_run(["a"], timeout=5)\n', False),

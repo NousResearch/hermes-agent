@@ -729,8 +729,23 @@ def captured_timeout_run(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
 
 
 def _captured_pipe(call: ast.Call) -> bool:
-    """``capture_output=<not literal False>`` or ``stdout``/``stderr=subprocess.PIPE``."""
+    """``capture_output=<not literal False>``, ``stdout``/``stderr=subprocess.PIPE``, or a ``**opts``
+    mapping that is not a literal we can read — ``**_CAPTURE_TEXT`` is the common shape here and must
+    not slip through (an unreadable mapping is trusted, as ``_deadline`` trusts it for ``timeout``)."""
     for kw in call.keywords:
+        if kw.arg is None:
+            if not isinstance(kw.value, ast.Dict):
+                return True
+            for key, value in zip(kw.value.keys, kw.value.values, strict=True):
+                if not isinstance(key, ast.Constant):
+                    return True  # an unreadable key: fail safe, it may be the capture
+                if key.value == "capture_output" and not (
+                        isinstance(value, ast.Constant) and value.value is False):
+                    return True
+                if (key.value in ("stdout", "stderr")
+                        and _dotted(value).rpartition(".")[-1] == "PIPE"):
+                    return True
+            continue
         if kw.arg == "capture_output":
             return not (isinstance(kw.value, ast.Constant) and kw.value.value is False)
         if kw.arg in {"stdout", "stderr"} and _dotted(kw.value).rpartition(".")[-1] == "PIPE":

@@ -17,6 +17,9 @@ using System.Threading;
 //   --sleep=<ms>   how long the parent (and the grandchild) sleep; default 600000
 //   --exit=<code>  exit immediately with <code>, no grandchild (a fast, well-behaved probe)
 //   --child        internal: this process IS the grandchild (never spawns another)
+// Environment (so a *production* call site — which passes no such flag — can be driven from a test):
+//   FAKE_PROBE_MODE=exit:<code>   same as --exit=<code>
+//   FAKE_PROBE_MODE=hang          the default shape (a grandchild holding the caller's stdout)
 public class FakeProbe {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct STARTUPINFO {
@@ -82,6 +85,11 @@ public class FakeProbe {
         if (!isChild) {
             Console.Out.WriteLine("fake-probe 0.0");
             Console.Out.Flush();
+        }
+        string mode = Environment.GetEnvironmentVariable("FAKE_PROBE_MODE") ?? "";
+        if (mode.StartsWith("exit:")) {
+            exitNow = true;
+            code = int.Parse(mode.Substring(5));
         }
         if (exitNow) return code;
         if (!isChild) {

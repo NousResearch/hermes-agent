@@ -59,50 +59,40 @@ function asks(text: string): boolean {
  *  shorter answer ("Mount Fuji.") is taken once the captions file it (`answeredByVoice`). */
 const ANSWER_MIN_WORDS = 5
 
-/** The voice answered the user's question itself: they asked one and it replied with at least
- *  `minWords` words that are not a question back or a promise to look it up (the work is the
- *  request's). */
-function answered(question: Turn | undefined, reply: Turn, minWords = ANSWER_MIN_WORDS): boolean {
+/** The voice answered the user's question itself: they asked one and it replied with a full
+ *  sentence that is not a question back or a promise to look it up (the work is the request's). */
+function answered(question: Turn | undefined, reply: Turn): boolean {
   const line = clean(reply.text)
 
   return (
     question?.speaker === 'user' &&
     asks(question.text) &&
-    Boolean(line) &&
     !line.endsWith('?') &&
     !promisesWork(line) &&
-    line.split(' ').length >= minWords
+    line.split(' ').length >= ANSWER_MIN_WORDS
   )
 }
 
-/** The voice answered the user's words ending at `filed` (their question, then its reply in
- *  `context`), however short the answer: the captions filed that exchange as "You said" with no
- *  hand-off, so those words are the voice's. A question back ("Book a table" / "Which day?") or a
- *  promise leaves them for the request they open. */
+/** The voice handled the user's words ending at `filed` itself: the captions filed them as "You
+ *  said" (the voice replied, and no hand-off or more words came within the grace), and its reply
+ *  in `context` answered them, a greeting back or a short answer alike. A question back ("Book a
+ *  table" / "Which day?") or a promise to look it up leaves them for the request they open. */
 export function answeredByVoice(context: LiveTranscriptFragment[], filed: LiveTranscriptFragment): boolean {
   const at = context.indexOf(filed)
-  let start = at
-
-  while (start > 0 && context[start - 1].speaker === 'user') {
-    start--
-  }
-
   let end = at + 1
 
   while (end < context.length && context[end].speaker === 'assistant') {
     end++
   }
 
-  const text = (fragments: LiveTranscriptFragment[]) => fragments.map(fragment => fragment.text).join('')
-
-  return (
-    at >= 0 &&
-    answered(
-      { speaker: 'user', text: text(context.slice(start, at + 1)) },
-      { speaker: 'assistant', text: text(context.slice(at + 1, end)) },
-      1
-    )
+  const reply = clean(
+    context
+      .slice(at + 1, end)
+      .map(fragment => fragment.text)
+      .join('')
   )
+
+  return at >= 0 && Boolean(reply) && !reply.endsWith('?') && !promisesWork(reply)
 }
 
 /** Turn transcript fragments into the Hermes turn: `prompt` is what the user

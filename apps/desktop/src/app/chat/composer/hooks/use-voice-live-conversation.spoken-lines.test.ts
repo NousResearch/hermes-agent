@@ -389,4 +389,43 @@ describe('Words filed as "You said" are the voice\'s', () => {
 
     expect(onSubmit.mock.calls.map(call => call[0])).toEqual(['Book a table Tomorrow'])
   })
+  it('Greptile: a greeting the voice answered never opens the next request', async () => {
+    const { handlers, onSubmit, wait } = await liveCall(() => () => {})
+    const hi = heard('Hi', 1, 0)
+    const hello = said('Hello!', { endMs: 1_200, startMs: 800 })
+    const ask = heard("Check tomorrow's weather", 2, 7_000)
+
+    transport.context = [hi, hello]
+    act(() => handlers.onTranscript?.(hi))
+    act(() => handlers.onTranscript?.(hello))
+    await wait(5_000)
+    transport.context = [hi, hello, ask]
+    act(() => handlers.onTranscript?.(ask))
+    act(() => {
+      handlers.onDelegation('d1', [hi, hello, ask])
+    })
+    await wait(3_000)
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual(["Check tomorrow's weather"])
+  })
+
+  it('a request the user goes on with right after a "Go on." is never filed, so it stays whole', async () => {
+    const { handlers, onSubmit, wait } = await liveCall(() => () => {})
+    const first = heard("Check tomorrow's forecast", 1, 0)
+    const goOn = said('Go on.', { endMs: 1_000, startMs: 600 })
+    const rest = heard('and find three trails', 2, 1_800)
+
+    transport.context = [first, goOn]
+    act(() => handlers.onTranscript?.(first))
+    act(() => handlers.onTranscript?.(goOn))
+    await wait(1_000)
+    transport.context = [first, goOn, rest]
+    act(() => handlers.onTranscript?.(rest))
+    act(() => {
+      handlers.onDelegation('d1', [first, goOn, rest])
+    })
+    await wait(3_000)
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual(["Check tomorrow's forecast and find three trails"])
+  })
 })

@@ -247,8 +247,8 @@ export function useVoiceLiveConversation({
     () =>
       new LiveVoiceCaptions({
         begin: () => latest.current.beginSpokenLine?.() ?? null,
-        // A question shown as "You said" with the voice's answer was the voice's: like a hand-off,
-        // its words are taken. One it asked back about stays for the request it opens.
+        // Words shown as "You said" with the voice's answer were the voice's: like a hand-off, they
+        // are taken. Words it asked back about stay for the request they open.
         filedHeard: endMs => {
           const window = sessionRef.current?.contextWindow() ?? []
           const from = delegatedThroughRef.current ? window.indexOf(delegatedThroughRef.current) : -1

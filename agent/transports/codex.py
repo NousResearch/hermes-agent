@@ -445,6 +445,64 @@ def _sanitize_astra_request_kwargs(kwargs: dict[str, Any], model: Any, base_url:
         kwargs["include"] = [item for item in include if "logprob" not in str(item).lower()]
 
 
+# OpenCode Responses models with restricted ``tool_choice`` vocabularies (live-verified against
+# https://opencode.ai/zen/go/v1/responses + /v1/models):
+# - ``subq-*`` advertises ``tools.choice: ["auto", "none"]`` and rejects Responses object forms
+#   (``{"type": "function", "name": ...}``, ``{"type": "auto"}``, ``{"type": "allowed_tools", ...}``)
+#   mid-stream with ``model_rejected_request: Invalid value for 'tool_choice'.``
+# - ``muse-ember*`` / ``muse-spark*`` accept only ``"auto"`` and HTTP 400 on ``"none"``,
+#   ``"required"``, or any object ``tool_choice``.
+_OPENCODE_TOOL_CHOICE_ALLOWLIST: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
+    (("subq-",), frozenset({"auto", "none"})),
+    (("muse-ember", "muse-spark"), frozenset({"auto"})),
+)
+
+
+def _opencode_allowed_tool_choices(model: Any) -> Optional[frozenset[str]]:
+    """Return allowed scalar ``tool_choice`` values for restricted OpenCode Responses models, else None."""
+    normalized = str(model or "").strip().rsplit("/", 1)[-1].lower()
+    if not normalized:
+        return None
+    for prefixes, allowed in _OPENCODE_TOOL_CHOICE_ALLOWLIST:
+        if normalized.startswith(prefixes):
+            return allowed
+    return None
+
+
+def _sanitize_opencode_tool_choice(kwargs: dict[str, Any], model: Any) -> None:
+    """Clamp unsupported ``tool_choice`` values on restricted OpenCode Responses models.
+
+    Never adds ``tool_choice`` when absent; drops it when ``tools`` are absent. Preserves values
+    in the model's supported vocabulary (normalizing ``{"type": "none"}`` to ``"none"`` when
+    permitted) and downgrades unsupported values (forced-function dicts, ``"required"``, etc.)
+    to ``"auto"`` so request_overrides and llm_request middleware cannot trigger upstream rejects.
+    """
+    if "tool_choice" not in kwargs:
+        return
+    allowed = _opencode_allowed_tool_choices(model)
+    if allowed is None:
+        return
+    if not kwargs.get("tools"):
+        kwargs.pop("tool_choice", None)
+        return
+    choice = kwargs["tool_choice"]
+    if isinstance(choice, str):
+        lowered = choice.strip().lower()
+        if lowered in allowed:
+            kwargs["tool_choice"] = lowered
+            return
+    elif isinstance(choice, dict):
+        choice_type = str(choice.get("type") or "").strip().lower()
+        if choice_type == "none" and "none" in allowed:
+            kwargs["tool_choice"] = "none"
+            return
+    logger.debug(
+        "Coercing unsupported tool_choice=%r to 'auto' for OpenCode Responses model=%s (allowed=%s)",
+        choice, model, sorted(allowed),
+    )
+    kwargs["tool_choice"] = "auto"
+
+
 def _content_cache_key(instructions: str, tools: Optional[list[dict[str, Any]]], scope_id: str = "") -> Optional[str]:
     """``pck_<sha256[:24]>`` of (scope_id, instructions, name-sorted tools), or None if nothing static.
 
@@ -671,6 +729,8 @@ class ResponsesApiTransport(ProviderTransport):
     # Wire models that 400'd on ``reasoning.context`` this session (the transport is cached per agent).
     _all_turns_rejected: frozenset = frozenset()
     _last_sent_all_turns: bool = False
+    # Whether the most recent build_kwargs targeted an OpenCode Responses route (used by preflight_kwargs).
+    _last_is_opencode_responses: bool = False
 
     def reject_all_turns(self, error: Any) -> bool:
         """400 naming ``reasoning.context``/``all_turns`` on a request that carried the opt-in: omit it for that
@@ -780,6 +840,8 @@ class ResponsesApiTransport(ProviderTransport):
         endpoint = responses_endpoint_quirks(params.get("base_url"))
         is_codex_backend = params.get("is_codex_backend") is True
         is_xai_responses = params.get("is_xai_responses") is True
+        is_opencode_responses = _is_opencode_responses_backend(params)
+        self._last_is_opencode_responses = is_opencode_responses
         # Foundry 400s on encrypted-reasoning replay only in the post-tool follow-up turn.
         replay_encrypted_reasoning = bool(params.get("replay_encrypted_reasoning", True)) and not (
             _is_azure_foundry_responses(params) and _is_post_tool_replay(payload_messages)
@@ -873,6 +935,8 @@ class ResponsesApiTransport(ProviderTransport):
                 )
 
         _sanitize_astra_request_kwargs(kwargs, model, params.get("base_url"))
+        if is_opencode_responses:
+            _sanitize_opencode_tool_choice(kwargs, wire_model)
 
         _bound_prompt_cache_key_field(kwargs)
 
@@ -996,7 +1060,7 @@ class ResponsesApiTransport(ProviderTransport):
 
     def preflight_kwargs(
         self, api_kwargs: Any, *, allow_stream: bool = False, drop_replay_item_ids: bool = False,
-        sanitize_harmony_tokens: bool = False,
+        sanitize_harmony_tokens: bool = False, is_opencode_responses: Optional[bool] = None,
     ) -> dict:
         """Validate and sanitize Codex API kwargs before the call.
 
@@ -1011,6 +1075,11 @@ class ResponsesApiTransport(ProviderTransport):
         )
         _bound_prompt_cache_key_field(normalized)
         _bound_prompt_cache_key_field(normalized.get("extra_body"))
+        opencode_route = (
+            self._last_is_opencode_responses if is_opencode_responses is None else bool(is_opencode_responses)
+        )
+        if opencode_route:
+            _sanitize_opencode_tool_choice(normalized, normalized.get("model"))
         return normalized
 
 

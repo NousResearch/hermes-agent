@@ -6,7 +6,9 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -49,6 +51,53 @@ def catalog(tmp_path, monkeypatch):
     yield state
     httpd.shutdown()
     model_catalog.reset_cache()
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Moves the catalog's wall clock forward; file mtimes stay on the real one."""
+    from hermes_cli import model_catalog
+    offset = [0.0]
+    monkeypatch.setattr(model_catalog, "time",
+                        SimpleNamespace(time=lambda: time.time() + offset[0], monotonic=time.monotonic))
+    return lambda seconds: offset.__setitem__(0, offset[0] + seconds)
+
+
+def _open_picker() -> list[str]:
+    """What a /model open reads: the catalog, served at once, with any background revalidation let finish."""
+    from hermes_cli import model_catalog
+    ids = model_catalog.get_curated_nous_models() or []
+    for thread in threading.enumerate():
+        if thread.name == "model-catalog-swr":
+            thread.join(10)
+    return ids
+
+
+PAST_TTL = 21 * 60
+
+
+def test_a_stale_open_answered_304_makes_one_request_and_keeps_the_list(catalog, clock):
+    assert _open_picker() == ["vendor/a"]
+    catalog["requests"].clear()
+
+    clock(PAST_TTL)
+    assert _open_picker() == ["vendor/a"]
+    assert _open_picker() == ["vendor/a"]
+
+    assert catalog["requests"] == [("/model-catalog.json", '"v1"', 304)]
+
+
+def test_a_stale_open_answered_200_replaces_the_list_and_revalidates_with_the_new_etag(catalog, clock):
+    assert _open_picker() == ["vendor/a"]
+    catalog["body"], catalog["etag"] = _manifest("vendor/a", "vendor/b"), '"v2"'
+
+    clock(PAST_TTL)
+    _open_picker()
+    assert _open_picker() == ["vendor/a", "vendor/b"]
+    clock(PAST_TTL)
+    _open_picker()
+
+    assert catalog["requests"][-1] == ("/model-catalog.json", '"v2"', 304)
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,247 @@
+import './text-effect.css'
+
+import { browserUiScale } from '@/lib/browser-zoom'
+import type { ChatTextEffect } from '@/lib/chat-overlay'
+
+// Restrict the search to rendered prose. A keep-alive pane can have the
+// exact same screen coordinates, so even the initial query must be local.
+const TARGETS =
+  '[data-slot="aui_assistant-message-content"] .aui-md, [data-slot="aui_user-inline-text"], .discovery-landing-heading .discovery-welcome-title'
+const EXCLUDED =
+  '[data-tool-row], [data-tool-group], [data-slot="chat-overlay"], a, button, input, textarea, select, option, label, summary, pre, code, kbd, samp, svg, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="link"], [hidden], [aria-hidden="true"], [inert]'
+
+const CREST = 'hermes-text-effect-crest'
+const WAKE = 'hermes-text-effect-wake'
+const DEFAULT_RADIUS = 160
+const MAX_RADIUS = 480
+const DEFAULT_DURATION_MS = 900
+const MAX_DURATION_MS = 2000
+const REDUCED_MOTION_MS = 500
+const MAX_TEXT_NODES = 300
+const MAX_WORDS = 160
+const BAND_PX = 28
+
+interface Word {
+  distance: number
+  range: Range
+}
+
+const noop = () => {}
+
+function clamp(value: number | undefined, fallback: number, max: number) {
+  return Number.isFinite(value) && (value as number) > 0 ? Math.min(value as number, max) : fallback
+}
+
+function highlightsSupported() {
+  return typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight === 'function'
+}
+
+/** Shared registry entry; instances add and remove only their own Range objects. */
+function sharedHighlight(name: string): Highlight {
+  const existing = CSS.highlights.get(name)
+
+  if (existing) {
+    return existing
+  }
+
+  const created = new Highlight()
+  CSS.highlights.set(name, created)
+
+  return created
+}
+
+function release(name: string, ranges: Iterable<Range>) {
+  const highlight = CSS.highlights.get(name)
+
+  if (!highlight) {
+    return
+  }
+
+  for (const range of ranges) {
+    highlight.delete(range)
+  }
+
+  if (highlight.size === 0) {
+    CSS.highlights.delete(name)
+  }
+}
+
+function intersects(rect: DOMRect, cx: number, cy: number, radius: number) {
+  const dx = Math.max(rect.left - cx, 0, cx - rect.right)
+  const dy = Math.max(rect.top - cy, 0, cy - rect.bottom)
+
+  return dx * dx + dy * dy <= radius * radius
+}
+
+function isVisible(element: Element) {
+  const view = element.ownerDocument.defaultView
+  const style = view?.getComputedStyle(element)
+
+  return !style || (style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) !== 0)
+}
+
+function collectWords(surface: HTMLElement, viewport: DOMRect, cx: number, cy: number, radius: number): Word[] {
+  const doc = surface.ownerDocument
+  let budget = 640
+  const words: Word[] = []
+  let textNodes = 0
+
+  for (const root of Array.from(surface.querySelectorAll(TARGETS)).reverse().slice(0, 64)) {
+    if (textNodes >= MAX_TEXT_NODES || budget <= 0) {
+      break
+    }
+    if (!intersects(root.getBoundingClientRect(), cx, cy, radius) || root.closest(EXCLUDED) || !isVisible(root)) {
+      continue
+    }
+
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: node => {
+        const parent = node.parentElement
+
+        return parent && !parent.closest(EXCLUDED) && node.nodeValue?.trim()
+          ? NodeFilter.FILTER_ACCEPT
+          : NodeFilter.FILTER_REJECT
+      }
+    })
+
+    for (let node = walker.nextNode(); node && textNodes < MAX_TEXT_NODES; node = walker.nextNode()) {
+      textNodes += 1
+
+      if (!isVisible(node.parentElement as Element)) {
+        continue
+      }
+
+      for (const match of (node.nodeValue ?? '').matchAll(/\S+/g)) {
+        if (--budget < 0) {
+          break
+        }
+        const range = doc.createRange()
+        range.setStart(node, match.index)
+        range.setEnd(node, match.index + match[0].length)
+
+        const rect = range.getBoundingClientRect()
+        const onScreen =
+          rect.width > 0 &&
+          rect.height > 0 &&
+          rect.bottom > viewport.top &&
+          rect.right > viewport.left &&
+          rect.top < viewport.bottom &&
+          rect.left < viewport.right
+
+        if (onScreen && intersects(rect, cx, cy, radius)) {
+          const distance = Math.hypot(rect.left + rect.width / 2 - cx, rect.top + rect.height / 2 - cy)
+          words.push({ distance, range })
+        }
+      }
+    }
+  }
+
+  return words.sort((a, b) => a.distance - b.distance).slice(0, MAX_WORDS)
+}
+
+function prefersReducedMotion(doc: Document) {
+  return doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+}
+
+/**
+ * Plays one ripple and returns an idempotent cancel. Unsupported environments,
+ * empty neighborhoods and detached surfaces resolve to a no-op.
+ */
+export function playTextEffect(surface: HTMLElement, options: ChatTextEffect): () => void {
+  const doc = surface.ownerDocument
+  const view = doc.defaultView
+
+  if (!view || !surface.isConnected || !highlightsSupported() || !Number.isFinite(options.x + options.y)) {
+    return noop
+  }
+
+  const bounds = surface.querySelector<HTMLElement>('[data-slot="composer-bounds"]')
+  if (!bounds) {
+    return noop
+  }
+  const origin = bounds.getBoundingClientRect()
+  const scale = browserUiScale(bounds, origin)
+  const radius = clamp(options.radius, DEFAULT_RADIUS, MAX_RADIUS) * scale
+  const reduced = prefersReducedMotion(doc)
+  const duration = reduced ? REDUCED_MOTION_MS : clamp(options.durationMs, DEFAULT_DURATION_MS, MAX_DURATION_MS)
+  const words = collectWords(surface, origin, origin.left + options.x * scale, origin.top + options.y * scale, radius)
+
+  if (words.length === 0) {
+    return noop
+  }
+
+  const crest = new Set<Range>()
+  const wake = new Set<Range>()
+  let frame = 0
+  let done = false
+
+  const paint = (into: Set<Range>, name: string, next: Range[]) => {
+    release(name, into)
+    into.clear()
+
+    if (next.length === 0) {
+      return
+    }
+
+    const highlight = sharedHighlight(name)
+
+    for (const range of next) {
+      into.add(range)
+      highlight.add(range)
+    }
+  }
+
+  const cleanup = () => {
+    if (done) {
+      return
+    }
+
+    done = true
+    view.cancelAnimationFrame(frame)
+    view.clearTimeout(timer)
+    release(CREST, crest)
+    release(WAKE, wake)
+    crest.clear()
+    wake.clear()
+  }
+
+  const timer = view.setTimeout(cleanup, duration)
+
+  if (reduced) {
+    paint(
+      wake,
+      WAKE,
+      words.map(word => word.range)
+    )
+
+    return cleanup
+  }
+
+  const start = view.performance.now()
+
+  const tick = (now: number) => {
+    if (done) {
+      return
+    }
+
+    const front = (radius * Math.min(now - start, duration)) / duration
+    const crestRanges: Range[] = []
+    const wakeRanges: Range[] = []
+
+    for (const { distance, range } of words) {
+      if (Math.abs(distance - front) <= BAND_PX / 2) {
+        crestRanges.push(range)
+      } else if (distance < front && front - distance <= BAND_PX * 2) {
+        wakeRanges.push(range)
+      }
+    }
+
+    paint(crest, CREST, crestRanges)
+    paint(wake, WAKE, wakeRanges)
+    frame = view.requestAnimationFrame(tick)
+  }
+
+  tick(start)
+
+  return cleanup
+}

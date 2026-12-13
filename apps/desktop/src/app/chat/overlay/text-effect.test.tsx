@@ -1,0 +1,137 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { playTextEffect } from './text-effect'
+
+class FakeHighlight extends Set<Range> {}
+
+const registry = new Map<string, FakeHighlight>()
+const nativeRangeRect = Range.prototype.getBoundingClientRect
+
+function rect(left: number, top: number, width: number, height: number) {
+  return { bottom: top + height, height, left, right: left + width, top, width, x: left, y: top } as DOMRect
+}
+
+/** Words laid out by their text: "near*" sit on the point, "far*" well outside the radius. */
+function wordRect(this: Range) {
+  const text = this.toString()
+
+  return text.startsWith('near') ? rect(100, 100, 30, 16) : rect(900, 700, 30, 16)
+}
+
+function painted() {
+  return [...registry.values()].flatMap(highlight => [...highlight].map(range => range.toString())).sort()
+}
+
+function mount(html: string) {
+  const surface = globalThis.document.createElement('div')
+  surface.innerHTML = `<div data-slot="composer-bounds"><div data-slot="aui_assistant-message-content">${html}</div></div>`
+  globalThis.document.body.append(surface)
+
+  return surface
+}
+
+const PROSE = `
+  <div class="aui-md">
+    <p>near1 <a href="#">nearLink</a> <code>nearCode</code> <button>nearButton</button> far1</p>
+    <p hidden>nearHidden</p>
+    <input value="nearInput" />
+    <p style="visibility:hidden">nearInvisible</p>
+  </div>
+  <p>nearOutside</p>
+  <div data-tool-row><div class="aui-md">nearTool</div></div>
+`
+
+beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance']
+  })
+  registry.clear()
+  vi.stubGlobal('Highlight', FakeHighlight)
+  vi.stubGlobal('CSS', { highlights: registry })
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 400, 400))
+  Range.prototype.getBoundingClientRect = wordRect
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  Range.prototype.getBoundingClientRect = nativeRangeRect
+  globalThis.document.body.innerHTML = ''
+})
+
+describe('playTextEffect', () => {
+  it('never accents another pane, even at identical screen coordinates', () => {
+    const surface = mount(PROSE)
+    mount('<div class="aui-md">nearOther</div>')
+    playTextEffect(surface, { x: 115, y: 108 })
+    expect(painted()).toEqual(['near1'])
+  })
+
+  it('ripples only visible prose words near the point, then cleans up', () => {
+    const surface = mount(PROSE)
+    const before = globalThis.document.body.innerHTML
+    const seen = new Set<string>()
+
+    playTextEffect(surface, { durationMs: 600, x: 115, y: 108 })
+
+    for (let t = 0; t < 600; t += 16) {
+      painted().forEach(word => seen.add(word))
+      vi.advanceTimersByTime(16)
+    }
+
+    expect([...seen]).toEqual(['near1'])
+    expect(globalThis.document.body.innerHTML).toBe(before)
+    vi.advanceTimersByTime(20)
+    expect(registry.size).toBe(0)
+  })
+
+  it('caps duration at two seconds', () => {
+    const surface = mount(PROSE)
+    const timeout = vi.spyOn(globalThis, 'setTimeout')
+    playTextEffect(surface, { durationMs: 60_000, x: 115, y: 108 })
+
+    expect(timeout).toHaveBeenCalledWith(expect.any(Function), 2000)
+    vi.advanceTimersByTime(2000)
+    expect(registry.size).toBe(0)
+  })
+
+  it('cancels its own ranges without disturbing another instance', () => {
+    const surface = mount(
+      `<div class="discovery-landing-heading"><h1 class="discovery-welcome-title">near title</h1></div>`
+    )
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+
+    const cancelA = playTextEffect(surface, { x: 115, y: 108 })
+    playTextEffect(surface, { x: 115, y: 108 })
+    expect(painted()).toEqual(['near', 'near'])
+
+    cancelA()
+    cancelA()
+    expect(painted()).toEqual(['near'])
+  })
+
+  it('paints a static accent under reduced motion without scheduling frames', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    const raf = vi.spyOn(globalThis, 'requestAnimationFrame')
+    const surface = mount(PROSE)
+
+    playTextEffect(surface, { durationMs: 2000, x: 115, y: 108 })
+    expect(painted()).toEqual(['near1'])
+    expect(raf).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(500)
+    expect(registry.size).toBe(0)
+  })
+
+  it('is a no-op without highlight support or nearby text', () => {
+    const surface = mount(PROSE)
+
+    expect(playTextEffect(surface, { x: 800, y: 800, radius: 10 })).toBeTypeOf('function')
+    expect(registry.size).toBe(0)
+
+    vi.stubGlobal('CSS', {})
+    expect(() => playTextEffect(surface, { x: 115, y: 108 })()).not.toThrow()
+  })
+})

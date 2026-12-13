@@ -220,7 +220,7 @@ function ComposerAboveStrip({
   statusSessionId: string | null
 }) {
   return (
-    <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')}>
+    <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
       <PreparedImageRecovery

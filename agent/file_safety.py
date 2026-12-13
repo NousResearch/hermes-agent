@@ -17,6 +17,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
+from agent.secret_scope import UnscopedSecretError, current_secret_scope, get_secret
 from hermes_cli.home_data_layout import (
     CREDENTIAL_STORE_DIRS, HERMES_PROTECTED_SUBPATHS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES)
 from hermes_platform.host.facts import os_family
@@ -381,10 +382,27 @@ def build_write_denied_prefixes(home: str) -> list[str]:
     return [os.path.realpath(p) + os.sep for p in paths]
 
 
+_SAFE_ROOT_ENV = "HERMES_WRITE_SAFE_ROOT"
+
+
+def _safe_root_setting() -> str:
+    """Raw HERMES_WRITE_SAFE_ROOT for the profile this write runs for.
+
+    A multi-profile process keeps a served profile's ``.env`` in its secret scope, never in
+    ``os.environ``, so the scope is read first. An empty or missing scoped value falls back to the
+    process environment: the setting is a restriction, and a deployment-wide root must keep
+    constraining profiles that set none. Multiplexed with no scope bound, the profile is unknown:
+    ``get_secret`` raises :class:`UnscopedSecretError` and the caller refuses the write."""
+    scope = current_secret_scope()
+    scoped = scope.get(_SAFE_ROOT_ENV) if scope is not None else get_secret(_SAFE_ROOT_ENV)
+    return scoped if scoped and scoped.strip() else os.getenv(_SAFE_ROOT_ENV, "")
+
+
 def get_safe_write_roots() -> set[str]:
-    """Resolved HERMES_WRITE_SAFE_ROOT paths (``os.pathsep``-separated list)."""
+    """Resolved HERMES_WRITE_SAFE_ROOT paths (``os.pathsep``-separated list) for the active profile.
+    Raises :class:`UnscopedSecretError` in a multiplexed process with no profile scope bound."""
     roots: set[str] = set()
-    for path in filter(None, os.getenv("HERMES_WRITE_SAFE_ROOT", "").split(os.pathsep)):
+    for path in filter(None, _safe_root_setting().split(os.pathsep)):
         with suppress(OSError, ValueError):
             roots.add(os.path.realpath(os.path.expanduser(path)))
     return roots
@@ -464,7 +482,10 @@ def _classify_resolved_write_denial(homes: set[str], resolved: str) -> Optional[
                 if deny_path_under(resolved, os.path.realpath(os.path.join(str(base), *sub.split("/")))):
                     return "credential"
 
-    safe_roots = get_safe_write_roots()
+    try:
+        safe_roots = get_safe_write_roots()
+    except UnscopedSecretError:
+        return "safe_root_unscoped"
     if safe_roots and not any(_is_under(resolved, root) for root in safe_roots):
         return "safe_root"
 
@@ -485,6 +506,11 @@ def get_write_denied_error(path: str, *, verb: str = "Write", entry: bool = Fals
         return (
             f"{verb} denied: '{path}' is outside HERMES_WRITE_SAFE_ROOT "
             f"({roots_display}). Unset the variable or add this path's directory prefix."
+        )
+    if denial == "safe_root_unscoped":
+        return (
+            f"{verb} denied: '{path}' cannot be checked against this profile's HERMES_WRITE_SAFE_ROOT "
+            "because no profile scope is bound in this multi-profile process."
         )
     if denial == "nt_namespace":
         return get_nt_namespace_error(path, verb=verb)

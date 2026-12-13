@@ -877,6 +877,8 @@ When this variable is set, `write_file` and `patch` may only target paths inside
 
 The official Docker image sets `HERMES_WRITE_SAFE_ROOT=/opt/data` alongside `HERMES_HOME=/opt/data` so the agent cannot escape the mounted data volume.
 
+On a [multi-agent gateway](../user-guide/multi-profile-gateways.md) or the desktop backend, a profile's own `.env` value applies to that profile's turns. A profile that sets none keeps the root from the process environment (a deployment-wide limit). A write that runs in a multi-profile process with no profile scope bound is refused, because the profile whose root applies is unknown.
+
 **Do not add this to `~/.hermes/.env` unless you intend to sandbox writes.** A common mistake is pointing it at a project directory while expecting the agent to edit `~/.hermes/cron/jobs.json`, `~/.hermes/skills/`, or scripts under an agent — those paths are outside the sandbox and every `write_file`/`patch` to them fails with an `outside HERMES_WRITE_SAFE_ROOT` error.
 
 To allow both a workspace and Hermes state, list both prefixes (order does not matter):

@@ -20,6 +20,7 @@ import uuid
 from contextlib import suppress
 
 from agent.notice_clear import deliver_notice_clear
+from agent.redact import redact_sensitive_text
 from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
 from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before, usage_warm_until
@@ -633,7 +634,7 @@ class GatewayAgent:
         return None
 
     def _summarize_api_error(self, exc):
-        return str(exc)[:300]
+        return redact_sensitive_text(str(exc), force=True)[:300]
 
     # -- controls ------------------------------------------------------------------------------
     def interrupt(self, message=None):

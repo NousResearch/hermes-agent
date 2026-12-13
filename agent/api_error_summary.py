@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, Optional
 
 from agent.redact import redact_sensitive_text
+from agent.redact_secret_sources import scrub_secret_variants
 
 # Substrings of the plain ``ValueError`` jiter (the openai/anthropic SDKs' SSE JSON parser)
 # raises for a truncated/corrupted event-stream frame — wire trouble, not local validation
@@ -58,6 +59,43 @@ _XAI_ENTITLEMENT_HINT = (
     "which, or run `/model` to switch providers."
 )
 _ERROR_DETAIL_KEYS = ("message", "detail", "error", "code", "type")
+_AUTH_HEADER_NAMES = frozenset({"authorization", "x-api-key", "api-key", "x-goog-api-key"})
+_AUTH_SCHEME_RE = re.compile(r"^(?:bearer|token|basic)\s+", re.IGNORECASE)
+_MIN_REFLECTED_SECRET_LEN = 6
+_NON_SECRET_PLACEHOLDER_KEYS = frozenset({
+    "not-needed", "dummy", "dummy-key", "none", "null", "ollama", "lmstudio", "vllm", "local", "acp", "aws-sdk",
+})
+
+
+def _collect_error_secrets(error: Exception, api_key: Any = None) -> tuple[str, ...]:
+    """Collect active outbound credential values (bound api_key + request auth headers) to scrub
+    from reflected error bodies, longest first."""
+    candidates: dict[str, None] = {}
+
+    def _add(raw_val: Any) -> None:
+        if not isinstance(raw_val, str):
+            return
+        token = _AUTH_SCHEME_RE.sub("", raw_val.strip()).strip()
+        if len(token) >= _MIN_REFLECTED_SECRET_LEN and token.lower() not in _NON_SECRET_PLACEHOLDER_KEYS:
+            candidates[token] = None
+
+    _add(api_key)
+    for req in (getattr(error, "request", None), getattr(getattr(error, "response", None), "request", None)):
+        headers = getattr(req, "headers", None)
+        if not hasattr(headers, "items"):
+            continue
+        for header_name, header_val in headers.items():
+            if isinstance(header_name, str) and header_name.lower() in _AUTH_HEADER_NAMES:
+                _add(header_val)
+    return tuple(sorted(candidates, key=len, reverse=True))
+
+
+def _redact_error_text(text: str, secrets: tuple[str, ...]) -> str:
+    """Scrub standard credential shapes and exact/encoded forms of active outbound keys."""
+    redacted = redact_sensitive_text(text, force=True)
+    for secret in secrets:
+        redacted = scrub_secret_variants(redacted, secret, "***")
+    return redacted
 
 
 def _is_xai_entitlement_text(lower: str) -> bool:
@@ -87,7 +125,11 @@ class _BindsAgentProvider:
     def __get__(self, obj, objtype=None):
         if obj is None:
             return self._func
-        return functools.partial(self._func, provider=getattr(obj, "provider", None))
+        api_key = getattr(obj, "api_key", None)
+        if not isinstance(api_key, str) or not api_key:
+            client_key = getattr(getattr(obj, "client", None), "api_key", None)
+            api_key = client_key if isinstance(client_key, str) else None
+        return functools.partial(self._func, provider=getattr(obj, "provider", None), api_key=api_key)
 
 
 class ApiErrorSummaryMixin:
@@ -169,13 +211,16 @@ class ApiErrorSummaryMixin:
         return str(value)
 
     @_BindsAgentProvider
-    def _summarize_api_error(error: Exception, provider: Optional[str] = None) -> str:
+    def _summarize_api_error(
+        error: Exception, provider: Optional[str] = None, api_key: Optional[str] = None,
+    ) -> str:
         """Extract a human-readable one-liner from an API error.
 
         Cloudflare HTML pages → ``<title>``; network/DNS failures (even SDK-wrapped) → offline hint;
         transport timeouts → connect/read phase plus the setting to raise; else truncated str(error).
         """
         raw = str(error)
+        secrets = _collect_error_secrets(error, api_key)
 
         current: Optional[BaseException] = error
         seen: set[int] = set()
@@ -194,7 +239,7 @@ class ApiErrorSummaryMixin:
             return timeout_summary
 
         if is_provider_stream_parse_error(error):
-            return f"Malformed provider streaming response: {raw[:300]}"
+            return f"Malformed provider streaming response: {_redact_error_text(raw, secrets)[:300]}"
 
         prefix = _http_prefix(error)
         # Cloudflare / proxy HTML pages: grab the <title> (and Ray ID) for a clean summary
@@ -206,18 +251,18 @@ class ApiErrorSummaryMixin:
             parts.append(title)
             if ray:
                 parts.append(f"Ray {ray.group(1).strip()}")
-            return " — ".join(parts)
+            return _redact_error_text(" — ".join(parts), secrets)
 
         # GeminiAPIError already composes a clean one-liner with guidance; don't re-extract the raw body.
         if type(error).__name__ == "GeminiAPIError":
-            return redact_sensitive_text(raw[:1000])
+            return _redact_error_text(raw, secrets)[:1000]
 
         # JSON body errors from OpenAI/Anthropic SDKs
         body = getattr(error, "body", None)
         if isinstance(body, dict):
             msg = body.get("error", {}).get("message") if isinstance(body.get("error"), dict) else body.get("message")
             if msg:
-                msg = ApiErrorSummaryMixin._coerce_api_error_detail(msg)
+                msg = _redact_error_text(ApiErrorSummaryMixin._coerce_api_error_detail(msg), secrets)
                 return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{msg[:300]}")
 
         # SDK may leave body empty while httpx has the payload. Redact: the body is attacker-influenced
@@ -239,13 +284,15 @@ class ApiErrorSummaryMixin:
                 if isinstance(payload, dict):
                     err = payload.get("error")
                     if isinstance(err, dict) and err.get("message"):
-                        return redact_sensitive_text(f"{prefix}{str(err['message'])[:300]}")
+                        return f"{prefix}{_redact_error_text(str(err['message']), secrets)[:300]}"
                     if payload.get("message"):
-                        return redact_sensitive_text(f"{prefix}{str(payload['message'])[:300]}")
-                return redact_sensitive_text(f"{prefix}{snippet[:300]}")
+                        return f"{prefix}{_redact_error_text(str(payload['message']), secrets)[:300]}"
+                return f"{prefix}{_redact_error_text(snippet, secrets)[:300]}"
 
         # Fallback: truncate the raw string but give more room than 200 chars
-        return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{raw[:500]}")
+        return ApiErrorSummaryMixin._decorate_xai_entitlement_error(
+            f"{prefix}{_redact_error_text(raw, secrets)[:500]}"
+        )
 
     def _mask_api_key_for_logs(self, key: Any) -> Optional[str]:
         # Azure Foundry Entra ID bearer providers are callables — never invoke them in log

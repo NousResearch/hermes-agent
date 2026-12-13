@@ -116,8 +116,8 @@ function ActiveWorkList({
   }
 
   const listClass = embedded
-    ? 'grid max-h-56 divide-y divide-ds-warning/20 overflow-y-auto border-t border-ds-warning/20 pt-1 text-left'
-    : 'grid max-h-56 divide-y divide-border/50 overflow-y-auto rounded-lg border border-border/70 bg-muted/30 px-2.5 text-left'
+    ? 'grid min-w-0 grid-cols-[minmax(0,1fr)] max-h-56 divide-y divide-ds-warning/20 overflow-y-auto border-t border-ds-warning/20 pt-1 text-left'
+    : 'grid min-w-0 grid-cols-[minmax(0,1fr)] max-h-56 divide-y divide-border/50 overflow-y-auto rounded-lg border border-border/70 bg-muted/30 px-2.5 text-left'
 
   return (
     <ul className={listClass} data-testid="backend-update-active-work">
@@ -128,12 +128,12 @@ function ActiveWorkList({
 
         return (
           <li
-            className="flex items-center justify-between gap-2 py-2"
+            className="flex min-w-0 items-center justify-between gap-2 py-2"
             key={`${unit.kind}:${unit.profile ?? ''}:${unit.work_id ?? unit.session_key ?? unit.session_id ?? unit.job_id ?? index}`}
           >
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-xs font-medium text-foreground" title={title}>
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="min-w-0 truncate text-xs font-medium text-foreground" title={title}>
                   {title}
                 </span>
                 {unit.waiting_for_user && (
@@ -178,8 +178,8 @@ function ForceConfirmBlock({
   const { t } = useI18n()
   const w = t.updates.wait
   const boxClass = embedded
-    ? 'grid gap-2.5 border-t border-destructive/30 pt-2.5 text-left'
-    : 'grid gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-left'
+    ? 'grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 border-t border-destructive/30 pt-2.5 text-left'
+    : 'grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-left'
 
   return (
     <div className={boxClass} data-testid="backend-update-force-confirm">
@@ -223,7 +223,7 @@ export function BackendUpdatePreflightNotice({
   if (error) {
     return (
       <div
-        className="grid gap-2.5 rounded-lg border border-ds-warning/40 bg-ds-warning/10 p-3 text-left"
+        className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 rounded-lg border border-ds-warning/40 bg-ds-warning/10 p-3 text-left"
         data-testid="backend-update-preflight-error"
         role="alert"
       >
@@ -251,7 +251,7 @@ export function BackendUpdatePreflightNotice({
 
   return (
     <div
-      className="grid gap-2.5 rounded-lg border border-ds-warning/40 bg-ds-warning/10 p-3 text-left"
+      className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 rounded-lg border border-ds-warning/40 bg-ds-warning/10 p-3 text-left"
       data-testid="backend-update-preflight"
     >
       <div className="flex items-start gap-2">
@@ -384,5 +384,5 @@ export function BackendUpdateWaitingView({
     return <div className="discovery-welcome updates-portal">{content}</div>
   }
 
-  return <div className="grid gap-4 px-6 pb-6 pt-7">{content}</div>
+  return <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 px-6 pb-6 pt-7">{content}</div>
 }

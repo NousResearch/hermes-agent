@@ -48,6 +48,8 @@ class SkinPayload(OpenPayload):
     banner_hero: str = ""
     tool_prefix: str = ""
     help_header: str = ""
+    #: Owning profile name stamped on multiplexed host-scoped broadcasts.
+    profile: str | None = None
 
 
 class GatewayReadyPayload(Payload):
@@ -64,6 +66,11 @@ class GatewayReadyPayload(Payload):
     #: skin body can tell it is unchanged without comparing the body. Reconnects are the case this
     #: exists for; a first connect has no cache either way.
     skin_etag: str = ""
+    #: Owning profile of ``skin`` on host-scoped multiplexed connections (e.g. ``'default'``).
+    skin_profile: str | None = None
+    #: Active non-default skins for served sibling profiles on host-scoped multiplexed connections:
+    #: the complete set, so a sibling missing here is on the stock skin.
+    profile_skins: dict[str, SkinPayload] | None = None
     #: This connection serves ``client.hello``: the client may fold its first frame into ONE
     #: round trip (capabilities + every session's replay + ``open_requests``) instead of a
     #: ``client.capabilities`` call plus one ``session.events.since`` per session. False/absent on a
@@ -947,6 +954,8 @@ event("pairing.changed", ChangeSignalPayload, doc="Pairing state moved; refetch 
 event("skills.changed", ChangeSignalPayload,
       doc="A skill root moved (installed/removed elsewhere); refetch commands.catalog from the gateway.")
 event("bot_relay.outbox.pending", ChangeSignalPayload, doc="A bot-relay outbox envelope is queued; drain it.")
+event("model_catalog.changed", ChangeSignalPayload,
+      doc="A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options.")
 
 
 # ── groups.changed (names the rooms that moved) ──────────────────────────────────────────────

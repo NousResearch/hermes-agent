@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
+import { group } from '@/components/pane-shell/tree/model'
+import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile, HermesReviewShipInfo } from '@/global'
 
 import {
@@ -37,10 +39,11 @@ import {
   revertReviewFile,
   selectReviewFile,
   stageReviewFile,
+  toggleFocusedReview,
   toggleReview,
   unstageReviewFile
 } from './review'
-import { $busy, $currentCwd } from './session'
+import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $sessionStates } from './session-states'
 
 // requestOneShot is the only cross-module dependency that must be faked (it
@@ -428,6 +431,45 @@ describe('view state', () => {
     expect($reviewScopeTarget.get()).toBe('main')
     expect($reviewSelectedPath.get()).toBeNull()
     expect($reviewDiff.get()).toBeNull()
+  })
+
+  it("⌘G with a split tile focused reviews that tile's repo and ships to its composer", async () => {
+    const review = stubReview()
+    $selectedStoredSessionId.set('chat-a')
+    $sessions.set([{ cwd: '/repo-b', id: 'chat-b' } as never])
+    $layoutTree.set(group(['workspace', 'session-tile:chat-b'], { active: 'session-tile:chat-b', id: 'review-main' }))
+    noteActiveTreeGroup('review-main')
+
+    try {
+      toggleFocusedReview()
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect($reviewScopeCwd.get()).toBe('/repo-b')
+      expect($reviewScopeTarget.get()).toBe('tile:chat-b')
+      expect(review.list).toHaveBeenCalledWith('/repo-b', 'uncommitted', null)
+
+      // Back on the main chat, ⌘G follows the main chat again.
+      closeReview()
+      $layoutTree.set(group(['workspace', 'session-tile:chat-b'], { active: 'workspace', id: 'review-main' }))
+      toggleFocusedReview()
+
+      expect($reviewScopeCwd.get()).toBeNull()
+      expect($reviewScopeTarget.get()).toBe('main')
+
+      // A tile whose folder is not known yet never pairs the main chat's repo with its composer.
+      closeReview()
+      $sessions.set([{ id: 'chat-b' } as never])
+      $layoutTree.set(group(['workspace', 'session-tile:chat-b'], { active: 'session-tile:chat-b', id: 'review-main' }))
+      toggleFocusedReview()
+
+      expect($reviewScopeCwd.get()).toBeNull()
+      expect($reviewScopeTarget.get()).toBe('main')
+    } finally {
+      $layoutTree.set(null)
+      $sessions.set([])
+      $selectedStoredSessionId.set(null)
+    }
   })
 
   it('scoped pane ignores main-pane cwd changes', async () => {

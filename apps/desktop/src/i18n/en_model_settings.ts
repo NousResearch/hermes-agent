@@ -49,7 +49,7 @@ export const enModelSettings: ModelSettingsTranslations = {
   followTask: task => `Follow ${task}`,
   providerDefault: '(provider default)',
   fallbackAdd: 'Add fallback',
-  fallbackEmpty: 'No fallback models — the default model is used unless it fails.',
+  fallbackEmpty: 'No fallback models — the main model is used unless it fails.',
   notInCatalog: "isn't in this provider's model list — calls may fall back to a backup.",
   moaTitle: 'Mixture of Agents',
   moaPreset: 'Preset',

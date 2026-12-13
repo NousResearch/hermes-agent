@@ -361,9 +361,10 @@ def _discover_repos_payload(
 # apps/desktop/src/lib/session-source.ts: dropping a source the desktop does not render under
 # Messaging would hide its rows from the sidebar entirely.
 _MESSAGING_SESSION_SOURCES = (
-    "telegram", "discord", "slack", "mattermost", "matrix", "signal", "whatsapp", "bluebubbles",
-    "photon", "homeassistant", "email", "sms", "webhook", "api_server", "weixin", "wecom", "qqbot",
-    "yuanbao", "dingtalk", "feishu",
+    "telegram", "discord", "slack", "teams", "mattermost", "matrix", "signal", "whatsapp",
+    "whatsapp_cloud", "bluebubbles", "photon", "homeassistant", "email", "sms", "irc", "line",
+    "simplex", "buzz", "ntfy", "raft", "webhook", "api_server", "googlechat", "google_chat",
+    "weixin", "wecom", "qqbot", "yuanbao", "dingtalk", "feishu",
 )
 _PROJECT_TREE_EXCLUDED_SOURCES = ["cron", "kanban", "oneshot", *_MESSAGING_SESSION_SOURCES]
 

@@ -17,7 +17,10 @@ from hermes_constants import get_hermes_home
 from tools.registry import registry, tool_error
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
-    EXCLUDED_SKILL_DIRS as _EXCLUDED_SKILL_DIRS, is_skill_support_path as _is_skill_support_path)
+    EXCLUDED_SKILL_DIRS as _EXCLUDED_SKILL_DIRS,
+    SKILL_SUPPORT_DIRS as _SKILL_SUPPORT_DIRS,
+    is_skill_support_path as _is_skill_support_path,
+)
 from tools.skills_tool_setup import (
     SkillReadinessStatus, _build_setup_note, _capture_required_environment_variables,
     _get_required_environment_variables, _is_env_var_persisted, _is_remote_env_backend)
@@ -27,6 +30,7 @@ from tools.skills_tool_plugin import (
     _serve_plugin_skill, _serve_skill_file, _truncate_description)
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
 from tools.skill_provenance import is_background_review
+from hermes_cli.profile_env import load_env_file
 
 logger = logging.getLogger(__name__)
 
@@ -46,32 +50,57 @@ def clear_skills_cache() -> None:
     _SKILLS_CACHE.clear()
 
 
-def _dir_tree_signature(root, sig, depth=_SIGNATURE_MAX_DEPTH) -> None:
-    """Append ``(dir, mtime_ns, child dir names)`` for *root* and the dirs below it the catalog walks
-    (``iter_skill_index_files``: no excluded dirs, no support dirs of a skill), depth-bounded. The child
-    names, not only mtimes: an install and an uninstall inside one coarse mtime tick (1-2 s on some
-    filesystems) leave every mtime equal, and the change must still show. ~1 ms for 170 dirs."""
-    from agent.skill_utils import EXCLUDED_SKILL_DIRS, SKILL_SUPPORT_DIRS
+def _walk_dir_tree_signature(
+    root: str, sig: list, depth: int, ancestors: frozenset[tuple[int, int]], rel: str = "",
+) -> None:
+    """Recursive worker for :func:`_dir_tree_signature` carrying visited ancestor inodes."""
     try:
-        mtime = os.stat(root).st_mtime_ns
+        st = os.stat(root)
+        inode = (st.st_dev, st.st_ino)
+        if inode in ancestors:
+            return
         with os.scandir(root) as it:
             entries = list(it)
     except OSError:
         return
-    names, is_skill = [], False
+    names: list[str] = []
+    skill_md_stamp: tuple[int, int, int, int] | None = None
     for entry in entries:
+        entry_name = entry.name
+        if entry_name in _EXCLUDED_SKILL_DIRS:
+            continue
         with suppress(OSError):
-            if entry.is_dir():
-                names.append(entry.name)
-            elif entry.name == "SKILL.md":
-                is_skill = True
+            if entry_name == "SKILL.md":
+                skill_st = entry.stat()
+                skill_md_stamp = (
+                    skill_st.st_mtime_ns, skill_st.st_size, skill_st.st_ino, skill_st.st_ctime_ns,
+                )
+            elif entry.is_dir():
+                names.append(entry_name)
+    is_skill = skill_md_stamp is not None
     names.sort()
-    sig.append((str(root), mtime, tuple(names)))
+    sig.append((rel, skill_md_stamp, tuple(names)))
     if depth <= 0:
         return
+    next_ancestors = ancestors | {inode}
     for name in names:
-        if name not in EXCLUDED_SKILL_DIRS and not (is_skill and name in SKILL_SUPPORT_DIRS):
-            _dir_tree_signature(os.path.join(root, name), sig, depth - 1)
+        if not (is_skill and name in _SKILL_SUPPORT_DIRS):
+            child_rel = f"{rel}/{name}" if rel else name
+            _walk_dir_tree_signature(os.path.join(root, name), sig, depth - 1, next_ancestors, child_rel)
+
+
+def _dir_tree_signature(root, sig, depth=_SIGNATURE_MAX_DEPTH) -> None:
+    """Append ``(rel_dir, skill_md_stamp, child_dir_names)`` for *root* and the dirs below it the
+    catalog walks (``iter_skill_index_files``: no excluded dirs, no support dirs of a skill),
+    depth-bounded, symlink-cycle safe, and prefix-independent across symlinked root aliases.
+
+    Keying on ``SKILL.md``'s ``(mtime_ns, size, ino, ctime_ns)`` plus non-excluded child dir names
+    (rather than each directory's own mtime) lets non-skill churn (images, logs, ``__pycache__``,
+    ``.git``, ``.locks``) settle without false invalidations while still seeing installs,
+    uninstalls inside one coarse mtime tick, in-place ``SKILL.md`` edits, and atomic same-size
+    mtime-preserving replacements immediately (#163930, #165447).
+    """
+    _walk_dir_tree_signature(str(root), sig, depth, frozenset())
 
 
 # Per-pass memo of a root's directory-tree signature. A gateway signs every scope a session has
@@ -84,7 +113,7 @@ def _dir_tree_signature(root, sig, depth=_SIGNATURE_MAX_DEPTH) -> None:
 # The memo is per-pass on purpose: it must not outlive the pass that opened it, or a change
 # between passes would be invisible. It also makes the pass CONSISTENT — every scope in one pass
 # sees the same snapshot of a shared root, where before they could straddle a change.
-_ROOT_SIG_MEMO: contextvars.ContextVar[Optional[dict[str, tuple]]] = contextvars.ContextVar(
+_ROOT_SIG_MEMO: contextvars.ContextVar[Optional[dict[Any, tuple]]] = contextvars.ContextVar(
     "skills_root_sig_memo", default=None)
 
 
@@ -93,8 +122,9 @@ def root_signature_memo():
     """Memoize each root's directory-tree signature for the duration of one pass.
 
     Wraps the scope loop of ``agent.skill_commands.published_scopes_signature``: scopes that
-    reference the same root reuse that root's walk instead of repeating it. Yields the memo dict
-    (empty on entry, dropped on exit) so a caller can inspect it.
+    reference the same root (by path or symlinked physical inode) reuse that root's walk instead
+    of repeating it. Yields the memo dict (empty on entry, dropped on exit) so a caller can
+    inspect it.
     """
     token = _ROOT_SIG_MEMO.set({})
     try:
@@ -103,13 +133,27 @@ def root_signature_memo():
         _ROOT_SIG_MEMO.reset(token)
 
 
+def _root_inode_key(path: str) -> tuple[int, int] | None:
+    """Physical ``(st_dev, st_ino)`` of *path*, or None when it cannot be stat'ed."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
 def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
     """Stat-based change signature over every directory the catalog walks; platform is read via
     ``agent.skill_utils.sys`` so test patches are honored.
 
-    Inside a :func:`root_signature_memo` block each root's tree is walked ONCE and the result is
-    reused for every scope that references it (see the memo for why). Outside one, every root is
-    walked per call, exactly as before.
+    Each root contributes ``(root_path, root_relative_walk)``. The walk itself is root-relative so
+    symlinked aliases of one physical tree share it, but the configured path stays in the outer
+    signature: moving or renaming an external root (files untouched) must still invalidate command
+    maps and catalog rows that point into the old location.
+
+    Inside a :func:`root_signature_memo` block each root's tree is walked ONCE per physical
+    directory (deduplicated by path string and ``(st_dev, st_ino)``) and reused for every scope
+    that references it. Outside one, every root is walked per call, exactly as before.
     """
     from agent import skill_utils as _skill_utils
     platform = getattr(getattr(_skill_utils, "sys", None), "platform", "")
@@ -118,15 +162,26 @@ def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
     for d in dirs_to_scan:
         key = str(d)
         if memo is None:
-            _dir_tree_signature(key, sig)
+            entries: list = []
+            _dir_tree_signature(key, entries)
+            sig.append((key, tuple(entries)))
             continue
         if key in memo:
-            sig.extend(memo[key])
+            sig.append((key, memo[key]))
             continue
-        entries: list = []
+        inode_key = _root_inode_key(key)
+        if inode_key is not None and inode_key in memo:
+            cached_entries = memo[inode_key]
+            memo[key] = cached_entries
+            sig.append((key, cached_entries))
+            continue
+        entries = []
         _dir_tree_signature(key, entries)
-        memo[key] = tuple(entries)
-        sig.extend(entries)
+        frozen = tuple(entries)
+        memo[key] = frozen
+        if inode_key is not None:
+            memo[inode_key] = frozen
+        sig.append((key, frozen))
     return (tuple(sig), frozenset(disabled), platform)
 
 
@@ -168,7 +223,6 @@ def load_env() -> dict[str, str]:
 
     if worker_config_snapshot() is not None:
         return {}
-    from agent.secret_scope import load_env_file
 
     return load_env_file(get_hermes_home() / ".env")
 
@@ -288,29 +342,54 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
         # Shallow copies: callers mutate the returned dicts (web_server annotates
         # s["enabled"]/s["usage"]); handing out cached objects would poison the cache.
         return [dict(s) for s in cached[2]]
+    root_sigs = (
+        signature[0]
+        if isinstance(signature, tuple) and len(signature) >= 1 and isinstance(signature[0], tuple)
+        and len(signature[0]) == len(roots)
+        else None
+    )
     scanned = []
-    for tier, scan_dir in roots:  # project dirs go through the quarantine chokepoint
-        _iter = iter_project_skill_files if tier == TIER_PROJECT else lambda d: iter_skill_index_files(d, "SKILL.md")
-        for skill_md in _iter(scan_dir):
-            if any(part in _EXCLUDED_SKILL_DIRS for part in skill_md.parts):
-                continue
-            try:
-                frontmatter, body = _parse_frontmatter(_read_skill_text(skill_md)[:4000])
-                description = frontmatter.get("description", "")
-                if not description:  # first non-heading body line (a null value stays null)
-                    description = next((ln for ln in map(str.strip, body.strip().split("\n"))
-                                        if ln and not ln.startswith("#")), description)
-                scanned.append({
-                    "name": frontmatter.get("name", skill_md.parent.name)[:MAX_NAME_LENGTH],
-                    "description": _truncate_description(description),
-                    "category": _get_category_from_path(skill_md), "tier": tier, "root": scan_dir,
-                    "path": skill_md, "visible": bool(skill_matches_platform(frontmatter)
-                                                      and skill_matches_environment(frontmatter)
-                                                      and skill_matches_apps(frontmatter))})
-            except (UnicodeDecodeError, PermissionError) as e:
-                logger.debug("Failed to read skill file %s: %s", skill_md, e)
-            except Exception as e:
-                logger.debug("Skipping skill at %s: failed to parse: %s", skill_md, e, exc_info=True)
+    for idx, (tier, scan_dir) in enumerate(roots):  # project dirs go through the quarantine chokepoint
+        root_sig = root_sigs[idx] if (root_sigs is not None and tier != TIER_PROJECT) else None
+        root_key = ("_root", tier, str(scan_dir)) if root_sig is not None else None
+        cached_root = _SKILLS_CACHE.get(root_key) if root_key is not None else None
+        if cached_root is not None and cached_root[0] == root_sig and (now - cached_root[1]) < _SKILLS_CACHE_TTL_SECONDS:
+            rows = cached_root[2]
+        else:
+            rows = []
+            _iter = iter_project_skill_files if tier == TIER_PROJECT else lambda d: iter_skill_index_files(d, "SKILL.md")
+            for skill_md in _iter(scan_dir):
+                if any(part in _EXCLUDED_SKILL_DIRS for part in skill_md.parts):
+                    continue
+                try:
+                    frontmatter, body = _parse_frontmatter(_read_skill_text(skill_md)[:4000])
+                    description = frontmatter.get("description", "")
+                    if not description:  # first non-heading body line (a null value stays null)
+                        description = next((ln for ln in map(str.strip, body.strip().split("\n"))
+                                            if ln and not ln.startswith("#")), description)
+                    rows.append((
+                        skill_md, frontmatter,
+                        frontmatter.get("name", skill_md.parent.name)[:MAX_NAME_LENGTH],
+                        _truncate_description(description),
+                    ))
+                except (UnicodeDecodeError, PermissionError) as e:
+                    logger.debug("Failed to read skill file %s: %s", skill_md, e)
+                except Exception as e:
+                    logger.debug("Skipping skill at %s: failed to parse: %s", skill_md, e, exc_info=True)
+            if root_key is not None:
+                _SKILLS_CACHE.pop(root_key, None)
+                _SKILLS_CACHE[root_key] = (root_sig, now, rows)
+                root_keys = [k for k in list(_SKILLS_CACHE) if isinstance(k, tuple) and k and k[0] == "_root"]
+                for stale_key in root_keys[:-64]:
+                    _SKILLS_CACHE.pop(stale_key, None)
+        for skill_md, frontmatter, name, description in rows:
+            scanned.append({
+                "name": name,
+                "description": description,
+                "category": _get_category_from_path(skill_md), "tier": tier, "root": scan_dir,
+                "path": skill_md, "visible": bool(skill_matches_platform(frontmatter)
+                                                  and skill_matches_environment(frontmatter)
+                                                  and skill_matches_apps(frontmatter))})
     skills = [s for s in resolve_skill_catalog(scanned)
               if (s.pop("visible") or include_hidden) and not is_disabled_entry(s, disabled)]
     # Keyed by the signature computed BEFORE the scan: a write racing the scan changes the

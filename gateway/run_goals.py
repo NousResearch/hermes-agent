@@ -58,7 +58,7 @@ class GatewayGoalsMixin:
         init on the loop thread and freezes the loop. The executor hop keeps the profile home
         override alive under multiplex; a failed warm-up is a bounded stall, never a crash."""
         try:
-            from hermes_cli.goals import _get_session_db as _warm_goals_db
+            from hermes_cli.goals.manager import _get_session_db as _warm_goals_db
 
             await self._run_in_executor_with_context(_warm_goals_db)
         except Exception as exc:
@@ -345,17 +345,22 @@ class GatewayGoalsMixin:
 
     async def _post_turn_goal_continuation(
         self, *, session_entry: Any, source: Any, final_response: str,
-        run_generation: int | None = None,
+        run_generation: int | None = None, turn_received_at: float | None = None,
     ) -> None:
         """Run the goal judge after a gateway turn (AFTER delivery) and, if still active, enqueue a
-        continuation through the adapter FIFO so a simultaneous real user message takes priority."""
+        continuation through the adapter FIFO so a simultaneous real user message takes priority.
+        A goal set after the turn arrived (a local mid-run /goal) is not judged by it: its client
+        submits the kickoff once the turn settles."""
         def _load():
             from hermes_cli.goals import GoalManager
             max_turns = self._goal_max_turns_from_config()
             return lambda sid: GoalManager(session_id=sid, default_max_turns=max_turns)
 
         mgr = await self._post_turn_manager(session_entry, "goal continuation", "goals", _load)
-        if mgr is None or not mgr.is_active():
+        # A goal paused waiting on the user is judged too: this reply may clear its blocker.
+        if mgr is None or not mgr.judges_after_turn():
+            return
+        if turn_received_at is not None and turn_received_at < mgr.state.created_at:
             return
 
         _bg_procs, _active_deleg = None, 0
@@ -369,12 +374,17 @@ class GatewayGoalsMixin:
         # judge_goal() is a synchronous aux-LLM HTTP call (10-40 s; would block Discord heartbeats).
         # _run_in_executor_with_context carries the profile secret scope / aux runtime contextvars
         # without which aux credential resolution fails under multiplexing.
+        def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
+            with mgr.unless_replaced():
+                return mgr.evaluate_after_turn(
+                    final_response or "", user_initiated=True, background_processes=_bg_procs,
+                    active_delegations=_active_deleg,
+                )
         decision = await self._run_in_executor_with_context(
-            lambda: mgr.evaluate_after_turn(
-                final_response or "", user_initiated=True, background_processes=_bg_procs,
-                active_delegations=_active_deleg,
-            ),
+            judge,
         )
+        if mgr.superseded:
+            return
         msg = decision.get("message") or ""
         # Deferred until the visible final response is delivered, else "✓ Goal achieved" precedes it.
         if msg and source is not None:
@@ -428,7 +438,8 @@ class GatewayGoalsMixin:
         tick = loop_tick_id(event) or (None if is_internal and not getattr(event, "message_id", None) else "")
         hooks = [("loop completion", functools.partial(self._post_turn_loop_completion, turn_id=tick))]
         if final_text.strip() and not failed:
-            hooks.insert(0, ("goal continuation", self._post_turn_goal_continuation))
+            hooks.insert(0, ("goal continuation", functools.partial(
+                self._post_turn_goal_continuation, turn_received_at=getattr(event, "_received_at", None))))
         for label, hook in hooks:
             try:
                 # Both hooks may defer a notice into this turn's post-delivery slot: each needs
@@ -560,7 +571,7 @@ class GatewayGoalsMixin:
         """
         from gateway.session_authorities import active_authority
         from gateway.session_viewer_automation import viewer_driven
-        from hermes_cli.goals import _get_session_db
+        from hermes_cli.goals.manager import _get_session_db
         from persistence.core.identity import SessionId
 
         store = getattr(self, "session_store", None)

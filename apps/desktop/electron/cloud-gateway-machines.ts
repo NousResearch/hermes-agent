@@ -6,6 +6,9 @@
  *
  *   - LISTING: `GET /api/cloud/machines` on the local gateway, cached and fetched at most
  *     once per 60 s (a token confirmation that misses the machine may re-list once sooner);
+ *     a gateway that answers 404 (an older runtime without the route) is asked again only
+ *     once the local gateway is another one (restarted, updated, new endpoint), or every
+ *     10 min (a restart Desktop's cached descriptor has not seen yet);
  *   - BEARER: a row with `cloudAccountId` + `cloudMachineId` gets its machine pass from
  *     `POST /api/cloud/agents/{machineId}/token?account=<accountId>`, but only while that
  *     account's listing names the machine at the row's URL (the audience comes from the
@@ -25,6 +28,7 @@ import {
   cloudAgentAccessLostError,
   cloudDiscoveryUnavailableError,
   cloudExchangeRateLimitedError,
+  cloudMachineNotRunningError,
   cloudSignInRequiredError,
   isCloudSignInRequired
 } from './cloud-auth-errors'
@@ -49,12 +53,19 @@ export interface CloudRowIds {
 export interface GatewayCloudMachinesDeps {
   /** The local gateway's REST, or null when Desktop would have to spawn a backend to ask. */
   localGateway: () => LocalGatewayCall | null
+  /** Which local gateway is running (endpoint instance, origin, booted commit), without starting
+   *  one; null when unknown. A listing route that answered 404 is asked again once this changes. */
+  localGatewayInstance?: () => Promise<null | string>
+  /** The local gateway, started if it is not running: only a pass a Cloud row's dial needs asks for
+   *  it (a remote-primary desktop whose primary is a gateway-saved Cloud machine); never a listing. */
+  startLocalGateway?: () => LocalGatewayCall
   /** The machine-sync ids of the saved cloud row at this URL, or null. */
   rowIdsFor: (baseUrl: string) => CloudRowIds | null
   normalizeBaseUrl: (url: string) => string
   nowMs?: () => number
   log?: (line: string) => void
-  /** True while no user asked for the request (roster polling): a refused login is not re-asked. */
+  /** True unless the user's own open asked (a dial carrying `wake`): boot, polls, reconnect backoff
+   *  and REST reads never re-ask a refused login. */
   background?: () => boolean
 }
 
@@ -77,6 +88,9 @@ interface Listing {
 }
 
 export const LISTING_MAX_AGE_MS = 60_000
+
+/** A gateway that 404'd the listing is asked again this often even when Desktop sees no new instance. */
+export const ROUTE_MISSING_RETRY_MS = 10 * 60_000
 const CONFIRM_RELIST_MS = 5_000
 const ROSTER_LISTING_WAIT_MS = 1_500
 
@@ -155,21 +169,51 @@ export function parseListing(body: any, fetchedAt = 0): Listing {
   return { accounts, fetchedAt }
 }
 
+/** A local gateway descriptor's instance for `localGatewayInstance`: a restart, an update or another
+ *  endpoint changes it. */
+export function gatewayInstanceKey(
+  connection: null | {
+    baseUrl?: string
+    gatewayEndpoint?: { code_sha?: null | string; instance_id?: string }
+  }
+): null | string {
+  const endpoint = connection?.gatewayEndpoint
+
+  return connection
+    ? JSON.stringify([connection.baseUrl ?? '', endpoint?.instance_id ?? '', endpoint?.code_sha ?? ''])
+    : null
+}
+
 const awake = (machine: ListedMachine) => machine.isSleeping !== true && machine.status === 'RUNNING'
+
+/** Portal lifecycles a dial cannot wake (asleep machines list RUNNING + isSleeping). */
+const NOT_STARTABLE = new Set(['ERROR', 'FAILED', 'STOPPED', 'STOPPING'])
 
 export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   const now = () => deps.nowMs?.() ?? Date.now()
   let listing: Listing | null = null
   let attemptedAt = -Infinity
   let flight: null | Promise<Listing | null> = null
+  /** The gateway instance whose listing route answered 404, and when; null while none has. */
+  let routeMissing: null | { at: number; on: null | string } = null
   /** binding (account, machine, row) -> the sign-in refusal its last mint met (cleared by the next good mint). */
   const refusedLogins = new Map<string, unknown>()
 
   function relist(call: LocalGatewayCall): Promise<Listing | null> {
     attemptedAt = now()
+    // Read before the call: a gateway replaced while the 404 is in flight must not inherit it.
+    const askedInstance = deps.localGatewayInstance?.() ?? Promise.resolve(null)
     flight ??= call('/api/cloud/machines', { method: 'GET', timeoutMs: 5_000 })
       .then(body => (listing = parseListing(body, now())))
-      .catch(error => {
+      .catch(async error => {
+        // A missing capability, not a transient failure: retrying cannot make an older runtime grow it.
+        if (readStatusCode(error) === 404) {
+          routeMissing = { at: now(), on: await askedInstance.catch(() => null) }
+          deps.log?.('[cloud] local gateway has no machine listing (an older runtime); not asking it again')
+
+          return listing
+        }
+
         deps.log?.(
           `[cloud] local gateway machine listing failed: ${error instanceof Error ? error.message : String(error)}`
         )
@@ -182,14 +226,31 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   }
 
   /** The cached listing, re-listed when older than `maxAgeMs`; null without a gateway. */
-  async function currentListing(maxAgeMs = LISTING_MAX_AGE_MS): Promise<Listing | null> {
-    const call = deps.localGateway()
-
+  async function currentListing(maxAgeMs = LISTING_MAX_AGE_MS, call = deps.localGateway()): Promise<Listing | null> {
     if (!call) {
       return null
     }
 
-    return now() - attemptedAt < maxAgeMs ? (flight ?? listing) : relist(call)
+    if (now() - attemptedAt < maxAgeMs) {
+      return flight ?? listing
+    }
+
+    // Held in a local: overlapping checks await the identity, and another may clear the record meanwhile.
+    const missing = routeMissing
+
+    if (missing) {
+      const fresh = now() - missing.at < ROUTE_MISSING_RETRY_MS
+
+      if (fresh && ((await deps.localGatewayInstance?.()) ?? null) === missing.on) {
+        return listing
+      }
+
+      if (routeMissing === missing) {
+        routeMissing = null
+      }
+    }
+
+    return relist(call)
   }
 
   const sameUrl = (a: null | string, b: string) => a !== null && deps.normalizeBaseUrl(a) === deps.normalizeBaseUrl(b)
@@ -202,7 +263,39 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   }
 
   /** Whether the coordinator should mint this URL's bearer through the local gateway. */
-  const routes = (baseUrl: string) => deps.rowIdsFor(baseUrl) !== null && deps.localGateway() !== null
+  const routes = (baseUrl: string) =>
+    deps.rowIdsFor(baseUrl) !== null && (deps.localGateway() !== null || deps.startLocalGateway !== undefined)
+
+  /** The gateway a pass for a Cloud row asks: the running one, else started for that dial. */
+  const dialGateway = () => deps.localGateway() ?? deps.startLocalGateway?.() ?? null
+
+  /** The row's machine as a FRESH listing of its account names it (`POST .../refresh`: the gateway
+   *  asks the Portal now). Only a refresh that succeeded with that account current confirms
+   *  anything; a failed one, or an account whose discovery errored, is "could not confirm" (the
+   *  dial may be retried), never the cached state it would otherwise fall back to. */
+  async function confirmedFresh(call: LocalGatewayCall, ids: CloudRowIds, baseUrl: string) {
+    await flight
+
+    try {
+      const body = await call('/api/cloud/machines/refresh', {
+        method: 'POST',
+        body: { accountId: ids.accountId },
+        timeoutMs: 10_000
+      })
+      const fresh = parseListing(body, now())
+
+      if (fresh.accounts.get(ids.accountId)?.current) {
+        listing = fresh
+        attemptedAt = now()
+
+        return listedAt(fresh, ids, baseUrl)
+      }
+    } catch (error) {
+      deps.log?.(`[cloud] machine refresh failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+
+    throw cloudDiscoveryUnavailableError()
+  }
 
   /** The exchange audience: the row's machine id, once its account's listing confirms it. */
   async function confirmedMachineId(baseUrl: string): Promise<null | string> {
@@ -212,11 +305,19 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
       return null
     }
 
-    let machine = listedAt(await currentListing(), ids, baseUrl)
+    const call = dialGateway()
+    let machine = listedAt(await currentListing(LISTING_MAX_AGE_MS, call), ids, baseUrl)
 
     // Saved from a listing newer than ours (a machine just created): re-list once, sooner.
     if (!machine) {
-      machine = listedAt(await currentListing(CONFIRM_RELIST_MS), ids, baseUrl)
+      machine = listedAt(await currentListing(CONFIRM_RELIST_MS, call), ids, baseUrl)
+    }
+
+    // Listed stopped (the user may have started it since): the gateway asks the Portal afresh before
+    // the USER is told so; its cached listing could keep saying stopped for a minute. A background
+    // dial never asks the Portal for it (it keeps the cached answer).
+    if (machine && call && !deps.background?.() && NOT_STARTABLE.has(machine.status.toUpperCase())) {
+      machine = await confirmedFresh(call, ids, baseUrl)
     }
 
     if (machine === undefined) {
@@ -225,6 +326,11 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
 
     if (machine === null) {
       throw cloudAgentAccessLostError()
+    }
+
+    // Stopped or failed is not asleep: no dial wakes it, so the user sees why at once.
+    if (NOT_STARTABLE.has(machine.status.toUpperCase())) {
+      throw cloudMachineNotRunningError(machine.status)
     }
 
     return machine.id
@@ -237,7 +343,7 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
    *  pass cache re-mints exactly that one. */
   async function mint(baseUrl: string, machineId: string, rejectedToken?: string): Promise<NativeTokenSet> {
     const ids = deps.rowIdsFor(baseUrl)
-    const call = deps.localGateway()
+    const call = dialGateway()
 
     if (!ids || ids.machineId !== machineId) {
       throw cloudAgentAccessLostError()
@@ -247,8 +353,9 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
       throw cloudDiscoveryUnavailableError()
     }
 
-    // Parked like the Webapp's dial: a login the portal refused is re-asked only by a request the
-    // user made (opening, sending, Sign in to Nous then the next click), never by background polls.
+    // Parked like the Webapp's dial: a login the portal refused is re-asked only by the user's own
+    // open (a row click, a manual reconnect, Sign in to Nous then the next click), never by boot,
+    // background polls or automatic redials.
     // Keyed by the whole binding: the same machine reassigned to another account or row is a new ask.
     const binding = JSON.stringify([ids.accountId, machineId, ids.connectionId ?? ''])
     const parked = refusedLogins.get(binding)
@@ -300,7 +407,10 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
     return !machine || !awake(machine)
   }
 
-  return { routes, confirmedMachineId, isBindingCurrent, mint, shouldDeferRoster }
+  /** A Nous sign-in succeeded: every parked refusal is stale (the next ask, background too, may mint). */
+  const forgetRefusedLogins = () => refusedLogins.clear()
+
+  return { routes, confirmedMachineId, isBindingCurrent, mint, shouldDeferRoster, forgetRefusedLogins }
 }
 
 export type GatewayCloudMachines = ReturnType<typeof createGatewayCloudMachines>

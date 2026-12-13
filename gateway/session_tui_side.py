@@ -16,6 +16,7 @@ import threading
 import uuid
 
 from gateway.session_busy_controls import authorize
+from gateway.session_contract import SUBSCRIPTION_REQUIRED
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ def _admit(connection, ref, params, prefix, required='text', optional=()):
     authorize(connection, ref, params, 'session:submit')
     # The answer rides this connection's event subscription, like a submit's reply.
     if ref.session_id not in connection.subscriptions:
-        raise AuthorityRefusal('permission_denied')
+        raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
     authority._require_admission_open()
     from gateway.session_policy import policy_for_source
     live = authority.sessions[ref.session_id]

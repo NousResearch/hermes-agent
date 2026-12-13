@@ -17,11 +17,21 @@ import {
 } from '@/lib/browser-notifications'
 import { createBrowserPreviewWatchBridge } from '@/lib/browser-preview-watch'
 import { createBrowserProfileBridge } from '@/lib/browser-profile'
-import { type BrowserSavedConnections, createBrowserSavedConnections } from '@/lib/browser-saved-connections'
+import {
+  type BrowserSavedConnections,
+  createBrowserSavedConnections,
+  relayBasePath
+} from '@/lib/browser-saved-connections'
 import { fetchMergedBrowserSessions } from '@/lib/browser-session-merge'
 import { browserFolderBasePath, createBrowserSettings } from '@/lib/browser-settings'
 import { createBrowserTerminal } from '@/lib/browser-terminal'
-import { browserApi, type BrowserBootstrap, browserBootstrap, ticketedWebsocketUrl } from '@/lib/browser-transport'
+import {
+  browserApi,
+  type BrowserBootstrap,
+  browserBootstrap,
+  forgetParkedSignIn,
+  ticketedWebsocketUrl
+} from '@/lib/browser-transport'
 import { createBrowserUiPreferences } from '@/lib/browser-ui-preferences'
 import { createBrowserUploadsBridge } from '@/lib/browser-uploads'
 import { announceWebappWindow, createBrowserWindowOpener, sessionWindowTarget } from '@/lib/browser-window'
@@ -74,6 +84,13 @@ export function installBrowserDesktopBridge(): boolean {
     ? createBrowserSavedConnections({ api, bootstrap })
     : null
 
+  // A sign-in refusal parked for a relayed connection was its old target's once it is edited or removed.
+  relays?.connections.onChanged?.(change => {
+    if (change.reason !== 'saved') {
+      forgetParkedSignIn(relayBasePath(bootstrap, change.connectionId))
+    }
+  })
+
   const bootstrapFor = (connectionId?: null | string) => relays?.bootstrapFor(connectionId) ?? bootstrap
   const activeConnectionId = () => $connection.get()?.connectionId ?? LOCAL_CONNECTION_ID
 
@@ -120,6 +137,12 @@ export function installBrowserDesktopBridge(): boolean {
     }
 
     const owner = request.connectionId || LOCAL_CONNECTION_ID
+
+    // A cold tab deep-linked to a relayed session reads REST before connections.list() runs.
+    if (relays && owner !== LOCAL_CONNECTION_ID && !relays.gateway(owner)) {
+      await relays.gateways()
+    }
+
     const response = await browserApi<T>(bootstrapFor(owner), request)
 
     return (request.method || 'GET').toUpperCase() === 'GET'
@@ -215,15 +238,24 @@ export function installBrowserDesktopBridge(): boolean {
     ...createBrowserDesktopPluginsBridge({ api, files, previews: previewWatch.bridge }),
     ...uploads,
     api: rendererApi,
-    // This renderer is built from the serving checkout, so its version is the
-    // server's, read the way native Desktop reads its runtime's.
-    getVersion: async () => ({
-      appVersion: await resolveGatewayVersion(path => api({ path, timeoutMs: 5000 })),
-      electronVersion: '',
-      hermesRoot: '',
-      nodeVersion: '',
-      platform: 'browser'
-    }),
+    // This renderer is built from the serving checkout, so the app's version is the serving host's.
+    // The backend's is the gateway the scope names (else the window's), as in native Desktop.
+    // Passive: refreshing a label never wakes a sleeping Cloud machine or asks for a sign-in.
+    getVersion: async scope => {
+      const versionOf = (connectionId: string) =>
+        resolveGatewayVersion(path => browserApi(bootstrapFor(connectionId), { passive: true, path, timeoutMs: 5000 }))
+      const backendId = scope?.connectionId || activeConnectionId()
+      const appVersion = await versionOf(LOCAL_CONNECTION_ID)
+
+      return {
+        appVersion,
+        backendVersion: backendId === LOCAL_CONNECTION_ID ? appVersion : await versionOf(backendId),
+        electronVersion: '',
+        hermesRoot: '',
+        nodeVersion: '',
+        platform: 'browser'
+      }
+    },
     findInPage: async (query: string) => {
       const find = (window as Window & { find?: (value: string) => boolean }).find
 
@@ -332,7 +364,8 @@ export function installBrowserDesktopBridge(): boolean {
       bootstrap: activeBootstrap,
       bootstrapFor: relays ? bootstrapFor : undefined,
       currentProfile,
-      openWindow
+      openWindow,
+      relays
     }),
     uiPreferences: createBrowserUiPreferences(api),
     zoom: createBrowserZoom(bootstrap.basePath)

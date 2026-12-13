@@ -12,6 +12,7 @@ import {
   browserApi,
   BrowserApiError,
   type BrowserBootstrap,
+  CloudSignInRequiredError,
   isMachineAsleep,
   websocketUrl
 } from '@/lib/browser-transport'
@@ -383,8 +384,10 @@ export function createBrowserSavedConnections({
         `${row?.label ?? connectionId} did not answer`
       )
     } catch (error) {
-      // A sleeping Cloud machine's refusal stays typed: the roster lists it connect-on-demand.
-      const detail = isMachineAsleep(error) ? null : relayRefusalDetail(error)
+      // Sleeping and sign-in-refused Cloud machines stay typed: the roster keeps their agents listed
+      // instead of dropping them into unreachable 5s retry loops.
+      const detail =
+        isMachineAsleep(error) || error instanceof CloudSignInRequiredError ? null : relayRefusalDetail(error)
 
       if (detail) {
         throw new Error(detail, { cause: error })

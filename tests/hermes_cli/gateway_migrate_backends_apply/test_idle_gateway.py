@@ -262,3 +262,151 @@ def test_the_host_reads_the_gateways_work_live_and_only_from_that_process(home, 
     stray = SystemHost(home).stray_gateway(_ME)
 
     assert (stray["chats"], stray["kinds"]) == expected
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "force-interrupt"])
+def test_a_gateway_run_by_a_custom_system_unit_needs_manual_steps_never_force_interrupt(home, capsys, force):
+    """#160209: a custom system unit (``hermes@agent.service``) runs the gateway as its MainPID and the old
+    dashboard in its cgroup. The move must name the unit and refuse, even with --force-interrupt, never offer to
+    stop the gateway and replace it with a user service."""
+    host = _host(home, idle_exit=False, system_unit="hermes@agent.service")
+    before = _config_files(home)
+
+    code, out = _plan(host, capsys, force_interrupt=force)
+    (blocker,) = out["plan"]["blockers"]
+    assert code == engine.EXIT_BLOCKED and out["plan"]["forceable_blockers"] == [] and out["plan"]["takes_over"] == []
+    assert "systemd system unit hermes@agent.service" in blocker and "--force-interrupt" not in blocker
+    assert "sudo systemctl restart hermes@agent.service" in blocker
+
+    assert engine.cmd_apply(host, _args(force_interrupt=force)) == engine.EXIT_BLOCKED
+    _nothing_applied(host, home, before)
+    assert host.stray_pid == _GW
+
+
+@pytest.mark.parametrize("when", ["before-old-stop", "after-old-stop"])
+def test_a_system_gateway_that_starts_after_the_check_is_never_stopped_even_with_force(home, when):
+    """#160209 review: consent covers gateways this command may stop, never a system unit's own."""
+    host = _host(home, idle_exit=False, system_unit="hermes@agent.service")
+    host.stray_pid = None
+    hook = "install_gateway" if when == "before-old-stop" else "old_stop"
+    real = getattr(host, hook)
+
+    def then_appear(*a):
+        real(*a)
+        host.stray_pid = _GW
+    setattr(host, hook, then_appear)
+
+    assert engine.cmd_apply(host, _args(force_interrupt=True)) == engine.EXIT_ROLLED_BACK
+
+    assert "stop_stray_gateway" not in host.calls and host.stray_pid == _GW
+    assert ("old_stop" in host.calls) is (when == "after-old-stop")
+    assert "systemd system unit hermes@agent.service" in engine.status_payload(host)["message"]
+
+
+def test_a_gateway_that_starts_after_the_last_check_is_never_stopped_even_with_force(home, monkeypatch):
+    """#160209 review: the final stop's check sees no gateway; one started right after it is left alone."""
+    host = _host(home, idle_exit=False, system_unit="hermes@agent.service")
+    host.stray_pid = None
+    real_stop = engine._stop_stray_gateway
+
+    def a_gateway_starts_right_after_the_check(run, *, consent):
+        real_state = host.gateway_state
+
+        def state_then_start():
+            gs = real_state()
+            host.gateway_state, host.stray_pid = real_state, _GW
+            return gs
+        host.gateway_state = state_then_start
+        return real_stop(run, consent=consent)
+    monkeypatch.setattr(engine, "_stop_stray_gateway", a_gateway_starts_right_after_the_check)
+
+    engine.cmd_apply(host, _args(force_interrupt=True))
+
+    assert "stop_stray_gateway" not in host.calls and host.stray_pid == _GW
+
+
+@pytest.mark.parametrize(("now", "owner"), [(_ME + 1, None), (_ME, ("hermes@agent.service", "system"))],
+                         ids=["replaced", "system-unit"])
+def test_the_host_stops_only_the_gateway_it_checked(home, monkeypatch, now, owner):
+    from hermes_cli import gateway as gw
+    from hermes_cli import main_dashboard
+    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    monkeypatch.setattr(SystemHost, "gateway_state", lambda self: {"running_pid": now, "active": False})
+    monkeypatch.setattr(main_dashboard, "_systemd_owner_for_pid", lambda pid: owner)
+    monkeypatch.setattr(gw, "stop_profile_gateway", lambda: pytest.fail("stopped a gateway that was not checked"))
+
+    with pytest.raises(RuntimeError, match="changed since the check"):
+        SystemHost(home).stop_stray_gateway(_ME)
+
+
+def test_the_host_never_signals_a_gateway_that_replaced_the_checked_one(home, monkeypatch):
+    """#160209 review: the checked pid passes the host's guard, then a replacement owns the PID file."""
+    from hermes_cli import gateway as gw
+    from hermes_cli import main_dashboard
+    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    signalled, swept, now = [], [], iter([_ME + 1])
+    monkeypatch.setattr(SystemHost, "gateway_state", lambda self: {"running_pid": _ME, "active": False})
+    monkeypatch.setattr(SystemHost, "gateway_pid", lambda self: next(now, None))
+    monkeypatch.setattr(SystemHost, "sleep", lambda self, seconds: None)
+    monkeypatch.setattr(main_dashboard, "_systemd_owner_for_pid", lambda pid: None)
+    monkeypatch.setattr(gw, "_owned_gateway_pid", lambda: _ME + 1)  # the replacement
+    monkeypatch.setattr(gw, "is_windows", lambda: False)
+    monkeypatch.setattr(gw, "_mark_planned_stop", lambda pid: signalled.append(("planned-stop", pid)))
+    monkeypatch.setattr(gw.os, "kill", lambda pid, sig: signalled.append((pid, sig)))
+    monkeypatch.setattr(gw, "_reap_unsupervised_gateway_orphans", lambda **kw: swept.append(kw))
+
+    try:
+        SystemHost(home).stop_stray_gateway(_ME)
+        error = ""
+    except RuntimeError as exc:
+        error = str(exc)
+
+    assert signalled == [] and swept == []
+    assert "changed since the check" in error
+
+
+def test_a_hybrid_cgroup_host_restarts_a_user_unit_through_its_own_manager(monkeypatch):
+    """#160209 review: ``0::/`` beside a v1 ``name=systemd`` user-unit path is not an unknown scope."""
+    from types import SimpleNamespace
+
+    from hermes_cli import main_dashboard
+    unit = "hermes-dashboard.service"
+    path = f"/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}"
+    calls = []
+    monkeypatch.setattr(main_dashboard, "_pid_cgroup_text", lambda pid: f"0::/\n1:name=systemd:{path}\n")
+    monkeypatch.setattr(main_dashboard, "_run_probe",
+                        lambda cmd, timeout: calls.append(cmd) or SimpleNamespace(returncode=0, stdout=str(_ME)))
+
+    assert main_dashboard._try_restart_systemd_service(main_dashboard._get_systemd_service_for_pid(_ME),
+                                                       main_dashboard._get_pid_cgroup_path(_ME))
+    assert calls[-1] == ["systemctl", "--user", "restart", unit]
+
+
+@pytest.mark.parametrize(("cgroup", "manager"), [
+    ("1:name=systemd:/system.slice/hermes@agent.service\n", "system"),  # cgroup v1
+    ("0::/workload.slice/hermes@agent.service\n", "system"),  # v2, a custom Slice=
+    ("0::/workload.slice/hermes@agent.service\n", "user"),
+], ids=["v1-name-systemd", "custom-slice-system", "custom-slice-user"])
+def test_the_ownership_probe_keeps_the_manager_whose_main_pid_matched(home, monkeypatch, cgroup, manager):
+    from types import SimpleNamespace
+
+    from hermes_cli import main_dashboard
+    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    monkeypatch.setattr(main_dashboard, "_pid_cgroup_text", lambda pid: cgroup if pid == _ME else "")
+    monkeypatch.setattr(main_dashboard, "_run_probe", lambda cmd, timeout: SimpleNamespace(
+        returncode=0, stdout=str(_ME) if ("--user" in cmd) is (manager == "user") else "0"))
+    monkeypatch.setattr(SystemHost, "_stray_work", lambda self, pid: (0, []))
+
+    assert main_dashboard._systemd_owner_for_pid(_ME) == ("hermes@agent.service", manager)
+    assert SystemHost(home).stray_gateway(_ME)["system_unit"] == ("hermes@agent.service" if manager == "system" else None)
+
+
+def test_the_host_names_the_system_unit_whose_main_pid_the_gateway_is(home, monkeypatch):
+    from hermes_cli import main_dashboard
+    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    owners = {_ME: ("hermes@agent.service", "system"), _ME + 1: ("hermes-gateway.service", "user")}
+    monkeypatch.setattr(main_dashboard, "_systemd_owner_for_pid", owners.get)
+    monkeypatch.setattr(SystemHost, "_stray_work", lambda self, pid: (0, []))
+
+    assert SystemHost(home).stray_gateway(_ME)["system_unit"] == "hermes@agent.service"
+    assert SystemHost(home).stray_gateway(_ME + 1)["system_unit"] is None

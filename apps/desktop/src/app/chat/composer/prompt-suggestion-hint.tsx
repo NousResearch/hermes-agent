@@ -53,7 +53,24 @@ export function PromptSuggestionHint({ editorRef, suggestion }: PromptSuggestion
   useLayoutEffect(() => {
     const editor = editorRef.current
 
-    setPlacement(editor && text ? placeHint(editor, text) : null)
+    if (!editor || !text) {
+      setPlacement(null)
+      return
+    }
+
+    const measure = () => setPlacement(placeHint(editor, text))
+
+    measure()
+
+    if (typeof ResizeObserver === 'undefined') {
+      return
+    }
+
+    const observer = new ResizeObserver(measure)
+
+    observer.observe(editor)
+
+    return () => observer.disconnect()
   }, [editorRef, text])
 
   if (!text) {
@@ -77,7 +94,6 @@ export function PromptSuggestionHint({ editorRef, suggestion }: PromptSuggestion
         top: placement?.top ?? 0
       }}
       tabIndex={-1}
-      title={t.composer.useSuggestion}
       type="button"
     >
       <Kbd size="sm" variant="ghost">

@@ -127,12 +127,19 @@ def _score_offer(state: _Backoff, messages: list[dict[str, Any]]) -> None:
         state.misses += 1
 
 
+def _ineligible_turn(agent: Any) -> bool:
+    """True when this turn has no interactive composer waiting on it."""
+    from agent.side_question_lease import is_unattended_turn
+    from gateway.session_finite import is_finite_turn
+
+    return (is_unattended_turn(agent) or is_finite_turn()
+            or getattr(agent, "platform", None) not in _COMPOSER_PLATFORMS)
+
+
 def score_previous_offer(agent: Any, messages: list[dict[str, Any]]) -> None:
     """Settle any published suggestion from the prior turn against this turn's user message, even
     when this turn ends interrupted or empty (so the offer is never scored against a later turn)."""
-    from agent.side_question_lease import is_unattended_turn
-
-    if is_unattended_turn(agent) or getattr(agent, "platform", None) not in _COMPOSER_PLATFORMS:
+    if _ineligible_turn(agent):
         return
     state = getattr(agent, _BACKOFF_ATTR, None)
     if state is not None and state.offered is not None:
@@ -159,11 +166,10 @@ def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str,
     """On the turn thread, after a text reply: keep this turn's request inputs for the owner's
     idle prediction, or clear the previous turn's when this one does not qualify. Pass an existing
     ``SideQuestionCapture`` when the turn already built one, to avoid copying the transcript twice."""
-    from agent.side_question_lease import is_unattended_turn
     from agent.side_question_request import capture_turn
 
     setattr(agent, _ATTR, None)
-    if is_unattended_turn(agent) or getattr(agent, "platform", None) not in _COMPOSER_PLATFORMS:
+    if _ineligible_turn(agent):
         return
     state = _backoff(agent)
     _score_offer(state, messages)

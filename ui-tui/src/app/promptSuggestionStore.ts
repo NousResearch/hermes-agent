@@ -69,9 +69,10 @@ export function handlePromptSuggestionKey(
   key: Key,
   suggestion: null | string | undefined,
   menuOpen: boolean,
-  setInput: (text: string) => void
+  setInput: (text: string) => void,
+  liveDraft = ''
 ): boolean {
-  if (!suggestion) {
+  if (!suggestion || liveDraft.length > 0) {
     return false
   }
 

@@ -1686,3 +1686,44 @@ def test_agent_fs_path_leaves_host_paths_to_fs_path(monkeypatch, tmp_path):
     assert web_server_files._agent_fs_path("note.txt", cwd=str(tmp_path)) == target.resolve()
     assert web_server_files._agent_container_path("//server/share/x") is None
     assert web_server_files._agent_container_path("C:/data/x") is None
+
+
+@pytest.mark.platforms("posix")
+def test_fs_path_maps_a_windows_host_path_when_the_gateway_runs_in_wsl(monkeypatch):
+    """The desktop on Windows against a WSL gateway sends its own drive/UNC paths.
+
+    ``electron/wsl-path-bridge.ts`` documents that the reverse direction (the path
+    the backend receives) is the gateway's job via ``translate_cwd_for_wsl_backend``,
+    but only the session cwd went through it, so previewing an existing file over
+    ``/api/fs/stat`` was answered as missing.
+    """
+    import hermes_constants
+
+    from hermes_cli.web_server_files import _windows_host_path_for_backend
+
+    monkeypatch.setattr(hermes_constants, "is_wsl", lambda: True)
+
+    assert _windows_host_path_for_backend("C:\\Users\\example\\notes.md") == "/mnt/c/Users/example/notes.md"
+    assert _windows_host_path_for_backend("C:/Users/example/notes.md") == "/mnt/c/Users/example/notes.md"
+    # A ``file:///C:/…`` URL decodes back to a drive path behind a leading slash.
+    assert _windows_host_path_for_backend("/C:/Users/example/notes.md") == "/mnt/c/Users/example/notes.md"
+    assert _windows_host_path_for_backend("//wsl.localhost/Ubuntu/home/example/notes.md") == "/home/example/notes.md"
+
+    for unchanged in (
+        "/mnt/c/Users/example/notes.md",
+        "/c/Users/example/notes.md",
+        "/cygdrive/c/Users/example/notes.md",
+        "/home/example/notes.md",
+    ):
+        assert _windows_host_path_for_backend(unchanged) == unchanged
+
+
+@pytest.mark.platforms("posix")
+def test_fs_path_leaves_windows_host_paths_alone_when_not_on_wsl(monkeypatch):
+    import hermes_constants
+
+    from hermes_cli.web_server_files import _windows_host_path_for_backend
+
+    monkeypatch.setattr(hermes_constants, "is_wsl", lambda: False)
+
+    assert _windows_host_path_for_backend("C:\\Users\\example\\notes.md") == "C:\\Users\\example\\notes.md"

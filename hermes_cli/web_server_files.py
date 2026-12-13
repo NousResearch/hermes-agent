@@ -74,6 +74,27 @@ def _file_url_path(url: str) -> str:
     return urllib.request.url2pathname(uri_path)
 
 
+def _windows_host_path_for_backend(raw: str) -> str:
+    """Map a Windows host path (``C:\\…``, ``C:/…``, ``\\\\wsl.localhost\\<distro>\\…``) to POSIX.
+
+    The desktop UI can run on Windows against a gateway inside WSL (remote mode), where it
+    sends its own drive-letter paths — and its own ``file:`` URLs decode back to them. The
+    backend lives in WSL, so without this an existing file stats as missing (404). No-op
+    off WSL and for paths already POSIX.
+    """
+    if os.name == "nt" or not raw:
+        return raw
+    from hermes_constants import is_wsl, translate_cwd_for_wsl_backend
+
+    if not is_wsl():
+        return raw
+    # ``file:///C:/…`` decodes to ``/C:/…``; the leading slash is the URL's, not the path's.
+    drive_after_slash = re.match(r"^/([A-Za-z]:[\\/])", raw)
+    if drive_after_slash:
+        raw = raw[1:]
+    return translate_cwd_for_wsl_backend(raw)
+
+
 def _fs_path(raw_path: str, *, cwd: str | None = None, decode_fallback: bool = True) -> Path:
     raw = str(raw_path or "").strip()
     if not raw:
@@ -81,9 +102,11 @@ def _fs_path(raw_path: str, *, cwd: str | None = None, decode_fallback: bool = T
     if "\0" in raw:
         raise HTTPException(status_code=400, detail="Invalid path")
     try:
+        raw = _windows_host_path_for_backend(raw)
         from_url = raw.lower().startswith("file:")
         if from_url:
             raw = _file_url_path(raw)
+            raw = _windows_host_path_for_backend(raw)
         elif os.name == "nt":
             # MEDIA links can reuse Git Bash paths; native Path would read /c/ as C:\c\.
             from terminal_backends.local import _msys_to_windows_path

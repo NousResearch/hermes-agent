@@ -499,6 +499,7 @@ class _LifecycleScanBudget:
         "failed_reads",
         "lines_remaining",
         "paths_remaining",
+        "read_texts",
         "refusal",
         "remote_reads_remaining",
         "scanned_bodies",
@@ -515,6 +516,8 @@ class _LifecycleScanBudget:
         self.failed_reads = 0
         self.refusal: Optional[str] = None
         self.scanned_bodies: set[str] = set()
+        # Text of each path the walk read, for a stronger re-check of the same path (see the walk).
+        self.read_texts: dict[Path, str] = {}
 
     def charge_text(self, text: str, *, written_body: bool = False) -> bool:
         """Charge *text* before tokenization; False when it does not fit. A *written_body* is a
@@ -1125,8 +1128,10 @@ def _iter_option_values(segment: list[str], start: int, option: str) -> Iterator
             yield token[len(prefix):]
 
 
-def _references_at(segment: list[str], index: int, cwd: Optional[str]) -> Iterator[Path]:
-    """Yield the scripts the token at *index* executes, if any."""
+def _references_at(segment: list[str], index: int, cwd: Optional[str]) -> Iterator[tuple[Path, bool]]:
+    """Yield ``(script, by_shell)`` for the scripts the token at *index* executes, if any.
+    *by_shell* is True when a shell (``bash X``, ``source X``) runs the file, which ignores its
+    shebang."""
     if index >= len(segment):
         return
     executable = segment[index]
@@ -1134,7 +1139,7 @@ def _references_at(segment: list[str], index: int, cwd: Optional[str]) -> Iterat
 
     if executable_name in {".", "source"}:
         if len(segment) > index + 1:
-            yield from _resolved_or_nothing(segment[index + 1], cwd)
+            yield from ((path, True) for path in _resolved_or_nothing(segment[index + 1], cwd))
         return
 
     if executable_name in _SHELL_EXECUTABLES:
@@ -1155,16 +1160,16 @@ def _references_at(segment: list[str], index: int, cwd: Optional[str]) -> Iterat
                 continue
             break
         if arg_index < len(arguments) and arguments[arg_index] not in _SHELL_COMMAND_FLAGS:
-            yield from _resolved_or_nothing(arguments[arg_index], cwd)
+            yield from ((path, True) for path in _resolved_or_nothing(arguments[arg_index], cwd))
         return
 
     # A bare "/" is pathlib's division operator in Python sources, not an executable; resolving it
     # hits the filesystem root and fails the regular-file check, hard-blocking innocent .py scripts.
     if executable.strip("/") and ("/" in executable or executable.endswith((".sh", ".bash", ".zsh"))):
-        yield from _resolved_or_nothing(executable, cwd)
+        yield from ((path, False) for path in _resolved_or_nothing(executable, cwd))
 
 
-def _iter_referenced_shell_scripts(command: str, *, cwd: Optional[str] = None) -> Iterator[Path]:
+def _iter_referenced_shell_scripts(command: str, *, cwd: Optional[str] = None) -> Iterator[tuple[Path, bool]]:
     """Yield scripts executed directly or through a POSIX shell. Each segment is read at the
     original token AND at the peeled wrapper target — additive on purpose: peeling must never REMOVE
     a reference (a local ``./timeout`` is a script, not the coreutils wrapper)."""
@@ -1272,14 +1277,30 @@ def _collect_heredoc_written_scripts(
     return written
 
 
-def _walk_candidates(command: str, walk_command: str, cwd: Optional[str], executed: bool) -> list[tuple[Path, bool]]:
+def _walk_candidates(
+    command: str, walk_command: str, cwd: Optional[str], executed: bool,
+) -> list[tuple[Path, bool, bool]]:
     """Referenced-script candidates: executed-view paths first, then paths only mentioned in masked
     bodies. A heredoc body written to a candidate path is that script's text (see the walk); a body
     that is only written stays documentation (#88336)."""
-    candidates = [(path, executed) for path in _iter_referenced_shell_scripts(walk_command, cwd=cwd)]
+    candidates = [(path, executed, by_shell) for path, by_shell in _iter_referenced_shell_scripts(walk_command, cwd=cwd)]
     if walk_command != command:
-        candidates += [(path, False) for path in _iter_referenced_shell_scripts(command, cwd=cwd)]
+        candidates += [(path, False, by_shell) for path, by_shell in _iter_referenced_shell_scripts(command, cwd=cwd)]
     return candidates
+
+
+# How thoroughly a path has been checked: a later reference needing a stronger check rescans it, so
+# a mention (or an interpreter-semantics run) never stands in for a shell execution of the file.
+_CHECKED_AS_MENTION, _CHECKED_AS_INTERPRETER, _CHECKED_AS_SHELL = 0, 1, 2
+
+
+def _claim_visit(visited: dict[Path, int], resolved: Path, executed: bool, by_shell: bool) -> bool:
+    """Record a check of *resolved*; False when an equal or stronger check already covered it."""
+    need = _CHECKED_AS_SHELL if executed and by_shell else int(executed)
+    if visited.get(resolved, -1) >= need:
+        return False
+    visited[resolved] = need
+    return True
 
 
 # --- referenced-script reading ----------------------------------------------------------------
@@ -1410,6 +1431,46 @@ def _read_script_for_scanning(script_path: str) -> tuple[str, Optional[str]]:
     return script_text or "", None
 
 
+def _read_walk_candidate(
+    script_path: Path, candidate_executed: bool, budget: _LifecycleScanBudget,
+    read_remote_script: Optional[_ReadRemoteScriptFn], depth: int,
+) -> tuple[Optional[str], Optional[bool]]:
+    """``(text, stop)`` for one walk candidate. *stop* None: use *text* (None = nothing to scan);
+    True/False: the walk's verdict on a refusal or exhausted budget (False ends the mention walk)."""
+    if not budget.charge_path():
+        if candidate_executed:
+            return None, _budget_exhausted(budget, "paths", depth)
+        return None, False
+    # Never read more than the walk can still afford to tokenize; a file larger than the
+    # remainder fails closed exactly like an oversized one.
+    failed_before = budget.failed_reads
+    script_text, unsafe, reason = _read_referenced_script_checked(
+        script_path, max_bytes=budget.bytes_remaining, budget=budget)
+    if unsafe:
+        if _unsafe_read_refuses(budget, failed_before, candidate_executed):
+            return None, _refuse_unreadable(budget, script_path, reason or f"`{script_path}` could not be read")
+        return None, None
+    if script_text is None and read_remote_script is not None:
+        # Local path missing; the remote backend's output crosses the same trust boundary as a
+        # local read — sanitize identically (binary skip + size fail-closed).
+        if not budget.charge_remote_read():
+            if candidate_executed:
+                return None, _budget_exhausted(budget, "remote reads", depth)
+            return None, False
+        script_text, unsafe = _sanitize_remote_script_text(
+            read_remote_script(str(script_path)), max_bytes=budget.bytes_remaining
+        )
+        if unsafe:
+            if candidate_executed:
+                return None, _refuse_unreadable(
+                    budget, script_path,
+                    f"`{script_path}` read from the backend exceeds the scan cap "
+                    f"({_MAX_REFERENCED_SCRIPT_BYTES} bytes) or the remaining walk budget",
+                )
+            return None, None
+    return script_text, None
+
+
 # --- recursive walk ---------------------------------------------------------------------------
 
 def _unsafe_read_refuses(budget: _LifecycleScanBudget, failed_before: int, executed: bool) -> bool:
@@ -1436,7 +1497,7 @@ def _scan_written_bodies(
 
 
 def _contains_unsafe_gateway_action(
-    command: str, *, cwd: Optional[str], depth: int, visited: set[Path], budget: _LifecycleScanBudget,
+    command: str, *, cwd: Optional[str], depth: int, visited: dict[Path, int], budget: _LifecycleScanBudget,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None, executed: bool = True,
     written: Optional[dict[Path, list[str]]] = None, charge: bool = True,
     gateway_pid: Optional[int] = None, refs_executed: bool = True,
@@ -1494,7 +1555,9 @@ def _contains_unsafe_gateway_action(
     # `/x/restart.sh` to os.system() executes it. Only the fail-closed verdicts (cloud placeholder,
     # oversized/binary, budget) stay restricted to the executed view — a mere data mention must not
     # trip them. Executed candidates come first so a mention never starves a real script's budget.
-    for script_path, candidate_executed in _walk_candidates(command, walk_command, cwd, executed and refs_executed):
+    for script_path, candidate_executed, by_shell in _walk_candidates(
+        command, walk_command, cwd, executed and refs_executed,
+    ):
         if _scan_written_bodies(written.pop(_resolve_lenient(script_path), []), recurse, cwd, candidate_executed):
             return True
         # Do not touch a FileProvider path even to discover whether the file is hydrated.
@@ -1504,48 +1567,32 @@ def _contains_unsafe_gateway_action(
                     budget, script_path, f"`{script_path}` {_READER_REASONS[script_reader.REASON_CLOUD]}")
             continue
         resolved = _resolve_lenient(script_path)
-        if resolved in visited:
+        if not _claim_visit(visited, resolved, candidate_executed, by_shell):
             continue
-        if not budget.charge_path():
-            if candidate_executed:
-                return _budget_exhausted(budget, "paths", depth)
-            break  # remaining candidates are all mentions
-        visited.add(resolved)
-        # Never read more than the walk can still afford to tokenize; a file larger than the
-        # remainder fails closed exactly like an oversized one.
-        failed_before = budget.failed_reads
-        script_text, unsafe, reason = _read_referenced_script_checked(
-            script_path, max_bytes=budget.bytes_remaining, budget=budget)
-        if unsafe:
-            if _unsafe_read_refuses(budget, failed_before, candidate_executed):
-                return _refuse_unreadable(budget, script_path, reason or f"`{script_path}` could not be read")
-            continue
-        if script_text is None and read_remote_script is not None:
-            # Local path missing; the remote backend's output crosses the same trust boundary as a
-            # local read — sanitize identically (binary skip + size fail-closed).
-            if not budget.charge_remote_read():
-                if candidate_executed:
-                    return _budget_exhausted(budget, "remote reads", depth)
-                break
-            script_text, unsafe = _sanitize_remote_script_text(
-                read_remote_script(str(script_path)), max_bytes=budget.bytes_remaining
-            )
-            if unsafe:
-                if candidate_executed:
-                    return _refuse_unreadable(
-                        budget, script_path,
-                        f"`{script_path}` read from the backend exceeds the scan cap "
-                        f"({_MAX_REFERENCED_SCRIPT_BYTES} bytes) or the remaining walk budget",
-                    )
+        # A stronger re-check of a file a mention already read re-walks that text: no second read,
+        # and its first re-scan is free like a written body (so the walk budget is not spent twice).
+        script_text = budget.read_texts.get(resolved)
+        rescan = script_text is not None
+        if not rescan:
+            script_text, stop = _read_walk_candidate(
+                script_path, candidate_executed, budget, read_remote_script, depth)
+            if stop is not None:
+                if stop:
+                    return True
+                break  # remaining candidates are all mentions
+            if not script_text:
                 continue
-        if not script_text:
-            continue
+            budget.read_texts[resolved] = script_text
         # Relative references inside a script resolve against that script's directory, not the cwd.
         # Only a shell script's own command words are executions; inside an interpreter script every
         # path is a mention (read and scanned, never a fail-closed verdict on its own). The script
-        # itself stays executed: its own text keeps the executed budget, depth and PID verdicts.
+        # itself stays executed: its own text keeps the executed budget, depth and PID verdicts. A
+        # shell launcher (`bash X`, `source X`) ignores the shebang, so X is shell text then.
+        as_shell = by_shell or _interpreter_is_shell(script_text)
+        if candidate_executed and as_shell:
+            visited[resolved] = _CHECKED_AS_SHELL
         if recurse(script_text, _resolve_script_directory(str(resolved)) or cwd, candidate_executed,
-                   refs_executed=_interpreter_is_shell(script_text)):
+                   charge=not rescan, refs_executed=as_shell):
             return True
     return False
 
@@ -1572,7 +1619,7 @@ def scan_gateway_lifecycle(
     budget = _LifecycleScanBudget()
     try:
         unsafe = _contains_unsafe_gateway_action(
-            command, cwd=cwd, depth=0, visited=set(), budget=budget,
+            command, cwd=cwd, depth=0, visited={}, budget=budget,
             read_remote_script=read_remote_script, gateway_pid=gateway_pid,
         )
         return unsafe, budget.refusal if unsafe else None

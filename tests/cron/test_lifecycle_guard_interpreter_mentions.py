@@ -90,6 +90,18 @@ def test_bundled_node_cli_importing_an_oversized_chunk_is_allowed(tmp_path):
     assert scan_gateway_lifecycle("node_modules/.bin/cli --help", cwd=str(tmp_path))[0] is True
 
 
+def test_a_mention_never_stands_in_for_a_later_shell_execution(tmp_path):
+    # Mentioned first by an interpreter script, then run for real: the run is still checked. And a
+    # shell launcher ignores the shebang, so a python-shebang file run by bash is shell text.
+    _oversized(tmp_path / "big.sh")
+    _script(tmp_path / "report.py", 'open("./big.sh").read()\n')
+    _script(tmp_path / "wrapper", "./big.sh\n")
+    for command in ("./report.py; bash ./big.sh", "./report.py && ./big.sh", "bash ./wrapper", ". ./wrapper"):
+        unsafe, refusal = scan_gateway_lifecycle(command, cwd=str(tmp_path))
+        assert unsafe is True and refusal, command
+    assert scan_gateway_lifecycle("./report.py; ./wrapper", cwd=str(tmp_path)) == (False, None)
+
+
 def test_unknown_or_env_wrapped_shell_shebangs_stay_shell(tmp_path):
     big = _oversized(tmp_path / "big.sh")
     for shebang in ("#!/usr/bin/env -u NODE bash", "#!/opt/tool/runner", "#!/usr/bin/env -S"):

@@ -17,10 +17,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
-def run(py, site, root, db, n, cpu, home):
+def run(py, site, root, db, n, cpu, home, route):
     env = dict(os.environ, PYTHONPATH=f"{root}:{site}" if site else str(root), HOME=home, HERMES_HOME=home)
+    if route:
+        env["HERMES_HOME"] = str(Path(db).resolve().parent)
     cmd = (["taskset", "-c", str(cpu)] if cpu is not None else []) + [
-        py, str(HERE / "worker.py"), db, str(n)]
+        py, str(HERE / "worker.py"), db, str(n), route]
     out = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8", check=True,
                          stdin=subprocess.DEVNULL, timeout=180)
     return json.loads(out.stdout.strip().splitlines()[-1])
@@ -37,11 +39,12 @@ def main():
     ap.add_argument("--site", default="")
     ap.add_argument("--cpu", type=int, default=None)
     ap.add_argument("--home", required=True)
+    ap.add_argument("--route", choices=("recent", "created"), default="", help="Use FastAPI with a fixture state.db")
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
     rng = random.Random(a.seed)
-    result = {"cases": [], "summary": {}}
+    result = {"workload": a.route or "composite", "cases": [], "summary": {}}
     for spec in a.db:
         name, path = spec.split("=", 1)
         pairs = []
@@ -49,7 +52,7 @@ def main():
             order = rng.choice(["AB", "BA"])
             got = {}
             for arm in order:
-                got[arm] = run(a.python, a.site, a.base if arm == "A" else a.cand, path, a.requests, a.cpu, a.home)
+                got[arm] = run(a.python, a.site, a.base if arm == "A" else a.cand, path, a.requests, a.cpu, a.home, a.route)
             a_ms = statistics.median(got["A"]["durations_ms"])
             b_ms = statistics.median(got["B"]["durations_ms"])
             parity = got["A"]["digest"] == got["B"]["digest"]

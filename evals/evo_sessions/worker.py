@@ -25,17 +25,44 @@ def request(db: Path):
     return {"recent": rows, "created": created, "total": total, "by_source": by_source}
 
 
+def route_reader(db: Path, order: str):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from hermes_cli.web_routers.sessions import _session_db_path_for_profile, list_router
+
+    if not db.is_file() or _session_db_path_for_profile(None).resolve() != db.resolve():
+        raise ValueError("Expected the isolated fixture state.db")
+    app = FastAPI()
+    app.include_router(list_router)
+    client = TestClient(app)
+    url = f"/api/sessions?limit=40&order={order}&exclude_sources=cron"
+
+    def read():
+        response = client.get(url)
+        response.raise_for_status()
+        return response.content
+
+    return read
+
+
 def main():
     db, n = Path(sys.argv[1]), int(sys.argv[2])
-    out = request(db)  # warm imports + page cache
+    order = sys.argv[3] if len(sys.argv) > 3 else ""
+    read = route_reader(db, order) if order else lambda: request(db)
+    out = read()  # warm imports + page cache
     durs = []
     digest = hashlib.sha256()
     for _ in range(n):
         t = time.perf_counter()
-        out = request(db)
+        out = read()
         durs.append((time.perf_counter() - t) * 1000)
+        if order:
+            out = json.loads(out)
+            if out["storage"] or not out["sessions"]:
+                raise ValueError("unreadable or empty fixture")
         digest.update(json.dumps(out, sort_keys=True, default=str).encode())
-    print(json.dumps({"durations_ms": durs, "digest": digest.hexdigest(), "rows": len(out["recent"]), "total": out["total"]}))
+    rows = out["sessions" if order else "recent"]
+    print(json.dumps({"durations_ms": durs, "digest": digest.hexdigest(), "rows": len(rows), "total": out["total"]}))
 
 
 if __name__ == "__main__":

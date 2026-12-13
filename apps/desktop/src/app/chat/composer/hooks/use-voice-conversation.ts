@@ -481,27 +481,32 @@ export function useVoiceConversation({
       conversation: Conversation,
       live: () => boolean
     ): Promise<null | string> => {
-      let transcript = take ? await take.finish() : null
+      try {
+        let transcript = take ? await take.finish() : null
 
-      if (transcript === null) {
-        // Readiness first: let the listening-start warm-up settle before
-        // handing the clip to transcription (#105955) — a cold model load
-        // must not run inside the transcription request's decode budget.
-        // syncSttLease never rejects.
-        await conversation.warmup
+        if (transcript === null) {
+          // Readiness first: let the listening-start warm-up settle before
+          // handing the clip to transcription (#105955) — a cold model load
+          // must not run inside the transcription request's decode budget.
+          // syncSttLease never rejects.
+          await conversation.warmup
 
-        if (!live() || !onTranscribeAudio) {
-          return null
+          if (!live() || !onTranscribeAudio) {
+            return null
+          }
+
+          transcript = await onTranscribeAudio(audio, conversation.owner)
         }
 
-        transcript = await onTranscribeAudio(audio, conversation.owner)
+        timing.mark('stt_final')
+
+        return live() ? transcript.trim() : null
+      } finally {
+        // The live words stay on screen until the final transcript replaces them (display only).
+        listener.liveTranscript.set('')
       }
-
-      timing.mark('stt_final')
-
-      return live() ? transcript.trim() : null
     },
-    [onTranscribeAudio, timing]
+    [listener, onTranscribeAudio, timing]
   )
 
   /** A take with nothing to submit: a pending stop phrase had no follow-up
@@ -1736,5 +1741,17 @@ export function useVoiceConversation({
     wasEnabledRef.current = enabled
   }, [enabled, end, start])
 
-  return { end, levelStore, liveTranscript: listener.liveTranscript, muted, start, status, stopTurn, toggleMute }
+  return {
+    end,
+    levelStore,
+    liveTranscript: listener.liveTranscript,
+    // The call strip's waveform and live words: the shared mic's level, the turn's live STT words.
+    micLevelStore: levelStore,
+    muted,
+    start,
+    status,
+    stopTurn,
+    toggleMute,
+    wordsStore: listener.liveTranscript
+  }
 }

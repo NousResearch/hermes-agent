@@ -13,6 +13,10 @@ import { resolveSiblingWsUrl } from '@/lib/sibling-ws-url'
  *
  * Any failure (older backend, provider without a live wire, socket drop) resolves to `null` or
  * rejects stop(); the caller then transcribes its recorded blob exactly as before.
+ *
+ * `preview` opens the host's re-transcribe preview (`?mode=preview`, speech/transcription/preview.py)
+ * for a provider with no live wire: its partials are display-only, and `stop()` resolves '' at once
+ * so the caller always transcribes the recorded blob, exactly as without a preview.
  */
 
 export interface DictationStreamSession {
@@ -22,6 +26,8 @@ export interface DictationStreamSession {
   stop: () => Promise<string>
   /** Abort without a transcript (cancel / unmount). */
   cancel: () => void
+  /** Partials only: the final text is always the recorded clip's. */
+  preview?: boolean
 }
 
 const OPEN_TIMEOUT_MS = 5_000
@@ -33,7 +39,8 @@ export async function openDictationStream(
   owner: ResolvedOwner,
   sampleRate: number,
   onPartial?: (text: string) => void,
-  purpose: LiveSttPurpose = 'dictation'
+  purpose: LiveSttPurpose = 'dictation',
+  preview = false
 ): Promise<DictationStreamSession | null> {
   let url: URL
 
@@ -50,6 +57,10 @@ export async function openDictationStream(
 
   if (purpose === 'conversation') {
     url.searchParams.set('purpose', purpose)
+  }
+
+  if (preview) {
+    url.searchParams.set('mode', 'preview')
   }
 
   const ws = openGatewaySocket(url.toString())
@@ -123,14 +134,27 @@ export async function openDictationStream(
 
   ws.send(JSON.stringify({ sample_rate: sampleRate }))
 
+  const cancel = () => {
+    settled = true
+    pending = null
+    ws.close()
+  }
+
   return {
     pushAudio: chunk => {
       if (!settled && ws.readyState === WebSocket.OPEN) {
         ws.send(chunk)
       }
     },
-    stop: () =>
-      new Promise<string>((resolve, reject) => {
+    preview,
+    stop: () => {
+      if (preview) {
+        cancel()
+
+        return Promise.resolve('')
+      }
+
+      return new Promise<string>((resolve, reject) => {
         if (settled) {
           reject(failure ?? new Error('live transcription already ended'))
 
@@ -139,11 +163,8 @@ export async function openDictationStream(
 
         pending = { reject, resolve }
         ws.send(JSON.stringify({ eos: true }))
-      }),
-    cancel: () => {
-      settled = true
-      pending = null
-      ws.close()
-    }
+      })
+    },
+    cancel
   }
 }

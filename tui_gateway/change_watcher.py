@@ -1067,6 +1067,9 @@ def _ensure_skin_watcher() -> None:
     if _skin_watcher_started:
         return
     _skin_watcher_started = True
+    # Startup can warm the catalog before the first tick, which otherwise seeds silently.
+    with contextlib.suppress(OSError, RuntimeError):
+        _change_sigs["model_catalog.changed"] = _model_catalog_sig()
     _note_skin_broadcast()  # seed the baseline so only a real change repaints
 
     def _loop() -> None:

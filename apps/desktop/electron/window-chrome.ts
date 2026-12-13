@@ -1,9 +1,10 @@
 // The titlebar band each app window's native chrome is laid out for. The
 // renderer draws the band (src/app/shell/titlebar.ts, same numbers); main
-// places the macOS traffic lights and sizes the Windows/Linux caption overlay
-// to match it, from the shell choice in the machine's shared UI preferences
-// (ui-preferences.ts) — read at window creation so the first paint is right,
-// and re-applied when the choice changes.
+// places the macOS traffic lights and sizes the macOS overlay band, while
+// Windows/Linux/WSLg draw their own 34px caption cluster in the renderer
+// (src/app/shell/window-controls.tsx). The shell choice comes from the machine's
+// shared UI preferences (ui-preferences.ts) — read at window creation so the
+// first paint is right, and re-applied when the choice changes.
 
 import { PORTAL_SHELL_RELEASE_ENABLED } from '../../shared/src/portal-shell-flag'
 

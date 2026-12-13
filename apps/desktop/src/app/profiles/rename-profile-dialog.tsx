@@ -19,6 +19,7 @@ import { AlertTriangle } from '@/lib/icons'
 import { slug } from '@/lib/sanitize'
 import { migrateAgentSidebarPreferences } from '@/store/agent-sidebar-preferences'
 import { retireLocalProfileGateways } from '@/store/gateway'
+import { rekeyPortalAgentProjects } from '@/store/portal-projects'
 import { migrateTilesForProfile } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -27,6 +28,37 @@ import type { ProfileOwnerRoute } from './delete-profile-dialog'
 
 // Display names are free text (Unicode fine) — no slug sanitizing.
 const identity = (raw: string) => raw
+
+/** Update renderer tile/sidebar/Portal caches after a non-default profile rename succeeds. */
+async function migrateRenamedProfileState(
+  currentName: string,
+  nextName: string,
+  target: { local: boolean; owner?: ProfileOwnerRoute; scope?: ProfileScope }
+): Promise<void> {
+  if (target.local) {
+    await migrateTilesForProfile(currentName, nextName)
+
+    return
+  }
+
+  if (target.owner) {
+    const remoteFrom = { connectionId: target.owner.connectionId, profile: currentName }
+    migrateAgentSidebarPreferences(remoteFrom, nextName)
+    rekeyPortalAgentProjects(remoteFrom, { connectionId: target.owner.connectionId, profile: nextName })
+
+    return
+  }
+
+  const scopedConnectionId =
+    target.scope && typeof target.scope === 'object' ? target.scope.connectionId?.trim() || null : null
+
+  if (scopedConnectionId && scopedConnectionId !== 'local') {
+    rekeyPortalAgentProjects(
+      { connectionId: scopedConnectionId, profile: currentName },
+      { connectionId: scopedConnectionId, profile: nextName }
+    )
+  }
+}
 
 /** Who the rename belongs to, as for DeleteProfileDialog. `scope` is a profile on a gateway other than
  *  this window's: nothing local is retired or migrated. `owner` is an agent page's resolved route: a
@@ -128,10 +160,8 @@ export function RenameProfileDialog({
       // The sessions moved with the directory; the tabs, cached tails and
       // remembered ids keyed by the old name must follow, or every open
       // dials a backend that no longer exists (#111868).
-      if (!isDefault && local) {
-        await migrateTilesForProfile(currentName, trimmed)
-      } else if (!isDefault && owner) {
-        migrateAgentSidebarPreferences({ connectionId: owner.connectionId, profile: currentName }, trimmed)
+      if (!isDefault) {
+        await migrateRenamedProfileState(currentName, trimmed, { local, owner, scope })
       }
 
       await onRenamed?.(trimmed)

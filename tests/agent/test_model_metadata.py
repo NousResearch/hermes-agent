@@ -783,9 +783,9 @@ class TestCodexOAuthContextLength:
             )
         assert ctx == 272_000
 
-    # Table-driven eligibility contract (#92797 review): one predicate
-    # (is_codex_900k_base) drives picker synthesis, context resolution,
-    # validation, and wire stripping — this table pins all of them.
+    # Table-driven contract (#92797 review): the offline allowlist answers
+    # validity (is_codex_context_variant) and the budget without a catalog
+    # window; the wire strips the suffix syntactically for every row.
     # (model_id, is_valid_variant, expected_ctx, expected_wire_model)
     _900K_TABLE = [
         ("gpt-5.6-sol-900k",              True,  900_000, "gpt-5.6-sol"),
@@ -793,13 +793,13 @@ class TestCodexOAuthContextLength:
         ("gpt-5.6-sol-2026-07-09-900k",   True,  900_000, "gpt-5.6-sol-2026-07-09"),
         # vendor-namespaced variant (display/aux callers) resolves too
         ("openai/gpt-5.6-sol-900k",       True,  900_000, "openai/gpt-5.6-sol"),
-        # -pro slugs are not routable on Codex OAuth: never a valid variant,
-        # never stripped (fails honestly at the API instead)
-        ("gpt-5.6-sol-pro-900k",          False, 272_000, "gpt-5.6-sol-pro-900k"),
+        # -pro slugs are not routable on Codex OAuth: never a valid variant; the wire
+        # still strips the Hermes-only suffix syntactically (no catalog read on the wire)
+        ("gpt-5.6-sol-pro-900k",          False, 272_000, "gpt-5.6-sol-pro"),
         # genuine 272K enforcers get no variant
-        ("gpt-5.5-900k",                  False, 272_000, "gpt-5.5-900k"),
+        ("gpt-5.5-900k",                  False, 272_000, "gpt-5.5"),
         # arbitrary future family descendants are not auto-eligible
-        ("gpt-5.6-nova-900k",             False, 272_000, "gpt-5.6-nova-900k"),
+        ("gpt-5.6-nova-900k",             False, 272_000, "gpt-5.6-nova"),
         *((f"{b}-900k", True, 900_000, b) for b in ("gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra")),  # 860K accepted live
     ]
 

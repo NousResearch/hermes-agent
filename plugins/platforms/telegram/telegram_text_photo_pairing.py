@@ -20,7 +20,7 @@ import functools
 import os
 from typing import Any, Optional
 
-from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.event import MessageEvent, MessageType, TextBatchKey
 from gateway.platforms.helpers import caption_is_command
 from plugins.platforms.telegram.telegram_batching import adopt_routing
 from plugins.platforms.telegram.telegram_media_group import CAPTION_TEXT_ATTR, tracking_album_items
@@ -121,7 +121,7 @@ def tracking_media_items(handler):
     return tracking_album_items(wrapper)
 
 
-async def wait_text_flush(adapter: Any, key: str, delay: float) -> None:
+async def wait_text_flush(adapter: Any, key: TextBatchKey, delay: float) -> None:
     """The text batch's quiet period, then (if an image claimed it) that image's handler, bounded."""
     await asyncio.sleep(delay)
     pending: Optional[MessageEvent] = adapter._pending_text_batches.get(key)

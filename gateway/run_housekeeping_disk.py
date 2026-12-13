@@ -1,6 +1,6 @@
 """Gateway housekeeping chores that keep the data disk healthy: stale media-cache, expired-paste
-and idle-scratch cleanup, plus the home-channel prompt for the low-disk auto-prune decision (see
-``hermes_cli/prune_advisor.py``).
+and idle-scratch cleanup, settled-result compaction in state.db, plus the home-channel prompt
+for the low-disk auto-prune decision (see ``hermes_cli/prune_advisor.py``).
 
 A headless gateway on a small VPS is where a disk fills up, and its owner may never open the CLI,
 so the question goes to each served profile's home channel; Desktop and Ink TUI viewers of local
@@ -51,6 +51,16 @@ def housekeeping_paste_sweep() -> None:
         logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
 
 
+def housekeeping_settled_results() -> None:
+    """Compact one bounded batch of aged settled results per store this process holds open; a read and no write
+    when nothing is due."""
+    from gateway.run import _housekeeping_chore
+    from persistence_assembly import live_stores
+    with live_stores() as stores:
+        for store in stores:
+            _housekeeping_chore("Settled result compaction", store.maintenance.compact_settled_results)
+
+
 def housekeeping_scratch_prune(runner) -> None:
     """Hourly idle-scratch prune for every home this gateway serves.
 
@@ -75,7 +85,7 @@ def housekeeping_scratch_prune(runner) -> None:
         homes += [Path(home) for _name, home in _multiplex_profile_homes(config)]
     for home in dict.fromkeys(homes):
         scratch = home / "cache" / "scratch"
-        if scratch.is_dir() and prune_scratch_dir_if_due(scratch):
+        if scratch.is_dir() and prune_scratch_dir_if_due(scratch, running_service=True):
             logger.info("Scratch prune: started the idle pass for %s", home)
 
 

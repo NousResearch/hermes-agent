@@ -9,13 +9,18 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
+import { $artworkChoice, appearanceArtBucket, type StoredArtworkChoice } from '@/app/redesign/artwork'
 import { contributedRoutes } from '@/app/routes'
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
 import { $commandPaletteOpen } from '@/store/command-palette'
+import { dropHeldConnectionOutcomes } from '@/store/desktop-connection-metrics'
 import {
+  appearanceModeState,
   bindDesktopMetrics,
   cancelPendingBackendDrop,
   captureDesktopMetricsGate,
+  type DesktopFeatureArea,
+  interfaceModeState,
   noteInteraction,
   recordFeatureUse,
   recordFriction,
@@ -31,7 +36,10 @@ import {
 import { $findInPage } from '@/store/find-in-page'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
-import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
+import { observeInstanceReady } from '@/store/ia-first-result'
+import { observeIaFlows } from '@/store/ia-flow-metrics'
+import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
+import { $sidebarOpen, SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { $profiles, $profilesByConnection, normalizeProfileKey } from '@/store/profile'
 import { $modelPickerOpen, $sessionPickerOpen } from '@/store/session'
 import { $switcherOpen } from '@/store/session-switcher'
@@ -41,6 +49,12 @@ import {
   sharedMetricsProfileRequester
 } from '@/store/shared-metrics'
 import { $portalPreferred } from '@/store/shell-variant'
+import {
+  $sidebarEffectiveHideMessaging,
+  $sidebarMessagingEligible,
+  sidebarMessagingStateAreas
+} from '@/store/sidebar-messaging'
+import { modePref } from '@/themes/context'
 
 import { observeOnboardingMetrics } from './desktop-onboarding-metrics'
 
@@ -55,6 +69,40 @@ function botCount(): number {
   const byConnection = [...$profilesByConnection.get().values()].reduce((sum, list) => sum + list.length, 0)
 
   return byConnection || $profiles.get().length
+}
+
+/** The shared state the daily appearance buckets describe. */
+export interface DesktopAppearanceState {
+  artwork: StoredArtworkChoice | null
+  customSkin: boolean
+  interfaceMode: InterfaceMode
+  mode: string
+  portal: boolean
+}
+
+/** The daily-unique state areas in effect: always the color mode and the interface mode (Classic
+ *  exposes Simple/Advanced too), and background art only where it can paint — the Portal shell with
+ *  its own skin. A custom skin replaces the artwork, so those windows report no art state. */
+export function appearanceStateAreas(state: DesktopAppearanceState): DesktopFeatureArea[] {
+  return [
+    appearanceModeState(state.mode),
+    ...(state.portal && !state.customSkin ? [appearanceArtBucket(state.artwork)] : []),
+    interfaceModeState(state.interfaceMode)
+  ]
+}
+
+/** Sample daily-unique sidebar messaging eligibility & hidden state at `now` so long-lived windows
+ *  re-record on a new UTC day while deduplicating within the same UTC day (HADESK-611). */
+export function sampleSidebarMessagingState(now: number = Date.now()): void {
+  const areas = sidebarMessagingStateAreas({
+    eligible: $sidebarMessagingEligible.get(),
+    hideMessaging: $sidebarEffectiveHideMessaging.get(),
+    sidebarOpen: $sidebarOpen.get()
+  })
+
+  for (const area of areas) {
+    recordFeatureUse(area, now)
+  }
 }
 
 /** Long frames (Long Animation Frames where available, else long tasks) while the window is visible:
@@ -153,6 +201,8 @@ export function useDesktopMetrics({
         // A delayed withdrawal still revokes its original cohort after a switch or rename.
         if (consent && (!cancelled || !consent.enabled)) {
           await applyGate(gateFor(consent), consent.decided)
+        } else if (!consent && !cancelled) {
+          dropHeldConnectionOutcomes()
         }
       })
     }
@@ -206,13 +256,39 @@ export function useDesktopMetrics({
         if (now - last >= INTERACTION_THROTTLE_MS) {
           last = now
           noteInteraction(now)
-          recordFeatureUse($portalPreferred.get() ? 'simplified_sidebar' : 'classic_sidebar', now)
+
+          const portal = $portalPreferred.get()
+          const profile = normalizeProfileKey($apiRequestScope.get().profile)
+
+          recordFeatureUse(portal ? 'simplified_sidebar' : 'classic_sidebar', now)
+
+          // Appearance and mode are state, not presses: report the buckets in effect once per day
+          // while the app is actually being used.
+          const areas = appearanceStateAreas({
+            artwork: $artworkChoice.get(),
+            customSkin: document.documentElement.hasAttribute('data-custom-skin'),
+            interfaceMode: $interfaceMode.get(),
+            mode: modePref.resolve(profile),
+            portal
+          })
+
+          for (const area of areas) {
+            recordFeatureUse(area, now)
+          }
+
+          sampleSidebarMessagingState(now)
         }
       }
     })()
 
     const stopVisibleTime = trackDesktopVisibleTime(DAY_TICK_MS + 60_000)
-    const onVisibility = () => tickDesktopMetrics()
+    const onDaySample = () => {
+      tickDesktopMetrics()
+
+      if (document.visibilityState === 'visible') {
+        sampleSidebarMessagingState()
+      }
+    }
 
     const stops = [
       $commandPaletteOpen.listen(overlay('command_palette')),
@@ -232,7 +308,9 @@ export function useDesktopMetrics({
       $profiles.listen(() => setDesktopBotCount(botCount())),
       $profilesByConnection.listen(() => setDesktopBotCount(botCount())),
       observeSlowFrames(),
-      observeOnboardingMetrics()
+      observeOnboardingMetrics(),
+      observeIaFlows(),
+      observeInstanceReady()
     ]
 
     setDesktopBotCount(botCount())
@@ -240,9 +318,9 @@ export function useDesktopMetrics({
     window.addEventListener('pointerdown', onInteraction, { capture: true, passive: true })
     window.addEventListener('keydown', onInteraction, { capture: true, passive: true })
     window.addEventListener('wheel', onInteraction, { capture: true, passive: true })
-    document.addEventListener('visibilitychange', onVisibility)
+    document.addEventListener('visibilitychange', onDaySample)
 
-    const tick = window.setInterval(tickDesktopMetrics, DAY_TICK_MS)
+    const tick = window.setInterval(onDaySample, DAY_TICK_MS)
 
     return () => {
       stops.forEach(stop => stop())
@@ -250,7 +328,7 @@ export function useDesktopMetrics({
       window.removeEventListener('pointerdown', onInteraction, { capture: true })
       window.removeEventListener('keydown', onInteraction, { capture: true })
       window.removeEventListener('wheel', onInteraction, { capture: true })
-      document.removeEventListener('visibilitychange', onVisibility)
+      document.removeEventListener('visibilitychange', onDaySample)
       window.clearInterval(tick)
       stopVisibleTime()
     }

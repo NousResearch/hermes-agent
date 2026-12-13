@@ -505,3 +505,18 @@ describe('VersionHero bundle banners', () => {
     expect(screen.queryByText(en.updates.bundleSwapPending)).toBeNull()
   })
 })
+
+it('shows a check error as a selectable log, and the retirement notice as prose', () => {
+  const failed = derive({ behind: 0, commits: [], error: 'Traceback\nyaml.ScannerError', supported: true })
+  expect(failed.errorIsLog).toBe(true)
+
+  const retired = derive({
+    behind: 0,
+    commits: [],
+    error: 'Traceback',
+    retirement: { destination: 'stable', state: 'discontinued', version: '1.0.0' },
+    supported: true
+  })
+  expect(retired.error).toBe(en.updates.discontinuedBody)
+  expect(retired.errorIsLog).toBeUndefined()
+})

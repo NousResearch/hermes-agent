@@ -443,3 +443,29 @@ def test_lineage_jump_honors_tool_preview_chars(timeline_store):
     assert preview["content_bytes"] == len(big_output.encode("utf-8"))
     assert preview["content_chars"] == len(big_output)
     assert "LINEAGE_TAIL" not in preview["content"]
+
+
+def test_rotated_lineage_lists_the_request_once_and_jumps_like_messages_with_steers_holding_it(timeline_store):
+    """Steer rows holding the turn's prompt, their words only in the sidecar (#132165), in a rotated lineage: the
+    rail lists the request once, and a jump indexes the same list /messages pages."""
+    from agent.prompt_builder import format_steer_marker
+
+    db, client, _ = timeline_store
+    a = _turn("A", 10)
+    _append_batch(db, "timeline-root", a)
+    _rotate(db, "timeline-root", "timeline-tip", a)
+    _append_batch(db, "timeline-tip", [
+        {"role": "user", "content": "do the thing", "timestamp": 20, "message_uid": "ask-request"},
+        *({"role": "user", "content": "do the thing", "timestamp": 20, "display_kind": "steer",
+           "api_content": format_steer_marker(words).lstrip()} for words in ("still working?", "anyone there?")),
+        {"role": "assistant", "content": "done", "timestamp": 21}])
+
+    ids = [m["id"] for m in client.get("/api/sessions/timeline-tip/messages?include_compacted=true").json()["messages"]]
+    timeline = client.get("/api/sessions/timeline-tip/timeline")
+    assert timeline.status_code == 200
+    entries = timeline.json()["entries"]
+    assert [e["preview"] for e in entries] == ["A", "do the thing"]
+    at = ids.index(entries[1]["row_id"])
+    jump = client.get(f"/api/sessions/timeline-tip/messages/around?row_id={entries[1]['row_id']}&limit=4").json()
+    assert (jump["pagination"]["offset"], jump["pagination"]["total"]) == (at, len(ids))
+    assert [m["id"] for m in jump["messages"]] == ids[at:at + 4]

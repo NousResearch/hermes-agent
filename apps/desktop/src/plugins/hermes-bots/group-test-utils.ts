@@ -403,6 +403,7 @@ export function createGroupGateway(options: GatewayOptions = {}): ScriptedGatewa
     activeConnectionId: () => 'local',
     notify: vi.fn(),
     notifyError: vi.fn(),
+    prepareUserOpen: async () => undefined,
     request: async (method: string, params: Record<string, unknown> = {}) => record(method, params),
     requestProfile: async (
       _route: unknown,
@@ -450,6 +451,7 @@ export function createGroupGateway(options: GatewayOptions = {}): ScriptedGatewa
     state: {
       connectionId: { get: () => 'local', listen: () => () => undefined },
       gateway: { get: () => 'open', listen: () => () => undefined },
+      gatewayProfile: { get: () => 'default', listen: () => () => undefined },
       profile: { get: () => 'default', listen: () => () => undefined }
     }
   }
@@ -485,16 +487,36 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
   // The gateway Group Chat row's right-click menu (#143571) renders the real one.
   const { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } =
     await import('@/components/ui/context-menu')
+  const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } =
+    await import('@/components/ui/dropdown-menu')
+  const icons = await import('@/lib/icons')
+  const combo = await import('@/lib/keybinds/combo')
+  const ime = await import('@/lib/ime')
+  const { useActiveComposerClaim } = await import('@/app/chat/composer/hooks/use-active-composer-claim')
+  const { useSurfaceDictation } = await import('@/app/chat/composer/hooks/use-surface-dictation')
+  const { PortalDictationStrip } = await import('@/app/chat/composer/portal/portal-dictation-strip')
 
   return {
     Textarea,
+    haptic: () => undefined,
+    isEditableTarget: combo.isEditableTarget,
+    isImeComposing: ime.isImeComposing,
+    OVERLAY_SURFACE_SELECTOR: combo.OVERLAY_SURFACE,
+    DictationStrip: PortalDictationStrip,
+    useActiveComposerClaim,
+    useSurfaceDictation,
     ContextMenu,
     ContextMenuContent,
     ContextMenuItem,
     ContextMenuSeparator,
     ContextMenuTrigger,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+    icons,
     cn,
-    // Real value: approval.respond forwards it as its client deadline (#60654).
     APPROVAL_RESPOND_TIMEOUT_MS: 300_000,
     atom: nanostores.atom,
     // Feature-detected SDK members: the modules read them off the namespace
@@ -523,6 +545,28 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     MessageTextContent: undefined,
     ToolRecordRows: undefined,
     Streamdown: undefined,
+    $artifactRegistry: nanostores.atom({}),
+    AgentOrb: () => null,
+    artifactPreviewTarget: () => ({ kind: 'artifact', title: '', value: '' }),
+    openExternalLink: () => undefined,
+    openPreview: () => undefined,
+    OVERVIEW_STATUS_LABELS: {
+      background: 'Running in background',
+      'needs-you': 'Needs you',
+      offline: 'Offline',
+      ready: 'Ready',
+      'still-working': 'Still working',
+      thinking: 'Thinking',
+      working: 'Working'
+    },
+    PixelIcon: () => null,
+    publishOverviewContribution: undefined,
+    unpublishOverviewContribution: undefined,
+    useChatItemsCopy: () => ({
+      pane: 'Items',
+      tabs: { all: 'All', artifacts: 'Artifacts', files: 'Files', web: 'Web' },
+      tabsLabel: 'Items'
+    }),
     queryClient: { invalidateQueries: () => undefined },
     useQuery: () => ({ data: [], isLoading: false }),
     useValue: <T>(store: { get: () => T }) => store.get()

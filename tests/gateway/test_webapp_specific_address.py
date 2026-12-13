@@ -75,7 +75,7 @@ def test_a_gateway_bound_to_its_own_address_serves_it_behind_sign_in_and_native_
                             "probe_bind_host": True, "probe_host": "rebound.example.net"})
     assert report["start_error"] is None, report.get("start_traceback")
     assert report["status"] == {"state": "serving", "url": f"http://127.0.0.1:{port}", "reason": None,
-                                "address": f"http://{address}:{port}"}
+                                "address": f"http://{address}:{port}", "bind_host": address}
     assert report["state"]["auth_required"] is True
     # The address answers, and its API needs sign-in like a wildcard bind's; so does the loopback socket.
     assert report["bind_host_status_code"] == 200

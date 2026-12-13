@@ -38,6 +38,8 @@ $script:MarkerLastHeartbeat = $null
 $script:MarkerCustodian = $null     # the watcher process Start-MarkerCustodian started
 $script:MarkerOwner = $null         # @{ Pid; Ct } of that watcher once line 1 names it instead of us
 $script:MarkerReleaseWaited = $false   # the R6 wait ran (windows.ps1 re-stamps the result after it)
+$script:MarkerDelegate = $null         # @{ Pid; CtText } of the delegate Add-MarkerDelegate published last
+$script:MarkerExitedDelegate = $null   # that delegate once its publisher saw it exit (Complete-MarkerDelegate)
 $script:StartedAt = $null
 $script:MarkerRunPattern = '\A[A-Za-z0-9._-]{1,128}\z'
 

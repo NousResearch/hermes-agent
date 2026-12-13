@@ -301,6 +301,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
     from agent.history_commentary import project_history_commentary
     from session_rules.turns import withheld_prompt_text
+    from tui_gateway.display_bounds import bounded_display_metadata, bounded_display_text
 
     messages = []
     tool_call_args = {}
@@ -330,8 +331,8 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
             content_text = withheld_prompt_text(m) or content_text
         if role == "user" and m.get("display_kind") == STEER_DISPLAY_KIND:
             # Mid-turn /steer: show the user's own words, not the model-facing marker wrapper.
-            from agent.conversation_compression import _extract_steer_text_from_message
-            content_text = _extract_steer_text_from_message(m) or content_text
+            from session_rules.turns import steer_display_text
+            content_text = steer_display_text(m) or content_text
         if role == "tool":
             tc_name, tc_args = tool_call_args.get(m.get("tool_call_id") or "", (None, None))
             name = tc_name or m.get("tool_name") or "tool"
@@ -346,6 +347,9 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
                                 if m.get(key) is not None},
                              **({"args": args} if args else {}), **({"labels": labels} if labels else {})})
             continue
+        # Verified native images already projected as refs; bound every remaining inline payload
+        # (including captions, withheld prompts and /steer text) before emitting the display row.
+        content_text = bounded_display_text(content_text)
         # Assistant detail sidecars can carry the only visible reply or reasoning after resume/reload.
         has_assistant_detail = role == "assistant" and any(m.get(key) for key in _HISTORY_ASSISTANT_DETAIL_KEYS)
         if not content_text.strip() and not has_assistant_detail:
@@ -370,7 +374,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         if display_kind:
             msg["display_kind"] = display_kind
         if m.get("display_metadata"):
-            msg["display_metadata"] = m["display_metadata"]
+            msg["display_metadata"] = bounded_display_metadata(m["display_metadata"])
         messages.append(msg)
     return project_history_commentary(messages, home=profile_home)
 

@@ -20,6 +20,7 @@ from typing import Optional
 from cron import inbox as _inbox
 from cron.env_settings import cron_env_setting
 from cron.job_args import cron_send_base_url
+from hermes_cli.profile_env import is_process_home
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("cron.scheduler")
@@ -278,9 +279,8 @@ def _primary_routes(primary_home, *, strict_managed: bool = False) -> list:
     # Bind only home + secrets: the terminal policy is not read here, and hydrating external
     # secret sources every housekeeping tick is the primary's boot job, not this read's.
     from agent.runtime_scope import bind_state, scope_for_profile
-    from agent.secret_scope import _is_process_home
     with bind_state(scope_for_profile(primary_home), hydrate_secrets=False, terminal=False,
-                    stamp_home=not _is_process_home(primary_home)):
+                    stamp_home=not is_process_home(primary_home)):
         layered = read_yaml_layers(primary_home.expanduser(), strict_managed=strict_managed)
     routes_raw = layered.get("profile_routes")
     if routes_raw is None and isinstance(layered.get("gateway"), dict):
@@ -311,6 +311,20 @@ _CHAT_SCOPED_THREAD_PLATFORMS = frozenset({"telegram", "slack", "matrix", "matte
 _READ_DISPATCH_ROUTES = object()  # default: read the primary home's table; None means the read failed
 
 
+def _platform_key(platform) -> str:
+    return str(getattr(platform, "value", platform)).lower()
+
+
+def _snapshot(items) -> tuple:
+    """Thread-safe snapshot of a live dict/set the gateway loop mutates concurrently."""
+    for _ in range(3):
+        try:
+            return tuple(items)
+        except RuntimeError:
+            continue
+    return tuple(items)
+
+
 class SharedRouteAdapters:
     """Read-only adapter map for a credentialless satellite profile. ``get(platform, target)``
     resolves the PRIMARY adapter iff the inbound route matcher (``ProfileRoute.matches``) accepts
@@ -321,29 +335,68 @@ class SharedRouteAdapters:
     the same profile, as dispatch would pick it. Build cron's view with
     ``shared_route_adapters_for_current_home`` so both tables come from one read.
 
+    A profile with a bot of its own on another platform passes it as ``own_adapters``/``owned``: a
+    platform it owns is served by its own adapter alone (a dropped bot is a miss, never the primary's),
+    every other platform rides the routed primary as above — the per-platform credential boundary of
+    ``GatewayRunner._is_shared_bot_satellite(profile, platform)``. Live references (or zero-arg
+    callables returning them) are kept rather than snapshotted so in-flight jobs see reconnects and
+    credential hot-adds before delivery.
+
     See #101113.
     """
 
-    def __init__(self, primary_adapters, routes, dispatch_routes=_READ_DISPATCH_ROUTES) -> None:
-        self._primary = dict(primary_adapters or {})
+    def __init__(self, primary_adapters, routes, dispatch_routes=_READ_DISPATCH_ROUTES,
+                 own_adapters=None, owned=None) -> None:
+        self._own = own_adapters
+        self._owned = (
+            owned
+            if (owned is None or callable(owned) or isinstance(owned, (set, frozenset, list, tuple, dict)))
+            else tuple(owned)
+        )
+        self._primary = primary_adapters if primary_adapters is not None else {}
         self._routes = list(routes or [])
         if dispatch_routes is _READ_DISPATCH_ROUTES:
             dispatch_routes = _primary_route_tables_for_current_home()[1]
         self._dispatch_routes = None if dispatch_routes is None else list(dispatch_routes)
 
+    def _live_own(self):
+        own = self._own() if callable(self._own) else self._own
+        return own if own is not None else {}
+
+    def _live_owned(self):
+        owned = self._owned() if callable(self._owned) else self._owned
+        return owned if owned is not None else ()
+
     def __bool__(self) -> bool:
         return bool(self._primary) and bool(self._routes)
 
+    def owns(self, platform) -> bool:
+        """Whether the profile has a bot of its own on *platform* (connected or not)."""
+        platform_key = _platform_key(platform)
+        if platform_key == "local":
+            return False
+        own = self._live_own()
+        if own and (platform in own or any(_platform_key(p) == platform_key for p in _snapshot(own))):
+            return True
+        owned = self._live_owned()
+        return bool(owned) and (
+            platform in owned or any(_platform_key(p) == platform_key for p in _snapshot(owned))
+        )
+
     def get(self, platform, target=None, default=None):
+        if _platform_key(platform) == "local":
+            return default
+        if self.owns(platform):
+            return self._live_own().get(platform, default)
         adapter = self._primary.get(platform)
         return adapter if adapter is not None and self.serves(platform, target) else default
 
     def serves(self, platform, target) -> bool:
         """True when an exact route maps *target* to this profile and dispatch would pick it too;
         the adapter-free half of ``get``, so preflight asks the same question delivery does."""
-        if not target or self._dispatch_routes is None:
+        if not target or self._dispatch_routes is None or self.owns(platform):
             return False
-        platform_key = str(getattr(platform, "value", platform)).lower()
+        platform_key = _platform_key(platform)
         chat_id = str(target.get("chat_id") or "") or None
         thread_id = target.get("thread_id")
         thread_id = str(thread_id) if thread_id else None
@@ -390,11 +443,31 @@ class SharedRouteAdapters:
                      if r.matches(str(route.platform), **{**matched, "guild_id": r.guild_id})), route)
 
 
-def shared_route_adapters_for_current_home(primary_adapters) -> SharedRouteAdapters:
+def shared_route_adapters_for_current_home(primary_adapters, own_adapters=None, owned=None) -> SharedRouteAdapters:
     """Cron's view of the primary's bots for the profile being served, with its own routes and the
     dispatch routes taken from one read; falsy when no route maps here (or the read failed)."""
     routes, dispatch_routes = _primary_route_tables_for_current_home()
-    return SharedRouteAdapters(primary_adapters, routes, dispatch_routes=dispatch_routes)
+    return SharedRouteAdapters(primary_adapters, routes, dispatch_routes=dispatch_routes,
+                               own_adapters=own_adapters, owned=owned)
+
+
+def _resolve_own_adapters(own_adapters):
+    if callable(own_adapters):
+        resolved = own_adapters()
+        return {} if resolved is None else resolved
+    return own_adapters
+
+
+def cron_delivery_adapters(own_adapters, owned, primary_adapters):
+    """The adapter map a secondary profile's cron output leaves through (the tick and the restart-safe
+    drain). A credentialless satellite rides the routed primary; a profile with a bot of its own keeps
+    it for that platform and still rides the routed primary on the platforms it has no bot on. With no
+    route mapping here (or no primary), only its own adapters."""
+    if not primary_adapters:
+        return _resolve_own_adapters(own_adapters)
+    shared = shared_route_adapters_for_current_home(
+        primary_adapters, own_adapters=own_adapters, owned=owned)
+    return shared if shared else _resolve_own_adapters(own_adapters)
 
 
 def has_credential_platform(adapters, owned=None) -> bool:
@@ -409,8 +482,9 @@ def has_credential_platform(adapters, owned=None) -> bool:
 
 def shared_route_serves(target: dict) -> bool:
     """The primary's bot serves *target* for the profile being served: an exact primary route maps it here
-    (``SharedRouteAdapters.serves``) and the profile has no bot of its own, so cron rides the primary's
-    adapters (``has_credential_platform`` on the configured platforms, as the ticker reads the live ones)."""
+    (``SharedRouteAdapters.serves``) and the profile has no connected bot of its own on
+    ``target["platform"]``, so cron rides the primary's adapter for that platform (per-platform
+    ownership, matching ``cron_delivery_adapters``)."""
     routes, dispatch_routes = _primary_route_tables_for_current_home()
     if not SharedRouteAdapters({}, routes, dispatch_routes=dispatch_routes).serves(target["platform"], target):
         return False
@@ -420,7 +494,10 @@ def shared_route_serves(target: dict) -> bool:
     except Exception:
         logger.debug("shared-route check: gateway config unavailable", exc_info=True)
         return True  # the route decides, as when nothing reads this profile's bots
-    return not has_credential_platform(connected)
+    platform_key = _platform_key(target["platform"])
+    return platform_key not in {
+        _platform_key(p) for p in (connected or ()) if _platform_key(p) != "local"
+    }
 
 
 def _preflight_check_delivery(job: dict) -> Optional[str]:

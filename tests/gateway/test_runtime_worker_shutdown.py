@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.waiting import async_wait_until
+
 from gateway import run_runtime
 from gateway.run_shutdown import GatewayShutdownMixin
 from gateway.session_authorities import SessionAuthorities
@@ -62,7 +64,8 @@ async def test_profile_timeout_keeps_authority_until_physical_worker_exits(tmp_p
     agent = SimpleNamespace(hard_interrupt=lambda message: stopped.set())
     live = SimpleNamespace(task=task, route='beta-route', event_stream=SimpleNamespace(execution={'execution_generation': 2}))
     authority = SimpleNamespace(sessions={'s': live}, profile_id=str(beta), pending_stops={}, adopted={},
-        waiters={}, native_waiters=set(), agent=lambda ref: agent, _turn_workers={1: (SimpleNamespace(worker_done=done), [agent])})
+        waiters={}, native_waiters=set(), admission_raw={}, agent=lambda ref: agent,
+        _turn_workers={1: (SimpleNamespace(worker_done=done), [agent])})
     registry.add(beta, authority, name='beta')
     runner = SimpleNamespace(session_authorities=registry, session_runtime_descriptor={},
                              session_ticket_store=SimpleNamespace(profile_ids=registry.profile_ids()))
@@ -178,7 +181,7 @@ async def test_side_agent_is_owner_work_until_its_thread_unwinds(monkeypatch):
     import contextlib
     from gateway import session_tui_side
     from gateway.session_contract import SessionRef
-    from gateway.session_runtime_workers import join_authority_work, uncounted_runtime_work
+    from gateway.session_runtime_workers import join_authority_work, persist_work_count, uncounted_runtime_work
 
     started, release, persisted, interrupts = threading.Event(), threading.Event(), [], []
     def run_conversation(**_):
@@ -194,18 +197,19 @@ async def test_side_agent_is_owner_work_until_its_thread_unwinds(monkeypatch):
     monkeypatch.setattr(session_tui_side, '_admit', lambda *_: (None, None, 'task', 'bg_x'))
     monkeypatch.setattr(session_tui_side, '_side_scope', lambda *_: contextlib.nullcontext())
     monkeypatch.setattr(session_tui_side, '_side_agent', lambda *_: agent)
+    persist_work_count(authority)  # an earlier end's publish window is open: the start must not wait for it
     try:
         await session_tui_side.background(SimpleNamespace(authority=authority), SessionRef('p', 's'), {})
         assert await asyncio.to_thread(started.wait, 5)
         thread = next(t for t in threading.enumerate() if t.name == 'side-agent-bg_x')
-        assert uncounted_runtime_work(runner) == 1 and persisted == [1]
+        assert uncounted_runtime_work(runner) == 1 and persisted == [0, 1]
         with pytest.raises(TimeoutError):  # retirement keeps ownership while it runs
             await join_authority_work(authority, .2)
         assert set(interrupts) == {'Profile runtime is stopping'}  # the /bg agent, once built
         release.set()
         await join_authority_work(authority, 5)
         await asyncio.to_thread(thread.join, 5)
-        await asyncio.sleep(0)  # the thread's recount runs on the owner loop
+        await async_wait_until(lambda: persisted[-1] == 0)
         assert uncounted_runtime_work(runner) == 0 and persisted[-1] == 0
     finally:
         release.set()
@@ -236,7 +240,7 @@ async def test_side_agent_thread_killed_by_a_base_exception_releases_owner_work(
     session_tui_side._spawn(authority, SessionRef('p', 's'), 'bg_abort', 'background.complete', body)
     assert await asyncio.to_thread(started.wait, 5)
     await asyncio.to_thread(threads[0].join, 5)
-    await asyncio.sleep(0)  # the thread's recount runs on the owner loop
+    await async_wait_until(lambda: not persisted or persisted[-1] == 0)
     assert not threads[0].is_alive() and failures == [exit_type]
     assert uncounted_runtime_work(runner) == 0 and (not persisted or persisted[-1] == 0)
     await join_authority_work(authority, 0)

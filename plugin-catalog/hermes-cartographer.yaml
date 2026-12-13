@@ -1,0 +1,17 @@
+name: hermes-cartographer
+version: "1.0.0"
+repo: https://github.com/nnazinwaogu/hermes-cartographer
+sha: eff4fd00e7f235a0895e2dd295ebeaf1632fe461
+description: "Code intelligence for Hermes Agent: a token-budgeted repo map, symbol definitions and references, first-turn context injection, and AST-safe cross-file rename for Python, backed by an incremental SQLite index. Four tools (code_map, symbol_find, symbol_refs, symbol_rename), one pre_llm_call hook, and /carto plus `hermes carto` subcommands. Disclosure: reads source files under the root it indexes (configured roots, else the session directory) and writes only its own index under plugin-data/hermes-cartographer/. Rename apply is limited to configured roots or the session directory and checked against the host write guard. No network, no model calls, no shell, no third-party dependencies."
+maintainer: nnazinwaogu
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/nnazinwaogu/hermes-cartographer#readme
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools: [code_map, symbol_find, symbol_refs, symbol_rename]
+  provides_hooks: [pre_llm_call]
+  provides_middleware: []
+  requires_env: []
+readme: true

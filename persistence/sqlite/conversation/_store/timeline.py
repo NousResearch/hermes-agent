@@ -5,8 +5,11 @@ from __future__ import annotations
 import re
 from contextlib import contextmanager
 from itertools import takewhile
-from session_rules.turns import project_compaction_message_for_display, user_originated_turn_view
-from persistence.sqlite.conversation._store.compaction_display import not_a_later_tool_copy_sql
+from session_rules.turns import (
+    STEER_DISPLAY_KIND, flatten_message_text, project_compaction_message_for_display, steer_marker_text,
+    user_originated_turn_view,
+)
+from persistence.sqlite.conversation._store.compaction_display import display_copy_order_sql, not_a_later_tool_copy_sql
 from persistence.sqlite.conversation._store.messages import (
     _decode_content, _decode_display_metadata, _dedupe_display_generations, _display_set, _encode_content,
     _resume_lineage_ids, _row_to_message_dict,
@@ -28,6 +31,13 @@ _SYNTHETIC_PROMPT = re.compile(
 )
 
 
+def _steer_without_marker(content, display_kind) -> bool:
+    """A steer row whose content holds the turn's prompt (#132165): its words are only in the ``api_content``
+    sidecar, a payload these reads never load, so it is no prompt entry and never stands for one."""
+    return display_kind == STEER_DISPLAY_KIND and steer_marker_text(
+        flatten_message_text(_decode_content(content))) is None
+
+
 def _prompt_preview(db, content, display_kind, summary, display_metadata):
     message = project_compaction_message_for_display({
         "role": "user", "content": _decode_content(content),
@@ -37,6 +47,10 @@ def _prompt_preview(db, content, display_kind, summary, display_metadata):
     if message is None or user_originated_turn_view(message) is None:
         return ""
     content = message.get("content")
+    if display_kind == STEER_DISPLAY_KIND:  # the user's words, not the marker wrapping them
+        content = steer_marker_text(flatten_message_text(content))
+        if content is None:
+            return ""
     if isinstance(content, list):
         content = " ".join(
             part if isinstance(part, str) else part.get("text", "")
@@ -74,13 +88,17 @@ def _display_rows_sql(conn, session_id, *, users_only=False):
         f"{filters} AND (display_order IS NULL OR display_identity IS NULL) LIMIT 1",
         (session_id,),
     ).fetchone() is None
+    # The timeline lists prompts: a steer row holding the turn's prompt is none and never stands for one (a row
+    # stored before its sidecar was keyed shares the prompt's display slot; a group of such rows alone has no
+    # representative, so it lists nothing).
+    prompts = " AND NOT timeline_steer_without_marker({0}content, {0}display_kind)" if users_only else ""
     if indexed:
         return f"""WITH display_rows AS (
             SELECT (SELECT candidate.id FROM messages candidate
                     WHERE candidate.session_id = :sid
                       AND candidate.display_order = m.display_order
-                      AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql('candidate')}
-                    ORDER BY candidate.active DESC, candidate.id DESC LIMIT 1) AS row_id,
+                      AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql('candidate')}{prompts.format('candidate.')}
+                    ORDER BY {display_copy_order_sql('candidate')} LIMIT 1) AS row_id,
                    m.display_order AS sort_id
             FROM messages m WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{not_a_later_tool_copy_sql('m')}
             GROUP BY m.display_order
@@ -88,17 +106,19 @@ def _display_rows_sql(conn, session_id, *, users_only=False):
     return f"""WITH ranked AS (
         SELECT id, MIN(id) OVER identity AS sort_id,
                ROW_NUMBER() OVER (identity ORDER BY active DESC, id DESC) AS preference
-        FROM messages WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}
+        FROM messages WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{prompts.format('')}
         WINDOW identity AS (PARTITION BY role,
             CASE WHEN role = 'user' THEN timeline_identity_content(content, display_kind) ELSE content END,
             timestamp, tool_call_id, tool_calls, tool_name)
     ), display_rows AS (SELECT id AS row_id, sort_id FROM ranked WHERE preference = 1)"""
 
 
-# What the shared display dedupe reads of a row: never reasoning, api_content or other payload columns.
+# What the shared display dedupe reads of a row: never reasoning or other payload columns. ``api_content`` only
+# on a steer row, which is keyed on the words in that sidecar (#132165).
 _DEDUPE_COLUMNS = ("id, session_id, role, content, timestamp, tool_call_id, tool_calls, tool_name, display_kind, "
                    "display_metadata, display_identity, display_order, active, compacted, message_uid, "
-                   "absorbed_message_uids, _compressed_summary")
+                   "absorbed_message_uids, _compressed_summary, "
+                   f"CASE WHEN display_kind = '{STEER_DISPLAY_KIND}' THEN api_content END AS api_content")
 
 
 def _lineage_display_rows(db, lineage, *, users_only=False):
@@ -168,6 +188,7 @@ def _register_functions(db, conn):
         return _encode_content(live.get("content")) if handoff is not None and live is not None else content
 
     conn.create_function("timeline_identity_content", 2, identity_content, deterministic=True)
+    conn.create_function("timeline_steer_without_marker", 2, _steer_without_marker, deterministic=True)
     conn.create_function("timeline_preview", 4,
                          lambda content, kind, summary, metadata: _prompt_preview(db, content, kind, summary, metadata),
                          deterministic=True)

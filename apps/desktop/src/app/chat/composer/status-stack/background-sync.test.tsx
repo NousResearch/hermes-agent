@@ -25,7 +25,7 @@ const RUNNING_PROC = { command: 'pnpm dev', session_id: 'bg-1', status: 'running
 
 function renderStack(visible = true, sessionId = SID) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <I18nProvider configClient={null} initialLocale="en">
         <PaneVisibleContext.Provider value={visible}>
           <ComposerStatusStack queue={null} sessionId={sessionId} />
@@ -160,7 +160,7 @@ describe('ComposerStatusStack background process bar sync', () => {
 
     running = true
     view.rerender(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/settings']}>
         <I18nProvider configClient={null} initialLocale="en">
           <PaneVisibleContext.Provider value>
             <ComposerStatusStack queue={null} sessionId={SID} />
@@ -186,7 +186,7 @@ describe('ComposerStatusStack background process bar sync', () => {
     const reads = () => request.mock.calls.filter(([method]) => method === 'process.list').length
 
     const tree = (visible: boolean) => (
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/settings']}>
         <I18nProvider configClient={null} initialLocale="en">
           <PaneVisibleContext.Provider value={visible}>
             <ComposerStatusStack queue={null} sessionId={SID} />

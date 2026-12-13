@@ -1,36 +1,30 @@
 import { useStore } from '@nanostores/react'
 import { type ReactElement, useEffect, useState } from 'react'
 
-import { Button } from '@/components/ui/button'
-import {
-  UpdateStatusCard,
-  type UpdateStatusView,
-  useUpdateStatusView,
-  VersionBundleNotice,
-  VersionHero
-} from '@/components/update-status'
-import { VersionDetails } from '@/components/version-details'
+import { UpdateStatusCard, VersionBundleNotice, VersionHero } from '@/components/update-status'
+import { hasVersionDetailRows, VersionDetails } from '@/components/version-details'
 import type { DesktopVersionInfo } from '@/global'
 import { useI18n } from '@/i18n'
-import { Loader2, RefreshCw } from '@/lib/icons'
-import { shortVersion } from '@/lib/version-label'
+import { RefreshCw } from '@/lib/icons'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import {
+  $backendUpdateStatus,
   $desktopVersion,
   $prestageUpdates,
+  $updateStatus,
   checkBackendUpdates,
-  openUpdateOverlayFor,
   refreshDesktopVersion,
   refreshPrestagePreference,
   setPrestagePreference,
-  startActiveUpdate,
   type UpdateTarget
 } from '@/store/updates'
+import { packagedUpdateChannel, sourceUpdateChannel, sourceUpdateTrack } from '@/store/updates-channel'
 
-import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
+import { MachineVersionList } from './machine-version-rows'
+import { SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import {
   SettingsCard,
   SettingsDisclosure,
@@ -72,11 +66,16 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
   const { t } = useI18n()
   const redesign = usePortalShell()
   const version = useStore($desktopVersion)
+  const clientStatus = useStore($updateStatus)
   const connection = useStore($connection)
   const remote = connection?.mode === 'remote'
   // Hermes Cloud updates its agents itself: no checker, channel or Update button for what it owns.
   const cloudOwned = useStore($cloudOwnsUpdates)
   const showBackend = remote && !cloudOwned.backend
+  const hasClientChannel =
+    !cloudOwned.client &&
+    (sourceUpdateChannel(clientStatus, 'client') !== null || packagedUpdateChannel(clientStatus, version) !== null)
+  const detailsTarget: UpdateTarget = showBackend && version?.platform === 'browser' ? 'backend' : 'client'
 
   // Refresh the running version when About opens or the active gateway changes.
   useEffect((): void => {
@@ -93,6 +92,7 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
       <RedesignAbout
         clientOwned={cloudOwned.client}
         includeUninstall={includeUninstall}
+        remote={remote}
         showBackend={showBackend}
         version={version}
       />
@@ -112,10 +112,16 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
               <PrestageUpdatesRow />
               {/* Client and remote backend updates are independent. Only the client has release notes. */}
               {showBackend && <UpdateStatusCard showReleaseNotes={false} target="backend" version={version} />}
+              {showBackend && (
+                <UpdateChannelRow
+                  target="backend"
+                  title={hasClientChannel ? t.settings.about.channel.backendTitle : undefined}
+                />
+              )}
             </div>
           </>
         )}
-        {version && <VersionDetails version={version} />}
+        {version && <VersionDetails target={detailsTarget} version={version} />}
         {includeUninstall && <UninstallSection />}
       </div>
     </SettingsContent>
@@ -125,122 +131,64 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
 interface RedesignAboutProps {
   clientOwned: boolean
   includeUninstall: boolean
+  remote: boolean
   showBackend: boolean
   version: DesktopVersionInfo | null
 }
 
-/** About & Updates (856:6778): one Version card (this app, the remote gateway, the update channel),
- *  build details under Advanced, then uninstall. Applying an update still runs in the updates overlay. */
-function RedesignAbout({ clientOwned, includeUninstall, showBackend, version }: RedesignAboutProps): ReactElement {
+/** About & Updates: every saved machine once, in Settings ▸ Machines' order, each with its version
+ *  and its own Update (This device's is the app's, with What's new), plus Update all; then the
+ *  update channel and background-prepare rows, build details under Advanced, then uninstall.
+ *  Applying an update still runs in the updates overlay. */
+function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, version }: RedesignAboutProps): ReactElement {
   const { t } = useI18n()
   const pages = useSettingsPagesCopy()
+  const clientStatus = useStore($updateStatus)
+  const backendStatus = useStore($backendUpdateStatus)
+  const prestage = useStore($prestageUpdates)
+  const detailsTarget: UpdateTarget = showBackend && version?.platform === 'browser' ? 'backend' : 'client'
+  const track = sourceUpdateTrack(detailsTarget === 'backend' ? backendStatus : clientStatus, detailsTarget)
+  const hasClientChannel =
+    !clientOwned &&
+    (sourceUpdateChannel(clientStatus, 'client') !== null || packagedUpdateChannel(clientStatus, version) !== null)
+  const hasBackendChannel = showBackend && sourceUpdateChannel(backendStatus, 'backend') !== null
+  const hasPrestage = !clientOwned && Boolean(prestage?.supported)
+  const showDetails = Boolean(
+    version && hasVersionDetailRows(version, { channel: Boolean(track), showVersions: false })
+  )
 
   return (
     <SettingsContent>
       <SettingsPageDescription>{pages.intro.about}</SettingsPageDescription>
       <SettingsOverview>
         <VersionBundleNotice version={version} />
-        <SettingsGroup id={settingElementId(SETTING_IDS.about.updates)} title={pages.version}>
-          <SettingsCard>
-            <AppVersionRow clientOwned={clientOwned} separateGateway={showBackend} version={version} />
-            {showBackend && <GatewayVersionRow />}
-            {!clientOwned && <UpdateChannelRow />}
-            {!clientOwned && <PrestageUpdatesRow />}
-          </SettingsCard>
-        </SettingsGroup>
-        {version && (
+        <MachineVersionList
+          checkWindowBackend={showBackend}
+          id={settingElementId(SETTING_IDS.about.updates)}
+          remote={remote}
+        />
+        {(hasClientChannel || hasBackendChannel || hasPrestage) && (
+          <SettingsGroup title={t.settings.about.updates}>
+            <SettingsCard>
+              {!clientOwned && <UpdateChannelRow />}
+              {showBackend && (
+                <UpdateChannelRow
+                  target="backend"
+                  title={hasClientChannel ? t.settings.about.channel.backendTitle : undefined}
+                />
+              )}
+              {!clientOwned && <PrestageUpdatesRow />}
+            </SettingsCard>
+          </SettingsGroup>
+        )}
+        {showDetails && version && (
           <SettingsDisclosure description={pages.about.detailsDesc} title={t.settings.sections.advanced}>
-            <VersionDetails version={version} />
+            <VersionDetails showVersions={false} target={detailsTarget} version={version} />
           </SettingsDisclosure>
         )}
         {includeUninstall && <UninstallSection />}
       </SettingsOverview>
     </SettingsContent>
-  )
-}
-
-interface UpdateRowActionProps {
-  target: UpdateTarget
-  /** Offer a re-check; the app row leaves it to the gateway row when a remote gateway has its own. */
-  canCheck: boolean
-}
-
-/** Update now when one is waiting, otherwise Check for updates while the target supports checking. */
-function UpdateRowAction({ canCheck, target }: UpdateRowActionProps): ReactElement | null {
-  const pages = useSettingsPagesCopy()
-  const { t } = useI18n()
-  const { checking, handleCheck, view } = useUpdateStatusView(target)
-
-  if (view.applying || view.tone === 'unsupported') {
-    return null
-  }
-
-  if (view.updateAvailable) {
-    return (
-      <Button onClick={() => startActiveUpdate(target)} size="sm">
-        {view.readyToRestart ? t.updates.restartToUpdate : t.updates.updateNow}
-      </Button>
-    )
-  }
-
-  return canCheck ? (
-    <Button disabled={checking} onClick={() => void handleCheck()} size="sm" variant="outline">
-      {checking ? <Loader2 className="animate-spin" /> : null}
-      {checking ? t.updates.checkingShort : pages.about.checkForUpdates}
-    </Button>
-  ) : null
-}
-
-/** "Version 1.2 · You're up to date · Last checked 5 min ago" — the status card folded into a row. */
-function statusDescription(lead: string, view: UpdateStatusView, lastChecked: string): string {
-  return [lead, view.line, view.tone === 'unsupported' ? null : lastChecked]
-    .filter((part): part is string => Boolean(part))
-    .map(part => part.replace(/\.$/, ''))
-    .join(' · ')
-}
-
-interface AppVersionRowProps {
-  clientOwned: boolean
-  separateGateway: boolean
-  version: DesktopVersionInfo | null
-}
-
-function AppVersionRow({ clientOwned, separateGateway, version }: AppVersionRowProps): ReactElement {
-  const { t } = useI18n()
-  const u = t.updates
-  const pages = useSettingsPagesCopy()
-  const { lastChecked, view } = useUpdateStatusView('client')
-  const lead = version?.appVersion ? u.version(shortVersion(version.appVersion)) : u.versionUnavailable
-
-  return (
-    <ListRow
-      action={
-        <div className="flex items-center gap-2">
-          {!clientOwned && <UpdateRowAction canCheck={!separateGateway} target="client" />}
-          <Button onClick={() => openUpdateOverlayFor('client')} size="sm" variant="outline">
-            {pages.about.whatsNew}
-          </Button>
-        </div>
-      }
-      description={clientOwned ? lead : statusDescription(lead, view, lastChecked)}
-      title={u.appName}
-    />
-  )
-}
-
-function GatewayVersionRow(): ReactElement {
-  const pages = useSettingsPagesCopy()
-  const { lastChecked, status, view } = useUpdateStatusView('backend')
-  const current =
-    status?.currentVersion && status.currentVersion !== 'unknown' ? shortVersion(status.currentVersion) : null
-  const lead = current ? `v${current}` : ''
-
-  return (
-    <ListRow
-      action={<UpdateRowAction canCheck target="backend" />}
-      description={statusDescription(lead, view, lastChecked)}
-      title={pages.about.gateway}
-    />
   )
 }
 

@@ -31,7 +31,7 @@ it('shows live work only from the composer session and keeps it hidden after col
   upsertSubagent('owner', { subagent_id: 'child-0', text: 'Reading actual source' }, false, 'subagent.progress')
 
   const view = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="owner" />
     </MemoryRouter>
   )
@@ -53,7 +53,7 @@ it('shows live work only from the composer session and keeps it hidden after col
   expect(screen.getByText('Task 4')).toBeTruthy()
   expect(screen.getByText('More progress')).toBeTruthy()
   view.rerender(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="empty" />
     </MemoryRouter>
   )
@@ -64,7 +64,7 @@ it('collapses a single worker and its selected detail using the caret, preservin
   upsertSubagent('owner', { subagent_id: 'child', goal: 'Single task' })
 
   const view = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="owner" />
     </MemoryRouter>
   )
@@ -87,7 +87,7 @@ it('collapses a single worker and its selected detail using the caret, preservin
 it('retires the live frame only after every child settles, without depending on the parent busy state', () => {
   upsertSubagent('owner', { subagent_id: 'child', goal: 'Live task' })
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="owner" />
     </MemoryRouter>
   )
@@ -106,7 +106,7 @@ it('reveals a truncated subagent goal on hover without disturbing the row', () =
     upsertSubagent('owner', { goal, status: 'running', subagent_id: 'child-long' })
 
     render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/settings']}>
         <ComposerStatusStack queue={null} sessionId="owner" />
       </MemoryRouter>
     )

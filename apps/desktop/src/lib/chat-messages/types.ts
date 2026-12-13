@@ -29,6 +29,11 @@ export interface TimelinePartMetadata {
   storedResultToolName?: string
   /** Durable source occurrence, even when several backend rows share a bubble. */
   sourceRowId?: number
+  /** The source row is compaction-archived: shown from display history, but no longer in the
+   *  active transcript, so nothing can be branched through it. */
+  sourceRowArchived?: true
+  /** Physical session the source row belongs to; a rotated compression lineage spans several. */
+  sourceSessionId?: string
   /** Durable `messages.id` of the stored tool-result row when hydrated as a truncated preview. */
   resultRowId?: number
   /** True when the backend truncated this tool result to a bounded preview (`tool_preview_chars`). */
@@ -52,6 +57,16 @@ export interface PluginCard {
   pluginId: string
   cardId: string
   directive?: { name: string; attrs: Record<string, string> }
+}
+
+/** The original prompt a failed-turn notice offers to resend. Captured when the
+ *  boundary row is hydrated, before the notice is rendered, so the inline retry
+ *  never has to reconstruct it from the composer or a newer turn. */
+export interface FailedTurnRetry {
+  /** Visible prompt text (attachment refs lifted out). */
+  prompt: string
+  /** The original `@file:` / `@image:` refs, resent with the prompt. */
+  attachmentRefs?: string[]
 }
 
 export type ChatMessage = {
@@ -102,6 +117,9 @@ export type ChatMessage = {
   rowId?: number
   /** The send a stored prompt row holds (`display_metadata.submission_id`); its live copy's id is `user-<it>`. */
   submissionId?: string
+  /** Something said to Voice Chat while a task ran (`display_metadata.voice_aside`): the mid-turn
+   *  steer row, or the turn its leftover became. It continues that voice turn; it is not a new prompt. */
+  voiceAside?: true
   /** Backend transcript rows this message represents — the hydration fold
    *  merges a turn's tool rows into the assistant message they belong to, so a
    *  message is not one backend row. The older-page offset (transcript-tail) is
@@ -117,6 +135,8 @@ export type ChatMessage = {
    *  bubble and never the model's reply. `notice` is absent on older backends;
    *  the renderer falls back to an i18n string. */
   contentRefused?: { notice?: string }
+  /** The original prompt behind a failed-turn notice, offered for inline resend. */
+  failedTurnRetry?: FailedTurnRetry
 }
 
 export type GatewayEventPayload = {

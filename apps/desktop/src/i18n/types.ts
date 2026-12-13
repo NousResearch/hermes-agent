@@ -445,7 +445,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   boot: BootTranslations
 
   notifications: {
-    sharedProfileWarning: string
     region: string
     hide: string
     show: string

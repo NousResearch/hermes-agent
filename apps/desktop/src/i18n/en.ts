@@ -402,8 +402,6 @@ export const en: Translations = {
   boot: enBoot.boot,
 
   notifications: {
-    sharedProfileWarning:
-      'Another Hermes installation is using this profile. Both installations share its settings and data, so changes can conflict. You can continue, or close the other installation before making changes.',
     region: 'Notifications',
     hide: 'Hide',
     show: 'Show',

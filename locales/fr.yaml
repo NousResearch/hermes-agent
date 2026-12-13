@@ -2811,7 +2811,6 @@ cli:
       Cela peut arriver avec certaines installations de Python (p. ex. cPython géré par uv sur macOS)
       où kqueue ne parvient pas à enregistrer le fd 0.
       Essayez de réinstaller Python via pyenv ou Homebrew, puis relancez : hermes setup
-    warning: "Avertissement : {warning}"
   chat:
     initializing_agent: "Initialisation de l'agent..."
     context_refs: "[@ contexte : {count} réf., {tokens} tokens]"

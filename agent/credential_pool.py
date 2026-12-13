@@ -345,23 +345,6 @@ def _codex_principal_identity(access_token: Any) -> Optional[tuple[str, str]]:
     return account_id.strip(), subject.strip()
 
 
-def _codex_entry_tracks_singleton(entry: PooledCredential, singleton_tokens: dict[str, Any]) -> bool:
-    """Whether a Codex pool entry may adopt the auth.json singleton's token pair.
-
-    ``device_code`` IS the singleton. ``manual:device_code`` is ambiguous: a legacy alias of the
-    singleton (same account, must follow its rotations) or an independent account added with
-    ``hermes auth add openai-codex`` (must never be overwritten — adopting turned two logins into
-    one account, both hitting the same usage limit). Same principal proves the alias; unknown
-    identity fails closed.
-    """
-    if entry.source == "device_code":
-        return True
-    if entry.source != SOURCE_MANUAL_DEVICE_CODE:
-        return False
-    entry_identity = _codex_principal_identity(entry.access_token)
-    return entry_identity is not None and entry_identity == _codex_principal_identity(singleton_tokens.get("access_token"))
-
-
 def _next_priority(entries: list[PooledCredential]) -> int:
     return max((entry.priority for entry in entries), default=-1) + 1
 
@@ -1279,7 +1262,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             tokens = state.get("tokens") if isinstance(state, dict) else None
             if not isinstance(tokens, dict):
                 return entry
-            if is_codex and not _codex_entry_tracks_singleton(entry, tokens):
+            from agent.credential_pool_bound_refresh import codex_entry_tracks_singleton
+            if is_codex and not codex_entry_tracks_singleton(entry, tokens):
                 return entry
             store_access = tokens.get("access_token", "")
             store_refresh = tokens.get("refresh_token", "")
@@ -1438,54 +1422,6 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     # ---- refresh -----------------------------------------------------------
 
-    def _codex_row_available(self, entry: PooledCredential) -> bool:
-        """A store-backed login must still exist with this generation and be usable."""
-        if self._store_seen is not None or entry.id in self._persisted_token_pairs:
-            rows = [r for r in read_credential_pool(self.provider) if r.get("id") == entry.id]
-            if len(rows) != 1:
-                return False
-            # As in _sync_entry_from_pool_store, an unchanged disk generation
-            # after a failed write-through must not displace our newer live pair.
-            pair = auth_mod._credential_token_pair(rows[0])
-            if pair != (entry.access_token, entry.refresh_token) and pair != self._persisted_token_pairs.get(entry.id):
-                return False
-            stored = PooledCredential.from_dict(self.provider, rows[0])
-            if stored.source != entry.source or stored.runtime_base_url != entry.runtime_base_url:
-                return False
-            if stored.last_status == STATUS_DEAD or (_exhausted_until(stored) or 0) > time.time():
-                return False
-        return entry.last_status != STATUS_DEAD and (_exhausted_until(entry) or 0) <= time.time()
-
-    def _recover_manual_codex(self, entry: PooledCredential, failed_key: Optional[str],
-                              allow_post: bool) -> Optional[PooledCredential]:
-        """Under the refresh lock, distinguish a peer rotation from a replacement login."""
-        original = failed_key or entry.access_token
-        owner = _codex_principal_identity(original)
-        synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
-        if synced.source != entry.source or synced.runtime_base_url != entry.runtime_base_url:
-            return None
-        if not self._codex_row_available(synced):
-            return None
-        changed = synced.access_token != original or synced.refresh_token != entry.refresh_token
-        if changed:
-            if owner is None:
-                return None
-            if synced.access_token:
-                if _codex_principal_identity(synced.access_token) != owner:
-                    return None
-                if synced.access_token != original and not self._entry_needs_refresh(synced):
-                    return synced
-        if not allow_post or not synced.refresh_token:
-            return None
-        result = self._refresh_entry_impl(synced, force=True, codex_owner=owner)
-        if result is None or not result.access_token or result.id != entry.id:
-            return None
-        if result.source != entry.source or result.runtime_base_url != entry.runtime_base_url:
-            return None
-        if not self._codex_row_available(result) or (owner and _codex_principal_identity(result.access_token) != owner):
-            return None
-        return result
-
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
                        allow_post: bool = True):
         if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token:
@@ -1505,8 +1441,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # on the rules below; an unchanged one lets a late 401 take the bearer a sibling already rotated in memory.
         with self._refresh_locked(self._single_use_refresh_lock_timeout()):
             if self.provider == "openai-codex":
-                if force and entry.source == "manual:device_code":
-                    return self._recover_manual_codex(entry, failed_key, allow_post)
+                if force and entry.source == SOURCE_MANUAL_DEVICE_CODE:
+                    from agent.credential_pool_bound_refresh import recover_manual_codex
+                    return recover_manual_codex(self, entry, failed_key, allow_post)
                 synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
                 if synced is not entry and not force and not self._entry_needs_refresh(synced):
                     return synced

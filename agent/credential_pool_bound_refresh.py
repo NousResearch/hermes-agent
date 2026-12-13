@@ -1,4 +1,4 @@
-"""Pre-request renewal of the one credential-pool row an agent is bound to.
+"""Pre-request renewal and reactive Codex recovery of the one credential-pool row an agent is bound to.
 
 A pool-bound agent must keep sending its own row's token. The global Anthropic resolver answers
 with env vars, the Claude Code login or the pool's first row, so asking it before every request
@@ -16,7 +16,11 @@ from __future__ import annotations
 import time
 from typing import Any, Optional
 
-from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, PooledCredential, _exhausted_until
+from agent.credential_pool import (
+    SOURCE_MANUAL_DEVICE_CODE, STATUS_DEAD, STATUS_EXHAUSTED, PooledCredential,
+    _codex_principal_identity, _exhausted_until,
+)
+from hermes_cli import auth as auth_mod
 
 
 def _is_benched(pool: Any, entry: PooledCredential) -> bool:
@@ -90,3 +94,71 @@ def refresh_bound_entry(pool: Any, credential_id: str, *, allow_post: bool = Tru
         if not entry.refresh_token or not pool._entry_needs_refresh(entry):
             return entry
         return pool._refresh_entry(entry, force=False, allow_post=allow_post)
+
+
+def codex_entry_tracks_singleton(entry: PooledCredential, singleton_tokens: dict[str, Any]) -> bool:
+    """Whether a Codex pool entry may adopt the auth.json singleton's token pair.
+
+    ``device_code`` IS the singleton. ``manual:device_code`` is ambiguous: a legacy alias of the
+    singleton (same account, must follow its rotations) or an independent account added with
+    ``hermes auth add openai-codex`` (must never be overwritten — adopting turned two logins into
+    one account, both hitting the same usage limit). Same principal proves the alias; unknown
+    identity fails closed.
+    """
+    if entry.source == "device_code":
+        return True
+    if entry.source != SOURCE_MANUAL_DEVICE_CODE:
+        return False
+    entry_identity = _codex_principal_identity(entry.access_token)
+    return entry_identity is not None and entry_identity == _codex_principal_identity(singleton_tokens.get("access_token"))
+
+
+def _codex_row_available(pool: Any, entry: PooledCredential) -> bool:
+    """A store-backed login must still exist with this generation and be usable."""
+    if pool._store_seen is not None or entry.id in pool._persisted_token_pairs:
+        rows = [r for r in auth_mod.read_credential_pool(pool.provider)
+                if isinstance(r, dict) and r.get("id") == entry.id]
+        if len(rows) != 1:
+            return False
+        # As in _sync_entry_from_pool_store, an unchanged disk generation
+        # after a failed write-through must not displace our newer live pair.
+        pair = auth_mod._credential_token_pair(rows[0])
+        if pair != (entry.access_token, entry.refresh_token) and pair != pool._persisted_token_pairs.get(entry.id):
+            return False
+        stored = PooledCredential.from_dict(pool.provider, rows[0])
+        if stored.source != entry.source or stored.runtime_base_url != entry.runtime_base_url:
+            return False
+        if _is_benched(pool, stored):
+            return False
+    return not _is_benched(pool, entry)
+
+
+def recover_manual_codex(pool: Any, entry: PooledCredential, failed_key: Optional[str],
+                          allow_post: bool) -> Optional[PooledCredential]:
+    """Under the refresh lock, distinguish a peer rotation from a replacement login."""
+    original = failed_key or entry.access_token
+    owner = _codex_principal_identity(original)
+    synced = pool._sync_entry_from_pool_store(pool._sync_entry_from_auth_store(entry))
+    if synced.source != entry.source or synced.runtime_base_url != entry.runtime_base_url:
+        return None
+    if not _codex_row_available(pool, synced):
+        return None
+    changed = synced.access_token != original or synced.refresh_token != entry.refresh_token
+    if changed:
+        if owner is None:
+            return None
+        if synced.access_token:
+            if _codex_principal_identity(synced.access_token) != owner:
+                return None
+            if synced.access_token != original and not pool._entry_needs_refresh(synced):
+                return synced
+    if not allow_post or not synced.refresh_token:
+        return None
+    result = pool._refresh_entry_impl(synced, force=True, codex_owner=owner)
+    if result is None or not result.access_token or result.id != entry.id:
+        return None
+    if result.source != entry.source or result.runtime_base_url != entry.runtime_base_url:
+        return None
+    if not _codex_row_available(pool, result) or (owner and _codex_principal_identity(result.access_token) != owner):
+        return None
+    return result

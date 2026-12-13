@@ -1590,7 +1590,7 @@ def test_respawn_guard_prev_worker_alive_escalates_after_five_ticks(
     try:
         with kbc.connect() as conn:
             tid = kb.create_task(conn, title="prev-alive-escalate", assignee="alice")
-            claimed = kb.claim_task(conn, tid)
+            kb.claim_task(conn, tid)
             kbd._set_worker_pid(conn, tid, proc.pid)
             _end_run_as_reclaimed(conn, tid)
             assert kbd.check_respawn_guard(conn, tid) == "prev_worker_alive"

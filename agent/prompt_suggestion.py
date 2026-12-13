@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,20 @@ _MAX_CHARS = 120
 _MAX_WORDS = 14
 # A reply longer than this is re-read uncached by the prediction request: not worth it.
 _MAX_UNCACHED_TAIL_TOKENS = 8000
+# A one-line guess needs little thought; asked for only where it keeps the cache (see ask_text_only).
+_EFFORT = "low"
+# After this many suggestions in a row the user did not take, predict only every
+# _BACKOFF_EVERY-th eligible turn until one is taken again: an unused guess still costs a request.
+_BACKOFF_AFTER = 20
+_BACKOFF_EVERY = 10
+_BACKOFF_ATTR = "_prompt_suggestion_backoff"
+
+
+@dataclass
+class _Backoff:
+    offered: Optional[str] = None  # the suggestion last published for this agent's session
+    misses: int = 0  # published suggestions in a row the next user message did not start with
+    skipped: int = 0  # eligible turns since the back-off began
 
 PROMPT = (
     "[Composer prediction] Predict the next message the user will type into this chat, in their "
@@ -81,6 +96,46 @@ def _worth_predicting(agent: Any, messages: list[dict[str, Any]]) -> bool:
     return cached > 0 and int(usage.get("output_tokens") or 0) <= _MAX_UNCACHED_TAIL_TOKENS
 
 
+def _last_user_text(messages: list[dict[str, Any]]) -> str:
+    last_user = next((m for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), None)
+    return _message_text(last_user) if last_user is not None else ""
+
+
+def _backoff(agent: Any) -> _Backoff:
+    state = getattr(agent, _BACKOFF_ATTR, None)
+    if state is None:
+        state = _Backoff()
+        setattr(agent, _BACKOFF_ATTR, state)
+    return state
+
+
+def _score_offer(state: _Backoff, messages: list[dict[str, Any]]) -> None:
+    """Settle the previous turn's published suggestion against the message the user sent next:
+    taken when that message starts with it (accepted, maybe extended), else one more miss."""
+    offered, state.offered = state.offered, None
+    if offered is None:
+        return
+    if _last_user_text(messages).casefold().startswith(offered.casefold()):
+        state.misses = state.skipped = 0
+    else:
+        state.misses += 1
+
+
+def _due(state: _Backoff) -> bool:
+    if state.misses < _BACKOFF_AFTER:
+        return True
+    state.skipped += 1
+    return state.skipped % _BACKOFF_EVERY == 0
+
+
+def note_published(capture: Any, text: str) -> None:
+    """Record the suggestion composers now show, to score it against the user's next message.
+    Called under the session's event lock, so it lands before the next turn starts."""
+    agent = capture.parent_ref()
+    if agent is not None:
+        _backoff(agent).offered = text
+
+
 def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str) -> None:
     """On the turn thread, after a text reply: keep this turn's request inputs for the owner's
     idle prediction, or clear the previous turn's when this one does not qualify."""
@@ -88,8 +143,11 @@ def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str)
     from agent.side_question_request import capture_turn
 
     setattr(agent, _ATTR, None)
-    if (is_unattended_turn(agent) or getattr(agent, "platform", None) not in _COMPOSER_PLATFORMS
-            or not _worth_predicting(agent, messages) or not enabled()):
+    if is_unattended_turn(agent) or getattr(agent, "platform", None) not in _COMPOSER_PLATFORMS:
+        return
+    state = _backoff(agent)
+    _score_offer(state, messages)
+    if not _worth_predicting(agent, messages) or not enabled() or not _due(state):
         return
     setattr(agent, _ATTR, capture_turn(agent, messages, turn_id))
 
@@ -117,8 +175,7 @@ def clean_suggestion(text: Optional[str], messages: list[dict[str, Any]]) -> Opt
         return None
     if candidate[0] in "[(<#*>-|" or "**" in candidate or _ASSISTANT_VOICE.match(candidate):
         return None
-    last_user = next((m for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), None)
-    if last_user is not None and _message_text(last_user).lower() == candidate.lower():
+    if _last_user_text(messages).lower() == candidate.lower():
         return None
     return candidate
 
@@ -128,4 +185,5 @@ def predict(capture: Any) -> Optional[str]:
     ``capture.context`` so the request runs under the turn's profile."""
     from agent.side_question_request import ask_text_only
 
-    return clean_suggestion(ask_text_only(capture, PROMPT, timeout=_TIMEOUT_SECONDS, task=TASK), capture.messages)
+    answer = ask_text_only(capture, PROMPT, timeout=_TIMEOUT_SECONDS, task=TASK, reasoning_effort=_EFFORT)
+    return clean_suggestion(answer, capture.messages)

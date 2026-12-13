@@ -14,7 +14,9 @@ from unittest.mock import patch
 import pytest
 
 from agent import background_review, prompt_suggestion
-from agent.prompt_suggestion import PROMPT, capture_after_turn, clean_suggestion, predict, take_capture
+from agent.prompt_suggestion import (
+    PROMPT, capture_after_turn, clean_suggestion, note_published, predict, take_capture,
+)
 from tests.agent.test_side_question_request import (
     _canon, _make_parent, _response, _run_parent_turn, _tool_call, _usage,
 )
@@ -118,6 +120,63 @@ def test_capture_after_turn_clears_the_previous_turns_capture():
     agent = type("A", (), {"_persist_disabled": True, "_prompt_suggestion_capture": object()})()
     capture_after_turn(agent, [], "t")
     assert agent._prompt_suggestion_capture is None
+
+
+def _next_turn(parent, user_text, n):
+    """One more finished turn whose prompt was ``user_text``; its capture, or None (not predicted)."""
+    parent._current_turn_id = f"turn-{n}"
+    messages = [{"role": "user", "content": "start"}, {"role": "assistant", "content": "ok"},
+                {"role": "user", "content": user_text}, {"role": "assistant", "content": "done"}]
+    capture_after_turn(parent, messages, parent._current_turn_id)
+    return take_capture(parent)
+
+
+def test_unused_suggestions_back_off_to_one_turn_in_ten_until_one_is_taken(provider):
+    parent = _local_parent()
+    _run_parent_turn(parent, provider)  # a real turn's usage: the cache is warm
+    predicted = []
+    for n in range(40):
+        capture = _next_turn(parent, f"something else {n}", n)
+        predicted.append(capture is not None)
+        if capture is not None:
+            note_published(capture, "run the tests")
+    assert predicted == [True] * 20 + ([False] * 9 + [True]) * 2
+
+    assert _next_turn(parent, "Run the tests and the linter", 40) is not None, "taken (extended) resets it"
+    assert _next_turn(parent, "something else", 41) is not None
+
+
+def test_a_suggestion_that_was_never_published_is_not_a_miss(provider):
+    parent = _local_parent()
+    _run_parent_turn(parent, provider)
+    assert all(_next_turn(parent, f"other {n}", n) is not None for n in range(30)), "nothing was offered"
+
+
+_FORK = {"api_mode": "codex_responses", "base_url": "https://api.openai.com/v1"}
+
+
+@pytest.mark.parametrize("why, fork, kwargs, lowered", [
+    ("api.openai.com Responses, a GPT-6 model that reasoned harder", {}, {}, True),
+    ("no effort chosen: the model's default is above low", {}, {"reasoning": {"summary": "auto"}}, True),
+    ("chat completions: no cache-safe way", {"api_mode": "chat_completions"}, {}, False),
+    ("a Responses proxy, not api.openai.com", {"base_url": "https://openrouter.ai/api/v1"}, {}, False),
+    ("GPT-5.5 takes no configuration_update", {}, {"model": "gpt-5.5"}, False),
+    ("already low", {}, {"reasoning": {"effort": "low"}}, False),
+    ("reasoning off", {}, {"reasoning": None}, False),
+])
+def test_the_prediction_lowers_effort_only_where_the_cached_prefix_survives(why, fork, kwargs, lowered):
+    from types import SimpleNamespace
+
+    from agent.side_question_request import _append_effort_update
+
+    prefix = [{"role": "user", "content": "look this up"}, {"role": "user", "content": PROMPT}]
+    api_kwargs = {"model": "gpt-6.1-sol", "input": list(prefix), "reasoning": {"effort": "high", "summary": "auto"},
+                  **kwargs}
+    reasoning_before = api_kwargs["reasoning"]
+    assert _append_effort_update(SimpleNamespace(**{**_FORK, **fork}), api_kwargs, "low") is lowered, why
+    assert api_kwargs["input"][:2] == prefix and api_kwargs["reasoning"] == reasoning_before, "prefix untouched"
+    assert api_kwargs["input"][2:] == ([{"type": "configuration_update", "reasoning": {"effort": "low"}}]
+                                       if lowered else [])
 
 
 @pytest.mark.parametrize("raw, expected", [

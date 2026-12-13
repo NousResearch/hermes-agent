@@ -9,6 +9,7 @@ newer ``message.start``, anchored on that turn's ``turn_id``.
 import asyncio
 import contextvars
 import threading
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -27,7 +28,8 @@ class _Agent:
 def _capture_for(agent, text):
     agent._current_turn_id = f"turn-{text}"
     agent._prompt_suggestion_capture = SimpleNamespace(
-        turn_id=agent._current_turn_id, context=contextvars.copy_context(), messages=[], text=text)
+        turn_id=agent._current_turn_id, context=contextvars.copy_context(), messages=[], text=text,
+        parent_ref=weakref.ref(agent))
 
 
 async def _authority(tmp_path, agent, handle):
@@ -90,6 +92,8 @@ async def test_the_suggestion_follows_its_turns_completion_with_its_turn_id(tmp_
         start = next(payload for kind, payload in frames if kind == "message.start")
         assert kinds.index("message.start") < kinds.index("message.complete") < kinds.index("prompt.suggestion")
         assert frames[-1][1] == {"text": "run the tests", "turn_id": start["turn_id"]}
+        _join_predictions()
+        assert vars(agent)["_prompt_suggestion_backoff"].offered == "run the tests", "scored on the next turn"
     finally:
         await conn.close()
         store.close_all_db_handles()

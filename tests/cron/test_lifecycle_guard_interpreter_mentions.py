@@ -112,6 +112,12 @@ def test_a_mention_never_stands_in_for_a_later_shell_execution(tmp_path):
     unsafe, refusal = scan_gateway_lifecycle("./notes.py; bash ./long.sh", cwd=str(tmp_path))
     assert unsafe is True and refusal
 
+    # A healthy script that passed its own scan is re-checked for free: its first scan's line
+    # spend must not refuse the later run.
+    (tmp_path / "many.sh").write_text("# note\n" * 10_000 + "echo ok\n", encoding="utf-8")
+    _script(tmp_path / "notes2.py", 'open("./many.sh").read()\n')
+    assert scan_gateway_lifecycle("./notes2.py; bash ./many.sh", cwd=str(tmp_path)) == (False, None)
+
 
 def test_unknown_or_env_wrapped_shell_shebangs_stay_shell(tmp_path):
     big = _oversized(tmp_path / "big.sh")

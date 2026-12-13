@@ -495,6 +495,7 @@ class _LifecycleScanBudget:
     cloud placeholder, read time limit) so the caller can tell the model the real reason (#113944)."""
 
     __slots__ = (
+        "accepted_texts",
         "bytes_remaining",
         "failed_reads",
         "lines_remaining",
@@ -516,13 +517,21 @@ class _LifecycleScanBudget:
         self.failed_reads = 0
         self.refusal: Optional[str] = None
         self.scanned_bodies: set[str] = set()
-        # Text of each path the walk read, for a stronger re-check of the same path (see the walk).
+        # Text of each path the walk read, for a stronger re-check of the same path (see the walk),
+        # and the texts that passed a full charge (only those may be re-scanned).
         self.read_texts: dict[Path, str] = {}
+        self.accepted_texts: set[str] = set()
 
-    def charge_text(self, text: str, *, written_body: bool = False) -> bool:
+    def charge_text(self, text: str, *, written_body: bool = False, rescan: bool = False) -> bool:
         """Charge *text* before tokenization; False when it does not fit. A *written_body* is a
         substring of text already charged, so only its first scan is free: one ``tee`` body
-        written to many paths is charged again for every further path."""
+        written to many paths is charged again for every further path. A *rescan* is a stronger
+        re-check of a file the walk already read: free once if that text passed its own first
+        charge, refused if it did not (it never reaches the tokenizer), else charged."""
+        if rescan:
+            if text not in self.accepted_texts:
+                return False
+            written_body = True
         if written_body and text not in self.scanned_bodies:
             self.scanned_bodies.add(text)
             return True
@@ -532,19 +541,19 @@ class _LifecycleScanBudget:
         encoded = len(text.encode("utf-8", errors="replace"))
         if encoded > self.bytes_remaining:
             return False
-        if not self.fits_shape(text):
+        lines = text.count("\n") + 1
+        if lines > self.lines_remaining:
+            return False
+        # One huge token is the quadratic shlex case; bound the longest physical line (chars, a
+        # lower bound on bytes — tight enough for a DoS bound without a per-line encode).
+        longest = max((len(line) for line in text.split("\n")), default=0)
+        if longest > _MAX_LIFECYCLE_SCAN_LINE_BYTES:
             return False
         self.bytes_remaining -= encoded
-        self.lines_remaining -= text.count("\n") + 1
+        self.lines_remaining -= lines
+        if not written_body:
+            self.accepted_texts.add(text)
         return True
-
-    def fits_shape(self, text: str) -> bool:
-        """The line limits alone: line count within the remainder, no line over the per-line cap.
-        One huge token is the quadratic shlex case; bound the longest physical line (chars, a
-        lower bound on bytes — tight enough for a DoS bound without a per-line encode)."""
-        if text.count("\n") + 1 > self.lines_remaining:
-            return False
-        return max((len(line) for line in text.split("\n")), default=0) <= _MAX_LIFECYCLE_SCAN_LINE_BYTES
 
     def charge_path(self) -> bool:
         """Charge one unique referenced path before any local/remote read."""
@@ -1502,7 +1511,7 @@ def _contains_unsafe_gateway_action(
     command: str, *, cwd: Optional[str], depth: int, visited: dict[Path, int], budget: _LifecycleScanBudget,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None, executed: bool = True,
     written: Optional[dict[Path, list[str]]] = None, charge: bool = True,
-    gateway_pid: Optional[int] = None, refs_executed: bool = True,
+    gateway_pid: Optional[int] = None, refs_executed: bool = True, rescan: bool = False,
 ) -> bool:
     """``executed=False`` means *command* is the content of a file that is only MENTIONED in inert
     (masked) text: it is still scanned for a literal lifecycle command, but "could not scan" (budget,
@@ -1516,18 +1525,19 @@ def _contains_unsafe_gateway_action(
     ``refs_executed=False`` keeps *command* itself executed but makes the paths it names mentions:
     the text of a non-shell interpreter script, whose words are not shell commands."""
     # Charge BEFORE _direct_lifecycle_scan: every scan in it tokenizes with shlex.
-    if not budget.charge_text(command, written_body=not charge):
+    if not budget.charge_text(command, written_body=not charge, rescan=rescan):
         return _budget_exhausted(budget, "text", depth) if executed else False
     # Before the PID check: a kill payload it rescans (`sh -c 'bash P'`) resolves P to its written body.
     written = _collect_heredoc_written_scripts(command, cwd, written)
 
     def recurse(
         text: str, cwd: Optional[str], executed: bool, charge: bool = True, refs_executed: bool = True,
+        rescan: bool = False,
     ) -> bool:
         return _contains_unsafe_gateway_action(
             text, cwd=cwd, depth=depth + 1, visited=visited, budget=budget,
             read_remote_script=read_remote_script, executed=executed, written=written,
-            charge=charge, gateway_pid=gateway_pid, refs_executed=refs_executed,
+            charge=charge, gateway_pid=gateway_pid, refs_executed=refs_executed, rescan=rescan,
         )
 
     if _direct_lifecycle_scan(command) or (
@@ -1572,14 +1582,9 @@ def _contains_unsafe_gateway_action(
         if not _claim_visit(visited, resolved, candidate_executed, by_shell):
             continue
         # A stronger re-check of a file a mention already read re-walks that text: no second read,
-        # and its first re-scan is free like a written body (so the walk budget is not spent twice).
+        # and its first re-scan is free if that text passed its own first charge (see charge_text).
         script_text = budget.read_texts.get(resolved)
         rescan = script_text is not None
-        if rescan and not budget.fits_shape(script_text):
-            # Text the budget rejected never reaches the tokenizer through the free re-scan.
-            if candidate_executed:
-                return _budget_exhausted(budget, "text", depth)
-            continue
         if not rescan:
             script_text, stop = _read_walk_candidate(
                 script_path, candidate_executed, budget, read_remote_script, depth)
@@ -1599,7 +1604,7 @@ def _contains_unsafe_gateway_action(
         if candidate_executed and as_shell:
             visited[resolved] = _CHECKED_AS_SHELL
         if recurse(script_text, _resolve_script_directory(str(resolved)) or cwd, candidate_executed,
-                   charge=not rescan, refs_executed=as_shell):
+                   rescan=rescan, refs_executed=as_shell):
             return True
     return False
 

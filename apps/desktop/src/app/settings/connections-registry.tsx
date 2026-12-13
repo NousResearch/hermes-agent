@@ -33,11 +33,7 @@ import { useCloudRegistryWiring } from './cloud-machines-panel'
 import { ConnectionEditorFields } from './connection-editor'
 import { type ConnectionKindMeta, ConnectionRow, ConnectionsEmpty } from './connection-row'
 import { disconnectSavedConnection } from './disconnect-connection'
-import {
-  machineUpdatePlanLine,
-  notifyMachineUpdateResults,
-  notifyNothingToUpdate
-} from './machine-version'
+import { machineUpdatePlanLine, notifyMachineUpdateResults, notifyNothingToUpdate } from './machine-version'
 import { machinePlanCopy, useMachineVersionCopy } from './machine-version-copy'
 import { SettingsPageHeaderActions } from './page-header-slot'
 import { SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'

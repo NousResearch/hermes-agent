@@ -1,10 +1,12 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import type * as Nanostores from 'nanostores'
+import { useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useComposerVoice } from './use-composer-voice'
 
 const mocks = vi.hoisted(() => ({
+  beforeMicOpenBarriers: [] as Array<Promise<void> | void>,
   cancelDictation: vi.fn(),
   clearDraft: vi.fn(),
   conversationSubmits: [] as Array<(text: string) => Promise<void>>,
@@ -13,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   liveAsides: [] as Array<undefined | ((text: string) => Promise<boolean> | boolean)>,
   liveSteers: [] as Array<undefined | ((text: string) => Promise<boolean> | boolean)>,
   onSubmit: vi.fn(async () => true),
+  pauseWakeWord: vi.fn(async (): Promise<void> => undefined),
   resetBrowseState: vi.fn(),
   triggerHaptic: vi.fn(),
   voiceStatus: 'idle' as 'idle' | 'recording' | 'transcribing'
@@ -93,7 +96,7 @@ vi.mock('@/store/voice-prefs', () => ({
 }))
 
 vi.mock('@/store/wake-word', () => ({
-  pauseWakeWord: vi.fn(async () => undefined),
+  pauseWakeWord: mocks.pauseWakeWord,
   resumeWakeAfterVoice: vi.fn(async () => undefined)
 }))
 
@@ -112,8 +115,22 @@ vi.mock('./use-auto-speak-replies', () => ({
 }))
 
 vi.mock('./use-voice-conversation', () => ({
-  useVoiceConversation: ({ onSubmit }: { onSubmit: (text: string) => Promise<void> }) => {
+  useVoiceConversation: ({
+    beforeMicOpen,
+    enabled,
+    onSubmit
+  }: {
+    beforeMicOpen?: () => Promise<void> | void
+    enabled: boolean
+    onSubmit: (text: string) => Promise<void>
+  }) => {
     mocks.conversationSubmits.push(onSubmit)
+
+    useEffect(() => {
+      if (enabled) {
+        mocks.beforeMicOpenBarriers.push(beforeMicOpen?.())
+      }
+    }, [beforeMicOpen, enabled])
 
     return {
       end: mocks.endConversation,
@@ -371,5 +388,54 @@ describe('useComposerVoice voice submission', () => {
     })
 
     expect(onSteer).toHaveBeenCalledWith('Swap Paris for Rome', 'interrupt', { mode: 'live', spoken: true })
+  })
+
+  it('populates the wake-pause barrier before the voice hook opens the mic', async () => {
+    mocks.beforeMicOpenBarriers.length = 0
+    mocks.pauseWakeWord.mockClear()
+
+    let resolvePause!: () => void
+    mocks.pauseWakeWord.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolvePause = resolve
+        })
+    )
+
+    const hook = renderHook(() =>
+      useComposerVoice({
+        busy: false,
+        clearDraft: mocks.clearDraft,
+        disabled: false,
+        focusInput: vi.fn(),
+        insertText: vi.fn(),
+        onSubmit: mocks.onSubmit,
+        onTranscribeAudio: vi.fn(async () => ''),
+        sessionId: 'session-1',
+        sessionKey: 'session-1',
+        target: 'tile:test'
+      })
+    )
+
+    act(() => {
+      hook.result.current.startConversation()
+    })
+
+    expect(mocks.pauseWakeWord).toHaveBeenCalledTimes(1)
+    const barrier = mocks.beforeMicOpenBarriers.at(-1)
+    expect(barrier).toBeInstanceOf(Promise)
+
+    let settled = false
+    void Promise.resolve(barrier).then(() => {
+      settled = true
+    })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+
+    await act(async () => {
+      resolvePause()
+      await barrier
+    })
+    expect(settled).toBe(true)
   })
 })

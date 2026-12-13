@@ -50,3 +50,18 @@ it('offers Change only where Settings can switch; a custom branch or older runti
   expect(screen.getByText('Stable releases')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Change' })).toBeNull()
 })
+
+it('uses channel-neutral rollback copy when Canary targets an ancestor of HEAD', async () => {
+  await openWith({
+    behind: 0,
+    channel: 'canary',
+    channelSelectable: true,
+    rollback: true,
+    sourceVersion: '0.24.0',
+    updateAvailable: true
+  })
+
+  expect(screen.getByText('Back to release v0.24.0')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Roll back to v0.24.0' })).toBeTruthy()
+  expect(screen.queryByText(/stable/i)).toBeNull()
+})

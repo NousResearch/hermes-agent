@@ -159,7 +159,7 @@ def _provider_is_nous(config: dict[str, object]) -> bool:
 
 def _toolset_enabled(config: dict[str, object], toolset_key: str) -> bool:
     """True when some platform's configured toolsets cover every tool of ``toolset_key``."""
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     platform_toolsets = config.get("platform_toolsets")
     if not isinstance(platform_toolsets, dict) or not platform_toolsets:

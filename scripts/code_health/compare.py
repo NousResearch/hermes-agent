@@ -294,16 +294,18 @@ def module_renames(moves: dict[str, str]) -> Callable[[str], str]:
     """Head code with every moved module named as it was: a line a move only renamed is unchanged."""
     if not moves:
         return _import_without_source
-    old_of: dict[str, str] = {}
+    first: dict[str, str] = {}
     for old, new in moves.items():
-        old_of.setdefault(new, old)
-        old_of.setdefault(new.replace(".", "/"), old.replace(".", "/"))
+        first.setdefault(new, old)
+    # Modules folded into one file read as its first old name, on both sides: the other old names too.
+    dotted = first | {old: first[new] for old, new in moves.items() if first[new] != old}
+    old_of = dotted | {name.replace(".", "/"): spelled.replace(".", "/") for name, spelled in dotted.items()}
     names = re.compile(r"(?<![\w./])(" + "|".join(map(re.escape, sorted(old_of, key=len, reverse=True)))
                        + r")(?!\w)")
     # ``from pkg import module`` names a moved module in two pieces, which the pattern above cannot see.
     # The local name is dropped on both sides: a move may add ``as`` to keep it, and it is the same import.
-    split_of = {tuple(new.rpartition(".")[::2]): old.rpartition(".")[::2]
-                for old, new in moves.items() if "." in old and "." in new}
+    split_of = {tuple(name.rpartition(".")[::2]): spelled.rpartition(".")[::2]
+                for name, spelled in dotted.items() if "." in name and "." in spelled}
     moved = set(split_of.values())
     split = re.compile(r"\bfrom\s+([\w.]+)\s+import\s+(\(?\s*)(\w+)(?:\s+as\s+\w+)?(?!\w)")
 

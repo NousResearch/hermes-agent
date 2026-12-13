@@ -119,7 +119,7 @@ def test_the_default_view_runs_off_the_loop_thread_with_the_callers_context():
             asyncio.run(repository.refuse())
         assert (refused.value.session_id, refused.value.message_count, refused.value.limit) == ("s", 9, 3)
         with pytest.raises(AttributeError):
-            repository._private
+            _ = repository._private
         assert _Probe()._private() == "private"
     finally:
         executor_store.shutdown(wait=True)

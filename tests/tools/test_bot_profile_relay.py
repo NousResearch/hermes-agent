@@ -2,7 +2,7 @@
 import json
 from types import SimpleNamespace
 
-from tools import bot_mode_dm, bot_mode_probe, bot_relay
+from bots import dm_delivery as bot_mode_dm, roster_probe as bot_mode_probe, relay as bot_relay
 from tools.message_agent_tool import message_agent_tool
 
 

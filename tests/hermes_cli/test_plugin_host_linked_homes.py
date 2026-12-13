@@ -12,6 +12,7 @@ from tests.hermes_cli.plugin_host_support import (
     MODEL_PROVIDER_PLUGIN,
     _home_with_plugins,
     _hosted_model_provider,
+    kill_host_and_wait,
 )
 
 
@@ -219,8 +220,6 @@ def test_a_linked_profile_marked_under_its_new_name_after_a_rename_is_found_by_t
     entry leading to the same directory that is not a live profile id (sorted ahead of the new name) is not
     taken for it, a name that appears after a lookup found none is still found, and a new name spelled in
     capitals is read as the marker lookup reads it."""
-    import signal
-
     from hermes_cli import profiles_run_elsewhere as pre
     from hermes_cli.plugins_loader import PluginHomeMoved
     from hermes_constants import mark_named_profile_deleted
@@ -265,7 +264,7 @@ def test_a_linked_profile_marked_under_its_new_name_after_a_rename_is_found_by_t
         (root / "profiles" / "ops").rename(root / "profiles" / new_name)
         pre.mark_profile_run_elsewhere(new_name, "sandbox-plugin", root=root)
         monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / new_name))
-        os.kill(first, signal.SIGKILL)
+        assert kill_host_and_wait(manager._plugin_host()) == first
         assert json.loads(wait_until(served, timeout=15, what="the restarted host"))["pid"] != first
         assert ran.read_text(encoding="utf-8").count("ran") == 1
     finally:
@@ -610,8 +609,6 @@ def test_a_host_start_asks_about_its_launcher_for_the_home_it_starts_in(tmp_path
 def test_a_hosted_model_provider_of_a_renamed_linked_profile_still_runs_after_a_host_crash(tmp_path, monkeypatch):
     """A hosted provider's overrides run in the host, addressed by the plugin's directory. That address must
     outlive a rename of the link the profile was opened by, as the restarted host loads the plugin from it."""
-    import signal
-
     import providers
     from tests.waiting import wait_until
 
@@ -635,7 +632,7 @@ def test_a_hosted_model_provider_of_a_renamed_linked_profile_still_runs_after_a_
         first = profile.build_extra_body(session_id="s1")["pid"]
         (profiles / "ops").rename(profiles / "ops2")
         monkeypatch.setenv("HERMES_HOME", str(profiles / "ops2"))
-        os.kill(first, signal.SIGKILL)
+        assert kill_host_and_wait(plugins_mod.get_plugin_manager()._plugin_host()) == first
         after = wait_until(body, timeout=15, what="the restarted host to run the provider's override")
         assert after["session_id"] == "s1" and after["pid"] not in {first, os.getpid()}
     finally:
@@ -790,7 +787,7 @@ def test_a_linked_profile_whose_link_moves_while_its_manager_is_kept_gets_its_ho
                 "whereprobe_pid", {}, scope=manager.scope_key)
             return
         assert manager.owner_home == profiles / "ops2"
-        os.kill(first, signal.SIGKILL)
+        assert kill_host_and_wait(manager._plugin_host()) == first
 
         def served():
             out = registry.dispatch("whereprobe_pid", {}, scope=manager.scope_key)

@@ -44,8 +44,12 @@ def _persist_branch(db, new_key: str, parent_key: str, title: str, history: list
             # Copy the whole parent history in bounded-chunk transactions — a branch seed can be hundreds of
             # rows, and per-row transactions were the write-amplification pattern removed in #23254.
             rows = [{"role": msg.get("role", "user"), "content": msg.get("content"),
+                     **({"timestamp": msg["timestamp"]} if msg.get("timestamp") is not None else {}),
                      **{field: msg.get(field) for field in copy_fields}, **message_identity(msg)} for msg in history]
             batch = persistence.messages.append_batch(new_key, [_new_message(row) for row in rows], chunk_rows=500)
+            last_row_id = max((int(o.id) for o in batch.outcomes if o.id is not None), default=0)
+            if patch_cfg := getattr(persistence.sessions, "patch_model_config", None):
+                patch_cfg(new_key, {"_fork_after_row_id": last_row_id})
             for row, outcome in zip(rows, batch.outcomes):  # the row state the write gave each copied row
                 row.update({k: v for k, v in outcome.as_row_annotation().items() if v is not None})
             if title_source == "user":

@@ -39,7 +39,7 @@ def _load_firecrawl_cls() -> type:
             pass
         except Exception as exc:
             raise ImportError(str(exc))
-        from firecrawl import Firecrawl as _cls  # noqa: WPS433 — deliberately lazy
+        from firecrawl import Firecrawl as _cls  # deliberately lazy
         _FIRECRAWL_CLS_CACHE = _cls
     return _FIRECRAWL_CLS_CACHE
 
@@ -350,7 +350,7 @@ class FirecrawlWebSearchProvider(BaseWebSearchProvider):
     def search(self, query: str, limit: int = 5) -> dict[str, Any]:
         """Pre-flight errors (ValueError / ImportError) propagate so the dispatcher emits
         the legacy ``tool_error`` envelope; in-flight errors become failure dicts."""
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return search_fail("Interrupted")
         if _use_keyless_ring("search"):
@@ -368,7 +368,7 @@ class FirecrawlWebSearchProvider(BaseWebSearchProvider):
     async def extract(self, urls: list[str], **kwargs: Any) -> list[dict[str, Any]]:
         """Per-URL scrape; failures become items with an ``error`` field.
         ``format``: "markdown" | "html" | both (markdown preferred)."""
-        from tools.interrupt import is_interrupted as _is_interrupted
+        from tools.context import is_interrupted as _is_interrupted
         if _is_interrupted():
             return [{"url": u, "error": "Interrupted", "title": ""} for u in urls]
         if _use_keyless_ring("extract"):

@@ -99,7 +99,7 @@ describe('usePromptActions gateway-owner queue (#140385)', () => {
     )
 
     expect(await handle!.submitText('continue here')).toBe(false)
-    const bubble = (latest?.messages as { errorSurface?: Record<string, unknown> }[]).at(-1)
+    const bubble = (latest?.messages as { errorSurface?: Record<string, unknown> }[] | undefined)?.at(-1)
     expect(bubble?.errorSurface).toEqual({ layer: 'gateway', code: 'SESSION_OWNER_BUSY', retryable: true })
   })
 
@@ -130,7 +130,7 @@ describe('usePromptActions gateway-owner queue (#140385)', () => {
     )
 
     expect(await handle!.submitText('continue here')).toBe(false)
-    const bubble = (latest?.messages as { errorSurface?: ErrorSurface }[]).at(-1)
+    const bubble = (latest?.messages as { errorSurface?: ErrorSurface }[] | undefined)?.at(-1)
     expect(bubble?.errorSurface).toEqual({ layer: 'gateway', code: 'SESSION_OWNER_UNCONFIRMED', retryable: false })
     expect(errorCardOffers(bubble?.errorSurface, 'retry')).toBe(false)
   })

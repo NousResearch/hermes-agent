@@ -259,13 +259,102 @@ function errorDetail(error: unknown): string | undefined {
  *  could not be reached); `'open'` — resolving/opening the forever-chat. */
 export type BotOpenStep = 'open' | 'reach'
 
+/** How a failed open names its agent, and whether the toast body states the reason. */
+export interface BotOpenFailureNaming {
+  /** The agent's name as the clicked row shows it. */
+  botName?: string
+  /** Say why in one plain line in the body (the redesign's agent rows); the raw text stays in
+   *  `detail`. Off, the body is the classic next step only. */
+  explain?: boolean
+}
+
+/** Refusal reasons (JSON-RPC `data.reason`) for an agent whose runtime is not taking work right now:
+ *  its gateway is restarting, or its profile is parked (gateway/parked_route_refusal.py). */
+const NOT_RUNNING_REASONS: ReadonlySet<unknown> = new Set(['runtime_draining'])
+
+/** The failure and the refusal it wraps (the registry lookup rethrows with its cause). */
+function errorAndCause(error: unknown): unknown[] {
+  const cause = error && typeof error === 'object' ? (error as { cause?: unknown }).cause : undefined
+
+  return cause === undefined ? [error] : [error, cause]
+}
+
+// Main names a stopped or failed Cloud machine (its listing's lifecycle; no dial wakes it) in this
+// sentence; an IPC rejection wraps it, so it is matched out of the message.
+const CLOUD_NOT_RUNNING = /This Hermes Cloud machine is [a-z]+\. Start it in Hermes Cloud, then try again\./
+
+function cloudMachineNotRunningReason(error: unknown): null | string {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+
+  return message.match(CLOUD_NOT_RUNNING)?.[0] ?? null
+}
+
+/** A Hermes Cloud machine's refused Nous login (the host's `CloudSignInRequiredError`, read by name
+ *  across realms): the host already shows its one Sign in again prompt for it. */
+function isCloudSignInRefusal(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === 'CloudSignInRequiredError'
+}
+
+function isNotRunningRefusal(error: unknown): boolean {
+  const refusal = error as { data?: { reason?: unknown }; name?: unknown } | null
+
+  // UnservedProfileError (lib/browser-served-profiles.ts): this tab's gateway does not serve the profile.
+  return refusal?.name === 'UnservedProfileError' || NOT_RUNNING_REASONS.has(refusal?.data?.reason)
+}
+
+/** One plain line for why the open failed, or null when the error names no cause we can word.
+ *  Classified on structured identity where the failure has one; the last three carry none. */
+export function botOpenReason(error: unknown, bot: RosterRow, botName: string, step: BotOpenStep): null | string {
+  const b = botsText().bot
+  const errors = errorAndCause(error)
+  const text = errorDetail(error) ?? ''
+
+  if (errors.some(isNotRunningRefusal)) {
+    return b.openReasonParked(botName)
+  }
+
+  // Version skew on the params: the backend's contract check (tui_gateway/contracts/registry.py)
+  // answers code 4000, which other refusals share, so its own sentence is the only mark. A missing
+  // method never reaches here: notifyBotOpenFailure answers that first.
+  if (/out of sync \(different versions\)/i.test(text)) {
+    return b.openNeedsUpdateMessage(bot.connectionLabel || bot.connectionId || 'Hermes')
+  }
+
+  // The RPC client's own deadline (`request timed out after Ns: method`) carries no code.
+  if (/\btimed out\b/i.test(text)) {
+    return b.openReasonTimeout(botName)
+  }
+
+  // The OS's socket errno, as the connection error spells it.
+  if (step === 'reach' || /\bE(?:CONNREFUSED|NOTFOUND|HOSTUNREACH)\b/.test(text)) {
+    return b.openReasonUnreachable
+  }
+
+  return null
+}
+
 /** Toast a failed bot open. Titles and bodies come from the plugin bundle and
  *  say what happened + what to do; the raw RPC/connection error only ever
  *  rides in `detail`. Every toast offers the Gateways settings tab. */
-export function notifyBotOpenFailure(error: unknown, bot: RosterRow, step: BotOpenStep, botName?: string) {
+export function notifyBotOpenFailure(
+  error: unknown,
+  bot: RosterRow,
+  step: BotOpenStep,
+  { botName, explain = false }: BotOpenFailureNaming = {}
+) {
+  // The sign-in prompt is the answer: an error toast beside it repeats it, and outlives the sign-in
+  // (the next click opens the chat, yet the old "Could not open" still quotes the old login).
+  if (errorAndCause(error).some(isCloudSignInRefusal)) {
+    return
+  }
+
   const b = botsText().bot
   const action = { label: b.openGateways, onClick: () => host.navigate(GATEWAY_SETTINGS_PATH) }
   const detail = errorDetail(error)
+  const name = botName || bot.name
+  // A stopped Cloud machine says so, whatever step met it: no retry reaches it.
+  const notRunning = errorAndCause(error).map(cloudMachineNotRunningReason).find(Boolean) ?? null
+  const reason = notRunning ?? (explain ? botOpenReason(error, bot, name, step) : null)
 
   if (botModeGatewayNeedsUpdate(error)) {
     const connectionLabel = bot.connectionLabel || bot.connectionId || 'Hermes'
@@ -280,7 +369,7 @@ export function notifyBotOpenFailure(error: unknown, bot: RosterRow, step: BotOp
     return
   }
 
-  if (step === 'reach') {
+  if (step === 'reach' && !explain && !notRunning) {
     host.notify?.({
       kind: 'error',
       title: b.openUnreachableTitle,
@@ -294,8 +383,8 @@ export function notifyBotOpenFailure(error: unknown, bot: RosterRow, step: BotOp
 
   host.notify?.({
     kind: 'error',
-    title: b.openChatFailedTitle(botName || bot.name),
-    message: b.openChatFailedMessage,
+    title: b.openChatFailedTitle(name),
+    message: reason ?? (step === 'reach' ? b.openUnreachableMessage : b.openChatFailedMessage),
     ...(detail ? { detail } : {}),
     action
   })
@@ -366,14 +455,45 @@ async function lookupCanonicalChat(owner: RosterRow | string): Promise<Canonical
 /** Full-listing bound for a gateway that ignores the exact-title filter. */
 const LEGACY_FULL_SCAN_LIMIT = 10_000
 
-/** One `session.list` on the bot's own source. FAIL CLOSED: a failed lookup
+/** The launch field a refused RPC names, with the gateway's own sentence for why.
+ *  A refusal's JSON-RPC message is the bare reason code (`invalid_params`); the
+ *  field and detail ride in `error.data` (`AuthorityRefusal`), so a refused Bot
+ *  Chat lookup can say WHICH param failed instead of repeating the code
+ *  (#163616). Only a name and the gateway's bounded sentence are folded in —
+ *  never a request value, so no secret can ride along. Reads the wrapped
+ *  `cause` too: IPC rejections may reach us as a fresh Error around the frame. */
+function refusalDiagnosis(error: unknown): string {
+  for (const candidate of errorAndCause(error)) {
+    if (typeof candidate !== 'object' || candidate === null || !('data' in candidate)) {
+      continue
+    }
+
+    const data = candidate.data
+
+    if (typeof data !== 'object' || data === null) {
+      continue
+    }
+
+    const field = 'field' in data && typeof data.field === 'string' ? data.field.trim() : ''
+    const detail = 'detail' in data && typeof data.detail === 'string' ? data.detail.trim() : ''
+
+    if (field || detail) {
+      return [field, detail].filter(Boolean).join(': ')
+    }
+  }
+
+  return ''
+}
+
+/** One `session.list` on the bot's own profile. FAIL CLOSED: a failed lookup
  *  MUST NOT read as "no Bot Chat exists" — that is the one remaining way to
- *  fork a bot's forever chat. It fails in the post-update window (every
- *  profile backend restarts and the first click races the warm-up) and more
- *  often cross-connection, so both open paths catch and toast "try again":
- *  retry, never mint. Every caller is a user gesture and this is its FIRST
- *  RPC, the one that cold-spawns the bot's backend, so it dials foreground
- *  (#105104). `include_hidden` is required: canonical chats are born hidden. */
+ *  fork a bot's canonical chat. It fails on boot/reconnect races
+ *  (a backend restart) and on a rejected request (a profile backend refusing the
+ *  bot's own lookup, e.g. a stale stored cwd it re-feeds into adoption), so
+ *  both open paths catch and toast "try again": retry, never mint. Every caller
+ *  is a user gesture and this is its FIRST RPC, the one that cold-spawns the
+ *  bot's backend, so it dials foreground (#105104). `include_hidden` is
+ *  required: canonical chats are born hidden. */
 async function listProfileSessions(
   owner: RosterRow | string,
   query: { limit: number; title?: string }
@@ -394,8 +514,11 @@ async function listProfileSessions(
     // JS realm, where `instanceof Error` is false. Preserve the provider/RPC
     // message so update-required classification and diagnostics still work.
     const message = typeof (error as RpcErrorLike)?.message === 'string' ? (error as { message: string }).message : ''
-    const detail = message ? ` (${message})` : ''
-    throw new Error(`Could not check ${name}'s Bot Chat registry${detail} — not starting a new chat`)
+    const diagnosis = refusalDiagnosis(error)
+    const reason = [message, diagnosis].filter(Boolean).join(' — ')
+    const detail = reason ? ` (${reason})` : ''
+    // The cause keeps the refusal's structured identity for the open-failure toast to classify.
+    throw new Error(`Could not check ${name}'s Bot Chat registry${detail} — not starting a new chat`, { cause: error })
   }
 }
 

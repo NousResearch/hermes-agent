@@ -44,4 +44,4 @@ def product_reach(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
         for name in _reached(node):
             top = name.split(".", 1)[0]
             if top in ctx.first_party and top not in ALLOWED:
-                yield node.lineno
+                yield getattr(node, "lineno", 0)

@@ -1,0 +1,34 @@
+name: atlas-intelligent-ui
+title: Atlas Intelligent UI
+repo: https://github.com/sesantanajr/hermes-atlas-intelligent-ui
+sha: 8082d6dd6b24735493eb759f430eb49a7dbeca21
+subdir: ''
+image: https://raw.githubusercontent.com/sesantanajr/hermes-atlas-intelligent-ui/8082d6dd6b24735493eb759f430eb49a7dbeca21/docs/hermes-atlas-cover.jpg
+screenshots:
+  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-intelligent-ui/8082d6dd6b24735493eb759f430eb49a7dbeca21/docs/screenshots/desktop-conversation-en.png
+  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-intelligent-ui/8082d6dd6b24735493eb759f430eb49a7dbeca21/docs/screenshots/dashboard-en.png
+  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-intelligent-ui/8082d6dd6b24735493eb759f430eb49a7dbeca21/docs/screenshots/atlas-desktop-chat.png
+  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-intelligent-ui/8082d6dd6b24735493eb759f430eb49a7dbeca21/docs/screenshots/chat-frame-changes.png
+  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-intelligent-ui/8082d6dd6b24735493eb759f430eb49a7dbeca21/docs/screenshots/canvas-finops-apps.png
+  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-intelligent-ui/8082d6dd6b24735493eb759f430eb49a7dbeca21/docs/screenshots/canvas-catalog.png
+readme: true
+description: "Interactive generative-UI canvases for Hermes Agent: answers become validated charts, tables, forms, Kanban boards, Gantt timelines, maps and 70+ other closed-schema UI blocks — inline in Hermes Desktop, in the Hermes Web Dashboard, in external framed hosts, and as self-contained offline HTML or plain text everywhere else, with round-trip draft editing back into the chat. Disclosure — No telemetry, no network calls to third-party services, no self-updater, and never reads `.env` or `auth.json` files (secrets inside Hermes come solely through `agent.secret_scope.get_secret`); exported HTML locks scripts by SHA-256 CSP (`default-src 'none'`) and only loads HTTPS images or media explicitly cited by a canvas block. Canvases, revisions, live drafts and session bindings live in SQLite under `<HERMES_HOME>/plugin-data/atlas-intelligent-ui/atlas.db` per profile (migrating a read-only copy from `plugin-data/hermes-atlas/` once if present), and `atlas_ui_export` writes `.html`, `.md` or `.json` exports under `plugin-data/atlas-intelligent-ui/exports/` (or the path passed to `hermes atlas-ui export`). Registers 7 tools under the `atlas_ui` toolset (`atlas_ui_*`), 1 `pre_llm_call` hook (which adds a short one-shot note summarizing your canvas edits on the next turn in the same session, when `context_hints` is enabled), `/atlas-ui`, `hermes atlas-ui` (`status`, `list`, `show`, `export`, `doctor`, `migrate`, `serve`), a Desktop renderer and `/atlas-ui` page, a dashboard tab (`/atlas-ui`) and `/api/plugins/atlas-intelligent-ui/` routes, and an in-process Gateway RPC handler (`plugin.atlas-intelligent-ui.http`, allowlisted to its own API paths). Canvas buttons and forms never execute arbitrary code or send messages on their own: they stage plain text in your composer for you to send. `atlas_ui_resources` (on by default, disabled with `resources_tool: false`) reads local disk, memory, swap, CPU load and uptime (`/proc`, `statvfs`) when an agent calls it; `hermes atlas-ui doctor` reads `config.yaml` read-only. Owner-run `hermes atlas-ui serve` starts an optional loopback-only (`127.0.0.1`) web app protected by a random per-start 256-bit access token (bootstrapped via one-time `/?token=...` redirect to an `HttpOnly; SameSite=Strict` cookie or passed as `X-Atlas-Token`/`Authorization: Bearer`, required on every `/api/plugins/atlas-intelligent-ui/*` request alongside `Host`, `Origin`, `Sec-Fetch-Site`, and `Content-Type` checks) that proxies chat to the local Hermes API server (`127.0.0.1:8642`). Independent community project, not affiliated with Nous Research."
+maintainer: sesantanajr
+tier: community
+category: desktop
+requires_hermes: '>=0.21.0'
+docs_url: https://github.com/sesantanajr/hermes-atlas-intelligent-ui/blob/8082d6dd6b24735493eb759f430eb49a7dbeca21/README.md
+version: '1.3.0'
+capabilities:
+  provides_tools:
+    - atlas_ui_components
+    - atlas_ui_render
+    - atlas_ui_update
+    - atlas_ui_get
+    - atlas_ui_list
+    - atlas_ui_export
+    - atlas_ui_resources
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

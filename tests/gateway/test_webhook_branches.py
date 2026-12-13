@@ -1,4 +1,5 @@
 """Signed webhook workflows evaluate a single branch before durable agent admission."""
+import hashlib
 import json
 from unittest.mock import AsyncMock
 
@@ -57,7 +58,7 @@ async def test_first_match_uses_transformed_payload_and_retains_the_delivery_ide
     event = adapter.handle_message.call_args.args[0]
     adapter.handle_message.assert_awaited_once()
     assert event.text == "Triage OUTAGE"
-    assert event.message_id == "event-1"
+    assert event.message_id == "sha256:" + hashlib.sha256(body).hexdigest()
     assert event.raw_message == {"kind": "incident", "title": "OUTAGE"}
 
 

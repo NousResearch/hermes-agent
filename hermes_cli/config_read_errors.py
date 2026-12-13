@@ -136,14 +136,15 @@ def get_active_config_parse_failure() -> Optional[str]:
     from hermes_cli.config import get_config_path
     from hermes_cli.config_backend import versioned_cache_value
 
-    try:
-        path = get_config_path()
-        path_key = str(path)
-        if path_key not in _CONFIG_PARSE_FAILURES:
-            return None
-        return versioned_cache_value(_CONFIG_PARSE_FAILURES, path_key, _failure_version(path))
-    except Exception:
+    path = get_config_path()
+    path_key = str(path)
+    if path_key not in _CONFIG_PARSE_FAILURES:
         return None
+    try:
+        sig = _failure_version(path)
+    except FileNotFoundError:
+        return None
+    return versioned_cache_value(_CONFIG_PARSE_FAILURES, path_key, sig)
 
 
 class FailedConfigRead(dict):

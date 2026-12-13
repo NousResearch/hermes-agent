@@ -1882,7 +1882,7 @@ export function startUpdatePoller(): void {
   }
 
   pollerStarted = true
-  startMachineVersionWatch()
+  startMachineVersionWatch({ backendStatus: $backendUpdateStatus, clientStatus: $updateStatus })
   runPassiveChecks()
   lastVersionScopeKey = versionScopeKey()
   void refreshDesktopVersion()

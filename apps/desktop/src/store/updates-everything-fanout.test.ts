@@ -18,10 +18,12 @@ vi.mock('@/store/notifications', () => ({
 }))
 
 // Each machine answers its own version check: `behind` has an update waiting, `current` is up to
-// date, and `dark` never answers.
+// date, `dark` refuses, and `hung` never answers at all.
 vi.mock('@/api/system', () => ({
   checkHermesUpdate: (_force: boolean, owner: { connectionId: string }) =>
-    owner.connectionId === 'dark'
+    owner.connectionId === 'hung'
+      ? new Promise(() => undefined)
+      : owner.connectionId === 'dark'
       ? Promise.reject(new Error('ECONNREFUSED'))
       : Promise.resolve({
           behind: owner.connectionId === 'behind' ? 2 : 0,
@@ -33,6 +35,22 @@ vi.mock('@/api/system', () => ({
 }))
 
 const { applyEverythingUpdate } = await import('@/store/updates')
+
+function desktopWith(updateAll: ReturnType<typeof vi.fn>, ids: string[]): void {
+  Object.defineProperty(window, 'hermesDesktop', {
+    configurable: true,
+    value: {
+      connections: { updateAll },
+      updates: { apply: vi.fn(), check: vi.fn().mockResolvedValue({ behind: 0, supported: true }) }
+    },
+    writable: true
+  })
+  $registry.set({
+    connections: ids.map(id => ({ id, kind: id === 'local' ? 'local' : 'remote', label: id })),
+    primary: 'local',
+    version: 2
+  })
+}
 
 afterEach(() => {
   Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
@@ -68,3 +86,15 @@ it('update everything updates only the machines that are behind: up to date skip
     expect.objectContaining({ message: 'Couldn’t check, so it is left as is', title: 'dark' })
   )
 }, 15_000)
+
+it('a machine that never answers does not hold up the update of one that is behind', async () => {
+  const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+
+  desktopWith(updateAll, ['local', 'hung', 'behind'])
+  void applyEverythingUpdate()
+
+  await vi.waitFor(() => expect(updateAll).toHaveBeenCalledTimes(1), { timeout: 5_000 })
+  expect((updateAll.mock.calls[0][0] as { onlyTargets: { id: string }[] }).onlyTargets).toEqual([
+    expect.objectContaining({ id: 'behind' })
+  ])
+})

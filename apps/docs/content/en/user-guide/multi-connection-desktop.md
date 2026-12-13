@@ -363,8 +363,16 @@ shows its version with **Updated by Hermes Cloud** and no button: the platform
 updates it. A machine Hermes cannot reach right now reads **Version unknown**
 rather than claiming it is up to date.
 
-**Settings → About & Updates** lists the same machines, each with its version
-and status. When an update waits on any saved machine — not only the one the
+These background checks never wake a machine: Hermes asks only machines it
+already has a connection open to, so it does not open an SSH tunnel or start a
+backend just to read a version. A machine you have not opened since launch
+reads **Version unknown** until you open it, or until **Update all** or its
+**Update** asks it directly. This device's row follows the app's own updater,
+which is what updates it.
+
+**Settings → About & Updates** keeps the machine this window is on in its
+Version card (with its own **Check for updates**) and lists every other saved
+machine below, each with its version and status. When an update waits on any saved machine — not only the one the
 window is on — the **Update available** row at the bottom of the left rail
 appears (hover it to see which machine) and opens Settings → Machines. When the
 window is on the machine that is behind, the updates window names it: *Cloud
@@ -376,7 +384,9 @@ box: update available — Currently on v1.0.2. Updating installs v1.0.3.*
 connection is registered) first asks every machine for its version, then lists
 each one with what will happen to it — `v1.0.2 → v1.0.3`, **Up to date**, or
 left as is when it could not be checked. Only the machines that are behind are
-updated; when none are, Hermes says so and updates nothing. It dispatches
+updated; when none are, Hermes says so and updates nothing (or names each
+machine it could not check). Each machine gets one bounded check, so one that
+is asleep or offline does not hold up the rest. It dispatches
 `hermes update` to those connections in parallel:
 
 - **Local** updates through the app's own update pipeline (the same flow as

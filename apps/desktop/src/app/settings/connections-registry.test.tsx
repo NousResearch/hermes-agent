@@ -576,9 +576,44 @@ describe.each([
     fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
 
     await waitFor(() =>
-      expect($notifications.get()).toContainEqual(expect.objectContaining({ message: 'Every machine is up to date.' }))
+      expect($notifications.get()).toContainEqual(
+        // Each shell in its own words: the classic one has no "machine".
+        expect.objectContaining({
+          message: redesign ? 'Every machine is up to date.' : en.settings.connections.updateAllNothing
+        })
+      )
     )
     expect(screen.queryByRole('dialog')).toBeNull()
+    expect(updateAll).not.toHaveBeenCalled()
+  })
+
+  it('never calls the fleet up to date when a machine could not be checked', async () => {
+    $shellChoice.set(redesign)
+    $notifications.set([])
+    checkHermesUpdate.mockImplementation((force, owner) =>
+      owner?.connectionId === 'homelab'
+        ? Promise.reject(new Error('ECONNREFUSED'))
+        : fleetCheck(force, owner)
+    )
+    const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+
+    await waitFor(() =>
+      expect($notifications.get()).toContainEqual(
+        expect.objectContaining({ message: 'Couldn’t check, so it is left as is', title: 'Homelab' })
+      )
+    )
+    expect($notifications.get().map(note => note.message)).not.toContain(
+      redesign ? 'Every machine is up to date.' : en.settings.connections.updateAllNothing
+    )
     expect(updateAll).not.toHaveBeenCalled()
   })
 

@@ -258,8 +258,9 @@ async def tracked_write(authority, write, then=None, *, ordered=False, after=Non
     if ordered and order is None:
         order = authority._ordered_writes = asyncio.Lock()
 
+    hop = asyncio.to_thread if runner is None else runner
+
     async def run():
-        hop = asyncio.to_thread if runner is None else runner
         try:
             if ordered:
                 async with order:

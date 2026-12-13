@@ -14,9 +14,22 @@
      for contrast. */
   --portal-surface-brand: var(--portal-raw-accent);
   --portal-text-on-brand: var(--portal-raw-accent-on);
+  /* The loading screen's subtitle (HADESK-464): the slate for this mode (see raw.css). */
+  --portal-loading-subtitle: var(--portal-raw-loading-subtitle-dark);
   /* A brand-filled card under the pointer (the sidebar's Create an Account): a step toward the ink. */
   --portal-surface-brand-hover: color-mix(in srgb, var(--portal-surface-brand) 86%, var(--ui-base));
   --portal-text-brand: var(--portal-raw-accent-ink-dark);
+  /* Appearance thumbnails (settings/appearance-thumbnails.css, HADESK-644): canvas, the schematic's
+     row pills and their stroke, its strong and quiet bars, the unselected frame and the selected one
+     (brand ink: AA on either canvas) with its soft ring. */
+  --portal-thumb-canvas: var(--portal-raw-thumb-canvas-dark);
+  --portal-thumb-pill: var(--portal-raw-highlight-5);
+  --portal-thumb-stroke: var(--portal-raw-ink-14);
+  --portal-thumb-bar-strong: color-mix(in srgb, var(--ui-base) 24%, transparent);
+  --portal-thumb-bar: var(--portal-raw-ink-14);
+  --portal-thumb-frame: var(--portal-raw-ink-14);
+  --portal-thumb-frame-selected: var(--portal-text-brand);
+  --portal-thumb-ring-selected: color-mix(in srgb, var(--portal-text-brand) 25%, transparent);
   /* The composer card (msg 16292:15670): white .05 / blue .10 / black .80 at .94, flattened onto the
      stage so the transcript never shows through. Figma's card lets 6% of the art through, which lifts
      it to #171635 on Wing; the opaque card takes white .08 to land there. Light draws it white
@@ -364,6 +377,14 @@
 /* Light: Brand rev 491 + AA. The same alphas over #f2f2f2; strokes take one step more to stay visible. */
 :root[data-shell='portal']:not(.dark) {
   --portal-text-brand: var(--portal-raw-accent-ink-light);
+  --portal-loading-subtitle: var(--portal-raw-loading-subtitle-light);
+  --portal-thumb-canvas: var(--portal-raw-thumb-canvas-light);
+  --portal-thumb-pill: var(--portal-raw-pure-white);
+  --portal-thumb-stroke: color-mix(in srgb, var(--ui-base) 12%, transparent);
+  --portal-thumb-bar-strong: var(--portal-raw-ink-22);
+  --portal-thumb-bar: color-mix(in srgb, var(--ui-base) 12%, transparent);
+  --portal-thumb-frame: color-mix(in srgb, var(--ui-base) 12%, transparent);
+  --portal-thumb-ring-selected: color-mix(in srgb, var(--portal-text-brand) 10%, transparent);
   --portal-text-danger: var(--portal-raw-danger);
   --portal-surface-brand-selected: var(--portal-raw-brand-12);
   --portal-text-secondary: color-mix(in srgb, var(--ui-base) 80%, transparent);
@@ -483,6 +504,9 @@
   --portal-surface-elevated: var(--ui-bg-elevated);
   --portal-surface-floating: var(--ui-bg-elevated);
   --portal-sidebar-panel-background: var(--portal-sidebar-background);
+  /* The loading screen's subtitle stays the theme's own muted ink: the navy slate would tint a
+     custom theme blue (HADESK-464). */
+  --portal-loading-subtitle: var(--portal-text-secondary);
   --portal-surface-chrome: var(--portal-raw-ink-5);
   --portal-surface-chrome-hover: var(--portal-raw-ink-8);
   --portal-surface-chrome-pressed: var(--portal-raw-ink-10);

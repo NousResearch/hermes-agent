@@ -165,7 +165,7 @@ class TestExplicitProviderRespected:
         with patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", False), \
              patch("speech.transcription.transcriber._has_local_command", return_value=False), \
              patch("speech.transcription.transcriber._try_lazy_install_stt", return_value=False), \
-             patch("tools.tool_backend_helpers.read_selection", return_value=None), \
+             patch("speech.transcription.transcriber.read_selection", return_value=None), \
              patch("speech.transcription.transcriber._HAS_OPENAI", True):
             from speech.transcription.transcriber import _get_provider
             assert _get_provider({"provider": "local"}) == "groq"
@@ -992,6 +992,8 @@ class TestTranscribeXAI:
         ("https://attacker.example/v1", "https://api.x.ai/v1/stt"),
         # Requests ends the host at the backslash, so this would reach attacker.example.
         ("https://attacker.example\\@api.x.ai/v1", "https://api.x.ai/v1/stt"),
+        # Grok chat proxy serves chat inference only; direct STT REST must stay on x.ai.
+        ("https://cli-chat-proxy.grok.com/v1", "https://api.x.ai/v1/stt"),
         ("https://staging.x.ai/v1", "https://staging.x.ai/v1/stt"),
     ])
     def test_api_key_credentials_pin_shared_env_base_url(
@@ -1271,6 +1273,61 @@ class TestStructuredTranscriptionErrors:
         assert result["transcript"] == ""
         assert result["error"] == "Transcription failed"
 
+    def test_groq_key_refusal_names_groq_not_the_sdk(self, monkeypatch, sample_wav):
+        """The SDK's own 401 text names no provider, so a refused Groq key read as an OpenAI one."""
+        import httpx
+        from openai import AuthenticationError
+
+        monkeypatch.setenv("GROQ_API_KEY", "gsk-test")
+        refusal = AuthenticationError(
+            "Error code: 401 - {'error': {'message': 'Invalid API Key', 'code': 'invalid_api_key'}}",
+            response=httpx.Response(401, request=httpx.Request("POST", "https://api.groq.com/openai/v1")),
+            body={"error": {"message": "Invalid API Key", "type": "invalid_request_error", "code": "invalid_api_key"}},
+        )
+        mock_client = MagicMock()
+        mock_client.audio.transcriptions.create.side_effect = refusal
+
+        with patch("speech.transcription.transcriber._HAS_OPENAI", True), \
+             patch("openai.OpenAI", return_value=mock_client):
+            from speech.transcription.transcriber import _transcribe_groq
+            result = _transcribe_groq(sample_wav, "whisper-large-v3-turbo")
+
+        assert result["success"] is False
+        assert result["error"] == "Groq STT error (HTTP 401): Invalid API Key"
+
+    def test_mistral_http_refusal_names_mistral_and_its_reason(self, monkeypatch, sample_ogg, mock_mistral_module):
+        """The SDK's HTTP error used to reach the user as its bare type name ("SDKError")."""
+        class SDKError(Exception):
+            status_code = 401
+            body = '{"object": "error", "message": "Unauthorized", "type": "invalid_request_error"}'
+
+        monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+        mock_mistral_module.audio.transcriptions.complete.side_effect = SDKError("API error occurred")
+
+        from speech.transcription.transcriber import _transcribe_mistral
+        result = _transcribe_mistral(sample_ogg, "voxtral-mini-latest")
+
+        assert result["error"] == "Mistral Voxtral STT error (HTTP 401): Unauthorized"
+
+    def test_openai_compatible_refusal_names_the_provider_by_its_label(self, monkeypatch, sample_wav):
+        """DeepInfra rides the OpenAI path; its refusal used to read as the raw id ("deepinfra STT error")."""
+        import httpx
+        from openai import AuthenticationError
+
+        refusal = AuthenticationError(
+            "Error code: 401", response=httpx.Response(401, request=httpx.Request("POST", "https://api.deepinfra.com")),
+            body={"error": {"message": "Invalid token"}})
+        mock_client = MagicMock()
+        mock_client.audio.transcriptions.create.side_effect = refusal
+
+        with patch("speech.transcription.transcriber._HAS_OPENAI", True), \
+             patch("openai.OpenAI", return_value=mock_client):
+            from speech.transcription.cloud import _transcribe_openai
+            result = _transcribe_openai(sample_wav, "whisper-1", api_key="di-key",
+                                        base_url="https://api.deepinfra.com/v1/openai", provider_label="deepinfra")
+
+        assert result["error"] == "DeepInfra STT error (HTTP 401): Invalid token"
+
     def test_mistral_error_object_returns_failure_envelope(
         self, monkeypatch, sample_ogg, mock_mistral_module
     ):
@@ -1504,6 +1561,33 @@ class TestLocalBaseUrlNoApiKey:
         assert _is_local_or_private_url("http://stt.internal/v1")
         assert not _is_local_or_private_url("https://api.openai.com/v1")
         assert not _is_local_or_private_url("")
+
+
+class TestOpenAIBaseUrlWithEnvKey:
+    """#166348 — env-provided API key must honor configured stt.openai.base_url."""
+
+    @pytest.mark.parametrize(
+        "openai_cfg, expected_key, expected_base",
+        [
+            ({"base_url": "https://api.venice.ai/api/v1"}, "sk-env", "https://api.venice.ai/api/v1"),
+            ({}, "sk-env", "https://sentinel.openai.invalid/v1"),
+            ({"base_url": "   "}, "sk-env", "https://sentinel.openai.invalid/v1"),
+            ({"api_key": "sk-cfg", "base_url": "https://api.venice.ai/api/v1"}, "sk-cfg", "https://api.venice.ai/api/v1"),
+        ],
+        ids=["env-key-honors-custom-base-url", "env-key-defaults-to-openai-base-url",
+             "env-key-whitespace-base-url-defaults", "config-key-precedence"],
+    )
+    def test_resolve_openai_audio_client_config_base_url(
+        self, monkeypatch, openai_cfg, expected_key, expected_base
+    ):
+        from speech.transcription import cloud
+        from speech.transcription.transcriber import _resolve_openai_audio_client_config
+
+        monkeypatch.setattr(cloud, "OPENAI_BASE_URL", "https://sentinel.openai.invalid/v1")
+        with patch("speech.transcription.transcriber._load_stt_config", return_value={"openai": openai_cfg}), \
+             patch("tools.tool_backend_helpers.read_selection", return_value="openai"), \
+             patch("tools.tool_backend_helpers.resolve_openai_audio_api_key", return_value="sk-env"):
+            assert _resolve_openai_audio_client_config() == (expected_key, expected_base)
 
 
 # =====================================================================

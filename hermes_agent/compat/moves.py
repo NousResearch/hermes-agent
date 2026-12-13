@@ -110,4 +110,10 @@ MOVES: dict[str, str] = {
     "agent.message_content": "session_rules.turns",
     # Folded into sqlite_support by the storage interface (#151855); the holographic 0.29.x pin imports it.
     "hermes_state_wal": "sqlite_support",
+    # Moved into tools/builtin/files/; pinned catalog plugins (clotho, glide, hermes-reliability, stage) import these five.
+    "tools.file_operations": "tools.builtin.files.operations",
+    "tools.file_operations_common": "tools.builtin.files.models",
+    "tools.file_operations_lint": "tools.builtin.files.lint",
+    "tools.file_tools": "tools.builtin.files.tool",
+    "tools.file_tools_write_guards": "tools.builtin.files.guards",
 }

@@ -29,6 +29,24 @@ def compress_request(payload):
     return request
 
 
+def compress_preview_fields(messages, request) -> dict:
+    """Read-only ``--preview`` report fields shared by LOCAL and messaging viewer ``/compress``."""
+    from agent.model_metadata import estimate_request_tokens_rough
+    from hermes_cli.partial_compress import summarize_compress_preview
+
+    report = summarize_compress_preview(
+        messages, request.partial, request.keep_last, request.focus_topic,
+        estimate_request_tokens_rough(messages),
+    )
+    return {
+        'status': 'preview',
+        'lines': report['lines'],
+        'head_count': report['head_count'],
+        'tail_count': report['tail_count'],
+        'message_count': report['total'],
+    }
+
+
 async def prepare_compress(authority, live, payload, prepared):
     from gateway.session_persistence import authority_persistence
     from gateway.session_policy import restore_policy, policy_scope
@@ -58,10 +76,7 @@ async def prepare_compress(authority, live, payload, prepared):
             head = messages
     if request.preview:
         # Read-only: the report is the whole result; the caller commits nothing.
-        report = summarize_compress_preview(messages, request.partial, request.keep_last, request.focus_topic,
-                                            estimate_request_tokens_rough(messages))
-        return {'status': 'preview', 'lines': report['lines'], 'head_count': report['head_count'],
-                'tail_count': report['tail_count'], 'message_count': report['total']}
+        return compress_preview_fields(messages, request)
     # The session's resident agent owns its memory providers; give them the same pre-compress
     # turn (and the same best-effort contract) the in-process compressor does. No resident agent
     # (cold session, or a managed worker that runs out of process) means no provider to call.

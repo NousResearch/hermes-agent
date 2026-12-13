@@ -14,10 +14,11 @@ import { $spentTipCount, $tipsEnabled, resetTips, setTipsEnabled } from '@/store
 import { $toursEnabled, setToursEnabled } from '@/store/tours'
 import { useTheme } from '@/themes/context'
 
-import { MakeItYours } from '../discovery/make-it-yours'
+import { ArtworkPicker } from '../discovery/make-it-yours'
 import { $artworkChoice, NO_ARTWORK, setArtworkShown } from '../redesign/artwork'
 
 import { appearanceOverviewCopy } from './appearance-overview-copy'
+import { AccentRow, ColorModeRow, SidebarViewRow } from './appearance-theme-rows'
 import { InterfaceModeSettings, RedesignedInterfaceToggle } from './interface-mode-settings'
 import { ListRow, RowFootnoteAction, SettingsContent, ToggleRow } from './primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsPageDescription } from './settings-card'
@@ -92,7 +93,14 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
               <span className="portal-section-meta">{forHost(pages.savedHere)}</span>
             </div>
           </div>
-          <MakeItYours />
+          {/* Color mode, accent and sidebar view as titled rows (HADESK-644); Spacing stays in Window &
+              layout and Advanced › Layout, since it also sizes every other list. */}
+          <SettingsCard>
+            <ColorModeRow />
+            <AccentRow />
+            <SidebarViewRow />
+          </SettingsCard>
+          {ownsArtwork && <ArtworkPicker />}
         </section>
 
         <SettingsGroup meta={forHost(pages.savedHere)} title={copy.reading}>

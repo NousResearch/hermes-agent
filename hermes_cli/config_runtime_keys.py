@@ -41,6 +41,8 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     "code_execution.timeout": "tools/code_execution_tool.py _load_config() -> timeout",
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
+    # Open dict read by available_personalities(); root ``personalities`` is the schema twin.
+    "agent.personalities": "hermes_cli/personality.py available_personalities()",
     "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
     "display.busy_ack_detail": "gateway/display_config.py resolve_display_setting() + gateway/run_turn.py (busy heartbeat detail)",
     "display.cleanup_progress": "gateway/display_config.py resolve_display_setting() + gateway/run_turn.py (delete progress bubbles)",
@@ -103,8 +105,9 @@ def _active_manifests() -> Iterator:
     directory_keys = {manifest_key(m) for m in manifests}
     manifests += [m for m in discover_entrypoint_manifests() if manifest_key(m) not in directory_keys]
     disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
-    for manifest in resolve_manifest_winners(manifests).values():
-        verdict = gate_manifest(manifest, disabled, enabled)
+    winners = resolve_manifest_winners(manifests)
+    for manifest in winners.values():
+        verdict = gate_manifest(manifest, disabled, enabled, frozenset(winners))
         if (verdict.action != "placeholder" or verdict.enabled) and requires_hermes_error(manifest) is None:
             yield manifest
     memory = _selected_memory_provider_manifest()

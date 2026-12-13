@@ -79,26 +79,6 @@ def _parse_service_tier_config(raw: str) -> str | None:
     return tier
 
 
-# terminal.<key> -> TERMINAL_<KEY> env var. Container-resource keys apply to docker,
-# modal, daytona, vercel_sandbox and container plugin backends (ignored for local/ssh).
-_TERMINAL_ENV_MAPPINGS = {
-    key: f"TERMINAL_{key.upper()}"
-    for key in (
-        "degraded_mode", "cwd", "timeout", "home_mode", "lifetime_seconds", "docker_image",
-        "docker_forward_env", "modal_image", "daytona_image", "vercel_runtime", "vercel_image",
-        "ssh_host", "ssh_user", "ssh_port", "ssh_key", "container_cpu", "container_memory",
-        "container_disk", "container_persistent", "docker_volumes", "docker_env", "docker_extra_args",
-        "docker_shm_size", "docker_mount_cwd_to_workspace", "docker_network", "docker_run_as_host_user",
-        "docker_snap_compat",
-        "docker_persist_across_processes", "docker_shared_container_key", "docker_orphan_reaper",
-        "sandbox_dir", "persistent_shell",
-    )
-}
-
-
-_TERMINAL_ENV_MAPPINGS = {"env_type": "TERMINAL_ENV", **_TERMINAL_ENV_MAPPINGS, "sudo_password": "SUDO_PASSWORD"}
-
-
 # Per-task auxiliary endpoint tuples (config key -> env var).
 _AUXILIARY_TASK_ENV = {
     "vision": {
@@ -116,9 +96,6 @@ _AUXILIARY_TASK_ENV = {
 }
 
 
-_CWD_PLACEHOLDERS = (".", "auto", "cwd")
-
-
 #: Where the classic CLI answers differently from DEFAULT_CONFIG. Each value applies only while
 #: the user and managed layers leave the key unset.
 _CLI_DEFAULTS: tuple[tuple[tuple[str, str], Any], ...] = (
@@ -129,7 +106,7 @@ _CLI_DEFAULTS: tuple[tuple[tuple[str, str], Any], ...] = (
     (("terminal", "lifetime_seconds"), 300),
 )
 
-#: terminal.* keys the bridge exports even when no config layer sets them (same env precedence as a set key).
+#: terminal.* keys the classic CLI exports as defaults even when unset in config/env.
 _TERMINAL_DEFAULTS_BRIDGED = (
     "cwd", "home_mode", "lifetime_seconds", "docker_image", "docker_forward_env", "modal_image",
     "daytona_image", "docker_volumes", "docker_mount_cwd_to_workspace", "docker_shared_container_key",
@@ -141,37 +118,44 @@ _UNSET = object()
 def _mirror_config_to_env(config, user, file_has_terminal_config):
     """Project config values into the env vars the tool modules read. *config* is the merged view,
     *user* the user + managed layer (presence-sensitive reads)."""
-    from cli import _AUXILIARY_TASK_ENV, _CWD_PLACEHOLDERS, _TERMINAL_ENV_MAPPINGS
+    from hermes_cli.terminal_env import (
+        TERMINAL_CWD_PLACEHOLDERS,
+        apply_legacy_sudo_password,
+        apply_terminal_env,
+    )
+
     terminal = config["terminal"]
     user_terminal = user.get("terminal") if isinstance(user.get("terminal"), dict) else {}
-    terminal_config = {k: terminal[k] for k in (*_TERMINAL_DEFAULTS_BRIDGED, *user_terminal) if k in terminal}
+    bridged_defaults = {k: terminal[k] for k in _TERMINAL_DEFAULTS_BRIDGED if k in terminal}
+    bridged_defaults["backend"] = "local"
 
-    # "backend" (documented) and legacy "env_type" are both accepted; "backend" wins.
-    terminal["env_type"] = terminal["backend"] = terminal_config["env_type"] = user_terminal.get(
-        "backend", user_terminal.get("env_type", "local"))
-
-    # Local backend: cwd is always os.getcwd(). Non-local: a placeholder is popped so
-    # terminal_tool uses its per-backend default; an explicit path is kept.
-    if terminal_config["env_type"] == "local":
-        terminal["cwd"] = terminal_config["cwd"] = os.getcwd()
-    elif terminal_config.get("cwd") in _CWD_PLACEHOLDERS:
-        terminal_config.pop("cwd", None)
-        terminal.pop("cwd", None)
-
-    # TERMINAL_CWD is force-exported (beats stale .env) except inside a gateway process,
-    # whose config bridge already set it. Ask whether THIS process imported gateway.run:
-    # its _HERMES_GATEWAY env marker is inherited by every shell the gateway's terminal
-    # tool spawns, so a `hermes chat` launched there would keep the gateway's directory.
+    # Inside a gateway process, never touch TERMINAL_CWD (gateway's config bridge owns it).
     _is_gateway = "gateway.run" in sys.modules
-    for config_key, env_var in _TERMINAL_ENV_MAPPINGS.items():
-        if config_key not in terminal_config:
-            continue
-        val = terminal_config[config_key]
-        if env_var == "TERMINAL_CWD":
-            if not _is_gateway:
-                os.environ[env_var] = str(val)
-        elif file_has_terminal_config or env_var not in os.environ:
-            os.environ[env_var] = json.dumps(val) if isinstance(val, (list, dict)) else str(val)
+    if _is_gateway:
+        raw_for_bridge = {k: v for k, v in user_terminal.items() if k != "cwd"}
+        bridged_defaults.pop("cwd", None)
+    else:
+        raw_for_bridge = user_terminal
+
+    resolved = apply_terminal_env(
+        target=os.environ,
+        raw_terminal=raw_for_bridge,
+        default_terminal=bridged_defaults,
+        should_override=file_has_terminal_config,
+    )
+    apply_legacy_sudo_password(user_terminal, os.environ)
+
+    resolved_backend = resolved.backend or "local"
+    terminal["env_type"] = terminal["backend"] = resolved_backend
+
+    # Classic CLI local launch-dir rule: local backend runs in os.getcwd() (beating stale .env)
+    # unless THIS process imported gateway.run (whose _HERMES_GATEWAY marker is inherited by child
+    # shells, so `hermes chat` launched from a gateway terminal must still use its own cwd).
+    if not _is_gateway:
+        if resolved_backend == "local":
+            terminal["cwd"] = os.environ["TERMINAL_CWD"] = os.getcwd()
+        elif str(terminal.get("cwd", "")).strip() in TERMINAL_CWD_PLACEHOLDERS:
+            terminal.pop("cwd", None)
 
     browser_config = config.get("browser", {})
     if "inactivity_timeout" in browser_config:
@@ -213,16 +197,16 @@ def load_cli_config() -> dict[str, Any]:
     """``load_config()`` (defaults, ~/.hermes/config.yaml, managed scope; ``--ignore-user-config``
     skips the file) with the CLI's own defaults, mirrored into env vars.
     """
-    from hermes_cli.config import load_config, read_raw_config_readonly
-    from hermes_cli.config_backend import user_config_ignored
+    from collections.abc import Mapping
+    from hermes_cli.config import load_config
     from hermes_cli.config_effective import load_user_config_effective
 
     config = load_config()
     user = load_user_config_effective()
     _apply_cli_defaults(config, user)
-    # Only a terminal section in a file this run reads may overwrite TERMINAL_* values already set
-    # (TERMINAL_CWD follows its own rule in _mirror_config_to_env).
-    _mirror_config_to_env(config, user, not user_config_ignored() and "terminal" in read_raw_config_readonly())
+    # Only a terminal section in a user/managed file this run reads may overwrite TERMINAL_*
+    # values already set (TERMINAL_CWD follows its own rule in _mirror_config_to_env).
+    _mirror_config_to_env(config, user, isinstance(user.get("terminal"), Mapping))
     return config
 
 

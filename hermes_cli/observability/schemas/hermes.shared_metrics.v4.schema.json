@@ -4067,6 +4067,9 @@
                 "settings_providers",
                 "settings_sessions",
                 "settings_vault",
+                "sidebar_messaging_eligible",
+                "sidebar_messaging_hidden",
+                "sidebar_messaging_tooltip_shown",
                 "simplified_sidebar",
                 "skins",
                 "starmap",
@@ -4436,6 +4439,9 @@
                 "ia.gateway.system",
                 "ia.interface_mode.advanced",
                 "ia.interface_mode.simple",
+                "ia.messaging_filter.hidden",
+                "ia.messaging_filter.shown",
+                "ia.messaging_filter.tooltip_shown",
                 "ia.new_session.agent_row",
                 "ia.new_session.command",
                 "ia.new_session.default",
@@ -4747,6 +4753,14 @@
             "visible_minutes_bucket"
           ],
           "properties": {
+            "desktop_os": {
+              "enum": [
+                "linux",
+                "macos",
+                "windows"
+              ],
+              "description": "The OS the Desktop window ran on, read in the app (the resource names the backend's OS). Absent when the app could not tell or predates the field."
+            },
             "frame_bucket": {
               "enum": [
                 "100ms_to_250ms",
@@ -5206,6 +5220,9 @@
                 "ia.gateway.system",
                 "ia.interface_mode.advanced",
                 "ia.interface_mode.simple",
+                "ia.messaging_filter.hidden",
+                "ia.messaging_filter.shown",
+                "ia.messaging_filter.tooltip_shown",
                 "ia.new_session.agent_row",
                 "ia.new_session.command",
                 "ia.new_session.default",
@@ -5474,6 +5491,9 @@
                 "settings_vault",
                 "sidebar.simplified.disable",
                 "sidebar.simplified.enable_settings",
+                "sidebar_messaging_eligible",
+                "sidebar_messaging_hidden",
+                "sidebar_messaging_tooltip_shown",
                 "simplified_sidebar",
                 "skins",
                 "starmap",

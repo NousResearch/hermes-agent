@@ -13,7 +13,7 @@ import pytest
 
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from persistence.conversation.sessions import NewSession
-from tests.fixtures.storage_holder import holder_type, raw_holder
+from tests.fixtures.storage_holder import holder_type, raw_holder, while_writer_mutex_held
 from tui_gateway import server
 
 
@@ -975,32 +975,17 @@ def _exhaust_shared_read_pool(monkeypatch):
     return holder
 
 
+@pytest.mark.requires_wal
 @_TREE_SHAPES
 def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp_path, method, params):
     launch_home, call_params = _seed_tree_session(monkeypatch, tmp_path, method, params)
 
     with _serving_launch_profile(launch_home):
-        holder = _exhaust_shared_read_pool(monkeypatch)
-        held, read_done, timed_out = threading.Event(), threading.Event(), threading.Event()
-
-        def hold_writer():
-            with holder._lock:
-                held.set()
-                if not read_done.wait(10):
-                    timed_out.set()
-
-        writer = threading.Thread(target=hold_writer, daemon=True)
-        writer.start()
-        try:
-            assert held.wait(10)
-            result = _call(method, call_params)
-        finally:
-            read_done.set()
-            writer.join(10)
-        assert not timed_out.is_set(), f"{method} waited for the gateway writer mutex"
+        result = while_writer_mutex_held(server._db, monkeypatch, lambda: _call(method, call_params))
         _assert_tree_session(method, result)
 
 
+@pytest.mark.requires_wal
 @_TREE_SHAPES
 @pytest.mark.parametrize("failing", ["connect", "enter"])
 def test_projects_tree_reads_the_shared_store_when_no_reader_can_open(monkeypatch, tmp_path, method, params, failing):
@@ -1029,3 +1014,37 @@ def test_projects_tree_reads_the_shared_store_when_no_reader_can_open(monkeypatc
             monkeypatch.setattr(persistence_assembly, "open_persistence_reader", fail_reader_enter)
         _assert_tree_session(method, _call(method, call_params))
         assert storage_user_copy.get_last_init_error() is None
+
+
+def test_projects_tree_excludes_added_messaging_sources(tmp_path):
+    """projects.tree excludes every added messaging source while keeping local desktop sessions."""
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    repo = tmp_path / "workspace"
+    repo.mkdir()
+    _call("projects.create", {"name": "Workspace", "folders": [str(repo)], "use": True})
+
+    db = server._get_db()
+    seed_session(db, "local-desktop", "desktop", cwd=str(repo))
+    seed_messages(db, "local-desktop", {"role": "user", "content": "hello desktop"})
+    messaging_sources = (
+        "teams",
+        "whatsapp_cloud",
+        "irc",
+        "line",
+        "simplex",
+        "buzz",
+        "ntfy",
+        "raft",
+        "googlechat",
+        "google_chat",
+    )
+    for src in messaging_sources:
+        sid = f"msg-{src}"
+        seed_session(db, sid, src, cwd=str(repo))
+        seed_messages(db, sid, {"role": "user", "content": f"hello {src}"})
+
+    tree = _call("projects.tree")
+    workspace = next(p for p in tree["projects"] if p["label"] == "Workspace")
+    assert tree["scoped_session_ids"] == ["local-desktop"]
+    assert [s["id"] for s in workspace["previewSessions"]] == ["local-desktop"]

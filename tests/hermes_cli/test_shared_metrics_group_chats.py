@@ -29,6 +29,8 @@ from hermes_cli.observability import relay_shared_metrics
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability.shared_metrics import SharedMetricsStore
 from hermes_cli.observability.shared_metrics_snapshot import collect_install_snapshot
+from persistence.sqlite.gateway._hosted_rooms_schema import ROOMS_STEP
+from persistence.sqlite.gateway._hosted_store import _connect_shared
 from tests.hermes_cli import test_relay_shared_metrics_runtime as runtime_tests
 
 direct_runtime = runtime_tests.direct_runtime  # the Relay runtime fixture the lifecycle test runs on
@@ -76,9 +78,14 @@ def _close_cleanly(path: Path) -> None:
     assert not any(Path(f"{path}{s}").exists() for s in ("-wal", "-shm")), "the last close removes them"
 
 
+def _init_hosted_store(path: Path) -> None:
+    """Create the file the way the backend's write connection does: WAL, the room schema, the one-shot import."""
+    _connect_shared(path, (ROOMS_STEP,)).close()
+
+
 def _seed_gateway_store(path: Path) -> None:
     """Seven live group chats a gateway hosts (plus one disbanded), in the real schema."""
-    hosted_rooms._connect(path).close()
+    _init_hosted_store(path)
     with contextlib.closing(sqlite3.connect(path)) as conn, conn:
         _room(conn, "active-old", created_days_ago=30)
         _event(conn, "active-old", 1, "message.user", days_ago=2)
@@ -110,7 +117,7 @@ GATEWAY_COUNTS = {
 
 def _seed_standalone_store(path: Path) -> None:
     """Standalone (``hermes serve``) group chats: two still its own, one already handed to the gateway."""
-    hosted_rooms._connect(path).close()
+    _init_hosted_store(path)
     with contextlib.closing(sqlite3.connect(path)) as conn, conn:
         _room(conn, "standalone-new", created_days_ago=2)
         _event(conn, "standalone-new", 1, "message.user", days_ago=1)
@@ -196,7 +203,7 @@ def test_a_store_copied_with_its_wal_but_not_its_shm_still_counts_the_wal(root_h
     # shared-state.db is used because only the group chat read opens it.
     live = tmp_path / "live" / "shared-state.db"
     live.parent.mkdir()
-    hosted_rooms._connect(live).close()
+    _init_hosted_store(live)
     with contextlib.closing(sqlite3.connect(live)) as writer:
         writer.execute("PRAGMA wal_autocheckpoint=0")
         with writer:

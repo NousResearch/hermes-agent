@@ -144,10 +144,18 @@ async function measureSurface(
       const hitTests = cardElements.flatMap(el => {
         const r = el.getBoundingClientRect()
         const xs = [r.left + 2, r.right - 2]
-        let top = Math.max(r.top, 0)
-        let bottom = Math.min(r.bottom, window.innerHeight)
-
         // Test only the band its scrollers show: a scroller's own clip is not a bleed defect.
+        // Also inset past the card's top/bottom corner radii so a card peeking only by its rounded
+        // cap at the fold is not hit-tested in the empty corner outside its border-radius curve.
+        const cs = getComputedStyle(el)
+        const topRadius = Math.max(parseFloat(cs.borderTopLeftRadius) || 0, parseFloat(cs.borderTopRightRadius) || 0)
+        const bottomRadius = Math.max(
+          parseFloat(cs.borderBottomLeftRadius) || 0,
+          parseFloat(cs.borderBottomRightRadius) || 0
+        )
+        let top = Math.max(r.top + topRadius, 0)
+        let bottom = Math.min(r.bottom - bottomRadius, window.innerHeight)
+
         for (let a = el.parentElement; a; a = a.parentElement) {
           if (getComputedStyle(a).overflowY !== 'visible') {
             const box = a.getBoundingClientRect()
@@ -537,8 +545,8 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
       await page.evaluate(() => {
         window.location.hash = '#/settings?tab=config:appearance'
       })
-      await expect(page.locator('.discovery-theme-controls')).toBeVisible({ timeout: 15_000 })
-      await page.locator(`label.discovery-theme-mode:has(input[value="${mode}"])`).click()
+      await expect(page.getByRole('group', { name: 'Color mode', exact: true })).toBeVisible({ timeout: 15_000 })
+      await page.locator(`label.appearance-thumb:has(input[value="${mode}"])`).click()
 
       if (mode === 'dark') {
         await expect(page.locator('html')).toHaveClass(/\bdark\b/)

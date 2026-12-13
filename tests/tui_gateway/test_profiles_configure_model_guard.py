@@ -121,7 +121,8 @@ def test_other_sections_still_apply_while_model_awaits_confirmation(home, contri
 @pytest.mark.parametrize("group_tokens, expect_warning", [(99_000, False), (120_000, True)])
 def test_profile_switch_uses_the_largest_affected_group_context(home, group_tokens, expect_warning):
     import persistence_assembly
-    from agent.usage_anchor import USAGE_ANCHOR_MODEL_CONFIG_KEY, capture_usage_anchor
+    from agent.usage_anchor import capture_usage_anchor
+    from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
     from tests.fixtures.storage_read import conversation
     from tests.fixtures.storage_seed import seed_messages, seed_session
 

@@ -108,7 +108,7 @@ class RetranscribeSession(StreamingSession):
         tmp = Path(tempfile.mkdtemp(prefix="stt-preview-"))
         try:
             while True:
-                chunk = self._take_audio(block=True, timeout=0.05)
+                chunk = self._drain(self._take_audio(block=True, timeout=0.05))
                 if self._cancelled.is_set():
                     return self._error("cancelled")
                 if chunk is None:
@@ -142,6 +142,16 @@ class RetranscribeSession(StreamingSession):
             for leftover in tmp.glob("*"):
                 leftover.unlink(missing_ok=True)
             tmp.rmdir()
+
+    def _drain(self, first: Optional[bytes]) -> Optional[bytes]:
+        """``first`` plus every chunk already queued behind it (None once the audio ended), so a pass
+        always reads all the audio received so far, never a backlog left behind by a slow run."""
+        if first is None:
+            return None
+        pending = bytearray(first)
+        while (more := self._take_audio(block=False)):
+            pending += more
+        return None if more is None else bytes(pending)
 
     def _retranscribe(self, pcm: bytes, path: Path) -> None:
         with wave.open(str(path), "wb") as out:

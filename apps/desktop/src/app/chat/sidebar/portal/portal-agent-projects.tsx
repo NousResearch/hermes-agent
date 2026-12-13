@@ -278,7 +278,6 @@ interface ProjectRowHeaderProps {
   project: PortalProject
   renameLabel: string
   renaming: boolean
-  rowTooltip: string
   truncated: boolean
 }
 
@@ -296,7 +295,6 @@ function ProjectRowHeader({
   project,
   renameLabel,
   renaming,
-  rowTooltip,
   truncated
 }: ProjectRowHeaderProps) {
   const { t } = useI18n()
@@ -396,7 +394,7 @@ function ProjectRowHeader({
     >
       <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
       {truncated || project.path ? (
-        <Tip label={rowTooltip} placement="row">
+        <Tip label={project.name} placement="control">
           {labelSpan}
         </Tip>
       ) : (
@@ -674,7 +672,6 @@ function PortalProjectRow({
     }
   }
   const dragHandlers = renaming ? {} : { onDragEnd, onDragLeave, onDragOver, onDragStart, onDrop }
-  const rowTooltip = project.path ? `${project.name} — ${project.path}` : project.name
   const menuProps: PortalProjectMenuProps = {
     moveDownDisabled,
     moveUpDisabled,
@@ -719,7 +716,6 @@ function PortalProjectRow({
             project={project}
             renameLabel={copy.renameLabel(project.name)}
             renaming={renaming}
-            rowTooltip={rowTooltip}
             truncated={truncated}
           />
 

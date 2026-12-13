@@ -14,6 +14,7 @@ from hermes_cli.config_backend import (
     ConfigIgnoredError,
     ConfigLockedError,
     ConfigValueError,
+    ConfigVersionConflictError,
     write_changes,
 )
 from hermes_cli.config_effective import RootConfigUnavailable
@@ -256,3 +257,110 @@ def test_migrated_callers_preserve_unrelated_sections_and_comments(isolated_home
     assert data["webapp"]["host"] == "127.0.0.1"
     assert data["webapp"]["port"] == 9123
     assert "public_url" not in data["webapp"]
+
+
+def test_patch_keys_noop_skips_disk_rewrite(isolated_home, monkeypatch):
+    """Setting keys to their existing values skips dumping/replacing config.yaml (Codex edit.rs pattern)."""
+    config_path = isolated_home / "config.yaml"
+    config_path.write_text("display:\n  skin: noir\n  enabled: true\n", encoding="utf-8")
+    before_stat = config_path.stat()
+
+    import utils.files as uf
+
+    dumps = 0
+    real_dump = uf._roundtrip_dump
+
+    def counted_dump(*args, **kwargs):
+        nonlocal dumps
+        dumps += 1
+        return real_dump(*args, **kwargs)
+
+    monkeypatch.setattr(uf, "_roundtrip_dump", counted_dump)
+
+    store = ConfigStore.active()
+    store.patch_keys(set_keys={"display.skin": "noir", "display.enabled": True}, unset_keys=("display.missing",))
+    assert dumps == 0
+    assert config_path.stat().st_ino == before_stat.st_ino
+
+    # Strict bool vs int check: 1 != True must still write.
+    store.set_key("display.enabled", 1)
+    assert dumps == 1
+    assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["display"]["enabled"] == 1
+
+
+def test_patch_keys_expected_version_cas(isolated_home):
+    """Optimistic CAS via expected_version refuses stale writes without modifying disk."""
+    store = ConfigStore.active()
+    assert store.version_or_none() is None
+
+    # Creating from absent succeeds when expected_version=None, fails on non-None.
+    with pytest.raises(ConfigVersionConflictError) as exc_info:
+        store.patch_keys(set_keys={"display.skin": "noir"}, expected_version=("stale",))
+    assert exc_info.value.code == "config_version_conflict"
+    assert not (isolated_home / "config.yaml").exists()
+
+    store.patch_keys(set_keys={"display.skin": "noir"}, expected_version=None)
+    v1 = store.version()
+    assert v1 is not None
+
+    # Concurrent update advances the version; stale caller using v1 is refused cleanly.
+    store.set_key("display.theme", "dark")
+    with pytest.raises(ConfigVersionConflictError):
+        store.patch_keys(set_keys={"display.skin": "light"}, expected_version=v1)
+    data = yaml.safe_load((isolated_home / "config.yaml").read_text(encoding="utf-8"))
+    assert data["display"] == {"skin": "noir", "theme": "dark"}
+
+    # Fresh version succeeds.
+    store.patch_keys(set_keys={"display.skin": "light"}, expected_version=store.version())
+    assert yaml.safe_load((isolated_home / "config.yaml").read_text(encoding="utf-8"))["display"]["skin"] == "light"
+
+
+def test_patch_keys_preserves_symlink_target(isolated_home, tmp_path):
+    """Writing through a symlinked config.yaml updates the target, preserves the symlink and ${VAR}."""
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    real_cfg = dotfiles / "hermes.yaml"
+    real_cfg.write_text("# dotfiles\nmodel:\n  api_key: ${SECRET_KEY}\n", encoding="utf-8")
+    link = isolated_home / "config.yaml"
+    try:
+        link.symlink_to(real_cfg)
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+
+    ConfigStore.active().set_key("display.skin", "noir")
+    assert link.is_symlink()
+    text = real_cfg.read_text(encoding="utf-8")
+    assert "# dotfiles" in text
+    assert "${SECRET_KEY}" in text
+    assert yaml.safe_load(text)["display"]["skin"] == "noir"
+    assert (dotfiles / "hermes.yaml.lock").exists()
+
+
+def test_patch_keys_cross_process_concurrent_writers_never_drop_keys(isolated_home):
+    """Two real OS processes concurrently patching distinct keys serialize via _config_file_lock."""
+    import os
+    import subprocess
+    import sys
+
+    config_path = isolated_home / "config.yaml"
+    config_path.write_text("seed: true\n", encoding="utf-8")
+    script = (
+        "import sys; from hermes_cli.config_store import ConfigStore; "
+        "prefix = sys.argv[1]; s = ConfigStore.active(); "
+        "[s.set_key(f'workers.{prefix}.k{i}', i) for i in range(10)]"
+    )
+    repo_root = str(Path(__file__).resolve().parents[2])
+    env = {
+        **os.environ,
+        "HERMES_HOME": str(isolated_home),
+        "PYTHONPATH": repo_root + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""),
+    }
+    p1 = subprocess.Popen([sys.executable, "-c", script, "proc_a"], env=env)
+    p2 = subprocess.Popen([sys.executable, "-c", script, "proc_b"], env=env)
+    assert p1.wait(timeout=30) == 0
+    assert p2.wait(timeout=30) == 0
+
+    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert data["seed"] is True
+    assert data["workers"]["proc_a"] == {f"k{i}": i for i in range(10)}
+    assert data["workers"]["proc_b"] == {f"k{i}": i for i in range(10)}

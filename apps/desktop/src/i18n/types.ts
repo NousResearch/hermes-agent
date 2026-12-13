@@ -3357,6 +3357,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       stopLoopConfirmTitle: string
       stopLoopConfirmBody: string
       dismissLoop: string
+      dismissGoal: string
+      goalIdleHours: (hours: number) => string
+      goalIdleDays: (days: number) => string
       loopPromptLabel: string
       loopCadenceLabel: string
       loopUntilLabel: string

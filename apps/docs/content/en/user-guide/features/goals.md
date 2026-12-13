@@ -75,6 +75,8 @@ What you'll see:
 
 The classic CLI, TUI, Desktop, dashboard chat, and messaging gateway use one shared `/goal` command handler. This includes draft/show, inline contracts, wait/unwait, quality gates, and the clear/stop/done aliases. Desktop goal controls use the same handler, too. ACP does not currently advertise or implement `/goal`.
 
+On Desktop, a goal that has finished, or that has had no turn for 6 hours while nothing is running and it is not waiting on a timer, process, or session, reads as stale: its card shows how long it has been idle (`Goal paused · Turn 3/20 · idle 2d`) and gets a **✕ Dismiss goal** button. Dismissing is the same as `/goal clear`, without the "this cannot be undone" confirmation a live goal asks for.
+
 `/goal draft <text>` both creates the goal and starts its first turn, including when drafting is unavailable and Hermes falls back to a free-form goal. `draft` is a whole-word subcommand: `/goal drafting docs` keeps `drafting docs` as the literal objective without calling the draft model.
 
 Messaging platforms retain their access rules: `/goal gate add` requires an explicitly configured gateway admin; listing, removing, and clearing gates remain available for recovery. Rendering and turn scheduling are surface-specific, but command parsing and persisted goal changes are shared.

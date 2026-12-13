@@ -367,15 +367,8 @@ def _reinstall_sidecar_deps() -> None:
     import pm
 
     try:
-        npm = find_node_executable("npm")
-        env = with_hermes_node_path()
-        if npm is None:
-            env = pm.ensure("npm").env
-            installed = pm.installed_package("npm")
-            if installed is None or installed.binary is None:
-                raise pm.InstallError("npm", "ensured but no selected binary was recorded")
-            npm = str(installed.binary)
-    except pm.InstallError as exc:
+        npm, env = pm.npm_command()
+    except (pm.InstallError, OSError) as exc:
         logger.warning("[photon] cannot prepare sidecar dependencies: %s", exc)
         return
     from hermes_cli._subprocess_compat import windows_hide_flags  # no console flash on Windows
@@ -1399,7 +1392,7 @@ class PhotonAdapter(BasePlatformAdapter):
         text-capture mode like the base fallback."""
         if not choices:  # open-ended: base plain-text behaviour is right
             return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)
-        from tools.clarify_gateway import mark_awaiting_text
+        from approval.clarify_gateway import mark_awaiting_text
         mark_awaiting_text(clarify_id)
         result = await self._sidecar_send_poll(chat_id, question, list(choices))
         if not result.success:

@@ -16,7 +16,7 @@ from agent.interrupt_control import InterruptControlMixin
 from gateway import session_context as sc
 from agent.subagents import background as async_delegation, spawn as dt
 from agent.subagents.child_run import _attach_child
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 
 class _Parent(InterruptControlMixin, SimpleNamespace):

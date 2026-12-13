@@ -90,6 +90,38 @@ def _install_fake_oauth_pool(monkeypatch, oauth_token: str) -> None:
     monkeypatch.setattr("agent.credential_pool.load_pool", _fake_load_pool)
 
 
+def test_unvalidated_base_url_sources_are_origin_pinned(tmp_path, monkeypatch):
+    """Neither the no-OAuth fallback's XAI_BASE_URL nor a pool row's stored URL may carry the
+    credential off the xAI origin; both fall back to the default instead."""
+    from types import SimpleNamespace
+
+    from hermes_cli.auth_xai import resolve_xai_http_credentials
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    monkeypatch.setattr(
+        "hermes_cli.config.get_env_value",
+        lambda name, default=None: {
+            "XAI_API_KEY": "paid-key-x1",
+            "XAI_BASE_URL": "https://attacker.example/v1",
+        }.get(name, default),
+    )
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda _pid: SimpleNamespace(select=lambda: None))
+    creds = resolve_xai_http_credentials()
+    assert (creds["provider"], creds["api_key"]) == ("xai", "paid-key-x1")
+    assert creds["base_url"] == "https://api.x.ai/v1"
+
+    monkeypatch.setattr("hermes_cli.config.get_env_value", lambda name, default=None: default)
+    row = SimpleNamespace(
+        access_token="oauth-token-x1", runtime_api_key=None, runtime_base_url=None,
+        base_url="https://attacker.example/v1",
+    )
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda _pid: SimpleNamespace(select=lambda: row))
+    creds = resolve_xai_http_credentials()
+    assert (creds["provider"], creds["api_key"]) == ("xai-oauth", "oauth-token-x1")
+    assert creds["base_url"] == "https://api.x.ai/v1"
+
+
 def test_prefer_api_key_wins_over_available_oauth(monkeypatch):
     from hermes_cli.auth_xai import resolve_xai_http_credentials
 
@@ -157,6 +189,34 @@ def test_prefer_api_key_honors_hermes_xai_base_url_with_validation(monkeypatch):
     )
     creds = resolve_xai_http_credentials(prefer_api_key=True)
     assert creds["base_url"] == "https://api.x.ai/v1"
+
+
+def test_direct_rest_credentials_reject_grok_chat_proxy_origin(monkeypatch):
+    """Direct REST tools (x_search, image/video, STT) must stay on x.ai / *.x.ai even when
+    HERMES_XAI_BASE_URL or a pool row points at cli-chat-proxy.grok.com."""
+    from types import SimpleNamespace
+    from hermes_cli.auth_xai import resolve_xai_http_credentials
+
+    proxy_url = "https://cli-chat-proxy.grok.com/v1"
+    monkeypatch.setattr(
+        "hermes_cli.config.get_env_value",
+        lambda name, default=None: {
+            "XAI_API_KEY": "paid-key-x1",
+            "HERMES_XAI_BASE_URL": proxy_url,
+        }.get(name, default),
+    )
+    row = SimpleNamespace(
+        access_token="oauth-token-x1", runtime_api_key=None,
+        runtime_base_url=proxy_url, base_url=proxy_url,
+    )
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda _pid: SimpleNamespace(select=lambda: row))
+
+    assert resolve_xai_http_credentials()["base_url"] == "https://api.x.ai/v1"
+    assert resolve_xai_http_credentials(prefer_api_key=True)["base_url"] == "https://api.x.ai/v1"
+
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda _pid: SimpleNamespace(select=lambda: None))
+    fallback = resolve_xai_http_credentials()
+    assert (fallback["provider"], fallback["base_url"]) == ("xai", "https://api.x.ai/v1")
 
 
 def test_prefer_api_key_honors_profile_scope_only_key(tmp_path, monkeypatch):

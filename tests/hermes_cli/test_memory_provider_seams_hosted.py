@@ -304,12 +304,9 @@ def test_overlapping_transient_hosts_get_their_own_scopes(hosted_home):
 
 
 @pytest.mark.platforms("any")
-def test_a_transient_host_whose_channel_closed_is_still_stopped(hosted_home, monkeypatch):
+def test_a_transient_host_whose_channel_closed_is_still_stopped(hosted_home):
     """A host whose channel closed (its child may still run) is not ``alive``: teardown must stop it anyway."""
-    from hermes_cli import plugin_host
     from hermes_cli.plugin_isolation import transient_plugin_host
-
-    monkeypatch.setattr(plugin_host, "_SHUTDOWN_GRACE_SECS", 0.2)  # the child ignores its closed channel
 
     with transient_plugin_host() as manager:
         host = manager._plugin_host()
@@ -319,4 +316,4 @@ def test_a_transient_host_whose_channel_closed_is_still_stopped(hosted_home, mon
         # stdin, and the child then exits on its own a few ms later, with or without the teardown.
         host._channel._close("test: channel lost")
         assert not host.alive and proc.poll() is None
-    assert proc.poll() is not None
+    assert proc.poll() == 0  # EOF let the host exit normally; killing only its Windows launcher is not enough

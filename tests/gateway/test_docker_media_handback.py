@@ -13,8 +13,8 @@ from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
-from tools.environments import docker as docker_env
-from tools.environments import docker_ownership
+from terminal_backends import docker as docker_env
+from terminal_backends import docker_ownership
 
 # Root reads a mode-0 file, so the permission premise only holds for an unprivileged gateway.
 pytestmark = [pytest.mark.platforms("linux"),

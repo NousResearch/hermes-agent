@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { Terminal } from '@xterm/xterm'
 import { expect, it, vi } from 'vitest'
 

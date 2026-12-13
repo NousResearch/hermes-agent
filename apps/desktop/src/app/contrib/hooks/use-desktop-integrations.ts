@@ -1,20 +1,24 @@
-import { useStore } from '@nanostores/react'
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 
 import { resumeAccountConnect } from '@/app/capabilities/connectors/data/deep-link'
 import { closeActiveTab } from '@/app/chat/close-tab'
 import { commandFocusedPreview } from '@/app/chat/right-rail/preview-nav'
-import { openSession } from '@/app/open-session'
+import { mainChatOccupied, openSession, type OpenSessionWorkspaceScope, promoteSessionToMain } from '@/app/open-session'
 import { commandFocusedTerminal, wordEraseFocusedTerminal } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openConnectionDoneLink } from '@/components/assistant-ui/connector-tool'
-import { $diskPluginsScanPending } from '@/contrib/runtime-loader'
-import { getSession } from '@/hermes'
+import { sessionWindowKey } from '@/lib/browser-window'
 import { resolveDeepLinkAction } from '@/lib/deeplink-routes'
 import { pathFromHermesDeepLink, resolveHermesOpenPath } from '@/lib/hermes-open-target'
 import { storedSessionIdForNotification } from '@/lib/session-ids'
-import { announceNewSessionDraftKey } from '@/store/composer'
 import { recordAction } from '@/store/desktop-metrics'
-import { onKeptRouteOpened } from '@/store/gateway-kept-routes'
+import { $fleetRoster } from '@/store/fleet-roster'
+import {
+  clearSecondaryConnectionsHydrating,
+  markSecondaryConnectionsHydrating,
+  onKeptRouteOpened,
+  onSecondaryRouteOpened
+} from '@/store/gateway-kept-routes'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { startMcpHealthChecker, stopMcpHealthChecker } from '@/store/mcp-health'
 import {
@@ -27,38 +31,40 @@ import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import { openFolderAsProject } from '@/store/projects'
 import {
+  $activeSessionId,
+  $connection,
   $selectedStoredSessionId,
-  forgetSessionOwnerHintsForSession,
-  getRememberedRoute,
-  getRememberedSessionId,
-  resolveComposerSessionKey,
-  sessionBelongsToProfile,
-  sessionMatchesStoredId,
-  sessionOwnerRouteFromRow,
-  setRememberedRoute,
-  setRememberedSessionId,
-  setSessionOwnerHint
+  $sessions,
+  lineageAliases,
+  requestSessionResume
 } from '@/store/session'
-import { $botChatScopes, $sessionTiles, storedSessionIdForRuntimeId } from '@/store/session-states'
+import { isSessionOwnerRoute, type SessionOwnerRoute } from '@/store/session-request-router'
+import {
+  $botChatScopes,
+  $sessionTiles,
+  frontMainIfSelected,
+  runtimeSessionOwner,
+  type SessionTile,
+  storedSessionIdForRuntimeId
+} from '@/store/session-states'
 import { onSessionsChanged } from '@/store/session-sync'
 import { requestSkillInstallFromDeepLink } from '@/store/skill-deeplink-install'
 import { openUpdatesWindow, startUpdatePoller, stopUpdatePoller } from '@/store/updates'
-import { isBrowserWindow, isHudWindow, isPeerInstanceWindow, isSecondaryWindow } from '@/store/windows'
-import type { SessionInfo } from '@/types/hermes'
+import { isBrowserWindow, isSecondaryWindow, openSessionInNewWindow } from '@/store/windows'
 
 import { requestComposerFocus, requestComposerInsert } from '../../chat/composer/focus'
-import { appViewForPath, isOverlayView, NEW_CHAT_ROUTE, routeSessionId, sessionRoute } from '../../routes'
+import { appViewForPath, isOverlayView, routeSessionId, sessionRoute } from '../../routes'
 
-import { resolveRememberedSessionId } from './remembered-session'
+import { type RememberedSession, useRememberedNavigation } from './use-remembered-navigation'
 
 // Trailing window that folds a burst of kept-route opens into one list refresh.
 const KEPT_ROUTE_REFRESH_COALESCE_MS = 400
 
-type RememberedSession = Pick<SessionInfo, '_lineage_root_id' | 'id' | 'parent_session_id' | 'profile' | 'source'>
-
 interface DesktopIntegrationsParams {
   activeProfile: string
   chatOpen: boolean
+  /** True while a new session is being created from `/` so cold-start restore must not hijack it. */
+  creatingSessionRef?: { readonly current: boolean }
   hasPreview: boolean
   locationPathname: string
   navigate: (to: string, options?: { replace?: boolean }) => void
@@ -79,8 +85,253 @@ interface DesktopIntegrationsParams {
  * cross-window session-list sync. Kept out of the wiring controller so the
  * "talks to the desktop shell" surface reads as one unit.
  */
+/** Coalesce sidebar session refreshes whenever a secondary gateway joins the pool or becomes
+ *  reachable in `$fleetRoster` after initial primary boot (HADESK-234). Tracks seen secondary
+ *  connectionIds so steady-state roster polls never loop, and marks newly joined sources
+ *  hydrating until the post-connect refresh settles. */
+function useSecondaryGatewaySessionRefresh(refreshSessions: () => Promise<unknown> | unknown): void {
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let disposed = false
+    const seenRosterSecondaries = new Set<string>()
+    const seenOpenedSecondaries = new Set<string>()
+    // Secondaries that already completed an initial post-connect refresh stay
+    // stale-while-revalidate on later offline/online blips: we still refresh
+    // silently, without re-marking them hydrating ("Loading…") on settled cards.
+    const hydratedSecondaries = new Set<string>()
+    const pendingHydrating = new Set<string>()
+
+    const scheduleRefresh = (connectionId?: string) => {
+      if (connectionId && !hydratedSecondaries.has(connectionId)) {
+        pendingHydrating.add(connectionId)
+        markSecondaryConnectionsHydrating([connectionId])
+      }
+
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = undefined
+        const batch = [...pendingHydrating]
+        pendingHydrating.clear()
+
+        void Promise.resolve(refreshSessions()).then(
+          () => {
+            for (const id of batch) {
+              hydratedSecondaries.add(id)
+            }
+
+            if (batch.length > 0) {
+              clearSecondaryConnectionsHydrating(batch)
+            }
+          },
+          () => {
+            if (batch.length > 0) {
+              clearSecondaryConnectionsHydrating(batch)
+            }
+          }
+        )
+      }, KEPT_ROUTE_REFRESH_COALESCE_MS)
+    }
+
+    const offKept = onKeptRouteOpened(() => scheduleRefresh())
+
+    const offSecondary = onSecondaryRouteOpened(connectionId => {
+      const primaryId = $primaryGatewayRoute.get().connectionId || $fleetRoster.get()?.primaryConnectionId || null
+
+      if (connectionId === primaryId || seenOpenedSecondaries.has(connectionId)) {
+        return
+      }
+
+      seenOpenedSecondaries.add(connectionId)
+      scheduleRefresh(connectionId)
+    })
+
+    const offRoster = $fleetRoster.subscribe(roster => {
+      if (!roster) {
+        return
+      }
+
+      const primaryId = roster.primaryConnectionId || $primaryGatewayRoute.get().connectionId || null
+      const reachableNow = new Set<string>()
+
+      for (const source of roster.sources) {
+        if (source.reachable && source.connectionId && source.connectionId !== primaryId) {
+          reachableNow.add(source.connectionId)
+        }
+      }
+
+      // Drop sources that went offline so a later reconnect refreshes cleanly once.
+      for (const id of [...seenRosterSecondaries]) {
+        if (!reachableNow.has(id)) {
+          seenRosterSecondaries.delete(id)
+          seenOpenedSecondaries.delete(id)
+        }
+      }
+
+      for (const id of reachableNow) {
+        if (!seenRosterSecondaries.has(id)) {
+          seenRosterSecondaries.add(id)
+          scheduleRefresh(id)
+        }
+      }
+    })
+
+    return () => {
+      disposed = true
+      offKept()
+      offSecondary()
+      offRoster()
+      clearTimeout(timer)
+
+      if (disposed && pendingHydrating.size > 0) {
+        clearSecondaryConnectionsHydrating(pendingHydrating)
+        pendingHydrating.clear()
+      }
+    }
+  }, [refreshSessions])
+}
+
+type NotificationFocusAction =
+  | { kind: 'open'; queueMainResumeOwner?: SessionOwnerRoute; scope: OpenSessionWorkspaceScope | undefined }
+  | { kind: 'popout'; ownerRoute?: SessionOwnerRoute }
+
+function runtimeOwnerWindowKey(
+  runtimeId: null | string | undefined,
+  storedId: string,
+  ambientConnectionId: null | string,
+  fallbackProfile: string
+): string {
+  const runtimeOwner = runtimeSessionOwner(runtimeId)
+
+  if (runtimeOwner && typeof runtimeOwner === 'object') {
+    return sessionWindowKey({
+      connectionId: runtimeOwner.connectionId,
+      profile: runtimeOwner.profile,
+      sessionId: storedId
+    })
+  }
+
+  return sessionWindowKey({
+    connectionId: ambientConnectionId,
+    profile: typeof runtimeOwner === 'string' ? runtimeOwner : fallbackProfile,
+    sessionId: storedId
+  })
+}
+
+function tileOwnerWindowKey(
+  tile: SessionTile,
+  storedId: string,
+  ambientConnectionId: null | string,
+  ambientProfile: string
+): string {
+  if (tile.ownerRoute) {
+    return sessionWindowKey({
+      connectionId: tile.ownerRoute.connectionId,
+      profile: tile.ownerRoute.targetProfile ?? tile.ownerRoute.profile,
+      sessionId: storedId
+    })
+  }
+
+  return runtimeOwnerWindowKey(tile.runtimeId, storedId, ambientConnectionId, tile.ownerProfile ?? ambientProfile)
+}
+
+function botScopeOwnerWindowKey(
+  ownerRoute: OpenSessionWorkspaceScope['ownerRoute'],
+  storedId: string,
+  ambientConnectionId: null | string,
+  ambientProfile: string
+): string {
+  const connectionId = isSessionOwnerRoute(ownerRoute) ? ownerRoute.connectionId : ambientConnectionId
+  const profile = isSessionOwnerRoute(ownerRoute)
+    ? (ownerRoute.targetProfile ?? ownerRoute.profile)
+    : (ownerRoute ?? ambientProfile)
+
+  return sessionWindowKey({ connectionId, profile, sessionId: storedId })
+}
+
+function explicitNotificationOwnerRoute(
+  focusOwner: { connectionId?: null | string; profile?: null | string },
+  ambientConnectionId: null | string
+): SessionOwnerRoute | undefined {
+  const connectionId = focusOwner.connectionId?.trim() || ambientConnectionId
+
+  if (!connectionId) {
+    return undefined
+  }
+
+  return { connectionId, profile: focusOwner.profile?.trim() || 'default' }
+}
+
+function resolveNotificationFocusAction(
+  storedId: string,
+  focusOwner: { connectionId?: null | string; profile?: null | string } | undefined,
+  activeProfile: string
+): NotificationFocusAction {
+  if (!focusOwner) {
+    const scope = $sessionTiles.get().find(tile => tile.storedSessionId === storedId) ?? $botChatScopes.get()[storedId]
+
+    return { kind: 'open', scope: scope ? { ...scope, workspaceMode: scope.workspaceMode ?? 'sessions' } : undefined }
+  }
+
+  const ambientConnectionId = $connection.get()?.connectionId ?? null
+  const ambientProfile = $connection.get()?.profile ?? activeProfile
+  const targetKey = sessionWindowKey({
+    connectionId: focusOwner.connectionId,
+    profile: focusOwner.profile,
+    sessionId: storedId
+  })
+  const explicitOwnerRoute = explicitNotificationOwnerRoute(focusOwner, ambientConnectionId)
+
+  const aliases = lineageAliases(storedId, $sessions.get())
+  // focusOpenSession reveals the FIRST alias match in $sessionTiles regardless
+  // of owner; only reuse it when that exact tile belongs to the notified owner.
+  const firstAliasTile = $sessionTiles.get().find((tile: SessionTile) => aliases.includes(tile.storedSessionId))
+
+  if (firstAliasTile) {
+    if (tileOwnerWindowKey(firstAliasTile, storedId, ambientConnectionId, ambientProfile) === targetKey) {
+      return { kind: 'open', scope: { ...firstAliasTile, workspaceMode: firstAliasTile.workspaceMode ?? 'sessions' } }
+    }
+
+    return { kind: 'popout', ownerRoute: explicitOwnerRoute }
+  }
+
+  // Another gateway already owns this stored id (or an alias in its compression
+  // lineage) in main: pop out the notified owner in its own tab without
+  // touching the open surface.
+  const mainCollides =
+    aliases.includes($selectedStoredSessionId.get() ?? '') &&
+    runtimeOwnerWindowKey($activeSessionId.get(), storedId, ambientConnectionId, ambientProfile) !== targetKey
+
+  if (mainCollides) {
+    return { kind: 'popout', ownerRoute: explicitOwnerRoute }
+  }
+
+  const botScope = $botChatScopes.get()[storedId]
+
+  if (
+    botScope &&
+    botScopeOwnerWindowKey(botScope.ownerRoute, storedId, ambientConnectionId, ambientProfile) === targetKey
+  ) {
+    return { kind: 'open', scope: { ...botScope, workspaceMode: botScope.workspaceMode ?? 'sessions' } }
+  }
+
+  // When main is a blank draft and no tile exists, openSession(..., 'stack')
+  // routes into main by stored id alone; seed requestSessionResume so route
+  // resume keeps the captured notification owner over any same-id Hub row/hint.
+  const queueMainResumeOwner =
+    explicitOwnerRoute && !mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get())
+      ? explicitOwnerRoute
+      : undefined
+
+  return {
+    kind: 'open',
+    queueMainResumeOwner,
+    scope: { ownerRoute: explicitOwnerRoute, workspaceMode: 'sessions' }
+  }
+}
+
 export function useDesktopIntegrations({
   activeProfile,
+  creatingSessionRef,
   locationPathname,
   navigate,
   profileReady,
@@ -120,199 +371,9 @@ export function useDesktopIntegrations({
     window.hermesDesktop?.setPreviewShortcutActive?.(true)
   }, [])
 
-  const restoredRef = useRef(false)
-  const diskPluginsScanPending = useStore($diskPluginsScanPending)
-
-  // Wait until boot has adopted the primary profile, then restore that profile's
-  // navigation exactly once. The same effect owns subsequent writes so the
-  // initial `/` cannot overwrite remembered history before it is read.
-  // This ref is a one-time lifecycle latch, not a mirror of reactive atom state.
-  // eslint-disable-next-line no-restricted-syntax
-  useEffect(() => {
-    // A peer instance window (Ctrl+Shift+N / New Window) boots on the fresh
-    // draft route by design: it must not replay the primary window's
-    // remembered-route/remembered-session restore, which lands it back on the
-    // very session Window 1 has open (#74948). Connections' source
-    // restoration already skips peers for the same reason.
-    if (!profileReady || isHudWindow() || isBrowserWindow() || isPeerInstanceWindow()) {
-      return
-    }
-
-    if (!restoredRef.current) {
-      // Only cold-start navigation at the default route is replaceable; a deep
-      // link or hidden-then-shown window keeps its explicit destination.
-      if (locationPathname === NEW_CHAT_ROUTE) {
-        // display.resume_last_session (#60812): hold the latch until the config
-        // record answers, then either restore below or stay on the fresh chat.
-        // Remembered ids keep being written either way, so flipping the switch
-        // back on resumes from the very next launch.
-        if (resumeLastSession === undefined) {
-          return
-        }
-
-        if (!resumeLastSession) {
-          restoredRef.current = true
-
-          return
-        }
-
-        const route = getRememberedRoute(activeProfile)
-        const routeSession = route ? routeSessionId(route) : null
-        const last = getRememberedSessionId(activeProfile)
-
-        const restorableNonSessionRoute =
-          !!route && route !== NEW_CHAT_ROUTE && !routeSession && !isOverlayView(appViewForPath(route))
-
-        // Boot adoption can publish renderer.ready before its async session
-        // refresh completes. Keep the restore latch open until ownership can be
-        // decided; treating an unloaded list as authoritative would erase valid
-        // remembered navigation permanently.
-        if (sessions.length === 0 && !restorableNonSessionRoute && (routeSession || last)) {
-          return
-        }
-
-        // A remembered plugin page looks session-shaped until its route
-        // registers, and disk plugins load async. Hold the latch through the
-        // first disk scan so a page that is merely late is not erased as stale
-        // (an already-running backend can hand us the session list first).
-        if (routeSession && diskPluginsScanPending) {
-          return
-        }
-
-        restoredRef.current = true
-
-        // A delegate child (source='subagent') is never a restorable
-        // destination: it is invisible in the sidebar, so resuming one leaves
-        // the app split between the highlighted parent and the child the chat
-        // area shows (#56983). `/branch` children also carry
-        // parent_session_id but ARE user-facing — source, not parenthood, is
-        // the discriminator. A listed row carries its source, so the guard is
-        // synchronous there; an unlisted id resolves by id below.
-        const rowFor = (id: string) => sessions.find(session => sessionMatchesStoredId(session, id))
-
-        // The same owner hygiene the click path (openStoredSession) applies to
-        // a list row: an untagged row is owned by the ambient backend, so a
-        // stale explicit hint (older builds persisted `local` for legacy
-        // primary-SSH rows) must not survive into the pathname-driven resume —
-        // it would dial the Mac backend for a remote session and die with
-        // "session not found" (#97809). A connection-tagged row pins its exact
-        // route instead, exactly as a clicked row does.
-        const repairOwnerHintsForRestore = (id: string) => {
-          const row = rowFor(id)
-
-          if (!row) {
-            return
-          }
-
-          const ownerRoute = sessionOwnerRouteFromRow(row)
-
-          if (ownerRoute) {
-            setSessionOwnerHint(id, ownerRoute)
-          } else {
-            forgetSessionOwnerHintsForSession(id)
-          }
-        }
-
-        const restorableRouteSession = routeSession && rowFor(routeSession)?.source !== 'subagent' ? routeSession : null
-
-        if (
-          route &&
-          route !== NEW_CHAT_ROUTE &&
-          !isOverlayView(appViewForPath(route)) &&
-          (!routeSession || (restorableRouteSession && sessionBelongsToProfile(sessions, routeSession, activeProfile)))
-        ) {
-          // The user may have started typing on the fresh chat while the
-          // backend was still coming up; the composer moves that draft onto
-          // the restored session when its scope swaps (#114122).
-          if (routeSession) {
-            repairOwnerHintsForRestore(routeSession)
-          }
-
-          announceNewSessionDraftKey(routeSession && resolveComposerSessionKey(routeSession, sessions))
-          navigate(route, { replace: true })
-
-          return
-        }
-
-        // A remembered route carried a session id we can no longer validate —
-        // clear the stale entry so the next cold start won't re-try it.
-        if (routeSession) {
-          setRememberedRoute(null, activeProfile)
-        }
-
-        if (last) {
-          // Fast path: a listed, non-delegate row restores directly, exactly
-          // as before — no by-id fetch on the common cold start.
-          if (rowFor(last)?.source !== 'subagent' && sessionBelongsToProfile(sessions, last, activeProfile)) {
-            repairOwnerHintsForRestore(last)
-            announceNewSessionDraftKey(resolveComposerSessionKey(last, sessions))
-            navigate(sessionRoute(last), { replace: true })
-
-            return
-          }
-
-          // Unlisted (or a delegate row that reached a list slice): resolve
-          // the id directly — the by-id endpoint serves delegate children the
-          // list omits. A delegate child repairs to its parent, an orphan or
-          // foreign-profile id clears, and a fetch failure keeps the
-          // remembered value for the next launch instead of discarding it.
-          void resolveRememberedSessionId(last, getSession)
-            .then(remembered => {
-              if (!remembered || !sessionBelongsToProfile(sessions, remembered, activeProfile)) {
-                setRememberedSessionId(null, activeProfile)
-
-                return
-              }
-
-              repairOwnerHintsForRestore(remembered)
-              announceNewSessionDraftKey(resolveComposerSessionKey(remembered, sessions))
-              setRememberedSessionId(remembered, activeProfile)
-              navigate(sessionRoute(remembered), { replace: true })
-            })
-            .catch(() => undefined)
-
-          return
-        }
-      } else {
-        restoredRef.current = true
-      }
-    }
-
-    // Remember the open chat (session id for notifications/resume) AND the last
-    // non-overlay route (a page like /skills, or a session route) per profile.
-    // Session-shaped routes require an explicit matching owner; unresolved and
-    // wrong-profile rows must not replace known-safe navigation.
-    // The resume-exhausted session must not be written back into remembered
-    // navigation: the cleanup effect above drops it once, but this
-    // persistence effect re-runs on every session-list refresh while its
-    // deps are unchanged — without the barrier the dead id outlives every
-    // restart and the window boots into the resume-error screen each time.
-    const exhausted = routedSessionId !== null && routedSessionId === resumeExhaustedSessionId
-
-    if (routedSessionId && !exhausted && sessionBelongsToProfile(sessions, routedSessionId, activeProfile)) {
-      // A delegate child (source='subagent') is never itself a rememberable
-      // destination: it is invisible in the sidebar, so a restart would resume
-      // an orphan chat while the sidebar highlights its parent (#56983).
-      // `/branch` children also carry parent_session_id but ARE user-facing —
-      // source, not parenthood, is the discriminator.
-      const routedRow = sessions.find(session => sessionMatchesStoredId(session, routedSessionId))
-
-      const rememberedSessionId =
-        routedRow?.source === 'subagent' ? routedRow.parent_session_id || null : routedSessionId
-
-      if (rememberedSessionId) {
-        setRememberedSessionId(rememberedSessionId, activeProfile)
-        setRememberedRoute(
-          rememberedSessionId === routedSessionId ? locationPathname : sessionRoute(rememberedSessionId),
-          activeProfile
-        )
-      }
-    } else if (!routedSessionId && !isOverlayView(appViewForPath(locationPathname))) {
-      setRememberedRoute(locationPathname, activeProfile)
-    }
-  }, [
+  useRememberedNavigation({
     activeProfile,
-    diskPluginsScanPending,
+    creatingSessionRef,
     locationPathname,
     navigate,
     profileReady,
@@ -320,21 +381,7 @@ export function useDesktopIntegrations({
     resumeLastSession,
     routedSessionId,
     sessions
-  ])
-
-  useEffect(() => {
-    if (!profileReady || !resumeExhaustedSessionId) {
-      return
-    }
-
-    if (getRememberedSessionId(activeProfile) === resumeExhaustedSessionId) {
-      setRememberedSessionId(null, activeProfile)
-    }
-
-    if (routeSessionId(getRememberedRoute(activeProfile) ?? '') === resumeExhaustedSessionId) {
-      setRememberedRoute(null, activeProfile)
-    }
-  }, [activeProfile, profileReady, resumeExhaustedSessionId])
+  })
 
   // Native-notification click -> jump to the session WHERE IT ALREADY IS (open
   // tile / main), else beside what's loaded rather than over it — the click
@@ -342,31 +389,35 @@ export function useDesktopIntegrations({
   // on screen. Runtime id is translated to the stored id the chat route is
   // keyed by; action buttons resolve in place.
   useEffect(() => {
-    const unsubscribe = window.hermesDesktop?.onFocusSession?.(sessionId => {
+    const unsubscribe = window.hermesDesktop?.onFocusSession?.((sessionId, focusOwner) => {
       if (sessionId) {
         // Reloads and runtime recovery can leave only the shared mirror bound.
         const viaLocalMap = storedSessionIdForNotification(sessionId, runtimeIdByStoredSessionId.current)
         const storedId = viaLocalMap !== sessionId ? viaLocalMap : (storedSessionIdForRuntimeId(sessionId) ?? sessionId)
 
         // A notification reveals a tab; it must not reclassify a Bot chat.
-        const scope =
-          $sessionTiles.get().find(tile => tile.storedSessionId === storedId) ?? $botChatScopes.get()[storedId]
+        const action = resolveNotificationFocusAction(storedId, focusOwner, activeProfile)
+
+        if (action.kind === 'popout') {
+          void openSessionInNewWindow(storedId, { ownerRoute: action.ownerRoute })
+
+          return
+        }
+
+        if (action.queueMainResumeOwner) {
+          requestSessionResume(storedId, action.queueMainResumeOwner)
+        }
 
         if (isOverlayView(appViewForPath(locationPathname))) {
           navigate(sessionRoute($selectedStoredSessionId.get() ?? ''), { replace: true })
         }
 
-        openSession(
-          storedId,
-          navigate,
-          'stack',
-          scope && { ...scope, workspaceMode: scope.workspaceMode ?? 'sessions' }
-        )
+        openSession(storedId, navigate, 'stack', action.scope)
       }
     })
 
     return () => unsubscribe?.()
-  }, [locationPathname, navigate, runtimeIdByStoredSessionId])
+  }, [activeProfile, locationPathname, navigate, runtimeIdByStoredSessionId])
 
   useEffect(() => {
     const unsubscribe = window.hermesDesktop?.onNotificationAction?.(({ actionId, sessionId }) => {
@@ -499,8 +550,19 @@ export function useDesktopIntegrations({
       // rejects reserved kinds and unsafe paths.
       const path = pathFromHermesDeepLink(payload.kind, payload.name || '', payload.params || {})
 
-      if (path) {
-        navigate(path)
+      if (!path) {
+        return
+      }
+
+      navigate(path)
+
+      // A link to the chat main already holds changes no route, so the navigate above leaves a
+      // tab parked in front of it (a Bot Chat, another chat) and the click looks dead. Front the
+      // main pane the way openSession does for a roster click (#125899).
+      const sessionId = routeSessionId(path)
+
+      if (sessionId) {
+        frontMainIfSelected(sessionId)
       }
     })
 
@@ -523,7 +585,7 @@ export function useDesktopIntegrations({
         return
       }
 
-      void closeActiveTab(id => navigate(sessionRoute(id)))
+      void closeActiveTab((id, owner) => promoteSessionToMain(id, navigate, owner))
     })
 
     return () => unsubscribe?.()
@@ -566,20 +628,5 @@ export function useDesktopIntegrations({
     return onSessionsChanged(() => void refreshSessions())
   }, [refreshSessions])
 
-  // A gateway that connects after the list was drawn adds its rows to it.
-  // Kept-route opens (launch dials and reconnects alike) share one trailing
-  // timer, so opens less than KEPT_ROUTE_REFRESH_COALESCE_MS apart pull once.
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-
-    const off = onKeptRouteOpened(() => {
-      clearTimeout(timer)
-      timer = setTimeout(() => void refreshSessions(), KEPT_ROUTE_REFRESH_COALESCE_MS)
-    })
-
-    return () => {
-      off()
-      clearTimeout(timer)
-    }
-  }, [refreshSessions])
+  useSecondaryGatewaySessionRefresh(refreshSessions)
 }

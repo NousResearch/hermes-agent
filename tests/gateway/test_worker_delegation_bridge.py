@@ -22,7 +22,7 @@ from gateway.session_worker import _claim
 
 def test_bridge_publishes_committed_completion_and_rejects_another_principal(tmp_path, monkeypatch):
     from gateway.session_worker_delegation import worker_delegation_request
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     target = queue.Queue()
     monkeypatch.setattr(process_registry, 'completion_queue', target)
     handle = open_persistence(profile_scope(home=tmp_path))

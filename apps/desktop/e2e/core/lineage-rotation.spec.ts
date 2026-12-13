@@ -6,9 +6,9 @@
  * continuation row with parent_session_id = parent) — verified from state.db
  * before anything is asserted about the sidebar.
  *
- * The sidebar runs in Project grouping (the persisted preference the grouping
- * menu writes). The sandbox holds exactly one conversation, so every visible
- * session row belongs to that one compression lineage.
+ * The Portal sidebar groups chats by machine and agent. The sandbox holds
+ * exactly one conversation, so every visible session row belongs to that one
+ * compression lineage.
  *
  *  - KNOWN #121148 (last assertion, merge-order safe): while the conversation is live, the continuation renders
  *    as a `└─` branch row nested under its sealed parent (same shape as a
@@ -44,7 +44,7 @@ import { messageRows, type SessionRow, sessionRows } from './remote-helpers'
 
 const KNOWN: Record<string, string> = {
   continuationAsBranch:
-    '#121148 a compression continuation renders as a nested └─ branch row under its sealed parent (Project grouping)'
+    '#121148 a compression continuation renders as a nested └─ branch row under its sealed parent (grouped by machine and agent)'
 }
 
 const nonce = Math.random()
@@ -63,12 +63,15 @@ function viewport(page: Page) {
   return page.locator('[data-slot="aui_thread-viewport"]').filter({ visible: true }).first()
 }
 
-const ROW = '*:has(> [data-row-actions])'
+// A provisional draft's `data-provisional` row sits INSIDE its `data-session-key`
+// item (#167522 wrapped it for the row menu), so match it as a descendant.
+const PROVISIONAL = '[data-provisional="true"]'
+const ROW = `[data-session-key]:not(:has(${PROVISIONAL}))`
 
-/** Visible sidebar SESSION rows (outermost [data-row-actions] owners that name this run's conversation, not project headers). */
+/** Visible stored sidebar SESSION rows (the Portal agent cards tag each chat with `data-session-key`, excluding provisional unsent-draft placeholders from #165763). */
 function sessionRowsInSidebar(page: Page) {
   return page
-    .locator(`${ROW}:not(${ROW} *)`)
+    .locator(ROW)
     .filter({ visible: true })
     .filter({ hasText: new RegExp(`-${nonce}\\b|Untitled`) })
 }
@@ -86,7 +89,7 @@ async function installRowCountSampler(page: Page) {
       const sample = () => {
         rec.samples++
 
-        const texts = [...document.querySelectorAll<HTMLElement>(`${row}:not(${row} *)`)]
+        const texts = [...document.querySelectorAll<HTMLElement>(row)]
           .filter(el => el.offsetParent !== null)
           .map(el => el.innerText.replace(/\s+/g, ' ').trim())
           .filter(text => re.test(text))
@@ -160,10 +163,8 @@ test('lineage: a real compression rotation is one sidebar row per conversation (
 
   try {
     await waitForInteractive(app, page)
-    // Project grouping, as the sidebar's grouping menu persists it.
-    await page.evaluate(() => localStorage.setItem('hermes.desktop.agentsGroupedByWorkspace', 'true'))
-    await page.reload()
-    await waitForInteractive(app, page)
+    // The Portal shell groups chats by machine and agent natively; there is no classic
+    // `data-sessions-mode` project switch to set. The lineage row count is what this spec pins.
 
     let rootId = ''
     let last = 0
@@ -172,9 +173,6 @@ test('lineage: a real compression rotation is one sidebar row per conversation (
       await turn(1, 'first question')
       rootId = storedSessionForMarker(sandbox, 'default', U(1)) ?? ''
       expect(rootId, 'U1 persisted').not.toBe('')
-      await expect(page.locator('[data-sessions-mode]').first()).toHaveAttribute('data-sessions-mode', 'projects', {
-        timeout: 30_000
-      })
       await expect(sessionRowsInSidebar(page)).toHaveCount(1)
       await installRowCountSampler(page)
 
@@ -227,6 +225,9 @@ test('lineage: a real compression rotation is one sidebar row per conversation (
         window.location.hash = '#/'
       })
       await expect.poll(() => currentSessionId(page)).toBe('')
+      // Wait for `#/` to mount its provisional draft row so it cannot shift the
+      // stored row mid-click or emit a late route update after `__routes` starts.
+      await expect(page.locator(`[data-session-key] ${PROVISIONAL}[aria-current="page"]`)).toBeVisible()
       await page.evaluate(() => {
         const w = window as unknown as { __routes: string[] }
         w.__routes = []

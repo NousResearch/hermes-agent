@@ -486,7 +486,7 @@ def _give_up(record: dict[str, Any], reason: str) -> bool:
         logger.info("Subagent %s gave up on automatic resume (%s) but has no completion route", sid, reason)
     if not evt:
         return False
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     process_registry.completion_queue.put(evt)
     logger.info("Subagent %s: automatic resume %s; delivered one failure to its parent", sid, reason)
     return True

@@ -10,11 +10,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import tools.approval_context as ac
+import approval.context as ac
 from tools import process_manage_tool as pm
-from tools import process_registry as pr
-from tools import process_registry_results as results
-from tools.process_registry import ProcessRegistry, ProcessSession
+from terminal_backends import process_registry as pr
+from terminal_backends import process_registry_results as results
+from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
 
 def _session(owner_task_id="task-a", session_key="key-a", task_id="container-a", exited=True):

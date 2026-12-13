@@ -243,8 +243,8 @@ def _resolve_workspace_hint(parent_agent) -> Optional[str]:
     Hermes runs).
     """
     from agent.runtime_cwd import scope_terminal_cwd
-    from tools.terminal_scope import terminal_env
-    from tools.terminal_tool_config import coerce_ssh_remote_cwd
+    from terminal_backends.terminal_scope import terminal_env
+    from terminal_backends.config import coerce_ssh_remote_cwd
 
     env_type = terminal_env("TERMINAL_ENV", "local")
     on_ssh = env_type.strip().lower() == "ssh"

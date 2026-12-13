@@ -29,8 +29,8 @@ from gateway.platforms.api_server import (
     cors_middleware,
     security_headers_middleware,
 )
-from tools import approval as approval_mod
-from tools import approval_gateway_wait
+from approval import gate as approval_mod
+from approval import gateway_wait as approval_gateway_wait
 from tests.waiting import async_wait_until
 
 

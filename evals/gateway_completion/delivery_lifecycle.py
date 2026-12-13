@@ -14,7 +14,7 @@ from plugins.platforms.discord.adapter import DiscordAdapter
 from gateway.platforms.base import SendResult
 from gateway.session_context import set_session_vars, clear_session_vars
 from tools.terminal_tool_background import spawn_background_process
-from tools.process_registry import process_registry as pr
+from terminal_backends.process_registry import process_registry as pr
 import gateway.run_notifications as rn
 
 print("SOURCE", rn.__file__, "HOME", HOME)

@@ -156,14 +156,17 @@ jobs:
         # Both are built on a PR so gated-layer failures cannot reach publish.
         arch: [amd64, arm64]
         variant: [slim, desktop]
+        # 16 vCPU: the image build averages ~2.4 busy vCPUs (export and load are
+        # disk/network bound) and the tests ~6. On 32 vCPU the slowest leg
+        # (slim/arm64) took 481-492 s, on 16 vCPU 502-523 s, for half the price.
         include:
           - arch: amd64
-            runner: blacksmith-32vcpu-ubuntu-2404
+            runner: blacksmith-16vcpu-ubuntu-2404
             platform: linux/amd64
           # arm64 builds on the native arm64 larger runner. A build of
           # linux/arm64 on an x64 host uses emulation.
           - arch: arm64
-            runner: blacksmith-32vcpu-ubuntu-2404-arm
+            runner: blacksmith-16vcpu-ubuntu-2404-arm
             platform: linux/arm64
 
     runs-on: ${{ matrix.runner }}

@@ -67,7 +67,7 @@ def _record(row):
     """A session row as the storage interface's record: the fields the resolver reads, as attributes."""
     if row is None:
         return None
-    return SimpleNamespace(**{"ended_at": None, "end_reason": None, "source": None, "model_config": {}, **row})
+    return SimpleNamespace(**{"ended_at": None, "end_reason": None, "source": None, "created_source": None, "model_config": {}, **row})
 
 
 def _runner_with_rows(rows, *, switched_entry=None):
@@ -470,7 +470,7 @@ def test_live_completion_event_carries_scope_id(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ad, "_scope", lambda: profile_scope(home=tmp_path))
     monkeypatch.setattr(
-        "tools.process_registry.process_registry", _PR(), raising=False
+        "terminal_backends.process_registry.process_registry", _PR(), raising=False
     )
     ad._push_completion_event(record, {"summary": "ok"}, "completed")
     assert captured.get("scope_id") == "G777"

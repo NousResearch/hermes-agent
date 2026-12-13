@@ -13,7 +13,7 @@ from contextlib import suppress
 def caller_session_key() -> str:
     """The current gateway/CLI session key, or "" outside one (#29177)."""
     with suppress(Exception):
-        from tools.approval_context import get_current_session_key
+        from approval.context import get_current_session_key
         return get_current_session_key(default="") or ""
     return ""
 
@@ -34,7 +34,7 @@ def session_action_allowed(session, task_id: str, session_key: str) -> bool:
         return True
     if session_key and session_key == session.session_key:
         return True
-    from tools.process_registry_results import _owns_result
+    from terminal_backends.process_registry_results import _owns_result
     # Compression continuations: the CLI and TUI rotate the session key, /v1/runs the task id
     # (its session key is a fresh run id per run), so either lineage ties the caller to its process.
     if (task_id and _owns_result(task_id, owner)) or (session_key and _owns_result(session_key, session.session_key)):
@@ -48,7 +48,7 @@ def resolve_actionable(session_id: str, task_id) -> tuple[bool, str]:
     enumerable). An id that resolves to no session (missing, or an ambiguous prefix) is refused
     the same way, and an allowed session is acted on by its FULL id, so no prefix the check did
     not resolve can reach another conversation's process."""
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     session = process_registry.get(session_id)
     if session is None:
         return False, session_id

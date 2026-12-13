@@ -21,7 +21,7 @@ def _authority(home, multiplex=True):
 def _bound():
     from agent.secret_scope import current_secret_scope, current_secret_scope_home
     from hermes_constants import get_hermes_home_override
-    from tools.terminal_scope import get_terminal_scope
+    from terminal_backends.terminal_scope import get_terminal_scope
     secrets = current_secret_scope()
     terminal = get_terminal_scope()
     return {"home": get_hermes_home_override(),
@@ -43,7 +43,7 @@ def profile(tmp_path):
 @pytest.mark.asyncio
 async def test_async_owner_scope_binds_what_owner_scope_binds_with_the_reads_off_the_loop(profile, monkeypatch):
     from gateway import session_authorities
-    from tools import terminal_scope
+    from terminal_backends import terminal_scope
 
     authority = _authority(profile)
     with session_authorities.owner_scope(authority):
@@ -104,8 +104,8 @@ class _RecordingLock:
 def _ancillary_fixture(monkeypatch, *, on_enter=None, snapshot=None):
     from gateway import session_ancillary
     lock = _RecordingLock(on_enter)
-    live = SimpleNamespace(event_stream=SimpleNamespace(lock=lock))
-    authority = SimpleNamespace(sessions={"s1": live})
+    live = SimpleNamespace(event_stream=SimpleNamespace(lock=lock), source=None)
+    authority = SimpleNamespace(sessions={"s1": live}, persistence=None)
     monkeypatch.setattr(session_ancillary, "authorize", lambda *a, **k: None)
     monkeypatch.setattr(session_ancillary, "control_snapshot", snapshot or (lambda authority, ref: {"revision": "r1"}))
     ref = SimpleNamespace(session_id="s1", profile_id="fixture")
@@ -114,12 +114,15 @@ def _ancillary_fixture(monkeypatch, *, on_enter=None, snapshot=None):
 
 @pytest.mark.asyncio
 async def test_ancillary_polls_take_the_event_lock_off_the_loop(monkeypatch):
-    """The projection takes the session's event lock (held by every streamed token) and reads state.db:
-    it must do both in a worker, not on the event loop."""
-    session_ancillary, connection, ref, lock = _ancillary_fixture(monkeypatch)
+    """Persisted control polls read state.db in a worker without taking the event lock at all; live
+    projections take the session's event lock in a worker, not on the event loop."""
+    threads = []
+    session_ancillary, connection, ref, lock = _ancillary_fixture(
+        monkeypatch, snapshot=lambda authority, ref: (threads.append(threading.get_ident()), {"revision": "r1"})[1])
     result = await session_ancillary.read(connection, ref, {"session_id": "s1"}, kind="control")
     assert result == {"control": {"revision": "r1"}}
-    assert lock.threads and threading.get_ident() not in lock.threads, "the event lock was taken on the loop"
+    assert threads and threading.get_ident() not in threads, "control_snapshot ran on the event loop"
+    assert not lock.threads, "control_snapshot reads storage and must not hold event_stream.lock"
 
 
 @pytest.mark.asyncio

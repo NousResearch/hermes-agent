@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from tools.environments.base import BaseEnvironment
+from terminal_backends.environment import BaseEnvironment
 
 pytestmark = pytest.mark.platforms("linux", "macos")
 

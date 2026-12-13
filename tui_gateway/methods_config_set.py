@@ -8,6 +8,7 @@ import os
 
 from hermes_cli.config_backend import ConfigWriteError
 from hermes_constants import INDICATOR_STYLES
+from speech.voice.live_engines import VOICE_CHAT_MODES
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -26,13 +27,10 @@ class ManagedKeyError(ConfigWriteError):
 def _refuse_managed_keys(*key_paths: str) -> None:
     """Refuse the whole write when the managed scope pins any of these exact dotted leaves, with
     the refusal ``hermes config set`` prints for the same key."""
-    from hermes_cli import managed_scope
-    from hermes_cli.config import _managed_source
+    from hermes_cli.config_store import managed_key_refusal
     for key_path in key_paths:
-        if managed_scope.is_key_managed(key_path):
-            raise ManagedKeyError(
-                f"Cannot set '{key_path}': it is managed by your administrator ({_managed_source('config.yaml')}) "
-                "and cannot be changed. Contact your administrator to modify it.", code="config_key_managed")
+        if msg := managed_key_refusal(key_path, "set"):
+            raise ManagedKeyError(msg, code="config_key_managed")
 
 
 def _refuse_managed_model_pick(reasoning_effort: str = "", result=None) -> None:
@@ -55,27 +53,13 @@ def _refuse_managed_model_pick(reasoning_effort: str = "", result=None) -> None:
 
 
 def _write_display_sections(*, sections=None, drop_sections=(), **display_fields) -> None:
-    """Persist ``display.<field>`` + ``display.sections`` edits via the raw (uncached) write-back.
-    Without a config file (remote backend) they are explicit keyed edits, refused as a whole when
-    any key is locked (never the bulk save's silent omission of the locked part)."""
-    from hermes_cli.config_backend import supports_file_tooling
+    """Persist ``display.<field>`` + ``display.sections`` edits as ONE atomic keyed patch, refused
+    as a whole when any key is managed or locked."""
     _refuse_managed_keys(*(f"display.{field}" for field in display_fields),
                          *(f"display.sections.{name}" for name in (*(sections or {}), *drop_sections)))
-    if not supports_file_tooling():
-        sets = {f"display.{field}": v for field, v in display_fields.items()}
-        sets.update({f"display.sections.{name}": v for name, v in (sections or {}).items()})
-        _write_config_changes(sets, tuple(f"display.sections.{name}" for name in drop_sections))
-        return
-    cfg = _load_cfg_raw()
-    display = cfg.get("display") if isinstance(cfg.get("display"), dict) else {}
-    cur = display.get("sections") if isinstance(display.get("sections"), dict) else {}
-    display.update(display_fields)
-    cur.update(sections or {})
-    for name in drop_sections:
-        cur.pop(name, None)
-    display["sections"] = cur
-    cfg["display"] = display
-    _save_cfg(cfg)
+    sets = {f"display.{field}": v for field, v in display_fields.items()}
+    sets.update({f"display.sections.{name}": v for name, v in (sections or {}).items()})
+    _write_config_changes(sets, tuple(f"display.sections.{name}" for name in drop_sections))
 
 
 def _emit_session_info(sid: str, session: dict) -> None:
@@ -350,14 +334,14 @@ def _set_yolo(rid, params, key, value, session):
     scope = _word(params.get("scope") or "session")
     raw = _word(value)
     if scope == "global":
-        from tools.approval_context import _normalize_approval_mode
+        from approval.context import _normalize_approval_mode
         appr = _load_cfg().get("approvals")
         appr = appr if isinstance(appr, dict) else {}
         enable = _BOOL_WORDS.get(raw, _normalize_approval_mode(appr.get("mode", "manual")) != "off")
         _write_config_key("approvals.mode", "off" if enable else "manual")  # binary: no "smart" restore
         _emit_all_session_info()  # reflect the flip in every live indicator
     elif session:
-        from tools.approval_yolo import toggle_session_yolo
+        from approval.yolo import toggle_session_yolo
         # Row id prefers the agent's session_id: after compression the key can still name the ended parent (#20001).
         row_id = getattr(session.get("agent"), "session_id", None) or session["session_key"]
 
@@ -438,7 +422,8 @@ def _word_setters() -> dict:
         "indicator": (_raw_word, INDICATOR_STYLES, "unknown indicator: {raw!r}; pick one of " + "|".join(INDICATOR_STYLES),
                       lambda w: _write_config_key("display.tui_status_indicator", w)),
         # Which engine the desktop voice button mounts; applies to the NEXT conversation.
-        "voice.voice_chat_mode": (_word, {"chained", "gpt-live"}, "unknown voice chat mode: {value}; pick chained|gpt-live",
+        "voice.voice_chat_mode": (_word, set(VOICE_CHAT_MODES),
+                                  "unknown voice chat mode: {value}; pick " + "|".join(VOICE_CHAT_MODES),
                                   lambda w: _write_config_key("voice.voice_chat_mode", w))}
 
 
@@ -515,17 +500,8 @@ def _set_cwd(rid, params, key, value, session):
 
 @_cfgset_guarded
 def _set_prompt(rid, params, key, value, session):
-    from hermes_cli.config_backend import supports_file_tooling
     _refuse_managed_keys("custom_prompt")
-    if not supports_file_tooling():  # one explicit key: refused when locked, never silently dropped
-        _write_config_changes({}, ("custom_prompt",)) if value == "clear" else _write_config_changes({"custom_prompt": value})
-        return _kv(rid, key, "" if value == "clear" else value)
-    cfg = _load_cfg_raw()  # write-back round-trip
-    if value == "clear":
-        cfg.pop("custom_prompt", None)
-    else:
-        cfg["custom_prompt"] = value
-    _save_cfg(cfg)
+    _write_config_changes({}, ("custom_prompt",)) if value == "clear" else _write_config_changes({"custom_prompt": value})
     return _kv(rid, key, "" if value == "clear" else value)
 
 

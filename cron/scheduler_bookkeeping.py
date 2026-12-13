@@ -1,5 +1,6 @@
 """Terminal bookkeeping phases shared by scheduler execution paths."""
 
+import os
 import threading
 from typing import Optional
 
@@ -51,7 +52,8 @@ def _classify_delivery_outcome(
     return "suppressed"
 
 
-def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, recovered=False) -> bool:
+def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, recovered=False,
+                         adapters=None, loop=None) -> bool:
     """mark_job_run (owner-fenced) + execution ledger row for a run that reached delivery.
 
     ``d`` is the scheduler's ``_RunDelivery``. Store and ledger writers are read off the
@@ -71,6 +73,10 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         # Never-reached-the-model failure: schedule the Cowork-style bounded re-run
         # (cron/unreachable_retry.py) inside the same fenced store write.
         mark_kwargs["model_unreachable"] = True
+    if not d.success and job.pop("_session_storage_busy", False):
+        # Locked session store before any tool ran (#138160): same bounded
+        # re-run machinery, shorter ladder, same fenced store write.
+        mark_kwargs["storage_busy"] = True
     from cron.unreachable_retry import is_retry_run
     if is_retry_run(job):
         # A re-run of an occurrence that already counted: must not spend another repeat slot.
@@ -84,6 +90,9 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         mark_kwargs["status"] = "delivery_queued"
     if fire_owner is not None:
         mark_kwargs["expected_fire_owner"] = fire_owner
+    # A successful run with nothing to deliver is a silent tick ([SILENT], no_change, an
+    # empty/gated script); the desktop tray must not announce it as a result.
+    mark_kwargs["silent"] = bool(d.success and not d.should_deliver)
     if d.blocked_config:
         mark_kwargs["status"] = "blocked_config"
     # A run that removed its own record has nothing left to mark; the delivery above is its result.
@@ -106,7 +115,15 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         incident_acked=d.incident_acked,
         success=d.success,
     )
-    from cron.delivery_outcome import settle_quietly, settled_outcome
+    from cron.delivery_outcome import record_delivery_result, settle_quietly, settled_outcome
+    if d.delivery_error or delivery_outcome == "delivered":
+        # Only the direct send path sets delivery_error here; queued sends report from the drain.
+        # A gateway-hosted run (live adapters) or a managed external worker leaves its notice to
+        # the gateway drain: only that lane reaches relay-fronted platforms.
+        external_worker = bool(os.environ.get("_HERMES_CRON_EXTERNAL_WORKER"))
+        record_delivery_result(
+            job, execution_id, d.delivery_error, for_failure=not d.success,
+            direct=adapters is None and not external_worker)
     if delivery_outcome == "queued":
         # A drain that already finished this send (cron/delivery_outcome.py) is the real outcome.
         delivery_outcome = settled_outcome(execution_id) or "queued"

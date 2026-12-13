@@ -24,6 +24,11 @@ included), under the same ``exclusive_maintenance`` reservation, so nothing here
   switch off (the flag the Messaging page writes), its token and settings kept, so the source
   computer keeps answering until the user switches the bot over. Written into the same merged
   ``config.yaml`` the restore publishes.
+* ``--routines-paused`` (the Desktop transfer passes it; an undo does not): every scheduled job the
+  archive brings, in the root and in each profile, arrives paused (``hermes cron pause``'s own
+  write, applied to a staged copy of the job store before it is published, so no tick ever sees a
+  runnable copy), and its first resume starts at its next future run: occurrences that fell due
+  while it was paused belong to the source computer.
 * Never taken from the archive: ``shared/nous_auth.json``, ``webapp/`` (the Webapp's sign-in
   state), ``install_id`` and lock files.
 * Replace, not merge: in the root home and in every profile the archive carries, a file the archive
@@ -51,8 +56,11 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
 import secrets
+import shutil
 import zipfile
+from collections.abc import Mapping
 from contextlib import contextmanager
 from datetime import datetime
 from functools import partial
@@ -112,6 +120,8 @@ _PROFILES_MANIFEST = ".keep-host-profiles.json"
 UNDO_POINT_LINE = "Undo point: "
 # The line it reads the messaging platforms ``--messaging-off`` switched off from (card names, ", ").
 MESSAGING_OFF_LINE = "Messaging switched off: "
+# The line it reads how many scheduled jobs ``--routines-paused`` paused from (a count).
+ROUTINES_PAUSED_LINE = "Routines paused: "
 # The line it reads a gateway that did not start again after the restore from: the files arrived,
 # but the agent's bots and scheduled jobs are not running until it does.
 GATEWAY_DOWN_LINE = "Gateway did not start again: "
@@ -304,24 +314,24 @@ def kept_summary(root: Path) -> list[str]:
             f"  auth.json: {'its Nous Portal sign-in' if signed_in else '(not signed in to Nous Portal)'}"]
 
 
-def create_undo_point(root: Path, external_members: tuple[str, ...] = ()) -> Optional[Path]:
+def create_undo_point(root: Path, external_targets: Mapping[str, Path]) -> Optional[Path]:
     """A full backup of ``root`` as ``hermes backup`` collects it (the memory provider's files outside
-    the home included), plus the existing files the archive's ``_external/`` members will overwrite.
+    the home included), plus the existing files at ``external_targets``, the paths the archive's
+    ``_external/`` members are written to, each under the name it maps from (one that restores to it).
     None when it could not be written whole."""
     from hermes_cli.backup import _collect_external_entries, _write_full_zip_backup
-    entries = {arcname: path for path, arcname in _collect_external_entries()[0]}
-    home = Path.home().resolve()
-    for member in external_members:
-        target = home / member.removeprefix(_EXTERNAL)
-        try:
-            inside = target.resolve().is_relative_to(home)
-        except (OSError, ValueError):
-            continue  # the import refuses the member too
-        if inside and target.is_symlink():
-            logger.warning("Undo point cannot include linked external state: %s", member)
+    entries: dict[str, Path] = {}
+    for name, target in external_targets.items():
+        if target.is_symlink():
+            logger.warning("Undo point cannot include linked external state: %s", target)
             return None
-        if inside and target.is_file():
-            entries.setdefault(member, target)
+        if target.is_file():
+            entries[name] = target
+    # A planned file is held once, under its planned name: the collector names it by its real path,
+    # which need not restore to it (a declared link to a folder named ``a\b``).
+    planned = {path.resolve() for path in entries.values()}
+    entries.update({arcname: path for path, arcname in _collect_external_entries()[0]
+                    if arcname not in entries and path.resolve() not in planned})
     from utils import atomic_write_text
     backups = root / "backups"
     backups.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -330,6 +340,36 @@ def create_undo_point(root: Path, external_members: tuple[str, ...] = ()) -> Opt
     entries[_PROFILES_MANIFEST] = manifest
     out = backups / f"{_UNDO_PREFIX}{datetime.now():%Y-%m-%d-%H%M%S}-{secrets.token_hex(3)}.zip"
     return _write_full_zip_backup(out, root, [(path, Path(arc)) for arc, path in entries.items()])
+
+
+def _hold_external_originals(undo: Path, external_targets: Mapping[str, Path]) -> Optional[Path]:
+    """``undo``, an unfinished import's undo point, holding as well the existing files at
+    ``external_targets`` it lacks: running that import again can replace files its first run left
+    out. The archive is extended in a copy beside it, flushed, and renamed over it: never written in
+    place, so a failure (``OSError``) leaves the undo point as it was. None when one is a link."""
+    with zipfile.ZipFile(undo) as zf:
+        held = set(zf.namelist())
+    missing = {name: target for name, target in external_targets.items()
+               if name not in held and (target.is_symlink() or target.is_file())}
+    if any(target.is_symlink() for target in missing.values()):
+        logger.warning("Undo point cannot include linked external state: %s", undo)
+        return None
+    if missing:
+        from utils import fsync_directory, mkstemp_beside
+        fd, staged = mkstemp_beside(undo, suffix=".partial")
+        try:
+            with open(fd, "wb") as out, undo.open("rb") as src:
+                shutil.copyfileobj(src, out)
+            with zipfile.ZipFile(staged, "a", zipfile.ZIP_DEFLATED) as zf:
+                for name, target in missing.items():
+                    zf.write(target, name)
+            with open(staged, "rb+") as flushed:
+                os.fsync(flushed.fileno())
+            os.replace(staged, undo)  # the copy fallbacks of atomic_replace() write over the undo point
+            fsync_directory(undo.parent)
+        finally:
+            Path(staged).unlink(missing_ok=True)  # gone once swapped in
+    return undo
 
 
 def _profile_names(root: Path) -> set[str]:
@@ -360,35 +400,38 @@ class KeepHostImport:
     plus :meth:`begin` (before the first write) and :meth:`finish` (after the last), all under the
     import's reservation."""
 
-    def __init__(self, root: Path, members: list[str], prefix: str, source: Path,
-                 had_profiles: Optional[set[str]] = None, messaging_off: bool = False):
+    def __init__(self, root: Path, members: list[str], prefix: str, source: Path, external: Mapping[str, Path],
+                 had_profiles: Optional[set[str]] = None, messaging_off: bool = False,
+                 routines_paused: bool = False):
         self.root, self.source = root, source.resolve()
         # ``--messaging-off``: the bot names switched off, per home, in archive order.
         self.messaging_off = messaging_off
         self.switched_off: dict[str, list[str]] = {}
+        # ``--routines-paused``: the job names paused, per home.
+        self.routines_paused = routines_paused
+        self.paused: dict[str, list[str]] = {}
         self.rels: set[str] = set()
         self.profiles: set[str] = set()
-        self.external = tuple(m for m in members if m.startswith(_EXTERNAL))
+        self.external = dict(external)  # undo name -> where an ``_external/`` member is written
         self.undo: Optional[Path] = None
         # The restore's error list (shared with ``run_import``) and the profiles to remove after it.
         self.errors: list[str] = []
         self.tombstoned: list[str] = []
         for member in members:
-            if member in self.external:
+            if member.startswith(_EXTERNAL):
                 continue
             try:
                 parts = normalize_archive_parts(member[len(prefix):] if prefix and member.startswith(prefix) else member)
             except ValueError:
                 continue  # reported by the import as a blocked traversal
             self.rels.add("/".join(parts))
-            if len(parts) >= 3 and parts[0] == "profiles" and not self.skips(tuple(parts)):
+            if len(parts) >= 3 and parts[0] == "profiles" and not parts[1].startswith(".") and not self.skips(tuple(parts)):
                 self.profiles.add(parts[1])
         # Restoring an undo point: a profile the agent did not have then came with the transfer.
         self.created = (_profile_names(root) - had_profiles - self.profiles) if had_profiles is not None else set()
         # Where HOME is the Hermes home (the Cloud image), external files land inside it.
-        home, base = Path.home().resolve(), root.resolve()
-        for member in self.external:
-            target = home / member.removeprefix(_EXTERNAL)
+        base = root.resolve()
+        for target in self.external.values():
             if target.is_relative_to(base):
                 self.rels.add(target.relative_to(base).as_posix())
 
@@ -398,9 +441,9 @@ class KeepHostImport:
 
     def around(self, restore: Callable[..., tuple]) -> Callable[..., tuple]:
         """``restore`` with this policy: the undo point first, the replace after the last write."""
-        def run(*args):
+        def run(*args, **kwargs):
             self.begin()
-            result = restore(*args, self)
+            result = restore(*args, self, **kwargs)
             self.errors = result[2]
             self.errors.extend(self.finish(self.errors))
             return result
@@ -430,11 +473,13 @@ class KeepHostImport:
         return undo
 
     def begin(self) -> None:
-        """Take the undo point (or reuse an unfinished import's) and mark the import unfinished."""
+        """Take the undo point (or reuse an unfinished import's, adding the files outside the home this
+        run replaces that it lacks) and mark the import unfinished."""
         from utils import atomic_write_text
         reused = self._unfinished_undo()
         try:
-            self.undo = reused or create_undo_point(self.root, self.external)
+            self.undo = (_hold_external_originals(reused, self.external) if reused
+                         else create_undo_point(self.root, self.external))
             if self.undo is not None:
                 atomic_write_text(self._marker(), str(self.undo), mode=0o600)
         except OSError as exc:
@@ -462,6 +507,9 @@ class KeepHostImport:
             handler = partial(_publish_config, policy=self)
         elif self.messaging_off and _home_parts(parts) == ("config.yaml",):
             handler = partial(_publish_profile_config, policy=self)
+        elif self.routines_paused and _home_parts(parts) == ("cron", "jobs.json"):
+            label = f"profile {parts[1]}" if parts[0] == "profiles" else "root"
+            handler = partial(_publish_jobs, policy=self, label=label)
         elif parts == (".env",):
             handler = _publish_env
         elif _is_auth_store(parts):
@@ -491,6 +539,32 @@ class KeepHostImport:
         for home, off in sorted(self.switched_off.items()):
             print(f"  {home}: {', '.join(off)} (token and settings kept; turn on on the Messaging page)")
 
+    def report_routines_paused(self) -> None:
+        count = sum(len(names) for names in self.paused.values())
+        if not count:
+            return
+        print(f"{ROUTINES_PAUSED_LINE}{count}")
+        for home, names in sorted(self.paused.items()):
+            print(f"  {home}: {', '.join(names)} (resume on the Routines page)")
+
+    def _pause_routines(self) -> list[str]:
+        """Confirm no job the archive brought can fire here. :func:`_publish_jobs` paused them in a
+        staged store before it was published, so a tick from outside the gateway never sees a runnable
+        copy; this reports a store that somehow holds one. A profile only this agent has is not read."""
+        from cron import jobs as cron_jobs
+        homes = [("root", self.root)] if "cron/jobs.json" in self.rels else []
+        homes += [(f"profile {name}", self.root / "profiles" / name) for name in sorted(self.profiles)
+                  if f"profiles/{name}/cron/jobs.json" in self.rels]
+        problems = []
+        for label, home in homes:
+            try:
+                with cron_jobs.use_cron_store(home):
+                    if any(_pausable(cron_jobs, job) for job in cron_jobs.list_jobs(include_disabled=True)):
+                        problems.append(f"  {label} scheduled jobs: a copied job is still active")
+            except (OSError, ValueError, RuntimeError) as exc:
+                problems.append(f"  {label} scheduled jobs: {exc}")
+        return problems
+
     def finish(self, errors: list[str]) -> list[str]:
         """After a restore with no errors, clear what the archive lacks; return problems."""
         problems = [] if errors else self._clear_absent_host_files()
@@ -504,11 +578,14 @@ class KeepHostImport:
                     print(f"  Removed {removed} file(s) the backup does not have.")
         if not errors and not problems and self.messaging_off:
             problems = self._profiles_without_config_bots_off()
+        if not errors and not problems and self.routines_paused:
+            problems = self._pause_routines()
         self.report_messaging_off()
+        self.report_routines_paused()
         if not errors and not problems and self.created:
             self._tombstone_created_profiles()
         left = sorted(p.name for p in (self.root / "profiles").glob("*")
-                      if p.is_dir() and p.name not in self.profiles | self.created)
+                      if p.is_dir() and not p.name.startswith(".") and p.name not in self.profiles | self.created)
         if left:
             print(f"  Left as they are (not in this backup): profile(s) {', '.join(left)}")
         if errors or problems:
@@ -658,6 +735,96 @@ def _write_config_member(zf: zipfile.ZipFile, member: str, target: Path, mode: O
         staged.unlink(missing_ok=True)
 
 
+def _pausable(cron_jobs: Any, job: dict[str, Any]) -> bool:
+    """A job that could fire: runnable and not finished (a recurring job in error still fires)."""
+    return cron_jobs.is_job_runnable(job) and not (
+        cron_jobs.is_terminal_job(job) and not cron_jobs._is_recoverable_error_job(job))
+
+
+def _pause_store(stage: Path) -> list[str]:
+    """Pause every job that could fire in the cron store under *stage* (a home with
+    ``cron/jobs.json``) the way ``hermes cron pause`` writes it; the names it paused."""
+    from cron import jobs as cron_jobs
+    names = []
+    with cron_jobs.use_cron_store(stage):
+        # The repairs the receiver's due scan would make (an ``id`` older writers left out):
+        # pause_job resolves the store by ``id``.
+        rows = cron_jobs.load_jobs()
+        if cron_jobs._normalize_due_scan_records(rows):
+            cron_jobs.save_jobs(rows, replace=True)
+        for job in cron_jobs.list_jobs(include_disabled=True):
+            if _pausable(cron_jobs, job):
+                cron_jobs.pause_job(job["id"], reason="Paused by the transfer: resume it to run it here",
+                                    skip_missed=True)
+                names.append(str(job.get("name") or job["id"]))
+    return names
+
+
+@contextmanager
+def paused_jobs_copy(jobs_file: Path, stage_parent: Path):
+    """``(path, names)``: a copy of *jobs_file* with every job that could fire paused, for an
+    archive that must never carry a runnable copy (``hermes backup --routines-paused``: a receiver
+    older than ``--routines-paused`` restores the jobs as they are). The live store is untouched;
+    the copy is removed on exit."""
+    import shutil
+    stage = stage_parent / f".routines-paused-{secrets.token_hex(4)}"
+    staged = stage / "cron" / "jobs.json"
+    try:
+        staged.parent.mkdir(parents=True)
+        shutil.copyfile(jobs_file, staged)
+        yield staged, _pause_store(stage)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def routine_stores(files: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
+    """The ``cron/jobs.json`` of the root and of each profile among a backup's ``(path, rel)``."""
+    return [entry for entry in files if _home_parts(entry[1].parts) == ("cron", "jobs.json")]
+
+
+def write_paused_routines(zf: zipfile.ZipFile, jobs_files: list[tuple[Path, Path]], hermes_root: Path,
+                          errors: list[str]) -> int:
+    """``hermes backup --routines-paused``: archive each job store with every job that could fire
+    paused; how many it paused. The live stores keep running: only the archive's copies are paused."""
+    from hermes_cli.backup import _write_zip_file
+    paused = 0
+    for abs_path, rel_path in jobs_files:
+        try:
+            with paused_jobs_copy(abs_path, hermes_root / "backups") as (staged, names):
+                _write_zip_file(zf, staged, str(rel_path))
+                paused += len(names)
+        except (OSError, ValueError) as exc:
+            errors.append(f"{rel_path}: {exc}")
+    return paused
+
+
+def _publish_jobs(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int], *,
+                  policy: KeepHostImport, label: str) -> None:
+    """A home's ``cron/jobs.json`` with every job that could fire paused (``--routines-paused``),
+    the way ``hermes cron pause`` writes it, in a staged store renamed into place afterwards: the
+    home never holds a runnable copy, even for a tick from outside the gateway."""
+    import shutil
+    from hermes_cli.backup_restore import (
+        _apply_restored_file_metadata, _extract_member_atomically, _restored_file_metadata,
+    )
+    from utils import atomic_replace, restore_file_mode
+    stage = target.parent.parent / f".keep-host-jobs-{secrets.token_hex(4)}"
+    staged = stage / "cron" / "jobs.json"
+    # The owner and mode the restore gives this file without the pause (the store's writer re-creates
+    # the staged file 0600 as this process's user).
+    owner, file_mode = _restored_file_metadata(target, mode)
+    try:
+        staged.parent.mkdir(parents=True)
+        _extract_member_atomically(zf, member, staged, mode)
+        names = _pause_store(stage)
+        restore_file_mode(staged, file_mode)
+        _apply_restored_file_metadata(Path(atomic_replace(staged, target)), owner, file_mode)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    if names:
+        policy.paused[label] = names
+
+
 def _publish_env(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int]) -> None:
     from hermes_cli.backup_restore import _extract_member_atomically
     from hermes_cli.config import _env_write_lock
@@ -737,16 +904,20 @@ def _had_profiles(zf: zipfile.ZipFile, prefix: str) -> Optional[set[str]]:
 
 
 @contextmanager
-def keep_host_import(args, zf: zipfile.ZipFile, members: list[str], prefix: str, root: Path):
+def keep_host_import(args, zf: zipfile.ZipFile, members: list[str], prefix: str, root: Path,
+                     external: Mapping[str, Path]):
     """The :class:`KeepHostImport` ``run_import`` restores with (None without ``--keep-host``), the
     profile's gateway drained around it. :class:`KeepHostRefused` means nothing was written."""
     if not getattr(args, "keep_host", False):
         if getattr(args, "messaging_off", False):
             raise KeepHostRefused("--messaging-off needs --keep-host")
+        if getattr(args, "routines_paused", False):
+            raise KeepHostRefused("--routines-paused needs --keep-host")
         yield None
         return
-    policy = KeepHostImport(root, members, prefix, Path(args.zipfile).expanduser(), _had_profiles(zf, prefix),
-                            messaging_off=getattr(args, "messaging_off", False))
+    policy = KeepHostImport(root, members, prefix, Path(args.zipfile).expanduser(), external, _had_profiles(zf, prefix),
+                            messaging_off=getattr(args, "messaging_off", False),
+                            routines_paused=getattr(args, "routines_paused", False))
     policy.refuse_linked_folders()
     print("\nKeeping what this host set up (--keep-host):")
     print("\n".join(kept_summary(root)))

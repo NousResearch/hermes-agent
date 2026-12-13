@@ -16,28 +16,7 @@ import logging
 import threading
 from typing import Any, Callable, Optional
 
-from agent.auxiliary_client import (
-    AuxiliaryExplicitCancellation,
-    _close_quietly,
-    _CodexStreamGuard,
-)
-from agent.codex_responses_adapter import (
-    _classify_responses_issuer,
-    _normalize_codex_response,
-    _wire_model_identity,
-    classify_responses_route,
-)
-from agent.codex_runtime import _consume_codex_event_stream
-from agent.context_compressor import (
-    ContextCompressor,
-    _fresh_compaction_message_copy,
-    _last_assistant_index,
-    drop_shadowed_checkpoints,
-)
-from agent.memory_provider import spawn_context_thread
 from agent.native_compaction import _is_compaction_item, native_compaction_context_management
-from agent.sdk_transform_bypass import bypass_sdk_request_transform
-from agent.transports.codex import ResponsesApiTransport
 
 logger = logging.getLogger(__name__)
 
@@ -83,12 +62,16 @@ def _resolve_native_manual_route(
         return None
     if not bool(getattr(agent, "_codex_reasoning_replay_enabled", True)):
         return None
+    from agent.context_compressor import ContextCompressor
+
     if not isinstance(getattr(agent, "context_compressor", None), ContextCompressor):
         return None
     client = getattr(agent, "client", None)
     responses_api = getattr(client, "responses", None)
     if not callable(getattr(responses_api, "create", None)):
         return None
+    from agent.codex_responses_adapter import classify_responses_route
+
     is_codex_backend, is_xai_responses, endpoint = classify_responses_route(agent)
     context_management = native_compaction_context_management(
         agent, is_codex_backend=is_codex_backend, is_xai_responses=is_xai_responses, endpoint=endpoint,
@@ -108,6 +91,8 @@ def _extract_compaction_items(
     output = getattr(final_response, "output", None)
     if not isinstance(output, list) or not output:
         return []
+    from agent.codex_responses_adapter import _normalize_codex_response
+
     normalized_msg, _ = _normalize_codex_response(
         final_response, issuer_kind=issuer_kind, issuer_model=issuer_model, recover_leaked_tool_call=False,
     )
@@ -126,6 +111,12 @@ def _build_compacted_messages(
     messages: list[dict[str, Any]], compaction_items: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Preserve plaintext history and attach the new checkpoint to the newest assistant row."""
+    from agent.context_compressor import (
+        _fresh_compaction_message_copy,
+        _last_assistant_index,
+        drop_shadowed_checkpoints,
+    )
+
     compacted = [_fresh_compaction_message_copy(m) if isinstance(m, dict) else m for m in messages]
     carrier_idx = _last_assistant_index(compacted)
     if carrier_idx >= 0:
@@ -159,6 +150,14 @@ def try_native_manual_compaction(
     if not messages:
         return None
 
+    # Keep heavy runtime imports lazy so importing conversation_compression never pulls
+    # Codex/memory/transport modules into minimal bootstrap/updater environments.
+    from agent.auxiliary_client import (
+        AuxiliaryExplicitCancellation,
+        _close_quietly,
+        _CodexStreamGuard,
+    )
+
     guard: Optional[_CodexStreamGuard] = None
     done = threading.Event()
     watcher: Optional[threading.Thread] = None
@@ -168,6 +167,12 @@ def try_native_manual_compaction(
             return None
 
         is_codex_backend, is_xai_responses, endpoint, context_management = route
+        from agent.codex_responses_adapter import _classify_responses_issuer, _wire_model_identity
+        from agent.codex_runtime import _consume_codex_event_stream
+        from agent.memory_provider import spawn_context_thread
+        from agent.sdk_transform_bypass import bypass_sdk_request_transform
+        from agent.transports.codex import ResponsesApiTransport
+
         sys_prompt = system_message or getattr(agent, "_cached_system_prompt", "") or ""
         api_messages = ([{"role": "system", "content": sys_prompt}] if sys_prompt else []) + list(messages)
         prepare_fn = getattr(agent, "_prepare_messages_for_non_vision_model", None)

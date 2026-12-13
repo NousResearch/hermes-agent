@@ -68,9 +68,34 @@ def test_python_script_handing_off_to_a_restart_script_is_still_blocked(tmp_path
 
 def test_shell_script_executing_an_oversized_file_still_fails_closed(tmp_path):
     big = _oversized(tmp_path / "big.sh")
-    script = _script(tmp_path / "run.sh", f"{big}\n", shebang="#!/bin/bash")
+    script = _script(tmp_path / "run.sh", f"{big}\n", shebang="#!/usr/bin/env bash")
     unsafe, refusal = scan_gateway_lifecycle(str(script))
     assert unsafe is True and refusal
+
+
+def test_bundled_node_cli_importing_an_oversized_chunk_is_allowed(tmp_path):
+    # npm's node_modules/.bin/<cli> symlink to an ESM entry that imports a >1 MiB bundled chunk:
+    # `import("./dist/chunk.js")` tokenizes as a command word. A readable chunk is still scanned.
+    pkg = tmp_path / "node_modules" / "cli"
+    (pkg / "dist").mkdir(parents=True)
+    _oversized(pkg / "dist" / "chunk.js")
+    (pkg / "dist" / "small.js").write_text("export const x = 1;\n", encoding="utf-8")
+    entry = _script(pkg / "cli.mjs", 'await import("./dist/chunk.js");\nawait import("./dist/small.js");\n',
+                    shebang="#!/usr/bin/env node")
+    (tmp_path / "node_modules" / ".bin").mkdir()
+    (tmp_path / "node_modules" / ".bin" / "cli").symlink_to(entry)
+    assert scan_gateway_lifecycle("node_modules/.bin/cli --help", cwd=str(tmp_path)) == (False, None)
+
+    (pkg / "dist" / "small.js").write_text('run("hermes gateway restart");\n', encoding="utf-8")
+    assert scan_gateway_lifecycle("node_modules/.bin/cli --help", cwd=str(tmp_path))[0] is True
+
+
+def test_unknown_or_env_wrapped_shell_shebangs_stay_shell(tmp_path):
+    big = _oversized(tmp_path / "big.sh")
+    for shebang in ("#!/usr/bin/env -u NODE bash", "#!/opt/tool/runner", "#!/usr/bin/env -S"):
+        script = _script(tmp_path / "run", f"{big}\n", shebang=shebang)
+        unsafe, refusal = scan_gateway_lifecycle(str(script))
+        assert unsafe is True and refusal, shebang
 
 
 def test_script_without_a_shebang_is_still_read_as_shell(tmp_path):

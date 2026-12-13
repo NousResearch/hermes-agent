@@ -18,7 +18,6 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-BACKUPS_SUBDIR = Path("backups") / "config"
 DEFAULT_KEEP = 5
 _LARGE_BACKUP_MIN_BYTES = 1024
 _SHRINK_ANCHOR_KEYS = frozenset({"model", "plugins", "delegation"})

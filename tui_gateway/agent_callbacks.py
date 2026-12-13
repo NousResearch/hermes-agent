@@ -88,7 +88,12 @@ def _mirror_subagent_to_child(event_type: str, payload: dict, profile_home) -> N
             _emit("tool.start", csid, tool)
         else:
             summary = str(payload.get("summary") or payload.get("text") or "")
-            _emit("message.complete", csid, {"text": summary})
+            # A completed child may summarize an HTTP response. Preserve its success
+            # verdict so Desktop does not mistake "HTTP 200 OK" for a provider failure.
+            terminal = {"text": summary}
+            if payload.get("status") == "completed":
+                terminal["status"] = "complete"
+            _emit("message.complete", csid, terminal)
             _child_mirrors.pop(key, None)
 
 
@@ -165,7 +170,8 @@ def _agent_cbs(sid: str) -> dict:
         "status_callback": lambda kind, text=None: _agent_status_update(sid, kind, text),
         # Credits/notice spine: AgentNotice → notification.show; recovery → notification.clear.
         "notice_callback": lambda n: _agent_notice_update(sid, n),
-        "notice_clear_callback": lambda key: _emit("notification.clear", sid, {"key": key}),
+        "notice_clear_callback": lambda key, scope=None: _emit(
+            "notification.clear", sid, {"key": key, **({"scope": scope} if scope else {})}),
         "clarify_callback": lambda questions: _clarify_block(sid, questions),
         "read_terminal_callback": _read_block("terminal.read", 30),
         "read_preview_callback": _read_block("preview.read", 45),
@@ -192,11 +198,12 @@ def _agent_cbs(sid: str) -> dict:
     return callbacks
 
 
-def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> None:
+def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> bool:
     """Intentional workspace move from the project_* tools: re-anchor the live session's cwd
-    and push session.info. The ONLY auto-cwd path — an explicit tool call, never a `cd`."""
+    and push session.info. The ONLY auto-cwd path — an explicit tool call, never a `cd`.
+    False when no live session owns *task_id* (the tool then reports ``moved: false``)."""
     if not path:
-        return
+        return False
     # task_id is the durable session_key; _sessions (and desktop event routing) key by sid.
     key = str(task_id or "")
     with _sessions_lock:
@@ -206,7 +213,7 @@ def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> None:
             ("", None))
     resolved = os.path.abspath(os.path.expanduser(str(path)))
     if session is None or not os.path.isdir(resolved):
-        return
+        return False
     # explicit switch supersedes a settle-adopted cwd
     session.update(cwd=resolved, explicit_cwd=True, cwd_from_settle=False)
     _register_session_cwd(session)
@@ -220,11 +227,12 @@ def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> None:
         _emit("session.info", sid, info)
     except Exception:
         logger.debug("failed to emit session.info after project workspace move", exc_info=True)
+    return True
 
 
 def _wire_callbacks(sid: str):
     from tools.terminal_tool import set_sudo_password_callback
-    from tools.terminal_tool_sudo import get_sudo_prompt_command
+    from terminal_backends.sudo import get_sudo_prompt_command
     from gateway.run import _redact_approval_command
     from tools.skills_tool import set_secret_capture_callback
     from tools.project_tools import set_project_workspace_callback
@@ -262,22 +270,45 @@ def _wire_callbacks(sid: str):
     # answer is consumed by the manager CLI on stdin and only a session token stays in memory.
     from agent.vault_backends.unlock import (set_code_prompt_callback, set_current_session_id,
                                              set_save_login_prompt_callback, set_unlock_prompt_callback)
+    from tui_gateway import server_requests
+
+    # ``_ask`` folds "nobody answered" into "" like a decline; these send directly and keep them apart.
     set_current_session_id(sid)  # an unlock made on this turn belongs to this session (released with it)
-    set_unlock_prompt_callback(lambda backend, display_name: _ask(
-        "vault.unlock_prompt", sid, {"backend": backend, "display_name": display_name}, timeout=120))
+    set_unlock_prompt_callback(lambda backend, display_name: _vault_answer(server_requests.send(
+        "vault.unlock_prompt", sid, {"backend": backend, "display_name": display_name}, timeout=120)))
 
     def save_login_cb(origin, site):
-        # The renderer shows identifier + masked password; the JSON answer goes straight to the vault store.
-        raw = _ask("vault.save_login", sid, {"origin": origin, "site": site}, timeout=180)
-        try:
-            data = json.loads(raw) if raw else None
-        except ValueError:
-            return None
-        return data if isinstance(data, dict) and data.get("password") else None
+        return _save_login_from(_vault_answer(server_requests.send(
+            "vault.save_login", sid, {"origin": origin, "site": site}, timeout=180)))
 
     set_save_login_prompt_callback(save_login_cb)
-    set_code_prompt_callback(lambda site, hint: _ask(
-        "vault.code", sid, {"site": site, "hint": hint}, timeout=180))
+    set_code_prompt_callback(lambda site, hint: _vault_answer(server_requests.send(
+        "vault.code", sid, {"site": site, "hint": hint}, timeout=180)))
+
+
+def _vault_answer(result: dict | None) -> str:
+    """The card's ``value`` from one ``vault.*`` server request (unlock, save login, one-time code).
+
+    An answered empty value is the user's decline. Raises VaultPromptUnavailable when NO renderer
+    answered at all (a client build without the card, an error response, a timeout, cancelled before
+    delivery), so the tool reports the limitation instead of blaming the user for a card that never
+    appeared (#135420)."""
+    from agent.vault_backends.unlock import VaultPromptUnavailable
+
+    if result is None:
+        raise VaultPromptUnavailable
+    value = result.get("value")
+    return value if isinstance(value, str) else ""
+
+
+def _save_login_from(raw: str):
+    """The save-login card's JSON answer (identifier + password), straight to the vault store.
+    None = the user was asked and declined."""
+    try:
+        data = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) and data.get("password") else None
 
 
 def _available_personalities(cfg: dict | None = None) -> dict:
@@ -439,7 +470,7 @@ def _side_agent_session_db(parent_db):
     Handing the parent's object across is not enough: the parent releases its reference from
     ``AIAgent.close()`` / a session reset, and when it was the last holder the store closes
     under the still-running background turn (the delegated-child path opens its own reference
-    the same way, ``tools/delegate_tool._open_child_session_db``). Released on exit."""
+    the same way, ``agent/subagents/spawn._open_child_session_db``). Released on exit."""
     if not _is_handle(parent_db):
         yield parent_db
         return

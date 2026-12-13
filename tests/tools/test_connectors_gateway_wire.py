@@ -61,3 +61,27 @@ def test_connection_required_without_a_card_keeps_the_url():
     assert error["connect_url"] == "https://example.test/connect/abc"
     assert error["hint"] == "then retry"
     assert "connect_card_available" not in error
+
+
+def test_execute_failure_validates_account_choice_and_ignores_unknown_details_kind():
+    base = {"code": "ALIAS_REQUIRED", "family": "product", "message": "pick an account", "requestId": "req_1"}
+
+    parsed = wire.ConnectorExecuteFailure.model_validate(
+        {**base, "details": {"kind": "account_choice", "accounts": ["home", "work"]}})
+    assert parsed.details == wire.AccountChoiceDetails(kind="account_choice", accounts=["home", "work"])
+
+    future = wire.ConnectorExecuteFailure.model_validate(
+        {**base, "code": "PROVIDER_ERROR", "family": "backend",
+         "details": {"kind": "future_kind", "extra": 123}})
+    assert future.details is None
+
+    for bad in (
+        {**base, "details": {"kind": "account_choice", "accounts": []}},
+        {**base, "details": {"kind": "account_choice", "accounts": [""]}},
+        {**base, "code": "PROVIDER_TIMEOUT", "family": "backend",
+         "details": {"kind": "account_choice", "accounts": ["home"]}},
+        {**base, "details": {"extra": 123}},
+        {**base, "details": "not-an-object"},
+    ):
+        with pytest.raises(ValidationError):
+            wire.ConnectorExecuteFailure.model_validate(bad)

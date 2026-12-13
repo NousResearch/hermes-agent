@@ -7,6 +7,7 @@ refuses any unknown operation. Handlers take the store holder and the transactio
 """
 
 import json
+from typing import Any
 
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
@@ -70,7 +71,7 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
     )
     source = None
     if not auxiliary:
-        # ``source`` is the worker platform (turn_usage._agent_session_source). A Desktop
+        # ``source`` is the worker platform (turn_usage.agent_session_source). A Desktop
         # managed worker passes ``gui``; created_surface maps that to ``desktop``. The row
         # is usually stamped at admission. A compression child can still be NULL (or an
         # auxiliary-usage ``unknown``), and this worker never create_session's it, so fill
@@ -95,7 +96,8 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
     if auxiliary:
         if not payload.get('task'):
             raise AuthorityRefusal('invalid_params')
-        _record_model_usage(holder, conn, session_id, **({'api_call_count': 1} | payload))
+        usage_kwargs: dict[str, Any] = {'api_call_count': 1, **payload}
+        _record_model_usage(holder, conn, session_id, **usage_kwargs)
     else:
         if payload.get('prompt_cache_clock') is not None:
             from ._context import stamp_cache_generation

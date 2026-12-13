@@ -3,7 +3,12 @@ import { type BillingBlock, mergeUsage } from '@hermes/shared'
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
-import { type GatewayEventPayload, markQueuedPromptStarted } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  type GatewayEventPayload,
+  markQueuedPromptStarted,
+  toChatMessages
+} from '@/lib/chat-messages'
 import { coerceGatewayText, coerceThinkingText } from '@/lib/chat-runtime'
 import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
@@ -146,6 +151,30 @@ function chatOf(ctx: GatewayEventContext, runtimeId: string): string {
   return ctx.deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId || runtimeId
 }
 
+/** A gateway wake has no optimistic prompt. Draw its stored-history equivalent before any work
+ * arrives, so neither tool coalescing nor the work fold can reach back into the previous answer. */
+function startMessages(messages: ChatMessage[], { payload, occurredAt }: GatewayEventContext) {
+  const kind = payload?.display_kind
+
+  if (!payload || (kind !== 'process_complete' && kind !== 'async_delegation_complete')) {
+    // A projected queued prompt belongs to this turn. A stopped reply with
+    // nothing visible after it is the reply this turn goes on with.
+    return continueStoppedReply(markQueuedPromptStarted(messages), payload)
+  }
+
+  const [notice] = toChatMessages([
+    {
+      role: 'user',
+      timestamp: occurredAt,
+      content: payload.text ?? '',
+      display_kind: kind,
+      display_metadata: payload.display_text ? { display_text: payload.display_text } : undefined
+    }
+  ])
+
+  return [...messages, { ...notice, id: `background-${payload.turn_id || occurredAt}` }]
+}
+
 /** message.start: arm the session for a new turn, unless it re-sends the current one. */
 function handleMessageStart(ctx: GatewayEventContext): boolean {
   const { deps, payload, sessionId, isActiveEvent } = ctx
@@ -214,10 +243,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
       return state
     }
 
-    // A projected queued prompt drawn before this start is this turn's
-    // prompt from here on, even while its row is still on screen. A stopped
-    // reply with nothing visible after it is the reply this turn goes on with.
-    const messages = continueStoppedReply(markQueuedPromptStarted(state.messages), payload)
+    const messages = startMessages(state.messages, ctx)
 
     return {
       ...state,

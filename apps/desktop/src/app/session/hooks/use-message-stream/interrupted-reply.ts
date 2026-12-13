@@ -10,7 +10,7 @@ import {
 } from '@/lib/chat-messages'
 import { generatedImageEchoSources, stripGeneratedImageEchoes } from '@/lib/generated-images'
 
-import { bindReceiptUserRows, isRowId } from './receipt-user-rows'
+import { bindReceiptUserRows, isRowId, isTurnPrompt } from './receipt-user-rows'
 
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
 
@@ -30,7 +30,7 @@ export function extendInterruptedReply(messages: ChatMessage[], rawText: string,
     return messages
   }
 
-  const lastUserIndex = messages.findLastIndex(message => message.role === 'user')
+  const lastUserIndex = messages.findLastIndex(isTurnPrompt)
 
   const turn = messages.filter(
     (message, index) => index > lastUserIndex && message.role === 'assistant' && !message.hidden
@@ -136,7 +136,7 @@ export function bindStoppedTurnReceipt(
   }
 
   const bound = dropStoredCopiesOfTheTurn(bindReceiptUserRows(messages, receipt), receipt)
-  const lastUserIndex = bound.findLastIndex(message => message.role === 'user')
+  const lastUserIndex = bound.findLastIndex(isTurnPrompt)
   const target = bound.findLastIndex(message => message.role === 'assistant' && !message.hidden)
 
   if (target < 0 || target < lastUserIndex || bound[target].persistedTurn) {

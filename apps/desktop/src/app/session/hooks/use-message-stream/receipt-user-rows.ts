@@ -20,8 +20,11 @@ export function receiptUserRowIds(receipt: PersistedTurn): number[] {
   return isRowId(receipt.user_row_id) && receipt.complete === true ? [receipt.user_row_id] : []
 }
 
+// A background card renders as system, but occupies the prompt's user row in the receipt.
+export const isTurnPrompt = (message: ChatMessage) => message.role === 'user' || Boolean(message.asyncResultKind)
+
 export const isTurnUserBubble = (message: ChatMessage) =>
-  message.role === 'user' && !message.hidden && !message.id.startsWith('user-queued-')
+  isTurnPrompt(message) && !message.hidden && !message.id.startsWith('user-queued-')
 
 /**
  * Give the turn's on-screen user bubbles the stored row ids its completion

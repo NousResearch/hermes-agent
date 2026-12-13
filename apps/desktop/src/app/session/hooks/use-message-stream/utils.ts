@@ -6,6 +6,8 @@ import { isTodoToolName } from '@/lib/todos'
 import type { ClientSessionState } from '../../../types'
 import { noteAuthoritativeModel, noteHeldConfirmedPolicy, shouldHoldBackSessionInfoModel } from '../model-pick-ledger'
 
+import { isTurnPrompt } from './receipt-user-rows'
+
 export type SessionRuntimeStatePatch = Partial<
   Pick<
     ClientSessionState,
@@ -296,7 +298,7 @@ export function isContentPolicyRefusal(
  * exactly what a stored row from an older backend does.
  */
 export function replaceTurnWithContentRefused(messages: ChatMessage[], occurredAt: number): ChatMessage[] {
-  const userIndex = messages.findLastIndex(message => message.role === 'user')
+  const userIndex = messages.findLastIndex(isTurnPrompt)
 
   if (userIndex < 0) {
     return messages

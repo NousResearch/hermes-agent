@@ -75,7 +75,7 @@ export type ChatMessage = {
   parts: ChatMessagePart[]
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
-  asyncResultKind?: 'process'
+  asyncResultKind?: 'process' | 'delegation'
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard
   timestamp?: number
@@ -191,6 +191,7 @@ export type GatewayEventPayload = {
   /** message.start of an automation admission: its async-result card's kind
    *  (gateway/session_automation.admission_display), a visible row in history. */
   display_kind?: string
+  display_text?: string
   cwd?: string
   branch?: string
   terminal_backend?: string

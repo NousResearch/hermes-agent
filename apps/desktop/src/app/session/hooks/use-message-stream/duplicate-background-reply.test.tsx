@@ -16,7 +16,30 @@ import { renderMessageStream } from './test-harness'
 const SID = 'background-reply'
 afterEach(cleanup)
 
-it('refreshes folded background replies without keeping their settled live copies', async () => {
+const notices = ['process_complete', 'async_delegation_complete'] as const
+
+it('keeps identical answers on either side of a wake and omits only a quiet completion marker', async () => {
+  const h = renderMessageStream(SID)
+  const earlier: SessionMessage = { role: 'assistant', content: 'Done.', id: 1, timestamp: 1 }
+  const notice = { display_kind: 'process_complete' as const, text: 'Result', display_text: 'Finished' }
+
+  h.states.set(SID, { ...h.state(), messages: toChatMessages([earlier]) })
+  await act(() => h.handleEvent({ type: 'message.start', payload: notice, session_id: SID }))
+  await act(() => h.handleEvent({ type: 'message.complete', payload: { text: 'Done.' }, session_id: SID }))
+  expect(h.state().messages.map(chatMessageText)).toEqual(['Done.', 'Finished', 'Done.'])
+
+  const quiet = toChatMessages([
+    earlier,
+    { role: 'user', display_kind: notice.display_kind, content: notice.text, timestamp: 2 },
+    { role: 'assistant', content: '[SILENT]', timestamp: 3 },
+    { role: 'user', content: 'What was the marker?', timestamp: 4 },
+    { role: 'assistant', content: '[SILENT]', timestamp: 5 }
+  ])
+
+  expect(quiet.filter(m => m.role === 'assistant').map(chatMessageText)).toEqual(['Done.', '[SILENT]'])
+})
+
+it.each(notices)('keeps both answers visible across a live %s, replay and refresh', async kind => {
   const h = renderMessageStream(SID)
 
   const send = (type: GatewayEventName, payload: Record<string, unknown> = {}) =>
@@ -29,20 +52,29 @@ it('refreshes folded background replies without keeping their settled live copie
 
   h.states.set(SID, { ...h.state(), messages: toChatMessages(rows) })
 
+  const body = kind === 'process_complete' ? '[IMPORTANT: checks finished]' : '[ASYNC DELEGATION BATCH COMPLETE]'
+
   for (const [index, text] of ['First response.', 'Background response.'].entries()) {
     const id = 100 + index * 10
 
     const prompt: SessionMessage = {
       id,
       role: 'user',
-      content: index ? '[ASYNC DELEGATION BATCH COMPLETE — example]' : 'Inspect this.',
+      content: index ? body : 'Inspect this.',
       timestamp: id,
-      ...(index ? { display_kind: 'async_delegation_complete' } : {})
+      ...(index ? { display_kind: kind, display_metadata: { display_text: 'Checks finished' } } : {})
     }
 
     rows.push(prompt)
-    h.states.set(SID, { ...h.state(), messages: [...h.state().messages, ...toChatMessages([prompt])] })
-    await send('message.start')
+    if (index) {
+      const start = { turn_id: 'wake', display_kind: kind, display_text: 'Checks finished', text: prompt.content }
+
+      await send('message.start', start)
+      await send('message.start', start)
+    } else {
+      h.states.set(SID, { ...h.state(), messages: [...h.state().messages, ...toChatMessages([prompt])] })
+      await send('message.start', { turn_id: 'initial' })
+    }
     await send('reasoning.delta', { text: 'Inspecting.' })
     await send('tool.start', { name: 'terminal', tool_id: `call-${index}`, args: { command: 'pwd' } })
     await send('tool.complete', { name: 'terminal', tool_id: `call-${index}`, result: 'done' })
@@ -84,6 +116,27 @@ it('refreshes folded background replies without keeping their settled live copie
   const fresh = toChatMessages(rows.slice(3))
   let previous = h.state().messages
 
+  stubThreadEnvironment()
+  stubThreadViewportSize()
+
+  const thread = (messages: typeof previous) => (
+    <ThreadRuntime messages={messages.map(toRuntimeMessage)}>
+      <Thread />
+    </ThreadRuntime>
+  )
+
+  const view = render(thread(previous))
+
+  const checkAnswers = () => {
+    expect(view.container.textContent?.split('First response.')).toHaveLength(2)
+    expect(view.container.textContent?.split('Background response.')).toHaveLength(2)
+  }
+
+  await waitFor(checkAnswers)
+  expect(previous.filter(m => m.role === 'system').map(m => [m.rowId, chatMessageText(m)])).toEqual([
+    [110, 'Checks finished']
+  ])
+
   for (let refresh = 0; refresh < 2; refresh++) {
     previous = preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(fresh, previous), previous)
     expect(previous.filter(m => m.role === 'assistant').map(chatMessageText)).toEqual([
@@ -98,28 +151,11 @@ it('refreshes folded background replies without keeping their settled live copie
         .map(p => p.toolCallId)
     ).toEqual(['call-0', 'call-1'])
     expect(previous.filter(m => m.role === 'user').map(chatMessageText)).toEqual(['Earlier prompt.', 'Inspect this.'])
+    expect(previous.filter(m => m.role === 'system')).toHaveLength(1)
   }
 
-  stubThreadEnvironment()
-  stubThreadViewportSize()
-
-  const view = render(
-    <ThreadRuntime messages={previous.map(toRuntimeMessage)}>
-      <Thread />
-    </ThreadRuntime>
-  )
-
-  await waitFor(() => {
-    expect(view.container.textContent?.split('First response.')).toHaveLength(2)
-    expect(view.container.textContent?.split('Background response.')).toHaveLength(2)
-  })
-  view.rerender(
-    <ThreadRuntime messages={toChatMessages(rows).map(toRuntimeMessage)}>
-      <Thread />
-    </ThreadRuntime>
-  )
-  await waitFor(() => {
-    expect(view.container.textContent?.split('First response.')).toHaveLength(2)
-    expect(view.container.textContent?.split('Background response.')).toHaveLength(2)
-  })
+  view.rerender(thread(previous))
+  await waitFor(checkAnswers)
+  view.rerender(thread(toChatMessages(rows)))
+  await waitFor(checkAnswers)
 })

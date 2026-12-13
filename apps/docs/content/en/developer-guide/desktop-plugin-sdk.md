@@ -869,6 +869,9 @@ apply while at least one registered provider requests each option:
   `{ hover: true, undo: true }` targets the hovered row with the existing archive
   shortcut (ignores key repeats) and offers Undo on successful archive. Restore
   goes back to the original owner and pin position even after focus changes.
+  Optional `shortcut` suggests an unused `mod+shift+<letter>` for an unbound
+  archive action. It never overrides a user binding or an explicitly cleared
+  shortcut and disappears with the contribution.
 
 ### Busy composer and message delivery
 

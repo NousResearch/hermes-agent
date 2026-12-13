@@ -1,5 +1,6 @@
 import { atom, computed } from 'nanostores'
 
+import { archiveChord } from '@/app/chat/sidebar/sidebar-actions'
 import { $registryVersion } from '@/contrib/registry'
 import {
   declareKeybindAvailability,
@@ -139,7 +140,20 @@ declareKeybindAvailability('nav.commandCenter', computed([$portalShell], portal 
 
 /** Live combos for an action: explicit binding → stored override → default. */
 export function bindingsFor(id: string, bindings: KeybindBindings = $bindings.get()): string[] {
-  return bindings[id] ?? storedOverrides[id] ?? [...(keybindAction(id)?.defaults ?? [])]
+  const current = bindings[id] ?? storedOverrides[id] ?? [...(keybindAction(id)?.defaults ?? [])]
+  if (id !== 'session.archive' || current.length || explicitIds.has(id)) {
+    return current
+  }
+
+  // Late opt-in: never persist a plugin's suggestion or shadow another action.
+  const chord = archiveChord()
+  if (!chord) {
+    return current
+  }
+  const taken = keybindActionCatalog().some(action =>
+    action.id !== id && bindingsFor(action.id, bindings).some(combo => canonicalizeCombo(combo) === chord)
+  )
+  return taken ? current : [chord]
 }
 
 // Reverse lookup combo → action ids for dispatch, in KEYBIND_ACTIONS order.
@@ -174,7 +188,8 @@ export function setBinding(actionId: string, combos: string[]): void {
   }
 
   // Picking the current default again is a reset, not a pin.
-  if (arraysEqual(combos, [...action.defaults])) {
+  const clearingOffer = actionId === 'session.archive' && !combos.length && archiveChord()
+  if (!clearingOffer && arraysEqual(combos, [...action.defaults])) {
     explicitIds.delete(actionId)
   } else {
     explicitIds.add(actionId)

@@ -8,11 +8,22 @@ export interface SidebarNewChatContribution {
 }
 
 export interface SidebarArchiveContribution {
+  shortcut?: string
   hover?: boolean
   undo?: boolean
 }
 
-export function archiveEnabled(option: keyof SidebarArchiveContribution): boolean {
+export function archiveChord() {
+  for (const { data } of registry.getArea(SIDEBAR_ARCHIVE_AREA)) {
+    const chord = (data as SidebarArchiveContribution)?.shortcut
+    if (typeof chord === 'string' && /^mod\+shift\+[a-z]$/.test(chord)) {
+      return chord
+    }
+  }
+  return undefined
+}
+
+export function archiveEnabled(option: 'hover' | 'undo'): boolean {
   return registry
     .getArea(SIDEBAR_ARCHIVE_AREA)
     .some(({ data }) => (data as SidebarArchiveContribution)?.[option] === true)

@@ -100,3 +100,30 @@ it('uses a connected hovered row only on opt-in and ignores a held archive chord
   expect(selected).toHaveBeenCalledTimes(2)
   clearHover(el)
 })
+
+it('uses a contributed archive chord only while unclaimed and respects explicit clearing', async () => {
+  const selected = vi.fn()
+  const press = await mountKeybinds(selected)
+  const { bindingsFor, clearBinding, setBinding } = await import('@/store/keybinds')
+  const { registry } = await import('@/contrib/registry')
+  const offer = () => registry.register({ area: 'sidebar.archive', id: 'offer', data: { shortcut: 'mod+shift+e' } })
+  const dispose = offer()
+  try {
+    expect(bindingsFor('session.archive')).toEqual(['mod+shift+e'])
+    press('E')
+    expect(selected).toHaveBeenCalledTimes(1)
+    setBinding('session.togglePin', ['mod+shift+e'])
+    expect(bindingsFor('session.archive')).toEqual([])
+    clearBinding('session.togglePin')
+  } finally {
+    dispose()
+  }
+  expect(bindingsFor('session.archive')).toEqual([])
+  const remove = offer()
+  try {
+    clearBinding('session.archive')
+    expect(bindingsFor('session.archive')).toEqual([])
+  } finally {
+    remove()
+  }
+})

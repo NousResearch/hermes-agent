@@ -41,22 +41,13 @@ async function migrateRenamedProfileState(
     return
   }
 
-  if (target.owner) {
-    const remoteFrom = { connectionId: target.owner.connectionId, profile: currentName }
-    migrateAgentSidebarPreferences(remoteFrom, nextName)
-    rekeyPortalAgentProjects(remoteFrom, { connectionId: target.owner.connectionId, profile: nextName })
+  const connectionId =
+    target.owner?.connectionId ?? (typeof target.scope === 'object' ? target.scope?.connectionId?.trim() : null)
 
-    return
-  }
-
-  const scopedConnectionId =
-    target.scope && typeof target.scope === 'object' ? target.scope.connectionId?.trim() || null : null
-
-  if (scopedConnectionId && scopedConnectionId !== 'local') {
-    rekeyPortalAgentProjects(
-      { connectionId: scopedConnectionId, profile: currentName },
-      { connectionId: scopedConnectionId, profile: nextName }
-    )
+  if (connectionId && connectionId !== 'local') {
+    const from = { connectionId, profile: currentName }
+    migrateAgentSidebarPreferences(from, nextName)
+    rekeyPortalAgentProjects(from, { connectionId, profile: nextName })
   }
 }
 

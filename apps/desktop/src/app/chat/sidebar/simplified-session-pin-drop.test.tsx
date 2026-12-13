@@ -97,6 +97,7 @@ function layOut() {
 
 interface SidebarProps {
   ambiguousIds?: ReadonlySet<string>
+  detail?: () => React.ReactNode
   onReorder?: (rows: SessionInfo[]) => void
   onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => void
   pinned?: SessionInfo[]
@@ -104,7 +105,14 @@ interface SidebarProps {
 }
 
 /** The Pinned section over one agent's chats, as the redesigned sidebar stacks them. */
-function Sidebar({ ambiguousIds = new Set(), onReorder = noop, onUpdate, pinned = [], pinPending }: SidebarProps) {
+function Sidebar({
+  ambiguousIds = new Set(),
+  detail,
+  onReorder = noop,
+  onUpdate,
+  pinned = [],
+  pinPending
+}: SidebarProps) {
   const shared = {
     activeSessionId: null,
     ambiguousIds,
@@ -123,7 +131,7 @@ function Sidebar({ ambiguousIds = new Set(), onReorder = noop, onUpdate, pinned 
         <RootTooltipProvider>
           {/* Both lists arrange, as the redesigned sidebar's do: Pinned's own drag is what carries a
               chat out of it and lands it on the Agents section below. */}
-          <SimplifiedPinnedSessions {...shared} onReorder={noop} sessions={pinned} />
+          <SimplifiedPinnedSessions {...shared} detail={detail} onReorder={noop} sessions={pinned} />
           <section data-session-unpin-drop="" data-slot="agent-section">
             <div className="portal-agent-sessions">
               <SimplifiedSessionList {...shared} onReorder={onReorder} sessions={chats} />
@@ -326,10 +334,15 @@ it('offers no pin drop to a chat that is pinned already, mid-write, or has no me
 
 // Out of Pinned the same way: carried down onto the lists below, the chat is unpinned by its menu's
 // own write — and by that one alone (the session drag leaves pinning to the list, `pins: false`).
-it('unpins a pinned chat dropped on the lists below, the way its menu does', async () => {
+it.each([false, true])('unpins a chat dropped on the lists below (custom detail: %s)', async custom => {
   const onUpdate = vi.fn()
 
-  render(<Sidebar onUpdate={onUpdate} pinned={[chats[0]]} />)
+  const detail = custom ? () => <span>Custom detail</span> : undefined
+  render(<Sidebar detail={detail} onUpdate={onUpdate} pinned={[chats[0]]} />)
+  if (custom) {
+    expect(screen.getByText('Custom detail')).toBeTruthy()
+    expect(pinnedRow('Chat 0').querySelector('.portal-session-meta-agent')).toBeNull()
+  }
   await drag(pinnedRow('Chat 0'), 150, 250)
 
   expect(onUpdate).toHaveBeenCalledTimes(1)

@@ -1508,6 +1508,7 @@ export { PortalSectionHeader as SidebarSectionHeader } from '@/app/chat/sidebar/
 export { SIDEBAR_ROW_LEAD, SIDEBAR_TRUNCATED_LEADING } from '@/app/chat/sidebar/row-geometry'
 export {
   SIDEBAR_SESSIONS_AREA,
+  type SidebarAgent,
   type SidebarRowDetail,
   type SidebarSession,
   type SidebarSessionView
@@ -1869,6 +1870,7 @@ export {
   type TranscriptDirectiveProps
 } from '@/lib/transcript-directives'
 export { cn } from '@/lib/utils'
+export { type AgentSidebarOwner, onSidebarOwnerChange } from '@/store/agent-sidebar-preferences'
 export { $artifactRegistry, artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 export { gatewayActivationEpoch, useGatewayActivationEpoch } from '@/store/gateway'
 export {

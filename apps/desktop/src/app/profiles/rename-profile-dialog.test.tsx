@@ -171,6 +171,7 @@ it('treats any scope as another gateway: nothing local retired, migrated or move
 
 it('invalidates and rekeys remote Portal shelf/project state for scope-only callers (fleet profile switcher) and discards pending tree replies (A1)', async () => {
   const remoteScope = { connectionId: 'remote', profile: 'selena' }
+  setSidebarAgentHidden(remoteScope, true)
   const shelfRow = {
     cwd: '/repo',
     ended_at: null,
@@ -235,6 +236,7 @@ it('invalidates and rekeys remote Portal shelf/project state for scope-only call
   expect(migrateTilesForProfile).not.toHaveBeenCalled()
   expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(remoteScope)]).toBeUndefined()
   expect($portalProjectSessions.get()[portalProjectCacheKey(remoteScope, 'p_scope')]).toBeUndefined()
+  expect($hiddenSidebarAgents.get()).toEqual([agentSidebarKey({ ...remoteScope, profile: 'renamed' })])
 
   resolveList({ projects: [{ id: 'p_scope', name: 'Scoped' }] })
   resolveTree({

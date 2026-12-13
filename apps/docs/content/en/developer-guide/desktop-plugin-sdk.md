@@ -855,9 +855,16 @@ and `rows` (the native list, including selection, menus and branch grouping).
   button for hover and touch layout. Use the supplied callback,
   not the focused chat. `SidebarSectionHeader` renders the native disclosure.
 - `renderFilter({ agents })` contributes menu items to Filters. Use `includeOwner`
-  to scope the list (including pins and search), `filterLabel` for the summary,
-  and `resetFilter` to respond to Reset. `agentsOpen` and `toggleAgents` make
+  to scope the list (including pins and search), and `resetFilter` to respond to
+  Reset. `filterLabel` accepts text or `({ agents, locale }) => string`. Like
+  the menu, it gets the full sidebar roster before owner filtering. Use the
+  live `label` and `gateway` for display, `connectionId` and `profile` for identity.
+  `agentsOpen` and `toggleAgents` make
   Agents collapsible. Searches reveal matches without writing this preference.
+- For saved owner selections, use `ctx.onDispose(onSidebarOwnerChange((from, to) => { /* ... */ }))`.
+  Desktop reports completed sidebar preference migrations in this window. Move
+  the exact `AgentSidebarOwner` to `to` on rename, or remove it when `to` is
+  `null` (deletion). Missing roster entries alone do not imply deletion.
 
 Two independent, additive data contributions opt into host-owned actions. They
 apply while at least one registered provider requests each option:

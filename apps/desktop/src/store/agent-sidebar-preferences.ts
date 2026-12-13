@@ -149,10 +149,31 @@ export function setSidebarAgentHidden(owner: AgentSidebarOwner, hidden: boolean)
   }
 }
 
+type OwnerListener = (from: AgentSidebarOwner, to: AgentSidebarOwner | null) => void
+const ownerListeners = new Set<OwnerListener>()
+
+/** Explicit identity changes only. A temporarily absent machine is not a deletion. */
+export function onSidebarOwnerChange(listener: OwnerListener): () => void {
+  ownerListeners.add(listener)
+
+  return () => void ownerListeners.delete(listener)
+}
+
+function notifyOwnerChange(from: AgentSidebarOwner, to: AgentSidebarOwner | null) {
+  for (const listener of ownerListeners) {
+    try {
+      listener({ ...from }, to && { ...to })
+    } catch (error) {
+      console.error('[plugins] sidebar owner listener failed', error)
+    }
+  }
+}
+
 export function dropAgentSidebarPreferences(owner: AgentSidebarOwner): void {
   setSidebarAgentHidden(owner, false)
   rekeyAgentEntries(agentSidebarKey(owner))
   dropPortalAgentAvatar(owner.profile, owner.connectionId)
+  notifyOwnerChange(owner, null)
 }
 
 export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile: string): void {
@@ -171,4 +192,5 @@ export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile
 
   rekeyAgentEntries(from, to)
   rekeyPortalAgentAvatar(owner.profile, profile, owner.connectionId)
+  notifyOwnerChange(owner, { ...owner, profile })
 }

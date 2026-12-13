@@ -359,7 +359,7 @@ export function SimplifiedPinnedSessions(props: ComponentProps<typeof FocusedSes
       />
       {pinsOpen && (
         <FadeScroll className="portal-section-scroll" maxHeight="none">
-          <FocusedSessionList {...props} agentDetails={showDetails} showAgent={!props.detail} />
+          <FocusedSessionList {...props} agentDetails={showDetails} showAgent />
         </FadeScroll>
       )}
       {pinsOpen && <PinnedResizeHandle label={t.sidebar.resizePinned} sectionId={sectionId} sectionRef={sectionRef} />}

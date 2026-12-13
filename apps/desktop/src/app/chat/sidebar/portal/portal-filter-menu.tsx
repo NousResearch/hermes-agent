@@ -218,7 +218,7 @@ export function PortalFilterMenu() {
 }
 
 export function PortalActiveFilterBar() {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const f = t.sidebar.filter
   const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
   const statusFilter = useStore($sidebarStatusFilter)
@@ -226,7 +226,7 @@ export function PortalActiveFilterBar() {
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
 
-  const { view } = useContext(SessionViewContext)
+  const { agents, view } = useContext(SessionViewContext)
   if (!view?.includeOwner && !isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)) {
     return null
   }
@@ -248,7 +248,8 @@ export function PortalActiveFilterBar() {
     working: f.working
   }
 
-  const parts: string[] = view?.filterLabel ? [view.filterLabel] : []
+  const label = typeof view?.filterLabel === 'function' ? view.filterLabel({ agents, locale }) : view?.filterLabel
+  const parts: string[] = label ? [label] : []
 
   if (showArchived) {
     parts.push(f.archived)
@@ -266,9 +267,13 @@ export function PortalActiveFilterBar() {
     parts.push(`${f.ordering}: ${orderLabels[ordering]}`)
   }
 
+  const summary = parts.join(' · ')
+
   return (
     <div className="portal-sidebar-filter-bar" data-slot="portal-sidebar-filter-bar" role="status">
-      <span className="portal-sidebar-filter-summary">{parts.join(' · ')}</span>
+      <span className="portal-sidebar-filter-summary truncate" title={summary}>
+        {summary}
+      </span>
       <Button
         className="portal-sidebar-filter-reset"
         onClick={() => {

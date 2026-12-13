@@ -7,7 +7,7 @@ import type { SessionDotState } from '@/store/session-dot-state'
 
 export const SIDEBAR_SESSIONS_AREA = 'sidebar.sessions'
 
-interface SidebarAgent extends AgentSidebarOwner {
+export interface SidebarAgent extends AgentSidebarOwner {
   label: string
   gateway: string
 }
@@ -30,7 +30,7 @@ export interface SidebarRowDetail {
 /** One layout owns the partition. Native lists keep focus, owner routing and mutations. */
 export interface SidebarSessionView {
   includeOwner?: (owner: AgentSidebarOwner) => boolean
-  filterLabel?: string
+  filterLabel?: string | ((props: { agents: readonly SidebarAgent[]; locale: string }) => string)
   resetFilter?: () => void
   renderFilter?: (props: { agents: readonly SidebarAgent[] }) => ReactNode
   agentsOpen?: boolean

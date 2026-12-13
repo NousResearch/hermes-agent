@@ -45,6 +45,9 @@ it('moves local preferences on profile rename and deletes only the exact target 
   prefs.setSidebarAgentHidden(local, true)
   prefs.setSidebarAgentHidden(remote, true)
   prefs.$sidebarAgentExpanded.set({ [prefs.agentSidebarKey(local)]: false, [prefs.agentSidebarKey(remote)]: true })
+  const listener = vi.fn()
+  const dispose = prefs.onSidebarOwnerChange(listener)
+  prefs.migrateAgentSidebarPreferences(local, 'research')
   const { migrateTilesForProfile, dropTilesForProfile } = await import('./session-states')
   await migrateTilesForProfile('research', 'renamed')
   const renamed = prefs.agentSidebarKey({ connectionId: 'local', profile: 'renamed' })
@@ -54,7 +57,12 @@ it('moves local preferences on profile rename and deletes only the exact target 
   dropTilesForProfile('display-name', { connectionId: 'remote', profile: 'display-name', targetProfile: 'research' })
   expect(prefs.$hiddenSidebarAgents.get()).toEqual([renamed])
   expect(prefs.$sidebarAgentExpanded.get()).toEqual({ [renamed]: false })
+  dispose()
   prefs.migrateAgentSidebarPreferences({ connectionId: 'local', profile: 'renamed' }, 'final')
+  expect(listener.mock.calls).toEqual([
+    [local, { ...local, profile: 'renamed' }],
+    [remote, null]
+  ])
   expect(prefs.$hiddenSidebarAgents.get()).toEqual([prefs.agentSidebarKey({ connectionId: null, profile: 'final' })])
 })
 

@@ -971,7 +971,7 @@ function StoredSessionRow({
         onTransitionStart={onTransitionStart}
         pinned={pinned}
         row={row}
-        showAgent={props.showAgent}
+        showAgent={!props.detail && props.showAgent}
       />
       {props.detail?.(row, props.section)}
     </div>

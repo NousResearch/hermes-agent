@@ -361,6 +361,60 @@ def test_runtime_scopes_recovery_and_never_uses_oauth_on_proxy(kilo):
     assert kilo.profile.create_client(api_key=api["api_key"], base_url=api["base_url"]) is None
 
 
+def test_saved_legacy_default_routes_oauth_but_explicit_pat_keeps_legacy_url(kilo):
+    from hermes_cli.config import save_config
+
+    save_config({"model": {"provider": "kilocode", "base_url": LEGACY, "default": MODEL}})
+    add()
+    runtime = resolve_runtime_provider(requested="kilocode")
+    assert (runtime["base_url"], runtime["api_key"]) == (GATEWAY, "inference-1")
+    runtime = resolve_runtime_provider(requested="kilocode", explicit_api_key="explicit-pat")
+    assert (runtime["base_url"], runtime["api_key"]) == (LEGACY, "explicit-pat")
+
+
+def test_cooled_down_pat_still_uses_legacy_last_resort(kilo):
+    cli("auth", "add", "kilocode", "--api-key", "prior-key")
+    pool = load_pool("kilocode")
+    pool.mark_exhausted_and_rotate(api_key_hint="prior-key", status_code=429)
+    assert load_pool("kilocode").choose() is None
+    runtime = resolve_runtime_provider(requested="kilocode")
+    assert (runtime["base_url"], runtime["api_key"]) == (LEGACY, "prior-key")
+
+
+def test_model_setup_uses_saved_oauth_login(kilo, gateway, monkeypatch):
+    from hermes_cli import model_setup_flows
+    from hermes_cli.config import load_config, save_config
+
+    save_config({"model": {"provider": "kilocode", "base_url": LEGACY, "default": "old"}})
+    add()
+
+    def pick(models, *_args, **_options):
+        assert MODEL in models
+        return MODEL
+
+    monkeypatch.setattr(model_setup_flows, "_pick_model_or_prompt", pick)
+    model_setup_flows._model_flow_api_key_provider(load_config(), "kilocode", "old")
+    model = load_config()["model"]
+    assert (model["default"], model["base_url"]) == (MODEL, GATEWAY)
+    captured, _ = gateway
+    assert [(request.url.path, request.headers["authorization"]) for request in captured] == [
+        ("/api/v1/models", "Bearer inference-1"),
+    ]
+
+
+def test_auxiliary_discovery_uses_the_bound_oauth_client(kilo, gateway, monkeypatch):
+    from agent import auxiliary_client as aux
+    from hermes_cli import auth_plugin_providers
+
+    add()
+    monkeypatch.setattr(auth_plugin_providers, "canonical_registry_rows",
+                        lambda: [("kilocode", auth.PROVIDER_REGISTRY["kilocode"])])
+    client, model = aux._resolve_api_key_provider()
+    client.chat.completions.create(model=model, messages=[])
+    captured, _ = gateway
+    assert [request.headers["authorization"] for request in captured] == ["Bearer inference-1"]
+
+
 @pytest.fixture
 def gateway(kilo, monkeypatch):
     captured, replies = [], deque()
@@ -371,6 +425,8 @@ def gateway(kilo, monkeypatch):
         captured.append(request)
         if replies:
             return replies.popleft()
+        if request.url.path == "/api/v1/models":
+            return httpx.Response(200, json={"data": [{"id": MODEL}]})
         return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "fixture inference"}}]})
 
     def args(kwargs):

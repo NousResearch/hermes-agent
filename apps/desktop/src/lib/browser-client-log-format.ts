@@ -382,7 +382,10 @@ function formatConsoleNumber(arg: unknown, integer: boolean): string {
   return integer ? String(Math.trunc(num)) : String(num)
 }
 
-function applyConsoleFormatString(template: string, args: readonly unknown[]): { formatted: string; nextIndex: number } {
+function applyConsoleFormatString(
+  template: string,
+  args: readonly unknown[]
+): { formatted: string; nextIndex: number } {
   let nextIndex = 1
   const formatted = template.replace(CONSOLE_FORMAT_SPEC_RE, (spec, code: string) => {
     if (code === '%') {

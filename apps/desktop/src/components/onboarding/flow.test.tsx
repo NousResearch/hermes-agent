@@ -216,7 +216,7 @@ describe('discontinued Qwen OAuth sign-in step', () => {
 })
 
 describe('a failed CLI account sign-in', () => {
-  it('Try again signs the same account in again, never the profile\'s own login', async () => {
+  it("Try again signs the same account in again, never the profile's own login", async () => {
     const starts: unknown[] = []
     const claude = {
       ...makeOAuthProvider('claude-cli', 'Claude'),
@@ -231,7 +231,13 @@ describe('a failed CLI account sign-in', () => {
           if (path.endsWith('/start')) {
             starts.push(body)
 
-            return { account: (body as { account: string }).account, expires_in: 900, flow: 'cli_login', poll_interval: 1, session_id: `s${starts.length}` }
+            return {
+              account: (body as { account: string }).account,
+              expires_in: 900,
+              flow: 'cli_login',
+              poll_interval: 1,
+              session_id: `s${starts.length}`
+            }
           }
 
           if (path.includes('/poll/')) {

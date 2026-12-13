@@ -216,11 +216,14 @@ export function pluginSocket(pluginId: string, path: string, onMessage: (data: u
     // socket reconnect loops — an immediate-retry loop across many
     // desktop clients floods the gateway with connection attempts
     // during a restart.
-    window.setTimeout(() => {
-      if (dial === generation) {
-        void connect()
-      }
-    }, reconnectBackoffDelayMs(attempt, { baseDelayMs: 500, capMs: 30_000 }))
+    window.setTimeout(
+      () => {
+        if (dial === generation) {
+          void connect()
+        }
+      },
+      reconnectBackoffDelayMs(attempt, { baseDelayMs: 500, capMs: 30_000 })
+    )
     attempt += 1
   }
 

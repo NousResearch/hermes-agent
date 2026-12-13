@@ -1238,6 +1238,35 @@ class TestSteerTurnEndSeal:
         assert agent.steer("after crash") is False
         assert agent._pending_steer is None
 
+    @pytest.mark.parametrize("exit_kind", ["spoken", "stop", "codex-stop", "codex-soft"])
+    def test_early_steer_settlement(self, exit_kind):
+        from unittest.mock import patch
+
+        from agent.codex_runtime import _consume_user_interrupt
+        from agent.voice_turn_route import take_voice_aside
+
+        agent = self._loop_agent()
+
+        def early_turn(*args, **kwargs):
+            assert agent.steer("spoken note", voice="chained") is True
+            if exit_kind == "codex-soft":
+                agent.interrupt("next message")
+            elif exit_kind != "spoken":
+                agent.hard_interrupt()
+            if exit_kind.startswith("codex-"):
+                assert _consume_user_interrupt(agent)[0] is True
+            return {"final_response": "early", "messages": []}
+
+        with patch("agent.conversation_loop._run_conversation_turn", side_effect=early_turn):
+            result = agent.run_conversation("hi")
+        if exit_kind in ("spoken", "codex-soft"):
+            assert result["pending_steer"] == "spoken note"
+            assert take_voice_aside(agent, "spoken note") == "chained"
+        else:
+            assert not result.get("pending_steer")
+            assert not agent._drain_pending_steer()
+        assert agent.steer("too late") is False
+
     def test_concurrent_steer_and_drain_leftover_linearizes(self):
         from agent.interrupt_compat import reopen_steer
 

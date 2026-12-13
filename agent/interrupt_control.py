@@ -385,6 +385,8 @@ class InterruptControlMixin:
         ticketed transfers buffered for their owner's ``withdraw_steer``."""
         with _ic_lock(self, "_pending_redirect_lock"):
             user_stop = is_user_stop(self)
+            if user_stop:
+                self._seal_steer()
             leftover = None if user_stop else self._drain_leftover_steer()
             _reset_interrupt_flags(self, preserve_redirect=False)
             # Inside the lock: a later Stop re-signals the tool threads only after this clear.

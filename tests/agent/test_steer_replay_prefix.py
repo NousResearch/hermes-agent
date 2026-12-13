@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.interrupt_compat import reopen_steer
 from agent.prompt_builder import STEER_MARKER_OPEN
 from hermes_state import SessionDB
 from run_agent import AIAgent
@@ -126,6 +127,7 @@ def test_next_turn_replays_the_previous_request_as_its_prefix(tmp_path, case):
         assert first["completed"] is True
 
         if steer_first:
+            reopen_steer(agent)
             assert agent.steer(STEER) is True
         steered_requests = _scripted(agent, script)
         second = agent.run_conversation("second task", conversation_history=first["messages"])

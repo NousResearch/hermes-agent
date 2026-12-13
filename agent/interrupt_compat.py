@@ -107,13 +107,15 @@ def is_steer_sealed(agent: Any) -> bool:
 
 def seal_and_attach_leftover_steer(agent: Any, result: Any) -> None:
     """Atomically seal steer acceptance and attach any undrained ticketless steer to *result*."""
-    drain = _static_callable(agent, "_drain_leftover_steer")
-    leftover = drain() if drain is not None else None
-    if drain is None:
+    if is_steer_sealed(agent):
+        return
+    settle = _static_callable(agent, "_settle_turn_end_steer")
+    if settle is None:
         seal_steer(agent)
-    if leftover and isinstance(result, dict):
-        existing = (result.get("pending_steer") or "").strip()
-        result["pending_steer"] = f"{existing}\n{leftover}" if existing else leftover
+        return
+    from agent.turn_finalizer import _settle_leftover_steer
+
+    _settle_leftover_steer(agent, result)
 
 
 @contextlib.contextmanager

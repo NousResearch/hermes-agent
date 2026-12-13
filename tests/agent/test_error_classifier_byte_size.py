@@ -32,6 +32,9 @@ _OPENCODE_GO = ("Upstream request failed: [invalid_request_error] decoded body e
     # OpenCode Go's 48 MiB cap: its "Upstream request failed" prefix also reads as a transient upstream error.
     (_OPENCODE_GO, 400, None),
     (_OPENCODE_GO, None, None),
+    # Hosted 400 byte caps (anomalyco/opencode#68824): parenthetical byte size and bare max-size wording.
+    ("The message size (30037042 bytes) exceeds 30.000MB limit.", 400, None),
+    ("Request exceeds the maximum size", 400, None),
 ])
 def test_request_body_byte_cap_compresses(message, status, body):
     result = classify_api_error(_APIError(message, status_code=status, body=body))
@@ -71,6 +74,8 @@ def test_whole_payload_byte_cap_is_payload_too_large(status):
     "response body size exceeds the maximum allowed",
     "response body exceeds 50331648 bytes",
     "response: body exceeds 50331648 bytes",
+    "response message size (30037042 bytes) exceeds 30.000MB limit.",
+    "message size exceeds 1000 characters",
     "request size parameter page_size exceeds the maximum of 100",
     # Token cap in byte wording (GitHub Models / Azure AI Inference, code tokens_limit_reached).
     "Request body too large for gpt-4.1 model. Max size: 8000 tokens.",
@@ -107,3 +112,9 @@ def test_groq_413_tpm_limit_is_not_parsed_as_context_window():
     assert classify_api_error(_APIError(msg, status_code=413)).reason == FailoverReason.context_overflow
     assert parse_context_limit_from_error(msg) is None
     assert get_context_length_from_provider_error(msg, 128_000) is None
+
+
+def test_parse_byte_limit_reads_hosted_mb_limit():
+    from agent.turn.decide.request_bytes import parse_byte_limit
+
+    assert parse_byte_limit("The message size (30037042 bytes) exceeds 30.000MB limit.") == 30_000_000

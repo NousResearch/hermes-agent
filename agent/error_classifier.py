@@ -225,9 +225,9 @@ _BYTE_SIZE_SUBJECT = re.compile(
     # parameter page_size exceeds the maximum of 100") is not the body.
     r"(?<!response )\b(?:(?:request ?size|(?:request )?(?:body|payload) size)(?: is)? (?:exceed|too large|too big)"
     r"|request body(?: is)? too large|(?:request )?payload(?: is)? too large"
-    # OpenCode Go's request cap, "decoded body exceeds 50331648 bytes" (a bare "body exceeds" also reads a response limit).
+    # OpenCode Go ("decoded body exceeds N bytes"), hosted 400 ("The message size (N bytes) exceeds 30.000MB limit."), NVIDIA NIM.
     r"|\b(?:decoded|request) body exceeds \d+ bytes"
-    # NVIDIA NIM caps the whole request, not one image: "Please make sure your payload is below 26214400 bytes".
+    r"|message size (?:\(\d+ bytes?\) )?(?:is )?exceeds? \d+(?:\.\d+)?\s*(?:bytes?|[kmg]i?b)\b"
     r"|make sure your payload is below)"
 )
 _BYTE_SIZE_OVERFLOW = re.compile(r"exceed|too large|too big|payload is below")
@@ -1586,7 +1586,7 @@ def _classify_400(c: _Ctx) -> Verdict:
         return _V_ROLE_ALTERNATION
     # Body byte cap before the invalid-body and token-overflow rules: Novita tags it
     # INVALID_REQUEST_BODY and Z.AI's "request size exceeds the limit" trips "exceeds the limit".
-    if _is_byte_size_limit_message(msg):
+    if (any(p in msg for p in _PAYLOAD_TOO_LARGE_PATTERNS) and not _TOKEN_COUNT.search(msg)) or _is_byte_size_limit_message(msg):
         return _V_PAYLOAD_TOO_LARGE
     # Invalid API key reported as 400 (xAI ``invalid-argument``, Google ``INVALID_ARGUMENT`` +
     # ``API_KEY_INVALID``): the credential is bad, so rotate/fall back as a 401 would. Must precede

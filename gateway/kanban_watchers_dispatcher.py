@@ -202,6 +202,7 @@ class _KanbanDispatcher:
         self.settings = settings
         self.disabled_corrupt_boards: dict[str, tuple[tuple[str, int | None, int | None], float]] = {}
         self._cap_read_warned = False
+        self._last_board_to_spawn: str | None = None
 
     def refresh_caps(self, load_config) -> None:
         """Re-read the concurrency caps so a config edit applies on the next tick.
@@ -314,7 +315,20 @@ class _KanbanDispatcher:
 
     def tick_once(self) -> list[tuple[str, Optional[object]]]:
         """Run one dispatch_once per board. Returns (slug, result) pairs."""
-        return [(slug, self.tick_once_for_board(slug)) for slug in self._board_slugs()]
+        slugs = self._board_slugs()
+        last = self._last_board_to_spawn
+        if last in slugs:
+            start = slugs.index(last) + 1
+            slugs = slugs[start:] + slugs[:start]
+        results = []
+        for slug in slugs:
+            result = self.tick_once_for_board(slug)
+            results.append((slug, result))
+            # Keep our place while capacity is full. Rotating on idle ticks
+            # would let slot-release timing repeatedly favor the same board.
+            if result is not None and getattr(result, "spawned", None):
+                self._last_board_to_spawn = slug
+        return results
 
     def ready_nonempty(self) -> bool:
         """Is there a ready+assigned+unclaimed task on ANY board the dispatcher would spawn for?

@@ -132,7 +132,7 @@ def test_plugin_db_wal_goes_through_the_shared_fallback(monkeypatch, tmp_path):
 
 
 @pytest.mark.platforms("posix")
-def test_run_idempotency_store_tightens_remaining_sidecars_when_wal_chmod_fails(monkeypatch, tmp_path):
+def test_run_idempotency_store_tightens_remaining_sidecars_when_wal_chmod_fails(monkeypatch, tmp_path, request):
     """Per-file best-effort chmod: an EPERM on -wal must not abort store setup or skip -shm."""
     import os
     import stat
@@ -143,20 +143,18 @@ def test_run_idempotency_store_tightens_remaining_sidecars_when_wal_chmod_fails(
     db = tmp_path / "runs_idempotency.db"
     wal = tmp_path / "runs_idempotency.db-wal"
     shm = tmp_path / "runs_idempotency.db-shm"
-    # Pre-seed a WAL-mode database and loosen sidecar modes to 0644 before reopening.
+    # Keep the sidecars live so reopening SQLite cannot reset their modes before chmod.
     seed = RunIdempotencyStore(str(db))
-    seed.close()
-    wal.write_bytes(wal.read_bytes() if wal.exists() else b"")
-    shm.write_bytes(shm.read_bytes() if shm.exists() else b"")
+    request.addfinalizer(seed.close)
     os.chmod(wal, 0o644)
     os.chmod(shm, 0o644)
 
     real_chmod = os.chmod
 
-    def deny_wal_chmod(path, mode):
+    def deny_wal_chmod(path, mode, *args, **kwargs):
         if str(path).endswith("-wal"):
             raise PermissionError(1, "Operation not permitted", str(path))
-        return real_chmod(path, mode)
+        return real_chmod(path, mode, *args, **kwargs)
 
     monkeypatch.setattr(os, "chmod", deny_wal_chmod)
 

@@ -3,7 +3,7 @@
  * style: each plugin gets an entry in the Settings rail, optionally with its
  * own sub-pages beneath it.
  *
- * Two feeds produce entries:
+ * Three feeds produce entries:
  *  - Desktop plugins call `ctx.registerSettingsPage(...)` (a contribution in
  *    `SETTINGS_PLUGINS_AREA`, so provenance + disable/unload cleanup come from
  *    the registry like every other contribution).
@@ -230,6 +230,8 @@ export function pluginSettingsEntries({
   rows
 }: PluginSettingsEntriesInput): PluginSettingsEntry[] {
   const entries: PluginSettingsEntry[] = []
+  // One entry per core page: two rows answering to the same name edit the same core-owned settings.
+  const corePagesListed = new Set<CorePluginSettingsPage>()
 
   for (const contribution of contributions) {
     if (!nonEmpty(contribution.title) || typeof contribution.render !== 'function') {
@@ -260,6 +262,11 @@ export function pluginSettingsEntries({
     const core = corePluginSettingsPageFor(coreOwned, row)
 
     if (core && typeof core.render === 'function') {
+      if (corePagesListed.has(core)) {
+        continue
+      }
+
+      corePagesListed.add(core)
       entries.push({
         children: [],
         icon: core.icon,

@@ -211,6 +211,22 @@ describe('pluginSettingsEntries', () => {
     expect(pluginSettingsNavId(entries[0]!)).toBe('plugins:agent:advanced-delegation')
   })
 
+  it('lists a core page once even when two rows answer to its name', () => {
+    const coreOwned = { 'advanced-delegation': { render, title: 'Advanced Delegation' } }
+
+    const entries = pluginSettingsEntries({
+      configTitle: 'Agent settings',
+      contributions: [],
+      coreOwned,
+      rows: [
+        row({ key: 'advanced-delegation', name: 'advanced-delegation' }),
+        row({ key: 'git/advanced-delegation', name: 'advanced-delegation' })
+      ]
+    })
+
+    expect(entries.map(entry => entry.uid)).toEqual(['agent:advanced-delegation'])
+  })
+
   it('lists no core-owned page for a plugin the scope does not have installed', () => {
     const coreOwned = { 'advanced-delegation': { render, title: 'Advanced Delegation' } }
     const entries = pluginSettingsEntries({ configTitle: 'Agent settings', contributions: [], coreOwned, rows: [] })

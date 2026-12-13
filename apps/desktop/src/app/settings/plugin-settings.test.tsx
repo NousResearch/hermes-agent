@@ -171,6 +171,11 @@ describe('Settings ▸ Plugins', () => {
       method === 'plugins.manage' && params?.action === 'list' ? { plugins: [notesRow, delegationRow] } : {}
     )
     queryClient.clear()
+    const bridge = window.hermesDesktop
+    disposers.push(() => {
+      window.hermesDesktop = bridge
+      queryClient.clear()
+    })
     window.hermesDesktop = {
       ...window.hermesDesktop,
       api: async (request: HermesApiRequest) => {
@@ -215,11 +220,16 @@ describe('Settings ▸ Plugins', () => {
     expect(screen.getByRole('radiogroup', { name: 'Routing' })).toBeTruthy()
     expect(screen.getByText('Advanced Delegation is installed but turned off for this profile.')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Turn on' })).toBeTruthy()
-    // No dangling "Subagent defaults" heading: those fields stay on Model › Subagents.
-    expect(screen.queryByText('Subagent defaults')).toBeNull()
+    // No dangling "Subagent defaults" heading: those fields stay on Model › Subagents, one link away.
+    expect(screen.queryByRole('heading', { name: 'Subagent defaults' })).toBeNull()
+    expect(screen.getByRole('link', { name: /Subagent defaults/ }).getAttribute('href')).toBe(
+      '#/settings?tab=config:model&page=delegation'
+    )
     // No schema form either.
     expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
+    // Read for the profile the Settings selector edits (the active one here), like the schema pages.
     expect(routingReads.length).toBeGreaterThan(0)
+    expect(routingReads.every(read => read.profile === 'default')).toBe(true)
   })
 
   it('shows an overview with an empty state when no plugin has settings', async () => {

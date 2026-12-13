@@ -195,7 +195,7 @@ jobs:
       # feeds and the OAuth client metadata come from this checkout, which released clients read.
       - name: Build the pinned Pages site with current catalogs
         run: |
-          renderer=7d618d5f439b8da738075338ef3b394b7b63e71a
+          renderer=8b243169ef6ab79c57bb0595bc439a330c071b11
           pages="$RUNNER_TEMP/pages/apps/docs"
           mkdir -p "$RUNNER_TEMP/pages"
           git archive "$renderer" apps/docs | tar -x -C "$RUNNER_TEMP/pages"

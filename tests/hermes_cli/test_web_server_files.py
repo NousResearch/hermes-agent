@@ -1397,3 +1397,162 @@ def test_a_heic_paste_over_the_pixel_cap_is_refused_before_decoding(monkeypatch)
         _rt_files._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
     assert refused.value.status_code == 400
     assert load_calls == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "size", "expected"),
+    [("RGBA", (300, 200), (300, 200)), ("L", (2500, 2000), (2048, 1638))],
+)
+def test_a_pasted_tiff_image_is_stored_as_png(mode, size, expected):
+    """A TIFF screenshot pasted from a macOS clipboard manager (e.g. Raycast) is
+    transcoded to PNG instead of failing with 400, and oversized images shrink cleanly."""
+    pytest.importorskip("PIL")
+    from io import BytesIO
+
+    from PIL import Image
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    tiff = BytesIO()
+    color = (40, 120, 200, 255) if mode == "RGBA" else 120
+    Image.new(mode, size, color).save(tiff, format="TIFF")
+    data_url = "data:image/tiff;base64," + base64.b64encode(tiff.getvalue()).decode()
+
+    data, mime, ext = _rt_files._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+
+    assert (mime, ext, data[:8]) == ("image/png", ".png", b"\x89PNG\r\n\x1a\n")
+    with Image.open(BytesIO(data)) as image:
+        assert image.size == expected
+
+
+def test_tiff_upload_scales_16bit_grayscale_both_endiannesses():
+    """16-bit grayscale TIFF (both little-endian I;16 and big-endian I;16B) scales
+    cleanly to 8-bit instead of clipping to white or raising ValueError."""
+    pytest.importorskip("PIL")
+    import struct
+    from io import BytesIO
+
+    from PIL import Image
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    gray16 = BytesIO()
+    Image.new("I;16", (16, 16), 32768).save(gray16, format="TIFF")
+    data, mime, ext = _rt_files._decode_chat_image_upload(
+        ChatImageUpload(data_url="data:image/tiff;base64," + base64.b64encode(gray16.getvalue()).decode())
+    )
+    assert (mime, ext) == ("image/png", ".png")
+    with Image.open(BytesIO(data)) as image:
+        assert image.mode == "L"
+        assert image.getpixel((0, 0)) == 128
+
+    # Big-endian I;16B (MM\x00*) with 0, 32768, 65535 -> 0, 128, 255
+    pixels = struct.pack(">3H", 0, 32768, 65535)
+    entries = [
+        (256, 4, 1, 3), (257, 4, 1, 1), (258, 3, 1, 16 << 16), (259, 3, 1, 1 << 16),
+        (262, 3, 1, 1 << 16), (273, 4, 1, 8), (277, 3, 1, 1 << 16), (278, 4, 1, 1), (279, 4, 1, 6),
+    ]
+    ifd = struct.pack(">H", len(entries)) + b"".join(struct.pack(">HHII", *e) for e in entries) + struct.pack(">I", 0)
+    raw_be16 = b"MM\x00*" + struct.pack(">I", 8 + len(pixels)) + pixels + ifd
+    data, mime, ext = _rt_files._decode_chat_image_upload(
+        ChatImageUpload(data_url="data:image/tiff;base64," + base64.b64encode(raw_be16).decode())
+    )
+    assert (mime, ext) == ("image/png", ".png")
+    with Image.open(BytesIO(data)) as image:
+        assert image.mode == "L"
+        assert [image.getpixel((x, 0)) for x in range(3)] == [0, 128, 255]
+
+
+def test_tiff_upload_converts_cmyk_to_rgb():
+    pytest.importorskip("PIL")
+    from io import BytesIO
+
+    from PIL import Image
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    cmyk = BytesIO()
+    Image.new("CMYK", (16, 16), (0, 255, 255, 0)).save(cmyk, format="TIFF")
+    data, mime, ext = _rt_files._decode_chat_image_upload(
+        ChatImageUpload(data_url="data:image/tiff;base64," + base64.b64encode(cmyk.getvalue()).decode())
+    )
+    assert (mime, ext) == ("image/png", ".png")
+    with Image.open(BytesIO(data)) as image:
+        assert image.mode == "RGB"
+        assert image.getpixel((0, 0)) == (255, 0, 0)
+
+
+def test_multipage_tiff_upload_encodes_first_page():
+    pytest.importorskip("PIL")
+    from io import BytesIO
+
+    from PIL import Image
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    multipage = BytesIO()
+    page0 = Image.new("RGB", (10, 10), (10, 20, 30))
+    page1 = Image.new("RGB", (10, 10), (200, 210, 220))
+    page0.save(multipage, format="TIFF", save_all=True, append_images=[page1])
+    data, mime, ext = _rt_files._decode_chat_image_upload(
+        ChatImageUpload(data_url="data:image/tiff;base64," + base64.b64encode(multipage.getvalue()).decode())
+    )
+    assert (mime, ext) == ("image/png", ".png")
+    with Image.open(BytesIO(data)) as image:
+        assert image.getpixel((0, 0)) == (10, 20, 30)
+
+
+def test_transcoded_tiff_over_upload_cap_returns_413(monkeypatch):
+    from fastapi import HTTPException
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    raw = b"II*\x00\x08\x00\x00\x00"
+    monkeypatch.setattr(_rt_files, "_CHAT_IMAGE_UPLOAD_MAX_BYTES", 64)
+    monkeypatch.setattr(_rt_files, "_transcode_heif_to_png", lambda _data: b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)
+    data_url = "data:image/tiff;base64," + base64.b64encode(raw).decode()
+
+    with pytest.raises(HTTPException) as refused:
+        _rt_files._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+    assert refused.value.status_code == 413
+
+
+def test_a_tiff_paste_over_the_pixel_cap_is_refused_before_decoding(monkeypatch):
+    pytest.importorskip("PIL")
+    from io import BytesIO
+
+    from fastapi import HTTPException
+    from PIL import Image
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    tiff = BytesIO()
+    Image.new("RGB", (64, 64)).save(tiff, format="TIFF")
+    monkeypatch.setattr(_rt_files, "_HEIF_MAX_DECODE_PIXELS", 64 * 64 - 1)
+    load_calls = []
+    monkeypatch.setattr(Image.Image, "load", lambda self: load_calls.append(self.size))
+    data_url = "data:image/tiff;base64," + base64.b64encode(tiff.getvalue()).decode()
+
+    with pytest.raises(HTTPException) as refused:
+        _rt_files._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+    assert refused.value.status_code == 400
+    assert load_calls == []
+
+
+def test_a_corrupt_tiff_upload_returns_400():
+    from fastapi import HTTPException
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    truncated = b"II*\x00\x08\x00\x00\x00\x00\x00"
+    data_url = "data:image/tiff;base64," + base64.b64encode(truncated).decode()
+
+    with pytest.raises(HTTPException) as refused:
+        _rt_files._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+    assert refused.value.status_code == 400
+    assert "image/tiff" in refused.value.detail
+
+
+def test_fs_mime_type_recognizes_tiff_extensions():
+    assert _rt_files._fs_mime_type(Path("clip.tiff")) == "image/tiff"
+    assert _rt_files._fs_mime_type(Path("clip.tif")) == "image/tiff"

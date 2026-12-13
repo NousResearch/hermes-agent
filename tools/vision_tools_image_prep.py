@@ -24,6 +24,8 @@ _EXTENSION_MIME_TYPES = {
     ".gif": "image/gif",
     ".bmp": "image/bmp",
     ".webp": "image/webp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
     ".svg": "image/svg+xml",
 }
 
@@ -46,6 +48,7 @@ def unsupported_inline_image_media_type(url: str) -> Optional[str]:
 
 _MAGIC_MIME_TYPES = (
     (b"\xff\xd8\xff", "image/jpeg"), ((b"GIF87a", b"GIF89a"), "image/gif"), (b"BM", "image/bmp"),
+    ((b"II*\x00", b"MM\x00*"), "image/tiff"),
 )
 
 
@@ -181,6 +184,17 @@ def rasterize_svg_data_url(url: str) -> Optional[str]:
                 path.unlink()
 
 
+def _convert_image_for_png(image: Any) -> Any:
+    """Normalize Pillow image modes for PNG encoding without clipping 16-bit grayscale."""
+    if image.mode.startswith("I;16"):
+        return image.convert("I").point(lambda p: p / 256).convert("L")
+    if image.mode == "CMYK":
+        return image.convert("RGB")
+    if image.mode not in ("RGB", "RGBA", "L"):
+        return image.convert("RGBA")
+    return image
+
+
 def _normalize_to_supported_image(
     image_path: Path, detected_mime: str) -> tuple[Optional[Path], Optional[str], Optional[str]]:
     """Ensure an image is in a provider-supported format. Returns ``(path, mime, error)``: the input
@@ -215,9 +229,7 @@ def _normalize_to_supported_image(
     try:
         from PIL import Image as _PILImage
         with _PILImage.open(image_path) as _img:
-            if _img.mode not in ("RGB", "RGBA", "L"):
-                _img = _img.convert("RGBA")
-            _img.save(out_path, format="PNG")
+            _convert_image_for_png(_img).save(out_path, format="PNG")
         if _nonempty_file(out_path):
             return out_path, "image/png", None
     except Exception as _exc:

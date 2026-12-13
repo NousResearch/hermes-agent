@@ -33,13 +33,17 @@ const clearGrants = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/voice-live-grant', async importOriginal => {
   const real = await importOriginal<typeof GrantModule>()
 
-  return { ...real, clearLiveGrants: () => (clearGrants(), real.clearLiveGrants()) }
+  return {
+    ...real,
+    clearLiveGrants: () => (clearGrants(), real.clearLiveGrants())
+  }
 })
 
 const { $desktopOnboarding } = await import('@/store/onboarding')
 
 const {
   $voiceLiveStatus,
+  autoFallbackMode,
   configuredVoiceChatMode,
   engineStatusFor,
   refreshVoiceLiveStatus,
@@ -145,7 +149,13 @@ describe('engine selection helpers', () => {
     fetches[0].resolve(
       status('grok-live', {
         engines: {
-          'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, source: null, voice: 'Aoede' },
+          'gemini-live': {
+            available: true,
+            model: 'gemini-3.8-live',
+            reason: null,
+            source: null,
+            voice: 'Aoede'
+          },
           'gpt-live': {
             available: false,
             model: 'gpt-live-1',
@@ -153,7 +163,13 @@ describe('engine selection helpers', () => {
             source: null,
             voice: 'marin'
           },
-          'grok-live': { available: true, model: 'grok-voice-latest', reason: null, source: null, voice: 'eve' }
+          'grok-live': {
+            available: true,
+            model: 'grok-voice-latest',
+            reason: null,
+            source: null,
+            voice: 'eve'
+          }
         },
         selected: 'auto'
       })
@@ -178,11 +194,46 @@ describe('engine selection helpers', () => {
   })
 })
 
+describe('autoFallbackMode', () => {
+  const ready = {
+    available: true,
+    model: '',
+    reason: null,
+    source: null,
+    voice: ''
+  }
+
+  it('never moves Auto onto an engine that would bill Nous credits unasked', () => {
+    const engines = {
+      'gemini-live': ready,
+      'gpt-live': { ...ready, pickedByAuto: false },
+      'grok-live': ready
+    }
+
+    expect(autoFallbackMode(status('grok-live', { engines }), ['grok-live'])).toBe('gemini-live')
+    expect(autoFallbackMode(status('grok-live', { engines: { 'gpt-live': engines['gpt-live'] } }), [])).toBe('chained')
+  })
+
+  it("still moves Auto onto an engine on the user's own credentials (or an older backend that does not say)", () => {
+    expect(
+      autoFallbackMode(
+        status('grok-live', {
+          engines: { 'gpt-live': ready, 'grok-live': ready }
+        }),
+        ['grok-live']
+      )
+    ).toBe('gpt-live')
+  })
+})
+
 describe('signInForLiveEngine', () => {
   it('signs in the agent whose settings are open, then drops grants minted before the sign-in', async () => {
     clearGrants.mockClear()
     signInForLiveEngine('xai-oauth', { profile: 'research' })
-    expect($desktopOnboarding.get()).toMatchObject({ requested: true, targetScope: { profile: 'research' } })
+    expect($desktopOnboarding.get()).toMatchObject({
+      requested: true,
+      targetScope: { profile: 'research' }
+    })
     expect(clearGrants).not.toHaveBeenCalled()
     $desktopOnboarding.set({ ...$desktopOnboarding.get(), requested: false })
     expect(clearGrants).toHaveBeenCalledTimes(1)

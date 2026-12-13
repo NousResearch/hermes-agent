@@ -1,0 +1,120 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { VoiceLiveSession } from './voice-live'
+
+// A GPT-Live call on Nous credits is billed by the Nous tool gateway until the session is closed
+// there. Hanging up (or the call dropping) must ask the backend, which holds the Nous token, to
+// release it, exactly once; a call on the user's own credentials has nothing to release.
+
+const RELEASE = '/api/audio/voice-live/release'
+
+function install(answer: Record<string, unknown>) {
+  const channel: Record<string, (event?: unknown) => void> = {}
+  const track = { enabled: true, stop: vi.fn() }
+  const stream = { getAudioTracks: () => [track], getTracks: () => [track] }
+
+  const PeerConnection = class {
+    addEventListener = () => undefined
+    addTrack = () => undefined
+    close = () => undefined
+    connectionState = 'new'
+    createDataChannel = () => ({
+      addEventListener: (name: string, listener: (event?: unknown) => void) => (channel[name] = listener),
+      close: () => undefined,
+      readyState: 'connecting'
+    })
+    createOffer = async () => ({})
+    iceGatheringState = 'complete'
+    localDescription = { sdp: 'v=0\r\n' }
+    setLocalDescription = async () => undefined
+    setRemoteDescription = async () => undefined
+  }
+
+  Object.defineProperty(globalThis, 'RTCPeerConnection', {
+    configurable: true,
+    value: PeerConnection
+  })
+  Object.defineProperty(window.navigator, 'mediaDevices', {
+    configurable: true,
+    value: { getUserMedia: vi.fn(async () => stream) }
+  })
+  const api = vi.fn(async (request: { path: string }) =>
+    request.path === RELEASE
+      ? { ok: true, released: true }
+      : { ok: true, transport: { sdp: 'answer', type: 'answer' }, ...answer }
+  )
+  Object.defineProperty(window, 'hermesDesktop', {
+    configurable: true,
+    value: { api }
+  })
+
+  const releases = () =>
+    api.mock.calls.map(([request]) => request as { body?: unknown; path: string }).filter(r => r.path === RELEASE)
+
+  return { channel, releases }
+}
+
+afterEach(() => {
+  Reflect.deleteProperty(window, 'hermesDesktop')
+  Reflect.deleteProperty(globalThis, 'RTCPeerConnection')
+  Reflect.deleteProperty(window.navigator, 'mediaDevices')
+})
+
+describe('GPT-Live release on Nous credits', () => {
+  it('releases the gateway session once when the user hangs up', async () => {
+    const rig = install({ release_id: 'olg_1', session: { id: 'olg_1' } })
+    const onClosed = vi.fn()
+    const session = new VoiceLiveSession({
+      onClosed,
+      onDelegation: () => undefined,
+      onError: () => undefined
+    })
+    await session.start([])
+
+    session.close()
+    await vi.waitFor(() => expect(onClosed).toHaveBeenCalled())
+
+    expect(rig.releases()).toEqual([
+      expect.objectContaining({
+        body: { engine: 'gpt-live', release_id: 'olg_1' }
+      })
+    ])
+  })
+
+  it('releases the gateway session when the call drops without a hang-up', async () => {
+    const rig = install({ release_id: 'olg_2', session: { id: 'olg_2' } })
+    const onClosed = vi.fn()
+    const session = new VoiceLiveSession({
+      onClosed,
+      onDelegation: () => undefined,
+      onError: () => undefined
+    })
+    await session.start([])
+
+    rig.channel.close?.()
+
+    expect(onClosed).toHaveBeenCalledWith('connection_lost', null)
+    expect(rig.releases()).toEqual([
+      expect.objectContaining({
+        body: { engine: 'gpt-live', release_id: 'olg_2' }
+      })
+    ])
+  })
+
+  it("asks for no release on a call that runs on the user's own credentials", async () => {
+    const rig = install({ session: { id: 'live_own_key' } })
+    const onClosed = vi.fn()
+    const session = new VoiceLiveSession({
+      onClosed,
+      onDelegation: () => undefined,
+      onError: () => undefined
+    })
+    await session.start([])
+
+    session.close()
+
+    expect(onClosed).toHaveBeenCalled()
+    expect(rig.releases()).toEqual([])
+  })
+})

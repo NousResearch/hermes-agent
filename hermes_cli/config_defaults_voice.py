@@ -6,7 +6,8 @@ VOICE_DEFAULTS = {
     #                 (gpt-live, then grok-live, then gemini-live), else chained
     #   chained     — STT → Hermes turn → TTS (the stt.* / tts.* providers below)
     #   gpt-live    — OpenAI GPT-Live speech-to-speech over WebRTC; a ChatGPT sign-in (the plan's
-    #                 voice allowance) or an OpenAI API key ($0.05/min voice layer billing)
+    #                 voice allowance), an OpenAI API key ($0.05/min voice layer billing), or a
+    #                 paid Nous account's credits (per second; auto never picks it on Nous alone)
     #   grok-live   — xAI Grok Voice speech-to-speech over WebSocket; a SuperGrok / X Premium+
     #                 sign-in or an xAI API key
     #   gemini-live — Google Gemini Live speech-to-speech over WebSocket; needs a Gemini API key
@@ -22,9 +23,11 @@ VOICE_DEFAULTS = {
     "gpt_live": {
         # Which credential GPT-Live runs on (speech/voice/live_auth.py):
         #   auto         — your ChatGPT sign-in first, then the OpenAI API key when the plan
-        #                  refuses the call or its voice allowance is used up
+        #                  refuses the call or its voice allowance is used up, then your Nous
+        #                  credits (paid Nous account, through the Nous tool gateway)
         #   subscription — the ChatGPT sign-in only (hermes auth add openai-codex)
         #   api_key      — the OpenAI API key only
+        #   nous         — the Nous credits only (billed per second)
         "auth": "auto",
         "model": "gpt-live-1.1",
         "voice": "cedar",  # cedar | marin | quartz | ripple | vesper | willow | stone | gleam | meridian | ...

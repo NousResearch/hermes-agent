@@ -31,14 +31,21 @@ export type LiveEngineMode = (typeof LIVE_ENGINE_MODES)[number]
 /** The subscription sign-in that also runs an engine (GPT-Live on ChatGPT, Grok Voice on a
  *  SuperGrok / X Premium+ account). Gemini Live has none: no Google plan covers Live. */
 export const LIVE_ENGINE_SIGN_IN: Partial<
-  Record<LiveEngineMode, { account: string; authKey: string; plan: string; provider: string }>
+  Record<LiveEngineMode, { account: string; authKey: string; nous?: boolean; plan: string; provider: string }>
 > = {
-  'gpt-live': { account: 'ChatGPT', authKey: 'voice.gpt_live.auth', plan: 'ChatGPT', provider: 'openai-codex' },
+  // `nous`: the Nous tool gateway also runs GPT-Live on the user's paid Nous credits.
+  'gpt-live': {
+    account: 'ChatGPT',
+    authKey: 'voice.gpt_live.auth',
+    nous: true,
+    plan: 'ChatGPT',
+    provider: 'openai-codex'
+  },
   'grok-live': { account: 'xAI', authKey: 'voice.grok_live.auth', plan: 'SuperGrok / X Premium+', provider: 'xai-oauth' }
 }
 
-/** The env key each live engine reads: none of them is served by a Nous subscription, so a
- *  missing-key row opens Providers → API keys on that vendor's card. */
+/** The env key each live engine reads; a missing-key row opens Providers → API keys on that
+ *  vendor's card (GPT-Live's Nous-credits route needs no key of the user's). */
 const ENGINE_KEY: Record<LiveEngineMode, string> = {
   'elevenlabs-live': 'ELEVENLABS_API_KEY',
   'gemini-live': 'GEMINI_API_KEY',
@@ -66,8 +73,9 @@ export function isLiveEngineMode(mode: unknown): mode is LiveEngineMode {
   return typeof mode === 'string' && (LIVE_ENGINE_MODES as readonly string[]).includes(mode)
 }
 
-/** `voice.<engine>.auth`: which credential a live engine runs on (`speech/voice/live_auth.py`). */
-export const LIVE_AUTH_MODES = ['auto', 'subscription', 'api_key'] as const
+/** `voice.<engine>.auth`: which credential a live engine runs on (`speech/voice/live_auth.py`);
+ *  `nous` only for an engine whose `LIVE_ENGINE_SIGN_IN` row says `nous`. */
+export const LIVE_AUTH_MODES = ['auto', 'subscription', 'api_key', 'nous'] as const
 
 export type LiveAuthMode = (typeof LIVE_AUTH_MODES)[number]
 
@@ -81,14 +89,19 @@ export interface LiveEngineStatus {
   /** The configured preference; `api_key` for an engine no subscription covers. Absent from a
    *  backend that predates the choice. */
   auth?: LiveAuthMode
-  /** Which credentials the profile holds (never the credentials). */
-  credentials?: { apiKey: boolean; subscription: boolean }
+  /** Which credentials the profile holds (never the credentials); `nous` from an engine with a
+   *  Nous route (a paid Nous account can run it). */
+  credentials?: { apiKey: boolean; nous?: boolean; subscription: boolean }
+  /** False when the next call would bill Nous credits: Auto never mounts it unasked. Absent: true. */
+  pickedByAuto?: boolean
 }
 
 /** A call that moved off the subscription onto the API key (`auth_fallback` on the session answer). */
 export interface LiveAuthFallback {
   reason: 'quota' | 'refused'
   detail: string
+  /** Where the call moved: the user's API key, or their Nous credits. */
+  to: 'api_key' | 'nous'
 }
 
 export function parseAuthFallback(raw: unknown): LiveAuthFallback | null {
@@ -100,7 +113,8 @@ export function parseAuthFallback(raw: unknown): LiveAuthFallback | null {
 
   return {
     detail: typeof record.detail === 'string' ? record.detail : '',
-    reason: record.reason === 'quota' ? 'quota' : 'refused'
+    reason: record.reason === 'quota' ? 'quota' : 'refused',
+    to: record.to === 'nous' ? 'nous' : 'api_key'
   }
 }
 
@@ -243,7 +257,14 @@ function parseEngineStatus(raw: unknown): LiveEngineStatus | undefined {
 
   return {
     ...((LIVE_AUTH_MODES as readonly unknown[]).includes(record.auth) && { auth: record.auth as LiveAuthMode }),
-    ...(held && { credentials: { apiKey: held.api_key === true, subscription: held.subscription === true } }),
+    ...(held && {
+      credentials: {
+        apiKey: held.api_key === true,
+        ...(typeof held.nous === 'boolean' && { nous: held.nous }),
+        subscription: held.subscription === true
+      }
+    }),
+    ...(record.picked_by_auto === false && { pickedByAuto: false }),
     available: Boolean(record.available),
     model: typeof record.model === 'string' ? record.model : '',
     reason: typeof record.reason === 'string' ? record.reason : null,
@@ -526,6 +547,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     this.appendCommentary(delegationId, content)
   })
   sessionId: null | string = null
+  /** A call on Nous credits: the gateway session the backend ends at hang-up (`release_id` in the
+   *  session answer; `handleStarted` replaces `sessionId` with the vendor's own id). Cleared once
+   *  the release is asked for, so it is asked for once. */
+  private releaseId: null | string = null
   /** The delegation currently being answered by Hermes; late results for an
    *  older id are dropped by the conversation hook. */
   activeDelegationId: null | string = null
@@ -659,6 +684,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       greeting?: string
       ok: boolean
       protocol?: string
+      release_id?: string
       session?: { id: string }
       transport?: { sdp: string; type: string }
     }>({
@@ -669,7 +695,13 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       timeoutMs: 45_000
     })
 
+    // A session the backend opened on Nous credits is billed until it is released, also when
+    // the hangup landed during the request.
+    this.releaseId = typeof response?.release_id === 'string' && response.release_id ? response.release_id : null
+
     if (this.finalized) {
+      void this.release()
+
       return
     }
 
@@ -964,13 +996,54 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     // Nothing is handed to Hermes from a call that is hanging up (a recovery due inside the close).
     this.utterances.dispose()
 
+    if (this.releaseId) {
+      // Nous credits: the gateway closes the session first (its close reads the exact usage, and
+      // `session.closed` then arrives here as usual); the data channel close covers a release that
+      // did not land.
+      this.closeTimer = window.setTimeout(() => this.finish('close_requested', null), CLOSE_TIMEOUT_MS)
+      void this.release().then(() => this.closeOverDataChannel())
+
+      return
+    }
+
+    this.closeOverDataChannel()
+  }
+
+  private closeOverDataChannel(): void {
+    if (this.finalized) {
+      return
+    }
+
     if (!this.send({ type: 'session.close' })) {
       this.finish('close_requested', null)
 
       return
     }
 
-    this.closeTimer = window.setTimeout(() => this.finish('close_requested', null), CLOSE_TIMEOUT_MS)
+    this.closeTimer ??= window.setTimeout(() => this.finish('close_requested', null), CLOSE_TIMEOUT_MS)
+  }
+
+  /** Ask the backend (which holds the Nous token) to end a Nous-credits session on the gateway.
+   *  Once per call; a failure is left to the gateway's own sweep. */
+  private release(): Promise<void> {
+    const releaseId = this.releaseId
+
+    if (!releaseId) {
+      return Promise.resolve()
+    }
+
+    this.releaseId = null
+
+    return hermesApi({
+      ...ownerScoped(this.owner ?? undefined),
+      body: { engine: 'gpt-live', release_id: releaseId },
+      method: 'POST',
+      path: '/api/audio/voice-live/release',
+      timeoutMs: 25_000
+    }).then(
+      () => undefined,
+      () => undefined
+    )
   }
 
   private finish(reason: string, usageSeconds: null | number): void {
@@ -1003,6 +1076,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     this.peer?.close()
     this.audio.srcObject = null
     this.audio.pause()
+    // A call that dropped (or timed out closing) on Nous credits is still released.
+    void this.release()
     this.handlers.onClosed(reason, usageSeconds)
   }
 }

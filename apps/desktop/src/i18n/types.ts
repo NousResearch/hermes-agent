@@ -512,6 +512,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** A live call moved off the subscription onto the API key. */
       authFallbackQuota: (engine: string, account: string, vendor: string) => string
       authFallbackRefused: (engine: string, account: string, vendor: string) => string
+      /** The plan refused or ran out and the call moved to the user's Nous credits. */
+      authFallbackNous: (engine: string, account: string) => string
       /** A chosen engine's subscription call was refused and nothing took over. */
       subscriptionRefused: (engine: string, account: string, vendor: string, hasKey: boolean) => string
       useApiKey: (vendor: string) => string
@@ -3173,15 +3175,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessAuto: string
     voiceAccessSubscriptionOnly: string
     voiceAccessApiKeyOnly: (vendor: string) => string
+    /** GPT-Live on the user's paid Nous credits (the Nous tool gateway). */
+    voiceAccessNousOnly: string
     voiceAccessSignedIn: (account: string) => string
     voiceAccessNotSignedIn: (account: string) => string
     voiceAccessNoSubscription: (engine: string, vendor: string) => string
     voiceAccessKeyAdded: (vendor: string) => string
     voiceAccessKeyMissing: (vendor: string) => string
+    /** `held`: a paid Nous account can run this engine on its credits. */
+    voiceAccessNous: (held: boolean) => string
     voiceAccessAddKey: string
     /** `fallsBack`: an API key will take over when the plan refuses or runs out. */
     voiceAccessNextSubscription: (account: string, fallsBack: boolean) => string
     voiceAccessNextApiKey: (vendor: string) => string
+    voiceAccessNextNous: string
     voiceAccessNextNone: string
     /** The profile holds the other credential, but the choice excludes it. */
     voiceAccessNextPinned: string

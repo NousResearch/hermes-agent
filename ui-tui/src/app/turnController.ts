@@ -27,7 +27,7 @@ import {
 import type { ActiveTool, ActivityItem, Msg, SubagentProgress, TodoItem } from '../types.js'
 
 import type { Notice } from './interfaces.js'
-import { resetFlowOverlays } from './overlayStore.js'
+import { patchOverlayState, resetFlowOverlays } from './overlayStore.js'
 import { pushSnapshot } from './spawnHistoryStore.js'
 import { captureDestination, isCurrentDestination } from './submissionDestination.js'
 import { archiveDoneTodos, getTurnState, patchTurnState, resetTurnState } from './turnStore.js'
@@ -1032,6 +1032,7 @@ class TurnController {
     this.clearReasoning()
     this.clearStatusTimer()
     this.idle()
+    patchOverlayState({ approval: null, queuedApprovals: [] })
     this.bufRef = ''
     this.interrupted = false
     this.sealedInterrupt = null

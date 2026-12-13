@@ -33,7 +33,8 @@ import {
   capturePromptResponseGuard,
   hasSensitivePrompt,
   patchOverlayState,
-  SENSITIVE_PROMPTS
+  SENSITIVE_PROMPTS,
+  settleApprovalOverlay
 } from './overlayStore.js'
 import { togglePasteSections } from './pasteStore.js'
 import { handlePromptSuggestionKey } from './promptSuggestionStore.js'
@@ -505,9 +506,10 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
         return
       }
 
+      const card = overlay.approval
       const settle = () => {
-        patchOverlayState({ approval: null })
-        patchTurnState({ outcome: t('session.approval.denied') })
+        settleApprovalOverlay(card.requestId)
+        if (card.lifetime !== 'dispatch') { patchTurnState({ outcome: t('session.approval.denied') }) }
       }
 
       // Canonical shared controls deny through the generation-bound RPC; a

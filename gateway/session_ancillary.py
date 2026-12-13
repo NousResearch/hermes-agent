@@ -282,7 +282,8 @@ async def approvals(connection, ref, params, *, ack=False):
         return {'acknowledged': route is not None and ack_gateway_approval(route, params['request_id'])}
     return {'approvals': [{'request_id': prompt['prompt_id'], 'command': prompt['command'],
                            'description': prompt['description'], 'choices': list(prompt['choices']),
-                           'allow_permanent': 'always' in prompt['choices']} for _, prompt in pending]}
+                           'allow_permanent': 'always' in prompt['choices'],
+                           **({'lifetime': prompt['lifetime']} if 'lifetime' in prompt else {})} for _, prompt in pending]}
 
 
 async def read(connection, ref, params, *, kind):

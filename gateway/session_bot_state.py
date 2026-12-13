@@ -23,5 +23,6 @@ def bot_chat_state(authority, session_id):
     handle = authority._handle(SessionRef(authority.profile_id, session_id))
     if handle.execution_state != 'running':
         return 'idle'
-    kinds = {prompt['kind'] for prompt in live.controls.snapshot(session_id, handle.execution_generation)}
+    kinds = {prompt['kind'] for prompt in live.controls.snapshot(session_id, handle.execution_generation)
+             if prompt.get('lifetime') != 'dispatch'}
     return next((f'waiting_{kind}' for kind in _WAITING_KINDS if kind in kinds), 'working')

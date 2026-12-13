@@ -10,6 +10,7 @@ committed for it is restored by ``_schedule``/``_publish_pending`` before the FI
 import asyncio
 import contextvars
 
+from approval.notify_lease import has_background_transport
 from gateway.config import Platform
 
 _RETIRABLE = frozenset({Platform.LOCAL, Platform.API_SERVER})
@@ -32,7 +33,8 @@ def _pinned(authority, session_id, live):
             or live.mutation_lock.locked() or live.claim_gate.locked()
             or (task is not None and not task.done() and task is not asyncio.current_task())
             or session_id in authority.executing or session_id in authority.pending_closes
-            or session_id in authority.orphan_closes or _reviewing(live))
+            or session_id in authority.orphan_closes or _reviewing(live)
+            or (live.source.platform == Platform.LOCAL and has_background_transport(live.route)))
 
 
 def _reviewing(live):

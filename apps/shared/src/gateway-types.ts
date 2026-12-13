@@ -51,6 +51,7 @@ export interface CanonicalSharedPrompt {
 }
 
 export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
+  lifetime?: 'dispatch'
   allow_permanent?: boolean
   choices?: string[]
   command?: string

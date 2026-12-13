@@ -298,11 +298,11 @@ def register_gateway_settle(session_key: str, request_id: str, settle) -> bool:
         return True
 
 
-def observe_gateway_settle(session_key: str, request_id: str, observer) -> bool:
+def observe_gateway_settle(session_key: str, request_id: str, observer, *, owner=None) -> bool:
     """Observe a pending approval without replacing its existing settle hook."""
     with _lock:
         entry = _entry_for_request(session_key, request_id)
-        if entry is None:
+        if entry is None or (owner is not None and (entry.owner is not owner or not owner.active)):
             return False
         entry.observers.append(observer)
         return True

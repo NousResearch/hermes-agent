@@ -1,5 +1,5 @@
 import { $gateway } from '@/store/gateway'
-import { approvalKindFields, isCommandApproval, receiveApprovalRequest, replayPendingApproval } from '@/store/prompts'
+import { approvalKindFields, isTurnOwnedApproval, receiveApprovalRequest, replayPendingApproval } from '@/store/prompts'
 import type { SessionResumeResult } from '@/types/hermes'
 
 /** Re-park a resume snapshot's pending approval. True when the session's turn waits on it: a
@@ -29,5 +29,5 @@ export function restorePendingApproval(response: SessionResumeResult, sessionId:
   })
   void replayPendingApproval($gateway.get(), sessionId).catch(() => undefined)
 
-  return isCommandApproval(kindFields)
+  return isTurnOwnedApproval(kindFields)
 }

@@ -21,6 +21,7 @@ const buildOverlayState = (): OverlayState => ({
   agents: false,
   agentsInitialHistoryIndex: 0,
   approval: null,
+  queuedApprovals: [],
   billing: null,
   clarify: null,
   confirm: null,
@@ -160,6 +161,13 @@ export const getOverlayState = () => $overlayState.get()
 export const patchOverlayState = (next: Partial<OverlayState> | ((state: OverlayState) => OverlayState)) =>
   $overlayState.set(typeof next === 'function' ? next($overlayState.get()) : { ...$overlayState.get(), ...next })
 
+const approvalCards = (state: OverlayState) => state.approval ? [state.approval, ...state.queuedApprovals] : state.queuedApprovals
+
+export const settleApprovalOverlay = (id: string) => patchOverlayState(state => {
+  const remaining = approvalCards(state).filter(p => p.requestId !== id)
+  return { ...state, approval: remaining[0] ?? null, queuedApprovals: remaining.slice(1) }
+})
+
 /** Full reset — used by session/turn teardown and tests. */
 export const resetOverlayState = () => $overlayState.set(buildOverlayState())
 
@@ -174,9 +182,13 @@ export const resetOverlayState = () => $overlayState.set(buildOverlayState())
  * `connection` is preserved too: the card belongs to a backend operation that outlives the turn's
  * idle edge, and only the operation's own settlement may close it.
  */
-export const resetFlowOverlays = () =>
+export const resetFlowOverlays = () => {
+  const state = $overlayState.get()
+  const kept = approvalCards(state).filter(p => p.lifetime === 'dispatch')
   $overlayState.set({
     ...buildOverlayState(),
+    approval: kept[0] ?? null,
+    queuedApprovals: kept.slice(1),
     agents: $overlayState.get().agents,
     agentsInitialHistoryIndex: $overlayState.get().agentsInitialHistoryIndex,
     ambient: $overlayState.get().ambient,
@@ -190,3 +202,4 @@ export const resetFlowOverlays = () =>
     sessions: $overlayState.get().sessions,
     skillsHub: $overlayState.get().skillsHub
   })
+}

@@ -213,6 +213,7 @@ class PendingApproval(OpenModel):
     renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."""
 
     request_id: str | None = None
+    lifetime: Literal['dispatch'] | None = None
     command: str | None = None
     description: str | None = None
     pattern_key: str | None = None

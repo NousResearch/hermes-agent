@@ -37,6 +37,9 @@ export function observeCanonicalAdmissions(observer: (admissionId: string, statu
   return () => admissionObservers.delete(observer)
 }
 
+const isDispatchApproval = (type: string, lifetime: unknown) =>
+  lifetime === 'dispatch' && ['approval.request', 'approval.settled'].includes(type)
+
 /** Live events and retained snapshots must describe the same answerable card. */
 export function canonicalPromptParams(kind: unknown, sessionId: string, prompt: Record<string, unknown>): Record<string, unknown> {
   const choices = Array.isArray(prompt.choices) ? prompt.choices : []
@@ -45,7 +48,7 @@ export function canonicalPromptParams(kind: unknown, sessionId: string, prompt: 
     ? { session_id: sessionId, answers: prompt.answers,
         questions: Array.isArray(prompt.questions) ? prompt.questions : [{ qid: prompt.prompt_id, question: prompt.question, choices, multi_select: prompt.multi_select }] }
     : { session_id: sessionId, request_id: prompt.prompt_id, command: prompt.command, description: prompt.description, choices,
-        allow_permanent: choices.includes('always'), edit: prompt.edit }
+        allow_permanent: choices.includes('always'), edit: prompt.edit, lifetime: prompt.lifetime }
 }
 
 // Only the authenticated adapter can establish this renderer-side provenance;
@@ -627,7 +630,7 @@ export class CanonicalDesktopProtocol {
     const sessionId = params.session_id ?? prompt?.session_id
 
     if (!prompt || prompt.session_id !== sessionId || prompt.profile !== canonicalProfile(params.profile) ||
-        prompt.execution_generation !== this.generations.get(canonicalSessionKey(sessionId, params.profile))) {
+        (prompt.lifetime !== 'dispatch' && prompt.execution_generation !== this.generations.get(canonicalSessionKey(sessionId, params.profile)))) {
       throw new Error('Prompt is stale or unavailable; reconnect before responding')
     }
 
@@ -678,7 +681,7 @@ export class CanonicalDesktopProtocol {
 
     const generation = event.execution_generation ?? payload.execution_generation
 
-    if (typeof generation === 'number') {
+    if (typeof generation === 'number' && !isDispatchApproval(event.type, payload.lifetime)) {
       const current = this.generations.get(owner) ?? -1
 
       if (generation < current) { return }

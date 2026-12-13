@@ -18,6 +18,7 @@ import { PortalAttachMenu } from './portal-attach-menu'
 import { PortalDictationStrip } from './portal-dictation-strip'
 import { PortalDictationTranscript } from './portal-dictation-transcript'
 import { PortalMicButton } from './portal-mic-button'
+import { PortalLiveWords } from './portal-mic-waveform'
 import { PortalMoreMenu } from './portal-more-menu'
 import { PortalPlaceholder, useCyclingPlaceholder } from './portal-placeholder'
 import { PortalVoiceOptionsMenu } from './portal-voice-options-menu'
@@ -155,6 +156,8 @@ export function PortalComposer(props: PortalComposerProps) {
   if (conversation.active) {
     return (
       <div className="portal-composer-body" data-slot="portal-composer-body" data-voice-active>
+        {/* What the caller is saying, until the chat shows it (a "You said" line or their prompt). */}
+        <PortalLiveWords wordsStore={conversation.wordsStore} />
         <PortalVoiceStrip
           connectionId={effectiveConnectionId}
           conversation={conversation}

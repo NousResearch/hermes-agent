@@ -360,7 +360,7 @@ export const zhHantRedesign: RedesignOverlay = {
       'delegation.maxConcurrentChildren': '平行子智慧體',
       'delegation.childTimeoutSeconds': '子智慧體逾時',
       'delegation.reasoningEffort': '子智慧體推理強度',
-      'voice.voiceChatMode': '語音對話模式'
+      'voice.voiceChatMode': '通話類型'
     },
     fieldDescriptions: {
       'browser.useRealProfile':

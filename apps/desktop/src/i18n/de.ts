@@ -1326,7 +1326,7 @@ export const deOverrides = {
         conciseResponses: 'Kurze gesprochene Antworten',
         maxRecordingSeconds: 'Maximale Aufnahmelänge',
         autoTts: 'Antworten vorlesen',
-        voiceChatMode: 'Sprachchat-Modus',
+        voiceChatMode: 'Anrufart',
         gptLive: {
           voice: 'GPT-Live-Stimme',
           instructions: 'GPT-Live-Persona'
@@ -1530,7 +1530,7 @@ export const deOverrides = {
         conciseResponses: 'Bittet um wenige kurze, sprechbare Sätze (keine Tabellen oder Codeblöcke), wenn die Antwort vorgelesen wird. Ausschalten, um Diktat wie getippte Eingabe zu behandeln.',
         autoTts: 'Assistentenantworten automatisch vorlesen.',
         voiceChatMode:
-          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird.',
+          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1.1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird.',
         gptLive: {
           voice: 'Stimme für den GPT-Live-Modus. Eigene Stimm-IDs werden akzeptiert.',
           instructions:
@@ -1824,6 +1824,10 @@ export const deOverrides = {
         'Hermes wird auf jedem dieser Systeme aktualisiert und neu gestartet. Laufende Turns stoppen, bis es wieder da ist.',
       updateSkippedCloud: 'Wird von Hermes Cloud verwaltet',
       updateSkippedTargetChanged: 'Nicht aktualisiert: Die Verbindung zeigt jetzt auf eine andere Adresse als die bestätigte',
+      updateUpToDate: 'Aktuell',
+      updateAvailableShort: 'Update verfügbar',
+      updateAllNothing: 'Alle Instanzen sind aktuell.',
+      updateAllUnknown: 'Konnte nicht geprüft werden, bleibt unverändert',
       kindLocal: 'Lokal',
       kindRemote: 'Remote-Gateway',
       kindCloud: 'Hermes Cloud',

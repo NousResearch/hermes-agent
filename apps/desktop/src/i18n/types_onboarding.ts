@@ -68,4 +68,30 @@ export interface OnboardingTranslations {
   customEndpointName: string
   /** Description for an API-key provider the backend lists without curated copy. */
   directApiAccess: (provider: string) => string
+  cliSignIn: {
+    intro: string
+    runYourself: string
+    starting: string
+    opened: string
+    startButton: string
+    rowSubtitle: string
+    codeLabel: string
+    codePlaceholder: string
+    reopen: string
+    waiting: string
+    accountAddedTitle: string
+    signedInAgainTitle: string
+    accountAdded: (provider: string) => string
+    signedInAgain: (provider: string) => string
+    accountsTitle: string
+    accountsIntro: string
+    addAccount: (provider: string) => string
+    stateActive: string
+    stateReady: string
+    stateSignedOut: string
+    stateRateLimited: (time: string) => string
+    signInAgain: string
+    remove: (label: string) => string
+    removeDetail: string
+  }
 }

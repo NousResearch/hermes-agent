@@ -143,3 +143,51 @@ describe('LiveVoiceAccess against other backends and slow replies', () => {
     expect((await row('grok-live')).getByText('xAI sign-in: connected')).toBeTruthy()
   })
 })
+
+const nousOnly: VoiceLiveStatus = {
+  ...status,
+  available: false,
+  engines: {
+    'elevenlabs-live': { ...engine({ apiKey: false, subscription: false }), auth: 'api_key' },
+    'gemini-live': { ...engine({ apiKey: false, subscription: false }), auth: 'api_key' },
+    'gpt-live': { ...engine({ apiKey: false, subscription: false }), auth: 'auto' },
+    'grok-live': { ...engine({ apiKey: false, subscription: false }), auth: 'auto' }
+  },
+  mode: 'chained'
+}
+
+describe('LiveVoiceAccess: live voice vs Voice Chat', () => {
+  it('says the call button starts Voice Chat and what each live engine needs when none is ready', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce(nousOnly)
+    renderPanel({})
+
+    expect((await screen.findByTestId('voice-call-summary')).textContent).toBe(
+      'The call button starts Voice Chat (not live).'
+    )
+    expect(screen.getByText(/No live voice is set up yet/)).toBeTruthy()
+    expect((await row('gpt-live')).getByText('Not set up')).toBeTruthy()
+    expect((await row('gpt-live')).getByText('Needs: ChatGPT sign-in or OpenAI API key')).toBeTruthy()
+    expect((await row('gemini-live')).getByText('Needs: Gemini API key')).toBeTruthy()
+  })
+
+  it('names the live engine the call button starts once one is ready, and marks it ready', async () => {
+    renderPanel({})
+
+    expect((await screen.findByTestId('voice-call-summary')).textContent).toBe(
+      'The call button starts live voice with GPT-Live.'
+    )
+    expect(screen.queryByText(/No live voice is set up yet/)).toBeNull()
+    expect((await row('gpt-live')).getByText('Ready')).toBeTruthy()
+    expect((await row('gpt-live')).queryByTestId('voice-engine-needs')).toBeNull()
+    expect((await row('elevenlabs-live')).getByText('Needs: ElevenLabs API key')).toBeTruthy()
+  })
+
+  it('says a pinned engine that is not ready leaves calls on Voice Chat', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce({ ...nousOnly, mode: 'grok-live', selected: 'grok-live' })
+    renderPanel({})
+
+    expect((await screen.findByTestId('voice-call-summary')).textContent).toBe(
+      'The call button is set to Grok Voice, which is not ready yet, so calls use Voice Chat.'
+    )
+  })
+})

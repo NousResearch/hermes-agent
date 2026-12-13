@@ -501,7 +501,7 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     maxRecordingSeconds: 'Max Recording Length',
     clientDirect: 'Call Voice Providers Directly',
     autoTts: 'Read Responses Aloud',
-    voiceChatMode: 'Voice Chat Mode',
+    voiceChatMode: 'Call Type',
     instructions: 'Voice Instructions',
     conciseResponses: 'Short Spoken Replies',
     greeting: 'Greet on Connect',

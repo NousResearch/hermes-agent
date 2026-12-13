@@ -280,6 +280,21 @@
   }
 }
 
+/* Without either a desktop frame or a docked navigation column, the browser
+   can run edge to edge. The status strip and floating actions still own their floor. */
+html[data-hermes-desktop-host='browser'][data-shell='portal'][data-global-nav-hidden]:root {
+  --portal-workspace-inset-top: 0px;
+  --portal-workspace-inset-end: 0px;
+  --portal-radius-frame: 0px;
+}
+
+html[data-hermes-desktop-host='browser'][data-shell='portal'][data-global-nav-hidden]:not(
+    [data-portal-status-bar],
+    [data-navigation-at-floor]
+  ) {
+  --portal-workspace-inset-bottom: 0px;
+}
+
 /* Compact (breakpoints.ts: max-width 639.98px): no rail column, and every page inset is one 16px
    gutter. */
 @media (max-width: 639.98px) {

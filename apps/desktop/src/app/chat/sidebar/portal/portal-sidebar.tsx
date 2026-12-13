@@ -57,6 +57,7 @@ import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
 
 import { FocusedSessionList } from '../focused-session-list'
 import type { ChatSidebar } from '../index'
+import { NavigationHost } from '../navigation-host'
 import { ProjectDialog } from '../project-dialog'
 import { WorktreeDialog } from '../projects/worktree-dialog'
 import { $sessionListPinDragging } from '../reorderable-list'
@@ -977,6 +978,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           showSkeletons={loading && rows.length === 0 && (showArchived || all.length === 0)}
         />
       </SidebarContent>
+      <NavigationHost />
       <ProjectDialog />
       <PortalCreateProjectDialog />
       {botModeLoaded && <PortalBotAgentDialogs />}

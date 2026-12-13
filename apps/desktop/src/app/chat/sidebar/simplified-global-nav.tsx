@@ -31,6 +31,7 @@ import {
   $globalNavCollapsed,
   $globalNavDragWidth,
   $globalNavEffectiveWidth,
+  $globalNavHidden,
   $globalNavWidth,
   clampGlobalNavDragWidth,
   clampGlobalNavWidth,
@@ -75,7 +76,9 @@ import { selectRoutine } from '../../routines/routines-store'
 import { $openSheet } from '../../shell/shell-sheet'
 import type { SidebarNavItem } from '../../types'
 
+import { FloatingNavigation } from './floating-navigation'
 import { INBOX_NAV_ITEM, inboxNavShown } from './inbox-nav-badge'
+import { navigationCopy } from './navigation-copy'
 import { useIaNavigationMetrics } from './use-ia-navigation-metrics'
 import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
 
@@ -221,10 +224,8 @@ function RailButton({
   )
 }
 
-/** Blue Hermes wing badge (HADESK-265 §2: 16×28 vertical badge centred on the 16px icon column).
- *  It doubles as the rail's collapse/expand control — except in compact, where the rail is always
- *  the icon strip and the badge is decoration, not a control. */
-function GlobalNavWingBadge({
+/** Compact keeps the decorative wing. Docked navigation has an explicit width control. */
+function GlobalNavWidthToggle({
   collapsed,
   compact,
   navId,
@@ -261,12 +262,12 @@ function GlobalNavWingBadge({
         aria-controls={navId}
         aria-expanded={!collapsed}
         aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        className="portal-nav-wing-badge"
+        className="portal-nav-width-toggle"
         data-slot="global-nav-badge"
         onClick={onToggle}
         type="button"
       >
-        {glyph}
+        <Codicon className="rtl:rotate-180" name={collapsed ? 'layout-sidebar-left-off' : 'layout-sidebar-left'} />
       </button>
     </Tip>
   )
@@ -347,6 +348,7 @@ function hasKeyboardFocus(): boolean {
  *  the splitter's keyboard/resize contract (HADESK-326). */
 function useGlobalNavResize() {
   const widthClass = useStore($widthClass)
+  const hidden = useStore($globalNavHidden) && widthClass !== 'compact'
   const compact = widthClass === 'compact'
   const storedCollapsed = useStore($globalNavCollapsed)
   const collapsed = compact || storedCollapsed
@@ -479,14 +481,16 @@ function useGlobalNavResize() {
   // Mirror live sidebar width onto :root so workspace frames, overlays, and status bar stay aligned.
   useLayoutEffect(() => {
     const root = document.documentElement
-    root.style.setProperty('--portal-rail-width', `${effectiveWidth}px`)
+    root.toggleAttribute('data-global-nav-hidden', hidden)
+    root.style.setProperty('--portal-rail-width', hidden ? '0px' : `${effectiveWidth}px`)
     root.dataset.globalNavCollapsed = collapsed ? 'true' : 'false'
 
     return () => {
+      root.removeAttribute('data-global-nav-hidden')
       root.style.removeProperty('--portal-rail-width')
       delete root.dataset.globalNavCollapsed
     }
-  }, [collapsed, effectiveWidth])
+  }, [collapsed, effectiveWidth, hidden])
 
   // `[` toggles the global nav sidebar between collapsed (80px) and remembered expanded width (§4).
   // Capture phase runs ahead of chat type-to-focus in use-keybinds.ts so `[` works on Chat too.
@@ -516,6 +520,10 @@ function useGlobalNavResize() {
 
       event.preventDefault()
       event.stopPropagation()
+      if ($globalNavHidden.get() && $widthClass.get() !== 'compact') {
+        $globalNavHidden.set(false)
+        return
+      }
       toggleNav()
     }
 
@@ -764,6 +772,8 @@ function useGlobalNavResize() {
     direction,
     dragging,
     effectiveWidth,
+    hidden,
+    wide: widthClass === 'wide',
     navId,
     navRef,
     onResizeBlur,
@@ -781,13 +791,44 @@ function useGlobalNavResize() {
   }
 }
 
+// Transfer focus only for keyboard activation, never on preference sync or resize.
+function useToggleNavigation(hidden: boolean) {
+  const moveFocus = useRef(false)
+  useLayoutEffect(() => {
+    if (moveFocus.current) {
+      moveFocus.current = false
+      document
+        .querySelector<HTMLElement>(hidden ? '[data-slot="navigation-trigger"]' : '[data-slot="navigation-hide"]')
+        ?.focus({ preventScroll: true })
+    }
+  }, [hidden])
+  return function toggleHidden() {
+    moveFocus.current = hasKeyboardFocus()
+    $globalNavHidden.set(!hidden)
+  }
+}
+
+function useNavigationRoute() {
+  const { pathname, search } = useLocation()
+  const focusedSessionIsTile = useStore($focusedSessionIsTile)
+  const routeView =
+    pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
+      ? 'profiles'
+      : appViewForPath(pathname)
+  // A focused tile makes the rail follow the chat, except under an overlay (Settings): that covers
+  // the whole tree, so Chats must navigate back instead of folding a sidebar nobody can see.
+  const view = focusedSessionIsTile && !isOverlayView(routeView) ? 'chat' : routeView
+
+  return { view, pathname, focusedSessionIsTile }
+}
+
 /** The redesign's global nav sidebar (HADESK-265 / Figma 2660:22050, HADESK-326): a 200px default
  *  labelled sidebar that resizes 200–240px and collapses to an 80px icon strip, one row tree at
  *  every width so the glyphs and their labels interpolate instead of swapping. */
 export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavProps) {
-  const { t } = useI18n()
-  const { pathname, search } = useLocation()
-  const focusedSessionIsTile = useStore($focusedSessionIsTile)
+  const { t, locale } = useI18n()
+  const copy = navigationCopy(locale)
+  const { view, pathname, focusedSessionIsTile } = useNavigationRoute()
   // Chats goes to the main chat's route, never a tile's: the route names the main chat, so a focused
   // tile returns to the layout it sits in instead of being pulled into the main pane.
   const sessionId = useStore($selectedStoredSessionId)
@@ -802,6 +843,8 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     direction,
     dragging,
     effectiveWidth,
+    hidden,
+    wide,
     navId,
     navRef,
     onResizeBlur,
@@ -817,13 +860,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     tipOpen,
     toggleNav
   } = useGlobalNavResize()
-  const routeView =
-    pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
-      ? 'profiles'
-      : appViewForPath(pathname)
-  // A focused tile makes the rail follow the chat, except under an overlay (Settings): that covers
-  // the whole tree, so Chats must navigate back instead of folding a sidebar nobody can see.
-  const view = focusedSessionIsTile && !isOverlayView(routeView) ? 'chat' : routeView
+  const toggleHidden = useToggleNavigation(hidden)
   const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
   const inboxAvailable = useStore($inboxAvailable)
@@ -958,7 +995,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       active={item.active}
       alert={item.area === 'cron' ? routinesAlert : undefined}
       area={item.area}
-      collapsed={collapsed}
+      collapsed={!hidden && collapsed}
       key={item.id}
       label={item.label}
       metric={item.metric}
@@ -973,6 +1010,27 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       <item.icon />
     </RailButton>
   )
+
+  const foot = (
+    <>
+      {footer}
+      <PortalUpdateRow />
+      <PortalSettingsMenu active={view === 'settings'} />
+    </>
+  )
+  if (hidden) {
+    return (
+      <FloatingNavigation
+        footer={foot}
+        inChats={view === 'chat' && wide}
+        onPin={toggleHidden}
+        routinesAlert={routinesAlert}
+        unread={inboxAvailable ? inboxUnreadCount : 0}
+      >
+        {items.map(renderRailItem)}
+      </FloatingNavigation>
+    )
+  }
 
   return (
     <nav
@@ -989,7 +1047,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       style={{ ...navProgressStyle(effectiveWidth, direction), width: `${effectiveWidth}px` }}
     >
       <div className="portal-nav-header" data-slot="global-nav-header">
-        <GlobalNavWingBadge collapsed={collapsed} compact={compact} navId={navId} onToggle={toggleNav} />
+        <GlobalNavWidthToggle collapsed={collapsed} compact={compact} navId={navId} onToggle={toggleNav} />
         <span className="portal-nav-brand">Hermes Agent</span>
         <Tip label={t.titlebar.search}>
           <Button
@@ -1024,9 +1082,23 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
         </>
       )}
       <div className="portal-rail-group portal-rail-foot">
-        {footer}
-        <PortalUpdateRow />
-        <PortalSettingsMenu active={view === 'settings'} />
+        {foot}
+        {!compact && (
+          <Tip disabled={!collapsed} label={copy.hide} placement="left-rail">
+            <button
+              aria-label={copy.hide}
+              className="portal-nav-row"
+              data-slot="navigation-hide"
+              onClick={toggleHidden}
+              type="button"
+            >
+              <span aria-hidden className="portal-nav-row-icon">
+                <Codicon className="rtl:rotate-180" name="chevron-left" />
+              </span>
+              <span className="portal-nav-row-label">{copy.hide}</span>
+            </button>
+          </Tip>
+        )}
       </div>
       {collapsingPreview && (
         <>

@@ -274,15 +274,17 @@ function useStatusbarSurfaces(
               <NotificationBell />
               <NewVersionNotice />
               <PortalFreeTierSignIn />
-              <PortalStatusBarSource
-                actions={actions}
-                agentsOpen={agentsOpen}
-                chatOpen={chatOpen}
-                commandCenterOpen={commandCenterOpen}
-              />
             </>
           }
           onNavigate={item => actions.onNavigate(item)}
+          statusBar={
+            <PortalStatusBarSource
+              actions={actions}
+              agentsOpen={agentsOpen}
+              chatOpen={chatOpen}
+              commandCenterOpen={commandCenterOpen}
+            />
+          }
         />
       )
     }),

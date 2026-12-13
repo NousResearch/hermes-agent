@@ -1,0 +1,113 @@
+/* Hidden navigation takes no column. Keep the drag/resize edge, and keep the
+   macOS light cluster clear even on pages without a Chats header. */
+:root[data-shell='portal'][data-global-nav-hidden] {
+  --global-nav-width: 0px;
+}
+
+:root[data-shell='portal'][data-global-nav-hidden][data-navigation-at-floor]:not([data-window-controls-end]) {
+  --portal-workspace-inset-top: max(0.375rem, var(--window-native-top, 0px));
+}
+
+:root[data-shell='portal'][data-global-nav-hidden] [data-window-start] .portal-sidebar-head {
+  padding-inline-start: max(var(--portal-sidebar-head-start), var(--window-native-start, 0px));
+}
+
+:root[data-shell='portal'][data-global-nav-hidden]:not([data-window-controls-end])
+  [data-overlay-surface][data-page-surface]:not([data-in-tile]) {
+  padding-block-start: max(var(--portal-workspace-inset-top), var(--window-native-top, 0px));
+}
+
+.portal-quick-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--portal-space-tight);
+  padding: var(--portal-space-tight) var(--portal-sidebar-gutter);
+  border-block-start: 1px solid var(--portal-stroke-hairline);
+  --nav-unread-opacity: 1;
+  --quick-nav-size: 2rem;
+}
+
+/* Without a Chats footer, share the status bar's floor. Reserve space even
+   when stats are off so the buttons never cover the composer or page actions. */
+:root[data-shell='portal'][data-navigation-at-floor] {
+  --portal-workspace-inset-bottom: var(--portal-status-bar-open-inset);
+  --quick-nav-clearance: 14rem;
+}
+
+:root[data-shell='portal'][data-navigation-at-floor] [data-slot='portal-status-bar'] {
+  max-width: calc(100% - var(--quick-nav-clearance) - 2 * var(--portal-workspace-inset-end));
+  inset-block-end: var(--portal-status-bar-floor);
+}
+
+:root[data-shell='portal'][data-navigation-at-floor][data-butterbar] [data-slot='portal-status-bar'] {
+  inset-block-end: calc(var(--portal-notice-strip-height) + var(--portal-status-bar-floor));
+}
+
+.portal-quick-nav[data-floating] {
+  position: fixed;
+  z-index: var(--portal-layer-nav-resize);
+  inset-inline-start: var(--portal-space-compact);
+  inset-block-end: calc((var(--portal-status-bar-open-inset) - var(--quick-nav-size)) / 2);
+  padding: 0;
+  border: 0;
+  background: var(--portal-surface-elevated);
+  box-shadow: var(--portal-shadow-settings-link);
+  border-radius: var(--portal-radius-control);
+}
+
+:root[data-butterbar] .portal-quick-nav[data-floating] {
+  margin-block-end: var(--portal-notice-strip-height);
+}
+
+:root[data-shell='portal'] .portal-quick-nav .portal-nav-row {
+  width: var(--quick-nav-size);
+  height: var(--quick-nav-size);
+  justify-content: center;
+  padding: 0;
+}
+
+.portal-quick-nav :is(.portal-nav-row-label, .portal-nav-row-count) {
+  display: none;
+}
+
+.portal-quick-nav [data-slot='navigation-trigger'] {
+  margin-inline-end: auto;
+  background-color: var(--portal-nav-fill-hover);
+}
+
+.portal-nav-popover {
+  width: 15rem;
+  overflow-y: auto;
+  max-height: var(--radix-popover-content-available-height);
+}
+
+.portal-nav-popover nav {
+  margin-block: var(--portal-space-tight);
+  padding-block: var(--portal-space-tight);
+  border-block: 1px solid var(--portal-stroke-divider);
+}
+
+@media (hover: none), (pointer: coarse) {
+  html[data-hermes-desktop-host='browser'] .portal-quick-nav {
+    --quick-nav-size: var(--portal-touch-target);
+  }
+  html[data-hermes-desktop-host='browser'][data-navigation-at-floor] {
+    --quick-nav-clearance: 18rem;
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal']
+    :is(.portal-quick-nav, .portal-nav-popover)
+    .portal-nav-row {
+    min-height: var(--portal-touch-target);
+    min-width: var(--portal-touch-target);
+  }
+}
+
+html[data-hermes-desktop-host='browser'][data-global-nav-hidden] [data-slot='layout-cover']::before,
+html[data-hermes-desktop-host='browser'][data-global-nav-hidden] [data-slot='layout-cover']::after {
+  display: none;
+}
+html[data-hermes-desktop-host='browser'][data-global-nav-hidden][data-shell='portal']
+  [data-slot='portal-status-bar'][data-open] {
+  inset-inline-end: var(--portal-space-tight);
+}

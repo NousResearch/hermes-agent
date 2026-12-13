@@ -179,7 +179,8 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       // Connections and Hermes Market both host setup surfaces; Hermes Market is never hidden.
       'Connections',
       'Hermes Market',
-      en.commandCenter.settings
+      en.commandCenter.settings,
+      'Hide navigation'
     ])
     act(dispose)
     expect(railLabels()).toEqual([
@@ -189,7 +190,8 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       'Hermes Market',
       en.simplifiedAgents.library,
       en.cron.title,
-      en.commandCenter.settings
+      en.commandCenter.settings,
+      'Hide navigation'
     ])
   } finally {
     cleanup()

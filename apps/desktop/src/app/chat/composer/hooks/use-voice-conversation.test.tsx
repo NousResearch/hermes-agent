@@ -609,6 +609,27 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     return convo
   }
 
+  // Nothing speaks from a composer that is gone. A reply still starting used to outlive the
+  // hook: in the app it could speak after the composer closed, and here it took the next
+  // case's queued playback stub (the echo-guard flakes on main).
+  it('a reply still starting when the composer unmounts never speaks', async () => {
+    let resolveStream: (session: null) => void = () => undefined
+    startSpeechStreamMock.mockImplementationOnce(() => new Promise<null>(resolve => (resolveStream = resolve)))
+
+    const { hook } = await speakReply('anything')
+
+    await waitFor(() => expect(startSpeechStreamMock).toHaveBeenCalledTimes(1))
+    const spokenBefore = playSpeechTextMock.mock.calls.length
+    hook.unmount()
+    // No stream backend: the reply would fall back to sentence-by-sentence playback.
+    await act(async () => {
+      resolveStream(null)
+      await new Promise(resolve => setTimeout(resolve, 300))
+    })
+
+    expect(playSpeechTextMock).toHaveBeenCalledTimes(spokenBefore)
+  })
+
   /** What the playback layer records for one sentence whose audio really
    *  started: `speaking`, an audible span for that text, then the end. */
   const playSentence = (text: string) => {

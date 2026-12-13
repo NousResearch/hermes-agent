@@ -8,6 +8,7 @@ import logging
 import re
 from dataclasses import dataclass
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from typing import Optional
@@ -26,6 +27,11 @@ _AUTOSTASH_NAME_PREFIX = "hermes-update-autostash-"
 # Entries younger than this are normal (a parked stash from : the desktop updater's --keep-stash run minutes
 # ago); older ones are almost : always forgotten (#63717 problem 6: an orphan persisted 9+ days unnoticed).
 _AUTOSTASH_WARN_AGE_DAYS = 7
+
+#: Most characters of pathspecs the update puts on one git command line. Windows caps a whole
+#: command line at 32,767 characters, and ``git stash push`` hands its pathspecs on to the
+#: ``git clean`` it starts, so a longer list fails with WinError 206 before git runs (#169430).
+_PATHSPEC_CHARS_MAX = 16_000 if sys.platform == "win32" else 256_000
 
 _STASH_LEFT_IN_PLACE = "  The stash was left in place. You can remove it manually after checking the result."
 
@@ -180,6 +186,26 @@ def _literal(path: str, *magic: str) -> str:
     return f":({','.join(('literal', *magic))}){path}"
 
 
+def _pathspec_chars(pathspecs) -> int:
+    """Command-line characters *pathspecs* take, counting a separator and quotes for each."""
+    return sum(len(spec) + 3 for spec in pathspecs)
+
+
+def _pathspec_batches(pathspecs):
+    """*pathspecs* in lists of at most ``_PATHSPEC_CHARS_MAX`` characters (at least one each)."""
+    batch: list[str] = []
+    chars = 0
+    for spec in pathspecs:
+        size = _pathspec_chars([spec])
+        if batch and chars + size > _PATHSPEC_CHARS_MAX:
+            yield batch
+            batch, chars = [], 0
+        batch.append(spec)
+        chars += size
+    if batch:
+        yield batch
+
+
 def _ask_keep_local_changes(changes: _LocalChanges) -> bool:
     """The restore question, asked BEFORE anything moves: keeping means stash and re-apply after the
     update; declining discards now, so no stash entry is ever left behind. Closed stdin keeps them."""
@@ -206,9 +232,9 @@ def _discard_local_changes_before_update(
     with (checkout_move or _no_move)(revert=True):  # every tracked change goes back to HEAD
         if changes.tracked:
             _git_run(git_cmd, ["reset", "--hard", "HEAD"], cwd, check=True)
-        if changes.stash_untracked:
-            _git_run(git_cmd, ["clean", "-f", "-d", "--", *(_literal(p) for p in changes.stash_untracked)],
-                     cwd, check=True)
+        # Several runs when the entries do not fit on one command line (#169430).
+        for batch in _pathspec_batches(_literal(p) for p in changes.stash_untracked):
+            _git_run(git_cmd, ["clean", "-f", "-d", "--", *batch], cwd, check=True)
     print("→ Discarded local changes (you chose not to keep them).")
     record_step("local_changes_stash", True, "discarded before update (user declined keeping them)")
 
@@ -226,14 +252,23 @@ def _stash_local_changes_if_needed(
     changes = _scan_local_changes(git_cmd, cwd, untracked_targets)
     if changes is None:
         return None
-    if changes.leave_untracked:
-        print(f"→ Leaving {len(changes.leave_untracked)} untracked entr"
-              f"{'y' if len(changes.leave_untracked) == 1 else 'ies'} in place (the update does not touch them).")
+    leave = changes.leave_untracked
+    # The stash excludes each entry it leaves by name; past this many characters the exclusions no
+    # longer fit on one command line (#169430).
+    leave_fits = _pathspec_chars(_literal(p, "exclude") for p in leave) <= _PATHSPEC_CHARS_MAX
+    if leave and leave_fits:
+        print(f"→ Leaving {len(leave)} untracked entr"
+              f"{'y' if len(leave) == 1 else 'ies'} in place (the update does not touch them).")
     if not changes.needs_moving:
         return None
     if ask_first and not _ask_keep_local_changes(changes):
         _discard_local_changes_before_update(git_cmd, cwd, changes, checkout_move=checkout_move)
         return None
+    if not leave_fits:
+        # Stashed with the rest and restored after the update, as before entries were left in place.
+        print(f"→ Too many untracked entries ({len(leave)}) to leave out of the stash; "
+              "they are stashed and restored with your changes.")
+        leave = ()
     status = subprocess.CompletedProcess([], 0, changes.porcelain, "")
     # Unmerged index entries (interrupted merge/rebase) make `git stash` fail with
     # "needs merge"; `git reset` drops only the index conflict state, not the tree.
@@ -256,9 +291,8 @@ def _stash_local_changes_if_needed(
     print("→ Local changes detected — stashing before update...")
     prev_stash = _git_run(git_cmd, ["rev-parse", "--verify", "refs/stash"], cwd).stdout.strip()
     with (checkout_move or _no_move)(revert=True):  # push and reset put every tracked change back to HEAD
-        stash_ref = _push_stash(git_cmd, cwd, stash_name, prev_stash, leave=changes.leave_untracked)
-    _pending_autostash = (
-        stash_ref, len(_porcelain_records(status.stdout)) - len(changes.leave_untracked))
+        stash_ref = _push_stash(git_cmd, cwd, stash_name, prev_stash, leave=leave)
+    _pending_autostash = (stash_ref, len(_porcelain_records(status.stdout)) - len(leave))
     return stash_ref
 
 

@@ -277,6 +277,158 @@ def test_error_code_stays_off_the_always_on_metrics_half(capture, monkeypatch):
                             "ttfb_ms", "frames"}, seen
 
 
+# ── session attribution (card t_e145383a, requested on t_96e93eed) ──────────
+# A burst of slow/refused session.resume rows is only attributable when every row names
+# ITS chat: the same session_id repeated = one client retrying one chat; distinct ids =
+# a convoy of unrelated chats. Raw lines carry conn= (the websocket) but no session id
+# and the gateway journal logs zero resume lines, so without this field the PE's retry
+# question is unanswerable. Raw-log only: session ids are high-cardinality and stay OUT
+# of the metrics label set (ADR-293 Decision 8).
+
+_RESUME_SID = "20261213_044800_abc123"  # a minted session-key shape, like live resume traffic
+
+
+def test_ws_resume_record_carries_session_id(capture):
+    # Resume-shaped request+response: the response names the session; the line carries it.
+    perf_telemetry.finish_ws(0.0, {"id": 1, "method": "session.resume",
+                                   "params": {"session_id": _RESUME_SID}},
+                             {"result": {"session_id": _RESUME_SID}}, _Transport())
+    line = capture.lines()[0]
+    assert f"session_id={_RESUME_SID}" in line, line
+
+
+def test_pool_resume_record_carries_session_id(capture):
+    # session.resume is a pool-lane method (server._LONG_HANDLERS): the resume burst under
+    # investigation closes HERE, not on the inline lane.
+    perf_telemetry.finish_pool(perf_telemetry.now(), "session.resume", _Transport(),
+                               {"result": {"session_id": _RESUME_SID}},
+                               {"session_id": _RESUME_SID})
+    line = capture.lines()[0]
+    assert f"session_id={_RESUME_SID}" in line, line
+
+
+def test_stdio_resume_record_carries_session_id(capture):
+    perf_telemetry.finish_stdio(perf_telemetry.now(),
+                                {"id": 3, "method": "session.resume",
+                                 "params": {"session_id": _RESUME_SID}},
+                                {"result": {"session_id": _RESUME_SID}})
+    line = capture.lines()[0]
+    assert f"session_id={_RESUME_SID}" in line, line
+
+
+def test_session_id_prefers_the_response_result(capture):
+    # Both sides name a session: the RESULT is authoritative (prefer-response per the
+    # card), and the asked-for id never rides the line.
+    perf_telemetry.finish_ws(0.0, {"id": 1, "method": "session.resume",
+                                   "params": {"session_id": "20260101_000000_asked"}},
+                             {"result": {"session_id": _RESUME_SID}}, _Transport())
+    line = capture.lines()[0]
+    assert f"session_id={_RESUME_SID}" in line and "asked" not in line, line
+
+
+def test_error_resume_record_falls_back_to_request_params(capture):
+    # THE retry-pile-up shape: an error envelope carries no result, so a refusal burst is
+    # attributable ONLY through the request params. The same session_id repeated across
+    # 4007s names one chat retried; distinct ids name a convoy.
+    perf_telemetry.finish_ws(0.0, {"id": 1, "method": "session.resume",
+                                   "params": {"session_id": _RESUME_SID}},
+                             {"error": {"code": 4007, "message": "session not found"}},
+                             _Transport())
+    line = capture.lines()[0]
+    assert "status=error" in line and f"session_id={_RESUME_SID}" in line, line
+
+
+def test_session_key_param_is_the_second_source(capture):
+    # Params carry session_id OR the minted session_key; session_id wins when both ride.
+    perf_telemetry.finish_ws(0.0, {"id": 1, "method": "session.workspace.move",
+                                   "params": {"session_key": "20261213_044900_keyed"}},
+                             {"result": {}}, _Transport())
+    perf_telemetry.finish_ws(0.0, {"id": 2, "method": "x",
+                                   "params": {"session_key": "20261213_044900_keyed",
+                                              "session_id": _RESUME_SID}},
+                             {"result": {}}, _Transport())
+    lines = capture.lines()
+    assert "session_id=20261213_044900_keyed" in lines[0], lines[0]
+    assert f"session_id={_RESUME_SID}" in lines[1] and "keyed" not in lines[1], lines[1]
+
+
+def test_session_id_omitted_when_no_side_names_a_session(capture):
+    # Absence assertions pass trivially on the red head — they pin the FIELD CONTRACT
+    # (emitted only when non-empty), not the feature: no params, non-dict params, non-str
+    # values, blank values, and the event-count line all stay free of session_id=.
+    perf_telemetry.finish_ws(0.0, {"id": 1, "method": "ping"}, {"result": {}}, _Transport())
+    perf_telemetry.finish_ws(0.0, {"id": 2, "method": "x", "params": "not-a-dict"},
+                             {"error": {"code": 1}}, _Transport())
+    perf_telemetry.finish_ws(0.0, {"id": 3, "method": "x", "params": {"session_id": 17}},
+                             {"result": {"session_id": ["nope"]}}, _Transport())
+    perf_telemetry.finish_ws(0.0, {"id": 4, "method": "x",
+                                   "params": {"session_id": "   ", "session_key": ""}},
+                             {"result": {}}, _Transport())
+    # A notification (event-count line) is not an exchange closure: no id to attribute.
+    perf_telemetry.finish_ws(0.0, {"id": None, "method": "notify.x",
+                                   "params": {"session_id": _RESUME_SID}}, None,
+                             _Transport())
+    lines = capture.lines()
+    assert len(lines) == 5, lines
+    assert all("session_id=" not in ln for ln in lines), lines
+    assert "kind=event-count" in lines[4], lines[4]
+
+
+def test_session_id_value_is_capped_at_128_chars(capture):
+    # Same discipline as op[:200]: one hostile field cannot eat the rotating file.
+    perf_telemetry.finish_ws(0.0, {"id": 1, "method": "x",
+                                   "params": {"session_id": "s" * 300}},
+                             {"result": {}}, _Transport())
+    line = capture.lines()[0]
+    value = re.search(r"\bsession_id=(\S+)", line).group(1)
+    assert len(value) == 128 and "s" * 129 not in line, line
+
+
+def test_session_id_stays_off_the_always_on_metrics_half(capture, monkeypatch):
+    # ADR-293 Decision 8 + card acceptance: the registry call-count per completion is
+    # UNCHANGED (exactly one observe per exchange) and never sees the field; the metric
+    # label set stays proto/surface/op/status_class/proc.
+    seen = []
+    monkeypatch.setattr(perf_telemetry.perf_metrics, "observe",
+                        lambda **kw: seen.append(kw))
+    req = {"id": 1, "method": "session.resume", "params": {"session_id": _RESUME_SID}}
+    resp = {"result": {"session_id": _RESUME_SID}}
+    perf_telemetry.finish_ws(perf_telemetry.now(), req, resp, _Transport())
+    perf_telemetry.finish_stdio(perf_telemetry.now(), req, resp)
+    perf_telemetry.finish_pool(perf_telemetry.now(), "session.resume", _Transport(), resp,
+                               req["params"])
+    assert len(seen) == 3, seen
+    for kw in seen:
+        assert "session_id" not in kw, kw
+        assert set(kw) <= {"kind", "proto", "surface", "op", "ms", "status",
+                           "ttfb_ms", "frames"}, kw
+
+
+def test_real_pool_dispatch_forwards_params_session_id(monkeypatch, capture):
+    # Wiring receipt for the pool lane: rpc_dispatch hands the request params to
+    # finish_pool, so a resume whose error envelope carries no result is STILL attributed.
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tui_gateway import server
+
+    def handler(rid, params):
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": 4007, "message": "nope"}}
+
+    monkeypatch.setitem(server._methods, "test.resume_like", handler)
+    monkeypatch.setattr(server, "_LONG_HANDLERS", {"test.resume_like"})
+    transport = _Transport()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(server, "_pool", pool)
+        assert server.dispatch({"id": "r1", "method": "test.resume_like",
+                                "params": {"session_id": _RESUME_SID}}, transport) is None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not capture.lines():
+            time.sleep(0.01)
+    lines = capture.lines()
+    assert len(lines) == 1, lines
+    assert f"session_id={_RESUME_SID}" in lines[0] and "err_code=4007" in lines[0], lines[0]
+
+
 # ── (d) late pool replies close at the response WRITE with nonzero ms ────────
 
 

@@ -18,6 +18,7 @@ import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/
 import { noteMessageSent } from '@/store/desktop-metrics'
 import { notify } from '@/store/notifications'
 import {
+  isKanbanWorkerWatch,
   isReadOnlyRuntimeId,
   isStoredTranscriptReadOnly,
   readOnlyRuntimeIdFor,
@@ -116,6 +117,35 @@ function isWarmTileState(
   storedSessionId: string
 ): cached is ClientSessionState {
   return cached?.storedSessionId === storedSessionId && (cached.busy || cached.messages.length > 0)
+}
+
+/**
+ * Gating for the latched kanban-watch fast path (unit-tested there): a
+ * reconnect-driven resume pass — not an explicit reopen (`refreshTranscript`)
+ * and not an authoritative snapshot — against a transcript the server refuses
+ * as kanban-owned. The 4132 guard keys on persisted provenance, so the refusal
+ * does not expire when the run ends; these passes must never re-dispatch it.
+ */
+export function isLatchedKanbanWatchPass(
+  storedSessionId: string,
+  options?: { authoritativeSnapshot?: boolean; refreshTranscript?: boolean }
+): boolean {
+  return (
+    isKanbanWorkerWatch(storedSessionId) &&
+    options?.refreshTranscript !== true &&
+    options?.authoritativeSnapshot !== true
+  )
+}
+
+/** Which read-only explanation the tile shows: the kanban worker-watch copy
+ *  for a dispatcher-owned transcript, the #94724 owner-recovery copy for a
+ *  legacy unowned row. */
+function notifyReadOnlyOpen(kanbanWorker: boolean): void {
+  notify({
+    kind: 'info',
+    title: translateNow(kanbanWorker ? 'desktop.kanbanWorkerWatchTitle' : 'desktop.readOnlyTranscriptTitle'),
+    message: translateNow(kanbanWorker ? 'desktop.kanbanWorkerWatchBody' : 'desktop.readOnlyTranscriptBody')
+  })
 }
 
 function mergeTileTranscript(
@@ -270,6 +300,42 @@ export function useSessionTileDelegate({
       const owner = await ownerForStoredSession(storedSessionId)
 
       return requestForSessionProfile<T>(owner, requestGateway, method, params, timeoutMs)
+    }
+
+    // Latched kanban watch refresh: the transcript of a session a dispatcher
+    // run owns, re-read over the id-only REST path (no gateway routing, no
+    // session.resume). The read-only runtime id is stable across reconnects,
+    // so the tile keeps its rendered transcript and only grafts new progress.
+    const refreshKanbanWatchTranscript = async (
+      storedSessionId: string,
+      restScope: ReturnType<typeof tileRestScope>
+    ): Promise<string> => {
+      const readOnlyId = readOnlyRuntimeIdFor(storedSessionId)
+      const baseline = sessionStateByRuntimeIdRef.current.get(readOnlyId)?.messages ?? []
+
+      const stored =
+        (await getLatestSessionMessages(storedSessionId, restScope).catch(() => null)) ??
+        (await fetchStoredTranscriptAcrossBackends(storedSessionId))
+
+      // A long turn can push every rendered row off the newest page; read
+      // older pages until they overlap so the graft keeps earlier history.
+      const prefetched = await extendRefreshPageToOverlap(
+        toChatMessages(stored?.messages ?? []),
+        baseline,
+        olderPageReader(storedSessionId, restScope, stored)
+      )
+
+      updateSessionState(
+        readOnlyId,
+        state => {
+          const merged = mergeTileTranscript(state.messages, prefetched, state.streamId)
+
+          return chatMessageArraysEquivalent(state.messages, merged) ? state : { ...state, messages: merged }
+        },
+        storedSessionId
+      )
+
+      return readOnlyId
     }
 
     setSessionTileDelegate({
@@ -457,6 +523,22 @@ export function useSessionTileDelegate({
 
         const restScope = tileRestScope(owner)
 
+        // Kanban worker watch (#68779 client side): a dispatcher run owns this
+        // transcript, so session.resume refuses (4132) — the guard keys on
+        // persisted kanban provenance, not run liveness, so the verdict stands
+        // after the run too — and the first pass already opened the stored
+        // transcript read-only. A gateway reconnect drops the tile's read-only
+        // binding and re-arms the pane's resume effect; re-dispatching the
+        // refused call every reconnect is the storm t_af61cac4 measured (one
+        // refusal per watched tile per reconnect). Gating lives in
+        // isLatchedKanbanWatchPass; latched passes refresh over the id-only
+        // REST read instead. Explicit reopens still probe live once — bounded
+        // by user clicks, and an honest re-check if the server verdict ever
+        // changes.
+        if (isLatchedKanbanWatchPass(storedSessionId, options)) {
+          return await refreshKanbanWatchTranscript(storedSessionId, restScope)
+        }
+
         const prefetchPromise = authoritativeSnapshot
           ? Promise.resolve(null)
           : getLatestSessionMessages(storedSessionId, restScope).catch(() => null)
@@ -543,11 +625,10 @@ export function useSessionTileDelegate({
             storedSessionId
           )
 
-          notify({
-            kind: 'info',
-            title: translateNow('desktop.readOnlyTranscriptTitle'),
-            message: translateNow('desktop.readOnlyTranscriptBody')
-          })
+          // The kanban refusal gets the worker-watch explanation (the watch
+          // latch already stopped the reconnect storm); every other read-only
+          // open keeps the #94724 owner-recovery copy.
+          notifyReadOnlyOpen(outcome.kanbanWorker)
 
           return readOnlyId
         }

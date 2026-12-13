@@ -178,3 +178,44 @@ def test_worker_persist_claims_verifies_and_writes_on_the_store_pool(monkeypatch
         store.executor.shutdown(wait=True)
     assert set(threads) == {"claim", "verify", "persist"}
     assert all(_on_store_pool(names) for names in threads.values()), threads
+
+
+def test_claim_next_lists_and_claims_on_the_store_pool_while_default_is_saturated():
+    from gateway.session_runtime_workers import tracked_write
+
+    threads = []
+
+    class _Admissions:
+        def list(self, *, session_id):
+            threads.append(("list", threading.current_thread().name))
+            return []
+
+        def claim(self, **kwargs):
+            threads.append(("claim", threading.current_thread().name))
+            return {"admission_id": "adm-1", "status": "claimed"}
+
+    store = _store(admissions=_Admissions())
+    authority = types.SimpleNamespace(persistence=store, _mutation_tasks=set(), _retired=False)
+    stamped = []
+
+    async def scenario():
+        async with _saturated_default_pool():
+            pending = await asyncio.wait_for(store.aio.admissions.list(session_id="s1"), 10)
+            row = await asyncio.wait_for(
+                tracked_write(
+                    authority,
+                    lambda: store.admissions.claim(epoch=1, session_id="s1", gate=None, head=None),
+                    then=lambda claimed: stamped.append(claimed) or claimed,
+                    runner=store.aio.call,
+                ),
+                10,
+            )
+            return pending, row
+
+    try:
+        pending, row = asyncio.run(scenario())
+    finally:
+        store.executor.shutdown(wait=True)
+    assert pending == [] and row["status"] == "claimed" and len(stamped) == 1
+    assert [step for step, _ in threads] == ["list", "claim"]
+    assert _on_store_pool([name for _, name in threads]), threads

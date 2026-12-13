@@ -1575,7 +1575,8 @@ class SessionAuthority:
                         return 'held'
                 return self._stamp_claim(ref, live, admission_row(claimed) if claimed else claimed)
             row = await tracked_write(self, lambda: store.admissions.claim(
-                epoch=self.epoch, session_id=ref.session_id, gate=self.gate_refusal(), head=head), then=stamp)
+                epoch=self.epoch, session_id=ref.session_id, gate=self.gate_refusal(), head=head),
+                then=stamp, runner=store.aio.call)
             # Input scheduled while this claim's transaction ran may postdate its read: re-read
             # instead of letting the drain exit idle over a committed admission.
             return (False if row is None and live.rescan else row), first
@@ -1915,8 +1916,9 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     # Hot-serve builds a profile while the loop serves the others: both writes stay off it.
     await persistence.aio.admissions.recover(epoch=epoch)
     # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
+    # Calls release_admission_media (file stat/delete), so keep it off the shared store pool.
     from gateway.session_unattended_unknown import settle_recovered_unattended
-    await persistence.aio.call(settle_recovered_unattended, persistence, epoch)
+    await asyncio.to_thread(settle_recovered_unattended, persistence, epoch)
     await persistence.aio.call(backfill_legacy_session_owners, persistence)
     await persistence.aio.call(backfill_compression_created_sources, persistence)
     from gateway.session_local_recovery import release_handed_off_receipts

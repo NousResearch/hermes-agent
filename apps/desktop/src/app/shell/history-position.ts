@@ -4,7 +4,7 @@ import { type NavigateFunction, type NavigationType, useLocation, useNavigationT
 
 import { hostHas } from '@/lib/host-capabilities'
 import { $chromiumAppWindow } from '@/lib/keybinds/app-window'
-import { isBrowserHostedDesktop } from '@/lib/platform'
+import { isBrowserHostedDesktop, isLinuxPlatform } from '@/lib/platform'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 
 import { $workspaceIsPage, NEW_CHAT_ROUTE, sessionRoute } from '../routes'
@@ -91,33 +91,74 @@ const isHistoryButton = (event: MouseEvent) => event.button === 3 || event.butto
  *  buttons already do). The preview pane claims them first for its page (it prevents the default),
  *  so they never move the app while the pointer is over a preview.
  *
- *  The press acts on mousedown; Chromium's own traversal comes on the RELEASE, unless that mouseup
- *  is cancelled too. Left alone, one click walks the window two entries. */
+ *  One press must move ONE entry. Here the press acts on mousedown and the release is cancelled,
+ *  because Chromium's own traversal comes on the RELEASE; leaving both alone made one click walk
+ *  two entries (so Back skipped the session the user had just left).
+ *
+ *  Linux already walks the host history for these buttons (electron#32763: the app commands are
+ *  emitted in addition to the native traversal), so there the renderer leaves the step entirely to
+ *  Chromium — doing it here as well is exactly the two-entry skip. Only a workspace page with
+ *  nothing behind it still needs the band Back's fallback. */
 export function useMouseHistoryButtons(enabled: boolean, navigate: NavigateFunction) {
   useEffect(() => {
     if (!enabled || !hostHas('appMouseHistoryButtons')) {
       return
     }
 
+    const nativeTraversal = isLinuxPlatform()
+    let claimed = false
+
     const onMouseDown = (event: MouseEvent) => {
-      if (!isHistoryButton(event) || event.defaultPrevented) {
+      if (!isHistoryButton(event)) {
+        return
+      }
+
+      // A pane (the preview) took this press for its own page; its release must not walk the host.
+      claimed = event.defaultPrevented
+
+      if (claimed) {
+        return
+      }
+
+      if (event.button === 3) {
+        if (nativeTraversal) {
+          const fallback = backFallbackRoute()
+
+          if (fallback) {
+            event.preventDefault()
+            claimed = true
+            void navigate(fallback)
+          }
+
+          return
+        }
+
+        event.preventDefault()
+        claimed = true
+        goBack(navigate)
+
+        return
+      }
+
+      if (nativeTraversal) {
         return
       }
 
       event.preventDefault()
-
-      if (event.button === 3) {
-        goBack(navigate)
-      } else {
-        historyForward()
-      }
+      claimed = true
+      historyForward()
     }
 
-    // Whoever took the press (this window or the preview pane), the release must not walk it again.
     const onMouseUp = (event: MouseEvent) => {
-      if (isHistoryButton(event)) {
+      if (!isHistoryButton(event)) {
+        return
+      }
+
+      if (claimed) {
         event.preventDefault()
       }
+
+      claimed = false
     }
 
     window.addEventListener('mousedown', onMouseDown)

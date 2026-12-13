@@ -102,16 +102,27 @@ def _records(log: Path) -> list[list[str]]:
 
 
 def _states(log: Path) -> list[str | None]:
-    """Reported --state per call; None for release-agent calls."""
+    """Reported --state per lifecycle call; None for release-agent; metadata calls skipped."""
     out = []
     for argv in _records(log):
         argv = argv[1:]  # strip "pane"
         if argv and argv[0] == "release-agent":
             out.append(None)
+        elif argv and argv[0] == "report-metadata":
+            continue  # pane title traffic, not lifecycle state
         else:
             assert argv[0] == "report-agent", argv
             out.append(argv[argv.index("--state") + 1])
     return out
+
+
+def _titles(log: Path) -> list[str]:
+    """Reported --title values, in order (only report-metadata calls carry one)."""
+    return [argv[argv.index("--title") + 1] for argv in _records(log) if "--title" in argv]
+
+
+def _metadata_records(log: Path) -> list[list[str]]:
+    return [argv for argv in _records(log) if len(argv) > 1 and argv[1] == "report-metadata"]
 
 
 def _seqs(log: Path) -> list[int]:
@@ -220,9 +231,11 @@ class TestTurnLifecycle:
     def test_release_agent_argv(self, herdr_env):
         ctx = _register(_load_plugin())
         _fire(ctx, "on_session_finalize", **FINALIZE_KW)
-        (argv,) = _records(herdr_env.log)
-        assert argv[0:3] == ["pane", "release-agent", "wT:p1"]
-        assert argv[3:8] == ["--source", "hermes-agent-report", "--agent", "hermes-report", "--seq"]
+        # Two calls: drop this source's pane title (the next session names itself), then release.
+        assert [argv[1] for argv in _records(herdr_env.log)] == ["report-metadata", "release-agent"]
+        (release,) = [argv for argv in _records(herdr_env.log) if argv[1] == "release-agent"]
+        assert release[0:3] == ["pane", "release-agent", "wT:p1"]
+        assert release[3:8] == ["--source", "hermes-agent-report", "--agent", "hermes-report", "--seq"]
 
     def test_release_clears_dedupe_memory_for_next_session(self, herdr_env):
         ctx = _register(_load_plugin())
@@ -241,8 +254,8 @@ class TestTurnLifecycle:
         _fire(ctx, "post_llm_call", **TURN_KW)
         _fire(ctx, "on_session_finalize", **FINALIZE_KW)
         seqs = _seqs(herdr_env.log)
-        assert len(seqs) == 5
-        assert seqs == sorted(seqs) and len(set(seqs)) == 5, seqs
+        assert len(seqs) == 6, seqs  # 5 lifecycle calls + the finalize title-clear
+        assert seqs == sorted(seqs) and len(set(seqs)) == 6, seqs
 
 
 # ---------------------------------------------------------------------------
@@ -345,6 +358,97 @@ class TestPaneKwargIdentity:
 
 
 # ---------------------------------------------------------------------------
+# Session name -> pane title
+# ---------------------------------------------------------------------------
+
+
+class TestSessionTitle:
+    """The session name travels to Herdr as the pane's reported title, which is the field the Auto
+    Title plugin (kryptamine/herdr-auto-title) reads when it names panels and tabs. Without it a
+    panel is named after the command line that started Hermes."""
+
+    TITLE_KW = {**TURN_KW, "session_title": "Fix login button on mobile"}
+
+    def test_turn_boundary_pushes_the_title_after_the_state(self, herdr_env):
+        ctx = _register(_load_plugin())
+        _fire(ctx, "post_llm_call", **self.TITLE_KW)
+        assert [argv[1] for argv in _records(herdr_env.log)] == ["report-agent", "report-metadata"]
+        assert _titles(herdr_env.log) == ["Fix login button on mobile"]
+
+    def test_metadata_argv_shape(self, herdr_env):
+        ctx = _register(_load_plugin())
+        _fire(ctx, "post_llm_call", **self.TITLE_KW)
+        (meta,) = _metadata_records(herdr_env.log)
+        assert meta[0:3] == ["pane", "report-metadata", "wT:p1"]
+        assert meta[3:5] == ["--source", "hermes-agent-report"]
+        assert "--agent" not in meta, "an agent-tagged title is dropped while Herdr's own integration owns the pane"
+        assert meta[meta.index("--title") + 1] == "Fix login button on mobile"
+        assert "--seq" in meta
+
+    def test_rename_hook_pushes_immediately(self, herdr_env):
+        """on_session_title is what makes a compaction retitle (or /title) reach the panel."""
+        ctx = _register(_load_plugin())
+        _fire(ctx, "on_session_title", session_id="s1", title="OAuth token refresh loop", source="llm")
+        assert _titles(herdr_env.log) == ["OAuth token refresh loop"]
+
+    def test_same_title_is_pushed_once(self, herdr_env):
+        ctx = _register(_load_plugin())
+        _fire(ctx, "pre_llm_call", **self.TITLE_KW)
+        _fire(ctx, "post_llm_call", **self.TITLE_KW)
+        _fire(ctx, "on_session_title", session_id="s1", title="Fix login button on mobile", source="llm")
+        assert _titles(herdr_env.log) == ["Fix login button on mobile"], "deduped per pane"
+        assert _states(herdr_env.log) == ["working", "idle"], "state still reports every boundary"
+
+    def test_no_title_no_metadata_call(self, herdr_env):
+        ctx = _register(_load_plugin())
+        _fire(ctx, "post_llm_call", **TURN_KW)
+        _fire(ctx, "on_session_title", session_id="s1", title="   ", source="llm")
+        assert _metadata_records(herdr_env.log) == []
+
+    def test_blank_or_missing_title_from_the_hook_is_ignored(self, herdr_env):
+        ctx = _register(_load_plugin())
+        _fire(ctx, "on_session_title", session_id="s1")
+        _fire(ctx, "on_session_title", session_id="s1", title=None)
+        _fire(ctx, "on_session_title", session_id="s1", title=42)
+        assert _records(herdr_env.log) == []
+
+    def test_title_is_whitespace_normalised(self, herdr_env):
+        ctx = _register(_load_plugin())
+        _fire(ctx, "on_session_title", session_id="s1", title="  Fix   login\n button ", source="llm")
+        assert _titles(herdr_env.log) == ["Fix login button"]
+
+    def test_gated_like_state_reporting(self, herdr_env, monkeypatch):
+        monkeypatch.delenv("HERDR_ENV", raising=False)
+        monkeypatch.delenv("HERDR_PANE_ID", raising=False)
+        ctx = _register(_load_plugin())
+        _fire(ctx, "post_llm_call", session_id="s1", platform=INTERACTIVE_PLATFORM,
+              session_title="Fix login button on mobile")
+        assert _records(herdr_env.log) == []
+
+    def test_non_interactive_platform_is_not_named(self, herdr_env):
+        ctx = _register(_load_plugin())
+        _fire(ctx, "post_llm_call", session_id="s1", platform=NON_INTERACTIVE_PLATFORM,
+              session_title="Fix login button on mobile")
+        assert _records(herdr_env.log) == []
+
+    def test_kwarg_pane_wins_for_titles_too(self, herdr_env, monkeypatch):
+        monkeypatch.delenv("HERDR_ENV", raising=False)
+        ctx = _register(_load_plugin())
+        _fire(ctx, "on_session_title", session_id="s1", title="Panel name", pane_id="wT:p9")
+        (meta,) = _metadata_records(herdr_env.log)
+        assert meta[2] == "wT:p9"
+
+    def test_finalize_clears_the_title_before_releasing(self, herdr_env):
+        ctx = _register(_load_plugin())
+        _fire(ctx, "post_llm_call", **self.TITLE_KW)
+        _fire(ctx, "on_session_finalize", **FINALIZE_KW)
+        calls = _records(herdr_env.log)
+        assert [argv[1] for argv in calls] == ["report-agent", "report-metadata", "report-metadata", "release-agent"]
+        assert "--clear-title" in calls[-2]
+        assert "--title" not in calls[-2], "clearing must not also set a title"
+
+
+# ---------------------------------------------------------------------------
 # Registration surface
 # ---------------------------------------------------------------------------
 
@@ -402,5 +506,5 @@ class TestBundledDiscovery:
         assert loaded.enabled
         assert loaded.manifest.provides_hooks == [
             "pre_llm_call", "post_llm_call", "pre_approval_request",
-            "post_approval_response", "on_session_finalize",
+            "post_approval_response", "on_session_title", "on_session_finalize",
         ]

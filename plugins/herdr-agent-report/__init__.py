@@ -52,6 +52,18 @@ in multi-step tool-loop turns:
   once PER TURN (its comment notes "CLI/gateway own session-end cleanup"), so hooking it would
   release (and thus un-identify) the Herdr pane agent after every turn in interactive sessions.
 
+SESSION NAME -> PANE TITLE
+=========================
+Herdr shows the integration-reported title next to a pane's agent, and the Auto Title plugin
+(kryptamine/herdr-auto-title) reads that field as "what this pane is working on" when it names tabs
+and panes. So the Hermes session title is pushed there (`pane report-metadata --title`, same source /
+agent label) — otherwise the panel is named after the command line that started Hermes
+("hermes --resume --no-restore-cwd"), which is not a name anyone wants in a sidebar. Two inputs:
+``session_title`` riding the turn hooks (a resumed pane and a silent rename both settle at the next
+boundary) and ``on_session_title``, fired the moment the titler writes a name — including the retitle
+Hermes runs after each successful context compaction, which is the case this exists for. Only the
+reported title is touched, never the pane's own label: a name typed in Herdr stays the user's.
+
 PLATFORM GATE
 =============
 This plugin only matters inside a Herdr pane. Pane identity resolves per hook as the
@@ -96,6 +108,7 @@ _MESSAGES = {
 
 _STATE_LOCK = threading.Lock()
 _LAST_REPORTED: dict[str, str] = {}  # pane id -> last state successfully pushed to herdr, for dedupe
+_LAST_TITLE: dict[str, str] = {}  # pane id -> last pane title pushed to herdr, for dedupe
 _LAST_SEQ = 0
 
 
@@ -213,6 +226,7 @@ def _release_agent(**kwargs: object) -> None:
         pane_id = _pane_identity(kwargs)
         if pane_id is None:
             return
+        _clear_title(pane_id)  # the next session in this pane names itself
         if _run_herdr([
             "pane", "release-agent", pane_id,
             "--source", _SOURCE,
@@ -224,9 +238,114 @@ def _release_agent(**kwargs: object) -> None:
         return
 
 
+# ---------------------------------------------------------------------------
+# Session title -> pane title
+# ---------------------------------------------------------------------------
+#
+# Herdr shows a pane's integration-reported title next to the agent it recognized, and the
+# Auto Title plugin (kryptamine/herdr-auto-title) reads exactly that field as "what this pane is
+# working on" when it names tabs and panes. So pushing the Hermes session title here is what keeps
+# the panel name aligned with the conversation instead of with the command line that started it
+# ("hermes --resume --no-restore-cwd" is not a name anyone wants in a sidebar).
+#
+# The title arrives two ways: ``session_title`` on the turn hooks (fresh value every turn, so a
+# resumed pane and a rename both settle) and ``on_session_title`` the moment the titler writes a new
+# name — including the compaction retitle, which is the case this exists for.
+#
+# Only the reported title is touched, never the pane's own ``label``: a name the user typed in Herdr
+# stays theirs, and Herdr's metadata title is display-only and source-scoped.
+
+
+def _claim_title(pane_id: str, title: str) -> bool:
+    """True when *title* differs from the last one pushed for this pane (dedupe)."""
+    with _STATE_LOCK:
+        if _LAST_TITLE.get(pane_id) == title:
+            return False
+        _LAST_TITLE[pane_id] = title
+        return True
+
+
+def _rollback_title(pane_id: str, previous: str | None) -> None:
+    with _STATE_LOCK:
+        if previous is None:
+            _LAST_TITLE.pop(pane_id, None)
+        else:
+            _LAST_TITLE[pane_id] = previous
+
+
+def _report_title(candidate: object, **kwargs: object) -> None:
+    """Push the session's name as this pane's title. Never raises."""
+    try:
+        if not isinstance(candidate, str):
+            return
+        title = " ".join(candidate.split())
+        if not title:
+            return
+        if not _platform_allowed(kwargs):
+            return
+        pane_id = _pane_identity(kwargs)
+        if pane_id is None:
+            return
+        with _STATE_LOCK:
+            previous = _LAST_TITLE.get(pane_id)
+        if previous == title:
+            return
+        if not _claim_title(pane_id, title):
+            return
+        if not _run_herdr([
+            "pane", "report-metadata", pane_id,
+            "--source", _SOURCE,
+            # No --agent: Herdr scopes an agent-tagged title to that agent label and drops it while
+            # another label (its own `hermes` integration) is recognized on the pane — verified live
+            # against herdr 0.9.5, where --agent hermes-report never surfaced. Source-scoped only.
+            "--title", title,
+            "--seq", str(_next_seq()),
+        ]):
+            _rollback_title(pane_id, previous)
+    except Exception:
+        return
+
+
+def _clear_title(pane_id: str) -> None:
+    """Drop this source's pane title (session ended); the next session reports its own."""
+    with _STATE_LOCK:
+        _LAST_TITLE.pop(pane_id, None)
+    _run_herdr([
+        "pane", "report-metadata", pane_id,
+        "--source", _SOURCE,
+        # Source-scoped, deliberately untagged: see _report_title (an --agent title is dropped while
+        # Herdr's own `hermes` integration is the pane's recognized agent).
+        "--clear-title",
+        "--seq", str(_next_seq()),
+    ])
+
+
+def _sync_title(**kwargs: object) -> None:
+    """Mirror the session name the hook carries onto the pane (no-ops without one)."""
+    title = kwargs.get("session_title")
+    if title:
+        _report_title(title, **kwargs)
+
+
+def _on_session_title(**kwargs: object) -> None:
+    """A rename landed (titler, compaction retitle, or /title): push it immediately."""
+    _report_title(kwargs.get("title"), **kwargs)
+
+
+def _turn_started(**kwargs: object) -> None:
+    _report_state("working", **kwargs)
+    _sync_title(**kwargs)
+
+
+def _turn_settled(**kwargs: object) -> None:
+    _report_state("idle", **kwargs)
+    _sync_title(**kwargs)
+
+
 def register(ctx) -> None:
-    ctx.register_hook("pre_llm_call", lambda **kw: _report_state("working", **kw))
-    ctx.register_hook("post_llm_call", lambda **kw: _report_state("idle", **kw))
+    ctx.register_hook("pre_llm_call", _turn_started)
+    ctx.register_hook("post_llm_call", _turn_settled)
     ctx.register_hook("pre_approval_request", lambda **kw: _report_state("blocked", **kw))
     ctx.register_hook("post_approval_response", lambda **kw: _report_state("working", **kw))
+    ctx.register_hook("on_session_title", _on_session_title)
     ctx.register_hook("on_session_finalize", _release_agent)

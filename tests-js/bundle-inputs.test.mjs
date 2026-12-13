@@ -7,21 +7,19 @@ import os from 'node:os'
 import path from 'node:path'
 import tls from 'node:tls'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { describeError, downloadArtifact, retryTiming, stageBundleInputs } from '../tests/install/e2e-assets/bundle-inputs.mjs'
+import { afterEach, expect, test, vi } from 'vitest'
+
+// Retries here are real (real servers cut real streams); only the backoff between them is not, or the
+// HTTP/2 cut case sleeps 1 s + 1 s + 2 s of its 5 s timeout and a busy runner times it out. The module
+// imports timers/promises only for that backoff sleep.
+vi.mock('node:timers/promises', async importOriginal => ({ ...await importOriginal(), setTimeout: async () => {} }))
+import { describeError, downloadArtifact, stageBundleInputs } from '../tests/install/e2e-assets/bundle-inputs.mjs'
 import { validateBundleInputs, validateDownloadedBundle } from '../tests/install/e2e-assets/bundle-manifest.cjs'
 import { bundledMatrix, renderMarkdownResults } from '../scripts/sandbox/generate-e2e-matrix.mjs'
 import { releaseVersion } from '../scripts/msix-shared.mjs'
 
 const cleanup = []
-// Retries here are real (real servers cut real streams); only the backoff between them is not, or the
-// HTTP/2 cut case sleeps 1 s + 1 s + 2 s of its 5 s timeout and a busy runner times it out.
-const productionBackoffMs = retryTiming.backoffMs
-beforeEach(() => { retryTiming.backoffMs = 0 })
-afterEach(async () => {
-  retryTiming.backoffMs = productionBackoffMs
-  while (cleanup.length) await cleanup.pop()()
-})
+afterEach(async () => { while (cleanup.length) await cleanup.pop()() })
 function fixture(platform = 'windows') {
   const extension = platform === 'windows' ? 'msixbundle' : 'zip'
   return { schema: 1, platform, arch: 'x64', old: {

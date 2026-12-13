@@ -159,6 +159,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  fireEvent.pointerCancel(window, { pointerId: 1 })
   cleanup()
   disposers.splice(0).forEach(dispose => dispose())
   $layoutTree.set(null)
@@ -202,6 +203,7 @@ describe('zone drop targets', () => {
     expect($dropHint.get()).toMatchObject({ groupId: 'tools' })
     expect(sheet('tools')).toBeTruthy()
 
+    fireEvent.pointerCancel(window, { pointerId: 1 })
     await dragTab('files', { x: CHAT.right - 4, y: 300 })
 
     expect($dropHint.get()).toMatchObject({ groupId: 'chat', pos: 'right' })

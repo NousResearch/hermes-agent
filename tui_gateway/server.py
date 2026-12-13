@@ -28,8 +28,7 @@ from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, s
 from hermes_constants import (
     get_hermes_home, get_hermes_home_override, get_process_hermes_home, profile_name_for_home,
     reset_hermes_home_override, set_hermes_home_override)
-from hermes_cli import config_backend as _config_backend
-from hermes_cli.config_backend import Changes, ConfigBackendUnavailable, config_exists, supports_file_tooling
+from hermes_cli.config_backend import ConfigBackendUnavailable, config_exists
 from hermes_cli.env_loader import load_hermes_dotenv
 # The slash-worker client (slash_worker_client.py) runs on these globals; tests patch them here.
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
@@ -187,6 +186,7 @@ _DETAIL_MODES = frozenset({"hidden", "collapsed", "expanded"})
 # sessionless onboarding.state/set_run retire legacy setup metadata and read/write the installation's
 # guide progress.
 _LONG_HANDLERS = frozenset({
+    "approval.pending", "approval.received",
     "session.foreign.list", "session.foreign.preview", "session.foreign.import",
     "billing.state", "subscription.state", "subscription.preview", "subscription.change",
     "subscription.resume", "subscription.upgrade", "usage.bars", "session.usage", "billing.step_up",
@@ -950,11 +950,11 @@ def _enable_gateway_prompts() -> None:
 # ── Blocking prompt factory ──────────────────────────────────────────
 
 
-def _ask(method: str, sid: str, params: dict, timeout: float | None = 300) -> str:
-    """Server→client request whose answer is one string under ``value`` (sudo, secret, vault prompts, GUI reads,
-    MCP setup). Empty string when the renderer skipped, timed out, or was cancelled."""
+def _ask(method: str, sid: str, params: dict, timeout: float | None = 300, transport: Any = None) -> str:
+    """Server→client request whose answer is one string under ``value`` (sudo, secret, vault prompts, GUI reads, MCP
+    setup); ``transport`` pins it to one socket. Empty string when the renderer skipped, timed out, or was cancelled."""
     from tui_gateway import server_requests
-    result = server_requests.send(method, sid, params, timeout=timeout)
+    result = server_requests.send(method, sid, params, timeout=timeout, transport=transport)
     value = (result or {}).get("value", "")
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
@@ -1207,13 +1207,12 @@ def _append_model_switch_marker(session: dict | None, *, model: str, provider: s
 
 
 def _write_config_changes(sets: dict, unsets: tuple = ()) -> None:
-    """Explicit keyed edits through a config backend without a file (remote): ONE write that sets
-    and unsets exactly these dotted keys and refuses a locked one (ConfigLockedError) instead of
-    the bulk save's silent omission, so a setter never reports a refused value as saved. Nothing is
-    applied when it raises. The file backend keeps its raw round-trip (callers branch on
-    ``supports_file_tooling()``)."""
+    """Explicit keyed edits through :class:`ConfigStore`: ONE atomic write that sets and unsets
+    exactly these dotted keys and refuses a managed/locked one before anything changes."""
+    from hermes_cli.config_store import ConfigStore
+
     try:
-        _config_backend.write_changes(_active_config_path(), Changes(set=dict(sets), unset=tuple(unsets)))
+        ConfigStore.for_path(_active_config_path()).patch_keys(set_keys=sets, unset_keys=unsets)
     finally:
         _drop_cfg_cache()
 
@@ -1223,22 +1222,10 @@ def _write_config_key(key_path: str, value):
 
 
 def _write_config_keys(updates: dict) -> None:
-    """Set related dotted keys in ONE write (remote: one backend write; file: one raw save): a refused key changes none."""
+    """Set related dotted keys in ONE atomic write: a refused key changes none."""
     from .methods_config_set import _refuse_managed_keys
-    _refuse_managed_keys(*updates)  # an administrator-pinned key: refused whole, nothing written
-    if not supports_file_tooling():
-        _write_config_changes(updates)
-        return
-    cfg = _load_cfg_raw()  # write-back round-trip: raw, never the overlaid/expanded view
-    for key_path, value in updates.items():
-        current = cfg
-        *parents, leaf = key_path.split(".")
-        for key in parents:
-            if not isinstance(current.get(key), dict):
-                current[key] = {}
-            current = current[key]
-        current[leaf] = value
-    _save_cfg(cfg)
+    _refuse_managed_keys(*updates)  # raises ManagedKeyError (4030) before touching disk/backend
+    _write_config_changes(updates)
 
 
 _STATUSBAR_MODES = frozenset({"off", "top", "bottom"})

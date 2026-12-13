@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import os
 import queue
 import re
 import threading
@@ -24,11 +25,12 @@ from agent.interrupt_compat import _accepts_keyword
 from agent.replay_cleanup import canonicalize_replay_history
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
-from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import ea_default_reason_text
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
+from terminal_backends.terminal_scope import bind_terminal_task
 from utils import is_truthy_value
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -36,6 +38,17 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+
+async def run_turn_stream_consumer(stream_consumer_holder: list, task_id: str | None) -> None:
+    """Wait up to 10s for run_sync's consumer; bind the task ID in the stream's separate context."""
+    for _ in range(200):
+        if (consumer := stream_consumer_holder[0]) is not None:
+            with bind_terminal_task(task_id):
+                await consumer.run()
+            return
+        await asyncio.sleep(0.05)
+
 
 # Consecutive turns a session's persisted transcript may lag its live cached history before
 # _load_turn_history escalates the lag line from WARNING to ERROR (#114266: 11 days of WARNING).
@@ -213,6 +226,7 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
+    from hermes_cli.auth_constants import CLI_LOGIN_REFUSAL_CODES
     from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
     from persistence.core.errors import AuthorityRefusal
     auth_permanent = FailoverReason.auth_permanent.value
@@ -231,6 +245,13 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # Nothing is selected, so the generic "use /login" reply misleads a named profile whose login
         # is shared but whose provider choice is its own: the resolver's sentence names the fix (#88609).
         return f"⚠️ {no_provider}", auth_permanent, False
+    own_login = next((link for link in _cause_chain(exc)
+                      if isinstance(link, AuthError) and link.code in CLI_LOGIN_REFUSAL_CODES), None)
+    if own_login is not None:
+        # The provider's CLI isn't installed where the gateway runs (or a pinned path points nowhere), or every
+        # pooled login is signed out: "/login" fixes neither, and the resolver's sentence names the install or
+        # sign-in step.
+        return f"⚠️ {own_login}", auth_permanent, False
     if isinstance(exc, AuthorityRefusal) and exc.reason == 'launch_credentials_unavailable':
         # The session's launch key is gone (a restart revoked a CLI --api-key, a route key changed):
         # the shared refusal copy names /new, never a resend.
@@ -337,7 +358,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     def _setup_stream_consumer(self, platform_key):
         ctx = self._ctx
-        if ctx.mute_notification_reply:
+        # A voice-only Grok Voice hand-off: its text must never reach the bound channel, not even
+        # as a streamed draft or commentary (the final send alone is too late to hold it back).
+        if ctx.mute_notification_reply or getattr(ctx, "voice_consult_silent", False):
             return None, None, None, False
         stream_consumer = None
         # The streaming-TTS consumer is created on the outer loop thread before run_sync launches;
@@ -629,7 +652,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.session_surface import arm_surface_turn
         # auxiliary.voice_chat route (a voice note, or an admission committed as a voice turn) and
         # this turn's must-deliver notes; a managed worker arms its agent through the same helper.
-        arm_surface_turn(agent, runner._consume_pending_turn_sidecar_notes(ctx.session_key), voice_turn=ctx.voice_turn)
+        arm_surface_turn(agent, runner._consume_pending_turn_sidecar_notes(ctx.session_key), voice_turn=ctx.voice_turn,
+                         spoken_reply=runner._reply_will_be_spoken(ctx.source, "voice" if ctx.voice_turn else "text"))
         agent.background_review_callback, bg_release = self._make_bg_review_callbacks()
         # Register the release hook on the adapter so base.py's finally block fires it after the
         # main response is delivered.
@@ -871,6 +895,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # Redact credentials before display: the raw command string can carry secrets. Both the button and plain-text paths use this value.
         cmd = _redact_approval_command(approval_data.get("command", ""))
         desc = _redact_approval_command(approval_data.get("description")) or ea_default_reason_text()
+        # The user may be away from the screen while a realtime supervisor consult runs.
+        if getattr(getattr(self, "_runner", None), "_voice_realtime_controllers", None):
+            self._runner._notify_voice_realtime_blocked(ctx, "Hermes needs your approval in Discord.")
         flags = {k: approval_data.get(k, d) for k, d in (("allow_permanent", True), ("allow_session", True), ("smart_denied", False))}
         # Check the *class*, not the instance — MagicMock auto-creates attributes in tests.
         if _renders_exec_approval_buttons(type(adapter)):
@@ -1354,7 +1381,20 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         the secondary guard — and the sole one when mid-run compression shrank the list."""
         from gateway.run_media_append import _collect_auto_append_media_tags
         if "MEDIA:" in final_response:
-            return final_response
+            # The model restated its own MEDIA: tag, so no tag is appended (that would send the file
+            # twice), but when it restated THIS turn's undelivered TTS file the [[audio_as_voice]]
+            # still applies; an unrelated restated file stays a file card.
+            if "[[audio_as_voice]]" in final_response:
+                return final_response
+            tags, has_voice_directive = _collect_auto_append_media_tags(
+                result.get("messages", []), history_offset=len(agent_history),
+                history_media_paths=history_media_paths)
+            # Compare parsed paths, not raw tag text: extract_media() accepts spaced and quoted forms.
+            restated = {os.path.expanduser(path) for path, _ in BasePlatformAdapter.extract_media(final_response)[0]}
+            tts_audio = {os.path.expanduser(tag[len("MEDIA:"):]) for tag in tags
+                         if os.path.splitext(tag)[1].lower() in _AUDIO_EXTS}
+            restated_tts = has_voice_directive and bool(restated & tts_audio)
+            return "[[audio_as_voice]]\n" + final_response if restated_tts else final_response
         # Scan tool results for MEDIA:<path> tags that need to be delivered as native audio/file
         # attachments. The TTS tool embeds MEDIA: tags in its JSON response, but the model's final text
         # reply usually doesn't include them. We collect unique tags from tool results and append any that
@@ -1470,13 +1510,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             model, runtime_kwargs = runner._resolve_session_agent_runtime(
                 source=ctx.source, session_key=ctx.session_key, user_config=ctx.user_config,
             )
-            # Stashed by _resolve_session_agent_runtime when the primary's credentials failed and a
-            # fallback was resolved before any agent exists (#74349); one-shot per turn.
-            pending_fallback_notice = getattr(runner, "_pre_agent_fallback_notice", None)
-            runner._pre_agent_fallback_notice = None
-            from agent.primary_auth_fallback import failure_for_route, route_snapshot, take_pending_primary_auth_failure
+            # Stashed turn-locally by _resolve_session_agent_runtime when the primary's credentials failed and
+            # a fallback was resolved before any agent exists (#74349); one-shot per turn.
+            from agent.primary_auth_fallback import (
+                failure_for_route, fallback_for_route, route_snapshot, take_pending_fallback, take_pending_primary_auth_failure)
+            pending_fallback_notice, primary_route = pending_fallback = take_pending_fallback()
             pending_primary_auth = take_pending_primary_auth_failure()
-            resolved_route = route_snapshot(runtime_kwargs)
+            resolved_model, resolved_route = model, route_snapshot(runtime_kwargs)
             from gateway.session_api_turn import prepare_api_runtime
             model, runtime_kwargs = prepare_api_runtime(model, runtime_kwargs)
             if policy and policy.model and not pending_fallback_notice:
@@ -1485,10 +1525,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.session_authorities import active_authority
                 model = policy.current_model(active_authority(runner))
             # The classic CLI's `/model --once` / `/moa`: this admission only, nothing persisted.
-            from gateway.session_cli_turn import one_turn_route
+            from gateway.session_cli_turn import one_turn_route, turn_selects_route
             model, runtime_kwargs = one_turn_route(self, policy, model, runtime_kwargs)
             # Another route runs (an API caller's or a one-turn override): its refusals are its own.
             pending_primary_auth = failure_for_route(pending_primary_auth, resolved_route, runtime_kwargs)
+            pending_fallback_notice, primary_route = (None, None) if turn_selects_route(self) else fallback_for_route(
+                pending_fallback, (resolved_model, resolved_route), model, runtime_kwargs)
             logger.debug(
                 "run_agent resolved: model=%s provider=%s session=%s",
                 model, runtime_kwargs.get("provider"), ctx.session_key or "",
@@ -1530,7 +1572,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent, reused_cached_agent = self._resolve_turn_agent(
             turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
         )
-        if pending_fallback_notice:
+        agent._pre_agent_fallback = bool(pending_fallback_notice)
+        agent._pre_agent_primary_route = primary_route
+        # The displaced agent already announced this very fallback in-run: say it once.
+        shown = getattr(self, "_displaced_agent", None)
+        shown = getattr(shown, "_provider_fallback_active", False) is True and (getattr(shown, "provider", None),
+            getattr(shown, "model", None)) == (turn_route["runtime"].get("provider"), turn_route["model"])
+        if pending_fallback_notice and not reused_cached_agent and not shown:
             # Reuse the in-agent one-shot notice so the pre-agent provider switch is user-visible too.
             agent._pending_fallback_notice = pending_fallback_notice
         # Set every turn (None clears it): a cached agent must not keep a login failure that resolved.

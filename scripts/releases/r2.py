@@ -287,6 +287,13 @@ def _effective_timeout(default: float) -> float:
     return min(default, budget.per_request_timeout, remaining)
 
 
+def _socket_wait(timeout: float | None) -> float | None:
+    """One socket wait: its own timeout (None: a blocking socket), cut by the active budget."""
+    if timeout is None:
+        return None if _ACTIVE_BUDGET.get() is None else _effective_timeout(float("inf"))
+    return _effective_timeout(timeout)
+
+
 def _budget_exhausted() -> bool:
     budget = _ACTIVE_BUDGET.get()
     return budget is not None and budget.deadline <= time.monotonic()
@@ -310,7 +317,7 @@ class _BudgetedSocketReader(io.RawIOBase):
         if self.closed:
             raise ValueError("I/O operation on closed file")
         if not _ACTIVE_CANCELS.get():
-            self._sock.settimeout(_effective_timeout(self._timeout))
+            self._sock.settimeout(_socket_wait(self._timeout))
             return self._raw.readinto(buffer)
         idle_deadline = None if self._timeout is None else time.monotonic() + self._timeout
         while True:
@@ -872,6 +879,11 @@ def credentials() -> tuple[dict[str, str], str, str]:
 # put
 # ---------------------------------------------------------------------------
 
+_PUT_BUDGET = 600.0
+_PUT_SOCKET_TIMEOUT = 30.0
+_PUT_TRIES = 6
+
+
 def put_object(
     creds: dict[str, str],
     base: str,
@@ -894,7 +906,10 @@ def put_object(
     if is_path:
         payload = os.fspath(payload)
         size = os.path.getsize(payload)
-        body_hash = file_sha256(payload)
+        is_multipart = size > multipart_part_size
+        # Multipart uploads hash each part inside r2_multipart.upload_file; only
+        # single-part PUTs (and 412 conflict verification) need a whole-file digest.
+        body_hash: str | None = None if is_multipart else file_sha256(payload)
 
         def body_iter_factory() -> Iterable[bytes]:
             return stream_file(payload)
@@ -902,6 +917,7 @@ def put_object(
         body: bytes | None = None
     else:
         size = len(payload)
+        is_multipart = False
         body_hash = hashlib.sha256(payload).hexdigest()
         body_iter_factory = None
         body = payload
@@ -916,26 +932,31 @@ def put_object(
     response: Response | None = None
     for _ in range(3):
         try:
-            if is_path and size > multipart_part_size:
+            if is_multipart:
                 from .r2_multipart import upload_file
 
                 upload_file(url, cast(str, payload), size, creds, content_type, extra, multipart_part_size)
                 break
-            response = (
-                fetcher(method="PUT", url=url, body_hash=body_hash, body=body,
-                        content_length=size, extra_headers=extra)
-                if fetcher is not None
-                else signed_request(
-                    "PUT", url, body=body, body_iter_factory=body_iter_factory,
-                    body_hash=body_hash, content_length=size, creds=creds, now=now,
-                    content_type=content_type, extra_headers=extra,
-                )
-            )
+            assert body_hash is not None
+            if fetcher is not None:
+                response = fetcher(method="PUT", url=url, body_hash=body_hash, body=body,
+                                   content_length=size, extra_headers=extra)
+            else:
+                # Short socket waits and more tries: a dropped runner link fails each try in
+                # seconds instead of the kernel's ~75 s connect timeout per try.
+                with time_budget(_PUT_BUDGET, per_request_timeout=_PUT_SOCKET_TIMEOUT):
+                    response = signed_request(
+                        "PUT", url, body=body, body_iter_factory=body_iter_factory,
+                        body_hash=body_hash, content_length=size, creds=creds, now=now,
+                        content_type=content_type, extra_headers=extra, tries=_PUT_TRIES,
+                    )
             break
         except R2RequestError as err:
             last_error = err
             if err.status == 412 and is_path and conditions.get("If-None-Match") == "*":
                 # Immutable conflict: verify the remote bytes ARE ours.
+                if body_hash is None:
+                    body_hash = file_sha256(cast(str, payload))
                 verify_remote_artifact(
                     url, creds, now, size, body_hash, algorithm="sha256", encoding="hex",
                     fetcher=fetcher,
@@ -952,18 +973,19 @@ def put_object(
 
     # HEAD verifies the upload landed at the right size; fall back to a
     # 1-byte ranged GET (Content-Range carries the authoritative total).
-    head = (
-        fetcher(method="HEAD", url=url, body_hash=EMPTY_SHA)
-        if fetcher is not None
-        else signed_request("HEAD", url, creds=creds, now=now)
-    )
+    if fetcher is not None:
+        head = fetcher(method="HEAD", url=url, body_hash=EMPTY_SHA)
+    else:
+        with time_budget(_PUT_BUDGET, per_request_timeout=_PUT_SOCKET_TIMEOUT):
+            # Fresh timestamp: a long resumed multipart can outlive the 15 min signature window.
+            head = signed_request("HEAD", url, creds=creds, now=amz_timestamp(), tries=_PUT_TRIES)
     remote_size = head.header("content-length")
     if remote_size is None:
         ranged = (
             fetcher(method="GET", url=url, body_hash=EMPTY_SHA,
                     extra_headers={"Range": "bytes=0-0"})
             if fetcher is not None
-            else signed_request("GET", url, creds=creds, now=now,
+            else signed_request("GET", url, creds=creds, now=amz_timestamp(),
                                 extra_headers={"Range": "bytes=0-0"})
         )
         content_range = ranged.header("content-range") or ""

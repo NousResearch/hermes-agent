@@ -22,6 +22,7 @@ from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
+from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_busy import approval_input_words
 from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
@@ -662,6 +663,8 @@ class GatewayInboundMixin(
             _denied = await self._slash_access_reply(source, _cmd_def_inner.name, event.get_command_args() or "")
             if _denied is not None:
                 return True, _denied
+            if _cmd_def_inner.name == "stop":
+                self._revoke_slash_confirm_for_stop(event, _quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if _cmd_def_inner.name in ("stop", "new"):
                 self._hm_drop_held_input(event)  # before the fence: a burst flushing later would pass it
                 await self._hm_stop_owner_turn(_quick_key)
@@ -1844,8 +1847,19 @@ class GatewayInboundMixin(
             state.persistent.native_image_paths = []
         return paths
 
+    def _reply_is_private(self, event: Optional[MessageEvent]) -> bool:
+        """True when the adapter answering *event* says its reply has a private lane only this
+        process holds; restart recovery would re-run the turn into the public lane."""
+        return reply_is_private(self._delivery_adapter_for(getattr(event, "source", None)), event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
+    def _running_turn_reply_is_private(self, session_key: str) -> bool:
+        state = self._peek_session_state(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return state is not None and self._reply_is_private(state.turn.running_event())
+
     async def _mark_durable_active_turn(self, event: MessageEvent, session_key: str) -> bool:
         """Persist the exact resolved routing key for this running turn."""
+        if self._reply_is_private(event):
+            return False
         try:
             token = await self.async_session_store.mark_turn_active(session_key)
         except Exception as exc:

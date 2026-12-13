@@ -134,10 +134,14 @@ def get_active_config_parse_failure() -> Optional[str]:
     """Return the recorded parse error while the ACTIVE config.yaml is still byte-identical
     (``file_cache_version`` with its content digest) to the file that failed to parse; else None."""
     from hermes_cli.config import get_config_path
+    from hermes_cli.config_backend import versioned_cache_value
+
     try:
-        record = _CONFIG_PARSE_FAILURES[str(path := get_config_path())]
-        sig = _failure_version(path)
-        return record[len(sig)] if sig == record[:len(sig)] else None
+        path = get_config_path()
+        path_key = str(path)
+        if path_key not in _CONFIG_PARSE_FAILURES:
+            return None
+        return versioned_cache_value(_CONFIG_PARSE_FAILURES, path_key, _failure_version(path))
     except Exception:
         return None
 
@@ -150,10 +154,18 @@ class FailedConfigRead(dict):
     A dict subclass so the refusal survives the load→mutate→save round trip at every call site.
     ``fallback`` is ``"defaults"`` when nothing of the user's file survived (no last-known-good)."""
 
-    def __init__(self, data: Any = (), *, error: BaseException, fallback: str | None = None):
+    def __init__(
+        self,
+        data: Any = (),
+        *,
+        error: BaseException,
+        fallback: str | None = None,
+        cache_key: Optional[tuple[Any, ...]] = None,
+    ):
         super().__init__(data)
         self.read_error = error
         self.fallback = fallback
+        self.cache_key = cache_key
 
 
 class EmptyConfigRead(dict):

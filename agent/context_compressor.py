@@ -58,8 +58,9 @@ from agent.redact import redact_derived_text, redact_sensitive_text
 from session_rules import turns as _turns
 from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
+from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from tools.todo_tool import TODO_INJECTION_HEADER
-from tools.patch_parser import patch_shape
+from tools.builtin.files.v4a import patch_shape
 from tools.results import strip_archive_list
 from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker, user_originated_turn_view
 from session_rules.turns import (
@@ -335,8 +336,6 @@ MODEL_ONLY_DISPLAY_METADATA_KEY = "model_only"
 # Carried-forward tail rows archive as rewind-style (active=0, compacted=0) so
 # they don't duplicate live copies in recall; never persisted (unknown column).
 _COMPACTION_TAIL_MARKER = "_compaction_tail"
-PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY = "_proactive_prune_rearm_tokens"
-PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY = "_proactive_prune_cold_credit"
 PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR = {PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY: None, PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY: None}
 
 _NO_USER_TASK_SENTINEL = "None. This session contains no user-authored turns."
@@ -2067,6 +2066,7 @@ class ContextCompressor(
     def on_session_reset(self) -> None:
         """Reset all per-session state for /new or /reset (also resets micro-compaction)."""
         super().on_session_reset()
+        self._forget_prepared_summary()
         self._reset_session_compaction_state()
         self._reset_micro_compact_cursor_state()
         self._micro_compact_passes = self._micro_compact_tokens_saved_total = self._micro_compact_turns_since_pass = 0
@@ -2176,6 +2176,7 @@ class ContextCompressor(
         ``_last_aux_model_failure_*`` can surface stale error warnings; ``_last_summary_dropped_count`` /
         ``_last_summary_fallback_used`` can produce misleading user warnings.
         """
+        self._save_prepared_summary()
         self._reset_session_compaction_state()
 
     def _reset_real_usage_pairing(self) -> None:
@@ -2185,8 +2186,6 @@ class ContextCompressor(
 
     def _reset_session_compaction_state(self) -> None:
         """Shared per-session reset for /new, /reset and session end."""
-        if self.prepared_compaction is not None:
-            self.prepared_compaction.discard("session boundary")
         # A handoff may carry role="user" only for alternation, so role alone can't prove a human turn existed.
         self._previous_summary = self._summary_has_user_turn = self._last_summary_error = None
         self._last_aux_model_failure_error = self._last_aux_model_failure_model = None
@@ -2231,8 +2230,8 @@ class ContextCompressor(
     def bind_session_state(self, session_db: Any = None, session_id: str = "", *, persistence: Any = None) -> None:
         """Bind the current session row so durable cooldowns can round-trip. ``persistence`` is the storage
         interface handle beside ``session_db``; binding the same store again without one keeps its handle."""
-        if self.prepared_compaction is not None and (session_id or "") != self._session_id:
-            self.prepared_compaction.discard("session rebind")
+        if (session_id or "") != self._session_id:
+            self._save_prepared_summary()
         if persistence is None and session_db is not None and session_db is getattr(self, "_session_db", None):
             persistence = getattr(self, "_persistence", None)
         self._session_db, self._persistence = session_db, persistence
@@ -4947,7 +4946,7 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     def compress(
         self, messages: list[dict[str, Any]], current_tokens: Optional[int] = None, focus_topic: Optional[str] = None,
-        force: bool = False, memory_context: str = "", bypass_cooldown: bool = False,
+        force: bool = False, memory_context: str = "", bypass_cooldown: bool = False, fresh_summary: bool = False,
     ) -> list[dict[str, Any]]:
         """Summarize the middle turns: prune tool-result bodies (tool-call args untouched), protect head and a
         token-budget tail from the pruned copy, summarize, then clean orphaned tool pairs. ``force`` clears the failure cooldown and bypasses
@@ -4955,14 +4954,14 @@ Write only the summary body. Do not include any preamble or prefix."""
 
         Args: focus_topic: Optional focus string for guided compression. When provided, the summariser will
         prioritise preserving information related to this topic and be more aggressive about compressing
-        everything else. Inspired by Claude Code's ``/compact``. force: If True, clear any active
-        summary-failure cooldown before running so a manual ``/compress`` can retry immediately after an
-        auto-compression abort, and bypass the pre-LLM feasibility skip so an explicit user request always
-        exercises the full summary path. Auto-compress callers pass False. memory_context: Optional
+        everything else. Inspired by Claude Code's ``/compact``. force: If True (manual ``/compress``), clear any
+        summary-failure cooldown so it can retry right after an auto-compression abort, and bypass the pre-LLM
+        feasibility skip. A ready prepared summary that fits is still spliced. memory_context: Optional
         provider-supplied context to preserve in the summary prompt. Whitespace-only values are ignored.
         bypass_cooldown: If True, run the summary LLM even while the summary-failure cooldown is armed,
         WITHOUT clearing it (#100661). Set by provider-proven overflow recovery, which is already bounded by
-        the caller's attempt budget.
+        the caller's attempt budget. fresh_summary: write a new summary even when a prepared one fits (``/compress
+        here N`` chose its own boundary); a plain forced ``/compress`` splices a ready prepared summary.
         """
         # A detached stale attempt must not even reset per-call state the fallback owns. Staleness that
         # arises mid-compress is caught by the write-point gates below; this covers stale-at-entry.
@@ -5002,7 +5001,7 @@ Write only the summary body. Do not include any preamble or prefix."""
             )
             return canonical_messages
         prepared = self._take_prepared_summary(
-            messages, compress_start, fresh=bool(force or focus_topic or bypass_cooldown),
+            messages, compress_start, fresh=bool(fresh_summary or focus_topic or bypass_cooldown),
             provider_context=bool(memory_context.strip()),
         )
         compress_end = prepared.compress_end if prepared is not None else compress_end

@@ -34,15 +34,13 @@ const registry = {
 
 const owner = { connectionId: 'box', profile: 'mara' }
 
-describe('Execution on this computer for an SSH alias', () => {
+describe('Remote execution for an SSH alias', () => {
   const setMode = vi.fn(async (agent: unknown, mode: string) => ({
     agents: { [userDeviceAgentKey(agent as typeof owner)]: mode },
     descriptor
   }))
 
   beforeEach(() => {
-    // Radix Select scrolls its options into view; jsdom has no layout.
-    HTMLElement.prototype.scrollIntoView ??= () => undefined
     setMode.mockClear()
     $fleetRoster.set({ agents: [], sources: [] } as never)
     $userDevice.set({ agents: {}, descriptor })
@@ -65,11 +63,10 @@ describe('Execution on this computer for an SSH alias', () => {
     await act(async () => {
       render(<AgentUserDeviceSetting owner={owner} />)
     })
+    expect(screen.getByRole('switch', { name: 'Remote execution' }).getAttribute('aria-checked')).toBe('true')
+
     await act(async () => {
-      fireEvent.click(screen.getByRole('combobox', { name: 'Execution on this computer' }))
-    })
-    await act(async () => {
-      fireEvent.click(await screen.findByRole('option', { name: 'Off' }))
+      fireEvent.click(screen.getByRole('switch', { name: 'Remote execution' }))
     })
 
     expect(setMode).toHaveBeenCalledWith({ connectionId: 'box', profile: 'default' }, 'off')
@@ -80,6 +77,6 @@ describe('Execution on this computer for an SSH alias', () => {
       render(<AgentUserDeviceSetting owner={owner} />)
     })
 
-    expect(screen.getByRole('combobox', { name: 'Execution on this computer' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('switch', { name: 'Remote execution' })).toHaveProperty('disabled', true)
   })
 })

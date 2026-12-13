@@ -4,8 +4,8 @@ The desktop shell mints the token via HERMES_DASHBOARD_SESSION_TOKEN; a
 "file:<path>" value instead names a file to read it from (the Nix modules
 render backend.sessionTokenFile this way, so a path -- not a secret -- sits
 in the service environment). With no variable, a fresh token is minted per
-server start. It dies with the process and is injected into the SPA HTML so
-only the web UI can use it.
+server start. It dies with the process and never appears in a served page: a
+browser receives it through a one-use launch link.
 """
 
 import os

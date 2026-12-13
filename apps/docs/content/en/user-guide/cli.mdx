@@ -186,6 +186,13 @@ exits with code `3`. Your accepted input stays queued. Resume the printed sessio
 interactively, inspect the unknown turn, and use `/discard <admission_id>` to
 acknowledge it before continuing. Do not resend the queued input.
 
+A one-shot run (`hermes chat -q` without a terminal, `-Q`, `hermes -z`) that has to start the gateway
+itself starts a sessions-only one, like the dashboard does: it runs your query but does not connect the
+agent's messaging platforms or run scheduled jobs, and it exits on its own once idle. A gateway that is
+already running is used as it is, an installed gateway service is started as the full gateway, and
+starting the full gateway later (the service, `hermes gateway run`, Hermes Desktop, `hermes webapp`)
+replaces the sessions-only one.
+
 <img className="docs-terminal-figure" src="/docs/img/docs/cli-layout.svg" alt="Stylized preview of the Hermes CLI layout showing the banner, conversation area, and fixed input prompt." />
 <p className="docs-figure-caption">The Hermes CLI banner, conversation stream, and fixed input prompt rendered as a stable docs figure instead of fragile text art.</p>
 
@@ -218,6 +225,8 @@ Added multiply; pytest isn't installed here, so I ran the tests directly: 2 pass
 - The welcome banner is the same in both layouts.
 
 Set `display.cli_layout: classic` to keep the boxed reasoning and answer panels and the status bar above the input.
+
+In both layouts the answer's prose wraps between words at the window width, so a word is never cut in half at the edge. Code blocks, indented code, tables and links are printed whole, so copying them with the mouse gives the original line; copying a wrapped paragraph includes its line breaks, and `/copy` copies the answer as written. (With `display.final_response_markdown: render`, and for the classic layout's boxed answer when streaming is off, the markdown renderer wraps the answer itself and may split a long link.) Answers already on screen keep the wrapping they were printed with; if you make the window narrower, the terminal re-cuts those older rows. Set `display.answer_wrap: terminal` to print every answer line whole and let the terminal wrap it instead (whole-line mouse copy, but breaks can land inside a word).
 
 The welcome banner shows your model, terminal backend, working directory, available tools, and installed skills at a glance.
 

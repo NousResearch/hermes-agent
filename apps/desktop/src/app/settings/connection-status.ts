@@ -29,13 +29,13 @@ const MACHINE_STATUS: Record<MachineState, ConnectionStatus> = {
  * Hermes Cloud machine asleep or waiting on a Nous sign-in is CONNECTED here as in the sidebar and
  * its popover. Any other connection the probe has not reached yet, or that only dials when asked
  * (`connect-on-demand`, an undialed SSH box), has no known state, so it gets none rather than a
- * guessed OFFLINE.
+ * guessed OFFLINE; once this window holds a socket to it, that socket's state is known.
  */
 export function connectionStatus(connectionId: string, facts: ConnectionFacts): ConnectionStatus | null {
   const selected = connectionId === facts.activeConnectionId
   const source = facts.roster?.sources.find(entry => entry.connectionId === connectionId)
 
-  if (!selected && !facts.row?.cloud && (!source || source.error === 'connect-on-demand')) {
+  if (!selected && !facts.row?.cloud && !facts.row?.socket && (!source || source.error === 'connect-on-demand')) {
     return null
   }
 

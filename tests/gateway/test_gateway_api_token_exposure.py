@@ -1,10 +1,9 @@
 """The always-on gateway HTTP listener must not hand its bearer token to any loopback peer.
 
 Local clients authenticate with single-use tickets minted on the owner-only control socket
-(SO_PEERCRED). ``GET /`` on the dashboard SPA injects ``window.__HERMES_SESSION_TOKEN__``
-whenever the auth gate is off, and the gateway listener runs gate-off on loopback, so any
-other OS user on the host could read the token and use every ``/api/*`` route
-(``/api/env/reveal``) and ``/api/ws?token=`` without ever touching the socket.
+(SO_PEERCRED). The gateway listener runs gate-off on loopback: a token in ``GET /`` would let
+any other OS user on the host use every ``/api/*`` route (``/api/env/reveal``) and
+``/api/ws?token=`` without ever touching the socket.
 """
 import types
 
@@ -28,7 +27,7 @@ async def test_gateway_listener_never_publishes_the_session_token(tmp_path, monk
     # routes over a built dist so GET / renders the bootstrap script the token rides in.
     spa = FastAPI()
     web_server.mount_spa(spa)
-    assert web_server._SESSION_TOKEN in TestClient(spa).get("/").text  # standalone dashboard: unchanged
+    assert web_server._SESSION_TOKEN not in TestClient(spa).get("/").text  # standalone dashboard: none either
     runner = types.SimpleNamespace(session_runtime_descriptor=None, session_authority=None)
 
     handle = await start_gateway_api(runner)
@@ -40,4 +39,4 @@ async def test_gateway_listener_never_publishes_the_session_token(tmp_path, monk
         assert web_server._SESSION_TOKEN not in page.text
     finally:
         await stop_gateway_api(handle)
-    assert web_server._SESSION_TOKEN in TestClient(spa).get("/").text
+    assert web_server._SESSION_TOKEN not in TestClient(spa).get("/").text

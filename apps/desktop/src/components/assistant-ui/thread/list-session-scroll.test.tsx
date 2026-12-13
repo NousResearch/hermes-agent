@@ -340,9 +340,39 @@ describe('list session-scroll restore', () => {
     expect(root.getAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBeNull()
 
     rerender(surface('b'))
+    const switchedViewport = viewportEl(container)
+    // The restore layout effect runs in the switch's own commit: the transcript
+    // is already parked at the bottom before the frame can paint, under the
+    // masking marker. No intermediate top-of-thread frame exists to see.
+    expect(switchedViewport.scrollTop).toBe(SCROLL_H - CLIENT_H)
     expect(root.getAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBe('true')
 
     await settleScroll(10)
+    expect(root.getAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBeNull()
+    expect(switchedViewport.scrollTop).toBe(SCROLL_H - CLIENT_H)
+  })
+
+  it('clears the switch mask promptly when the incoming chat is already streaming', async () => {
+    // A running bottom target never reports a stable height: streamed tokens
+    // grow scrollHeight every frame, so the restore's 16-frame cap used to hold
+    // the paint mask for ~270–500 ms over a visibly streaming chat (HADESK-620).
+    const surface = (key: string) => (
+      <div data-chat-surface="">
+        <ScrollHarness isRunning messages={sessionMessages(key, 3)} sessionKey={key} />
+      </div>
+    )
+
+    const { container, rerender } = render(surface('a'))
+    const root = container.querySelector<HTMLElement>('[data-chat-surface]')!
+
+    await settleScroll(10)
+    rerender(surface('b'))
+
+    for (let frame = 0; frame < 2; frame += 1) {
+      scrollHeightValue += 120
+      await settleScroll(1)
+    }
+
     expect(root.getAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBeNull()
   })
 

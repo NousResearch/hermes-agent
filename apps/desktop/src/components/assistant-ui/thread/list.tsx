@@ -52,11 +52,12 @@ import { isSecondaryWindow } from '@/store/windows'
 import { MessageRenderBoundary } from '../message-render-boundary'
 import { PendingApprovalStack } from '../tool/approval'
 
-import { BranchForkMarker, spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
+import { spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
 import { threadJumpAnimation } from './jump-scroll'
 import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
 import { holdSessionSwitching } from './session-switching'
+import { TranscriptOpening } from './transcript-opening'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
 import { useMessagesBelow } from './use-messages-below'
 import { usePrependMeasurementKeys } from './use-prepend-measurement-keys'
@@ -506,7 +507,8 @@ const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized
             <ResponseMessages components={components} ids={group.ids} />
           </div>
         ) : (
-          <ThreadPrimitive.Unstable_MessageById components={components} messageId={group.id} />
+          // Keep the outer row, but never reuse a lookup bound to a retired live id (#167358).
+          <ThreadPrimitive.Unstable_MessageById components={components} key={group.id} messageId={group.id} />
         )}
       </MessageRenderBoundary>
     </div>
@@ -1407,6 +1409,16 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       lastHeight = height
       applyTarget(node, { clientHeight, scrollHeight: height })
 
+      // A running bottom target never reaches a stable height: every streamed
+      // token grows scrollHeight. Waiting for stability kept the paint mask
+      // (data-session-switching) over a visibly streaming chat for the whole
+      // frame cap (~270–500 ms) — HADESK-620. The initial apply already glued
+      // the viewport to the bottom; release after that first frame and let
+      // bottom-follow handle the growth.
+      if (frame === 0 && target.kind === 'bottom' && isRunningRef.current) {
+        releaseSwitching()
+      }
+
       // One confirming frame is enough once backfill waits for settle. Two
       // extra equal-height frames were another full layout of the transcript.
       if (clamped || stableFrames >= 1 || ++frame > 15) {
@@ -1508,6 +1520,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         : () => {
             restoreActive = false
             resizeObserver.disconnect()
+            // Streaming / timeline reveal took the transcript over. The mask
+            // existed to hide this restore; it must not outlive it.
+            releaseSwitching()
           }
 
     const onWheel = (event: WheelEvent) => {
@@ -1954,7 +1969,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
             onClick={showEarlier}
             visible={!renderEmpty && (hiddenCount > 0 || olderAvailable)}
           />
-          <BranchForkMarker fork={branch.fork} visible={renderEmpty} />
+          <TranscriptOpening callLines={!(hiddenCount > 0 || olderAvailable)} fork={branch.fork} renderEmpty={renderEmpty} />
           {renderEmpty ? (
             <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">{emptyPlaceholder}</div>
           ) : (

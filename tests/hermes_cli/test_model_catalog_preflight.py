@@ -119,6 +119,7 @@ def test_a_stale_open_answered_200_replaces_the_list_and_revalidates_with_the_ne
 
 def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openrouter_models(catalog, clock, monkeypatch):
     from hermes_cli.inventory import build_model_options_payload, load_picker_context
+    from hermes_cli.model_catalog import manifest_written_at
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
     monkeypatch.setattr("agent.account_usage_cache.refresh_account_usage_async", lambda *a, **kw: None)
@@ -139,6 +140,15 @@ def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openroute
     openrouter_row()
 
     assert openrouter_row() == ["vendor/a", "vendor/b"]
+
+    written = manifest_written_at()
+    catalog["etag"] = '"redeployed"'
+    clock(PAST_TTL)
+    _open_picker()
+    assert manifest_written_at() == written
+    clock(PAST_TTL)
+    _open_picker()
+    assert catalog["requests"][-1] == ("/model-catalog.json", '"redeployed"', 304)
 
 
 def test_the_cli_preflight_shows_a_quick_answer_and_draws_within_its_wait_when_the_host_is_slow(catalog, clock):

@@ -60,14 +60,14 @@ Field notes:
 |---|---|
 | No picker open | No network hit. Nothing refreshes the catalog on a timer |
 | Picker opened, disk cache fresh (younger than `ttl_minutes`, default 20) | No network hit |
-| Picker opened, disk cache stale | The saved list shows at once and one conditional request (`If-None-Match`) asks whether it changed. A `304` keeps the list and restarts the TTL; a `200` replaces it |
+| Picker opened, disk cache stale | The saved list shows at once and one conditional request (`If-None-Match`) asks whether it changed. A `304` or a `200` with the same content restarts the TTL without replacing the list. Only a changed list wakes open pickers |
 | A replaced list lands while a picker is open | The TUI and Desktop pickers update in place and keep the highlighted model. OpenRouter's row follows a moment later, once its list is re-filtered against OpenRouter's live catalog in the background. The classic CLI `/model` waits up to 1.5 s for the answer before it draws. Messaging pickers (Telegram, Discord, Slack) show the new list on the next open |
 | `/model --refresh`, `hermes model --refresh`, **Refresh models** | Revalidates the manifest now and re-probes every provider |
 | Network failure with cache | Silent fallback to cache, one log line; that URL is not retried for 5 minutes |
 | Network failure, no cache | Silent fallback to in-repo snapshot |
 | Manifest fails schema validation | Treated as unreachable |
 
-Cache location: `~/.hermes/cache/model_catalog.json` (it also stores the ETag it was served with), with the time of the last `304` in `model_catalog.confirmed.json` beside it.
+Hermes saves the list in `~/.hermes/cache/model_catalog.json`. The adjacent `model_catalog.confirmed.json` records the source URL, ETag, confirmation time and a hash of the list. Hermes only uses that record if the hash matches the saved list.
 
 ### Per-provider model lists in the GUI picker
 

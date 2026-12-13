@@ -2,7 +2,7 @@
 
 ``get_catalog()`` returns the parsed manifest: in-process cache (TTL) → disk cache at
 ``~/.hermes/cache/model_catalog.json`` → master URL fetch. A stale copy is served at once and
-revalidated off-thread with ``If-None-Match`` (the URL's ETag is saved inside the cached file);
+revalidated off-thread with ``If-None-Match`` (the ETag is bound to the cached body by hash);
 any fetch failure keeps the stale copy (or ``{}``), and the URL is not retried for
 ``FETCH_RETRY_DELAY_SECONDS``. ``get_curated_openrouter_models()`` / ``get_curated_nous_models()`` are thin accessors
 whose callers fall back to the in-repo lists on ``None``.
@@ -10,13 +10,14 @@ whose callers fall back to the in-repo lists on ``None``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -165,16 +166,12 @@ FetchOutcome = Changed | Unchanged | Failed
 UNCHANGED = Unchanged()
 FAILED = Failed()
 
-# The manifest file carries the URL and ETag it was served with under this key, so the body and its
-# ETag are replaced by one atomic write and can never come from different fetches.
-_VALIDATOR_KEY = "_validator"
-
 
 @dataclass(frozen=True)
 class _Validator:
-    """The URL that served the cached manifest and that URL's ETag for it."""
     url: str
     etag: str
+    at: float
 
 
 @dataclass(frozen=True)
@@ -184,26 +181,28 @@ class _DiskCopy:
     validator: _Validator | None
 
 
-def _parse_validator(raw: Any) -> _Validator | None:
-    if not isinstance(raw, dict) or not isinstance(raw.get("url"), str) or not isinstance(raw.get("etag"), str):
-        return None
-    return _Validator(url=raw["url"], etag=raw["etag"])
+def _body_hash(body: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
 
-def _confirmed_at(validator: _Validator) -> float:
-    """When a server last answered 304 for ``validator``, or 0. A 304 renews this record and leaves
-    the manifest file untouched, so the file's mtime moves only when its content is replaced (the
-    change watcher signs that mtime)."""
+def _read_validator(body: dict[str, Any]) -> _Validator | None:
+    # The two files can be replaced independently, including by a different Hermes process.
     try:
         raw = json.loads(_confirmed_path().read_text(encoding="utf-8-sig"))
-        return float(raw["at"]) if _parse_validator(raw) == validator else 0.0
+        if not isinstance(raw, dict) or raw.get("sha256") != _body_hash(body):
+            return None
+        if not isinstance(raw.get("url"), str) or not isinstance(raw.get("etag"), str):
+            return None
+        return _Validator(raw["url"], raw["etag"], float(raw["at"]))
     except (OSError, ValueError, KeyError, TypeError):
-        return 0.0
+        return None
 
 
-def _write_confirmed(validator: _Validator) -> None:
+def _write_confirmed(body: dict[str, Any], url: str, etag: str) -> None:
     try:
-        atomic_json_write(_confirmed_path(), {**asdict(validator), "at": time.time()})
+        atomic_json_write(_confirmed_path(), {
+            "url": url, "etag": etag, "at": time.time(), "sha256": _body_hash(body),
+        })
     except OSError as exc:
         logger.info("model catalog confirmation write failed: %s", exc)
 
@@ -285,40 +284,37 @@ def _read_disk_cache() -> _DiskCopy | None:
             data = json.load(fh)
     except (OSError, ValueError):
         return None
-    validator = _parse_validator(data.pop(_VALIDATOR_KEY, None)) if isinstance(data, dict) else None
-    return _DiskCopy(data, mtime, validator) if _validate_manifest(data) else None
+    return _DiskCopy(data, mtime, _read_validator(data)) if _validate_manifest(data) else None
 
 
-def _write_disk_cache(data: dict[str, Any], validator: _Validator | None = None) -> None:
+def _write_disk_cache(data: dict[str, Any]) -> None:
     try:
-        atomic_json_write(_cache_path(), {**data, _VALIDATOR_KEY: asdict(validator)} if validator else data)
+        atomic_json_write(_cache_path(), data)
     except OSError as exc:
         logger.info("model catalog cache write failed: %s", exc)
 
 
-def _revalidate(url: str, timeout: float, validator: _Validator | None,
+def _revalidate(url: str, timeout: float, copy: _DiskCopy | None,
                 fallback_urls: tuple[str, ...] = DEFAULT_CATALOG_FALLBACK_URLS) -> FetchOutcome:
-    """One fetch of the manifest, conditional when ``validator`` (only passed while a servable copy is on
-    disk, so a 304 never leaves the caller without data) has an ETag for the URL asked. A 200 replaces the
-    cache, a 304 renews its clock, a failure starts the URL's backoff."""
-    outcome = _fetch_manifest_with_fallback(url, timeout, fallback_urls, validator)
+    """A deploy can rotate the ETag without changing the list. Only a new body should wake pickers."""
+    outcome = _fetch_manifest_with_fallback(url, timeout, fallback_urls, copy.validator if copy else None)
     match outcome:
         case Changed(body=body, etag=etag, url=source):
-            _write_disk_cache(body, _Validator(url=source, etag=etag) if etag else None)
-        case Unchanged() if validator is not None:
-            _write_confirmed(validator)
+            if copy is None or body != copy.body:
+                _write_disk_cache(body)
+            _write_confirmed(body, source, etag)
+        case Unchanged() if copy and copy.validator:
+            _write_confirmed(copy.body, copy.validator.url, copy.validator.etag)
     _note_fetch_result("manifest", url, not isinstance(outcome, Failed))
     return outcome
 
 
 def _is_fresh(url: str, ttl_seconds: float, copy: _DiskCopy) -> bool:
     """Only a source in the active fallback chain can confirm this copy. Untagged seeds use mtime."""
-    if copy.validator is not None and copy.validator.url not in (url, *DEFAULT_CATALOG_FALLBACK_URLS):
-        return False
-    now = time.time()
-    if now - copy.mtime < ttl_seconds:
-        return True
-    return copy.validator is not None and now - _confirmed_at(copy.validator) < ttl_seconds
+    if copy.validator is None:
+        return time.time() - copy.mtime < ttl_seconds
+    return (copy.validator.url in (url, *DEFAULT_CATALOG_FALLBACK_URLS)
+            and time.time() - copy.validator.at < ttl_seconds)
 
 
 # One profile's refresh must not suppress another profile or a newly configured URL.
@@ -339,7 +335,7 @@ def _spawn_catalog_swr_refresh(url: str) -> threading.Thread | None:
         def _refresh() -> None:
             try:
                 copy = _read_disk_cache()
-                _revalidate(url, DEFAULT_FETCH_TIMEOUT, copy.validator if copy is not None else None)
+                _revalidate(url, DEFAULT_FETCH_TIMEOUT, copy)
             except Exception:
                 logger.debug("catalog SWR refresh failed", exc_info=True)
             finally:
@@ -393,7 +389,7 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
 
     if not force_refresh and copy is None and _backing_off("manifest", cfg["url"]):
         return {}
-    outcome = _revalidate(cfg["url"], DEFAULT_FETCH_TIMEOUT, copy.validator if copy is not None else None)
+    outcome = _revalidate(cfg["url"], DEFAULT_FETCH_TIMEOUT, copy)
     if (new_copy := _read_disk_cache()) is not None:
         return _remember(new_copy.body, new_copy.mtime)
     if isinstance(outcome, Changed):  # the cache write failed; serve what was fetched

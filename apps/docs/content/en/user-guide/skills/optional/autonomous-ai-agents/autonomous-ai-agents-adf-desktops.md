@@ -176,6 +176,11 @@ about 5 minutes until the screen shows they are done.
    `fleet_status` to confirm the room is back. Keep one only if the user asked
    or a human still has to finish on it (say which). Never delete desktops you
    did not create.
+3. adf keeps a warm `adf-template` VM running after `init` / the first
+   `create` (2 GiB reserved, ~200 MB resident) so later desktops start in
+   ~0.5 s. When the user is done with adf for the day, stop it with
+   `smolvm machine stop --name adf-template` (`~/.smolvm/smolvm` if not on
+   PATH); the next `create` restarts it in ~4 s.
 
 ## Pitfalls
 

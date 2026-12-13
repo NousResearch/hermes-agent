@@ -71,8 +71,8 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: >-
           just check --only ${{ inputs.python
-            && 'footguns,detached-spawns,install-root,backend-imports,config-writers,config-readers,dotenv-readers,profile-create-entry,tool-discovery,packaged-imports,os-marker-fakes,desktop-design-tokens,shims'
-            || 'desktop-design-tokens' }}
+            && 'footguns,detached-spawns,install-root,backend-imports,config-writers,config-readers,dotenv-readers,profile-create-entry,tool-discovery,packaged-imports,plugin-sdk,os-marker-fakes,desktop-design-tokens,shims'
+            || 'desktop-design-tokens' }} ${{ inputs.event_name == 'pull_request' && '--base HEAD^1' || '' }}
 
       # ── Advisory footgun-family reports (pull requests, python lane) ──────────────────────
 

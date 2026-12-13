@@ -10,6 +10,7 @@ touches tooling could neuter the gate vetting it. Contributor email maps are dat
 executes; README/policy/CI PRs with no entry change skip this check.
 
 Writes ``files`` (newline-separated entry paths, empty when none) to ``$GITHUB_OUTPUT``.
+Set ``INCLUDE_ADDED_FILES=1`` to also emit the ``added_files`` subset for SDK admission.
 Exit 0 = listed, 1 = not a merge commit or a non-data path in an entry PR, other = git failed.
 """
 
@@ -35,11 +36,12 @@ def _git_lines(*args: str) -> list[str]:
     return out.rstrip("\n").split("\n") if out.strip("\n") else []
 
 
-def changed_entries() -> list[str]:
+def changed_entries(*, added_only: bool = False) -> list[str]:
     # Added + modified + renamed + typechanged entry files only; deletions and removed.yaml have
     # nothing to clone. A rename or file->symlink change that slipped past this list would skip
     # the supply-chain gate.
-    changed = _git_lines("diff", "--name-only", "--diff-filter=AMRT", "HEAD^1", "HEAD",
+    selection = "--diff-filter=A" if added_only else "--diff-filter=AMRT"
+    changed = _git_lines("diff", "--name-only", selection, "HEAD^1", "HEAD",
                          "--", "plugin-catalog/*.yaml", "plugin-catalog/*.yml")
     return [path for path in changed if not _REMOVED_LIST.search(path)]
 
@@ -58,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         changed = changed_entries()
+        added = changed_entries(added_only=True) if os.environ.get("INCLUDE_ADDED_FILES") == "1" else None
         outside = non_data_paths() if changed else []
     except subprocess.CalledProcessError as exc:
         return exc.returncode
@@ -74,6 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     print(listed or "<none>", flush=True)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as output:
         output.write(f"files<<__EOF__\n{listed}\n__EOF__\n")
+        if added is not None:
+            new_entries = "\n".join(added)
+            output.write(f"added_files<<__EOF__\n{new_entries}\n__EOF__\n")
     return 0
 
 

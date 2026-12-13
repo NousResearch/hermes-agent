@@ -1,0 +1,78 @@
+"""New catalog entries opt in to strict SDK admission; a repin does not."""
+
+import subprocess
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from scripts.ci import catalog_changed_entries as changed
+from scripts.ci import catalog_validate_pinned_entries as gate
+
+
+def test_changed_and_added_outputs(tmp_path, monkeypatch):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, timeout=30)
+
+    monkeypatch.chdir(tmp_path)
+    git("init", "-qb", "main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.org")
+    catalog = tmp_path / "plugin-catalog"
+    catalog.mkdir()
+    (catalog / "old.yaml").write_text("sha: first", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    git("checkout", "-qb", "change")
+    for name in ("new.yml", "old.yaml", "removed.yaml"):
+        (catalog / name).write_text("sha: second", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "catalog changes")
+    git("checkout", "-q", "main")
+    git("merge", "--no-ff", "-qm", "merge", "change")
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("INCLUDE_ADDED_FILES", "1")
+    assert changed.main([]) == 0
+    text = output.read_text(encoding="utf-8")
+    assert "files<<__EOF__\nplugin-catalog/new.yml\nplugin-catalog/old.yaml\n__EOF__" in text
+    assert "added_files<<__EOF__\nplugin-catalog/new.yml\n__EOF__" in text
+
+
+def test_only_additions_require_sdk_and_capped_pins_keep_json_probe(tmp_path, monkeypatch):
+    entries = [str(tmp_path / name) for name in ("new.yml", "repin.yaml", "capped.yaml")]
+    for entry in entries:
+        Path(entry).touch()
+    monkeypatch.setenv("CHANGED_FILES", "\n".join(entries))
+    monkeypatch.setenv("ADDED_FILES", "\n".join(entries[::2]))
+    monkeypatch.setattr(gate, "core_version", lambda: "1.0.0")
+    monkeypatch.setattr(gate, "_read_fields", lambda path: {
+        "ATTESTED": "", "REQUIRES_HERMES": "<1.0.0" if path == entries[2] else "",
+    })
+    monkeypatch.setattr(gate, "_checkout_pin", lambda repo, sha, dest: (Path(dest) / "plugin.yaml").touch())
+    monkeypatch.setattr(gate, "_check_payloads", lambda path: None)
+    monkeypatch.setattr(gate, "_check_self_updater", lambda *args: None)
+
+    def cli(argv, **kwargs):
+        out = b"--require-sdk" if "--help" in argv else b'{"checks": []}'
+        return subprocess.CompletedProcess(argv, 0, stdout=out)
+
+    run = Mock(side_effect=cli)
+    monkeypatch.setattr(gate, "_run", run)
+    assert gate.main(["--require-sdk-for-added"]) == 0
+    commands = [call.args[0] for call in run.call_args_list if "--help" not in call.args[0]]
+    assert [cmd[cmd.index("--catalog-entry") + 1] for cmd in commands] == entries
+    assert ["--require-sdk" in cmd for cmd in commands] == [True, False, False]
+    assert "--json" in commands[2]
+
+
+def test_older_cli_still_enforces_sdk_without_loading_plugin(tmp_path, monkeypatch):
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=b"usage: hermes plugins validate"))
+    monkeypatch.setattr(gate, "_run", run)
+    (tmp_path / "__init__.py").write_text("import agent", encoding="utf-8")
+    with pytest.raises(gate.EntryRejected, match="hermes_sdk"):
+        gate._validate_plugin(str(tmp_path), "new.yml", require_sdk=True)
+    assert run.call_count == 1 and "--help" in run.call_args.args[0]
+    (tmp_path / "__init__.py").write_text("import hermes_sdk", encoding="utf-8")
+    gate._validate_plugin(str(tmp_path), "new.yml", require_sdk=True)
+    assert "--catalog-entry" in run.call_args.args[0] and "--require-sdk" not in run.call_args.args[0]

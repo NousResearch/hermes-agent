@@ -286,6 +286,26 @@ def _report_line(text: object) -> str:
     return "  " + str(text).replace("\r", " ").replace("\n", " ").replace("::", ": :")
 
 
+def _validate_plugin(plugin_dir: str, entry: str, *, require_sdk: bool) -> None:
+    validate = ["hermes", "plugins", "validate"]
+    options = ["--install-deps", "--catalog-entry", entry]
+    if require_sdk:
+        # Keep admission strict even with a launcher that predates --require-sdk.
+        help_text = _run([*validate, "--help"], timeout=_VALIDATE_SECONDS, stdout=subprocess.PIPE)
+        if b"--require-sdk" in (help_text.stdout or b""):
+            options.append("--require-sdk")
+        else:
+            _import_from_workspace()
+            from hermes_cli.plugin_validate_sdk import scan_plugin
+
+            if issues := scan_plugin(Path(plugin_dir)).violations:
+                for issue in issues:
+                    print(_report_line(issue))
+                raise EntryRejected("new Python plugins must use the public hermes_sdk API")
+    if _run([*validate, *options, plugin_dir], timeout=_VALIDATE_SECONDS).returncode != 0:
+        raise EntryRejected("hermes plugins validate failed")
+
+
 def _validate_without_load(plugin_dir: str, entry: str) -> None:
     """``hermes plugins validate`` for a pin capped below this core: only the load may fail."""
     run = _run(["hermes", "plugins", "validate", "--json", "--install-deps", "--catalog-entry", entry, plugin_dir],
@@ -381,7 +401,7 @@ def _check_default_venv_rebuild(
 
 
 def validate_entry(entry: str, workroot: str, *, core_version: str,
-                   fail_on_default_rebuild: bool = False) -> str:
+                   fail_on_default_rebuild: bool = False, require_sdk: bool = False) -> str:
     """Run every gate on one entry; raises EntryRejected on the first failure.
 
     Returns why the capability probe was not required to pass (the entry's ``requires_hermes``
@@ -412,9 +432,8 @@ def validate_entry(entry: str, workroot: str, *, core_version: str,
     skipped = core_excluded(fields["REQUIRES_HERMES"], core_version)
     if skipped:
         _validate_without_load(plugin_dir, entry)
-    elif _run(["hermes", "plugins", "validate", "--install-deps", "--catalog-entry", entry, plugin_dir],
-              timeout=_VALIDATE_SECONDS).returncode != 0:
-        raise EntryRejected("hermes plugins validate failed")
+    else:
+        _validate_plugin(plugin_dir, entry, require_sdk=require_sdk)
     _check_self_updater(plugin_dir, repo, sha)
     _check_attested(fields["ATTESTED"], plugin_dir, repo, sha)
     _check_payloads(plugin_dir)
@@ -437,7 +456,12 @@ def main(argv: list[str] | None = None) -> int:
         default=_FAIL_ON_DEFAULT_PLUGIN_REBUILD,
         help="fail the gate instead of warning when a default: true plugin triggers a PM venv rebuild",
     )
+    parser.add_argument(
+        "--require-sdk-for-added", action="store_true",
+        help="require the public Python SDK only for new catalog entries listed in ADDED_FILES",
+    )
     args = parser.parse_args(argv)
+    added = set(os.environ.get("ADDED_FILES", "").split("\n")) if args.require_sdk_for_added else set()
     # Line-buffered so log lines interleave with the children's output in order.
     sys.stdout.reconfigure(line_buffering=True, errors="surrogateescape")  # type: ignore[attr-defined]
     failed = False
@@ -447,7 +471,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"::group::validate {entry}")
         try:
             skipped = validate_entry(entry, workroot, core_version=version,
-                                     fail_on_default_rebuild=args.fail_on_default_rebuild)
+                                     fail_on_default_rebuild=args.fail_on_default_rebuild,
+                                     require_sdk=entry in added)
             if skipped:
                 print(f"::notice file={_escape_gha_property(entry)}::capability probe not required on this "
                       f"core: {_escape_gha_data(skipped)}")

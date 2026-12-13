@@ -28,6 +28,7 @@ from hermes_cli.plugin_validate_core_override import check_core_override
 from hermes_cli.plugin_validate_desktop import check_desktop_surface
 from hermes_cli.plugin_validate_private_imports import check_private_imports
 from hermes_cli.plugin_validate_locales import check_language_packs
+from hermes_cli.plugin_validate_sdk import check_sdk_compliance
 from hermes_cli.plugins_manifest import _CONFIG_SCHEMA_TYPES
 from hermes_cli._startup_fast import project_root_str
 
@@ -630,11 +631,13 @@ def _check_builtin_collisions(
 def validate_plugin_dir(
     plugin_dir: Path, probe: Optional[tuple[list[str], dict[str, str]]] = None,
     catalog_entry: Optional[PluginCatalogEntry] = None,
+    *, require_sdk: bool = False,
 ) -> ValidationReport:
     """Run every admission check against *plugin_dir* and return the report. *probe* is
     ``(python argv prefix, env)`` for the capability probe (see ``_run_capability_probe``).
     *catalog_entry* is the entry being admitted: its ``reviewed_scan_findings`` apply to the
-    security scan when *plugin_dir* is checked out at its ``sha``."""
+    security scan when *plugin_dir* is checked out at its ``sha``. *require_sdk* turns the
+    advisory SDK migration check into an admission requirement for new Python plugins."""
     report = ValidationReport()
     plugin_dir = Path(plugin_dir)
 
@@ -644,6 +647,7 @@ def validate_plugin_dir(
         )
         return report
 
+    check_sdk_compliance(report, plugin_dir, require_sdk=require_sdk)
     manifest_file = plugin_dir / "plugin.yaml"
     if not manifest_file.is_file():
         manifest_file = plugin_dir / "plugin.yml"

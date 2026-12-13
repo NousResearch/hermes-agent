@@ -48,6 +48,7 @@ from hermes_cli.plugin_validate_private_imports import (
     _type_checking_nodes,
     private_import_findings,
 )
+from hermes_cli.plugin_validate_sdk import scan_plugin
 
 
 def _nothing_to_scan(what: str) -> NoReturn:
@@ -70,7 +71,10 @@ def module_to_core(root: Path = ROOT) -> list[str]:
     An in-tree module's full-path import of itself (``plugins.web.exa.provider``) or of another module
     is not a core import, so it is left out."""
     modules = module_dirs(root)
-    hits = [(d, *hit.split(" ", 1)) for d in modules for hit in private_import_findings(d)]
+    # SDK modules are public by default, unlike core's explicit plugin_api.json allowlist.
+    hits = [(d, *hit.split(" ", 1)) for d in modules for hit in private_import_findings(d)
+            if hit.split(" ", 1)[1].partition(".")[0] != "hermes_sdk"]
+    hits.extend((d, *hit.split(" ", 1)) for d in modules for hit in scan_plugin(d).private_sdk)
     return [f"{d.relative_to(root).as_posix()}/{loc} {original_module(target)}" for d, loc, target in hits
             if not _in_module(target, root, modules)]
 

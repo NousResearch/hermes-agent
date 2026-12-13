@@ -416,3 +416,27 @@ def test_manual_native_compaction_rejects_incomplete_and_guards_setup_and_slotte
     out = wrapped(_sample_messages())
     assert slotted.called is True
     assert len(out) == 4
+
+
+def test_manual_native_compaction_rejects_truncated_stream_and_missing_status():
+    # Stream ending after output_item.done without response.completed must fall back (None).
+    truncated_events = [
+        SimpleNamespace(
+            type="response.output_item.done",
+            item=SimpleNamespace(type="compaction", id="cmp_trunc", encrypted_content="trunc_blob"),
+        ),
+    ]
+    agent_trunc = _make_agent(responses_create=lambda **_kw: iter(truncated_events))
+    assert try_native_manual_compaction(
+        agent_trunc, _sample_messages(), system_message="Sys", force=True, focus_topic=None,
+    ) is None
+
+    # Response missing status must fall back (None).
+    agent_no_status = _make_agent(
+        responses_create=lambda **_kw: SimpleNamespace(
+            output=[SimpleNamespace(type="compaction", encrypted_content="no_status_blob")],
+        ),
+    )
+    assert try_native_manual_compaction(
+        agent_no_status, _sample_messages(), system_message="Sys", force=True, focus_topic=None,
+    ) is None

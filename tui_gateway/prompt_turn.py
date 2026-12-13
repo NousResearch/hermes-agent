@@ -43,18 +43,30 @@ def _rebuild_for_user_device(sid: str, session: dict) -> None:
         new.reasoning_config = running["reasoning_config"]
 
 
-def _bot_mode_delivery_text(response: Any, *, successful: bool) -> Any:
-    """Return the text Bot Mode may render or relay after a completed turn.
+def _silence_delivery_text(response: Any, *, successful: bool) -> Any:
+    """Return the text a silence-honouring turn may render or relay after it completes.
 
     The gateway owns the canonical marker set.  Keep the row and completion
-    event intact, but make a successful bare marker invisible at every Bot
-    Mode delivery boundary.  Failed turns intentionally fail open so their
+    event intact, but make a successful bare marker invisible at every
+    delivery boundary.  Failed turns intentionally fail open so their
     diagnostic text is never swallowed.
     """
     from gateway.response_filters import is_intentional_silence_response, strip_trailing_silence_marker
     if not successful:
         return response
     return "" if is_intentional_silence_response(response) else strip_trailing_silence_marker(response)
+
+
+def _turn_honours_silence(session: dict, display_kind: str | None) -> bool:
+    """Whether a silence marker in this turn's reply is a delivery verdict rather than reply text.
+
+    Bot Chat honours it on every turn.  Any other session honours it only on a machinery wake
+    (a process or delegation completion, an internal notice), the gateway's ``silence_allowed``
+    rule: the model was handed a notice, not a question, so a bare marker means "nothing to add".
+    A human-typed turn keeps the marker as its visible reply, so a real answer is never swallowed.
+    """
+    from gateway.response_filters import is_machinery_display_kind
+    return is_machinery_display_kind(display_kind) or _is_bot_mode_session(session)
 
 
 def _is_bot_mode_session(session: dict) -> bool:
@@ -793,12 +805,12 @@ def _invoke_agent(
     ``text`` is the turn's raw submit, matched against the row staged by prompt.submit."""
     agent = st.agent
     st.compression_count = getattr(getattr(agent, "context_compressor", None), "compression_count", None)
-    # Bot Chat mirrors gateway.stream_consumer: deltas are withheld while the reply could still
-    # be a bare silence marker ("NO"->"NO_REPLY") or its last line a closing one
+    # A silence-honouring turn mirrors gateway.stream_consumer: deltas are withheld while the reply
+    # could still be a bare silence marker ("NO"->"NO_REPLY") or its last line a closing one
     # ("Paris.\n\nNO"), so a marker is never shown or spoken (the client keeps streamed text
     # when message.complete is "").
     from gateway.response_filters import SilenceMarkerStreamHold
-    hold = SilenceMarkerStreamHold() if _is_bot_mode_session(session) else None
+    hold = SilenceMarkerStreamHold() if _turn_honours_silence(session, display_kind) else None
 
     def _stream(delta):
         if getattr(agent, "_mute_notification_reply", False):
@@ -822,8 +834,14 @@ def _invoke_agent(
     # Interim assistant text (commentary beside tool calls, pre-nudge final answer) is sealed
     # by the desktop as its own segment instead of being lost to message.complete.
     def _interim_assistant_cb(text: str, *, already_streamed: bool = False) -> None:
+        nonlocal hold
         if getattr(agent, "_mute_notification_reply", False):
             return
+        if hold is not None:
+            # The sealed segment's held tail lands before its seal, not in the next segment.
+            rest, hold = hold.finish(), SilenceMarkerStreamHold()
+            if rest:
+                _emit_delta(rest)
         _emit("message.interim", sid, {"text": text, "already_streamed": already_streamed})
     agent.interim_assistant_callback = (
         _interim_assistant_cb if _load_interim_assistant_messages() else None)
@@ -977,9 +995,12 @@ def _pause_mark(session: dict, status: str) -> dict:
     return {"paused": True} if status == "interrupted" and pause is True else {}
 
 
-def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None, cols: int):
+def _complete_turn_payload(
+    session: dict, st: _TurnRun, status_note: str | None, cols: int, *, display_kind: str | None = None,
+):
     """``(payload, raw, status)`` for message.complete; retains/clears the inflight turn and
-    settles the hosted-room terminal receipt."""
+    settles the hosted-room terminal receipt.  ``display_kind`` is the turn's persisted user-row
+    kind, which decides whether a silence marker is delivered (``_turn_honours_silence``)."""
     result, agent = st.result, st.agent
     # Advisory {layer, code, retryable} descriptor; computed before the retain so resume
     # replay carries the same one, and before the text so the fallback copy can use it.
@@ -1004,8 +1025,8 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
     # The receipt verifies the stored row's body, which keeps the model's text as written;
     # only the delivered copy drops a silence marker.
     receipt = _persisted_turn_receipt(st, raw, status)
-    if _is_bot_mode_session(session):
-        raw = _bot_mode_delivery_text(raw, successful=status == "complete")
+    if _turn_honours_silence(session, display_kind):
+        raw = _silence_delivery_text(raw, successful=status == "complete")
     payload = {"text": raw, "usage": _get_usage(agent), "status": status, **_pause_mark(session, status)}
     if receipt:
         payload["persisted_turn"] = receipt
@@ -1252,7 +1273,8 @@ def _run_prompt_submit(
                 display_metadata, turn_author, text)
             status_note = _absorb_turn_result(
                 sid, session, st, text, display_kind, display_metadata)
-            payload, raw, status = _complete_turn_payload(session, st, status_note, cols)
+            payload, raw, status = _complete_turn_payload(
+                session, st, status_note, cols, display_kind=display_kind)
             if status == "complete":
                 # Before message.complete: the desktop re-reads the sign-in offer on that event.
                 from tui_gateway.free_tier_task_done import note_task_done

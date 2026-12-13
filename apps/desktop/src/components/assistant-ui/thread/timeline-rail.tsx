@@ -63,6 +63,46 @@ const TimelineTick = memo(function TimelineTick({
 
 const TIP_STYLE = { textAlign: 'right' } as const
 
+/**
+ * Whether the pointer is over the rail. `:hover` is the browser's hit test and does not call
+ * `getBoundingClientRect`. A chat switch can scroll this scroller without a pointerleave, so a
+ * stored clientY is not proof the pointer is still over the rail.
+ */
+const pointerOverRail = (element: HTMLElement): boolean => {
+  try {
+    return element.matches(':hover')
+  } catch {
+    return false
+  }
+}
+
+// Tick pitch is the root font size times a constant. A chat switch remounts the
+// rail; reading that font size forces style on the whole document. The rail's
+// width is `3rem` (even when height is clamped at 50% for long chats), so
+// width changes track root font-size changes without an extra layout read.
+let cachedRailPitch = 0
+let cachedRailBoxWidth = 0
+
+const railPitch = (element: HTMLElement, boxWidth: number): number => {
+  if (cachedRailPitch > 0 && boxWidth > 0 && Math.abs(boxWidth - cachedRailBoxWidth) < 1) {
+    return cachedRailPitch
+  }
+
+  const rem = parseFloat(getComputedStyle(element.ownerDocument.documentElement).fontSize)
+
+  if (!Number.isFinite(rem) || rem <= 0) {
+    return cachedRailPitch
+  }
+
+  if (boxWidth > 0) {
+    cachedRailBoxWidth = boxWidth
+  }
+
+  cachedRailPitch = rem * 0.4375
+
+  return cachedRailPitch
+}
+
 /** Only the visible slice owns DOM or tooltip instances. Pointer paint is local. */
 export function TimelineRail({ activeIndex, entries, loadingId, onJump }: TimelineRailProps) {
   const root = useRef<HTMLDivElement>(null)
@@ -70,10 +110,24 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
   const active = useRef(activeIndex)
   const hover = useRef<number | null>(null)
   const pointerY = useRef<number | null>(null)
+  // Viewport top of the scroller. Its own scrollTop does not move this, so a switch must not
+  // re-read it on every scroll event.
+  const railTop = useRef<number | null>(null)
+  // Last known scroller box. The keep-in-view effect used to read clientHeight
+  // and scrollTop on every active tick, which laid out the transcript.
+  const viewportHeight = useRef(0)
+  const knownScrollTop = useRef(0)
+  const suppressScrollRead = useRef(false)
   const frame = useRef(0)
   const focused = useRef(false)
   const pendingFocus = useRef<number | null>(null)
-  const [pitch, setPitch] = useState(7)
+  const [pitch, setPitch] = useState(cachedRailPitch > 0 ? cachedRailPitch : 7)
+  const pitchRef = useRef(pitch)
+  pitchRef.current = pitch
+  const countRef = useRef(entries.length)
+  countRef.current = entries.length
+  // Pitch the virtualizer's estimates were built with. Starts equal to the first render.
+  const measuredPitch = useRef(pitch)
 
   const virtualizer = useVirtualizer({
     count: entries.length,
@@ -87,6 +141,33 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
   const items = virtualizer.getVirtualItems()
   const visibleKey = `${items[0]?.index}:${items.at(-1)?.index}`
 
+  const keepActiveInView = useCallback((index: number, currentPitch: number) => {
+    const scroller = root.current
+
+    if (!scroller || hover.current !== null || focused.current) {
+      return
+    }
+
+    const height = viewportHeight.current
+    const scroll = knownScrollTop.current
+
+    if (height <= 0) {
+      return
+    }
+
+    const top = index * currentPitch
+    const overflow = top + currentPitch - height
+    const maxScroll = Math.max(0, countRef.current * currentPitch - height)
+    const raw = top < scroll ? top : overflow > scroll ? overflow : scroll
+    const next = Math.max(0, Math.min(raw, maxScroll))
+
+    if (next !== scroll) {
+      suppressScrollRead.current = true
+      knownScrollTop.current = next
+      scroller.scrollTop = next
+    }
+  }, [])
+
   useLayoutEffect(() => {
     const element = root.current
 
@@ -94,22 +175,65 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
       return
     }
 
-    const measure = () => {
-      const rem = parseFloat(getComputedStyle(element.ownerDocument.documentElement).fontSize)
+    const applyPitch = (boxWidth: number) => {
+      const next = railPitch(element, boxWidth)
 
-      if (Number.isFinite(rem) && rem > 0) {
-        setPitch(rem * 0.4375)
+      if (next > 0) {
+        pitchRef.current = next
+        setPitch(next)
       }
     }
 
-    const observer = new ResizeObserver(measure)
+    const observer = new ResizeObserver(entries => {
+      railTop.current = null
+      const rect = entries[0]?.contentRect
+      const boxHeight = rect?.height ?? 0
+      const boxWidth = rect?.width ?? 0
+
+      if (boxHeight > 0) {
+        const hadHeight = viewportHeight.current > 0
+        viewportHeight.current = boxHeight
+
+        if (!hadHeight) {
+          keepActiveInView(active.current, pitchRef.current)
+        }
+      }
+
+      applyPitch(boxWidth)
+    })
+
     observer.observe(element)
-    measure()
+
+    if (cachedRailPitch > 0) {
+      setPitch(cachedRailPitch)
+    } else {
+      const initialHeight = element.clientHeight
+
+      if (initialHeight > 0) {
+        viewportHeight.current = initialHeight
+      }
+
+      applyPitch(element.clientWidth)
+    }
 
     return () => observer.disconnect()
-  }, [])
+  }, [keepActiveInView])
 
-  useEffect(() => virtualizer.measure(), [pitch, virtualizer])
+  // A chat tab switch remounts the rail at the same pitch the estimates already used. measure()
+  // drops that cache and notifies, which is a layout pass the switch does not need. A real pitch
+  // change still rebuilds, or ticks stay on the old step; a pointer resting on the rail may too.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- pitch cache for the virtualizer, not an atom mirror
+  useEffect(() => {
+    const element = root.current
+    const over = element ? pointerOverRail(element) : false
+
+    if (measuredPitch.current === pitch && !over) {
+      return
+    }
+
+    measuredPitch.current = pitch
+    virtualizer.measure()
+  }, [pitch, virtualizer])
 
   const paint = useCallback(() => {
     frame.current = 0
@@ -155,21 +279,8 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
   // virtualizer's own scrollToIndex re-measures the scroller for several frames after each call,
   // and the active tick can move on every frame of a fast scroll.
   useEffect(() => {
-    const scroller = root.current
-
-    if (!scroller || hover.current !== null || focused.current) {
-      return
-    }
-
-    const top = activeIndex * pitch
-    const overflow = top + pitch - scroller.clientHeight
-
-    if (top < scroller.scrollTop) {
-      scroller.scrollTop = top
-    } else if (overflow > scroller.scrollTop) {
-      scroller.scrollTop = overflow
-    }
-  }, [activeIndex, pitch])
+    keepActiveInView(activeIndex, pitch)
+  }, [activeIndex, keepActiveInView, pitch])
 
   const focusIndex = useCallback(
     (index: number) => {
@@ -180,17 +291,40 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
     [schedule]
   )
 
-  const updatePointer = useCallback(() => {
-    const scroller = root.current
+  const updatePointer = useCallback(
+    (refreshTop: boolean) => {
+      const scroller = root.current
 
-    if (!scroller || pointerY.current === null) {
-      return
-    }
+      if (!scroller || pointerY.current === null) {
+        return
+      }
 
-    const y = pointerY.current - scroller.getBoundingClientRect().top + scroller.scrollTop
-    hover.current = Math.max(0, Math.min(entries.length - 1, y / pitch - 0.5))
-    schedule()
-  }, [entries.length, pitch, schedule])
+      if (!refreshTop && !pointerOverRail(scroller)) {
+        pointerY.current = null
+        railTop.current = null
+
+        if (!focused.current) {
+          hover.current = null
+        }
+
+        schedule()
+
+        return
+      }
+
+      let top = railTop.current
+
+      if (refreshTop || top === null) {
+        top = scroller.getBoundingClientRect().top
+        railTop.current = top
+      }
+
+      const y = pointerY.current - top + scroller.scrollTop
+      hover.current = Math.max(0, Math.min(entries.length - 1, y / pitch - 0.5))
+      schedule()
+    },
+    [entries.length, pitch, schedule]
+  )
 
   return (
     <div
@@ -223,14 +357,24 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
       }}
       onPointerLeave={() => {
         pointerY.current = null
+        railTop.current = null
         hover.current = null
         schedule()
       }}
       onPointerMove={event => {
         pointerY.current = event.clientY
-        updatePointer()
+        updatePointer(true)
       }}
-      onScroll={updatePointer}
+      onScroll={event => {
+        if (suppressScrollRead.current) {
+          suppressScrollRead.current = false
+
+          return
+        }
+
+        knownScrollTop.current = event.currentTarget.scrollTop
+        updatePointer(false)
+      }}
       ref={root}
     >
       <div className="thread-timeline-track" style={{ height: virtualizer.getTotalSize() }}>

@@ -90,6 +90,16 @@ _store = get_runtime_store()
 _KEEPALIVE_RPC_TIMEOUT = 30.0
 
 
+def _ping_error_rules_out_fallback(exc: BaseException, ping_statuses: dict) -> bool:
+    """True when a failed keepalive ``ping`` must not fall back to ``list_tools``: rejected credentials
+    or a dead/expired transport need the reconnect/auth path, not a probe swap. ``ping_statuses`` holds the
+    HTTP status the response hook saw for this ping (Streamable HTTP folds a 401/403 into an opaque
+    ``Server returned an error response``, so the exception alone cannot show it)."""
+    return (any(status in (401, 403) for status in ping_statuses.values())
+            or any(_errors._is_auth_error(node) for node in _errors._iter_exception_nodes(exc))
+            or _errors._is_session_expired_error(exc))
+
+
 @dataclass
 class _RetryBudget:
     initial_retries: int = 0
@@ -326,8 +336,14 @@ class MCPServerTask:
             await asyncio.wait_for(session.list_tools(), timeout=_KEEPALIVE_RPC_TIMEOUT)
 
         if not self._ping_unsupported:
+            # Fresh per-probe sink: the response hook records this ping's HTTP status under its JSON-RPC id.
+            ping_statuses: dict = {}
             try:
-                await asyncio.wait_for(session.send_ping(), timeout=_KEEPALIVE_RPC_TIMEOUT)
+                token = _errors._TOOL_CALL_STATUSES.set(ping_statuses)
+                try:
+                    await asyncio.wait_for(session.send_ping(), timeout=_KEEPALIVE_RPC_TIMEOUT)
+                finally:
+                    _errors._TOOL_CALL_STATUSES.reset(token)
                 return
             except Exception as exc:
                 if _is_method_not_found_error(exc):
@@ -338,16 +354,19 @@ class MCPServerTask:
                         "MCP server '%s': does not implement 'ping' (-32601); using 'list_tools' for keepalive.",
                         self.name,
                     )
-                elif isinstance(exc, (TimeoutError, asyncio.TimeoutError)) and self._advertises_tools():
+                elif self._advertises_tools() and not _ping_error_rules_out_fallback(exc, ping_statuses):
+                    # Some hosted servers time out or answer ``ping`` with a generic error while every
+                    # other RPC works; latch onto ``list_tools`` only once it proves the session alive.
                     try:
                         await list_tools()
                     except Exception:
-                        logger.debug("MCP server '%s': fallback list_tools failed after ping timeout", self.name, exc_info=True)
+                        logger.debug("MCP server '%s': fallback list_tools failed after ping error", self.name, exc_info=True)
                         raise exc from None
                     self._ping_unsupported = True
                     logger.info(
-                        "MCP server '%s': ping timed out but list_tools succeeded; using 'list_tools' for keepalive.",
+                        "MCP server '%s': ping failed (%s) but list_tools succeeded; using 'list_tools' for keepalive.",
                         self.name,
+                        type(exc).__name__,
                     )
                     return
                 else:

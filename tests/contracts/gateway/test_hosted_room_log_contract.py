@@ -11,6 +11,7 @@ from persistence import Conflict, NotFound
 from persistence.gateway.hosted_rooms import (
     AttachmentError,
     AuthorityConflictError,
+    AuthoritySupersededError,
     EventAttachmentConflictError,
     EventConflictError,
     EventCursorConflictError,
@@ -568,3 +569,37 @@ def test_a_kept_seat_without_a_target_may_only_gain_its_own_local_target(backend
         _replace(store, "other-local", [legacy[0], {**legacy[1], "target": {"kind": "local", "profile": "p9"}}])
     adopted = [{**member, "target": {"kind": "local", "profile": member["profile"]}} for member in legacy]
     assert [member["target"] for member in _replace(store, "adopt", adopted)["members"]] == [m["target"] for m in adopted]
+
+
+def _claim(store, *, expected: str = "gw", epoch: int = 1, new: str = "gw-b", event_id: str = "claim-b", now: float = 120.0):
+    return store.hosted_rooms.claim_authority(
+        placement="profile", room_id="room", expected_gateway_id=expected, expected_epoch=epoch,
+        new_gateway_id=new, event_id=event_id, now=now)
+
+
+def test_claim_authority_fences_the_epoch_and_replays_until_superseded(backend, scope_a):
+    store = backend.open(scope_a)
+    _create(store)
+    _append(store, "e1")
+    claimed = _claim(store)
+    assert claimed == {
+        "room_id": "room", "name": "Room", "members": MEMBERS, "authority_gateway_id": "gw-b", "authority_epoch": 2, "revision": 2,
+        "created_at": 100.0, "updated_at": 120.0, "idempotent": False, "latest_seq": 2,
+        "claim_event": {
+            "room_id": "room", "seq": 2, "event_id": "claim-b", "kind": "authority.claimed",
+            "actor": {"kind": "system", "id": "authority-control"},
+            "authority_epoch": 2,
+            "payload": {"previous_gateway_id": "gw", "authority_gateway_id": "gw-b", "authority_epoch": 2},
+            "created_at": 120.0, "idempotent": False}}
+    # CONTRACT: the claim fences the previous authority out of the log.
+    with pytest.raises(AuthorityConflictError):
+        _append(store, "e2")
+    # CONTRACT: an identical retry replays the stored claim while its epoch stands; other content under its id conflicts.
+    assert _claim(store, now=500.0) == {**claimed, "idempotent": True, "claim_event": {**claimed["claim_event"], "idempotent": True}}
+    with pytest.raises(EventConflictError, match="different content"):
+        _claim(store, new="gw-c")
+    with pytest.raises(AuthorityConflictError, match="hosted room authority changed"):
+        _claim(store, new="gw-c", event_id="claim-c")
+    _claim(store, expected="gw-b", epoch=2, new="gw-c", event_id="claim-c")
+    with pytest.raises(AuthoritySupersededError, match="later superseded"):
+        _claim(store)

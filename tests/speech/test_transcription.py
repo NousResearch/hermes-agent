@@ -44,7 +44,7 @@ class TestGetProvider:
         with patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", False), \
              patch("speech.transcription.transcriber._HAS_OPENAI", True), \
              patch("speech.transcription.transcriber._has_local_command", return_value=False), \
-             patch("tools.tool_backend_helpers.read_selection", return_value="local"):
+             patch("speech.transcription.transcriber.read_selection", return_value="local"):
             from speech.transcription.transcriber import _get_provider
             assert _get_provider({"provider": "local"}) == "none"
 

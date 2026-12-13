@@ -43,6 +43,7 @@ import { agentProfilesQuery, useAgentDialogs } from './agent-dialogs'
 import { type AgentRouteOwner, agentSettingsKey, type AgentSettingsOwner } from './data'
 import { useDefaultAgent } from './default-agent'
 import { useOverviewActionsCopy } from './overview-actions-copy'
+import { PortalPetAvatarPicker } from './portal-pet-avatar-picker'
 import { useAgentSettingsEditorCopy } from './settings-copy'
 import { agentSettingsSearch } from './settings-routes'
 
@@ -413,13 +414,15 @@ function PortalColorSwatches({ owner, label }: PortalAppearanceProps) {
   )
 }
 
-/** Redesign artwork orb selector inside Agent Settings → General → Identity (HADESK-232). */
+/** Redesign artwork orb selector inside Agent Settings → General → Identity (HADESK-232), with the
+ *  classic Pet tab's pets as a photo source (HADESK-273). */
 export function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
+  const { t } = useI18n()
   const { connectionId, profile } = owner
   const storedAvatars = useStore($portalAgentAvatars)
   useStore($portalAgentPhotos)
   const colors = useStore($profileColors)
-  const [pickerOpen, setPickerOpen] = useState(false)
+  const [picker, setPicker] = useState<'artwork' | 'pet' | null>(null)
   const [uploading, setUploading] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const resolved = resolvePortalAgentAvatar(profile, storedAvatars, colors, undefined, connectionId)
@@ -429,6 +432,8 @@ export function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
 
   const applyAppearance = (patch: PortalAgentAppearancePatch) =>
     persistPortalAgentAppearance({ connectionId, profile }, patch)
+
+  const togglePicker = (next: 'artwork' | 'pet') => setPicker(open => (open === next ? null : next))
 
   const uploadPhoto = async (file: File | undefined) => {
     if (!file || uploading) {
@@ -458,13 +463,22 @@ export function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
           <div className="agent-avatar-setting-actions">
             <AgentOrb connectionId={connectionId} profile={profile} size={36} />
             <Button
-              aria-expanded={pickerOpen}
-              onClick={() => setPickerOpen(open => !open)}
+              aria-expanded={picker === 'artwork'}
+              onClick={() => togglePicker('artwork')}
               size="sm"
               type="button"
               variant="secondary"
             >
-              {pickerOpen ? 'Done' : 'Choose artwork'}
+              {picker === 'artwork' ? 'Done' : 'Choose artwork'}
+            </Button>
+            <Button
+              aria-expanded={picker === 'pet'}
+              onClick={() => togglePicker('pet')}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {picker === 'pet' ? 'Done' : t.settings.appearance.pet.chooseTitle}
             </Button>
             <Button
               disabled={uploading}
@@ -499,7 +513,7 @@ export function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
         description="Pick one of 256 cyanotype artworks and mask mode for this agent."
         title="Artwork"
       />
-      {pickerOpen ? (
+      {picker === 'artwork' ? (
         <div className="agent-avatar-picker-panel">
           <AgentOrbPicker
             color={resolved.mask.hue}
@@ -509,6 +523,18 @@ export function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
             onColor={hue => void applyAppearance({ color: hue })}
             onIndex={index => void applyAppearance({ image: null, index, inverted: resolved.inverted })}
             onInverted={inverted => void applyAppearance({ image: null, index: resolved.index, inverted })}
+          />
+        </div>
+      ) : null}
+      {picker === 'pet' ? (
+        <div className="agent-avatar-picker-panel">
+          <PortalPetAvatarPicker
+            disabled={uploading}
+            onPick={image => {
+              setPicker(null)
+              void applyAppearance({ image })
+            }}
+            owner={owner}
           />
         </div>
       ) : null}

@@ -367,6 +367,47 @@ it('re-enables the room controls after an action even while pushes keep the room
   expect(during).toBeGreaterThan(0)
 })
 
+it('stops a running room on Escape from its composer, as a normal chat stops its turn, and leaves Escape to the @mention list, an IME composition and other fields (#166715)', async () => {
+  const room = { log: [message(1)], changeEvents: true }
+  serveRoom(room)
+  const serve = request.getMockImplementation()!
+  const stops: unknown[] = []
+  request.mockImplementation(async (...args: Parameters<typeof serve>) => {
+    if (args[1] === 'groups.state') {
+      return { ...(await serve(...args)) as object, driver_status: { working: true, member_activity: [] } }
+    }
+
+    if (args[1] === 'groups.stop') {
+      stops.push(args[2])
+
+      return { cancelled: 1 }
+    }
+
+    return serve(...args)
+  })
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m1')
+  await screen.findByRole('button', { name: 'Stop the group' })
+  const composer = screen.getByRole('textbox')
+
+  // A handler that already used the key (the @mention list closing) keeps it.
+  composer.addEventListener('keydown', event => event.preventDefault(), { once: true })
+  fireEvent.keyDown(composer, { key: 'Escape' })
+  // An IME composition owns Escape (it cancels the candidate), by either browser signal.
+  fireEvent.keyDown(composer, { key: 'Escape', isComposing: true })
+  fireEvent.keyDown(composer, { key: 'Escape', keyCode: 229 })
+  // Another text field in the room (an inline rename box) keeps it too.
+  const field = window.document.createElement('input')
+  window.document.querySelector('[data-room-surface]')!.append(field)
+  fireEvent.keyDown(field, { key: 'Escape' })
+  field.remove()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  expect(stops).toHaveLength(0)
+
+  fireEvent.keyDown(composer, { key: 'Escape' })
+  await waitFor(() => expect(stops).toHaveLength(1))
+})
+
 // A socket tags its events with its registry connection; a legacy primary (no resolved connectionId) tags none.
 it.each([['a tagged socket', { connectionId: 'local' }], ['a legacy primary socket', {}]])(
   're-reads at once when its route reconnects on %s, since the pushes sent while the socket was down are lost', async (_socket, ready) => {

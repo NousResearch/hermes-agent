@@ -28,6 +28,7 @@ import { ModelMenuPanel } from '@/app/shell/model-menu-panel'
 import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { CenteredThreadSpinner } from '@/components/assistant-ui/thread/status'
+import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { BotChatTabLead, botChatTabMenuItems, useCanonicalBotChatSession } from '@/components/chat-agent-tab'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
@@ -479,6 +480,9 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   const delegateRevision = useStore($sessionTileDelegateRevision)
   const resumingRef = useRef(false)
   const view = useMemo(() => buildTileView(storedSessionId), [storedSessionId])
+  // Same quiet window as the primary thread: a warm tile resume usually lands
+  // before the timer, so it never flashes the loader (HADESK-620).
+  const showSessionSpinner = useDelayedLoading(!runtimeId)
 
   const storedSessionStillExists = useCallback(
     () => $sessions.get().some(s => sessionMatchesStoredId(s, storedSessionId)),
@@ -622,12 +626,9 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
 
   if (!runtimeId) {
     // The SAME session loader the primary thread shows (Thread's
-    // loading === 'session' branch) — one loading language everywhere.
-    return (
-      <div className="relative h-full">
-        <CenteredThreadSpinner />
-      </div>
-    )
+    // loading === 'session' branch) — one loading language everywhere, after
+    // the same quiet window.
+    return <div className="relative h-full">{showSessionSpinner && <CenteredThreadSpinner />}</div>
   }
 
   return <TileChat runtimeId={runtimeId} storedSessionId={storedSessionId} view={view} />

@@ -48,6 +48,18 @@ Ownership: the ``plugins/**`` trees belong to verify-plugin-preservation.py —
 that contract (nothing deleted or modified, additions tolerated) is already
 enforced separately, so this tool does not double-own them.
 
+Both modes first wait (up to ``INSTALL_SETTLE_SECONDS``) for every automatic
+plugin install the product started to finish: while its
+``cache/default-plugins.installing-<name>`` (or ``left-core.installing-<name>``)
+marker exists in the home or any profile (``verify`` reads the profiles root
+the snapshot recorded), that install is still writing config and its
+timestamped ``backups/config`` copy, so a walk then records half-written files
+and the verify reports them as modified. One installer pass clears each
+plugin's marker before the next plugin, home or phase starts, so the wait also
+lasts while a live process holds the installer lock
+(``cache/default-plugins.lock``). An install that outlives the wait is a hard
+error (exit 2) naming it, as is a profiles or cache directory it cannot list.
+
 Unreadable paths are a hard error (exit 2), never a silent skip: a scanner that
 cannot see a file cannot defend it. An empty snapshot is refused as
 inconclusive (exit 3) rather than reported as a pass.
@@ -68,6 +80,7 @@ import re
 import sqlite3
 import stat
 import sys
+import time
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -107,6 +120,10 @@ EMPTY_VALUE_DIGEST = hashlib.sha256(b"").hexdigest()[:12]
 # Counting rows rather than hashing bytes: a live SQLite file changes for
 # benign reasons (WAL checkpoint, migration, a later turn).
 COUNTED_TABLES = ("sessions", "messages", "usage", "cron_jobs")
+# hermes_cli.default_plugins.installing_marker / left_core_migration.homes: present
+# while an automatic plugin install into that home runs, removed once it reported.
+INSTALL_MARKER_PREFIXES = ("default-plugins.installing-", "left-core.installing-")
+INSTALL_SETTLE_SECONDS = 120.0
 
 
 class ScanError(Exception):
@@ -522,6 +539,65 @@ def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool, prefix
                 yield rel, abs_path, entry_judged
 
 
+def in_flight_installs(home: str, profiles_dir: str | None = None) -> list[str]:
+    """Install markers in *home* and in every profile under it (or under *profiles_dir*)."""
+    home = os.path.abspath(home)
+    homes = [home]
+    for root in dict.fromkeys([os.path.join(home, PROFILES_DIR),
+                               os.path.abspath(profiles_dir or os.path.join(home, PROFILES_DIR))]):
+        if os.path.isdir(root):
+            homes.extend(os.path.join(root, name) for name in sorted(os.listdir(root)))
+    markers = []
+    for profile_home in homes:
+        cache = os.path.join(profile_home, CACHE_DIR)
+        if os.path.isdir(cache) and not _is_link(cache):
+            markers.extend(os.path.join(cache, name) for name in sorted(os.listdir(cache))
+                           if name.startswith(INSTALL_MARKER_PREFIXES))
+    return markers
+
+
+def installer_pass_running(home: str) -> bool:
+    """A live process holds *home*'s installer lock (hermes_cli.default_plugins.installer_lock):
+    a pass, the left-core migrator or a platform install runs, between its plugins too.
+
+    A holder stamps its pid into the lock file and clears it on release. A Windows (msvcrt)
+    lock is mandatory, so a readable lock file there has no holder; a POSIX flock is not, so
+    a stamp a killed holder left is told apart by its pid."""
+    try:
+        with open(os.path.join(os.path.abspath(home), CACHE_DIR, "default-plugins.lock"),
+                  encoding="utf-8-sig") as handle:
+            stamp = handle.read().split()
+    except FileNotFoundError:
+        return False
+    except PermissionError:
+        if os.name == "nt":
+            return True
+        raise
+    if os.name == "nt" or not stamp or not stamp[0].isdigit() or int(stamp[0]) <= 0:
+        return False
+    try:
+        os.kill(int(stamp[0]), 0)  # windows-footgun: ok — POSIX-only (Windows returned above)
+    except PermissionError:
+        return True
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def wait_for_plugin_installs(home: str, profiles_dir: str | None = None,
+                             timeout: float = INSTALL_SETTLE_SECONDS) -> list[str]:
+    """Poll until no install marker remains and no installer pass holds the lock; return what
+    still runs at *timeout* (empty = settled)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        markers = in_flight_installs(home, profiles_dir)
+        if installer_pass_running(home):
+            markers.append(os.path.join(os.path.abspath(home), CACHE_DIR, "default-plugins.lock (held)"))
+        if not markers or time.monotonic() >= deadline:
+            return markers
+        time.sleep(0.2)
+
+
 def snapshot_home(home: str, profiles_dir: str | None = None) -> dict:
     home = os.path.abspath(home)
     entries: dict[str, dict] = {}
@@ -786,6 +862,26 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 0
 
+    snap: dict = {}
+    profiles_dir = args.profiles_dir
+    if args.mode == "verify":
+        with open(args.snapshot, "r", encoding="utf-8") as handle:
+            snap = json.load(handle)
+        if args.profiles_dir:
+            snap["_profiles_dir"] = args.profiles_dir
+        profiles_dir = snap.get("_profiles_dir")
+
+    try:
+        unsettled = wait_for_plugin_installs(args.home, profiles_dir)
+    except (OSError, ScanError) as exc:
+        print(f"{args.mode} failed: {exc}", file=sys.stderr)
+        return 2
+    if unsettled:
+        print(f"{args.mode} failed: an automatic plugin install was still running after "
+              f"{INSTALL_SETTLE_SECONDS:.0f}s, so its files are not final: " + ", ".join(unsettled),
+              file=sys.stderr)
+        return 2
+
     if args.mode == "snapshot":
         try:
             snap = snapshot_home(args.home, args.profiles_dir)
@@ -805,10 +901,6 @@ def main(argv: list[str] | None = None) -> int:
               f"({len(snap['advisory'])} advisory) -> {args.out}")
         return 0
 
-    with open(args.snapshot, "r", encoding="utf-8") as handle:
-        snap = json.load(handle)
-    if args.profiles_dir:
-        snap["_profiles_dir"] = args.profiles_dir
     try:
         report = verify_home(args.home, snap)
     except (OSError, ScanError) as exc:

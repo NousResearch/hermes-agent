@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { DEVICE_NOT_THIS, type UserDeviceAnswer } from '@hermes/shared'
+import { DEVICE_NOT_THIS, userDeviceAgentKey, type UserDeviceAnswer } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { forgetServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
-import { $deviceConsents, $userDevice, answerDeviceConsent } from '@/store/user-device'
+import { $deviceConsents, $userDevice, answerDeviceConsent, setUserDeviceMode } from '@/store/user-device'
 
 import { UserDeviceAuthority } from '../../../../../../electron/user-device/authority'
 import type { UserDeviceBridge } from '../../../../../../electron/user-device/bridge-types'
@@ -26,15 +26,25 @@ const deps = {
 
 let nextId = 0
 
-function deliver(method: string, params: Record<string, unknown>) {
+/** A request from *owner*'s chat (the backend names it on the params) while *shown* is the agent on screen. */
+function deliver(
+  method: string,
+  params: Record<string, unknown>,
+  owner: null | string = 'default',
+  shown = owner ?? 'default'
+) {
   let settle: (value: { error?: [number, string]; result?: Record<string, unknown> }) => void = () => undefined
   const settled = new Promise<{ error?: [number, string]; result?: Record<string, unknown> }>(r => (settle = r))
   const request = {
     fail: (code: number, message: string) => settle({ error: [code, message] }),
     id: `srq-${++nextId}`,
     method,
-    params: { session_id: 's1', ...params },
-    profile: 'default',
+    params: {
+      session_id: 's1',
+      ...(owner === null ? {} : { profile: owner }),
+      ...params
+    },
+    profile: shown,
     respond: (result: Record<string, unknown>) => settle({ result })
   }
 
@@ -51,9 +61,10 @@ function installBridge(mode: 'always' | 'ask') {
   }))
 
   const authority = new UserDeviceAuthority({
+    // The chat's agent: the default profile of this machine's connection (a request with no connection id).
+    agents: mode === 'ask' ? {} : { [userDeviceAgentKey({ profile: 'default' })]: mode },
     deviceId: DEVICE_ID,
     execHost: () => ({ env: {}, isWindows: false, spawnCwd: '/' }),
-    mode,
     run,
     shell: () => '/bin/bash'
   })
@@ -61,18 +72,25 @@ function installBridge(mode: 'always' | 'ask') {
   const answer = <T,>(value: T) => Promise.resolve(value)
 
   const bridge: UserDeviceBridge = {
-    authorize: params => answer(authority.authorize(params)),
-    cancel: params => answer(authority.cancel(params)),
-    exec: params => authority.exec(params),
-    grant: (sessionId, scope) => answer(authority.grant(sessionId, scope)) as Promise<UserDeviceAnswer<never>>,
+    authorize: (params, agent) => answer(authority.authorize(params, agent)),
+    cancel: (params, agent) => answer(authority.cancel(params, agent)),
+    forgetAgent: async () => $userDevice.get()!,
+    exec: (params, agent) => authority.exec(params, agent),
+    grant: (agent, sessionId, scope) =>
+      answer(authority.grant(agent, sessionId, scope)) as Promise<UserDeviceAnswer<never>>,
     onChanged: () => () => undefined,
-    release: params => answer(authority.release(params)),
-    setMode: async () => ({ descriptor: $userDevice.get()!.descriptor, mode }),
+    release: (params, agent) => answer(authority.release(params, agent)),
+    setMode: async (agent, next) => {
+      authority.setMode(agent, next)
+
+      return { agents: authority.agents, descriptor: $userDevice.get()!.descriptor }
+    },
     state: async () => $userDevice.get()!
   }
 
   ;(window as unknown as { hermesDesktop: { userDevice: UserDeviceBridge } }).hermesDesktop = { userDevice: bridge }
   $userDevice.set({
+    agents: authority.agents,
     descriptor: {
       arch: 'x64',
       cwd: '/',
@@ -85,8 +103,7 @@ function installBridge(mode: 'always' | 'ask') {
       shell_available: true,
       temp_dir: '/tmp',
       username: 'u'
-    },
-    mode
+    }
   })
 
   return { bridge, run }
@@ -148,6 +165,57 @@ describe('device.* server requests', () => {
     expect(run).not.toHaveBeenCalled()
   })
 
+  it('a background chat is judged as its own agent, never the Always-allowed one on screen', async () => {
+    const { run } = installBridge('always') // `default` (on screen) is Always allow; `reviews` is on Ask
+    const background = deliver(
+      'device.authorize',
+      { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' },
+      'reviews',
+      'default'
+    )
+
+    await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+    expect($deviceConsents.get()[0].agent).toEqual({
+      connectionId: null,
+      profile: 'reviews'
+    })
+    // No grant was minted for it: an exec under a guessed grant is refused and nothing runs.
+    expect((await exec('guessed', DEVICE_ID)).error?.[0]).toBe(4403)
+    expect(run).not.toHaveBeenCalled()
+
+    // A backend that names no owner gets the machine's strictest setting: Ask, never Always.
+    deliver('device.authorize', { device_id: DEVICE_ID, summary: 'id', tool: 'terminal' }, null, 'default')
+    await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(2))
+    expect($deviceConsents.get()[1].agent).toEqual({
+      connectionId: null,
+      profile: null
+    })
+
+    await answerDeviceConsent($deviceConsents.get()[0], 'deny')
+    expect(await background.settled).toEqual({
+      result: { denied: true, reason: 'user' }
+    })
+  })
+
+  it("an agent turned Off denies its own open cards and keeps another agent's", async () => {
+    installBridge('ask')
+    const mine = deliver('device.authorize', { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' })
+    const reviews = deliver('device.authorize', { device_id: DEVICE_ID, summary: 'cat', tool: 'terminal' }, 'reviews')
+
+    await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(2))
+    await setUserDeviceMode({ profile: 'reviews' }, 'off')
+
+    expect(await reviews.settled).toEqual({ result: { denied: true, reason: 'off' } })
+    expect($deviceConsents.get()).toEqual([expect.objectContaining({ agent: { connectionId: null, profile: 'default' } })])
+    // A later request from that agent is refused by main without a card.
+    expect(
+      await deliver('device.authorize', { device_id: DEVICE_ID, summary: 'id', tool: 'terminal' }, 'reviews').settled
+    ).toEqual({ result: { denied: true, reason: 'off' } })
+
+    expect(await answerDeviceConsent($deviceConsents.get()[0], 'once')).toBe(true)
+    expect((await mine.settled).result).toMatchObject({ scope: 'once' })
+  })
+
   /** Holds main's authorize answer until `release()`, as a slow IPC round trip would. */
   function slowAuthorize(bridge: UserDeviceBridge) {
     const authorize = bridge.authorize
@@ -155,11 +223,11 @@ describe('device.* server requests', () => {
     const gate = new Promise<void>(resolve => (release = resolve))
     const asked = vi.fn()
 
-    bridge.authorize = async params => {
+    bridge.authorize = async (params, agent) => {
       asked()
       await gate
 
-      return authorize(params)
+      return authorize(params, agent)
     }
 
     return { asked, release }

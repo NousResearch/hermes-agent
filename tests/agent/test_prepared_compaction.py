@@ -184,6 +184,22 @@ def test_gates_start_no_pass(setup):
     assert cc.calls == []
 
 
+def test_auto_only_defers_preparation_on_official_codex():
+    cc = _compressor()
+    agent = _agent(cc)
+    agent.codex_responses_native_compaction = "auto"
+    agent.api_mode = "codex_responses"
+    agent.provider = "openai-codex"
+    agent.base_url = "https://chatgpt.com/backend-api/codex"
+    agent.model = "gpt-6.3-astra"
+    assert pc.maybe_prepare(agent, _messages(30), origin="test") is None
+    agent.provider, agent.base_url = "openai", "https://api.openai.com/v1"
+    thread = pc.maybe_prepare(agent, _messages(30), origin="test")
+    assert thread is not None
+    thread.join(5.0)
+    assert cc.calls
+
+
 @pytest.mark.parametrize("agent_attrs", [
     {"platform": "cron"}, {"platform": "subagent"}, {"_delegate_depth": 1}, {"_oneshot_session": True},
 ], ids=["cron", "subagent-platform", "delegated-child", "one-shot"])

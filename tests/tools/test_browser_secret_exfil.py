@@ -5,6 +5,7 @@ import socket
 import time
 from unittest.mock import patch
 import pytest
+from hermes_cli.profile_env import invalidate_env_file_cache
 
 
 @pytest.fixture(autouse=True)
@@ -118,7 +119,6 @@ class TestKeyPrefixedUrlSlugs:
         """A key the active profile holds (its .env, a vault fill), chopped into word chunks, is
         refused; a news slug still opens."""
         from agent.redact import clear_vault_redaction_values, register_vault_redaction_value
-        from agent.secret_scope import invalidate_env_file_cache
         from hermes_constants import get_hermes_home
 
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
@@ -139,7 +139,6 @@ class TestKeyPrefixedUrlSlugs:
     def test_managed_env_value_shadowed_by_profile_env_still_held(self, monkeypatch):
         """A managed key the startup loader put in os.environ stays held when the profile .env
         has another value under the same name: get_secret can still return it."""
-        from agent.secret_scope import invalidate_env_file_cache
         from hermes_constants import get_hermes_home
 
         monkeypatch.setenv("OPENAI_API_KEY", "sk-managedzxcvbnmasdfghjklqwertyuiop")

@@ -17,6 +17,12 @@ import time
 
 from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
+from hermes_cli.cli_modal_mixin import (
+    CONNECTION_MAX_LAUNCH_ROWS,
+    connection_page_launch,
+    connection_primary_label,
+    connection_render_layout,
+)
 from hermes_cli.commands_completion import SlashCommandAutoSuggest, cli_slash_completer
 from pathlib import Path
 from prompt_toolkit.filters import Condition
@@ -263,7 +269,9 @@ class CLITuiMixin:
 
     def _audio_level_bar(self) -> str:
         """One-char audio level indicator from the recorder's current RMS."""
-        rec = getattr(self, "_voice_recorder", None)
+        rec = getattr(self, "_voice_rt_session", None)
+        if rec is None or not rec.alive:
+            rec = getattr(self, "_voice_recorder", None)
         if rec is None:
             return ""
         # RMS 0-32767 → index 0-7; typical speech is 500-5000, display caps at ~8000.
@@ -691,23 +699,22 @@ class CLITuiMixin:
 
     def _get_connection_display_fragments(self):
         state = self._connection_state
-        lines = self._connection_render_lines()
+        lines, field_offset = connection_render_layout(state)
         if not state or not lines:
             return []
         body_lines = lines[1:]
         styles = ['class:sudo-text'] * len(body_lines)
         phase = state.get("phase")
         fields = state.get("fields") or []
-        instructions_offset = 1 if state.get("target", {}).get("instructions") else 0
+        target = state.get("target") or {}
         if phase in {"form", "failed"}:
-            field_offset = instructions_offset + (1 if phase == "failed" else 0)
             field_index = state.get("field_index", 0)
             if 0 <= field_index < len(fields):
                 styles[field_offset + field_index] = 'class:clarify-selected'
             elif body_lines:
                 action_index = len(body_lines) - 1
                 styles[action_index] = 'class:clarify-selected'
-                choices = [t("cli.tui.connection_connect"), t("cli.shared.cancel")]
+                choices = [connection_primary_label(target, fallback_key="cli.tui.connection_connect"), t("cli.shared.cancel")]
                 selected = min(1, max(0, state.get("selected", 0)))
                 body_lines[action_index] = "    ".join(
                     f"▸ {choice}" if i == selected else choice for i, choice in enumerate(choices)
@@ -826,6 +833,9 @@ class CLITuiMixin:
         from cli import _DIM, _RST, _cprint, logger
         if not self._voice_mode:
             return
+        # Realtime: the key toggles pause/resume of the always-on listener.
+        if self._voice_realtime_handle_record_key(event.app):  # ty: ignore[missing-attribute]
+            return
         if self._voice_recording:
             # Always allow STOPPING (even while the agent runs); manual stop ends continuous
             # mode. Flag clearing happens atomically inside _voice_stop_and_transcribe.
@@ -940,6 +950,11 @@ class CLITuiMixin:
             return
         overlay_cleared = self._tui_clear_blocking_overlays(event)
         if overlay_cleared and not (self._agent_running and self.agent):
+            return
+        # Realtime voice session: Ctrl+C ends the voice chat, not Hermes. Skipped when
+        # this press already cleared an overlay (that press falls through to the
+        # agent interrupt, #14026).
+        if not overlay_cleared and self._voice_realtime_handle_ctrl_c(event.app):  # ty: ignore[missing-attribute]
             return
         if self._agent_running and self.agent and not (event.app.current_buffer.text or self._attached_images):
             if now - self._last_ctrl_c_time < 2.0:
@@ -1194,6 +1209,10 @@ class CLITuiMixin:
 
     def _tui_connection_down(self, event):
         self._tui_connection_move(event, 1)
+
+    def _tui_connection_page(self, event, delta: int) -> None:
+        if connection_page_launch(self._connection_state, delta):
+            event.app.invalidate()
 
     def _tui_connection_side(self, event):
         state = self._connection_state
@@ -1851,6 +1870,7 @@ class CLITuiMixin:
         self._voice_barge_capture = threading.Event()  # barge monitor is capturing the interruption
         self._voice_last_tts_text = ""  # most recently spoken TTS text (echo guard, #75780)
         self._voice_barge_phase = None  # "generation" or "playback" phase of the last barge trip
+        self._init_voice_realtime_state()  # ty: ignore[missing-attribute]
 
         if os.environ.get("HERMES_DEFER_AGENT_STARTUP") != "1":
             self._install_tool_callbacks()
@@ -1959,6 +1979,8 @@ class CLITuiMixin:
         kb.add('down', filter=_connection_nav)(self._tui_connection_down)
         kb.add('left', filter=_connection_nav)(self._tui_connection_side)
         kb.add('right', filter=_connection_nav)(self._tui_connection_side)
+        kb.add('pageup', filter=_connection_nav)(lambda e: self._tui_connection_page(e, -CONNECTION_MAX_LAUNCH_ROWS))
+        kb.add('pagedown', filter=_connection_nav)(lambda e: self._tui_connection_page(e, CONNECTION_MAX_LAUNCH_ROWS))
         # Multi-select: Space toggles the checkbox under the cursor.
         kb.add('space', filter=Condition(
             lambda: bool(self._clarify_state) and not self._clarify_freetext

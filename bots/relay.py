@@ -26,7 +26,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional
 
-from bots.roster_probe import _default_home, _hermes_root, alias_forms
+from bots.roster_probe import _default_home, alias_forms
 from utils import atomic_json_write, unlink_files_older_than
 
 logger = logging.getLogger(__name__)
@@ -85,6 +85,16 @@ _HANDLE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 
 def relay_root(root: Path | str) -> Path:
     return Path(root) / RELAY_DIR_NAME
+
+
+def relay_mailbox_root(home: Path | str) -> Path:
+    """The folder whose ``bot_relay/`` the stdio gateway, the outbox watch and the hourly sweep read for
+    *home*: the parent of a ``profiles/`` dir when *home* sits right in one, else *home* itself. Read as
+    text, so a ``..`` home such as ``<root>/profiles/x/../w`` stays on the folder it opens, where
+    ``message_agent`` queues (the sender's own folder). A plain ``<root>/profiles/w`` home reads
+    ``<root>``, not w's own folder."""
+    home = Path(home)
+    return home.parent.parent if home.parent.name == "profiles" else home
 
 
 def _ensure_dirs(root: Path | str) -> Path:
@@ -450,7 +460,7 @@ def cleanup_bot_relay_artifacts(max_age_hours: float | None = None) -> int:
     only on Desktop drains). ``max_age_hours`` is for ``cleanup_*_cache`` signature parity only."""
     del max_age_hours
     try:
-        base = relay_root(_hermes_root(Path(_default_home())))
+        base = relay_root(relay_mailbox_root(_default_home()))
         return _sweep_stale(base) if base.is_dir() else 0
     except Exception:
         logger.debug("bot_relay artifact sweep failed", exc_info=True)

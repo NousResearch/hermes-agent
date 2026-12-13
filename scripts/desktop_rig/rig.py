@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hermes_constants import get_hermes_home
+from pm.environments import install_key, installs_root
 from scripts.desktop_rig import paths, procs, seed, trees
 
 WINDOW = (1440, 900)
@@ -277,6 +278,8 @@ def gc(days: float) -> dict:
     for stamp in paths.trees_root().glob("*.used"):
         tree = stamp.with_suffix("")
         if stamp.stat().st_mtime < cutoff and str(tree) not in in_use:
+            # The tree's PM install record (its env) is keyed by the tree path: it goes with it.
+            shutil.rmtree(installs_root() / install_key(tree), ignore_errors=True)
             trees.git("worktree", "remove", "--force", str(tree))
             stamp.unlink()
             removed_trees.append(str(tree))

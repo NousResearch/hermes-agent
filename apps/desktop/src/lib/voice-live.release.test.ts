@@ -39,11 +39,18 @@ function install(answer: Record<string, unknown>) {
     configurable: true,
     value: { getUserMedia: vi.fn(async () => stream) }
   })
-  const api = vi.fn(async (request: { path: string }) =>
+  const gate = { release: Promise.resolve() }
+  const api = vi.fn(async (request: { path: string }) => {
+    if (request.path === RELEASE) {
+      await gate.release
+    }
+
+    return respond(request)
+  })
+  const respond = (request: { path: string }) =>
     request.path === RELEASE
       ? { ok: true, released: true }
       : { ok: true, transport: { sdp: 'answer', type: 'answer' }, ...answer }
-  )
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
     value: { api }
@@ -52,7 +59,7 @@ function install(answer: Record<string, unknown>) {
   const releases = () =>
     api.mock.calls.map(([request]) => request as { body?: unknown; path: string }).filter(r => r.path === RELEASE)
 
-  return { channel, releases }
+  return { channel, gate, releases, track }
 }
 
 afterEach(() => {
@@ -80,6 +87,18 @@ describe('GPT-Live release on Nous credits', () => {
         body: { engine: 'gpt-live', release_id: 'olg_1' }
       })
     ])
+  })
+
+  it('stops sending the microphone the moment the user hangs up, before the release answers', async () => {
+    const rig = install({ release_id: 'olg_3', session: { id: 'olg_3' } })
+    rig.gate.release = new Promise(() => undefined)
+    const session = new VoiceLiveSession({ onClosed: vi.fn(), onDelegation: () => undefined, onError: () => undefined })
+    await session.start([])
+
+    session.close()
+
+    expect(rig.track.enabled).toBe(false)
+    expect(rig.releases()).toHaveLength(1)
   })
 
   it('releases the gateway session when the call drops without a hang-up', async () => {

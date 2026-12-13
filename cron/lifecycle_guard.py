@@ -31,8 +31,7 @@ class GatewayLifecycleBlocked(ValueError):
 
 # Shell-level command shapes that target the gateway lifecycle; each branch is anchored on a
 # concrete command identifier so it fires only on command-shaped strings, never prose.
-_GATEWAY_LIFECYCLE_PATTERN = re.compile(
-    r"(?i)"
+_GATEWAY_SERVICE_COMMAND = (
     # Branch A: destructive `hermes gateway` ops. `start` is excluded: starting from inside a
     # gateway is benign and a job may legitimately start a sibling profile. The lookbehind keeps
     # `hermes` from being a path component or word tail (`/docs/hermes gateway restart-notes.md`)
@@ -61,14 +60,20 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     r"|(?:launchctl\s+(?:kickstart|unload|load|stop|restart|submit|bootstrap|bootout|remove|disable)\b[^\n]*\bhermes[.\-]?gateway)"
     # Branch C: systemctl ops on a hermes-gateway unit.
     r"|(?:systemctl\s+(?:-\S+\s+)*(?:restart|stop|start)\b[^\n]*\bhermes[.\-]?gateway)"
+)
+
+_GATEWAY_NAMED_KILL = (
     # Branch D: pkill/kill of the gateway process, both token orders. Leading \b keeps "skill" from
     # matching as "kill".
     # `taskkill` / `Stop-Process` are the Windows spellings of the same operation; `\bp?kill\b`
     # cannot reach inside `taskkill`, so they are named outright. Service-control forms (`net stop`,
     # `sc stop`) presuppose a service install this guard has no evidence of and stay uncovered.
-    r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bhermes\b[^\n]*\bgateway)"
+    r"(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bhermes\b[^\n]*\bgateway)"
     r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bgateway\b[^\n]*\bhermes)"
 )
+_GATEWAY_LIFECYCLE_PATTERN = re.compile(f"{_GATEWAY_SERVICE_COMMAND}|{_GATEWAY_NAMED_KILL}", re.IGNORECASE)
+_GATEWAY_SERVICE_PATTERN = re.compile(_GATEWAY_SERVICE_COMMAND, re.IGNORECASE)
+_GATEWAY_KILL_PATTERN = re.compile(_GATEWAY_NAMED_KILL, re.IGNORECASE)
 
 # Branch E: process killers whose TARGET is the interpreter image hosting the gateway. A supervised
 # gateway is literally `python.exe` / `python3.12` (`python -m hermes_cli.main gateway run`), so
@@ -77,8 +82,8 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
 # targets (`pkill -u <user> chrome`), `-f` cmdline patterns are judged as patterns, and other image
 # names (`taskkill /F /IM chrome.exe`) stay available. Numeric-PID kills of OTHER processes stay
 # allowed (the explicit PID / `proc_*` id IS the ownership-scoped route the rejection points to); a
-# literal PID equal to the gateway's own is refused only when the caller passes ``gateway_pid``
-# (same PID namespace by construction, see `_targets_gateway_pid`).
+# literal PID equal to the gateway's or an ancestor's is refused only when the caller supplies
+# their PIDs (same PID namespace by construction, see `_targets_gateway_pid`).
 _INTERPRETER_IMAGE_RE = re.compile(r"^pythonw?(?:\d+(?:\.\d+)*)?(?:\.exe)?$")
 _HOST_INTERPRETER_NAME = Path(sys.executable).name.lower() if sys.executable else ""
 _KILLER_VALUE_OPTIONS = {
@@ -148,6 +153,33 @@ def _pattern_reaches_host_interpreter(pattern: str, *, full_cmdline: bool, exact
     return not rest.strip() or bool(_ERE_WILDCARD_ONLY.match(rest)) or "hermes" in rest.lower()
 
 
+def _pgrep_options(args: list[str]) -> tuple[set[str], list[str]]:
+    options: set[str] = set()
+    operands: list[str] = []
+    words = iter(args)
+    value_options = _KILLER_VALUE_OPTIONS["pgrep"] - {"-A", "--ignore-ancestors"}
+    for arg in words:
+        if arg == "--":
+            operands.extend(words)
+            break
+        if arg.startswith("--"):
+            option, equals, _ = arg.partition("=")
+            options.add(option)
+            if option in value_options and not equals:
+                next(words, None)
+        elif arg.startswith("-") and len(arg) > 1:
+            for index, letter in enumerate(arg[1:], 1):
+                option = "-" + letter
+                options.add(option)
+                if option in value_options:
+                    if index == len(arg) - 1:
+                        next(words, None)
+                    break
+        else:
+            operands.append(arg)
+    return options, operands
+
+
 def _killer_targets_host_interpreter(name: str, args: list[str]) -> bool:
     """Whether killer/enumerator *name* with argv *args* would select the host interpreter."""
     if name in ("pkill", "pgrep", "killall", "pidof"):
@@ -205,7 +237,7 @@ def _segment_names_host_interpreter(tokens: list[str], killers: frozenset[str]) 
     return False
 
 
-def contains_host_interpreter_kill(text: str) -> bool:
+def contains_host_interpreter_kill(text: str, *, structured_pid_scan: bool = False) -> bool:
     """Branch E entrypoint: a process killer aimed at the interpreter image hosting the gateway, or a
     name-derived PID feed into one (`pgrep python | xargs kill`, `kill $(pidof python3)`,
     `Get-Process python | Stop-Process`). Segment-tokenized, so quoted/spliced spellings and Python
@@ -221,6 +253,10 @@ def contains_host_interpreter_kill(text: str) -> bool:
             if _segment_names_host_interpreter(tokens, _NAME_KILLERS):
                 return True
             if kill_verb_present and _segment_names_host_interpreter(tokens, _NAME_ENUMERATORS):
+                # Exact launch selectors need data flow, not mere co-occurrence with a killer.
+                # Keep the legacy broad image-name rule (e.g. an unqualified Python enumeration).
+                if structured_pid_scan and any(_is_gateway_launch_selector(arg, regexp=True) for arg in tokens):
+                    continue
                 return True
     return False
 
@@ -384,7 +420,16 @@ def _contains_launchctl_gateway_lifecycle(normalized_text: str) -> bool:
     )
 
 
-def contains_gateway_lifecycle_command(text: str) -> bool:
+def _lifecycle_pattern_matches(text: str, structured_pid_scan: bool) -> bool:
+    if not structured_pid_scan:
+        return bool(_GATEWAY_LIFECYCLE_PATTERN.search(text))
+    # Launch selectors are data for the PID-flow scan. Never mask service-manager commands.
+    return bool(_GATEWAY_SERVICE_PATTERN.search(text) or _GATEWAY_KILL_PATTERN.search(
+        _GATEWAY_LAUNCH_RE.sub("launch-selector", text),
+    ))
+
+
+def contains_gateway_lifecycle_command(text: str, *, structured_pid_scan: bool = False) -> bool:
     """Return True if *text* contains a gateway lifecycle command pattern.
 
     Passes, in order: raw-text regex (the only pass that fires on inputs shlex cannot tokenize, e.g.
@@ -418,7 +463,7 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
 
     text = strip_inert_heredoc_bodies(text, mask_code_consumers=False)
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
-    if _GATEWAY_LIFECYCLE_PATTERN.search(normalized):
+    if _lifecycle_pattern_matches(normalized, structured_pid_scan):
         return True
     # Profile-flag form: blocked only when the named profile IS the one running the guard.
     # Profile-flag form (#78028): `hermes -p <profile> gateway restart|stop` bypasses Branch A because the
@@ -439,10 +484,10 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
     # passes apply independently.
     for segment in _iter_command_segments(normalized):
         joined = " ".join(segment)
-        if joined and _GATEWAY_LIFECYCLE_PATTERN.search(joined):
+        if joined and _lifecycle_pattern_matches(joined, structured_pid_scan):
             return True
         stripped = _ARGV_LIST_PUNCTUATION.sub(" ", joined)
-        if stripped != joined and _GATEWAY_LIFECYCLE_PATTERN.search(stripped):
+        if stripped != joined and _lifecycle_pattern_matches(stripped, structured_pid_scan):
             return True
     # The label may be built in an earlier `;`-segment, so no pass above sees verb + label together.
     # Order-independent launchctl pass (#77083): a shell loop can build the gateway label from a variable
@@ -450,7 +495,9 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
     # "gui/$uid/$label"`), so neither the same-span regex nor same-segment tokenization sees verb and label
     # together. Check "verb anywhere AND label anywhere" instead.
     # Branch E (#113667): killers aimed at the interpreter image itself carry no hermes/gateway token.
-    return _contains_launchctl_gateway_lifecycle(normalized) or contains_host_interpreter_kill(normalized)
+    return _contains_launchctl_gateway_lifecycle(normalized) or contains_host_interpreter_kill(
+        normalized, structured_pid_scan=structured_pid_scan,
+    )
 
 
 def first_gateway_lifecycle_match(text: str) -> Optional[str]:
@@ -770,13 +817,13 @@ def _mask_data_sink_arguments(text: str) -> str:
     return "\n".join(lines_out) if changed else text
 
 
-def _lifecycle_command_scan_with_data_exemption(text: str) -> bool:
+def _lifecycle_command_scan_with_data_exemption(text: str, *, structured_pid_scan: bool = False) -> bool:
     """Lifecycle scan exempting matches inside data arguments: cheap regex first (no-match pays
     nothing), then re-scan with data-sink arguments masked; only a surviving match blocks."""
-    if not contains_gateway_lifecycle_command(text):
+    if not contains_gateway_lifecycle_command(text, structured_pid_scan=structured_pid_scan):
         return False
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
-    return contains_gateway_lifecycle_command(_mask_data_sink_arguments(normalized))
+    return contains_gateway_lifecycle_command(_mask_data_sink_arguments(normalized), structured_pid_scan=structured_pid_scan)
 
 
 # Shell syntax words that may precede the executed command in a `;`/`&&`-split segment
@@ -790,18 +837,22 @@ _KILL_LISTING_OPTIONS = frozenset({"-l", "-L", "--list", "--table"})
 _KILL_SIGNAL_VALUE_OPTIONS = frozenset({"-s", "-n", "--signal"})
 # Signals that leave the gateway running: 0 sends nothing, and SIGUSR2 is the documented
 # faulthandler stack dump (registered with chain=False in gateway/run_startup.py).
-_NONLETHAL_KILL_SIGNALS = frozenset({"0"} | ({"USR2", str(int(signal.SIGUSR2))} if hasattr(signal, "SIGUSR2") else set()))
+_SIGUSR2 = getattr(signal, "SIGUSR2", None)
+_GATEWAY_STACK_DUMP_SIGNALS = frozenset({"USR2"}) | (
+    frozenset({str(int(_SIGUSR2))}) if _SIGUSR2 is not None else frozenset()
+)
 
 
-def _is_nonlethal_signal(spec: str) -> bool:
-    return spec.upper().removeprefix("SIG") in _NONLETHAL_KILL_SIGNALS
+def _is_nonlethal_signal(spec: str, *, allow_stack_dump: bool) -> bool:
+    signal_name = spec.upper().removeprefix("SIG")
+    return signal_name == "0" or (allow_stack_dump and signal_name in _GATEWAY_STACK_DUMP_SIGNALS)
 
 
-def _is_nonlethal_signal_option(arg: str) -> bool:
+def _is_nonlethal_signal_option(arg: str, *, allow_stack_dump: bool) -> bool:
     """``-0`` / ``-s0`` / ``--signal=0``, ``-USR2`` / ``-SIGUSR2`` / ``-sUSR2`` / ``-12`` (Linux numbering)."""
     return arg[:1] == "-" and (
-        _is_nonlethal_signal(arg.removeprefix("--signal=").lstrip("-"))
-        or (arg[:2] in ("-s", "-n") and _is_nonlethal_signal(arg[2:]))
+        _is_nonlethal_signal(arg.removeprefix("--signal=").lstrip("-"), allow_stack_dump=allow_stack_dump)
+        or (arg[:2] in ("-s", "-n") and _is_nonlethal_signal(arg[2:], allow_stack_dump=allow_stack_dump))
     )
 
 
@@ -814,7 +865,7 @@ def _is_pid_operand(token: str, pid: int, *, group: bool = False) -> bool:
     return token.isascii() and token.isdecimal() and token.lstrip("0") == str(pid)
 
 
-def _kill_targets_pid(args: list[str], pid: int) -> bool:
+def _kill_targets_pid(args: list[str], pid: int, *, allow_stack_dump: bool) -> bool:
     """Whether POSIX/procps ``kill`` with *args* signals literal *pid* (listings and signal-0 probes
     send nothing). A ``-N`` is a signal number until a signal or ``--`` was given; after that it is
     a process-group target."""
@@ -825,10 +876,11 @@ def _kill_targets_pid(args: list[str], pid: int) -> bool:
         if arg == "--":
             return any(_is_pid_operand(token, pid, group=True) for token in args[position + 1:])
         # Only before a signal was given: after one, `-0` / `-12` are process-group targets.
-        if arg in _KILL_LISTING_OPTIONS or (not signal_given and _is_nonlethal_signal_option(arg)):
+        if arg in _KILL_LISTING_OPTIONS or (not signal_given and _is_nonlethal_signal_option(arg, allow_stack_dump=allow_stack_dump)):
             return False
         if arg in _KILL_SIGNAL_VALUE_OPTIONS:
-            if _is_nonlethal_signal(args[position + 1] if position + 1 < len(args) else ""):
+            if _is_nonlethal_signal(args[position + 1] if position + 1 < len(args) else "",
+                                    allow_stack_dump=allow_stack_dump):
                 return False
             signal_given = True
             position += 2
@@ -963,25 +1015,266 @@ def _string_runner_payload(name: str, args: list[str]) -> Optional[str]:
 _PID_SCAN_SUBSTITUTION_RE = re.compile(r"`([^`]*)`|\$\(([^()]*)\)")
 
 
+# Match known launch operands, never execute command text or compile a user-supplied regex.
+_GATEWAY_LAUNCH_RE = re.compile(r"(?:(?:hermes(?:\.exe)?|hermes_cli\.main)\s+gateway|hermes-gateway(?:\.exe)?)\s+run")
+_AWK_REGEX_ADDRESS = re.compile(r"^\s*/((?:\\.|[^/\\])*)/\s*\{")
+_AWK_COMMANDS = frozenset({"awk", "gawk", "mawk"})
+_PID_PIPE_STAGES = _AWK_COMMANDS | frozenset({
+    "grep", "cut", "head", "tail", "sort", "uniq", "sed", "tr", "select-object", "where-object", "foreach-object", "%",
+})
+_GREP_SELECTOR_FLAGS = frozenset({"-E", "-F", "-i", "-e", "--extended-regexp", "--fixed-strings", "--ignore-case", "--regexp"})
+_PS_PID_SOURCES = frozenset({"get-process", "get-ciminstance"})
+_PID_PIPE_OPERATORS = ("|", "|&")
+_PID_CONTINUATION_RE = re.compile(r"[\\`]\r?\n")
+_PID_VARIABLE_RE = re.compile(r"\$\{?(\w+)\}?$")
+_PS_CURRENT_PID_RE = re.compile(r"(?i)\$(?:_|psitem)(?:\.(?:id|processid))?$")
+# NUL cannot occur in an executed shell argument. It keeps the abstract value distinct from data.
+_SELECTED_PID = "\x00gateway-pid\x00"
+_SELECTED_PID_NUMBER = 10**32
+
+
+def _is_gateway_launch_selector(pattern: str, *, regexp: bool = False) -> bool:
+    pattern = pattern.strip()
+    if regexp:
+        pattern = pattern.removeprefix("^").removesuffix("$").replace(r"\.", ".").replace("[h]ermes", "hermes")
+    # A qualified interpreter is part of the selector, not a path for the guard to open.
+    prefix, module_flag, module = pattern.partition(" -m ")
+    if module_flag and _is_interpreter_image(re.split(r"[/\\]", prefix.strip("\"'"))[-1]):
+        pattern = module
+    return bool(_GATEWAY_LAUNCH_RE.fullmatch(pattern))
+
+
+def _pgrep_selector(args: list[str]) -> bool:
+    options, operands = _pgrep_options(args)
+    return ("-f" in options or "--full" in options) and not options.intersection({"-v", "--inverse", "--invert"}) and (
+        len(operands) == 1 and _is_gateway_launch_selector(operands[0], regexp=True)
+    )
+
+
+def _filters_gateway_launch(source: str, name: str, args: list[str]) -> bool:
+    if source == "ps" and name == "grep":
+        if any(arg.startswith("-") and arg != "--" and arg not in _GREP_SELECTOR_FLAGS for arg in args):
+            return False
+        patterns = [arg for arg in args if not arg.startswith("-")]
+        fixed = "-F" in args or "--fixed-strings" in args
+        return len(patterns) == 1 and _is_gateway_launch_selector(patterns[0], regexp=not fixed)
+    if source == "ps" and name in _AWK_COMMANDS:
+        return any(_is_gateway_launch_selector(match[1], regexp=True)
+                   for arg in args if (match := _AWK_REGEX_ADDRESS.match(arg)))
+    if source not in _PS_PID_SOURCES or name not in ("where-object", "where", "?"):
+        return False
+    values = [arg for arg in args if arg not in ("{", "}")]
+    if len(values) != 3 or values[0].lower() not in ("commandline", "$_.commandline", "$psitem.commandline"):
+        return False
+    op, pattern = values[1].lower(), values[2].lower()
+    if op == "-like":
+        return _is_gateway_launch_selector(pattern.strip("*"))
+    return op == "-match" and _is_gateway_launch_selector(pattern, regexp=True)
+
+
+def _xargs_command(args: list[str]) -> list[str]:
+    """Return the command argv after xargs options, without treating later data as executable."""
+    value_flags = {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file",
+                   "--delimiter", "--eof", "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars"}
+    position = 0
+    while position < len(args) and args[position].startswith("-"):
+        flag = args[position]
+        position += 2 if flag in value_flags else 1
+        if flag == "--":
+            break
+    return args[position:]
+
+
+def _kill_alias_has_ps_binding(args: list[str]) -> bool:
+    # These operands are meaningful to Stop-Process, but not to POSIX kill.
+    return any(arg.lower().partition(":")[0] == "-id" or re.fullmatch(r"[+\d,]+", arg) and "," in arg for arg in args)
+
+
+def _kills_selected_pid(name: str, args: list[str], piped: bool) -> bool:
+    if name == "xargs":
+        command = _xargs_command(args)
+        index = _executed_command_index(command)
+        if index is None:
+            return False
+        sink = _executable_name(command[index]).lower().removesuffix(".exe")
+        if sink in ("kill", "taskkill", "stop-process", "spps"):
+            operands = command[index + 1:]
+            # Redirection is stdin for xargs, not an operand of the spawned killer.
+            if operands[-2:] == ["<", _SELECTED_PID]:
+                piped, operands = True, operands[:-2]
+            if piped or _SELECTED_PID in args[:len(args) - len(command)]:
+                operands = [*operands, _SELECTED_PID]
+            return _kills_selected_pid(sink, operands, False)
+        return False
+    if name in ("sh", "bash", "dash", "zsh", "ksh", "fish", "eval", "source", "."):
+        return (piped and (not args or args[0] in ("-s", "/dev/stdin", "/dev/fd/0"))) or any(
+            _SELECTED_PID in arg for arg in args
+        )
+    if name == "invoke-cimmethod":
+        return piped and any(a.lower() == "-methodname" and b.lower() == "terminate" for a, b in pairwise(args))
+    if name in ("stop-process", "spps", "kill") and piped:
+        return True  # PowerShell binds the selected process object from the pipeline.
+    if not any(_SELECTED_PID in arg for arg in args):
+        return False
+    synthetic = [re.sub(re.escape(_SELECTED_PID) + r"(?:\.(?:id|processid))?", str(_SELECTED_PID_NUMBER),
+                        arg, flags=re.IGNORECASE) for arg in args]
+    if name == "kill" and not _kill_alias_has_ps_binding(synthetic):
+        return _kill_targets_pid(synthetic, _SELECTED_PID_NUMBER, allow_stack_dump=True)
+    if name in ("kill", "stop-process", "spps", "taskkill"):
+        return _windows_killer_targets_pid("taskkill" if name == "taskkill" else "stop-process",
+                                           synthetic, _SELECTED_PID_NUMBER)
+    return False
+
+
+def _pid_flow_units(command: str) -> Iterator[tuple[list[str], bool]]:
+    """Tokenise logical lines, carrying the incoming pipe through a continued newline."""
+    piped = False
+    for line in _split_logical_lines(command):
+        try:
+            tokens = _shlex_tokens(line)
+        except ValueError:
+            piped = False
+            continue
+        for segment in _split_segments(tokens, keep_controls=True):
+            if len(segment) == 1 and set(segment[0]) <= _CONTROL_CHARS:
+                piped = segment[0] in _PID_PIPE_OPERATORS
+            else:
+                yield segment, piped
+                piped = False
+
+
+def _pid_expression_spans(command: str) -> Iterator[tuple[int, int, str, bool]]:
+    """Find substitutions, process substitutions and PS parenthesised process expressions.
+
+    Use the approval lexer's quote/escape rules; the outer stage sees a value, not a nested pipe.
+    The boolean marks a plain parenthesised expression, which is replaced only if it selects a PID.
+    """
+    from approval.detection.parser_budget import _scan_shell
+
+    parens: list[tuple[int, int, bool]] = []
+    for kind, start, end, quote in _scan_shell(command, subst="uq", comments=True):
+        if end is None:
+            continue
+        if kind == "subst" and not parens:
+            yield start, end, command[start + (1 if command[start] == "`" else 2):end - 1], False
+        elif kind == "char" and not quote and command[start] == "(":
+            process_sub = command[start - 1:start] == "<"
+            parens.append((start - process_sub, start + 1, not process_sub))
+        elif kind == "char" and not quote and command[start] == ")" and parens:
+            begin, body, plain = parens.pop()
+            if not parens and (not plain or command[body:start].lstrip().lower().startswith(tuple(_PS_PID_SOURCES))):
+                yield begin, end, command[body:start], plain
+
+
+def _selected_pid_expansions(command: str, depth: int) -> tuple[str, bool]:
+    """Replace known selector output with an abstract value; independently scan executed bodies."""
+    if depth >= _MAX_REFERENCED_SCRIPT_DEPTH:
+        return command, False
+    pieces: list[str] = []
+    last = 0
+    for start, end, body, plain in _pid_expression_spans(command):
+        selected, unsafe = _scan_runtime_pid_flow(body, depth + 1)
+        if unsafe:
+            return command, True
+        if selected or not plain:
+            # An unknown expansion still occupies one operand. Don't leak its tokens to the outer pipe.
+            pieces.extend((command[last:start], _SELECTED_PID if selected else "__unknown_expansion__"))
+            last = end
+    return "".join((*pieces, command[last:])), False
+
+
+def _loop_binding(name: str, args: list[str], selected: bool) -> str:
+    if name == "for" and args[1:2] == ["in"] and _SELECTED_PID in args[2:]:
+        return args[0]
+    if name == "while" and selected and args and args[-1].isidentifier():
+        command = _executed_command_index(args)
+        if command is not None and args[command] == "read":
+            return args[-1]
+    return ""
+
+
+def _pid_flow_command(segment: list[str]) -> tuple[str, list[str]]:
+    while segment and segment[0] in _PID_SCAN_SYNTAX_PREFIXES - {"while"}:
+        segment = segment[1:]
+    index = _executed_command_index(segment)
+    if index is None:
+        return "", []
+    return _executable_name(segment[index]).lower().removesuffix(".exe"), segment[index + 1:]
+
+
+def _pid_flow_output(source: str, selected: bool, name: str, args: list[str]) -> tuple[str, bool]:
+    # CommandLine on the Get-Process object is PS7-only; Win32_Process via CIM works on PS 5.1.
+    if name in ("ps", "get-process") or name == "get-ciminstance" and any(a.lower() == "win32_process" for a in args):
+        return name, False
+    if name == "pgrep":
+        return "", _pgrep_selector(args)
+    if _filters_gateway_launch(source, name, args):
+        return "", True
+    return (source, selected) if name in _PID_PIPE_STAGES else ("", False)
+
+
+def _scan_runtime_pid_flow(command: str, depth: int = 0) -> tuple[bool, bool]:
+    """Return (selected output, unsafe sink) for the supported shell idioms, without evaluating them."""
+    command = _PID_CONTINUATION_RE.sub("", command).replace("\r\n", "\n").replace("\r", "\n")
+    command, unsafe = _selected_pid_expansions(command, depth)
+    if unsafe:
+        return False, True
+    source, selected = "", False
+    loops: list[str] = []
+    for segment, piped in _pid_flow_units(command):
+        if not piped:
+            source, selected = "", False
+        name, args = _pid_flow_command(segment)
+        if name in ("for", "while", "until"):
+            loops.append(_loop_binding(name, args, selected))
+        elif name == "done" and loops:
+            loops.pop()
+        if loops:
+            args = [_SELECTED_PID if (match := _PID_VARIABLE_RE.fullmatch(arg)) and match[1] in loops else arg
+                    for arg in args]
+        if selected and name in ("foreach-object", "%") and args[:1] == ["{"]:
+            sink, operands = _pid_flow_command(args[1:])
+            values = [_SELECTED_PID if _PS_CURRENT_PID_RE.fullmatch(arg) else arg for arg in operands]
+            if _kills_selected_pid(sink, values, False):
+                return False, True
+        if _kills_selected_pid(name, args, selected):
+            return False, True
+        source, selected = _pid_flow_output(source, selected, name, args)
+    return selected, False
+
+
+def _contains_gateway_cmdline_kill(command: str) -> bool:
+    if "ermes" not in command.lower():
+        return False
+    from approval.detection.parser_budget import parser_budget
+
+    with parser_budget(command):
+        return _scan_runtime_pid_flow(command)[1]
+
+
 def _targets_gateway_pid(
-    command: str, gateway_pid: int, *, depth: int = 0, rescan: Optional[Callable[[str], bool]] = None,
+    command: str, gateway_pid: int, ancestors: tuple[int, ...], *,
+    depth: int = 0, rescan: Optional[Callable[[str], bool]] = None,
 ) -> bool:
-    """An executed ``kill`` / ``taskkill`` / ``Stop-Process`` whose LITERAL PID operand is the gateway's
-    own (#149944). Dynamic PIDs (``$(pgrep …)``, ``$PPID``) are not resolved. ``sh -c`` payloads and
+    """An executed kill whose literal PID targets the gateway (#149944) or one of its ancestors.
+    Arbitrary shell expressions are not evaluated. ``sh -c`` payloads and
     referenced scripts reach this through the recursive walk; ``eval`` / ``powershell -c`` / ``cmd /c``
     payloads go to *rescan* (the walk passes its own ``recurse``, so they open ``sh -c`` payloads and
     scripts too). Command substitutions are matched on raw text, quotes included, so they are re-scanned
     by this check alone: the full walk would fail closed on an inert ``'$(bash /dev/null)'``."""
     from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
-    rescan = rescan or (lambda text: _targets_gateway_pid(text, gateway_pid, depth=depth + 1))
+    rescan = rescan or (lambda text: _targets_gateway_pid(text, gateway_pid, ancestors, depth=depth + 1))
+    targets = (gateway_pid, *ancestors)
     # Only the top-level command can be a preview: a nested payload / script / substitution never is.
     whatif_preview = depth == 0 and _is_stop_process_whatif_preview(command)
     command = strip_inert_heredoc_bodies(command)
+    if _contains_gateway_cmdline_kill(command):
+        return True
     if depth < _MAX_REFERENCED_SCRIPT_DEPTH:
         for match in _PID_SCAN_SUBSTITUTION_RE.finditer(command):
             body = match.group(1) if match.group(1) is not None else match.group(2)
-            if _targets_gateway_pid(body, gateway_pid, depth=depth + 1):
+            if _targets_gateway_pid(body, gateway_pid, ancestors, depth=depth + 1):
                 return True
     for segment in _iter_command_segments(command):
         offset = 0
@@ -1000,10 +1293,16 @@ def _targets_gateway_pid(
         name = _executable_name(segment[index]).lower().removesuffix(".exe")
         name = "stop-process" if name == "spps" else name  # PowerShell's built-in Stop-Process alias
         args = segment[index + 1:]
-        if name == "kill" and _kill_targets_pid(args, gateway_pid):
+        if name == "kill" and any(
+            _kill_targets_pid(args, pid, allow_stack_dump=pid == gateway_pid) for pid in targets
+        ):
             return True
-        if name in ("taskkill", "stop-process") and _windows_killer_targets_pid(
-            name, args, gateway_pid, whatif_preview=whatif_preview,
+        windows_name = name
+        if name == "kill" and _kill_alias_has_ps_binding(args):
+            windows_name = "stop-process"
+        if windows_name in ("taskkill", "stop-process") and any(
+            _windows_killer_targets_pid(windows_name, args, pid, whatif_preview=whatif_preview and name != "kill")
+            for pid in targets
         ):
             return True
         if name in _PID_SCAN_STRING_RUNNERS and depth < _MAX_REFERENCED_SCRIPT_DEPTH:
@@ -1013,10 +1312,10 @@ def _targets_gateway_pid(
     return False
 
 
-def _direct_lifecycle_scan(command: str) -> bool:
+def _direct_lifecycle_scan(command: str, *, structured_pid_scan: bool = False) -> bool:
     """Pure-string direct scans: lifecycle regex (data-exempted) + submit."""
     return (
-        _lifecycle_command_scan_with_data_exemption(command)
+        _lifecycle_command_scan_with_data_exemption(command, structured_pid_scan=structured_pid_scan)
         or contains_launchctl_submit_command(command)
     )
 
@@ -1408,7 +1707,7 @@ def _contains_unsafe_gateway_action(
     command: str, *, cwd: Optional[str], depth: int, visited: set[Path], budget: _LifecycleScanBudget,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None, executed: bool = True,
     written: Optional[dict[Path, list[str]]] = None, charge: bool = True,
-    gateway_pid: Optional[int] = None,
+    gateway_pid: Optional[int] = None, gateway_ancestor_pids: tuple[int, ...] = (),
 ) -> bool:
     """``executed=False`` means *command* is the content of a file that is only MENTIONED in inert
     (masked) text: it is still scanned for a literal lifecycle command, but "could not scan" (budget,
@@ -1429,12 +1728,14 @@ def _contains_unsafe_gateway_action(
         return _contains_unsafe_gateway_action(
             text, cwd=cwd, depth=depth + 1, visited=visited, budget=budget,
             read_remote_script=read_remote_script, executed=executed, written=written,
-            charge=charge, gateway_pid=gateway_pid,
+            charge=charge, gateway_pid=gateway_pid, gateway_ancestor_pids=gateway_ancestor_pids,
         )
 
-    if _direct_lifecycle_scan(command) or (
+    if _direct_lifecycle_scan(command, structured_pid_scan=executed and gateway_pid is not None) or (
         executed and gateway_pid is not None
-        and _targets_gateway_pid(command, gateway_pid, depth=depth, rescan=lambda text: recurse(text, cwd, True))
+        and _targets_gateway_pid(
+            command, gateway_pid, gateway_ancestor_pids, depth=depth, rescan=lambda text: recurse(text, cwd, True),
+        )
     ):
         return True
     if depth >= _MAX_REFERENCED_SCRIPT_DEPTH:
@@ -1514,12 +1815,13 @@ def _contains_unsafe_gateway_action(
 def scan_gateway_lifecycle(
     command: str, *, cwd: Optional[str] = None,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None,
-    gateway_pid: Optional[int] = None,
+    gateway_pid: Optional[int] = None, gateway_ancestor_pids: tuple[int, ...] = (),
 ) -> tuple[bool, Optional[str]]:
     """``(unsafe, refusal)``: *refusal* names a non-lifecycle reason the walk failed closed (budget,
     size, device, live SQLite, cloud, read time limit) so callers can tell the model; ``None`` when the verdict is a
     real lifecycle command or the command is allowed. *gateway_pid* additionally refuses executed
-    literal-PID kills of that process; pass it only when the command runs in this PID namespace.
+    literal-PID kills of that process and *gateway_ancestor_pids*; pass them only when the command
+    runs in this PID namespace.
 
     Total by construction: never raises. Direct scans are pure string ops; the referenced-script
     walk (filesystem, remote backends, shlex on decoded bytes) is best-effort defense-in-depth — an
@@ -1534,7 +1836,7 @@ def scan_gateway_lifecycle(
     try:
         unsafe = _contains_unsafe_gateway_action(
             command, cwd=cwd, depth=0, visited=set(), budget=budget,
-            read_remote_script=read_remote_script, gateway_pid=gateway_pid,
+            read_remote_script=read_remote_script, gateway_pid=gateway_pid, gateway_ancestor_pids=gateway_ancestor_pids,
         )
         return unsafe, budget.refusal if unsafe else None
     except Exception:
@@ -1544,13 +1846,17 @@ def scan_gateway_lifecycle(
             exc_info=True,
         )
         try:
-            return _direct_lifecycle_scan(command) or (
-                gateway_pid is not None and _targets_gateway_pid(command, gateway_pid)
+            return _direct_lifecycle_scan(command, structured_pid_scan=gateway_pid is not None) or (
+                gateway_pid is not None and _targets_gateway_pid(command, gateway_pid, gateway_ancestor_pids)
             ), None
         except Exception:
             # If even the data-argument masker fails, fall to raw regex + submit scan: stay total.
-            return (contains_gateway_lifecycle_command(command)
-                    or contains_launchctl_submit_command(command)), None
+            try:
+                return (contains_gateway_lifecycle_command(command)
+                        or contains_launchctl_submit_command(command)), None
+            except Exception:
+                logger.warning("gateway lifecycle guard direct scan failed", exc_info=True)
+                return True, "lifecycle scan failed"
 
 
 def contains_gateway_lifecycle_command_or_referenced_script(

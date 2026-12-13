@@ -202,5 +202,11 @@ class WorkerSessionVerbs(Protocol):
         ...
 
     def append_transcript(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, messages: Sequence[WorkerMessage], **options: Unpack[TranscriptAppendOptions]) -> WorkerAppendResult:
-        """``transcript.append`` with ``{"messages"[, "turn_lease_holder"]}``: at most 1000 dicts within :data:`persistence.workers.vocabulary.WORKER_MESSAGE_FIELDS` with role user, assistant, system or tool (``invalid_params``); a ``_row_id`` outside this transcript is ``permission_denied``; then the transcript append with its write guards (``TurnLeaseLost``, ``CompressionInProgress``, ``CompressionClosed``). Backend lease reclaim: a stale compression lock or turn lease whose holder process is dead is deleted inside the append guard."""
+        """``transcript.append`` with ``{"messages"[, "turn_lease_holder"]}``. The encoded receipt payload bounds the batch size.
+
+        Each dict uses :data:`persistence.workers.vocabulary.WORKER_MESSAGE_FIELDS` with role user, assistant, system or tool (``invalid_params``).
+        A ``_row_id`` outside this transcript is ``permission_denied``. The append enforces its write guards
+        (``TurnLeaseLost``, ``CompressionInProgress``, ``CompressionClosed``). The append guard reclaims a stale
+        compression lock or turn lease whose holder process is dead.
+        """
         ...

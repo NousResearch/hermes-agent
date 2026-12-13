@@ -18,7 +18,6 @@ __all__ = [
     "RECEIPT_PAYLOAD_MAX_BYTES",
     "ROW_ANNOTATION_KEYS",
     "SIDECAR_KEYS",
-    "TRANSCRIPT_BATCH_MAX",
     "USAGE_ANCHOR_MODEL_CONFIG_KEY",
     "WORKER_CONSTRUCTOR_CONFIG_KEYS",
     "WORKER_MESSAGE_FIELDS",
@@ -80,9 +79,6 @@ WORKER_CONSTRUCTOR_CONFIG_KEYS = frozenset({"max_iterations", "max_tokens", "rea
 
 #: The largest encoded payload one worker receipt accepts.
 RECEIPT_PAYLOAD_MAX_BYTES = 4 * 1024 * 1024
-
-#: The most rows one transcript batch carries.
-TRANSCRIPT_BATCH_MAX = 1000
 
 
 def row_annotations(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

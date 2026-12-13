@@ -89,6 +89,17 @@ def test_compaction_payload_checks_refuse_before_the_sequence_advances(backend, 
 # ── compact_transcript ────────────────────────────────────────────────────────
 
 
+def test_long_compaction_accepts_the_next_worker_write(backend, scope_a):
+    """A prune can leave more than 1000 short messages in one atomic archive (#150588)."""
+    store, epoch = _setup(backend, scope_a)
+    _seed_rows(store, "old")
+    rows = [_row(str(i)) for i in range(1001)]
+    result = _compact(store, epoch, 1, WorkerCompaction(messages=rows))
+    assert result.value == len(result.annotations) == len(rows)
+    store.worker_executions.append_transcript(**ident(epoch, sequence=2), messages=[_row("next")])
+    assert _active(store) == [(row["content"], row["role"]) for row in rows] + [("next", "user")]
+
+
 def test_compaction_is_the_messages_compact_inside_the_receipt(backend, scope_a):
     store, epoch = _setup(backend, scope_a)
     _seed_rows(store, "a", "b", "keep")

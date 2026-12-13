@@ -23,7 +23,7 @@ def _worker_append(holder, conn, session_id, payload):
     if set(payload) - {'messages', 'turn_lease_holder'} or 'messages' not in payload:
         raise AuthorityRefusal('invalid_params')
     messages = payload['messages']
-    if not isinstance(messages, list) or len(messages) > 1000:
+    if not isinstance(messages, list):
         raise AuthorityRefusal('invalid_params')
     for msg in messages:
         if (not isinstance(msg, dict) or set(msg) - _MESSAGE_FIELDS

@@ -30,7 +30,7 @@ from persistence.workers.sessions import (
     WorkerSessionCreate,
     WorkerTitleResult,
 )
-from persistence.workers.vocabulary import SIDECAR_KEYS, TRANSCRIPT_BATCH_MAX, WORKER_CONSTRUCTOR_CONFIG_KEYS, WORKER_MESSAGE_FIELDS
+from persistence.workers.vocabulary import SIDECAR_KEYS, WORKER_CONSTRUCTOR_CONFIG_KEYS, WORKER_MESSAGE_FIELDS
 
 from .receipt import Handler, Step, denied, refuse, text
 
@@ -73,8 +73,8 @@ def new_message(wire: Mapping[str, Any]) -> NewMessage:
 
 
 def check_rows(step: Step, messages: Any, fields: frozenset[str]) -> None:
-    """The row checks: a list of at most :data:`TRANSCRIPT_BATCH_MAX` dicts within ``fields`` with a known role, each ``_row_id`` naming a row of this transcript."""
-    if not isinstance(messages, list) or len(messages) > TRANSCRIPT_BATCH_MAX:
+    """A list of dicts within ``fields`` with a known role, each ``_row_id`` naming a row of this transcript."""
+    if not isinstance(messages, list):
         refuse("invalid_params")
     transcript = step.tables.get("messages", {}).get("transcripts", {}).get(step.session_id)
     ids = {row.id for row in transcript.rows} if transcript is not None else set()

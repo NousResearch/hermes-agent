@@ -382,8 +382,16 @@ def test_transcript_rows_carry_the_worker_wire_fields(backend, scope_a):
         worker.append_transcript(messages=[dict(row, unknown=1)])
     with refused("invalid_params"):
         worker.append_transcript(messages=[dict(row, _compressed_summary_has_user_turn=True)])
+
+
+def test_transcript_batch_is_bounded_by_receipt_bytes(backend, scope_a):
+    worker = _Worker(backend, scope_a)
+    rows = [user(str(i)) for i in range(1001)]
     with refused("invalid_params"):
-        worker.append_transcript(messages=[user("x")] * 1001)
+        worker.append_transcript(sequence=1, messages=[*rows[:-1], user("x" * (4 * 1024 * 1024))])
+    result = worker.append_transcript(sequence=1, messages=rows)
+    assert result.count == len(result.annotations) == len(rows)
+    assert [r.content for r in worker.store.messages.read_transcript(SESSION)] == [m["content"] for m in rows]
 
 
 def test_a_row_the_flush_marked_restored_is_accepted_and_not_stored_again(backend, scope_a):

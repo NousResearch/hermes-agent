@@ -77,5 +77,27 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   price: (input, output) => `${input} вход / ${output} выход за Mtok`,
   change: 'Изменить',
   startChatting: 'Начать',
-  docs: provider => `Документация ${provider}`
+  docs: provider => `Документация ${provider}`,
+  cliSignIn: {
+    intro: provider => `Hermes запускает вход ${provider} за вас и открывает его в браузере.`,
+    runYourself: 'Или выполните это сами в терминале',
+    starting: provider => `Запуск входа в ${provider}…`,
+    opened: provider => `Страница входа ${provider} открыта в браузере. Подтвердите вход там — Hermes продолжит сам.`,
+    codeLabel: 'Если страница показывает код, вставьте его сюда',
+    codePlaceholder: 'Вставьте код',
+    reopen: 'Открыть страницу входа снова',
+    waiting: 'Ждём завершения в браузере…',
+    accountAdded: provider => `Добавлен ещё один аккаунт ${provider}. Когда аккаунт достигает лимита тарифа, Hermes переходит к следующему.`,
+    signedInAgain: provider => `Вход в аккаунт ${provider} выполнен снова.`,
+    accountsTitle: 'Аккаунты',
+    accountsIntro: 'Hermes использует один аккаунт за раз и переходит к следующему, когда тот достигает лимита тарифа.',
+    addAccount: provider => `Добавить ещё один аккаунт ${provider}`,
+    stateActive: 'Используется',
+    stateReady: 'Готов',
+    stateSignedOut: 'Выполнен выход',
+    stateRateLimited: time => `Лимит до ${time}`,
+    signInAgain: 'Войти снова',
+    remove: label => `Удалить ${label}`,
+    removeDetail: 'Hermes перестанет использовать этот аккаунт. Папка входа, созданная Hermes, будет удалена; сам аккаунт не затрагивается.'
+  }
 }

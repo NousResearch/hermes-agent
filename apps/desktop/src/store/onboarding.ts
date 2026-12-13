@@ -29,6 +29,7 @@ import {
   setFreeTierRoute
 } from '@/store/free-tier'
 import { followHandoff, handoffStillMoving } from '@/store/free-tier-sign-in'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $gatewayBootGeneration } from '@/store/live-sync'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { setMainModelAssignment } from '@/store/model-assignment'
@@ -43,6 +44,19 @@ import type { AppHandoffStatus, OAuthPollResponse, OAuthProvider, OAuthStartResp
 
 type PkceStart = Extract<OAuthStartResponse, { flow: 'pkce' }>
 type DeviceStart = Extract<OAuthStartResponse, { flow: 'device_code' }>
+type CliStart = Extract<OAuthStartResponse, { flow: 'cli_login' }>
+
+/** Hermes runs the provider CLI's own sign-in: the page it opened, a code the user pastes back, and what the
+ *  CLI said to the last code. `opened` is the page the app opened (null until the CLI printed one). */
+export interface CliLoginFlow {
+  code: string
+  message: null | string
+  opened: null | string
+  provider: OAuthProvider
+  start: CliStart
+  status: 'cli_login'
+  submitting: boolean
+}
 
 export type OnboardingMode = 'apikey' | 'oauth'
 
@@ -67,6 +81,9 @@ export type OnboardingFlow =
   | { copied: boolean; provider: OAuthProvider; start: DeviceStart; status: 'polling' }
   | { provider: OAuthProvider; start: OAuthStartResponse; status: 'submitting' }
   | { copied: boolean; provider: OAuthProvider; status: 'external_pending' }
+  | CliLoginFlow
+  // Another account (or one signed in again) joined the provider's pool; no model step follows.
+  | { account: string; provider: OAuthProvider; status: 'cli_account_done' }
   | { provider: OAuthProvider; status: 'success' }
   | {
       // After successful credential acquisition, before completing
@@ -801,9 +818,12 @@ export function startManualLocalEndpoint(reason: null | string = null, profile?:
 // Module-level (not store state) because it's consumed immediately on the next
 // overlay render and never needs to persist or re-render anything itself.
 let pendingProviderOAuthId: null | string = null
+// The account a Settings action asked to sign in (`new`, or a pool row id) for the pending provider.
+let pendingCliAccount: null | string = null
 
-export function startManualProviderOAuth(providerId: string, profile?: ProfileScope) {
+export function startManualProviderOAuth(providerId: string, profile?: ProfileScope, cliAccount?: string) {
   pendingProviderOAuthId = providerId
+  pendingCliAccount = cliAccount ?? null
   startManualOnboarding(null, profile)
 }
 
@@ -1058,6 +1078,15 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
   clearPoll()
 
   if (provider.flow === 'external') {
+    const account = pendingCliAccount
+    pendingCliAccount = null
+
+    if (account && provider.cli_login) {
+      await startCliSignIn(provider, ctx, account)
+
+      return
+    }
+
     setFlow({ status: 'external_pending', provider, copied: false })
 
     return
@@ -1071,6 +1100,10 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
     if (generation !== flowGeneration) {
       void cancelOAuthSession(start.session_id, ctx.scope).catch(() => undefined)
 
+      return
+    }
+
+    if (start.flow === 'cli_login') {
       return
     }
 
@@ -1297,6 +1330,209 @@ export async function copyDeviceCode() {
 
   const sid = flow.start.session_id
   await copyAndFlash(flow.start.user_code, f => f.status === 'polling' && f.start.session_id === sid)
+}
+
+// The CLI runs on the gateway's machine. Its own page (`callback_url`) finishes by itself but only opens from that
+// machine; the printed one (`auth_url`) works anywhere and may show a code to paste back.
+function cliGatewayIsLocal(scope: OnboardingScope | undefined): boolean {
+  const connectionId = scope?.connectionId
+
+  return connectionId ? connectionId === LOCAL_CONNECTION_ID : $primaryGatewayRoute.get().mode === 'local'
+}
+
+// How long a local sign-in waits for the CLI to name its own page before opening the printed one.
+const CLI_CALLBACK_GRACE_MS = 2000
+
+function cliPageToOpen(result: OAuthPollResponse, local: boolean, printedAt: number): null | string {
+  if (local && result.callback_url) {
+    return result.callback_url
+  }
+
+  if (!result.auth_url || (local && Date.now() - printedAt < CLI_CALLBACK_GRACE_MS)) {
+    return null
+  }
+
+  return result.auth_url
+}
+
+/** Run the provider CLI's own sign-in: `account` is `primary` (this profile's login), `new` (another account for
+ *  the pool) or a pool row id (sign that account in again). */
+export async function startCliSignIn(provider: OAuthProvider, ctx: OnboardingContext, account = 'primary') {
+  ctx = captureContext(ctx)
+  const generation = ++flowGeneration
+  flowScope = ctx.scope
+  clearPoll()
+  setFlow({ status: 'starting', provider })
+
+  try {
+    const start = await startOAuthLogin(provider.id, ctx.scope, account)
+
+    if (generation !== flowGeneration) {
+      void cancelOAuthSession(start.session_id, ctx.scope).catch(() => undefined)
+
+      return
+    }
+
+    if (start.flow !== 'cli_login') {
+      throw new Error(`Unexpected sign-in flow ${start.flow}`)
+    }
+
+    setFlow({
+      status: 'cli_login',
+      provider,
+      start,
+      code: '',
+      message: null,
+      opened: null,
+      submitting: false
+    })
+    void pollCliSignIn(provider, start, ctx, generation)
+  } catch (error) {
+    if (generation === flowGeneration) {
+      setFlow({
+        status: 'error',
+        provider,
+        ...signInDidNotFinish(provider, error)
+      })
+    }
+  }
+}
+
+function liveCliFlow(sessionId: string, generation: number): CliLoginFlow | null {
+  const { flow } = $desktopOnboarding.get()
+
+  return generation === flowGeneration && flow.status === 'cli_login' && flow.start.session_id === sessionId
+    ? flow
+    : null
+}
+
+async function pollCliSignIn(provider: OAuthProvider, start: CliStart, ctx: OnboardingContext, generation: number) {
+  const local = cliGatewayIsLocal(ctx.scope)
+  let printedAt = 0
+
+  try {
+    for (;;) {
+      const askedAt = Date.now()
+      // Short holds until a page is open, so the local grace for the CLI's own page is honoured.
+      const opened = liveCliFlow(start.session_id, generation)?.opened
+      const result = await pollOAuthSession(
+        provider.id,
+        start.session_id,
+        ctx.scope,
+        opened ? OAUTH_LONG_POLL_SECONDS : 1
+      )
+      const flow = liveCliFlow(start.session_id, generation)
+
+      if (!flow) {
+        return
+      }
+
+      if (result.status === 'approved') {
+        await finishCliSignIn(provider, start, ctx)
+
+        return
+      }
+
+      if (result.status !== 'pending') {
+        setFlow({
+          status: 'error',
+          provider,
+          ...signInDidNotFinish(provider, result.error_message || result.status)
+        })
+
+        return
+      }
+
+      printedAt = printedAt || (result.auth_url ? Date.now() : 0)
+      const page = flow.opened ? null : cliPageToOpen(result, local, printedAt)
+
+      if (page) {
+        await openSignInUrl(page)
+      }
+
+      const message = result.cli_message ?? null
+
+      if (page || message !== flow.message) {
+        const current = liveCliFlow(start.session_id, generation) ?? flow
+        setFlow({
+          ...current,
+          opened: current.opened ?? page,
+          message,
+          submitting: message ? false : current.submitting
+        })
+      }
+
+      await restOfLongPollGap(askedAt)
+    }
+  } catch (error) {
+    if (liveCliFlow(start.session_id, generation)) {
+      setFlow({
+        status: 'error',
+        provider,
+        ...signInDidNotFinish(provider, error)
+      })
+    }
+  }
+}
+
+async function finishCliSignIn(provider: OAuthProvider, start: CliStart, ctx: OnboardingContext) {
+  if (start.account !== 'primary') {
+    setFlow({ status: 'cli_account_done', provider, account: start.account })
+
+    return
+  }
+
+  setFlow({ status: 'success', provider })
+  await completeWithModelConfirm(ctx, provider.name, [provider.id], reason =>
+    setFlow({
+      status: 'error',
+      provider,
+      message: providerResolutionFailure(reason)
+    })
+  )
+}
+
+export function setCliSignInCode(code: string) {
+  const { flow } = $desktopOnboarding.get()
+
+  if (flow.status === 'cli_login') {
+    setFlow({ ...flow, code })
+  }
+}
+
+/** Type the code the sign-in page showed into the CLI; its answer comes back on the next poll. */
+export async function submitCliSignInCode(ctx: OnboardingContext) {
+  ctx = captureContext(ctx)
+  const { flow } = $desktopOnboarding.get()
+
+  if (flow.status !== 'cli_login' || !flow.code.trim() || flow.submitting) {
+    return
+  }
+
+  setFlow({ ...flow, message: null, submitting: true })
+
+  try {
+    await submitOAuthCode(flow.provider.id, flow.start.session_id, flow.code.trim(), ctx.scope)
+    const current = $desktopOnboarding.get().flow
+
+    if (current.status === 'cli_login' && current.start.session_id === flow.start.session_id) {
+      setFlow({ ...current, code: '' })
+    }
+  } catch (error) {
+    const current = $desktopOnboarding.get().flow
+
+    if (current.status === 'cli_login' && current.start.session_id === flow.start.session_id) {
+      setFlow({ ...current, message: errMessage(error), submitting: false })
+    }
+  }
+}
+
+export async function reopenCliSignInPage() {
+  const { flow } = $desktopOnboarding.get()
+
+  if (flow.status === 'cli_login' && flow.opened) {
+    await openSignInUrl(flow.opened)
+  }
 }
 
 export async function copyExternalCommand() {

@@ -86,5 +86,27 @@ export const enOnboarding: Translations['onboarding'] = {
   price: (input, output) => `${input} in / ${output} out per Mtok`,
   change: 'Change',
   startChatting: 'Begin',
-  docs: provider => `${provider} docs`
+  docs: provider => `${provider} docs`,
+  cliSignIn: {
+    intro: provider => `Hermes runs ${provider}'s own sign-in for you and opens it in your browser.`,
+    runYourself: 'Or run it yourself in a terminal',
+    starting: provider => `Starting ${provider} sign-in…`,
+    opened: provider => `We opened the ${provider} sign-in page in your browser. Approve it there; Hermes continues by itself.`,
+    codeLabel: 'If the page shows a code, paste it here',
+    codePlaceholder: 'Paste the code',
+    reopen: 'Re-open sign-in page',
+    waiting: 'Waiting for you to finish in the browser…',
+    accountAdded: provider => `Added another ${provider} account. Hermes switches to the next account when one reaches its plan limit.`,
+    signedInAgain: provider => `${provider} account signed in again.`,
+    accountsTitle: 'Accounts',
+    accountsIntro: 'Hermes uses one account at a time and moves to the next when it reaches its plan limit.',
+    addAccount: provider => `Add another ${provider} account`,
+    stateActive: 'In use',
+    stateReady: 'Ready',
+    stateSignedOut: 'Signed out',
+    stateRateLimited: time => `Rate-limited until ${time}`,
+    signInAgain: 'Sign in again',
+    remove: label => `Remove ${label}`,
+    removeDetail: 'Hermes stops using this account. A sign-in folder Hermes made for it is deleted; the account itself is not affected.'
+  }
 }

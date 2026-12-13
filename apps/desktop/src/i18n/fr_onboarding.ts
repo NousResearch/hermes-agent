@@ -98,5 +98,27 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   price: (input, output) => `${input} entrant / ${output} sortant par Mtok`,
   change: 'Modifier',
   startChatting: 'Commencer',
-  docs: provider => `Documentation ${provider}`
+  docs: provider => `Documentation ${provider}`,
+  cliSignIn: {
+    intro: provider => `Hermes lance pour vous la connexion de ${provider} et l'ouvre dans votre navigateur.`,
+    runYourself: 'Ou lancez-la vous-même dans un terminal',
+    starting: provider => `Démarrage de la connexion à ${provider}…`,
+    opened: provider => `La page de connexion de ${provider} est ouverte dans votre navigateur. Validez-la ; Hermes continue tout seul.`,
+    codeLabel: 'Si la page affiche un code, collez-le ici',
+    codePlaceholder: 'Collez le code',
+    reopen: 'Rouvrir la page de connexion',
+    waiting: 'En attente de la fin dans le navigateur…',
+    accountAdded: provider => `Un autre compte ${provider} a été ajouté. Hermes passe au suivant quand un compte atteint la limite de son forfait.`,
+    signedInAgain: provider => `Compte ${provider} reconnecté.`,
+    accountsTitle: 'Comptes',
+    accountsIntro: 'Hermes utilise un compte à la fois et passe au suivant quand il atteint la limite de son forfait.',
+    addAccount: provider => `Ajouter un autre compte ${provider}`,
+    stateActive: 'En cours d\'utilisation',
+    stateReady: 'Prêt',
+    stateSignedOut: 'Déconnecté',
+    stateRateLimited: time => `Limite atteinte jusqu'à ${time}`,
+    signInAgain: 'Se reconnecter',
+    remove: label => `Retirer ${label}`,
+    removeDetail: 'Hermes cesse d\'utiliser ce compte. Le dossier de connexion créé par Hermes est supprimé ; le compte lui-même n\'est pas touché.'
+  }
 }

@@ -301,8 +301,10 @@ def _add_account(provider: str, login_dir: str) -> dict[str, Any]:
     from hermes_cli.auth_plugin_providers import dispatch_plugin_auth
 
     before = {e.id for e in load_pool(provider).entries()}
+    # ``keep_profile_login``: this adds ANOTHER account, so a handler whose first row would replace the profile's
+    # own login keeps that login in the pool too.
     args = argparse.Namespace(provider=provider, api_key=login_dir, label=os.path.basename(login_dir),
-                              priority=None, auth_type=None)
+                              priority=None, auth_type=None, keep_profile_login=True)
     try:
         if not dispatch_plugin_auth("add", args, provider):
             return {"status": "error", "error_message": f"{provider} cannot add accounts (no auth_handler)"}

@@ -371,7 +371,29 @@ export const arBoot = {
     price: (input, output) => `${input} إدخال / ${output} إخراج لكل مليون رمز`,
     change: 'تغيير',
     startChatting: 'ابدأ',
-    docs: provider => `وثائق ${provider}`
+    docs: provider => `وثائق ${provider}`,
+    cliSignIn: {
+      intro: provider => `يشغّل Hermes تسجيل الدخول الخاص بـ ${provider} نيابة عنك ويفتحه في متصفحك.`,
+      runYourself: 'أو شغّله بنفسك في الطرفية',
+      starting: provider => `جار بدء تسجيل الدخول إلى ${provider}…`,
+      opened: provider => `فتحنا صفحة تسجيل الدخول إلى ${provider} في متصفحك. وافق هناك، وسيتابع Hermes تلقائيا.`,
+      codeLabel: 'إذا عرضت الصفحة رمزا، الصقه هنا',
+      codePlaceholder: 'الصق الرمز',
+      reopen: 'إعادة فتح صفحة تسجيل الدخول',
+      waiting: 'بانتظار إكمالك في المتصفح…',
+      accountAdded: provider => `أُضيف حساب ${provider} آخر. ينتقل Hermes إلى الحساب التالي عندما يبلغ أحدها حد خطته.`,
+      signedInAgain: provider => `تم تسجيل الدخول إلى حساب ${provider} مجددا.`,
+      accountsTitle: 'الحسابات',
+      accountsIntro: 'يستخدم Hermes حسابا واحدا في كل مرة وينتقل إلى التالي عندما يبلغ حد خطته.',
+      addAccount: provider => `إضافة حساب ${provider} آخر`,
+      stateActive: 'قيد الاستخدام',
+      stateReady: 'جاهز',
+      stateSignedOut: 'تم تسجيل الخروج',
+      stateRateLimited: time => `بلغ الحد حتى ${time}`,
+      signInAgain: 'تسجيل الدخول مجددا',
+      remove: label => `إزالة ${label}`,
+      removeDetail: 'سيتوقف Hermes عن استخدام هذا الحساب. يُحذف مجلد تسجيل الدخول الذي أنشأه Hermes له؛ ولا يتأثر الحساب نفسه.'
+    }
   }
 } satisfies Pick<
   TranslationOverrides,

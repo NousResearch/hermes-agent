@@ -98,5 +98,27 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
   price: (input, output) => `${input} rein / ${output} raus pro Mtok`,
   change: 'Ändern',
   startChatting: 'Loslegen',
-  docs: provider => `${provider}-Doku`
+  docs: provider => `${provider}-Doku`,
+  cliSignIn: {
+    intro: provider => `Hermes startet die Anmeldung von ${provider} für Sie und öffnet sie in Ihrem Browser.`,
+    runYourself: 'Oder selbst im Terminal ausführen',
+    starting: provider => `Anmeldung bei ${provider} wird gestartet…`,
+    opened: provider => `Die Anmeldeseite von ${provider} ist in Ihrem Browser geöffnet. Bestätigen Sie dort; Hermes macht danach von selbst weiter.`,
+    codeLabel: 'Zeigt die Seite einen Code, fügen Sie ihn hier ein',
+    codePlaceholder: 'Code einfügen',
+    reopen: 'Anmeldeseite erneut öffnen',
+    waiting: 'Warte auf den Abschluss im Browser…',
+    accountAdded: provider => `Weiteres ${provider}-Konto hinzugefügt. Hermes wechselt zum nächsten Konto, wenn eines sein Planlimit erreicht.`,
+    signedInAgain: provider => `${provider}-Konto erneut angemeldet.`,
+    accountsTitle: 'Konten',
+    accountsIntro: 'Hermes nutzt jeweils ein Konto und wechselt zum nächsten, wenn es sein Planlimit erreicht.',
+    addAccount: provider => `Weiteres ${provider}-Konto hinzufügen`,
+    stateActive: 'In Verwendung',
+    stateReady: 'Bereit',
+    stateSignedOut: 'Abgemeldet',
+    stateRateLimited: time => `Limit erreicht bis ${time}`,
+    signInAgain: 'Erneut anmelden',
+    remove: label => `${label} entfernen`,
+    removeDetail: 'Hermes verwendet dieses Konto nicht mehr. Ein von Hermes dafür angelegter Anmeldeordner wird gelöscht; das Konto selbst bleibt unverändert.'
+  }
 }

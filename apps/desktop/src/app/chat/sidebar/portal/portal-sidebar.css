@@ -1050,18 +1050,24 @@ button.portal-section-title:hover {
   letter-spacing: var(--portal-tracking-ui);
 }
 
+/* Trim half a step on either edge so the 28px actions still fit around the 20px title. */
+.portal-session-item:has([data-slot='session-subline']) {
+  --portal-detail-pad: calc(0.375rem - var(--portal-row-trim, 0px) / 2);
+}
+
 .portal-session-row:has(> [data-slot='session-subline']) {
   flex-wrap: wrap;
   row-gap: 0.125rem;
-  padding-block: 0.375rem;
+  padding-block: var(--portal-detail-pad);
 }
 
 .portal-session-item:has([data-slot='session-subline']) > .portal-row-action {
-  top: calc(0.375rem + var(--portal-sidebar-row-line) / 2);
+  top: calc(var(--portal-detail-pad) + var(--portal-sidebar-row-line) / 2);
 }
 
 .portal-session-row > [data-slot='session-subline'] {
   display: flex;
+  line-height: calc(var(--portal-sidebar-row-line) - var(--portal-row-trim, 0px));
   flex-basis: 100%;
   min-width: 0;
   align-items: center;

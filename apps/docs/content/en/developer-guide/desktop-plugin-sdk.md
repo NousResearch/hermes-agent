@@ -850,7 +850,11 @@ and `rows` (the native list, including selection, menus and branch grouping).
 
 - `renderDetail({ sessionId, section, agent, project })` replaces the inline agent
   label with a second line for pins (`section: null`) and grouped rows. The
-  project is the resolved project or `null`. `renderAction({ className, section, title, archive })`
+  project is the resolved project or `null`. Desktop adjusts the row padding,
+  detail line height and action placement live with **Appearance → Window & layout → Spacing**.
+  Inherit the line height. For custom chips or list padding, `var(--portal-row-trim, 0px)`
+  is zero in Comfortable and `0.25rem` in Compact. This is independent of Classic's
+  `sessionListDensity`. `renderAction({ className, section, title, archive })`
   adds a sibling action on unambiguous grouped rows. Apply `className` to the
   button for hover and touch layout. Use the supplied callback,
   not the focused chat. `SidebarSectionHeader` renders the native disclosure.

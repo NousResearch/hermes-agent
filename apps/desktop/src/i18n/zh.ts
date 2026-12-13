@@ -1060,6 +1060,7 @@ export const zhOverrides = {
           instructions: 'GPT-Live 人设'
         },
         greeting: '连接时问候',
+        idleTimeoutSeconds: '静默自动停止（秒）',
         grokLive: {
           model: 'Grok Voice 模型',
           voice: 'Grok Voice 音色',
@@ -1262,6 +1263,7 @@ export const zhOverrides = {
           instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
         },
         greeting: '通话一接通，实时语音就会简短问候（“嗨，需要我做什么？”）。',
+        idleTimeoutSeconds: '在监听状态下静默达到该秒数后，自动静默结束桌面语音聊天（适用于实时和串联模式）。静音或活动期间暂停计时。设为 0 禁用。',
         grokLive: {
           model: '用于全双工语音聊天的 xAI 实时语音模型。',
           voice: 'Grok Voice 模式使用的音色。',

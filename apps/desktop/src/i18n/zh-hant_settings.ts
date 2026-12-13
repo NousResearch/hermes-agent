@@ -566,6 +566,7 @@ export const zhHantSettings = {
           instructions: 'GPT-Live 人設'
         },
         greeting: '連線時問候',
+        idleTimeoutSeconds: '靜默自動停止（秒）',
         grokLive: {
           model: 'Grok Voice 模型',
           voice: 'Grok Voice 音色',
@@ -768,6 +769,7 @@ export const zhHantSettings = {
           instructions: '附加至即時語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。'
         },
         greeting: '通話一接通，即時語音就會簡短問候（「嗨，需要我做什麼？」）。',
+        idleTimeoutSeconds: '在聆聽狀態下靜默達到該秒數後，自動靜默結束桌面語音聊天（適用於即時與串聯模式）。靜音或活動期間暫停計時。設為 0 停用。',
         grokLive: {
           model: '用於全雙工語音聊天的 xAI 即時語音模型。',
           voice: 'Grok Voice 模式使用的音色。',

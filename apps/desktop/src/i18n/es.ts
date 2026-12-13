@@ -1335,6 +1335,7 @@ export const esOverrides = {
           instructions: 'Personalidad de GPT-Live'
         },
         greeting: 'Saludar al conectar',
+        idleTimeoutSeconds: 'Detención automática por inactividad (s)',
         grokLive: {
           model: 'Modelo de Grok Voice',
           voice: 'Voz de Grok Voice',
@@ -1542,6 +1543,7 @@ export const esOverrides = {
             'Frases adicionales para la personalidad de voz en vivo (tono, ritmo, idioma). Hermes mantiene su propio prompt de sistema.'
         },
         greeting: 'La voz en vivo dice un breve saludo («Hola, ¿qué puedo hacer?») en cuanto se conecta una llamada.',
+        idleTimeoutSeconds: 'Finaliza en silencio el chat de voz de escritorio (en vivo y encadenado) tras tantos segundos de silencio mientras escucha. Se pausa si está silenciado o activo. 0 desactiva.',
         grokLive: {
           model: 'Modelo de voz en tiempo real de xAI para el chat de voz full-duplex.',
           voice: 'Voz para el modo Grok Voice.',

@@ -865,6 +865,7 @@ export const jaOverrides = {
         maxRecordingSeconds: '最大録音時間',
         autoTts: '応答を読み上げる',
         greeting: '接続時にあいさつ',
+        idleTimeoutSeconds: '無音時の自動停止（秒）',
         grokLive: {
           model: 'Grok Voice モデル',
           voice: 'Grok Voice の音声',
@@ -1063,6 +1064,7 @@ export const jaOverrides = {
         conciseResponses: '応答が読み上げられるとき、短く話しやすい文（表やコードブロックなし）で答えるよう求めます。オフにすると音声入力をキーボード入力と同じに扱います。',
         autoTts: 'アシスタントの応答を自動で読み上げます。',
         greeting: '通話がつながるとすぐ、ライブ音声が短くあいさつします（「何をしましょうか？」）。',
+        idleTimeoutSeconds: '待機中にこの秒数だけ無音が続くと、デスクトップ音声チャット（ライブ・チェーン両方）を静かに終了します。ミュート中や応答中は一時停止します。0 で無効。',
         grokLive: {
           model: 'フルデュプレックス音声チャットで使用する xAI のリアルタイム音声モデル。',
           voice: 'Grok Voice モードで使用する音声。',

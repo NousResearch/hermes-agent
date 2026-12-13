@@ -1333,6 +1333,7 @@ export const deOverrides = {
           instructions: 'GPT-Live-Persona'
         },
         greeting: 'Beim Verbinden begrüßen',
+        idleTimeoutSeconds: 'Auto-Stopp bei Inaktivität (s)',
         grokLive: {
           model: 'Grok Voice-Modell',
           voice: 'Grok Voice-Stimme',
@@ -1538,6 +1539,7 @@ export const deOverrides = {
             'Zusätzliche Sätze für die Live-Sprachpersona (Ton, Tempo, Sprache). Hermes behält seinen eigenen System-Prompt.'
         },
         greeting: 'Die Live-Stimme sagt ein kurzes Hallo („Hey, was kann ich tun?“), sobald ein Anruf verbunden ist.',
+        idleTimeoutSeconds: 'Beendet den Desktop-Sprachchat (Live und verkettet) nach so vielen stillen Sekunden beim Zuhören stillschweigend. Pausiert bei Stummschaltung oder Aktivität. 0 deaktiviert.',
         grokLive: {
           model: 'xAI-Echtzeit-Sprachmodell für Vollduplex-Sprachchat.',
           voice: 'Stimme für den Grok Voice-Modus.',

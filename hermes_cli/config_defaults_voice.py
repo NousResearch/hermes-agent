@@ -19,6 +19,10 @@ VOICE_DEFAULTS = {
     "voice_chat_mode": "auto",
     # The live voice greets you ("Hey, what can I do?") as soon as a call connects.
     "greeting": True,
+    # Desktop Voice Chat (live and chained): silently end the conversation after this many
+    # silent seconds while listening. Paused while muted or while speech/agent work is active.
+    # 0 disables.
+    "idle_timeout_seconds": 0,
     "gpt_live": {
         # Which credential GPT-Live runs on (speech/voice/live_auth.py):
         #   auto         — your ChatGPT sign-in first, then the OpenAI API key when the plan

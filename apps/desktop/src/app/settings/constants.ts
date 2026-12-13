@@ -498,6 +498,7 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     maxSnapshots: 'Checkpoint Limit'
   },
   voice: {
+    idleTimeoutSeconds: 'Idle Auto-Stop (s)',
     maxRecordingSeconds: 'Max Recording Length',
     clientDirect: 'Call Voice Providers Directly',
     autoTts: 'Read Responses Aloud',
@@ -720,6 +721,8 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
     voiceChatMode:
       'Auto picks the first live voice below that can start (GPT-Live, then Grok Voice, then Gemini Live), else Chained. Chained turns your speech into text for Hermes, then reads the reply aloud with the providers below. GPT-Live, Grok Voice and Gemini Live talk with one live voice model that hands real tasks to Hermes. GPT-Live runs on a ChatGPT sign-in or an OpenAI API key ($0.05 per minute for the voice layer), Grok Voice on a SuperGrok / X Premium+ sign-in or an xAI API key, and Gemini Live on a Gemini API key; the accounts below choose which one each uses. ElevenLabs Realtime is picked only when you choose it: it uses your ElevenLabs API key and plan credits ($0.08 per minute plus model tokens).',
     greeting: 'The live voice says a short hello ("Hey, what can I do?") as soon as a call connects.',
+    idleTimeoutSeconds:
+      'Silently end Desktop voice chat (live and chained) after this many silent seconds while listening. Paused while muted or active. 0 disables.',
     instructions:
       'How Hermes should talk with you in every voice conversation, in your own words (language, detail, pronunciation). Sent with each spoken turn and added to the persona of every live voice; typed messages never see them.',
     conciseResponses:
@@ -930,6 +933,7 @@ export const SECTIONS: DesktopConfigSection[] = [
       'stt.elevenlabs.language_code',
       'stt.elevenlabs.tag_audio_events',
       'stt.elevenlabs.diarize',
+      'voice.idle_timeout_seconds',
       'voice.max_recording_seconds',
       'voice.client_direct'
     ]

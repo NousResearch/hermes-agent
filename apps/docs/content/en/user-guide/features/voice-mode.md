@@ -616,6 +616,7 @@ DISCORD_ALLOWED_USERS=284102345871466496
 voice:
   record_key: "ctrl+b"            # Key to start/stop recording
   max_recording_seconds: 120       # Maximum recording length (CLI, TUI, Desktop); 0 = no limit
+  idle_timeout_seconds: 0          # Silently end Desktop voice chat (live and chained) after N silent seconds; 0 = disabled
   auto_tts: false                  # Enable automatic spoken replies in gateway chats
   auto_tts_mode: "all"             # "all" (legacy default) | "voice_only"
   concise_responses: true          # Brief, speakable replies when the reply is heard (CLI, TUI, Desktop, messaging)

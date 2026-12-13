@@ -1339,6 +1339,7 @@ export const frOverrides = {
           instructions: 'Personnalité GPT-Live'
         },
         greeting: 'Saluer à la connexion',
+        idleTimeoutSeconds: 'Arrêt automatique après inactivité (s)',
         grokLive: {
           model: 'Modèle Grok Voice',
           voice: 'Voix Grok Voice',
@@ -1545,6 +1546,7 @@ export const frOverrides = {
             'Phrases supplémentaires pour la personnalité vocale en direct (ton, rythme, langue). Hermes conserve son propre prompt système.'
         },
         greeting: 'La voix en direct dit un bref bonjour (« Salut, que puis-je faire ? ») dès qu’un appel est connecté.',
+        idleTimeoutSeconds: 'Met fin silencieusement au chat vocal de bureau (en direct et enchaîné) après ce nombre de secondes de silence pendant l’écoute. En pause lorsque le micro est coupé ou actif. 0 désactive.',
         grokLive: {
           model: 'Modèle vocal temps réel de xAI utilisé pour le chat vocal en duplex intégral.',
           voice: 'Voix pour le mode Grok Voice.',

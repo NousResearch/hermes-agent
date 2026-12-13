@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { atom, type WritableAtom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -20,6 +21,7 @@ import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/
 import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
 import { isVoiceStatusQuestion, isVoiceStopCommand, withoutStatusQuestions } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
+import { $voiceIdleTimeoutMs } from '@/store/voice-prefs'
 import type { VoicePrompts } from '@/store/voice-prompts'
 import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
 
@@ -72,6 +74,7 @@ interface VoiceLiveConversationOptions {
   /** Interrupt the in-flight Hermes turn (Stop-button seam). Fired when a new
    *  delegation supersedes one still running. */
   onInterrupt?: () => Promise<void> | void
+  onIdleTimeout?: () => void
   onStopWord?: () => void
   /** Submit a Hermes turn: `text` is the user's last words (the bubble and the
    *  persisted row), `voiceContext` the recent spoken exchange for the model. */
@@ -141,6 +144,7 @@ export function useVoiceLiveConversation({
   onAside,
   onReconnect,
   onInterrupt,
+  onIdleTimeout,
   onStartFailed,
   onSteer,
   onStopWord,
@@ -157,6 +161,8 @@ export function useVoiceLiveConversation({
   const voiceCopy = t.notifications.voice
   const [status, setStatus] = useState<ConversationStatus>('idle')
   const [muted, setMuted] = useState(false)
+  const mutedRef = useRef(false)
+  const idleTimeoutMs = useStore($voiceIdleTimeoutMs)
   // Level is a coarse speaking/quiet signal here, but it shares the composer's
   // level-store contract so the meter never lands in ChatBar's render path.
   // Lazily initialized inside the ref: useRef(atom(0)) would allocate and
@@ -283,6 +289,7 @@ export function useVoiceLiveConversation({
     onAuthFallback,
     onReconnect,
     onInterrupt,
+    onIdleTimeout,
     onStartFailed,
     onSteer,
     onStopWord,
@@ -302,6 +309,7 @@ export function useVoiceLiveConversation({
     onAuthFallback,
     onReconnect,
     onInterrupt,
+    onIdleTimeout,
     onStartFailed,
     onSteer,
     onStopWord,
@@ -319,11 +327,19 @@ export function useVoiceLiveConversation({
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
+    if (busyRef.current && !busy && delegationRef.current === null) {
+      floorRef.current.touch(Date.now())
+    }
+
     busyRef.current = busy
   }, [busy])
 
   const setDelegation = useCallback(
     (id: null | string) => {
+      if (id === null && delegationRef.current !== null) {
+        floorRef.current.touch(Date.now())
+      }
+
       delegationRef.current = id
       corrections.requestChanged()
       setActiveDelegation(id)
@@ -385,6 +401,7 @@ export function useVoiceLiveConversation({
     speakingRef.current = false
     session?.close()
     micFeed.reset()
+    mutedRef.current = false
     setMuted(false)
     levelStore.set(0)
     setStatus('idle')
@@ -784,6 +801,7 @@ export function useVoiceLiveConversation({
 
     sessionRef.current = session
     startingRef.current = false
+    mutedRef.current = false
     setMuted(false)
     setStatus('thinking')
 
@@ -796,6 +814,7 @@ export function useVoiceLiveConversation({
         return
       }
 
+      floorRef.current.touch(Date.now())
       refreshStatus()
     } catch (error) {
       if (sessionRef.current === session) {
@@ -1008,13 +1027,79 @@ export function useVoiceLiveConversation({
     status
   ])
 
-  const toggleMute = useCallback(() => {
-    setMuted(value => {
-      const next = !value
-      sessionRef.current?.setMuted(next)
+  // Idle auto-stop: silently end the live session after `voice.idle_timeout_seconds`
+  // of quiet listening. Paused while muted, speaking, busy, or delegating.
+  useEffect(() => {
+    if (status !== 'listening' || muted || activeDelegation !== null || busy || idleTimeoutMs <= 0) {
+      return undefined
+    }
 
-      return next
-    })
+    let timer: null | number = null
+
+    const arm = (deferIfExpired = false) => {
+      const now = Date.now()
+      const talking = floorRef.current.userTalking(now)
+      const quiet = floorRef.current.quietFor(now)
+      const remaining = idleTimeoutMs - quiet
+      const delay = talking || (deferIfExpired && remaining <= 0) ? idleTimeoutMs : Math.max(50, remaining)
+
+      timer = window.setTimeout(() => {
+        timer = null
+
+        if (
+          !sessionRef.current ||
+          mutedRef.current ||
+          delegationRef.current !== null ||
+          busyRef.current ||
+          speakingRef.current
+        ) {
+          return
+        }
+
+        if (
+          utteranceTimerRef.current !== null ||
+          stopTimerRef.current !== null ||
+          latest.current.voicePrompts?.pending()
+        ) {
+          arm(true)
+
+          return
+        }
+
+        const checkNow = Date.now()
+        const checkQuiet = floorRef.current.quietFor(checkNow)
+
+        if (floorRef.current.userTalking(checkNow) || checkQuiet < idleTimeoutMs) {
+          arm()
+
+          return
+        }
+
+        void end()
+        latest.current.onIdleTimeout?.()
+      }, delay)
+    }
+
+    arm()
+
+    return () => {
+      if (timer !== null) {
+        window.clearTimeout(timer)
+      }
+    }
+  }, [activeDelegation, busy, end, idleTimeoutMs, muted, status])
+
+  const toggleMute = useCallback(() => {
+    const next = !mutedRef.current
+
+    mutedRef.current = next
+    sessionRef.current?.setMuted(next)
+
+    if (!next) {
+      floorRef.current.touch(Date.now())
+    }
+
+    setMuted(next)
   }, [])
 
   /** No explicit turn boundary in full duplex; a nudge tells the voice to answer now. */

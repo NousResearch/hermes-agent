@@ -147,6 +147,14 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         "type": "boolean",
         "description": "The live voice greets you when a call connects",
     },
+    "voice.idle_timeout_seconds": {
+        "type": "number",
+        "min": 0,
+        "description": (
+            "Silently end Desktop voice chat (live and chained) after this many silent seconds "
+            "while listening. Paused while muted or active. 0 disables."
+        ),
+    },
     "voice.gpt_live.auth": _select(
         "GPT-Live runs on: auto (ChatGPT sign-in first, then the OpenAI API key), subscription, or api_key",
         *AUTH_MODES),

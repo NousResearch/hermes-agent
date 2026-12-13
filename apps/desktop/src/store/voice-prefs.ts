@@ -191,6 +191,19 @@ export function applyVoiceEndpointFromConfig(config: ConfigPayload) {
   $voiceEndpointMaxMs.set(positiveMs(voiceValue(config, 'endpoint_max_ms'), DEFAULT_ENDPOINT_MAX_MS))
 }
 
+// `voice.idle_timeout_seconds` (seconds) — silently end Desktop voice chat
+// (live and chained) after this many silent seconds while listening.
+// 0 = disabled. Stored in ms because the hooks' timers consume ms.
+export const $voiceIdleTimeoutMs = atom<number>(0)
+
+/** Seed the idle auto-stop window from a loaded config payload. */
+export function applyVoiceIdleTimeoutFromConfig(config: ConfigPayload) {
+  const raw = voiceValue(config, 'idle_timeout_seconds')
+  const seconds = typeof raw === 'number' ? raw : typeof raw === 'boolean' ? NaN : Number(raw)
+
+  $voiceIdleTimeoutMs.set(Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000 : 0)
+}
+
 const DEFAULT_MAX_RECORDING_SECONDS = 120
 // The last cap each dictation owner (connection + profile) reported. A take
 // starts on it while that owner's config is re-read, so a failed read never

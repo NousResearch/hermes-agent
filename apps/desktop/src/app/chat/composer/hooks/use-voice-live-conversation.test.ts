@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { en } from '@/i18n/en'
 import { chunkForCommentary, toLiveHistory, type VoiceLiveHandlers } from '@/lib/voice-live'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { $voiceIdleTimeoutMs } from '@/store/voice-prefs'
 
 import { delegationPrompt } from './live-voice-prompt'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
@@ -1986,5 +1987,157 @@ describe('Words the voice answered itself never join the next request', () => {
       'plan a hike for the better weekend day',
       'Also email it to Sam.'
     ])
+  })
+})
+
+describe('idle auto-stop (voice.idle_timeout_seconds)', () => {
+  beforeEach(() => {
+    resetToasts()
+    $voiceIdleTimeoutMs.set(0)
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    $voiceIdleTimeoutMs.set(0)
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+
+  async function startIdleLive(turn: { reply: null | VoiceReply } = { reply: null }) {
+    const onIdleTimeout = vi.fn()
+    const hook = renderHook(
+      ({ busy }: { busy: boolean }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: () => {
+            turn.reply = null
+          },
+          enabled: true,
+          onIdleTimeout,
+          onSubmit: vi.fn(),
+          pendingResponse: () => turn.reply,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+
+    return { handlers: transport.handlers.at(-1)!, hook, onIdleTimeout }
+  }
+
+  it('stays disabled when $voiceIdleTimeoutMs is 0', async () => {
+    const { hook, onIdleTimeout } = await startIdleLive()
+    expect(hook.result.current.status).toBe('listening')
+
+    await advance(120_000)
+
+    expect(hook.result.current.status).toBe('listening')
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+    expect($notifications.get()).toEqual([])
+  })
+
+  it('ends silently and calls onIdleTimeout after configured quiet duration', async () => {
+    $voiceIdleTimeoutMs.set(10_000)
+    const { hook, onIdleTimeout } = await startIdleLive()
+    expect(hook.result.current.status).toBe('listening')
+
+    await advance(9_900)
+    expect(hook.result.current.status).toBe('listening')
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+
+    await advance(100)
+    expect(hook.result.current.status).toBe('idle')
+    expect(onIdleTimeout).toHaveBeenCalledTimes(1)
+    expect($notifications.get()).toEqual([])
+  })
+
+  it('resets the countdown on user speech (onUserSpeaking / onTranscript) and assistant speech (onSpeakingChange)', async () => {
+    $voiceIdleTimeoutMs.set(10_000)
+    const { handlers, hook, onIdleTimeout } = await startIdleLive()
+
+    await advance(6_000)
+    act(() => handlers.onUserSpeaking?.(true))
+    await advance(1_000)
+    act(() => handlers.onUserSpeaking?.(false))
+
+    await advance(9_000)
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+
+    act(() => {
+      handlers.onTranscript?.({ endMs: 16_000, speaker: 'user', startMs: 15_500, text: 'hello' })
+    })
+    await advance(9_000)
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+
+    act(() => handlers.onSpeakingChange?.(true))
+    expect(hook.result.current.status).toBe('speaking')
+    await advance(4_000)
+    act(() => handlers.onSpeakingChange?.(false))
+    expect(hook.result.current.status).toBe('listening')
+
+    await advance(9_500)
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+    await advance(500)
+    expect(onIdleTimeout).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.status).toBe('idle')
+    expect($notifications.get()).toEqual([])
+  })
+
+  it('does not fire while busy or delegating, and starts a fresh countdown after delegation finishes', async () => {
+    $voiceIdleTimeoutMs.set(10_000)
+    const turn: { reply: null | VoiceReply } = { reply: null }
+    const { handlers, hook, onIdleTimeout } = await startIdleLive(turn)
+
+    await advance(4_000)
+    act(() => {
+      void handlers.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'check status' }])
+    })
+    hook.rerender({ busy: true })
+
+    await advance(25_000)
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+    expect(hook.result.current.status).toBe('thinking')
+
+    turn.reply = voiceReply(false, ['m1', 'All done.'])
+    hook.rerender({ busy: false })
+    await advance(2_000)
+    expect(hook.result.current.status).toBe('listening')
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+
+    await advance(9_000)
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+    await advance(1_500)
+    expect(onIdleTimeout).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.status).toBe('idle')
+  })
+
+  it('pauses while manually muted and restarts a fresh countdown after unmuting', async () => {
+    $voiceIdleTimeoutMs.set(10_000)
+    const { hook, onIdleTimeout } = await startIdleLive()
+
+    await advance(6_000)
+    act(() => hook.result.current.toggleMute())
+    expect(hook.result.current.muted).toBe(true)
+
+    await advance(30_000)
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+    expect(hook.result.current.muted).toBe(true)
+
+    act(() => hook.result.current.toggleMute())
+    expect(hook.result.current.muted).toBe(false)
+
+    await advance(9_500)
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+    await advance(500)
+    expect(onIdleTimeout).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.status).toBe('idle')
   })
 })

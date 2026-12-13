@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { endAudibleSpeech, markSpeechAudible } from '@/lib/voice-audible-speech'
 import type { BargeMonitorCallbacks } from '@/lib/voice-barge-in'
 import { $voicePlayback } from '@/store/voice-playback'
-import { $autoSpeakReplies, $bargeInEnabled } from '@/store/voice-prefs'
+import { $autoSpeakReplies, $bargeInEnabled, $voiceIdleTimeoutMs } from '@/store/voice-prefs'
 import { $voiceSpeechFailure } from '@/store/voice-speech-failure'
 
 import type { MicRecording } from './use-mic-recorder'
@@ -941,5 +941,178 @@ describe('useVoiceConversation parks an undeliverable barge transcript (#123357)
     expect(submitted).toEqual(['kick off the task'])
 
     vi.useRealTimers()
+  })
+})
+
+describe('useVoiceConversation idle auto-stop (voice.idle_timeout_seconds)', () => {
+  beforeEach(() => {
+    monitorCalls.length = 0
+    vi.clearAllMocks()
+    micHandle.start.mockResolvedValue(undefined)
+    micHandle.stop.mockResolvedValue(null)
+    $voiceIdleTimeoutMs.set(0)
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    $voiceIdleTimeoutMs.set(0)
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  interface MicStartOpts {
+    onSilence?: () => void
+    onSpeechStart?: () => void
+  }
+
+  const lastMicOpts = () => (micHandle.start.mock.calls.at(-1)?.[0] ?? {}) as MicStartOpts
+
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+
+  function mountChained(onIdleTimeout = vi.fn()) {
+    const hook = renderHook(
+      ({ busy }: HookProps) =>
+        useVoiceConversation({
+          busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          onIdleTimeout,
+          onSubmit: vi.fn(),
+          onTranscribeAudio: vi.fn(async () => ''),
+          pendingResponse: () => null
+        }),
+      { initialProps: { busy: false } }
+    )
+
+    return { hook, onIdleTimeout }
+  }
+
+  it('stays disabled when $voiceIdleTimeoutMs is 0', async () => {
+    const { hook, onIdleTimeout } = mountChained()
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    expect(hook.result.current.status).toBe('listening')
+
+    await advance(55_000)
+    expect(hook.result.current.status).toBe('listening')
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+  })
+
+  it('silently ends after the configured quiet duration and preserves countdown across empty recycles', async () => {
+    $voiceIdleTimeoutMs.set(30_000)
+    const { hook, onIdleTimeout } = mountChained()
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    expect(hook.result.current.status).toBe('listening')
+
+    // First empty IDLE_LISTEN_MS recycle at 12s
+    await advance(12_000)
+    micHandle.stop.mockResolvedValueOnce({
+      audio: new Blob([], { type: 'audio/webm' }),
+      durationMs: 12_000,
+      heardSpeech: false
+    })
+    await act(async () => {
+      lastMicOpts().onSilence?.()
+    })
+    await advance(100)
+    expect(hook.result.current.status).toBe('listening')
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+
+    // Second empty recycle at 24s total
+    await advance(11_900)
+    micHandle.stop.mockResolvedValueOnce({
+      audio: new Blob([], { type: 'audio/webm' }),
+      durationMs: 12_000,
+      heardSpeech: false
+    })
+    await act(async () => {
+      lastMicOpts().onSilence?.()
+    })
+    await advance(100)
+    expect(hook.result.current.status).toBe('listening')
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+
+    // 5.5s later (29.6s total): still listening; fires at 30s
+    await advance(5_500)
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+    await advance(500)
+    expect(onIdleTimeout).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.status).toBe('idle')
+  })
+
+  it('cancels/resets the countdown when speech starts', async () => {
+    $voiceIdleTimeoutMs.set(10_000)
+    const { hook, onIdleTimeout } = mountChained()
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    expect(hook.result.current.status).toBe('listening')
+
+    await advance(6_000)
+    act(() => {
+      lastMicOpts().onSpeechStart?.()
+    })
+
+    // User keeps speaking past the original 10s deadline: must not auto-stop
+    await advance(12_000)
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+
+    // Take ends with empty transcript -> fresh listening window gets a full 10s
+    micHandle.stop.mockResolvedValueOnce({
+      audio: new Blob(['a'], { type: 'audio/webm' }),
+      durationMs: 1_000,
+      heardSpeech: true
+    })
+    await act(async () => {
+      lastMicOpts().onSilence?.()
+    })
+    await advance(100)
+    expect(hook.result.current.status).toBe('listening')
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+
+    await advance(9_500)
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+    await advance(500)
+    expect(onIdleTimeout).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.status).toBe('idle')
+  })
+
+  it('pauses while muted and restarts a fresh countdown after unmuting', async () => {
+    $voiceIdleTimeoutMs.set(10_000)
+    const { hook, onIdleTimeout } = mountChained()
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    expect(hook.result.current.status).toBe('listening')
+
+    await advance(6_000)
+    act(() => hook.result.current.toggleMute())
+    expect(hook.result.current.muted).toBe(true)
+
+    await advance(30_000)
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+
+    await act(async () => {
+      hook.result.current.toggleMute()
+    })
+    await advance(50)
+    expect(hook.result.current.muted).toBe(false)
+    expect(hook.result.current.status).toBe('listening')
+
+    await advance(9_500)
+    expect(onIdleTimeout).not.toHaveBeenCalled()
+    await advance(500)
+    expect(onIdleTimeout).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.status).toBe('idle')
   })
 })

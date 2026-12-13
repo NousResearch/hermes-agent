@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { OwnerScope } from '@/api/client'
@@ -26,7 +27,7 @@ import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
 import { isTtsEcho, MIN_FRAGMENT_LENGTH_FOR_ECHO } from '@/lib/voice-tts-echo'
 import { notify, notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
-import { $bargeInEnabled, $bargeInThresholdMultiplier, $voiceSilenceMs } from '@/store/voice-prefs'
+import { $bargeInEnabled, $bargeInThresholdMultiplier, $voiceIdleTimeoutMs, $voiceSilenceMs } from '@/store/voice-prefs'
 import type { VoicePrompts } from '@/store/voice-prompts'
 
 import { useComposerScope } from '../scope'
@@ -60,6 +61,7 @@ interface VoiceConversationOptions {
   /** Interrupt the in-flight agent turn (the same seam as the Stop button).
    *  Fired when the user speaks while the model is still generating. */
   onInterrupt?: () => Promise<void> | void
+  onIdleTimeout?: () => void
   onStopWord?: () => void
   /** Hand words said while a turn runs to that turn (a side question, "how's it going?") instead of
    *  interrupting it; false when the turn refused them. */
@@ -231,6 +233,132 @@ function whenCallCannotSpeak(call: { current: Conversation | null }): void {
     .catch(() => undefined)
 }
 
+interface ChainedVoiceIdleTimeoutArgs {
+  bargeCapturePendingRef: { current: boolean }
+  busy: boolean
+  busyRef: { current: boolean }
+  conversationRef: { current: Conversation | null }
+  enabled: boolean
+  enabledRef: { current: boolean }
+  end: () => Promise<void>
+  idleTimeoutMs: number
+  idleWindowStartRef: { current: null | number }
+  muted: boolean
+  mutedRef: { current: boolean }
+  onIdleTimeoutRef: { current: (() => void) | undefined }
+  speechActiveRef: { current: boolean }
+  status: ConversationStatus
+  statusRef: { current: ConversationStatus }
+  voicePromptsRef: { current: VoicePrompts | undefined }
+}
+
+/**
+ * Silently end a chained voice conversation after `voice.idle_timeout_seconds`
+ * of quiet listening. Preserves the idle start timestamp across empty
+ * IDLE_LISTEN_MS recycles while resetting on speech, turns, mute, busy, or disable.
+ */
+function useChainedVoiceIdleTimeout({
+  bargeCapturePendingRef,
+  busy,
+  busyRef,
+  conversationRef,
+  enabled,
+  enabledRef,
+  end,
+  idleTimeoutMs,
+  idleWindowStartRef,
+  muted,
+  mutedRef,
+  onIdleTimeoutRef,
+  speechActiveRef,
+  status,
+  statusRef,
+  voicePromptsRef
+}: ChainedVoiceIdleTimeoutArgs) {
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks idle window start timestamp, not an atom mirror
+  useEffect(() => {
+    if (!enabled || muted || busy || idleTimeoutMs <= 0 || status === 'thinking' || status === 'speaking') {
+      idleWindowStartRef.current = null
+
+      return undefined
+    }
+
+    if (status !== 'listening' || speechActiveRef.current || bargeCapturePendingRef.current) {
+      return undefined
+    }
+
+    const now = Date.now()
+
+    if (idleWindowStartRef.current === null) {
+      idleWindowStartRef.current = now
+    }
+
+    const remaining = Math.max(50, idleTimeoutMs - (now - idleWindowStartRef.current))
+    let timer: null | number = null
+
+    const arm = (delay: number) => {
+      timer = window.setTimeout(() => {
+        timer = null
+
+        if (
+          !conversationRef.current ||
+          !enabledRef.current ||
+          mutedRef.current ||
+          busyRef.current ||
+          statusRef.current !== 'listening' ||
+          speechActiveRef.current ||
+          bargeCapturePendingRef.current ||
+          idleWindowStartRef.current === null
+        ) {
+          return
+        }
+
+        if (voicePromptsRef.current?.pending()) {
+          arm(idleTimeoutMs)
+
+          return
+        }
+
+        const elapsed = Date.now() - idleWindowStartRef.current
+
+        if (elapsed < idleTimeoutMs) {
+          arm(Math.max(50, idleTimeoutMs - elapsed))
+
+          return
+        }
+
+        void end()
+        onIdleTimeoutRef.current?.()
+      }, delay)
+    }
+
+    arm(remaining)
+
+    return () => {
+      if (timer !== null) {
+        window.clearTimeout(timer)
+      }
+    }
+  }, [
+    bargeCapturePendingRef,
+    busy,
+    busyRef,
+    conversationRef,
+    enabled,
+    enabledRef,
+    end,
+    idleTimeoutMs,
+    idleWindowStartRef,
+    muted,
+    mutedRef,
+    onIdleTimeoutRef,
+    speechActiveRef,
+    status,
+    statusRef,
+    voicePromptsRef
+  ])
+}
+
 export function useVoiceConversation({
   activeToolLabel,
   asideRows,
@@ -238,6 +366,7 @@ export function useVoiceConversation({
   enabled,
   onFatalError,
   onInterrupt,
+  onIdleTimeout,
   onStopWord,
   onAside,
   onSubmit,
@@ -276,6 +405,9 @@ export function useVoiceConversation({
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
   const [status, setStatus] = useState<ConversationStatus>('idle')
   const [muted, setMuted] = useState(false)
+  const idleTimeoutMs = useStore($voiceIdleTimeoutMs)
+  const speechActiveRef = useRef(false)
+  const idleWindowStartRef = useRef<null | number>(null)
   const turnTimeoutRef = useRef<number | null>(null)
   const pendingStartRef = useRef(false)
   const turnClosingRef = useRef(false)
@@ -306,6 +438,7 @@ export function useVoiceConversation({
   const statusRef = useRef<ConversationStatus>('idle')
   const wasEnabledRef = useRef(enabled)
   const onStopWordRef = useRef(onStopWord)
+  const onIdleTimeoutRef = useRef(onIdleTimeout)
   const onInterruptRef = useRef(onInterrupt)
   // `submitVoiceTurn` (the composer's real `onSubmit`) re-creates per render
   // and its busy guard captures THAT render's state; the barge monitor arms
@@ -368,8 +501,9 @@ export function useVoiceConversation({
     onInterruptRef.current = onInterrupt
     onSubmitRef.current = onSubmit
     onStopWordRef.current = onStopWord
+    onIdleTimeoutRef.current = onIdleTimeout
     beforeMicOpenRef.current = beforeMicOpen
-  }, [beforeMicOpen, onInterrupt, onStopWord, onSubmit])
+  }, [beforeMicOpen, onIdleTimeout, onInterrupt, onStopWord, onSubmit])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -627,6 +761,8 @@ export function useVoiceConversation({
           }
 
           owedRef.current.aside = false
+          idleWindowStartRef.current = null
+          speechActiveRef.current = false
           awaitingSpokenResponseRef.current = true
           dropSpeechSession()
           // The reply we just finished playing is stale the moment a new turn
@@ -662,6 +798,7 @@ export function useVoiceConversation({
         turnClosingRef.current = false
         // Filed or dropped: the take's live words leave (a newer take's stay).
         take?.release()
+        speechActiveRef.current = false
 
         // A submitted turn stays open for its reply's marks.
         if (!submitted) {
@@ -735,8 +872,10 @@ export function useVoiceConversation({
         return
       }
 
-      take = listener.beginTake(conversation.owner)
-      takeRef.current = take
+      const activeTake = listener.beginTake(conversation.owner)
+      take = activeTake
+      takeRef.current = activeTake
+      speechActiveRef.current = false
       // VAD tuning mirrors `speech.voice.mode` defaults so the browser loop matches the CLI.
       // The hold is the take's: adaptive on the live transcript while STT streams, else
       // `voice.silence_duration` (seeded by useHermesConfig) when the user set it, else the
@@ -744,10 +883,14 @@ export function useVoiceConversation({
       await handle.start({
         mic,
         silenceLevel: 0.075,
-        silenceMs: take.holdMs,
+        silenceMs: activeTake.holdMs,
         idleSilenceMs: stopPendingRef.current ? STOP_FOLLOW_UP_MS : IDLE_LISTEN_MS,
-        onSpeechStart: take.speechStarted,
-        onPcm: take.pushPcm,
+        onSpeechStart: () => {
+          speechActiveRef.current = true
+          idleWindowStartRef.current = null
+          activeTake.speechStarted()
+        },
+        onPcm: activeTake.pushPcm,
         onError: error => {
           notifyError(error, voiceCopy.microphoneFailed)
           pendingStartRef.current = false
@@ -1107,6 +1250,7 @@ export function useVoiceConversation({
         const audible = audibleSpeechBetween(now - BARGE_ECHO_WINDOW_MS, now)
         const wholeReply = duringPlayback && !attributed ? (pendingResponse()?.text ?? '') : ''
         bargeEchoTextRef.current = audible || wholeReply
+        idleWindowStartRef.current = null
         bargeCapturePendingRef.current = true
         bargedRef.current = true
         ackGate.stopWatching()
@@ -1452,6 +1596,8 @@ export function useVoiceConversation({
     }
 
     setMuted(false)
+    speechActiveRef.current = false
+    idleWindowStartRef.current = null
     awaitingSpokenResponseRef.current = false
     owedRef.current = owedNothing()
     dropSpeechSession()
@@ -1486,6 +1632,8 @@ export function useVoiceConversation({
   const end = useCallback(async () => {
     pendingStartRef.current = false
     stopPendingRef.current = false
+    speechActiveRef.current = false
+    idleWindowStartRef.current = null
     clearTurnTimeout()
     stopVoicePlayback()
     releaseCapture()
@@ -1550,6 +1698,8 @@ export function useVoiceConversation({
 
     if (next) {
       // Muted means no audio leaves the device: the shared mic closes too and reopens on unmute.
+      speechActiveRef.current = false
+      idleWindowStartRef.current = null
       clearTurnTimeout()
       releaseCapture()
       setStatus('idle')
@@ -1722,6 +1872,25 @@ export function useVoiceConversation({
       void startListening()
     }
   }, [busy, enabled, held, muted, ensureBargeMonitor, openLiveSpeech, pendingResponse, startListening, status, timing])
+
+  useChainedVoiceIdleTimeout({
+    bargeCapturePendingRef,
+    busy,
+    busyRef,
+    conversationRef,
+    enabled,
+    enabledRef,
+    end,
+    idleTimeoutMs,
+    idleWindowStartRef,
+    muted,
+    mutedRef,
+    onIdleTimeoutRef,
+    speechActiveRef,
+    status,
+    statusRef,
+    voicePromptsRef
+  })
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {

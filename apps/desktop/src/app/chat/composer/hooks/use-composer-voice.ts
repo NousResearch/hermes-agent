@@ -396,6 +396,7 @@ export function useComposerVoice({
     // hands-free conversation. Flipping the flag is the authoritative off
     // switch — the enabled=false prop + effect below drive conversation.end()
     // teardown (mic close, wake re-arm).
+    onIdleTimeout: () => setVoiceConversationActive(false),
     onStopWord: () => setVoiceConversationActive(false),
     beginSpokenLine,
     // Said as the turn finished, its answer unheard: sent as an aside's follow-up (the user's words,
@@ -517,6 +518,7 @@ export function useComposerVoice({
     onReconnect: callAgain,
     onInterrupt,
     onStartFailed: fallBackFromRefusedEngine,
+    onIdleTimeout: () => setVoiceConversationActive(false),
     onStopWord: () => setVoiceConversationActive(false),
     // A live voice's steer_hermes, marked spoken: its correction row continues the voice turn (and is
     // where the redirected answer starts: live-voice-corrections.ts).

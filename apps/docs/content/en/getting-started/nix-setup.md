@@ -171,7 +171,10 @@ When `container.enable = true` and `addToSystemPackages = true`, **every** `herm
 - The routing is transparent: `hermes chat`, `hermes sessions list`, `hermes --version`, etc. all exec into the container under the hood
 - All CLI flags are forwarded as-is
 - If the container isn't running, the CLI retries briefly (5s with a spinner for interactive use, 10s silently for scripts) then fails with a clear error — no silent fallback
-- For developers working on the hermes codebase, set `HERMES_DEV=1` to bypass container routing and run the local checkout directly
+- For developers working on the hermes codebase, set `HERMES_DEV=1` in the shell that runs `hermes` (a `HERMES_DEV` line in `$HERMES_HOME/.env` is ignored for routing) to bypass container routing and run the local checkout directly
+- The host CLI only routes through `docker` or `podman`, found on the `PATH` it was started with; a `.container-mode` file naming anything else stops the command with an error
+
+The module also writes a root-owned copy of the routing file to `/etc/hermes/container-mode`, a regular `root:root` `0644` file outside anything the container mounts. Its `hermes_home=` line names the service's Hermes home (`<stateDir>/.hermes`). The copy in `$HERMES_HOME/.container-mode` sits in the state directory, which the container can write. For a command whose Hermes home is that home, a profile under its `profiles/`, or a link to it (such as the `container.hostUsers` `~/.hermes`), the host CLI reads only the `/etc` copy: a home copy that is missing or edited does not change where commands go, and neither do `HOME` or `HERMES_DATA_DIR_SUFFIX` lines in that home's `.env`, also when a launch `HERMES_HOME` is spelled with `~` or `$HOME`. A link left at `<stateDir>/.hermes` itself does not bring the home it points to, or that home's profiles, into the `/etc` copy's scope. On the `/etc` route, the CLI forwards an explicit selection as `--profile <id>`. For a named profile selected through `HERMES_HOME` or the active profile setting, it passes `-e HERMES_HOME=/data/.hermes/profiles/<id>` to the container runtime. Profile IDs are validated against `PROFILE_ID_RE`; no host path is forwarded. Any other Hermes home is routed by its own `.container-mode` as before. `HERMES_DEV=1` at launch still bypasses routing. If the `/etc` copy is a link, is not owned by root, is writable by anyone but root, or has no absolute `hermes_home=`, the CLI stops with an error and does not fall back to the home copy or run natively. Don't bind-mount `/etc/hermes` into the container through `container.extraVolumes`.
 
 Set `container.hostUsers` to create a `~/.hermes` symlink to the service state directory, so the host CLI and the container share sessions, config, and memories:
 
@@ -539,7 +542,7 @@ Set `auth = "oauth"` for servers using OAuth 2.1. Hermes implements the full PKC
 }
 ```
 
-Tokens are stored in `$HERMES_HOME/mcp-tokens/<server-name>.json` and persist across restarts and rebuilds.
+OAuth state persists across restarts and Nix rebuilds as long as the Hermes home directory is preserved. OAuth JSON state is stored in the active profile's `$HERMES_HOME/mcp-tokens/` directory (`~/.hermes/mcp-tokens/` for the default profile): `<server>.json` stores tokens, `<server>.client.json` stores client registration, and `<server>.meta.json` stores discovered authorization-server metadata, including the token endpoint. Here `<server>` is the sanitized server name used for filenames. Files are created as needed; internal lock, marker, or backup files may also be present.
 
 <details>
 <summary><strong>Initial OAuth authorization on headless servers</strong></summary>
@@ -552,20 +555,29 @@ The first OAuth authorization requires a browser-based consent flow. In a headle
 # Container mode
 docker exec -it hermes-agent \
   hermes mcp add my-oauth-server --url https://mcp.example.com/mcp --auth oauth
+docker exec -it hermes-agent hermes mcp login my-oauth-server
 
 # Native mode
 sudo -u hermes HERMES_HOME=/var/lib/hermes/.hermes \
   hermes mcp add my-oauth-server --url https://mcp.example.com/mcp --auth oauth
+sudo -u hermes HERMES_HOME=/var/lib/hermes/.hermes \
+  hermes mcp login my-oauth-server
 ```
 
 The container uses `--network=host`, so the OAuth callback listener on `127.0.0.1` is reachable from the host browser.
 
-**Option B: Pre-seed tokens** — complete the flow on a workstation, then copy tokens:
+**Option B: Pre-seed OAuth state.** Complete authorization on a workstation, then stop Hermes processes using that server before copying the existing JSON state files. The Bash example uses the workstation's `HERMES_HOME`, or the default profile when it is unset; the destination directory must already exist and be writable by your SSH account:
 
 ```bash
 hermes mcp add my-oauth-server --url https://mcp.example.com/mcp --auth oauth
-scp ~/.hermes/mcp-tokens/my-oauth-server{,.client}.json \
-    server:/var/lib/hermes/.hermes/mcp-tokens/
+hermes mcp login my-oauth-server
+state_files=()
+for file in "${HERMES_HOME:-$HOME/.hermes}/mcp-tokens"/my-oauth-server{,.client,.meta,.client-binding}.json; do
+  if [ -f "$file" ]; then
+    state_files+=("$file")
+  fi
+done
+scp "${state_files[@]}" server:/var/lib/hermes/.hermes/mcp-tokens/
 # Ensure: chown hermes:hermes, chmod 0600
 ```
 

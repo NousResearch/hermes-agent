@@ -500,6 +500,9 @@ class SessionRecord:
         }
         if self.fork_after_row_id is not None:
             markers["fork_after_row_id"] = self.fork_after_row_id
+        # A voice-only chat lists with no message (the listing floor admits it); clients keep it on the same rule.
+        if isinstance(self.model_config, Mapping) and self.model_config.get("_voice_chat") is True:
+            markers["_voice_chat"] = True
         return markers
 
 

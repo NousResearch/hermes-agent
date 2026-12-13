@@ -1,14 +1,9 @@
 name: recallic
 repo: https://github.com/Recallic/Recallic
-sha: 4b234ed06bd471bdaa2cc36f6fe659fd0c8c5248
+sha: 9e9f6c3bbbcab8e76b7e4078094190bf8ee075fc
 subdir: integrations/hermes
-version: "0.1.0"
-description: Recallic memory provider — self-hosted long-term memory that stores and recalls with local models
-  (no LLM calls for memory) and tells the model when no memory answers instead of passing near-misses; same shape
-  as the mem0 provider, so switching is `memory.provider` set to `recallic` plus two env vars. Disclosure — the user's
-  messages and recall queries go to the Recallic server at RECALLIC_URL (self-hosted; default
-  http://localhost:8000); no telemetry; two in-process threads (one recalls at the start of each turn, one stores queued
-  messages off the reply path and is flushed on shutdown).
+version: "0.1.1"
+description: Recallic memory provider — self-hosted long-term memory that stores and recalls with local models (no LLM calls for memory). Each memory is dated, and when Recallic is not sure its memories answer the message, the model gets them with a note to say it has no record if none does; when none comes back, it is told there is no record. Same shape as the mem0 provider, so switching is `memory.provider` set to `recallic` plus two env vars. Disclosure — the user's messages and recall queries go to the Recallic server at RECALLIC_URL (self-hosted; default http://localhost:8000); no telemetry; two in-process threads (one recalls at the start of each turn, one stores queued messages off the reply path and is flushed on shutdown).
 maintainer: Recallic
 tier: community
 category: memory

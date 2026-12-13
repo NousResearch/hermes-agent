@@ -88,13 +88,13 @@ describe('choice sheet', () => {
 })
 
 describe('model sheet', () => {
-  function mount() {
+  function mount(onClose: () => void = () => {}) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
     return render(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={['/settings?tab=config:model']}>
-          <ModelSheet onClose={() => {}} owner={{ connectionId: 'local', profile: 'default' }} />
+          <ModelSheet onClose={onClose} owner={{ connectionId: 'local', profile: 'default' }} />
         </MemoryRouter>
       </QueryClientProvider>
     )
@@ -120,6 +120,43 @@ describe('model sheet', () => {
     expect(await screen.findByRole('button', { name: 'Subagents' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Auxiliary models' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'More settings' })).toBeTruthy()
+  })
+
+  it('filters models by model id and provider name, shows empty state, and clears on first Escape before closing on second', async () => {
+    const onClose = vi.fn()
+    modelOptions.current = {
+      providers: [
+        { models: ['anthropic/claude-opus-5.5', 'openai/gpt-6.3-astra'], name: 'Nous Portal', slug: 'nous' },
+        { models: ['llama3.3:70b'], name: 'Ollama', slug: 'ollama' }
+      ]
+    }
+    mount(onClose)
+
+    const search = await screen.findByPlaceholderText('Filter providers and models...')
+    expect(screen.getAllByRole('radio')).toHaveLength(3)
+
+    // Multi-token match across provider name + model id (case-insensitive).
+    fireEvent.change(search, { target: { value: 'nous astra' } })
+    expect(screen.getAllByRole('radio')).toHaveLength(1)
+    expect(screen.getByRole('radio', { name: /openai\/gpt-6\.3-astra/i })).toBeTruthy()
+
+    // ArrowDown moves focus from search box to first matching radio.
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    expect(window.document.activeElement).toBe(screen.getByRole('radio', { name: /openai\/gpt-6\.3-astra/i }))
+
+    // Unmatched query renders the localized empty state instead of an empty card.
+    fireEvent.change(search, { target: { value: 'nonexistent-model-xyz' } })
+    expect(screen.queryAllByRole('radio')).toHaveLength(0)
+    expect(screen.getByText('No models found.')).toBeTruthy()
+
+    // First Escape clears the query and keeps the sheet open; second Escape closes it.
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect((search as HTMLInputElement).value).toBe('')
+    expect(screen.getAllByRole('radio')).toHaveLength(3)
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -20,6 +20,7 @@ from typing import Optional
 from cron import inbox as _inbox
 from cron.env_settings import cron_env_setting
 from cron.job_args import cron_send_base_url
+from hermes_cli.profile_env import is_process_home
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("cron.scheduler")
@@ -278,9 +279,8 @@ def _primary_routes(primary_home, *, strict_managed: bool = False) -> list:
     # Bind only home + secrets: the terminal policy is not read here, and hydrating external
     # secret sources every housekeeping tick is the primary's boot job, not this read's.
     from agent.runtime_scope import bind_state, scope_for_profile
-    from agent.secret_scope import _is_process_home
     with bind_state(scope_for_profile(primary_home), hydrate_secrets=False, terminal=False,
-                    stamp_home=not _is_process_home(primary_home)):
+                    stamp_home=not is_process_home(primary_home)):
         layered = read_yaml_layers(primary_home.expanduser(), strict_managed=strict_managed)
     routes_raw = layered.get("profile_routes")
     if routes_raw is None and isinstance(layered.get("gateway"), dict):

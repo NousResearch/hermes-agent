@@ -16,7 +16,8 @@ import { resolveSiblingWsUrl } from '@/lib/sibling-ws-url'
  *
  * `preview` opens the host's re-transcribe preview (`?mode=preview`, speech/transcription/preview.py)
  * for a provider with no live wire: its partials are display-only, and `stop()` resolves '' at once
- * so the caller always transcribes the recorded blob, exactly as without a preview.
+ * so the caller always transcribes the recorded blob, exactly as without a preview. Past
+ * `PREVIEW_MAX_AUDIO_S` the host stops refreshing the preview, so no more audio is sent to it.
  */
 
 export interface DictationStreamSession {
@@ -31,6 +32,8 @@ export interface DictationStreamSession {
 }
 
 const OPEN_TIMEOUT_MS = 5_000
+/** speech/transcription/preview.py `PREVIEW_MAX_AUDIO_S`: the preview's words stop there. */
+export const PREVIEW_MAX_AUDIO_S = 30
 
 /** `conversation` asks the host to gate the wire by voice.streaming_stt instead of stt.streaming. */
 export type LiveSttPurpose = 'conversation' | 'dictation'
@@ -140,9 +143,13 @@ export async function openDictationStream(
     ws.close()
   }
 
+  // s16le mono: 2 bytes a sample.
+  let room = preview ? PREVIEW_MAX_AUDIO_S * sampleRate * 2 : Infinity
+
   return {
     pushAudio: chunk => {
-      if (!settled && ws.readyState === WebSocket.OPEN) {
+      if (!settled && ws.readyState === WebSocket.OPEN && chunk.byteLength <= room) {
+        room -= chunk.byteLength
         ws.send(chunk)
       }
     },

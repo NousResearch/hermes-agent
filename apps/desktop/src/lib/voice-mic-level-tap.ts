@@ -33,7 +33,8 @@ export function displayLevel(frame: Float32Array): number {
   return Math.min(1, Math.sqrt(rms / FULL_SCALE_RMS))
 }
 
-/** Read `stream`'s loudness into `onLevel` until `close()`; null when the browser has no Web Audio. */
+/** Read `stream`'s loudness into `onLevel` until `close()`; null when the browser has no Web Audio or
+ *  the graph cannot be built (the waveform is optional: it never fails the call it decorates). */
 export function openMicLevelTap(stream: MediaStream, onLevel: (level: number) => void): MicLevelTap | null {
   const audioWindow = window as Window & {
     webkitAudioContext?: BrowserAudioContext
@@ -44,44 +45,46 @@ export function openMicLevelTap(stream: MediaStream, onLevel: (level: number) =>
     return null
   }
 
-  let context: AudioContext
+  let context: AudioContext | null = null
 
   try {
     context = new Ctor()
-  } catch {
-    return null
-  }
+    const audio = context
+    const source = audio.createMediaStreamSource(stream)
+    const analyser = audio.createAnalyser()
+    analyser.fftSize = 1024
+    analyser.smoothingTimeConstant = 0
+    source.connect(analyser)
 
-  const source = context.createMediaStreamSource(stream)
-  const analyser = context.createAnalyser()
-  analyser.fftSize = 1024
-  analyser.smoothingTimeConstant = 0
-  source.connect(analyser)
+    const frame = new Float32Array(analyser.fftSize)
 
-  const frame = new Float32Array(analyser.fftSize)
+    const loop = createBudgetedLoop(
+      () => {
+        analyser.getFloatTimeDomainData(frame)
+        onLevel(displayLevel(frame))
+      },
+      { fps: SAMPLE_FPS }
+    )
 
-  const loop = createBudgetedLoop(
-    () => {
-      analyser.getFloatTimeDomainData(frame)
-      onLevel(displayLevel(frame))
-    },
-    { fps: SAMPLE_FPS }
-  )
+    let closed = false
+    void audio.resume().catch(() => undefined)
 
-  let closed = false
-  void context.resume().catch(() => undefined)
+    return {
+      close: () => {
+        if (closed) {
+          return
+        }
 
-  return {
-    close: () => {
-      if (closed) {
-        return
+        closed = true
+        loop.dispose()
+        source.disconnect()
+        onLevel(0)
+        closeMeterContext(audio)
       }
-
-      closed = true
-      loop.dispose()
-      source.disconnect()
-      onLevel(0)
-      closeMeterContext(context)
     }
+  } catch {
+    closeMeterContext(context)
+
+    return null
   }
 }

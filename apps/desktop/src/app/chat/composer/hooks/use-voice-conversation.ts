@@ -638,6 +638,8 @@ export function useVoiceConversation({
         }
       } finally {
         turnClosingRef.current = false
+        // Filed or dropped: the take's live words leave (a newer take's stay).
+        take?.release()
 
         // A submitted turn stays open for its reply's marks.
         if (!submitted) {
@@ -1012,6 +1014,8 @@ export function useVoiceConversation({
           resumeListening()
         }
       } finally {
+        take?.release()
+
         if (!submitted) {
           timing.finish()
         }

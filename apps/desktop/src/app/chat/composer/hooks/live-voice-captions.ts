@@ -221,11 +221,14 @@ export class LiveVoiceCaptions {
     this.publishInterim()
   }
 
-  /** The call ended: file what is in progress. */
+  /** The call ended: file what is in progress. The live words go blank with it, so the next call's
+   *  first words show even when they repeat this call's last hypothesis. */
   flush(): void {
     this.closeSaid()
     this.closeHeard()
     this.release(true)
+    this.hearing = ''
+    this.publishInterim()
   }
 
   dispose(): void {

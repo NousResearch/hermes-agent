@@ -125,6 +125,19 @@ describe('live call words', () => {
     expect(feed.level.get()).toBe(0)
   })
 
+  it("a restarted call shows its first words even when they repeat the last call's hypothesis", () => {
+    const { captions, feed } = call()
+
+    // Grok's live hypothesis, then the call ends before it becomes a transcript.
+    captions.userHearing('Hello')
+    captions.flush()
+    feed.reset()
+
+    captions.userHearing('Hello')
+
+    expect(feed.words.get()).toBe('Hello')
+  })
+
   it('dispose (unmount mid-call) blanks the live line', () => {
     const { captions, feed } = call()
 

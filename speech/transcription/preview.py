@@ -9,7 +9,10 @@ transcribes it exactly as it does without a preview. The text sent to the agent 
 
 Runs are serialized on the session's worker (one in flight; the next one takes the newest buffer),
 a run that finishes after cancel is dropped, and past ``PREVIEW_MAX_AUDIO_S`` the preview stops
-refreshing (each run re-reads the whole utterance, so a long take would grow quadratically).
+refreshing and keeps no more audio (each run re-reads the whole utterance, so a long take would grow
+quadratically). The provider is the one checked when the preview opened: before each run the gate
+is re-read, and a profile now routing to another provider (a paid API in place of local Whisper)
+ends the preview instead of re-billing the audio.
 Nothing is sent before the take holds speech (Whisper reads silence as "You" / "Thank you"), and a
 cut-off clip's trailing non-word tokens ("// //", "...") are dropped from the shown text.
 
@@ -83,18 +86,24 @@ class RetranscribeSession(StreamingSession):
     """Partials from re-transcribing the utterance so far; never a final transcript."""
 
     def __init__(self, provider: str, on_partial: Optional[PartialCallback] = None,
-                 transcribe: Transcribe = _batch_transcribe, interval_s: float = PREVIEW_INTERVAL_S) -> None:
+                 transcribe: Transcribe = _batch_transcribe, interval_s: float = PREVIEW_INTERVAL_S,
+                 still_allowed: Callable[[], bool] = lambda: True) -> None:
         super().__init__(on_partial)
         self.provider = provider
         self._transcribe = transcribe
         self._interval = interval_s
+        self._still_allowed = still_allowed
         self.stats = {"runs": 0, "audio_s": 0.0, "compute_s": 0.0, "spoken_s": 0.0}
 
     def _session(self) -> dict[str, Any]:
         heard = bytearray()
+        spoken = 0
         sent = 0
         spoke = False
         checked = 0
+        # Past the cap, or once the gate no longer admits this provider: drain, keep and send nothing.
+        over = False
+        cap = PREVIEW_MAX_AUDIO_S * _BYTES_PER_S
         due = time.monotonic() + self._interval
         tmp = Path(tempfile.mkdtemp(prefix="stt-preview-"))
         try:
@@ -104,18 +113,29 @@ class RetranscribeSession(StreamingSession):
                     return self._error("cancelled")
                 if chunk is None:
                     return self._error(PREVIEW_ONLY)
+                spoken += len(chunk)
+                if over:
+                    continue
+                if len(heard) + len(chunk) > cap:
+                    over = True
+                    heard.clear()
+                    continue
                 heard += chunk
                 if not spoke and len(heard) - checked >= _WINDOW_BYTES:
                     spoke = has_speech(bytes(heard[checked:]))
                     checked = len(heard) - (len(heard) - checked) % _WINDOW_BYTES
                 grown = spoke and len(heard) > sent and PREVIEW_MIN_AUDIO_S * _BYTES_PER_S <= len(heard)
-                if grown and len(heard) <= PREVIEW_MAX_AUDIO_S * _BYTES_PER_S and time.monotonic() >= due:
+                if grown and time.monotonic() >= due:
+                    if not self._still_allowed():
+                        over = True
+                        heard.clear()
+                        continue
                     sent = len(heard)
                     self._retranscribe(bytes(heard), tmp / f"take-{self.stats['runs']}.wav")
                     # Measured from the end of the run: a slow provider never queues a backlog.
                     due = time.monotonic() + self._interval
         finally:
-            self.stats["spoken_s"] = round(len(heard) / _BYTES_PER_S, 2)
+            self.stats["spoken_s"] = round(spoken / _BYTES_PER_S, 2)
             logger.info("Live STT preview (%s): %d runs re-transcribed %.1f s of audio for %.1f s spoken, "
                         "%.2f s compute", self.provider, self.stats["runs"], self.stats["audio_s"],
                         self.stats["spoken_s"], self.stats["compute_s"])
@@ -169,6 +189,13 @@ def open_preview_session(on_partial: Optional[PartialCallback] = None,
     cfg = tt._load_stt_config() if stt_config is None else stt_config
     if not preview_available(cfg, purpose):
         return None
-    session = RetranscribeSession(tt._get_provider(cfg), on_partial)
+    provider = tt._get_provider(cfg)
+
+    def still_allowed() -> bool:
+        # Re-read per run: the profile may have moved to a provider this preview never admitted.
+        now = tt._load_stt_config() if stt_config is None else stt_config
+        return tt._get_provider(now) == provider and preview_available(now, purpose)
+
+    session = RetranscribeSession(provider, on_partial, still_allowed=still_allowed)
     session.start()
     return session

@@ -116,10 +116,25 @@ def release_handed_off_receipts(holder, *, epoch, lanes):
 
 def local_receipt(holder, session_id):
     from ..conversation._store.local import POLICY_PREFIX
+    from ..conversation._store.retirement import retired_in
     with holder._read_ctx() as conn:
         row = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + session_id,)).fetchone()
-    if row is None:
-        raise AuthorityRefusal('storage_unavailable')
+        if row is None:
+            # A missing receipt answers with what the WHOLE store proves, because the reason decides
+            # whether producers retry: 'storage_unavailable' means "maybe later" and one dead sid with
+            # a provably-absent receipt was asked for 2,897 times a day across restarts (t_6fd3748f).
+            # SAFETY INVARIANT (finality, not in-flight-ness): commit_local_session inserts the
+            # sessions row, the gateway_routing row and this receipt in ONE _execute_write, and
+            # retirement writes the retired fence in the same transaction as the deletes — so a
+            # committed reader can never observe a legitimate "no receipt, no fence, no row"
+            # intermediate. All three absent is provably never-existed or fully-deleted: final.
+            if retired_in(conn, session_id):
+                # The same fence commit_local_session answers 'not_found' on: a tombstoned id is
+                # never restored, even beside a row recreated next to it.
+                raise AuthorityRefusal('not_found', field='retired', detail='receipt retired with the transcript')
+            if conn.execute('SELECT 1 FROM sessions WHERE id=?', (session_id,)).fetchone():
+                raise AuthorityRefusal('storage_unavailable')  # half-delete: a repairable state, transient
+            raise AuthorityRefusal('not_found', field='receipt', detail='no receipt, no retired fence, no sessions row')
     try:
         value = json.loads(row[0])
         if not isinstance(value, dict):

@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import sys
 
 from gateway.config import Platform
 from gateway.session import SessionEntry, SessionSource
@@ -107,6 +108,27 @@ class _ReceiptRefused(AuthorityRefusal):
     when the exception is re-raised from the process-wide record."""
 
     refused_check: str | None = None
+
+
+# Sessions whose FIRST receipt-refused WARNING in this process carried the caller chain
+# (t_6fd3748f): ``local-5b43e18a…`` produced 2,897 identical WARNINGs in one day and none of
+# them named who asked — its hammerer was found only by hand-grep. Bounded by distinct
+# refused sids per process, the same shape (and scale) as ``_permanent_receipt_refusals``.
+_attributed_receipt_refusals: set = set()
+
+
+def _caller_attribution(limit: int = 6) -> str:
+    """module:function:line of the frames outside this module — the producer chain that asked
+    for this receipt — carrying no locals and no argument values. Same shape as
+    ``agent/runtime_session_store._caller_summary``, replicated because gateway does not
+    import agent/."""
+    own, frames, frame = __name__, [], sys._getframe(1)
+    while frame is not None and len(frames) < limit:
+        module = frame.f_globals.get('__name__', '?')
+        if module != own:
+            frames.append(f'{module}:{frame.f_code.co_name}:{frame.f_lineno}')
+        frame = frame.f_back
+    return ' <- '.join(frames) or 'unknown'
 
 
 class _CatchUpPending(AuthorityRefusal):
@@ -233,7 +255,14 @@ def prepare_local_session(authority, sid, *, catch_up=True):
         raise
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # The client only sees the bounded code: gateway.log names the check that refused (#140099).
-        logging.getLogger(__name__).warning('Local session %s receipt refused: %s', sid, _refused_check(exc))
+        # The first refusal per session also names WHO asked: a hammerer that produced 2,897 of
+        # these in a day left no stack and had to be found by hand-grep (t_6fd3748f).
+        if sid not in _attributed_receipt_refusals:
+            _attributed_receipt_refusals.add(sid)
+            logging.getLogger(__name__).warning('Local session %s receipt refused: %s [callers: %s]',
+                                                sid, _refused_check(exc), _caller_attribution())
+        else:
+            logging.getLogger(__name__).warning('Local session %s receipt refused: %s', sid, _refused_check(exc))
         if isinstance(exc, AuthorityRefusal):
             raise _ReceiptRefused(exc.reason, field=exc.field, detail=exc.detail) from exc
         raise _ReceiptRefused('storage_unavailable') from exc
@@ -252,9 +281,17 @@ def restore_local_session(authority, sid):
         prepared = prepare_local_session(authority, sid)
         return publish_local_session(authority, sid, prepared)
     except _ReceiptRefused as refused:
-        from gateway.wake import permanent_receipt_check
+        from gateway.wake import permanent_receipt_check, refusal_proven_permanent
         if (check := permanent_receipt_check(refused)) is not None:
             refused.refused_check = check  # the proof survives for the producer's log
+            _permanent_receipt_refusals[sid] = refused
+        elif refusal_proven_permanent(refused):
+            # The REASON itself is final (wake.PERMANENT_REFUSAL_REASONS — e.g. 'not_found' for a
+            # receipt the whole store proves absent, t_6fd3748f). No ``refused_check`` mark: that
+            # one claims lineage proof, and PERMANENT_RECEIPT_CHECKS stays untouched. But the
+            # record still applies — these rows never change on their own, and admit_route_wake
+            # answers LOCAL producers from it; without it the route miss returns False, the
+            # notifier sees no reason, and its cursor rewinds forever.
             _permanent_receipt_refusals[sid] = refused
         raise
 
@@ -513,16 +550,18 @@ def reset_local_session(store, old_entry, session_id, now, display_name):
     return entry
 
 
-# Receipts this process has seen refused by a FINAL lineage check (t_a4202026). The store rows
-# behind such a refusal do not change on their own, so a second restore would answer identically:
-# the background completion path keeps the marked refusal here and answers every later wake from
-# it — one WARNING per session per process, then quiet. A gateway restart clears it and may
-# re-check once. Direct callers (a viewer's touch, startup recovery) still get the refusal raised.
+# Receipts this process has seen refused FINAL: either by a lineage check in
+# ``wake.PERMANENT_RECEIPT_CHECKS`` or by a reason in ``wake.PERMANENT_REFUSAL_REASONS``
+# (t_a4202026, t_6fd3748f). The store rows behind such a refusal do not change on their own, so
+# a second restore would answer identically: the background completion path keeps the refusal
+# here and answers every later wake from it — one WARNING per session per process, then quiet.
+# A gateway restart clears it and may re-check once. Direct callers (a viewer's touch, startup
+# recovery) still get the refusal raised.
 _permanent_receipt_refusals: dict = {}
 
 
 def permanent_receipt_refusal(session_id):
-    """The marked permanent refusal recorded for *session_id* in this process, else None.
+    """The permanent refusal recorded for *session_id* in this process, else None.
     Read-only and cheap: wake producers consult it before falling through to a path that
     rewinds forever. The stored exception keeps its original raise-site traceback, so the
     producer's log names the same check the first refusal did."""

@@ -51,7 +51,7 @@ import {
 import { onSessionsChanged } from '@/store/session-sync'
 import { requestSkillInstallFromDeepLink } from '@/store/skill-deeplink-install'
 import { openUpdatesWindow, startUpdatePoller, stopUpdatePoller } from '@/store/updates'
-import { isBrowserWindow, isSecondaryWindow, openSessionInNewWindow } from '@/store/windows'
+import { isBrowserWindow, isHudWindow, isSecondaryWindow, openSessionInNewWindow } from '@/store/windows'
 
 import { requestComposerFocus, requestComposerInsert } from '../../chat/composer/focus'
 import { appViewForPath, isOverlayView, routeSessionId, sessionRoute } from '../../routes'

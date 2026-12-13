@@ -16376,8 +16376,17 @@ function autoUpdateView() {
 
 /** The branch a source install's update would follow, or null when detached/unreadable. */
 async function autoUpdateCheckoutBranch(): Promise<string | null> {
+  const gitBin = resolveGitBinary()
+
+  if (!gitBin) {
+    return null
+  }
+
   try {
-    const { code, stdout } = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: resolveUpdateRoot() })
+    const { code, stdout } = await execGit(gitBin, ['rev-parse', '--abbrev-ref', 'HEAD'], {
+      cwd: resolveUpdateRoot(),
+      timeoutMs: 5000
+    })
 
     if (code !== 0) {
       return null

@@ -22,6 +22,7 @@ import {
   startActiveUpdate
 } from '@/store/updates'
 
+import { AutoUpdateSetting } from './auto-update-setting'
 import {
   MachineUpdateAction,
   machineUpdateBadge,
@@ -29,7 +30,6 @@ import {
   useUpdateAllMachines,
   useWindowMachineId
 } from './machine-version'
-import { AutoUpdateSetting } from './auto-update-setting'
 import { useMachineVersionCopy } from './machine-version-copy'
 import { ListRow, Pill } from './primitives'
 import { SettingsCard, SettingsGroup } from './settings-card'

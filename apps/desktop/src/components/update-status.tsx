@@ -442,7 +442,11 @@ export function UpdateStatusCard({
     return <></>
   }
 
-  return <UpdateStatusCardBody showReleaseNotes={showReleaseNotes} target={target} />
+  return (
+    <UpdateStatusCardBody showReleaseNotes={showReleaseNotes} target={target}>
+      {children}
+    </UpdateStatusCardBody>
+  )
 }
 
 /** One target's derived update state plus a forced re-check, shared by the status card and the
@@ -484,9 +488,11 @@ export function useUpdateStatusView(target: UpdateTarget) {
 }
 
 function UpdateStatusCardBody({
+  children,
   showReleaseNotes,
   target
 }: {
+  children?: ReactNode
   showReleaseNotes: boolean
   target: UpdateTarget
 }): ReactElement {

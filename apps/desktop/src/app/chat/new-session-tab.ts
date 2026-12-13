@@ -1,15 +1,63 @@
+import { atom } from 'nanostores'
+
 import type { useSessionActions } from '@/app/session/hooks/use-session-actions'
 import { $workspaceMode, $workspaceNewSessionTarget, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
+import { type AgentProfileRoute, normalizeProfileKey } from '@/store/profile'
 
+import type { NewSessionSplitHandler } from './new-session-drag'
 import { frontUntouchedDraftTab } from './reuse-draft-tab'
 
 type OpenNewSessionTile = ReturnType<typeof useSessionActions>['openNewSessionTile']
+type TabTarget = Parameters<NewSessionSplitHandler>[1]
 
-// The draft tab only exists once session.create answers, so until then the
-// reuse check cannot see it. Clicks meanwhile belong to that pending draft
-// (the create fronts it when it lands) rather than each starting a twin. The
-// latch is per window, like the tab strip, and clears on success or failure.
-let pendingDraftCreate: null | Promise<void> = null
+/** The tab-strip "+" / ⌘T create, which has no explicit owner. */
+const DEFAULT_TAB_KEY = 'default'
+
+/** Which new-tab creates are still waiting on `session.create`, by `newSessionTabKey`. A draft
+ *  tab only exists once the create answers, which over a remote or busy gateway takes long
+ *  enough to read as a dead click; the "+" that started it reads this to show it is working. */
+export const $pendingNewSessionTabs = atom<ReadonlySet<string>>(new Set())
+
+/** The identity of a new-tab request: same owner, same folder, same drop slot = same tab. */
+export function newSessionTabKey(target?: TabTarget): string {
+  if (!target) {
+    return DEFAULT_TAB_KEY
+  }
+
+  const route: AgentProfileRoute | null | undefined = target.route
+
+  return JSON.stringify([
+    route?.connectionId ?? null,
+    normalizeProfileKey(route?.targetProfile || route?.profile || target.profile) ?? null,
+    target.cwd ?? null,
+    Boolean(target.claimPendingProject),
+    target.anchor ?? null,
+    target.before ?? null
+  ])
+}
+
+const pendingCreates = new Map<string, Promise<void>>()
+
+/** Run `create` unless one for `key` is still in flight. Clicks made while the first create waits
+ *  on the gateway belong to that pending tab (the create fronts it when it lands) rather than each
+ *  minting a twin "Untitled chat". Clears on success or failure, so a failed create never latches. */
+function singleFlight(key: string, create: () => Promise<void>): void {
+  if (pendingCreates.has(key)) {
+    return
+  }
+
+  const publish = () => $pendingNewSessionTabs.set(new Set(pendingCreates.keys()))
+
+  const pending = create().finally(() => {
+    if (pendingCreates.get(key) === pending) {
+      pendingCreates.delete(key)
+      publish()
+    }
+  })
+
+  pendingCreates.set(key, pending)
+  publish()
+}
 
 /**
  * The tab-strip "+" and ⌘T: open a new session as its own tab (stacked into
@@ -44,15 +92,18 @@ export function openNewSessionTab(openNewSessionTile: OpenNewSessionTile): void 
     return
   }
 
-  if (pendingDraftCreate || frontUntouchedDraftTab()) {
+  if (pendingCreates.has(DEFAULT_TAB_KEY) || frontUntouchedDraftTab()) {
     return
   }
 
-  const create = openNewSessionTile('center', { listed: false }).finally(() => {
-    if (pendingDraftCreate === create) {
-      pendingDraftCreate = null
-    }
-  })
+  singleFlight(DEFAULT_TAB_KEY, () => openNewSessionTile('center', { listed: false }))
+}
 
-  pendingDraftCreate = create
+/**
+ * A sidebar New chat that stacks a tab (an agent card's or project's "+" while main holds a
+ * chat, or a center drop): the same unlisted draft tab, single-flight per target like the
+ * tab-strip "+", so a second click during a slow `session.create` does not open a twin.
+ */
+export function openNewSessionTabFor(openNewSessionTile: OpenNewSessionTile, target?: TabTarget): void {
+  singleFlight(newSessionTabKey(target), () => openNewSessionTile('center', { ...target, listed: false }))
 }

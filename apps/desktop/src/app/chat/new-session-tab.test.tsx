@@ -19,7 +19,7 @@ import * as states from '@/store/session-states'
 
 import { $workspaceIsPage } from '../routes'
 
-import { openNewSessionTab } from './new-session-tab'
+import { $pendingNewSessionTabs, newSessionTabKey, openNewSessionTab, openNewSessionTabFor } from './new-session-tab'
 
 vi.mock('@/store/profile', async original => ({
   ...(await original<Record<string, unknown>>()),
@@ -60,16 +60,23 @@ beforeAll(() => {
 const OLD = { connectionId: 'old-host', profile: 'old-profile' }
 const NEW = { connectionId: 'new-host', profile: 'new-profile' }
 
-/** The real hook, with the window's runtime cache backed by the real store. */
+/** The tab-strip "+" (`openNewSessionTab`) over the real hook. */
 function mountPlus() {
+  const openNewSessionTile = mountPlusActions()
+
+  return () => openNewSessionTab(openNewSessionTile)
+}
+
+/** An agent card's "+" while main holds a chat (`onNewSessionSplit('center', target)`). */
+function mountAgentPlus(target: { profile: string; route: typeof OLD }) {
+  const openNewSessionTile = mountPlusActions()
+
+  return () => openNewSessionTabFor(openNewSessionTile, target)
+}
+
+/** The real hook, with the window's runtime cache backed by the real store. */
+function mountPlusActions() {
   const ref = <T,>(current: T) => ({ current })
-
-  const updateSessionState = (id: string, updater: (state: ClientSessionState) => ClientSessionState) => {
-    const next = updater(states.$sessionStates.get()[id] ?? createClientSessionState())
-    states.$sessionStates.set({ ...states.$sessionStates.get(), [id]: next })
-
-    return next
-  }
 
   const { result } = renderHook(() =>
     useSessionActions({
@@ -89,11 +96,16 @@ function mountPlus() {
       selectedStoredSessionIdRef: ref<string | null>(null),
       sessionStateByRuntimeIdRef: ref(new Map()),
       syncSessionStateToView: vi.fn(),
-      updateSessionState
+      updateSessionState: (id: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+        const next = updater(states.$sessionStates.get()[id] ?? createClientSessionState())
+        states.$sessionStates.set({ ...states.$sessionStates.get(), [id]: next })
+
+        return next
+      }
     })
   )
 
-  return () => openNewSessionTab(result.current.openNewSessionTile)
+  return result.current.openNewSessionTile
 }
 
 /** Each session.create answers only when the test releases it. */
@@ -233,5 +245,45 @@ describe('the registered New session "+" action (#145594)', () => {
     plus()
     await flush()
     expect(creates()).toHaveLength(2)
+  })
+})
+
+describe('an agent card "+" that stacks a tab', () => {
+  it('opens one tab for clicks made while session.create is pending, and shows it working', async () => {
+    const releases = holdCreates()
+    const target = { profile: NEW.profile, route: NEW }
+    const plus = mountAgentPlus(target)
+
+    plus()
+    await flush()
+    plus()
+    await flush()
+
+    expect(creates()).toHaveLength(1)
+    expect($pendingNewSessionTabs.get().has(newSessionTabKey(target))).toBe(true)
+
+    await act(async () => releases.forEach(release => release()))
+    await flush()
+
+    expect(states.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['draft-1'])
+    expect($pendingNewSessionTabs.get().size).toBe(0)
+  })
+
+  it('does not hold back a different agent, and a failed create does not latch the "+" shut', async () => {
+    vi.mocked(requestGatewayForAgent).mockRejectedValueOnce(new Error('gateway down'))
+    const plus = mountAgentPlus({ profile: NEW.profile, route: NEW })
+
+    plus()
+    await flush()
+    vi.mocked(requestGatewayForAgent).mockImplementation(async (_c, profile) => ({
+      session_id: `rt-${profile}`,
+      stored_session_id: `draft-${profile}`,
+      info: {}
+    }))
+    plus()
+    mountAgentPlus({ profile: OLD.profile, route: OLD })()
+    await flush()
+
+    expect(creates().map(call => call[1])).toEqual([NEW.profile, NEW.profile, OLD.profile])
   })
 })

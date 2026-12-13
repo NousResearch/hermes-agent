@@ -380,7 +380,11 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False, resume:
                 raise AuthorityRefusal('not_found') from None
             raise
 
-    info, usage = await asyncio.to_thread(_read_local_and_usage)
+    from persistence.core.interactive_read import interactive_read
+    if resume:
+        info, usage = await asyncio.to_thread(interactive_read, _read_local_and_usage)
+    else:
+        info, usage = await asyncio.to_thread(_read_local_and_usage)
     cwd = info.get("cwd")
     max_age_s = _RECONNECT_INVENTORY_TTL_S if live_reconnect else _FRESH_INVENTORY_TTL_S
     inventory, from_cache = await _cached_session_inventory(authority, policy, agent, cwd, max_age_s=max_age_s,

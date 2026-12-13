@@ -11,7 +11,6 @@ import json
 import logging
 import re
 import time
-import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -33,6 +32,7 @@ from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and benches read it here
+    _msg_fingerprint, _msg_pins, unpriced_scope, scoped_fields,
     _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, remember_message_tokens,
 )
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -2319,31 +2319,8 @@ def estimate_messages_tokens_rough(messages: list[dict[str, Any]], *, charge_sta
     image_cost = current_image_token_cost()
     if not charge_stale_thinking:
         messages = _strip_stale_thinking_for_estimate(messages)
-    scope = _UNPRICED_SCOPE
-    if getattr(scope, "fields", None) is not None:  # nested walk: the outer one owns the scope
+    with unpriced_scope():
         return sum(_estimate_message_tokens_cached(msg, image_cost) for msg in messages)
-    scope.fields = _UNPRICED_LAZY
-    try:
-        return sum(_estimate_message_tokens_cached(msg, image_cost) for msg in messages)
-    finally:
-        scope.fields = None
-
-
-# One walk resolves the provider-declared unpriced carrier keys at most once (on its first memo miss),
-# not once per message: ``unpriced_replay_fields`` lists every registered profile, which cost ~40% of a
-# cold long-history walk. Thread-local, so concurrent walks never share a resolution.
-_UNPRICED_SCOPE = threading.local()
-_UNPRICED_LAZY = object()
-
-
-def _scoped_unpriced_fields() -> frozenset[str]:
-    scope = _UNPRICED_SCOPE
-    fields = getattr(scope, "fields", None)
-    if fields is None:
-        return unpriced_replay_fields()
-    if fields is _UNPRICED_LAZY:
-        fields = scope.fields = unpriced_replay_fields()
-    return fields
 
 
 def estimate_native_anthropic_messages_tokens_rough(messages: list[dict[str, Any]]) -> int:
@@ -2397,73 +2374,6 @@ def _strip_stale_thinking_for_estimate(messages: list[dict[str, Any]]) -> list[d
 # estimate. Because the api_messages build shallow-copies history dicts each iteration, the copies share the
 # same content strings — so unchanged history messages hit the memo even though the outer dicts are fresh
 # objects every turn. Storage, LRU + retained-bytes bounds and release live in ``model_metadata_token_memo``.
-
-
-def _msg_fingerprint(value: Any) -> tuple:
-    """Flat, prefix-free encoding of ``value`` in one tuple (no nested tuple per node: building and hashing
-    those through generators dominated the warm long-session walk). Each node starts at a position the
-    decoder knows with a marker that is pairwise unequal to every other marker: a str leaf is its bare
-    ``id()`` (an int, never 0 or 1, so never equal to False/True), None/True/False are themselves, other
-    nodes are a one-char tag ("i", "f", "d", "l", "t") followed by the value or the container length.
-    Equal keys therefore decode to equal structures over identical string objects. Ids are sound while
-    the caller holds ``value`` (its strings are alive); entries pin their strings via ``_msg_pins``."""
-    out: list = []
-    _fp_into(value, out.append)
-    return tuple(out)
-
-
-def _fp_into(value: Any, put: Any) -> None:
-    t = type(value)
-    if t is str:
-        put(id(value))
-    elif t is dict:
-        put("d")
-        put(len(value))
-        for k, v in value.items():
-            if type(k) is str:
-                put(id(k))
-            else:
-                _fp_into(k, put)
-            if type(v) is str:
-                put(id(v))
-            else:
-                _fp_into(v, put)
-    elif value is None or value is True or value is False:
-        put(value)
-    elif t is int:
-        put("i")
-        put(value)
-    elif t is float:
-        put("f")
-        put(value)
-    elif t is list or t is tuple:
-        put("l" if t is list else "t")
-        put(len(value))
-        for v in value:
-            if type(v) is str:
-                put(id(v))
-            else:
-                _fp_into(v, put)
-    else:
-        raise ValueError("unfingerprintable message value")
-
-
-def _msg_pins(value: Any, pins: list) -> list:
-    """Every string ``_msg_fingerprint`` keyed by id, in key order (only walked on a memo miss: a hit's
-    entry already pins the very objects the key names)."""
-    stack = [value]
-    while stack:
-        v = stack.pop()
-        t = type(v)
-        if t is str:
-            pins.append(v)
-        elif t is dict:
-            for k, x in reversed(v.items()):
-                stack.append(x)
-                stack.append(k)
-        elif t is list or t is tuple:
-            stack.extend(reversed(v))
-    return pins
 
 
 def _estimate_message_tokens_cached(msg: Any, image_cost: int) -> int:
@@ -2523,7 +2433,7 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
     sidecar = msg.get("api_content")
     sidecar_wins = isinstance(sidecar, str) and bool(sidecar) and msg.get("role") in ("user", "assistant")
     drop_reasoning_dup = isinstance(_rc := msg.get("reasoning_content"), str) and bool(_rc.strip())
-    unpriced = _scoped_unpriced_fields()
+    unpriced = scoped_fields(unpriced_replay_fields)
     shadow: dict[str, Any] = {}
     for k, v in msg.items():
         if k in unpriced or k in PERSISTENCE_ONLY_MESSAGE_FIELDS or (k == "reasoning" and drop_reasoning_dup):

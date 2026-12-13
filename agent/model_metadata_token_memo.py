@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
 from typing import Any
 
 # fingerprint -> (pins, text tokens, image count). Order is recency: a hit moves its entry to the end, and an
@@ -127,3 +128,96 @@ def forget_message_token_memo(messages: Any, *, keep: Any = None) -> int:
         for key in stale:
             _retained_bytes -= _entry_bytes(_MSG_TOKENS_CACHE.pop(key))
     return len(stale)
+
+@contextmanager
+def unpriced_scope():
+    previous = getattr(_UNPRICED_SCOPE, "fields", None)
+    _UNPRICED_SCOPE.fields = _UNPRICED_LAZY
+    try:
+        yield
+    finally:
+        _UNPRICED_SCOPE.fields = previous
+
+
+# One walk resolves the provider-declared unpriced carrier keys at most once (on its first memo miss),
+# not once per message: ``unpriced_replay_fields`` lists every registered profile, which cost ~40% of a
+# cold long-history walk. Thread-local, so concurrent walks never share a resolution.
+_UNPRICED_SCOPE = threading.local()
+_UNPRICED_LAZY = object()
+
+
+def scoped_fields(resolve) -> frozenset[str]:
+    scope = _UNPRICED_SCOPE
+    fields = getattr(scope, "fields", None)
+    if fields is None:
+        return resolve()
+    if fields is _UNPRICED_LAZY:
+        fields = scope.fields = resolve()
+    return fields
+
+
+def _msg_fingerprint(value: Any) -> tuple:
+    """Flat, prefix-free encoding of ``value`` in one tuple (no nested tuple per node: building and hashing
+    those through generators dominated the warm long-session walk). Each node starts at a position the
+    decoder knows with a marker that is pairwise unequal to every other marker: a str leaf is its bare
+    ``id()`` (an int, never 0 or 1, so never equal to False/True), None/True/False are themselves, other
+    nodes are a one-char tag ("i", "f", "d", "l", "t") followed by the value or the container length.
+    Equal keys therefore decode to equal structures over identical string objects. Ids are sound while
+    the caller holds ``value`` (its strings are alive); entries pin their strings via ``_msg_pins``."""
+    out: list = []
+    _fp_into(value, out.append)
+    return tuple(out)
+
+
+def _fp_into(value: Any, put: Any) -> None:
+    t = type(value)
+    if t is str:
+        put(id(value))
+    elif t is dict:
+        put("d")
+        put(len(value))
+        for k, v in value.items():
+            if type(k) is str:
+                put(id(k))
+            else:
+                _fp_into(k, put)
+            if type(v) is str:
+                put(id(v))
+            else:
+                _fp_into(v, put)
+    elif value is None or value is True or value is False:
+        put(value)
+    elif t is int:
+        put("i")
+        put(value)
+    elif t is float:
+        put("f")
+        put(value)
+    elif t is list or t is tuple:
+        put("l" if t is list else "t")
+        put(len(value))
+        for v in value:
+            if type(v) is str:
+                put(id(v))
+            else:
+                _fp_into(v, put)
+    else:
+        raise ValueError("unfingerprintable message value")
+
+
+def _msg_pins(value: Any, pins: list) -> list:
+    """Every string ``_msg_fingerprint`` keyed by id, in key order (only walked on a memo miss: a hit's
+    entry already pins the very objects the key names)."""
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        t = type(v)
+        if t is str:
+            pins.append(v)
+        elif t is dict:
+            for k, x in reversed(v.items()):
+                stack.append(x)
+                stack.append(k)
+        elif t is list or t is tuple:
+            stack.extend(reversed(v))
+    return pins

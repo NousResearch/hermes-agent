@@ -24,7 +24,7 @@ def run(repo: str, n: int, mode: str, reps: int) -> dict:
     cmd = [sys.executable, "-W", "ignore", os.path.join(HERE, "bench_case.py"), repo, str(n), mode, str(reps)]
     if shutil.which("taskset"):
         cmd = ["taskset", "-c", os.environ.get("EVO_TOK_CORE", "5"), *cmd]
-    out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=180).stdout
     return json.loads(out.strip().splitlines()[-1])
 
 

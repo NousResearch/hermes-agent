@@ -77,7 +77,7 @@ def test_unpriced_fields_resolved_once_per_walk_and_scope_released(monkeypatch):
     msgs = [{"role": "user", "content": f"m{i} " * 10} for i in range(50)]
     first = mm.estimate_messages_tokens_rough(msgs)
     assert len(calls) == 1
-    assert getattr(mm._UNPRICED_SCOPE, "fields", None) is None
+    assert mm.scoped_fields(lambda: frozenset({"fresh"})) == frozenset({"fresh"})
     mm._MSG_TOKENS_CACHE.clear()
     calls.clear()
     assert sum(mm.estimate_messages_tokens_rough([m]) for m in msgs) == first

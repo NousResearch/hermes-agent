@@ -680,6 +680,9 @@ For an API-key provider that also supports OAuth, set `oauth_base_url` to the ca
 Chat Completions endpoint for OAuth. Explicit API keys and the existing API-key route remain
 available. Implement `create_client()` to enforce the bearer endpoint and optionally
 `is_stale_oauth_bearer(token)` to recognize rotated-out provider bearers without accepting them.
+For auxiliary requests, set `request.extensions["hermes_bound_oauth"]` to the row ID from
+`bearer_row_id()` on the bound OAuth request only. On a 401, Hermes uses that ID to refresh
+the selected grant and retry once. Do not set this marker on API-key requests.
 Implement `disconnect_account()` and dispatch remove and logout from `auth_handler` to detach
 only OAuth grants. Do not open or modify `auth.json` directly from the plugin.
 

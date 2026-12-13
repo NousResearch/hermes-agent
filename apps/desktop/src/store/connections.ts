@@ -160,12 +160,14 @@ $activeConnectionProfile.subscribe(({ connectionId, descriptorProfile, profile, 
 })
 
 /** The fresh-draft request count at window start, the new-chat twin of
- *  LAUNCH_USER_SESSION_OPEN. The App bundle imports this module statically, so
- *  it loads before any input. A launch restore compares against this, not the
- *  value it reads once boot reaches the registry: a New chat started (and
- *  sent) in that gap would otherwise become the baseline, and the restore
- *  would replace that live chat with a blank draft on the launch source. */
-let launchFreshSessionRequest = $freshSessionRequest.get()
+ *  LAUNCH_USER_SESSION_OPEN: `$freshSessionRequest` is `atom(0)` and only user
+ *  input bumps it, so a window starts at 0. A launch restore compares against
+ *  this, not the value it reads once boot reaches the registry: a New chat
+ *  started (and sent) in that gap would otherwise become the baseline, and the
+ *  restore would replace that live chat with a blank draft on the launch
+ *  source. A constant, not a load-time read, so modules that mock
+ *  `@/store/profile` without that atom still import this one. */
+let launchFreshSessionRequest = 0
 
 /** @internal Reset module-owned preferences and switch coordination for tests. */
 export function _resetConnectionsForTests(): void {

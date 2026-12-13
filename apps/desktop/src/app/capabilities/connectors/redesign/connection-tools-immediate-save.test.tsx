@@ -293,11 +293,7 @@ describe('ConnectionToolsPage immediate saving', () => {
   })
 
   it('shows and runs the bulk Undo toast under StrictMode', async () => {
-    render(
-      <StrictMode>
-        {elements({}, true)}
-      </StrictMode>
-    )
+    render(<StrictMode>{elements({}, true)}</StrictMode>)
 
     fireEvent.click(screen.getByRole('button', { name: 'Turn all off: Issues' }))
 
@@ -342,9 +338,7 @@ describe('ConnectionToolsPage immediate saving', () => {
     await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(1))
     await screen.findByRole('button', { name: 'Undo' })
 
-    view.rerender(
-      elements({ hosted: hostedView({ disabled: ['old_tool', 'create_issue'], revision: 'rev-2' }) }, true)
-    )
+    view.rerender(elements({ hosted: hostedView({ disabled: ['old_tool', 'create_issue'], revision: 'rev-2' }) }, true))
 
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull())
   })

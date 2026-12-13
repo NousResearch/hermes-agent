@@ -2,7 +2,12 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
-import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
+import type {
+  DesktopUpdatePrestagePreference,
+  DesktopUpdateStatus,
+  DesktopVersionInfo,
+  HermesConnection
+} from '@/global'
 import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
@@ -69,7 +74,9 @@ vi.mock('@/store/updates', async (): Promise<Record<string, unknown>> => {
     refreshDesktopVersion: vi.fn<() => Promise<DesktopVersionInfo | null>>().mockResolvedValue(null),
     refreshPrestagePreference: vi.fn<() => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
     setBackendUpdateChannel: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
-    setPrestagePreference: vi.fn<(enabled: boolean) => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
+    setPrestagePreference: vi
+      .fn<(enabled: boolean) => Promise<DesktopUpdatePrestagePreference | null>>()
+      .mockResolvedValue(null),
     setUpdateChannel: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
     openUpdateOverlayFor: vi.fn(),
     openUpdatesWindow: vi.fn(),
@@ -401,7 +408,14 @@ describe('AboutSettings', (): void => {
       $connectionsRegistry.set({
         connections: [
           { id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false },
-          { id: 'homelab', kind: 'remote', label: 'Homelab', tokenPreview: null, tokenSet: true, url: 'http://homelab:9119' }
+          {
+            id: 'homelab',
+            kind: 'remote',
+            label: 'Homelab',
+            tokenPreview: null,
+            tokenSet: true,
+            url: 'http://homelab:9119'
+          }
         ],
         primary: 'local',
         version: 2
@@ -428,7 +442,14 @@ describe('AboutSettings', (): void => {
       $connectionsRegistry.set({
         connections: [
           { id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false },
-          { id: 'lab', kind: 'cloud', label: 'Lab', tokenPreview: null, tokenSet: true, url: 'https://lab.agents.nousresearch.com' }
+          {
+            id: 'lab',
+            kind: 'cloud',
+            label: 'Lab',
+            tokenPreview: null,
+            tokenSet: true,
+            url: 'https://lab.agents.nousresearch.com'
+          }
         ],
         primary: 'local',
         version: 2
@@ -453,9 +474,7 @@ describe('AboutSettings', (): void => {
       const { rerender } = render(<AboutSettings />)
 
       expect(
-        screen.getByText(
-          'v0.23.6+5 · The backend is ahead of the latest release (Stable v0.23.6) · Last checked never'
-        )
+        screen.getByText('v0.23.6+5 · The backend is ahead of the latest release (Stable v0.23.6) · Last checked never')
       ).toBeTruthy()
 
       $backendUpdateStatus.set({
@@ -468,9 +487,7 @@ describe('AboutSettings', (): void => {
       })
       rerender(<AboutSettings />)
       expect(
-        screen.getByText(
-          'v0.24.0 · The backend is running the latest version (Canary v0.24.0) · Last checked never'
-        )
+        screen.getByText('v0.24.0 · The backend is running the latest version (Canary v0.24.0) · Last checked never')
       ).toBeTruthy()
 
       $backendUpdateStatus.set({ supported: true, behind: 0 })

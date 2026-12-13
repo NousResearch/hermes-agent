@@ -1436,3 +1436,434 @@ mod driver_tests {
         assert_eq!(turn_failed_count, 1);
     }
 }
+
+/// End-to-end remediation regression tests for gateway approvals, mid-turn
+/// steering, bounded delivery-ledger loading, and zero-inline-script web dist.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty)]
+mod r5_remediation_tests {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use hermes_agent::{AIAgent, AgentConfig, ApprovalHandler};
+    use hermes_core::{
+        ApprovalMode, GatewayConfig, HermesConfig, HermesError, HermesHome, Message, Role,
+        SecretScope, SessionId, TokenUsage, ToolCall,
+    };
+    use hermes_cron::{CronScheduler, MissedRunPolicy};
+    use hermes_gateway::{
+        DASHBOARD_CSP, GatewayApprovalBroker, GatewayState, SessionTurnCoordinator,
+    };
+    use hermes_providers::types::{ChatResponse, LlmProvider, MockProvider};
+    use hermes_security::PairingGate;
+    use hermes_skills::SkillManager;
+    use hermes_storage::StateStore;
+    use hermes_terminal::{BackgroundProcessRegistry, LocalTerminal, TerminalBackend};
+    use hermes_tools::build_default_registry;
+    use serde_json::{Value, json};
+    use tempfile::tempdir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::sync::watch;
+    use tokio::time::{sleep, timeout};
+    use zeroize::Zeroizing;
+
+    use crate::commands_extra::{MAX_LEDGER_FILE_BYTES, load_delivery_ledger};
+
+    struct MinimalWsClient {
+        stream: TcpStream,
+        pending: Vec<u8>,
+    }
+
+    impl MinimalWsClient {
+        async fn connect(port: u16) -> Self {
+            let address = format!("127.0.0.1:{port}");
+            let mut stream = timeout(Duration::from_secs(3), async {
+                loop {
+                    if let Ok(stream) = TcpStream::connect(&address).await {
+                        return stream;
+                    }
+                    sleep(Duration::from_millis(15)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let request = format!(
+                "GET /ws HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            loop {
+                let mut buffer = [0_u8; 1024];
+                let read = stream.read(&mut buffer).await.unwrap();
+                assert!(read > 0, "websocket handshake closed early");
+                response.extend_from_slice(&buffer[..read]);
+                if let Some(pos) = response.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&response[..pos + 4]);
+                    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+                    return Self {
+                        stream,
+                        pending: response[pos + 4..].to_vec(),
+                    };
+                }
+            }
+        }
+
+        async fn send_json(&mut self, value: &Value) {
+            let text = value.to_string();
+            let payload = text.as_bytes();
+            let mut frame = Vec::new();
+            frame.push(0x81);
+            if payload.len() < 126 {
+                frame.push(0x80 | u8::try_from(payload.len()).unwrap());
+            } else {
+                frame.push(0x80 | 0x7e);
+                frame.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_be_bytes());
+            }
+            let mask = [0x11_u8, 0x22, 0x33, 0x44];
+            frame.extend_from_slice(&mask);
+            frame.extend(
+                payload
+                    .iter()
+                    .enumerate()
+                    .map(|(index, byte)| byte ^ mask[index % 4]),
+            );
+            self.stream.write_all(&frame).await.unwrap();
+            self.stream.flush().await.unwrap();
+        }
+
+        async fn read_bytes(&mut self, len: usize) -> Vec<u8> {
+            let mut output = Vec::with_capacity(len);
+            while output.len() < len {
+                if self.pending.is_empty() {
+                    let mut buffer = [0_u8; 1024];
+                    let read = self.stream.read(&mut buffer).await.unwrap();
+                    assert!(read > 0, "websocket closed mid-frame");
+                    self.pending.extend_from_slice(&buffer[..read]);
+                }
+                let take = (len - output.len()).min(self.pending.len());
+                output.extend(self.pending.drain(..take));
+            }
+            output
+        }
+
+        async fn next_json(&mut self) -> Value {
+            loop {
+                let header = self.read_bytes(2).await;
+                let opcode = header[0] & 0x0f;
+                let masked = header[1] & 0x80 != 0;
+                let mut len = usize::from(header[1] & 0x7f);
+                if len == 126 {
+                    let ext = self.read_bytes(2).await;
+                    len = usize::from(u16::from_be_bytes([ext[0], ext[1]]));
+                } else if len == 127 {
+                    let ext = self.read_bytes(8).await;
+                    let mut bytes = [0_u8; 8];
+                    bytes.copy_from_slice(&ext);
+                    len = usize::try_from(u64::from_be_bytes(bytes)).unwrap();
+                }
+                let mask = if masked {
+                    Some(self.read_bytes(4).await)
+                } else {
+                    None
+                };
+                let mut payload = self.read_bytes(len).await;
+                if let Some(mask) = mask {
+                    for (index, byte) in payload.iter_mut().enumerate() {
+                        *byte ^= mask[index % 4];
+                    }
+                }
+                if opcode == 0x1 {
+                    return serde_json::from_slice(&payload).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn load_delivery_ledger_bounds_file_size_before_allocation_and_refuses_symlinks() {
+        let dir = tempdir().unwrap();
+
+        // Non-existent ledger returns empty ledger without error.
+        let missing = dir.path().join("missing.json");
+        let (_ledger, persisted) = load_delivery_ledger(&missing).unwrap();
+        assert!(!persisted);
+
+        // Oversized sparse file (> 16 MiB) is rejected before reading/allocating.
+        let oversized = dir.path().join("oversized.json");
+        let file = std::fs::File::create(&oversized).unwrap();
+        file.set_len(MAX_LEDGER_FILE_BYTES + 1).unwrap();
+        drop(file);
+        let err = load_delivery_ledger(&oversized).unwrap_err();
+        assert!(matches!(err, HermesError::Validation(_)), "{err}");
+
+        // Valid small ledger loads cleanly.
+        let valid = dir.path().join("valid.json");
+        let empty_json = hermes_platforms::DeliveryLedger::new().to_json().unwrap();
+        std::fs::write(&valid, empty_json).unwrap();
+        let (_ledger, persisted) = load_delivery_ledger(&valid).unwrap();
+        assert!(persisted);
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.json");
+            std::os::unix::fs::symlink(&valid, &link).unwrap();
+            let err = load_delivery_ledger(&link).unwrap_err();
+            assert!(matches!(err, HermesError::Security(_)), "{err}");
+        }
+    }
+
+    #[test]
+    fn web_dist_index_has_zero_inline_scripts_and_hardened_csp() {
+        assert!(DASHBOARD_CSP.contains("base-uri 'none'"));
+        assert!(DASHBOARD_CSP.contains("form-action 'self'"));
+
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let dist_index = manifest_dir.join("web/dist/index.html");
+        let theme_init = manifest_dir.join("web/dist/theme-init.js");
+        assert!(
+            dist_index.is_file(),
+            "expected built web/dist/index.html at {}",
+            dist_index.display()
+        );
+        assert!(
+            theme_init.is_file(),
+            "expected external web/dist/theme-init.js at {}",
+            theme_init.display()
+        );
+        let html = std::fs::read_to_string(&dist_index).unwrap();
+        assert!(html.contains(r#"<script src="/theme-init.js"></script>"#));
+
+        // Every <script ...>...</script> tag must have a src attribute and empty inline body.
+        let lower = html.to_ascii_lowercase();
+        let mut cursor = 0;
+        let mut script_count = 0;
+        while let Some(open_rel) = lower[cursor..].find("<script") {
+            let open_start = cursor + open_rel;
+            let tag_end = lower[open_start..].find('>').unwrap() + open_start;
+            let close_start = lower[tag_end + 1..].find("</script>").unwrap() + tag_end + 1;
+            let open_tag = &lower[open_start..=tag_end];
+            let inline_body = html[tag_end + 1..close_start].trim();
+            assert!(
+                open_tag.contains("src="),
+                "script tag must load external src: {open_tag}"
+            );
+            assert!(
+                inline_body.is_empty(),
+                "inline script body forbidden under strict CSP: {inline_body}"
+            );
+            script_count += 1;
+            cursor = close_start + "</script>".len();
+        }
+        assert!(
+            script_count >= 2,
+            "expected external script tags in index.html"
+        );
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn gateway_ws_live_approval_and_mid_turn_steer_unblock_real_agent() {
+        let dir = tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = std::fs::canonicalize(dir.path()).unwrap().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let skills = Arc::new(SkillManager::new(&home, Vec::new()));
+        let secrets = Arc::new(SecretScope::in_memory());
+        let approval_broker = Arc::new(GatewayApprovalBroker::with_timeout(Duration::from_secs(5)));
+
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Ask;
+
+        let provider: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![
+            ChatResponse {
+                message: Message::assistant(
+                    "",
+                    None,
+                    vec![ToolCall {
+                        id: "call-live-approval".to_owned(),
+                        name: "write_file".to_owned(),
+                        arguments: json!({
+                            "path": "note.txt",
+                            "content": "approved via websocket"
+                        }),
+                    }],
+                ),
+                usage: TokenUsage::default(),
+                finish_reason: "tool_calls".to_owned(),
+                model: "mock-model".to_owned(),
+            },
+            ChatResponse {
+                message: Message::assistant("approved and steered", None, Vec::new()),
+                usage: TokenUsage::default(),
+                finish_reason: "stop".to_owned(),
+                model: "mock-model".to_owned(),
+            },
+        ]));
+        let terminal: Arc<dyn TerminalBackend> = Arc::new(LocalTerminal::new(workspace.clone()));
+        let background = Arc::new(BackgroundProcessRegistry::new(&workspace));
+        let agent = Arc::new(
+            AIAgent::new(
+                AgentConfig {
+                    config,
+                    context_window: 128_000,
+                    workspace_root: workspace.clone(),
+                    home,
+                },
+                provider,
+                Arc::new(build_default_registry()),
+                Arc::clone(&store),
+                skills,
+                secrets,
+                Arc::clone(&approval_broker) as Arc<dyn ApprovalHandler>,
+                terminal,
+                background,
+                Vec::new(),
+            )
+            .unwrap(),
+        );
+        let cron =
+            Arc::new(CronScheduler::new(Arc::clone(&store), 1, MissedRunPolicy::RunOnce).unwrap());
+
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let state = Arc::new(GatewayState {
+            agent: Arc::clone(&agent),
+            store: Arc::clone(&store),
+            cron,
+            coordinator: Arc::new(SessionTurnCoordinator::new()),
+            pairing: Arc::new(Mutex::new(PairingGate::new(b"e2e-pairing").unwrap())),
+            bearer_token: Some(Zeroizing::new("e2e-ws-token".to_owned())),
+            webhook_secret: None,
+            whatsapp_app_secret: None,
+            whatsapp_verify_token: None,
+            msgraph_client_state: None,
+            approval_broker: Some(Arc::clone(&approval_broker)),
+            web_dist_dir: None,
+            config: GatewayConfig {
+                bind: "127.0.0.1".to_owned(),
+                port,
+                ..GatewayConfig::default()
+            },
+        });
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let server_task = tokio::spawn(hermes_gateway::serve(state, shutdown_rx));
+
+        let mut ws = MinimalWsClient::connect(port).await;
+
+        // First-frame browser auth over WS without URL token leakage.
+        ws.send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "auth",
+            "params": { "token": "e2e-ws-token" }
+        }))
+        .await;
+        let auth_reply = timeout(Duration::from_secs(2), ws.next_json())
+            .await
+            .unwrap();
+        assert_eq!(auth_reply["id"], 1);
+        assert_eq!(auth_reply["result"]["authenticated"], true);
+
+        // Start a real turn that triggers AlwaysAsk approval on `write_file`.
+        ws.send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "turn.send",
+            "params": { "session_id": "sess-e2e", "prompt": "create note.txt" }
+        }))
+        .await;
+
+        // Wait for the live ApprovalRequested event carrying `call-live-approval`.
+        let call_id = timeout(Duration::from_secs(3), async {
+            loop {
+                let frame = ws.next_json().await;
+                if frame.get("method").and_then(Value::as_str) == Some("event")
+                    && frame.pointer("/params/event/type").and_then(Value::as_str)
+                        == Some("approval_requested")
+                {
+                    return frame
+                        .pointer("/params/event/call_id")
+                        .and_then(Value::as_str)
+                        .unwrap()
+                        .to_owned();
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(call_id, "call-live-approval");
+
+        // While the turn is parked, inject mid-turn steering via WS `turn.steer`.
+        ws.send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "turn.steer",
+            "params": { "session_id": "sess-e2e", "prompt": "keep final reply brief" }
+        }))
+        .await;
+
+        // Unblock the parked approval prompt via WS `approval.respond`.
+        ws.send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "approval.respond",
+            "params": { "approval_id": call_id, "choice": "approve_once" }
+        }))
+        .await;
+
+        // Collect responses for turn.steer (3), approval.respond (4), and turn.send (2).
+        let mut steer_ok = false;
+        let mut approval_ok = false;
+        let mut turn_response = String::new();
+        timeout(Duration::from_secs(3), async {
+            while !(steer_ok && approval_ok && !turn_response.is_empty()) {
+                let frame = ws.next_json().await;
+                match frame.get("id").and_then(Value::as_i64) {
+                    Some(3) => {
+                        assert_eq!(frame["result"]["queued"], true);
+                        steer_ok = true;
+                    }
+                    Some(4) => {
+                        assert_eq!(frame["result"]["accepted"], true);
+                        approval_ok = true;
+                    }
+                    Some(2) => {
+                        turn_response = frame["result"]["response"].as_str().unwrap().to_owned();
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(turn_response, "approved and steered");
+        // The gated tool actually executed after WS approval!
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("note.txt")).unwrap(),
+            "approved via websocket"
+        );
+        // The mid-turn steer was drained by the active AIAgent turn into the transcript!
+        let messages = store
+            .load_messages(&SessionId("sess-e2e".to_owned()))
+            .unwrap();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.role == Role::User && m.content.contains("keep final reply brief")),
+            "mid-turn WS steer must reach the active AIAgent turn"
+        );
+
+        let _ = shutdown_tx.send(true);
+        timeout(Duration::from_secs(2), server_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+}

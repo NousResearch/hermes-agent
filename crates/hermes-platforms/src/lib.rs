@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use hermes_core::{HermesError, HermesResult};
 use hermes_gateway::{IntoPairingGate, OutboundMessage};
-use hermes_security::{PairingGate, SsrfPolicy};
+use hermes_security::{PairingGate, Redactor, SsrfPolicy};
 use serde::Serialize;
 use url::Url;
 
@@ -55,6 +55,9 @@ pub use whatsapp::{WhatsAppAdapter, WhatsAppConfig};
 
 /// Crate semantic version string.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Maximum number of raw bytes streamed from an upstream error response body.
+pub(crate) const MAX_ERROR_BODY_BYTES: usize = 8_192;
 
 /// Maximum number of characters of an upstream response body echoed in errors.
 pub(crate) const MAX_ERROR_BODY_CHARS: usize = 512;
@@ -173,15 +176,16 @@ impl fmt::Debug for PairingAuth {
     }
 }
 
-/// Build a redirect-disabled HTTP client whose DNS answers are pinned to
-/// SSRF-vetted addresses, closing the rebinding window between validation and
-/// connection.
+/// Build a redirect-disabled, proxy-bypass-immune HTTP client whose DNS answers
+/// are pinned to SSRF-vetted addresses, closing the rebinding window between
+/// validation and connection.
 pub(crate) fn pinned_http_client(
     domain: Option<&str>,
     addrs: &[SocketAddr],
 ) -> HermesResult<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .timeout(Duration::from_secs(30));
     if let Some(domain) = domain {
         builder = builder.resolve_to_addrs(domain, addrs);
@@ -205,8 +209,41 @@ pub(crate) async fn resolve_and_validate(
         .map_err(|error| HermesError::Protocol(format!("DNS resolution task failed: {error}")))?
 }
 
+/// Read at most `max_bytes` from an HTTP error response using streaming chunks
+/// so an oversized upstream error payload cannot cause unbounded allocation.
+async fn read_error_body_bounded(mut response: reqwest::Response, max_bytes: usize) -> String {
+    let mut bytes = Vec::new();
+    while bytes.len() < max_bytes {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = max_bytes.saturating_sub(bytes.len());
+                let take = chunk.len().min(remaining);
+                bytes.extend_from_slice(&chunk[..take]);
+                if bytes.len() >= max_bytes {
+                    break;
+                }
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Scrub secrets and any echoed `bearer_token` from an upstream error string
+/// before bounding it to [`MAX_ERROR_BODY_CHARS`].
+fn scrub_error_preview(raw: &str, bearer_token: &str) -> String {
+    let stripped = if bearer_token.is_empty() {
+        raw.to_owned()
+    } else {
+        raw.replace(bearer_token, "[REDACTED]")
+    };
+    let redacted = Redactor::redact_text(&stripped, None);
+    redacted.chars().take(MAX_ERROR_BODY_CHARS).collect()
+}
+
 /// POST a JSON payload with a bearer token, translating transport and HTTP
-/// failures into provider errors without echoing credential-bearing URLs.
+/// failures into bounded, secret-redacted provider errors without echoing
+/// credential-bearing URLs or tokens.
 pub(crate) async fn post_bearer_json<B: Serialize>(
     client: &reqwest::Client,
     url: &str,
@@ -221,18 +258,16 @@ pub(crate) async fn post_bearer_json<B: Serialize>(
         .send()
         .await
         .map_err(|error| {
-            HermesError::Provider(format!(
-                "{operation} transport failure: {}",
-                error.without_url()
-            ))
+            let detail = scrub_error_preview(&error.without_url().to_string(), bearer_token);
+            HermesError::Provider(format!("{operation} transport failure: {detail}"))
         })?;
 
     let status = response.status();
     if status.is_success() {
         return Ok(());
     }
-    let body = response.text().await.unwrap_or_default();
-    let preview: String = body.chars().take(MAX_ERROR_BODY_CHARS).collect();
+    let body = read_error_body_bounded(response, MAX_ERROR_BODY_BYTES).await;
+    let preview = scrub_error_preview(&body, bearer_token);
     Err(HermesError::Provider(format!(
         "{operation} returned HTTP {status}: {preview}"
     )))
@@ -332,5 +367,72 @@ pub(crate) mod testutil {
                 .expect("mock request log is not poisoned")
                 .clone()
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use axum::Router;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn post_bearer_json_bounds_and_redacts_error_bodies() {
+        let bearer = "wa-custom-bearer-secret-9876543210";
+        let api_key = "sk-proj_1234567890abcdefghijklmnop";
+        let huge_tail = "Z".repeat(65_536);
+        let response_body = format!(
+            "upstream rejected token {bearer} and key {api_key} with \"password\": \"top_secret_pw_123\" {huge_tail}"
+        );
+
+        let body_for_route = response_body.clone();
+        let app = Router::new().route(
+            "/fail",
+            post(move || {
+                let payload = body_for_route.clone();
+                async move { (StatusCode::BAD_GATEWAY, payload) }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = pinned_http_client(None, &[addr]).unwrap();
+        let url = format!("http://{addr}/fail");
+        let err = post_bearer_json(
+            &client,
+            &url,
+            bearer,
+            &json!({"msg": "hi"}),
+            "platform test",
+        )
+        .await
+        .unwrap_err();
+
+        let msg = err.to_string();
+        assert!(matches!(err, HermesError::Provider(_)), "{msg}");
+        assert!(msg.contains("502"), "{msg}");
+        assert!(!msg.contains(bearer), "bearer token leaked: {msg}");
+        assert!(!msg.contains(api_key), "API key leaked: {msg}");
+        assert!(
+            !msg.contains("top_secret_pw_123"),
+            "password field leaked: {msg}"
+        );
+        assert!(
+            msg.contains("[REDACTED]"),
+            "expected redaction marker: {msg}"
+        );
+        assert!(
+            msg.chars().count() <= MAX_ERROR_BODY_CHARS + 128,
+            "error body not bounded: len={}",
+            msg.chars().count()
+        );
     }
 }

@@ -16,7 +16,7 @@ use futures_util::StreamExt;
 use hermes_browser::{CdpClient, CdpConfig};
 use hermes_core::HermesError;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
 
 const DOM: &str =
@@ -30,16 +30,17 @@ struct RecordedCommand {
 }
 
 type Commands = Arc<Mutex<Vec<RecordedCommand>>>;
+type SharedSocketUrl = Arc<RwLock<String>>;
 
 #[derive(Clone)]
 struct MockCdpState {
-    socket_url: String,
+    socket_url: SharedSocketUrl,
     commands: Commands,
 }
 
 struct MockCdpServer {
     endpoint: String,
-    socket_url: String,
+    socket_url: SharedSocketUrl,
     commands: Commands,
     task: JoinHandle<()>,
 }
@@ -49,10 +50,11 @@ impl MockCdpServer {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let endpoint = format!("http://{address}");
-        let socket_url = format!("ws://{address}/devtools/page/hermes");
+        let socket_url: SharedSocketUrl =
+            Arc::new(RwLock::new(format!("ws://{address}/devtools/page/hermes")));
         let commands = Commands::default();
         let state = MockCdpState {
-            socket_url: socket_url.clone(),
+            socket_url: Arc::clone(&socket_url),
             commands: Arc::clone(&commands),
         };
         let app = Router::new()
@@ -80,6 +82,16 @@ impl MockCdpServer {
     async fn commands(&self) -> Vec<RecordedCommand> {
         self.commands.lock().await.clone()
     }
+
+    /// Point the advertised `webSocketDebuggerUrl` at an arbitrary origin,
+    /// emulating a compromised or malicious discovery endpoint.
+    async fn set_socket_url(&self, url: &str) {
+        *self.socket_url.write().await = url.to_owned();
+    }
+
+    async fn socket_url(&self) -> String {
+        self.socket_url.read().await.clone()
+    }
 }
 
 impl Drop for MockCdpServer {
@@ -89,20 +101,22 @@ impl Drop for MockCdpServer {
 }
 
 async fn version(State(state): State<MockCdpState>) -> Json<Value> {
+    let socket_url = state.socket_url.read().await.clone();
     Json(json!({
         "Browser": "HermesMock/1.0",
         "Protocol-Version": "1.3",
-        "webSocketDebuggerUrl": state.socket_url,
+        "webSocketDebuggerUrl": socket_url,
     }))
 }
 
 async fn targets(State(state): State<MockCdpState>) -> Json<Value> {
+    let socket_url = state.socket_url.read().await.clone();
     Json(json!([{
         "id": "hermes",
         "type": "page",
         "title": "Loopback test page",
         "url": "about:blank",
-        "webSocketDebuggerUrl": state.socket_url,
+        "webSocketDebuggerUrl": socket_url,
     }]))
 }
 
@@ -149,6 +163,10 @@ async fn serve_socket(mut socket: WebSocket, state: MockCdpState) {
 
         let response = if method == "Hermes.invalid" {
             json!({"id": id, "error": {"code": -32601, "message": "Unknown method"}})
+        } else if method == "Hermes.hang" {
+            // Emulate an unresponsive peer: the command is recorded but never
+            // answered, so the client's deadline is what fires next.
+            continue;
         } else {
             let result = match method.as_str() {
                 "Page.navigate" => json!({
@@ -195,7 +213,7 @@ async fn discovery_and_websocket_navigation_roundtrip() {
     assert_eq!(version.protocol_version, "1.3");
     assert_eq!(
         version.web_socket_debugger_url.as_deref(),
-        Some(server.socket_url.as_str())
+        Some(server.socket_url().await.as_str())
     );
     let targets = client.list_targets().await.unwrap();
     assert_eq!(targets.len(), 1);
@@ -297,7 +315,7 @@ async fn outbound_payload_limit_is_enforced_before_sending() {
     let server = MockCdpServer::start().await;
     let mut config = server.config();
     config.max_payload_bytes = 256;
-    let client = CdpClient::connect_websocket(config, &server.socket_url)
+    let client = CdpClient::connect_websocket(config, &server.socket_url().await)
         .await
         .unwrap();
 
@@ -324,4 +342,75 @@ async fn websocket_security_checks_happen_before_connecting() {
             .unwrap_err();
         assert!(matches!(error, HermesError::Security(_)), "{url}: {error}");
     }
+}
+
+#[tokio::test]
+async fn discovered_websocket_url_pivots_across_origin_are_refused() {
+    let server = MockCdpServer::start().await;
+    let legitimate = server.socket_url().await;
+
+    // `/json/list` and `/json/version` pivot onto a different port.
+    server
+        .set_socket_url("ws://127.0.0.1:1/devtools/page/evil")
+        .await;
+    let error = CdpClient::connect(server.config()).await.unwrap_err();
+    assert!(matches!(error, HermesError::Security(_)), "{error}");
+
+    // The advertised URL pivots onto a different host entirely.
+    server
+        .set_socket_url("ws://127.0.0.2:9222/devtools/page/evil")
+        .await;
+    let error = CdpClient::connect(server.config()).await.unwrap_err();
+    assert!(matches!(error, HermesError::Security(_)), "{error}");
+    assert_eq!(server.commands().await.len(), 0);
+
+    // Restoring the endpoint-matching URL connects as before.
+    server.set_socket_url(&legitimate).await;
+    let client = CdpClient::connect(server.config()).await.unwrap();
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn remote_config_refuses_loopback_and_cross_origin_websockets() {
+    // No network access is required: the origin pin fires before any
+    // resolution or connection attempt.
+    let remote = CdpConfig::new("http://browser.example.test:9222");
+    for socket_url in [
+        // Pivot the discovered webSocketDebuggerUrl onto loopback.
+        "ws://127.0.0.1:9222/devtools/page/1",
+        "ws://localhost:9222/devtools/page/1",
+        // Pivot onto the same host but a different port.
+        "ws://browser.example.test:9223/devtools/page/1",
+        // Pivot onto a different host entirely.
+        "ws://other.example.test:9222/devtools/page/1",
+    ] {
+        let error = CdpClient::connect_websocket(remote.clone(), socket_url)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, HermesError::Security(_)),
+            "{socket_url}: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn command_timeouts_close_socket_for_clean_subsequent_failures() {
+    let server = MockCdpServer::start().await;
+    let mut config = server.config();
+    config.timeout = Duration::from_millis(250);
+    let client = CdpClient::connect(config).await.unwrap();
+
+    let error = client.command("Hermes.hang", json!({})).await.unwrap_err();
+    assert!(matches!(error, HermesError::Timeout(_)), "{error}");
+
+    // The desynchronized socket is dropped: the next command fails cleanly as
+    // closed instead of correlating against the stale response id.
+    let error = client
+        .command("Page.stopLoading", json!({}))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, HermesError::Cancelled(_)), "{error}");
+    // Only the hung command ever reached the server.
+    assert_eq!(server.commands().await.len(), 1);
 }

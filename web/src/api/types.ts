@@ -140,6 +140,10 @@ export interface RpcNotification {
   params: Record<string, unknown>;
 }
 
+export interface AuthResult {
+  authenticated: boolean;
+}
+
 export interface TurnSendResult {
   session_id: string;
   response: string;

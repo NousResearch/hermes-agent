@@ -66,6 +66,82 @@ pub(crate) fn reject_symlink(path: &Path) -> HermesResult<()> {
     Ok(())
 }
 
+/// Read a regular file on disk while enforcing a strict upper byte limit (`max_bytes`).
+///
+/// Refuses symlinks and non-regular files, verifies metadata size prior to allocating,
+/// and enforces the limit again with [`std::io::Read::take`] to defeat concurrent file growth.
+pub(crate) fn read_file_bounded(
+    path: &Path,
+    max_bytes: usize,
+    kind: &str,
+) -> HermesResult<Vec<u8>> {
+    use std::io::Read;
+
+    let lmeta = std::fs::symlink_metadata(path)?;
+    if lmeta.file_type().is_symlink() {
+        return Err(HermesError::Security(format!(
+            "refusing symlink {kind} '{}'",
+            path.display()
+        )));
+    }
+    if !lmeta.is_file() {
+        return Err(HermesError::Validation(format!(
+            "{kind} '{}' is not a regular file",
+            path.display()
+        )));
+    }
+    let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    if lmeta.len() > max_u64 {
+        return Err(HermesError::Security(format!(
+            "{kind} '{}' size ({} bytes) exceeds limit ({max_bytes} bytes)",
+            path.display(),
+            lmeta.len()
+        )));
+    }
+
+    let file = std::fs::File::open(path)?;
+    let fmeta = file.metadata()?;
+    if !fmeta.is_file() {
+        return Err(HermesError::Validation(format!(
+            "{kind} '{}' is not a regular file",
+            path.display()
+        )));
+    }
+    if fmeta.len() > max_u64 {
+        return Err(HermesError::Security(format!(
+            "{kind} '{}' size ({} bytes) exceeds limit ({max_bytes} bytes)",
+            path.display(),
+            fmeta.len()
+        )));
+    }
+
+    let mut bytes = Vec::new();
+    let mut reader = file.take(max_u64.saturating_add(1));
+    reader.read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(HermesError::Security(format!(
+            "{kind} '{}' exceeded limit ({max_bytes} bytes) while reading",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
+
+/// Read a UTF-8 regular file on disk while enforcing a strict upper byte limit (`max_bytes`).
+pub(crate) fn read_to_string_bounded(
+    path: &Path,
+    max_bytes: usize,
+    kind: &str,
+) -> HermesResult<String> {
+    let bytes = read_file_bounded(path, max_bytes, kind)?;
+    String::from_utf8(bytes).map_err(|err| {
+        HermesError::Validation(format!(
+            "{kind} '{}' is not valid UTF-8: {err}",
+            path.display()
+        ))
+    })
+}
+
 #[cfg(unix)]
 fn write_private_new(path: &Path, bytes: &[u8]) -> HermesResult<()> {
     use std::io::Write;
@@ -95,7 +171,8 @@ fn write_private_new(path: &Path, bytes: &[u8]) -> HermesResult<()> {
 }
 
 /// Validate `raw_url` against [`SsrfPolicy`] (including DNS resolution) and construct a
-/// [`reqwest::Client`] pinned to the validated socket addresses with `redirect::Policy::none()`.
+/// [`reqwest::Client`] pinned to the validated socket addresses with `redirect::Policy::none()`
+/// and `.no_proxy()` so ambient proxy variables cannot bypass DNS pinning.
 pub(crate) async fn resolve_and_build_client(
     raw_url: &str,
     allow_private: bool,
@@ -109,7 +186,7 @@ pub(crate) async fn resolve_and_build_client(
         .await
         .map_err(|err| HermesError::Protocol(format!("URL resolution task failed: {err}")))??;
 
-    let mut builder = Client::builder().redirect(Policy::none());
+    let mut builder = Client::builder().redirect(Policy::none()).no_proxy();
     if let Some(Host::Domain(domain)) = validated_url.host() {
         builder = builder.resolve_to_addrs(domain, &pinned_addrs);
     }
@@ -175,11 +252,10 @@ pub(crate) async fn http_get_bounded(
     max_bytes: usize,
 ) -> HermesResult<Vec<u8>> {
     let (url, client) = resolve_and_build_client(raw_url, allow_private, timeout_secs).await?;
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|err| HermesError::Protocol(format!("HTTP GET failed: {err}")))?;
+    let response = client.get(url).send().await.map_err(|err| {
+        let detail = Redactor::redact_text(&err.without_url().to_string(), None);
+        HermesError::Protocol(format!("HTTP GET failed: {detail}"))
+    })?;
     reject_redirect(&response)?;
     if !response.status().is_success() {
         return Err(HermesError::Protocol(format!(

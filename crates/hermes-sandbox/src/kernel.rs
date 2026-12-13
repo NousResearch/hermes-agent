@@ -31,7 +31,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermes_core::{HermesError, HermesResult};
+use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_security::Redactor;
 use hermes_terminal::{build_clean_env, capture_bounded};
 use serde::{Deserialize, Serialize};
@@ -162,10 +162,10 @@ impl FromStr for CodeLanguage {
 /// Resource and safety limits applied to every kernel execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KernelLimits {
-    /// Execution deadline in seconds; per-request values may override it.
+    /// Execution deadline ceiling in seconds; per-request values may only lower it.
     pub timeout_secs: u64,
     /// Maximum captured bytes per output stream before head-and-tail
-    /// truncation.
+    /// truncation; per-request values may only lower this ceiling.
     pub max_output_bytes: usize,
     /// Maximum accepted snippet size in bytes.
     pub max_code_bytes: usize,
@@ -277,7 +277,7 @@ impl CodeExecutionKernel {
             .map_or(0, |sessions| sessions.len())
     }
 
-    /// Validate and execute `request`, returning bounded, redacted output.
+    /// Validate and execute `request`, returning bounded output with built-in redaction.
     ///
     /// The snippet runs as `interpreter snippet.<ext>` inside a fresh session
     /// directory with a rebuilt environment and a hard deadline. On timeout
@@ -286,6 +286,15 @@ impl CodeExecutionKernel {
     pub async fn execute(
         &self,
         request: CodeExecutionRequest,
+    ) -> HermesResult<CodeExecutionOutput> {
+        self.execute_with_secrets(request, None).await
+    }
+
+    /// Execute `request` and additionally redact values from `secrets` in captured output.
+    pub async fn execute_with_secrets(
+        &self,
+        request: CodeExecutionRequest,
+        secrets: Option<&SecretScope>,
     ) -> HermesResult<CodeExecutionOutput> {
         let language = request.language;
         let (timeout_secs, max_output_bytes) = self.resolve_limits(&request)?;
@@ -389,8 +398,9 @@ impl CodeExecutionKernel {
         let duration_ms = duration_millis(started.elapsed());
         drain_readers(stdout_task, stderr_task, stdin_task).await;
 
-        let (stdout, stdout_truncated) = finish_stream(&stdout_sink, max_output_bytes);
-        let (stderr_text, stderr_truncated) = finish_stream(&stderr_sink, max_output_bytes);
+        let (stdout, stdout_truncated) = finish_stream(&stdout_sink, max_output_bytes, secrets);
+        let (stderr_text, stderr_truncated) =
+            finish_stream(&stderr_sink, max_output_bytes, secrets);
         let mut stderr = stderr_text;
         if timed_out {
             let marker = format!(
@@ -442,10 +452,12 @@ impl CodeExecutionKernel {
         let timeout_secs = request
             .timeout_secs
             .unwrap_or(self.limits.timeout_secs)
-            .max(1);
+            .max(1)
+            .min(self.limits.timeout_secs);
         let max_output_bytes = request
             .max_output_bytes
-            .unwrap_or(self.limits.max_output_bytes);
+            .unwrap_or(self.limits.max_output_bytes)
+            .min(self.limits.max_output_bytes);
         if max_output_bytes == 0 {
             return Err(HermesError::Validation(
                 "code execution output bound must be greater than zero".to_owned(),
@@ -612,13 +624,17 @@ async fn drain_readers(
 }
 
 /// Apply bounded head-and-tail capture plus secret redaction to one stream.
-fn finish_stream(sink: &Mutex<CapturedStream>, max_output_bytes: usize) -> (String, bool) {
+fn finish_stream(
+    sink: &Mutex<CapturedStream>,
+    max_output_bytes: usize,
+    secrets: Option<&SecretScope>,
+) -> (String, bool) {
     let Ok(capture) = sink.lock() else {
         return (String::new(), false);
     };
     let (captured, truncated) = capture_bounded(&capture.retained, max_output_bytes);
     (
-        Redactor::redact_text(&captured, None),
+        Redactor::redact_text(&captured, secrets),
         truncated || capture.overflow,
     )
 }
@@ -980,6 +996,28 @@ mod tests {
         req.max_output_bytes = Some(0);
         let error = kernel.execute(req).await.unwrap_err();
         assert!(matches!(error, HermesError::Validation(_)));
+    }
+
+    #[test]
+    fn request_overrides_cannot_raise_kernel_limits() {
+        let directory = tempdir().unwrap();
+        let kernel = CodeExecutionKernel::new(
+            directory.path(),
+            KernelLimits {
+                timeout_secs: 7,
+                max_output_bytes: 64,
+                ..KernelLimits::default()
+            },
+        )
+        .unwrap();
+        let mut req = request(CodeLanguage::Sh, "true");
+        req.timeout_secs = Some(3_600);
+        req.max_output_bytes = Some(usize::MAX);
+        assert_eq!(kernel.resolve_limits(&req).unwrap(), (7, 64));
+
+        req.timeout_secs = Some(2);
+        req.max_output_bytes = Some(16);
+        assert_eq!(kernel.resolve_limits(&req).unwrap(), (2, 16));
     }
 
     #[tokio::test]

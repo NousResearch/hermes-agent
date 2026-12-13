@@ -61,7 +61,8 @@ mod tests {
 
     use super::*;
     use crate::server::{
-        DASHBOARD_CSP, GatewayAgent, TurnControls, TurnOutput, build_router_for_test,
+        DASHBOARD_CSP, GatewayAgent, TestRouterOptions, TurnControls, TurnOutput,
+        build_router_for_test, build_router_for_test_with_options,
         build_router_for_test_with_web_dist, run_controlled_turn, stable_chunks,
         verify_webhook_signature,
     };
@@ -672,6 +673,7 @@ mod tests {
     fn public_gateway_types_satisfy_send_sync_contracts() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<GatewayState>();
+        assert_send_sync::<GatewayApprovalBroker>();
         assert_send_sync::<PrefixStableStreamer>();
         assert_send_sync::<SessionTurnCoordinator>();
         assert_send_sync::<TelegramAdapter>();
@@ -871,12 +873,24 @@ mod tests {
 
     impl WsClient {
         async fn connect(address: SocketAddr) -> Self {
+            Self::connect_with_headers(address, "/api/ws", &[]).await
+        }
+
+        async fn connect_with_headers(
+            address: SocketAddr,
+            path: &str,
+            headers: &[(&str, &str)],
+        ) -> Self {
             let mut stream = TcpStream::connect(address).await.unwrap();
             let key =
                 base64::engine::general_purpose::STANDARD.encode(uuid::Uuid::new_v4().as_bytes());
-            let request = format!(
-                "GET /api/ws HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            let mut request = format!(
+                "GET {path} HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
             );
+            for (name, value) in headers {
+                let _ = write!(request, "{name}: {value}\r\n");
+            }
+            request.push_str("\r\n");
             stream.write_all(request.as_bytes()).await.unwrap();
             let mut response = Vec::new();
             loop {
@@ -1170,6 +1184,10 @@ mod tests {
             pairing: Arc::new(Mutex::new(PairingGate::new(b"serve-pairing").unwrap())),
             bearer_token: None,
             webhook_secret: None,
+            whatsapp_app_secret: None,
+            whatsapp_verify_token: None,
+            msgraph_client_state: None,
+            approval_broker: None,
             web_dist_dir: None,
             config,
         });
@@ -1219,6 +1237,10 @@ mod tests {
             pairing: Arc::new(Mutex::new(PairingGate::new(b"openai-real").unwrap())),
             bearer_token: None,
             webhook_secret: None,
+            whatsapp_app_secret: None,
+            whatsapp_verify_token: None,
+            msgraph_client_state: None,
+            approval_broker: None,
             web_dist_dir: None,
             config: GatewayConfig::default(),
         });
@@ -1554,5 +1576,531 @@ mod tests {
         )
         .await;
         assert_eq!(empty.status, 400);
+    }
+
+    #[test]
+    fn dashboard_csp_enforces_base_uri_none_and_form_action_self() {
+        assert!(DASHBOARD_CSP.contains("default-src 'self'"));
+        assert!(DASHBOARD_CSP.contains("object-src 'none'"));
+        assert!(DASHBOARD_CSP.contains("frame-ancestors 'none'"));
+        assert!(DASHBOARD_CSP.contains("base-uri 'none'"));
+        assert!(DASHBOARD_CSP.contains("form-action 'self'"));
+    }
+
+    #[tokio::test]
+    async fn browser_ws_first_frame_auth_succeeds_and_rejects_unauthenticated_requests() {
+        let agent = MockAgent::new("authed");
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"ws-auth-pairing").unwrap()));
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(agent),
+            pairing,
+            TestRouterOptions {
+                bearer_token: Some(Zeroizing::new("browser-secret".to_owned())),
+                ws_auth_timeout: Duration::from_millis(120),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let (address, server) = spawn_router(router).await;
+
+        // 1. Browser WS (no Authorization header) authenticates with first-frame `auth` RPC.
+        let mut client = WsClient::connect_with_headers(address, "/ws", &[]).await;
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "auth",
+                    "params": { "token": "browser-secret" }
+                })
+                .to_string(),
+            )
+            .await;
+        let auth_resp = ws_responses(&mut client, &[1]).await;
+        assert_eq!(auth_resp[0]["result"]["authenticated"], true);
+        client
+            .send_text(&json!({ "jsonrpc": "2.0", "id": 2, "method": "health" }).to_string())
+            .await;
+        let health_resp = ws_responses(&mut client, &[2]).await;
+        assert_eq!(health_resp[0]["result"]["status"], "ok");
+
+        // 2. Non-auth RPC before `auth` returns -32001 Unauthorized and closes socket.
+        let mut unauth = WsClient::connect_with_headers(address, "/ws", &[]).await;
+        unauth
+            .send_text(&json!({ "jsonrpc": "2.0", "id": 10, "method": "session.list" }).to_string())
+            .await;
+        let err_frame: Value = serde_json::from_str(
+            &timeout(Duration::from_secs(2), unauth.next_text())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(err_frame["id"], 10);
+        assert_eq!(err_frame["error"]["code"], -32001);
+        assert_eq!(
+            timeout(Duration::from_secs(2), unauth.next_text())
+                .await
+                .unwrap(),
+            ""
+        );
+
+        // 3. Invalid token in `auth` returns -32001 Unauthorized and closes socket.
+        let mut bad_token = WsClient::connect_with_headers(address, "/api/ws", &[]).await;
+        bad_token
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "auth",
+                    "params": { "token": "wrong-secret" }
+                })
+                .to_string(),
+            )
+            .await;
+        let bad_frame: Value = serde_json::from_str(
+            &timeout(Duration::from_secs(2), bad_token.next_text())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bad_frame["id"], 11);
+        assert_eq!(bad_frame["error"]["code"], -32001);
+
+        // 4. First-frame auth timeout returns -32001 and closes socket.
+        let mut idle = WsClient::connect_with_headers(address, "/ws", &[]).await;
+        let timeout_frame: Value = serde_json::from_str(
+            &timeout(Duration::from_secs(2), idle.next_text())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(timeout_frame["error"]["code"], -32001);
+
+        // 5. Non-browser Authorization header still authenticates immediately on upgrade.
+        let mut header_client = WsClient::connect_with_headers(
+            address,
+            "/ws",
+            &[("Authorization", "Bearer browser-secret")],
+        )
+        .await;
+        header_client
+            .send_text(&json!({ "jsonrpc": "2.0", "id": 20, "method": "health" }).to_string())
+            .await;
+        let header_resp = ws_responses(&mut header_client, &[20]).await;
+        assert_eq!(header_resp[0]["result"]["status"], "ok");
+
+        // 6. Wrong Authorization header is rejected with HTTP 401 before upgrade.
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let key = base64::engine::general_purpose::STANDARD.encode(uuid::Uuid::new_v4().as_bytes());
+        let bad_upgrade = format!(
+            "GET /ws HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer wrong\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        stream.write_all(bad_upgrade.as_bytes()).await.unwrap();
+        let mut head = [0_u8; 512];
+        let read = stream.read(&mut head).await.unwrap();
+        let head = String::from_utf8_lossy(&head[..read]);
+        assert!(head.starts_with("HTTP/1.1 401"), "{head}");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn whatsapp_post_verifies_meta_hub_signature_and_parses_cloud_api_payload() {
+        let agent = MockAgent::new("whatsapp reply");
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"wa-pairing-secret").unwrap()));
+        {
+            let mut gate = pairing.lock().unwrap();
+            let code = gate.issue_code().unwrap();
+            gate.pair("whatsapp", "15551234567", &code).unwrap();
+        }
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(agent.clone()),
+            pairing,
+            TestRouterOptions {
+                webhook_secret: Some(Zeroizing::new("generic-fallback-secret".to_owned())),
+                whatsapp_app_secret: Some(Zeroizing::new("meta-app-secret".to_owned())),
+                whatsapp_verify_token: Some(Zeroizing::new("meta-verify-token".to_owned())),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+
+        // Dedicated WHATSAPP_VERIFY_TOKEN takes precedence on GET /webhooks/whatsapp.
+        let verify_ok = request(
+            router.clone(),
+            "GET",
+            "/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=meta-verify-token&hub.challenge=echo-ok",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(verify_ok.status, 200);
+        assert_eq!(verify_ok.body, "echo-ok");
+
+        let verify_wrong = request(
+            router.clone(),
+            "GET",
+            "/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=generic-fallback-secret&hub.challenge=echo-ok",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(verify_wrong.status, 403);
+
+        // Real Meta Cloud API envelope with status change + image message + text message.
+        let body = json!({
+            "object": "whatsapp_business_account",
+            "entry": [{
+                "id": "BIZ-1",
+                "changes": [
+                    { "field": "messages", "value": { "statuses": [{ "id": "wamid.status" }] } },
+                    {
+                        "field": "messages",
+                        "value": {
+                            "messages": [
+                                { "from": "15551234567", "type": "image", "image": { "id": "img-1" } },
+                                { "from": "15551234567", "type": "text", "text": { "body": "hello from meta" } }
+                            ]
+                        }
+                    }
+                ]
+            }]
+        })
+        .to_string();
+        let hub_sig = format!("sha256={}", signature("meta-app-secret", &body));
+
+        let ok = request(
+            router.clone(),
+            "POST",
+            "/webhooks/whatsapp",
+            &body,
+            &[("X-Hub-Signature-256", hub_sig)],
+        )
+        .await;
+        assert_eq!(ok.status, 200, "{}", ok.body);
+        assert_eq!(ok.json()["response"], "whatsapp reply");
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
+
+        // Status-only Meta delivery receipt returns 202 without invoking the agent.
+        let status_only = json!({
+            "object": "whatsapp_business_account",
+            "entry": [{
+                "changes": [{ "value": { "statuses": [{ "id": "wamid.1", "status": "read" }] } }]
+            }]
+        })
+        .to_string();
+        let status_sig = format!("sha256={}", signature("meta-app-secret", &status_only));
+        let accepted = request(
+            router.clone(),
+            "POST",
+            "/webhooks/whatsapp",
+            &status_only,
+            &[("X-Hub-Signature-256", status_sig)],
+        )
+        .await;
+        assert_eq!(accepted.status, 202, "{}", accepted.body);
+        assert_eq!(accepted.json()["processed"], 0);
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
+
+        // Tampered X-Hub-Signature-256 -> 401 before agent execution.
+        let tampered = request(
+            router.clone(),
+            "POST",
+            "/webhooks/whatsapp",
+            &body,
+            &[("X-Hub-Signature-256", format!("sha256={}", "00".repeat(32)))],
+        )
+        .await;
+        assert_eq!(tampered.status, 401);
+
+        // Missing sha256= prefix on X-Hub-Signature-256 -> 401.
+        let no_prefix = request(
+            router.clone(),
+            "POST",
+            "/webhooks/whatsapp",
+            &body,
+            &[("X-Hub-Signature-256", signature("meta-app-secret", &body))],
+        )
+        .await;
+        assert_eq!(no_prefix.status, 401);
+
+        // Missing signature header altogether -> 401.
+        let unsigned = request(router, "POST", "/webhooks/whatsapp", &body, &[]).await;
+        assert_eq!(unsigned.status, 401);
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn msgraph_post_verifies_client_state_and_rejects_mismatched_or_missing() {
+        let agent = MockAgent::new("teams reply");
+        let pairing = Arc::new(Mutex::new(
+            PairingGate::new(b"msgraph-pairing-secret").unwrap(),
+        ));
+        {
+            let mut gate = pairing.lock().unwrap();
+            let code = gate.issue_code().unwrap();
+            gate.pair("msgraph", "teams-user-1", &code).unwrap();
+        }
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(agent.clone()),
+            pairing,
+            TestRouterOptions {
+                webhook_secret: Some(Zeroizing::new("fallback-secret".to_owned())),
+                msgraph_client_state: Some(Zeroizing::new("graph-client-state-secret".to_owned())),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+
+        // Valid Microsoft Graph notification authenticated via constant-time clientState.
+        let valid_body = json!({
+            "value": [{
+                "subscriptionId": "sub-1",
+                "clientState": "graph-client-state-secret",
+                "resourceData": {
+                    "chatId": "19:chat@thread.tacv2",
+                    "from": { "user": { "id": "teams-user-1" } },
+                    "body": { "content": "hello teams" }
+                }
+            }]
+        })
+        .to_string();
+        let ok = request(
+            router.clone(),
+            "POST",
+            "/webhooks/msgraph",
+            &valid_body,
+            &[],
+        )
+        .await;
+        assert_eq!(ok.status, 200, "{}", ok.body);
+        assert_eq!(ok.json()["response"], "teams reply");
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
+
+        // Mismatched clientState -> 401 before agent execution.
+        let wrong_state = json!({
+            "value": [{
+                "clientState": "wrong-state",
+                "resourceData": {
+                    "from": { "user": { "id": "teams-user-1" } },
+                    "body": { "content": "spoofed" }
+                }
+            }]
+        })
+        .to_string();
+        let rejected = request(
+            router.clone(),
+            "POST",
+            "/webhooks/msgraph",
+            &wrong_state,
+            &[],
+        )
+        .await;
+        assert_eq!(rejected.status, 401);
+
+        // Mixed batch with one valid and one mismatched clientState -> fail closed 401.
+        let mixed_batch = json!({
+            "value": [
+                {
+                    "clientState": "graph-client-state-secret",
+                    "resourceData": {
+                        "from": { "user": { "id": "teams-user-1" } },
+                        "body": { "content": "legit" }
+                    }
+                },
+                {
+                    "clientState": "attacker-guess",
+                    "resourceData": {
+                        "from": { "user": { "id": "teams-user-1" } },
+                        "body": { "content": "injected" }
+                    }
+                }
+            ]
+        })
+        .to_string();
+        let mixed_resp = request(
+            router.clone(),
+            "POST",
+            "/webhooks/msgraph",
+            &mixed_batch,
+            &[],
+        )
+        .await;
+        assert_eq!(mixed_resp.status, 401);
+
+        // Missing clientState without x-hermes-signature -> 401.
+        let missing_state = json!({
+            "value": [{
+                "resourceData": {
+                    "from": { "user": { "id": "teams-user-1" } },
+                    "body": { "content": "unsigned" }
+                }
+            }]
+        })
+        .to_string();
+        let missing_resp = request(
+            router.clone(),
+            "POST",
+            "/webhooks/msgraph",
+            &missing_state,
+            &[],
+        )
+        .await;
+        assert_eq!(missing_resp.status, 401);
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
+
+        // Explicit x-hermes-signature fallback still works when signed with webhook_secret.
+        let fallback_sig = signature("fallback-secret", &missing_state);
+        let fallback_ok = request(
+            router,
+            "POST",
+            "/webhooks/msgraph",
+            &missing_state,
+            &[("x-hermes-signature", fallback_sig)],
+        )
+        .await;
+        assert_eq!(fallback_ok.status, 200, "{}", fallback_ok.body);
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn websocket_turn_steer_reaches_real_agent_steer_session() {
+        let fixture = scripted_agent_fixture(&["steered reply"]);
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"steer-pairing").unwrap()));
+        let (router, _store, _controls) = build_router_for_test(
+            fixture.agent.clone(),
+            pairing,
+            None,
+            None,
+            GatewayConfig::default(),
+        )
+        .unwrap();
+        let (address, server) = spawn_router(router).await;
+        let mut client = WsClient::connect(address).await;
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "turn.steer",
+                    "params": { "session_id": "steer-live", "prompt": "focus on security tests" }
+                })
+                .to_string(),
+            )
+            .await;
+        let responses = ws_responses(&mut client, &[1]).await;
+        assert_eq!(responses[0]["result"]["queued"], true);
+        assert_eq!(
+            fixture
+                .agent
+                .drain_steers_for(&SessionId("steer-live".to_owned())),
+            vec!["focus on security tests".to_owned()]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn websocket_approval_respond_unblocks_broker_and_fails_closed_on_drop_or_timeout() {
+        use hermes_agent::{ApprovalHandler, ApprovalRequest};
+        use hermes_security::RiskLevel;
+
+        let broker = Arc::new(GatewayApprovalBroker::with_timeout(Duration::from_secs(5)));
+        let agent = MockAgent::new("unused");
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"approval-pairing").unwrap()));
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(agent),
+            pairing,
+            TestRouterOptions {
+                approval_broker: Some(Arc::clone(&broker)),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let (address, server) = spawn_router(router).await;
+        let mut client = WsClient::connect(address).await;
+
+        // Park a real ApprovalHandler request and associate a tool call_id alias.
+        let session_id = SessionId("sess-approve-1".to_owned());
+        let broker_task = Arc::clone(&broker);
+        let parked = tokio::spawn(async move {
+            broker_task
+                .request_approval(ApprovalRequest::new(
+                    session_id,
+                    "terminal".to_owned(),
+                    json!({ "command": "rm -rf /tmp/demo" }),
+                    "destructive command".to_owned(),
+                    RiskLevel::High,
+                ))
+                .await
+                .unwrap()
+        });
+        // Wait until the approval is parked in the broker.
+        timeout(Duration::from_secs(1), async {
+            while broker.pending_count() == 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        broker.associate_call_id("call-ws-42", "sess-approve-1");
+
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "approval.respond",
+                    "params": { "approval_id": "call-ws-42", "choice": "approve_once" }
+                })
+                .to_string(),
+            )
+            .await;
+        let responses = ws_responses(&mut client, &[1]).await;
+        assert_eq!(responses[0]["result"]["accepted"], true);
+        assert_eq!(
+            timeout(Duration::from_secs(1), parked)
+                .await
+                .unwrap()
+                .unwrap(),
+            ApprovalChoice::ApproveOnce
+        );
+
+        // Unknown / already-resolved approval returns accepted: false.
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "approval.respond",
+                    "params": { "approval_id": "missing-id", "choice": "deny" }
+                })
+                .to_string(),
+            )
+            .await;
+        let missing = ws_responses(&mut client, &[2]).await;
+        assert_eq!(missing[0]["result"]["accepted"], false);
+
+        // Broker fails closed to Deny on timeout.
+        let short_broker = GatewayApprovalBroker::with_timeout(Duration::from_millis(40));
+        let timed_out = short_broker
+            .request_approval(ApprovalRequest::new(
+                SessionId("timeout-sess".to_owned()),
+                "terminal".to_owned(),
+                json!({ "command": "ls" }),
+                "timed out".to_owned(),
+                RiskLevel::Medium,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(timed_out, ApprovalChoice::Deny);
+        assert_eq!(short_broker.pending_count(), 0);
+
+        // Broker fails closed to Deny when a pending approval is superseded/dropped.
+        let drop_broker = Arc::new(GatewayApprovalBroker::with_timeout(Duration::from_secs(5)));
+        let rx = drop_broker.register("superseded-id");
+        let _replacement = drop_broker.register("superseded-id");
+        assert!(rx.await.is_err());
+
+        server.abort();
     }
 }

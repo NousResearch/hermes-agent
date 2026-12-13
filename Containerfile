@@ -15,7 +15,7 @@ COPY src ./src
 RUN cargo build --release --locked --bin hermes \
     && strip target/release/hermes
 
-FROM node:22-slim AS web-builder
+FROM --platform=$BUILDPLATFORM node:22-slim AS web-builder
 
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
@@ -23,6 +23,7 @@ COPY web/vendor ./vendor
 RUN npm ci
 
 COPY web/index.html web/tsconfig.json web/vite.config.ts web/biome.json ./
+COPY web/public ./public
 COPY web/src ./src
 RUN npm run build
 

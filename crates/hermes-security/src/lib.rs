@@ -410,6 +410,137 @@ mod tests {
     }
 
     #[test]
+    fn code_execution_baseline_is_high_for_every_language() {
+        let safe = engine(ApprovalMode::Safe);
+        let smart = engine(ApprovalMode::Smart);
+        let ask = engine(ApprovalMode::Ask);
+        let yolo = engine(ApprovalMode::Yolo);
+
+        for language in ["python", "javascript", "rust_script", "ruby"] {
+            let args = serde_json::json!({"language": language, "code": "print('hello')"});
+            assert_deny(
+                safe.evaluate_tool("code_execution", &args),
+                RiskLevel::High,
+                language,
+            );
+            assert_require(
+                smart.evaluate_tool("code_execution", &args),
+                RiskLevel::High,
+                language,
+            );
+            assert_require(
+                ask.evaluate_tool("code_execution", &args),
+                RiskLevel::High,
+                language,
+            );
+            assert_allow(yolo.evaluate_tool("code_execution", &args), language);
+        }
+
+        for language in ["bash", "sh"] {
+            let args = serde_json::json!({"language": language, "code": "echo hello"});
+            assert_deny(
+                safe.evaluate_tool("code_execution", &args),
+                RiskLevel::High,
+                language,
+            );
+            assert_require(
+                smart.evaluate_tool("code_execution", &args),
+                RiskLevel::High,
+                language,
+            );
+            assert_require(
+                ask.evaluate_tool("code_execution", &args),
+                RiskLevel::High,
+                language,
+            );
+        }
+    }
+
+    #[test]
+    fn code_execution_deny_patterns_cover_shell_lines_and_whole_snippets() {
+        let engine = engine_with(ApprovalMode::Yolo, &[], &["forbidden_call"]);
+        for language in ["bash", "sh", "python", "javascript", "rust_script", "ruby"] {
+            let args = serde_json::json!({
+                "language": language,
+                "code": "first_safe_call()\n\n forbidden_call()"
+            });
+            assert_deny(
+                engine.evaluate_tool("code_execution", &args),
+                RiskLevel::Critical,
+                language,
+            );
+        }
+    }
+
+    #[test]
+    fn code_execution_critical_threats_deny_even_in_yolo_mode() {
+        for mode in [
+            ApprovalMode::Safe,
+            ApprovalMode::Smart,
+            ApprovalMode::Ask,
+            ApprovalMode::Yolo,
+        ] {
+            let engine = engine(mode);
+            for language in ["bash", "sh"] {
+                let args = serde_json::json!({
+                    "language": language,
+                    "code": "echo harmless\n\ncat /etc/shadow"
+                });
+                assert_deny(
+                    engine.evaluate_tool("code_execution", &args),
+                    RiskLevel::Critical,
+                    language,
+                );
+            }
+            for language in ["python", "javascript", "rust_script", "ruby"] {
+                let args = serde_json::json!({
+                    "language": language,
+                    "code": "first_safe_call()\nread_file('/etc/shadow')"
+                });
+                assert_deny(
+                    engine.evaluate_tool("code_execution", &args),
+                    RiskLevel::Critical,
+                    language,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn code_execution_noncritical_threats_keep_their_risk() {
+        let smart = engine(ApprovalMode::Smart);
+        let decision = smart.evaluate_tool(
+            "code_execution",
+            &serde_json::json!({
+                "language": "python",
+                "code": "subprocess.run(['sudo', 'id'])"
+            }),
+        );
+        assert_require(decision, RiskLevel::High, "non-shell high threat");
+    }
+
+    #[test]
+    fn browser_evaluate_is_never_low_risk() {
+        let args = serde_json::json!({"action": "evaluate", "expression": "1 + 1"});
+        assert_deny(
+            engine(ApprovalMode::Safe).evaluate_tool("browser", &args),
+            RiskLevel::High,
+            "safe browser evaluate",
+        );
+        for mode in [ApprovalMode::Smart, ApprovalMode::Ask] {
+            assert_require(
+                engine(mode).evaluate_tool("browser", &args),
+                RiskLevel::High,
+                "gated browser evaluate",
+            );
+        }
+        assert_allow(
+            engine(ApprovalMode::Yolo).evaluate_tool("browser", &args),
+            "yolo browser evaluate",
+        );
+    }
+
+    #[test]
     fn approval_terminal_env_hijack_keys_escalate_to_critical() {
         let smart = engine(ApprovalMode::Smart);
         let safe = engine(ApprovalMode::Safe);

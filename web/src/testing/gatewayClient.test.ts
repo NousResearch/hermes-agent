@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildWebSocketUrl,
@@ -6,6 +8,7 @@ import {
   normalizeAgentEvent,
   parseOpenAiSseData,
   type WebSocketLike,
+  writeSessionBearerToken,
 } from "@/api/gatewayClient";
 import type { GatewayEventNotification, RpcRequest } from "@/api/types";
 
@@ -47,7 +50,7 @@ class MockWebSocket implements WebSocketLike {
 }
 
 describe("HermesGatewayClient", () => {
-  it("frames JSON-RPC 2.0 requests, resolves responses, and rejects structured RPC errors", async () => {
+  it("authenticates via first-frame JSON-RPC auth, frames requests, and rejects structured RPC errors", async () => {
     const sockets: MockWebSocket[] = [];
     const client = new HermesGatewayClient({
       baseUrl: "http://127.0.0.1:8787",
@@ -55,7 +58,22 @@ describe("HermesGatewayClient", () => {
       webSocketFactory: (url) => {
         const ws = new MockWebSocket(url);
         sockets.push(ws);
-        queueMicrotask(() => ws.open());
+        queueMicrotask(() => {
+          ws.open();
+          const authFrame = JSON.parse(ws.sent[0] ?? "{}") as RpcRequest;
+          expect(authFrame).toEqual({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "auth",
+            params: { token: "secret-test-token" },
+          });
+          ws.emitServerJson({
+            jsonrpc: "2.0",
+            id: authFrame.id,
+            protocol: "hermes-gateway-v1",
+            result: { authenticated: true },
+          });
+        });
         return ws;
       },
     });
@@ -70,16 +88,16 @@ describe("HermesGatewayClient", () => {
     expect(ws?.url).not.toContain("?");
 
     const healthPromise = client.rpcHealth();
-    const healthFrame = JSON.parse(ws?.sent[0] ?? "{}") as RpcRequest;
+    const healthFrame = JSON.parse(ws?.sent[1] ?? "{}") as RpcRequest;
     expect(healthFrame).toEqual({
       jsonrpc: "2.0",
-      id: 1,
+      id: 2,
       method: "health",
       params: {},
     });
     ws?.emitServerJson({
       jsonrpc: "2.0",
-      id: 1,
+      id: 2,
       protocol: "hermes-gateway-v1",
       result: { status: "ok", protocol: "hermes-gateway-v1", version: "0.2.0" },
     });
@@ -90,16 +108,16 @@ describe("HermesGatewayClient", () => {
     });
 
     const steerPromise = client.steerTurn("sess-1", "focus on tests");
-    const steerFrame = JSON.parse(ws?.sent[1] ?? "{}") as RpcRequest;
+    const steerFrame = JSON.parse(ws?.sent[2] ?? "{}") as RpcRequest;
     expect(steerFrame).toEqual({
       jsonrpc: "2.0",
-      id: 2,
+      id: 3,
       method: "turn.steer",
       params: { session_id: "sess-1", prompt: "focus on tests" },
     });
     ws?.emitServerJson({
       jsonrpc: "2.0",
-      id: 2,
+      id: 3,
       result: { session_id: "sess-1", queued: true },
     });
     await expect(steerPromise).resolves.toEqual({ session_id: "sess-1", queued: true });
@@ -107,12 +125,75 @@ describe("HermesGatewayClient", () => {
     const badPromise = client.request("unknown.method");
     ws?.emitServerJson({
       jsonrpc: "2.0",
-      id: 3,
+      id: 4,
       error: { code: -32601, message: "Method not found" },
     });
     await expect(badPromise).rejects.toThrow(GatewayRpcError);
 
     client.disconnect();
+  });
+
+  it("rejects connect with -32001 when first-frame auth fails and picks up sessionStorage token", async () => {
+    window.sessionStorage.clear();
+    writeSessionBearerToken("bad-session-token", true);
+    const sockets: MockWebSocket[] = [];
+
+    try {
+      const client = new HermesGatewayClient({
+        baseUrl: "http://127.0.0.1:8787",
+        webSocketFactory: (url) => {
+          const ws = new MockWebSocket(url);
+          sockets.push(ws);
+          queueMicrotask(() => {
+            ws.open();
+            const first = JSON.parse(ws.sent[0] ?? "{}") as RpcRequest;
+            expect(first.method).toBe("auth");
+            expect(first.params).toEqual({ token: "bad-session-token" });
+            ws.emitServerJson({
+              jsonrpc: "2.0",
+              id: first.id,
+              error: { code: -32001, message: "Unauthorized" },
+            });
+            ws.readyState = 3;
+            ws.onclose?.(new CloseEvent("close"));
+          });
+          return ws;
+        },
+      });
+
+      await expect(client.connect()).rejects.toMatchObject({
+        name: "GatewayRpcError",
+        code: -32001,
+        message: "Unauthorized",
+      });
+      // Must not retry fallback /api/ws after an explicit RPC auth rejection.
+      expect(sockets).toHaveLength(1);
+      expect(sockets[0]?.url).toBe("ws://127.0.0.1:8787/ws");
+      expect(sockets[0]?.url).not.toContain("bad-session-token");
+      expect(client.connectionState).toBe("error");
+    } finally {
+      window.sessionStorage.clear();
+    }
+  });
+
+  it("ships CSP-clean index.html with zero inline scripts and an external theme-init.js", () => {
+    const webRoot = path.resolve(import.meta.dirname, "../..");
+    const indexHtml = fs.readFileSync(path.join(webRoot, "index.html"), "utf8");
+    const scriptTags = [...indexHtml.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+    expect(scriptTags.length).toBeGreaterThanOrEqual(2);
+    for (const match of scriptTags) {
+      const attrs = match[1] ?? "";
+      const body = (match[2] ?? "").trim();
+      expect(attrs).toMatch(/\bsrc=["'][^"']+["']/i);
+      expect(body).toBe("");
+    }
+    expect(indexHtml).toContain('<script src="/theme-init.js"></script>');
+
+    const themeInitPath = path.join(webRoot, "public", "theme-init.js");
+    expect(fs.existsSync(themeInitPath)).toBe(true);
+    const themeInit = fs.readFileSync(themeInitPath, "utf8");
+    expect(themeInit).toContain("madronis-ux-theme");
+    expect(themeInit).toContain("dataset.uxTheme");
   });
 
   it("falls back from /ws to /api/ws and delivers snake_case & PascalCase event notifications", async () => {

@@ -2,20 +2,38 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult, ensure_private_dir};
-use hermes_security::PathPolicy;
+use hermes_security::{PathPolicy, Redactor};
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
-use crate::support::{atomic_write_private, reject_symlink};
+use crate::support::{atomic_write_private, read_to_string_bounded, reject_symlink};
 
 /// Registry filename stored inside the worktrees base directory.
 pub const WORKTREE_REGISTRY_FILENAME: &str = ".hermes-worktrees.json";
 
 /// Maximum accepted length for Git worktree names, branch names, and base refs.
 pub const MAX_GIT_IDENTIFIER_LEN: usize = 128;
+
+/// Default execution timeout for `git` worktree subprocesses in seconds.
+pub const DEFAULT_GIT_TIMEOUT_SECS: u64 = 30;
+
+/// Maximum bytes read from each `git` subprocess pipe (`stdout` and `stderr`, 2 MiB).
+pub const MAX_GIT_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum allowed size of `.hermes-worktrees.json` on disk (2 MiB).
+const MAX_WORKTREE_REGISTRY_BYTES: usize = 2 * 1024 * 1024;
+
+/// Grace period for draining child stdout/stderr reader tasks once `git` exits.
+const GIT_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Minimal safe environment variable allowlist forwarded into `git` subprocesses.
+const SAFE_GIT_ENV_KEYS: &[&str] = &["PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM"];
 
 /// Metadata describing an active Git worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +69,7 @@ impl WorktreeRegistry {
         if !path.exists() {
             return Ok(Self::default());
         }
-        let raw = std::fs::read_to_string(path)?;
+        let raw = read_to_string_bounded(path, MAX_WORKTREE_REGISTRY_BYTES, "worktree registry")?;
         let parsed: Self = serde_json::from_str(&raw)?;
         Ok(parsed)
     }
@@ -295,25 +313,177 @@ impl WorktreeManager {
     }
 }
 
-async fn run_git(cwd: &Path, args: &[&str]) -> HermesResult<String> {
-    let output = Command::new("git")
-        .args(args)
+/// Construct the minimal allowlisted environment passed to `git` after `env_clear()`.
+///
+/// Explicitly retains only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, and `TERM` from
+/// `inherited`, pins `GIT_TERMINAL_PROMPT=0` and `GIT_CONFIG_NOSYSTEM=1`, and strips
+/// dynamic-linker hooks (`LD_PRELOAD`), Git execution hooks (`GIT_SSH_COMMAND`,
+/// `GIT_EXTERNAL_DIFF`, `GIT_EXEC_PATH`), and arbitrary ambient secrets.
+pub(crate) fn build_safe_git_env<I, K, V>(inherited: I) -> BTreeMap<String, String>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
+    let mut env = BTreeMap::new();
+    for (key, value) in inherited {
+        let key_str = key.as_ref();
+        if SAFE_GIT_ENV_KEYS.contains(&key_str) {
+            env.insert(key_str.to_owned(), value.as_ref().to_owned());
+        }
+    }
+    env.insert("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned());
+    env.insert("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned());
+    env
+}
+
+/// Build an argv-only `git` [`Command`] with a cleared, allowlisted environment,
+/// null stdin, piped stdout/stderr, and `kill_on_drop(true)`.
+pub(crate) fn build_git_command(cwd: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args(args)
         .current_dir(cwd)
-        .output()
-        .await
+        .env_clear()
+        .envs(build_safe_git_env(std::env::vars()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    cmd
+}
+
+async fn read_pipe_bounded<R>(pipe: R, max_bytes: usize) -> std::io::Result<(Vec<u8>, bool)>
+where
+    R: AsyncRead + Unpin,
+{
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut limited = pipe.take(limit);
+    let mut buf = Vec::new();
+    limited.read_to_end(&mut buf).await?;
+    let exceeded = buf.len() > max_bytes;
+    if exceeded {
+        buf.truncate(max_bytes);
+    }
+    Ok((buf, exceeded))
+}
+
+async fn run_git(cwd: &Path, args: &[&str]) -> HermesResult<String> {
+    run_git_with_limits(
+        cwd,
+        args,
+        Duration::from_secs(DEFAULT_GIT_TIMEOUT_SECS),
+        MAX_GIT_OUTPUT_BYTES,
+    )
+    .await
+}
+
+pub(crate) async fn run_git_with_limits(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    max_output_bytes: usize,
+) -> HermesResult<String> {
+    let mut child = build_git_command(cwd, args)
+        .spawn()
         .map_err(|err| HermesError::Tool(format!("failed executing git command: {err}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| HermesError::Tool("git subprocess produced no stdout pipe".to_owned()))?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| HermesError::Tool("git subprocess produced no stderr pipe".to_owned()))?;
+
+    let stdout_task = tokio::spawn(read_pipe_bounded(stdout_pipe, max_output_bytes));
+    let stderr_task = tokio::spawn(read_pipe_bounded(stderr_pipe, max_output_bytes));
+
+    let status = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(err)) => {
+            stdout_task.abort();
+            stderr_task.abort();
+            return Err(HermesError::Tool(format!(
+                "failed waiting for git command: {err}"
+            )));
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            stdout_task.abort();
+            stderr_task.abort();
+            return Err(HermesError::Timeout(format!(
+                "git {} timed out after {:?}",
+                args.join(" "),
+                timeout
+            )));
+        }
+    };
+
+    let (stdout_bytes, stdout_exceeded) =
+        match tokio::time::timeout(GIT_PIPE_DRAIN_TIMEOUT, stdout_task).await {
+            Ok(Ok(Ok(res))) => res,
+            Ok(Ok(Err(err))) => {
+                stderr_task.abort();
+                return Err(HermesError::Tool(format!(
+                    "failed reading git stdout: {err}"
+                )));
+            }
+            Ok(Err(err)) => {
+                stderr_task.abort();
+                return Err(HermesError::Tool(format!(
+                    "git stdout reader task failed: {err}"
+                )));
+            }
+            Err(_) => {
+                stderr_task.abort();
+                return Err(HermesError::Timeout(
+                    "timed out draining git stdout pipe".to_owned(),
+                ));
+            }
+        };
+
+    let (stderr_bytes, _stderr_exceeded) =
+        match tokio::time::timeout(GIT_PIPE_DRAIN_TIMEOUT, stderr_task).await {
+            Ok(Ok(Ok(res))) => res,
+            Ok(Ok(Err(err))) => {
+                return Err(HermesError::Tool(format!(
+                    "failed reading git stderr: {err}"
+                )));
+            }
+            Ok(Err(err)) => {
+                return Err(HermesError::Tool(format!(
+                    "git stderr reader task failed: {err}"
+                )));
+            }
+            Err(_) => {
+                return Err(HermesError::Timeout(
+                    "timed out draining git stderr pipe".to_owned(),
+                ));
+            }
+        };
+
+    if stdout_exceeded {
         return Err(HermesError::Tool(format!(
-            "git {} failed (exit {:?}): {}",
-            args.join(" "),
-            output.status.code(),
-            stderr.trim()
+            "git {} stdout exceeded limit ({max_output_bytes} bytes)",
+            args.join(" ")
         )));
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    if !status.success() {
+        let stderr_raw = String::from_utf8_lossy(&stderr_bytes);
+        let stderr_clean = Redactor::redact_text(stderr_raw.trim(), None);
+        return Err(HermesError::Tool(format!(
+            "git {} failed (exit {:?}): {stderr_clean}",
+            args.join(" "),
+            status.code()
+        )));
+    }
+
+    Ok(String::from_utf8_lossy(&stdout_bytes).into_owned())
 }
 
 fn parse_porcelain_worktrees(

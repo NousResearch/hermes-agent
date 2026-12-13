@@ -19,7 +19,8 @@ use walkdir::WalkDir;
 
 use crate::support::{
     DEFAULT_HTTP_TIMEOUT_SECS, atomic_write_private, http_get_bounded, normalize_sha256_hex,
-    reject_symlink, validate_safe_relative_path, validate_slug, verify_sha256_hex,
+    read_file_bounded, read_to_string_bounded, reject_symlink, validate_safe_relative_path,
+    validate_slug, verify_sha256_hex,
 };
 
 /// Default maximum response size for a remote skills index JSON document (2 MiB).
@@ -27,6 +28,9 @@ pub const DEFAULT_MAX_INDEX_BYTES: usize = 2 * 1024 * 1024;
 
 /// Default maximum response size for a single skill document or script (1 MiB).
 pub const DEFAULT_MAX_SKILL_BYTES: usize = 1024 * 1024;
+
+/// Maximum on-disk file size read during [`SkillSecurityScanner::scan_directory`] (16 MiB).
+pub const MAX_SKILL_SCAN_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Current lockfile schema version.
 pub const SKILL_LOCK_SCHEMA_VERSION: u32 = 1;
@@ -174,7 +178,7 @@ impl SkillLockFile {
         if !path.exists() {
             return Ok(Self::default());
         }
-        let raw = std::fs::read_to_string(path)?;
+        let raw = read_to_string_bounded(path, DEFAULT_MAX_INDEX_BYTES, "skills lockfile")?;
         let parsed: Self = serde_json::from_str(&raw)?;
         Ok(parsed)
     }
@@ -394,6 +398,38 @@ static COMPILED_AUDIT_RULES: LazyLock<Vec<CompiledAuditRule>> = LazyLock::new(||
         .collect()
 });
 
+/// Executable ELF binary header magic bytes.
+const ELF_MAGIC: &[u8] = b"\x7fELF";
+
+/// Windows PE / DOS executable magic bytes.
+const PE_MZ_MAGIC: &[u8] = b"MZ";
+
+/// Unix executable shebang prefix.
+const SHEBANG_MAGIC: &[u8] = b"#!";
+
+/// Mach-O 32-bit/64-bit (big/little endian) and universal/fat binary magic headers.
+const MACHO_MAGICS: &[&[u8]] = &[
+    &[0xFE, 0xED, 0xFA, 0xCE],
+    &[0xFE, 0xED, 0xFA, 0xCF],
+    &[0xCE, 0xFA, 0xED, 0xFE],
+    &[0xCF, 0xFA, 0xED, 0xFE],
+    &[0xCA, 0xFE, 0xBA, 0xBE],
+    &[0xBE, 0xBA, 0xFE, 0xCA],
+];
+
+/// Lowercase file extensions treated as executable scripts that must always be valid UTF-8.
+const SCRIPT_EXTENSIONS: &[&str] = &[
+    "sh", "bash", "zsh", "dash", "ksh", "py", "js", "mjs", "cjs", "ts", "rb", "pl", "ps1", "bat",
+    "cmd",
+];
+
+static NON_UTF8_EXEC_MARKER_REGEX: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:#!|/bin/(?:ba|z|da|k)?sh|/usr/bin/env\b|\b(?:curl|wget)\s+|\b(?:bash|sh|zsh|dash|ksh|python3?|perl|ruby|node|powershell|pwsh|cmd\.exe)\b[^\n]{0,80}(?:-c\b|-e\b|\|)|\b(?:eval|exec|system|subprocess|child_process|invoke-expression)\b|\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node|eval)\b|\b(?:LD_PRELOAD|DYLD_INSERT_LIBRARIES)\s*=|\bbase64\b|\bchmod\s+|\bsudo\s+|/dev/tcp/)",
+    )
+    .ok()
+});
+
 /// Static security auditor for `SKILL.md` documents and bundled scripts.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SkillSecurityScanner;
@@ -416,7 +452,7 @@ impl SkillSecurityScanner {
         bundled_scripts: &[(String, String)],
     ) -> SkillAuditReport {
         let mut findings = Vec::new();
-        scan_text_file(SKILL_FILENAME, skill_markdown, &mut findings);
+        scan_raw_file(SKILL_FILENAME, skill_markdown.as_bytes(), &mut findings);
 
         for (rel_path, body) in bundled_scripts {
             if let Err(err) = validate_safe_relative_path(rel_path, "bundled skill file") {
@@ -428,14 +464,42 @@ impl SkillSecurityScanner {
                 });
                 continue;
             }
-            scan_text_file(rel_path, body, &mut findings);
+            scan_raw_file(rel_path, body.as_bytes(), &mut findings);
+        }
+
+        SkillAuditReport::from_findings(findings)
+    }
+
+    /// Audit an in-memory `SKILL.md` byte payload and raw `(relative_path, bytes)` bundled files.
+    ///
+    /// Scans lossy-decoded text across every security rule and explicitly blocks binary
+    /// executables as well as non-UTF-8 script or shell-bearing payloads.
+    pub fn scan_bundle_bytes(
+        &self,
+        skill_markdown: &[u8],
+        bundled_files: &[(String, Vec<u8>)],
+    ) -> SkillAuditReport {
+        let mut findings = Vec::new();
+        scan_raw_file(SKILL_FILENAME, skill_markdown, &mut findings);
+
+        for (rel_path, body) in bundled_files {
+            if let Err(err) = validate_safe_relative_path(rel_path, "bundled skill file") {
+                findings.push(SkillAuditFinding {
+                    file: rel_path.clone(),
+                    rule: "path_traversal_entry".to_owned(),
+                    severity: SkillAuditSeverity::Critical,
+                    detail: err.to_string(),
+                });
+                continue;
+            }
+            scan_raw_file(rel_path, body, &mut findings);
         }
 
         SkillAuditReport::from_findings(findings)
     }
 
     /// Audit an on-disk skill directory, checking for symlinks, path escapes, credentials,
-    /// and obfuscated shell payloads across every file in the bundle.
+    /// binary executables, non-UTF-8 scripts, and obfuscated shell payloads across every file.
     pub fn scan_directory(&self, skill_dir: &Path) -> HermesResult<SkillAuditReport> {
         let policy = PathPolicy::new(skill_dir)?;
         let mut findings = Vec::new();
@@ -482,14 +546,145 @@ impl SkillSecurityScanner {
                 }
             };
 
-            let raw_bytes = std::fs::read(&confined)?;
-            if let Ok(text) = String::from_utf8(raw_bytes) {
-                scan_text_file(&rel_display, &text, &mut findings);
-            }
+            let raw_bytes =
+                read_file_bounded(&confined, MAX_SKILL_SCAN_FILE_BYTES, "skill bundle file")?;
+            scan_raw_file(&rel_display, &raw_bytes, &mut findings);
         }
 
         Ok(SkillAuditReport::from_findings(findings))
     }
+}
+
+fn scan_raw_file(file: &str, raw_bytes: &[u8], findings: &mut Vec<SkillAuditFinding>) {
+    let is_valid_utf8 = std::str::from_utf8(raw_bytes).is_ok();
+    let lossy = String::from_utf8_lossy(raw_bytes);
+
+    if let Some(binary_kind) = detect_binary_executable(raw_bytes, is_valid_utf8) {
+        findings.push(SkillAuditFinding {
+            file: file.to_owned(),
+            rule: "binary_executable_payload".to_owned(),
+            severity: SkillAuditSeverity::Critical,
+            detail: format!("detected forbidden {binary_kind} executable binary in skill bundle"),
+        });
+    }
+
+    if is_valid_utf8 {
+        scan_text_file(file, &lossy, findings);
+        return;
+    }
+
+    // Strip leading replacement characters per line so prepending invalid UTF-8 bytes
+    // (e.g. `\xff`) cannot defeat line-anchored rules (`^eval`, `^sudo`, `#!`).
+    let normalized: String = lossy
+        .split('\n')
+        .map(|line| line.trim_start_matches('\u{FFFD}'))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    scan_text_file(file, &normalized, findings);
+
+    let has_shebang = raw_bytes.starts_with(SHEBANG_MAGIC)
+        || normalized.lines().any(|line| line.starts_with("#!"))
+        || raw_bytes.windows(3).any(|w| w == b"#!/");
+    if has_shebang {
+        findings.push(SkillAuditFinding {
+            file: file.to_owned(),
+            rule: "non_utf8_shebang_payload".to_owned(),
+            severity: SkillAuditSeverity::Critical,
+            detail: "detected non-UTF-8 file containing an executable shebang (#!)".to_owned(),
+        });
+    }
+
+    if is_script_path(file) {
+        findings.push(SkillAuditFinding {
+            file: file.to_owned(),
+            rule: "non_utf8_script_file".to_owned(),
+            severity: SkillAuditSeverity::Critical,
+            detail: "script file contains invalid UTF-8 bytes".to_owned(),
+        });
+    } else if is_skill_markdown_path(file) {
+        findings.push(SkillAuditFinding {
+            file: file.to_owned(),
+            rule: "non_utf8_skill_document".to_owned(),
+            severity: SkillAuditSeverity::Critical,
+            detail: "skill markdown document contains invalid UTF-8 bytes".to_owned(),
+        });
+    }
+
+    if NON_UTF8_EXEC_MARKER_REGEX
+        .as_ref()
+        .is_some_and(|re| re.is_match(&normalized))
+    {
+        findings.push(SkillAuditFinding {
+            file: file.to_owned(),
+            rule: "non_utf8_exec_payload".to_owned(),
+            severity: SkillAuditSeverity::Critical,
+            detail: "non-UTF-8 file contains shell or script execution markers".to_owned(),
+        });
+    }
+}
+
+fn detect_binary_executable(raw_bytes: &[u8], is_valid_utf8: bool) -> Option<&'static str> {
+    if raw_bytes.starts_with(ELF_MAGIC) {
+        return Some("ELF");
+    }
+    if MACHO_MAGICS
+        .iter()
+        .any(|magic| raw_bytes.starts_with(magic))
+    {
+        return Some("Mach-O");
+    }
+    if raw_bytes.starts_with(PE_MZ_MAGIC)
+        && (!is_valid_utf8
+            || raw_bytes.contains(&0)
+            || raw_bytes.windows(4).any(|w| w == b"PE\0\0"))
+    {
+        return Some("PE (MZ)");
+    }
+    if !is_valid_utf8 {
+        let prefix = &raw_bytes[..raw_bytes.len().min(64)];
+        if prefix.windows(ELF_MAGIC.len()).any(|w| w == ELF_MAGIC) {
+            return Some("ELF");
+        }
+        if MACHO_MAGICS
+            .iter()
+            .any(|magic| prefix.windows(magic.len()).any(|w| w == *magic))
+        {
+            return Some("Mach-O");
+        }
+        let after_high = strip_leading_non_ascii(prefix);
+        if after_high.starts_with(PE_MZ_MAGIC) {
+            return Some("PE (MZ)");
+        }
+    }
+    None
+}
+
+fn strip_leading_non_ascii(bytes: &[u8]) -> &[u8] {
+    let idx = bytes.iter().position(u8::is_ascii).unwrap_or(bytes.len());
+    &bytes[idx..]
+}
+
+fn is_script_path(file: &str) -> bool {
+    Path::new(file)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            SCRIPT_EXTENSIONS
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
+fn is_skill_markdown_path(file: &str) -> bool {
+    let path = Path::new(file);
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(SKILL_FILENAME))
+        || path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
 }
 
 fn scan_text_file(file: &str, content: &str, findings: &mut Vec<SkillAuditFinding>) {
@@ -691,13 +886,9 @@ impl SkillsHubClient {
         )
         .await?;
         let verified_sha = verify_sha256_hex(&skill_bytes, &expected_sha)?;
-        let skill_markdown = String::from_utf8(skill_bytes).map_err(|err| {
-            HermesError::Validation(format!("downloaded SKILL.md is not valid UTF-8: {err}"))
-        })?;
 
         let mut downloaded_extras: Vec<(String, Vec<u8>)> =
             Vec::with_capacity(entry.extra_files.len());
-        let mut scan_extras: Vec<(String, String)> = Vec::with_capacity(entry.extra_files.len());
 
         for extra in &entry.extra_files {
             validate_safe_relative_path(&extra.relative_path, "bundled skill file")?;
@@ -709,13 +900,12 @@ impl SkillsHubClient {
             )
             .await?;
             let _ = verify_sha256_hex(&extra_bytes, &extra.sha256)?;
-            if let Ok(text) = String::from_utf8(extra_bytes.clone()) {
-                scan_extras.push((extra.relative_path.clone(), text));
-            }
             downloaded_extras.push((extra.relative_path.clone(), extra_bytes));
         }
 
-        let audit_report = self.scanner.scan_content(&skill_markdown, &scan_extras);
+        let audit_report = self
+            .scanner
+            .scan_bundle_bytes(&skill_bytes, &downloaded_extras);
         if audit_report.is_blocked() {
             let rules: Vec<&str> = audit_report
                 .findings
@@ -729,6 +919,10 @@ impl SkillsHubClient {
                 rules.join(", ")
             )));
         }
+
+        let skill_markdown = String::from_utf8(skill_bytes).map_err(|err| {
+            HermesError::Validation(format!("downloaded SKILL.md is not valid UTF-8: {err}"))
+        })?;
 
         ensure_private_dir(target_skills_dir)?;
         let policy = PathPolicy::new(target_skills_dir)?;

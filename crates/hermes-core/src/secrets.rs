@@ -27,6 +27,21 @@ const KNOWN_ENV_SECRET_KEYS: &[&str] = &[
     "HERMES_PAIRING_SECRET",
     "TAVILY_API_KEY",
     "BRAVE_API_KEY",
+    "ELEVENLABS_API_KEY",
+    "FAL_KEY",
+    "MODAL_TOKEN_ID",
+    "MODAL_TOKEN_SECRET",
+    "MODAL_BEARER_TOKEN",
+    "DAYTONA_API_KEY",
+    "VERCEL_TOKEN",
+    "WHATSAPP_ACCESS_TOKEN",
+    "WHATSAPP_APP_SECRET",
+    "WHATSAPP_VERIFY_TOKEN",
+    "MSGRAPH_ACCESS_TOKEN",
+    "MSGRAPH_CLIENT_STATE",
+    "TELEGRAM_BOT_TOKEN",
+    "DISCORD_BOT_TOKEN",
+    "SLACK_BOT_TOKEN",
 ];
 
 /// Scoped in-memory secret store synchronized with `<HERMES_HOME>/.env`.
@@ -273,5 +288,33 @@ fn quote_env_value(raw: &str) -> String {
         format!("\"{escaped}\"")
     } else {
         raw.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KNOWN_ENV_SECRET_KEYS;
+
+    #[test]
+    fn phase_two_environment_secret_keys_are_registered() {
+        for key in [
+            "ELEVENLABS_API_KEY",
+            "FAL_KEY",
+            "MODAL_TOKEN_ID",
+            "MODAL_TOKEN_SECRET",
+            "MODAL_BEARER_TOKEN",
+            "DAYTONA_API_KEY",
+            "VERCEL_TOKEN",
+            "WHATSAPP_ACCESS_TOKEN",
+            "WHATSAPP_APP_SECRET",
+            "WHATSAPP_VERIFY_TOKEN",
+            "MSGRAPH_ACCESS_TOKEN",
+            "MSGRAPH_CLIENT_STATE",
+            "TELEGRAM_BOT_TOKEN",
+            "DISCORD_BOT_TOKEN",
+            "SLACK_BOT_TOKEN",
+        ] {
+            assert!(KNOWN_ENV_SECRET_KEYS.contains(&key), "missing {key}");
+        }
     }
 }

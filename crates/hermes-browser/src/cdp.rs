@@ -69,6 +69,14 @@ pub struct CdpConfig {
     pub headless: bool,
     /// Browser executable hint retained for launcher integrations.
     pub binary_hint: BrowserBinary,
+    /// Whether loopback WebSocket and discovery targets are permitted even
+    /// when the configured `endpoint` is not itself loopback.
+    ///
+    /// Loopback is always allowed when the configured endpoint is a literal
+    /// loopback address or a `localhost` hostname; this flag is the explicit
+    /// operator opt-in for everything else.
+    #[serde(default)]
+    pub allow_loopback: bool,
 }
 
 impl Default for CdpConfig {
@@ -79,6 +87,7 @@ impl Default for CdpConfig {
             max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
             headless: true,
             binary_hint: BrowserBinary::Chromium,
+            allow_loopback: false,
         }
     }
 }
@@ -170,6 +179,13 @@ impl std::fmt::Debug for CdpClient {
 
 impl CdpClient {
     /// Discover a page target and open its real asynchronous CDP WebSocket.
+    ///
+    /// The discovered `webSocketDebuggerUrl` — whether it originates from
+    /// `/json/list` or the `/json/version` fallback — must target the exact
+    /// host and port of the configured endpoint, and loopback is only
+    /// permitted when the endpoint itself is loopback (or explicitly allowed
+    /// via [`CdpConfig::allow_loopback`]). Cross-host, cross-port, and
+    /// remote-to-loopback pivots are refused with [`HermesError::Security`].
     pub async fn connect(config: CdpConfig) -> HermesResult<Self> {
         config.validate()?;
         let targets = list_targets(&config).await?;
@@ -193,10 +209,16 @@ impl CdpClient {
 
     /// Open a validated target WebSocket without performing HTTP discovery.
     ///
-    /// Loopback targets are accepted. Remote targets must pass the same SSRF
-    /// and resolved-address validation as other outbound requests. Plain `ws`
-    /// sockets are connected to the exact validated addresses. Secure `wss`
-    /// upgrade is refused cleanly unless the build supplies a TLS transport.
+    /// Loopback targets are accepted only when the configured endpoint is
+    /// itself loopback or [`CdpConfig::allow_loopback`] is set. The socket URL
+    /// is additionally pinned to the exact host and port of the configured
+    /// endpoint, so a discovery response pivoting the connection onto another
+    /// origin — including loopback — is refused with
+    /// [`HermesError::Security`] before any network connection is attempted.
+    /// Remote targets must pass the same SSRF and resolved-address validation
+    /// as other outbound requests. Plain `ws` sockets are connected to the
+    /// exact validated addresses. Secure `wss` upgrade is refused cleanly
+    /// unless the build supplies a TLS transport.
     pub async fn connect_websocket(config: CdpConfig, socket_url: &str) -> HermesResult<Self> {
         config.validate()?;
         let socket_url = socket_url.trim();
@@ -213,10 +235,13 @@ impl CdpClient {
                 "CDP WebSocket URL must not contain credentials".to_owned(),
             ));
         }
+        let endpoint = Url::parse(config.endpoint.as_str())
+            .map_err(|error| HermesError::Config(format!("invalid CDP endpoint: {error}")))?;
+        pin_websocket_origin(&endpoint, &websocket)?;
         websocket.set_scheme("http").map_err(|()| {
             HermesError::Protocol("cannot convert CDP WebSocket URL to HTTP".to_owned())
         })?;
-        let checked = resolve_cdp_url(websocket.as_str()).await?;
+        let checked = resolve_cdp_url(websocket.as_str(), loopback_permitted(&config)).await?;
         websocket.set_scheme("ws").map_err(|()| {
             HermesError::Protocol("cannot restore CDP WebSocket URL scheme".to_owned())
         })?;
@@ -525,9 +550,16 @@ pub trait CdpTransport: Send + Sync {
 #[async_trait]
 impl CdpTransport for CdpClient {
     async fn command(&self, method: &str, params: Value) -> HermesResult<Value> {
-        timeout(self.config.timeout, self.command_inner(method, params))
-            .await
-            .map_err(|_| HermesError::Timeout(format!("CDP command '{method}'")))?
+        if let Ok(result) = timeout(self.config.timeout, self.command_inner(method, params)).await {
+            return result;
+        }
+        // The outstanding request may still be answered after the deadline;
+        // drop the desynchronized socket so the next command fails cleanly as
+        // closed instead of correlating against a stale response id. Dropping
+        // the WebSocket closes its TCP connection immediately, without
+        // awaiting an unresponsive peer.
+        drop(self.socket.lock().await.take());
+        Err(HermesError::Timeout(format!("CDP command '{method}'")))
     }
 
     async fn close(&self) -> HermesResult<()> {
@@ -556,7 +588,7 @@ pub async fn list_targets(config: &CdpConfig) -> HermesResult<Vec<CdpTarget>> {
 
 async fn discovery_get(config: &CdpConfig, path: &str) -> HermesResult<Value> {
     config.validate()?;
-    let checked = resolve_cdp_url(&config.endpoint).await?;
+    let checked = resolve_cdp_url(&config.endpoint, loopback_permitted(config)).await?;
     let mut request_url = checked.url.clone();
     request_url.set_path(path);
     request_url.set_query(None);
@@ -626,14 +658,23 @@ fn validate_http_endpoint(raw: &str) -> HermesResult<Url> {
     Ok(parsed)
 }
 
-async fn resolve_cdp_url(raw: &str) -> HermesResult<ValidatedBrowserUrl> {
+async fn resolve_cdp_url(raw: &str, allow_loopback: bool) -> HermesResult<ValidatedBrowserUrl> {
     let raw = raw.trim().to_owned();
-    tokio::task::spawn_blocking(move || resolve_cdp_url_blocking(&raw))
+    tokio::task::spawn_blocking(move || resolve_cdp_url_blocking(&raw, allow_loopback))
         .await
         .map_err(|error| HermesError::Tool(format!("CDP DNS resolution task failed: {error}")))?
 }
 
-fn resolve_cdp_url_blocking(raw: &str) -> HermesResult<ValidatedBrowserUrl> {
+/// Resolve and validate a CDP HTTP(S) target on a blocking DNS worker.
+///
+/// Loopback destinations are admitted only when `allow_loopback` is set,
+/// which callers derive from the configured endpoint (loopback endpoints
+/// stay usable) or an explicit [`CdpConfig::allow_loopback`] opt-in. This
+/// prevents a remote discovery response or DNS rebinding from pivoting the
+/// connection onto the agent host's loopback interface. All non-loopback
+/// destinations must pass [`SsrfPolicy::validate_ip`] on every resolved
+/// address, which also rejects private, link-local, and metadata ranges.
+fn resolve_cdp_url_blocking(raw: &str, allow_loopback: bool) -> HermesResult<ValidatedBrowserUrl> {
     let url = validate_http_endpoint(raw)?;
     let port = url
         .port_or_known_default()
@@ -658,12 +699,69 @@ fn resolve_cdp_url_blocking(raw: &str) -> HermesResult<ValidatedBrowserUrl> {
             "CDP endpoint resolved to no addresses".to_owned(),
         ));
     }
-    if !addresses.iter().all(|address| address.ip().is_loopback()) {
+    if addresses.iter().all(|address| address.ip().is_loopback()) {
+        if !allow_loopback {
+            return Err(HermesError::Security(
+                "CDP target resolves to loopback, which the configured endpoint does not permit"
+                    .to_owned(),
+            ));
+        }
+    } else {
         for address in &addresses {
             SsrfPolicy::validate_ip(address.ip())?;
         }
     }
     Ok(ValidatedBrowserUrl { url, addresses })
+}
+
+/// Whether the configured endpoint permits loopback destinations.
+///
+/// The endpoint's own literal authority grants loopback: an endpoint such as
+/// `http://127.0.0.1:9222` or `http://localhost:9222` is an explicit operator
+/// choice to talk to a local browser. Every other endpoint — including
+/// remote hostnames that rebind to loopback — refuses loopback targets
+/// unless [`CdpConfig::allow_loopback`] is set.
+fn loopback_permitted(config: &CdpConfig) -> bool {
+    config.allow_loopback || endpoint_host_is_loopback(&config.endpoint)
+}
+
+/// Whether the endpoint URL names a loopback destination by its literal
+/// authority: a loopback IP literal or a `localhost` hostname.
+fn endpoint_host_is_loopback(endpoint: &str) -> bool {
+    let Ok(url) = Url::parse(endpoint.trim()) else {
+        return false;
+    };
+    match url.host() {
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        Some(Host::Domain(domain)) => {
+            let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
+            normalized == "localhost" || normalized.ends_with(".localhost")
+        }
+        None => false,
+    }
+}
+
+/// Refuse a discovered WebSocket URL that does not target the configured
+/// endpoint's exact origin (same host and effective port).
+///
+/// A compromised or malicious remote CDP endpoint can otherwise steer the
+/// WebSocket connection anywhere by returning a crafted
+/// `webSocketDebuggerUrl`; pinning the origin closes that redirect channel
+/// before DNS resolution or any network connection is attempted.
+fn pin_websocket_origin(endpoint: &Url, websocket: &Url) -> HermesResult<()> {
+    let endpoint_port = endpoint
+        .port_or_known_default()
+        .ok_or_else(|| HermesError::Config("CDP endpoint has no usable port".to_owned()))?;
+    let websocket_port = websocket
+        .port_or_known_default()
+        .ok_or_else(|| HermesError::Config("CDP WebSocket URL has no usable port".to_owned()))?;
+    if websocket.host() != endpoint.host() || websocket_port != endpoint_port {
+        return Err(HermesError::Security(format!(
+            "CDP WebSocket URL '{websocket}' does not match the configured endpoint origin '{endpoint}'"
+        )));
+    }
+    Ok(())
 }
 
 fn ensure_bounded(actual: usize, maximum: usize) -> HermesResult<()> {
@@ -704,6 +802,11 @@ fn parse_response(text: &str, expected_id: u64) -> HermesResult<Option<Value>> {
     let Some(id) = response.id else {
         return Ok(None);
     };
+    if id < expected_id {
+        // Late answer to a command whose caller already abandoned the wait.
+        // Skip it and keep reading for the outstanding response id.
+        return Ok(None);
+    }
     if id != expected_id {
         return Err(HermesError::Protocol(format!(
             "CDP response id {id} does not match outstanding request {expected_id}"
@@ -842,5 +945,68 @@ mod tests {
         let text = truncate_chars(&"é".repeat(100), 20);
         assert_eq!(text.chars().count(), 20);
         assert!(text.contains("truncated"));
+    }
+
+    #[test]
+    fn cdp_config_defaults_disallow_loopback_for_remote_endpoints() {
+        let config = CdpConfig::default();
+        assert!(!config.allow_loopback);
+        assert!(loopback_permitted(&config));
+        let mut remote = CdpConfig::new("http://browser.example.test:9222");
+        assert!(!loopback_permitted(&remote));
+        remote.allow_loopback = true;
+        assert!(loopback_permitted(&remote));
+    }
+
+    #[test]
+    fn endpoint_authority_decides_loopback_permission() {
+        for endpoint in [
+            "http://127.0.0.1:9222",
+            "http://127.8.8.8:9222",
+            "http://[::1]:9222",
+            "http://localhost:9222",
+            "http://browser.localhost:9222",
+        ] {
+            assert!(endpoint_host_is_loopback(endpoint), "{endpoint}");
+        }
+        for endpoint in [
+            "http://192.168.1.5:9222",
+            "http://10.0.0.5:9222",
+            "http://browser.example.test:9222",
+            "http://127.0.0.1.example.test:9222",
+            "http://localhost.example.test:9222",
+        ] {
+            assert!(!endpoint_host_is_loopback(endpoint), "{endpoint}");
+        }
+    }
+
+    #[test]
+    fn loopback_resolution_requires_explicit_permission() {
+        let error = resolve_cdp_url_blocking("http://127.0.0.1:9222/json/list", false).unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        let checked = resolve_cdp_url_blocking("http://127.0.0.1:9222/json/list", true).unwrap();
+        assert!(checked.addresses.iter().all(|a| a.ip().is_loopback()));
+        // The permission only covers loopback: private addresses stay blocked.
+        let private = resolve_cdp_url_blocking("http://10.0.0.5:9222/json/list", true).unwrap_err();
+        assert!(matches!(private, HermesError::Security(_)), "{private}");
+        // Public destinations remain valid without loopback permission.
+        let public = resolve_cdp_url_blocking("http://8.8.8.8:9222/json/list", false).unwrap();
+        assert_eq!(public.addresses[0].ip().to_string(), "8.8.8.8");
+    }
+
+    #[test]
+    fn stale_response_ids_are_skipped_not_fatal() {
+        assert!(
+            parse_response(r#"{"id":6,"result":{}}"#, 7)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse_response(r#"{"id":7,"result":{}}"#, 7)
+                .unwrap()
+                .is_some()
+        );
+        // Future or unknown ids still fail loudly: the protocol desynchronized.
+        assert!(parse_response(r#"{"id":8,"result":{}}"#, 7).is_err());
     }
 }

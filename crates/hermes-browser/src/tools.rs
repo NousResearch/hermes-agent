@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    BrowserSessionManager, BrowserUrlPolicy, CdpTransport, DialogState, MAX_DOM_SNAPSHOT_CHARS,
-    VaultPreviewRedactor, Viewport,
+    BrowserSessionManager, BrowserUrlPolicy, CdpClient, CdpConfig, CdpTransport, DialogState,
+    MAX_DOM_SNAPSHOT_CHARS, VaultPreviewRedactor, Viewport, shared_transport,
 };
 
 const DEFAULT_TAB: &str = "main";
@@ -29,16 +29,41 @@ pub struct BrowserTool {
     sessions: Arc<BrowserSessionManager>,
     policy: BrowserUrlPolicy,
     redactor: VaultPreviewRedactor,
+    cdp_config: Option<CdpConfig>,
 }
 
 impl BrowserTool {
     /// Construct a browser tool with explicit session and navigation policies.
+    ///
+    /// Tabs must be registered through [`BrowserSessionManager::open_session`];
+    /// actions targeting an unregistered tab fail with [`HermesError::NotFound`].
     #[must_use]
     pub fn new(sessions: Arc<BrowserSessionManager>, policy: BrowserUrlPolicy) -> Self {
         Self {
             sessions,
             policy,
             redactor: VaultPreviewRedactor::new(),
+            cdp_config: None,
+        }
+    }
+
+    /// Construct a browser tool which can lazily open CDP tabs itself.
+    ///
+    /// When an action targets a tab that is not open yet, the tool connects
+    /// through [`CdpClient::connect`] using `cdp_config` and registers the
+    /// tab in the shared session manager. The explicit `open` action uses the
+    /// same configuration unless its call provides an `endpoint` override.
+    #[must_use]
+    pub fn with_cdp_config(
+        sessions: Arc<BrowserSessionManager>,
+        policy: BrowserUrlPolicy,
+        cdp_config: CdpConfig,
+    ) -> Self {
+        Self {
+            sessions,
+            policy,
+            redactor: VaultPreviewRedactor::new(),
+            cdp_config: Some(cdp_config),
         }
     }
 
@@ -61,6 +86,46 @@ impl BrowserTool {
         &self.policy
     }
 
+    /// Return the transport for `tab`, lazily connecting when it is not open.
+    ///
+    /// With no configured [`CdpConfig`] this behaves exactly like
+    /// [`BrowserSessionManager::transport`] and fails with
+    /// [`HermesError::NotFound`] for unregistered tabs. With a configured
+    /// endpoint, a missing or expired tab triggers one
+    /// [`CdpClient::connect`] and the fresh transport is registered under
+    /// the requested name before being returned.
+    async fn ensure_transport(
+        &self,
+        session_id: &str,
+        tab: &str,
+    ) -> HermesResult<Arc<dyn CdpTransport>> {
+        if let Ok(transport) = self.sessions.transport(session_id, tab).await {
+            return Ok(transport);
+        }
+        let Some(config) = self.cdp_config.clone() else {
+            return Err(HermesError::NotFound(format!(
+                "browser tab '{tab}' does not exist in session '{session_id}' and no CDP endpoint is configured"
+            )));
+        };
+        let transport = shared_transport(CdpClient::connect(config).await?);
+        match self
+            .sessions
+            .open_session(session_id, tab, Arc::clone(&transport))
+            .await
+        {
+            Ok(_) => Ok(transport),
+            Err(error) => {
+                // A concurrent action may have registered this tab first; prefer its transport.
+                let existing = self.sessions.transport(session_id, tab).await;
+                let _ = transport.close().await;
+                match existing {
+                    Ok(existing) => Ok(existing),
+                    Err(_) => Err(error),
+                }
+            }
+        }
+    }
+
     async fn execute_action(
         &self,
         action: &str,
@@ -69,6 +134,7 @@ impl BrowserTool {
     ) -> HermesResult<ToolResult> {
         self.sessions.cleanup_expired().await?;
         match action {
+            "open" => self.open(args, ctx).await,
             "navigate" => self.navigate(args, ctx).await,
             "snapshot" => self.snapshot(args, ctx).await,
             "screenshot" => self.screenshot(args, ctx).await,
@@ -79,9 +145,82 @@ impl BrowserTool {
             "tabs" => self.tabs(args, ctx).await,
             "close" => self.close(args, ctx).await,
             other => Err(HermesError::Validation(format!(
-                "unknown browser action '{other}'; expected navigate, snapshot, screenshot, click, type, evaluate, dialog, tabs, or close"
+                "unknown browser action '{other}'; expected open, navigate, snapshot, screenshot, click, type, evaluate, dialog, tabs, or close"
             ))),
         }
+    }
+
+    /// Open one CDP-backed tab, connecting lazily through the configured or
+    /// provided endpoint.
+    ///
+    /// Re-opening an already-live tab is idempotent and never opens a second
+    /// connection; the response reports whether a new tab was created.
+    async fn open(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        ensure_fields(args, &["action", "tab", "endpoint"])?;
+        let tab = tab_name(args)?;
+        let session_id = ctx.session_id.as_str();
+        if self.sessions.transport(session_id, &tab).await.is_ok() {
+            return self.redacted_output(
+                json!({
+                    "action": "open",
+                    "session_id": session_id,
+                    "tab": tab,
+                    "opened": false,
+                }),
+                ctx,
+            );
+        }
+        let config = match args.get("endpoint") {
+            None | Some(Value::Null) => self.cdp_config.clone().ok_or_else(|| {
+                HermesError::Validation(
+                    "browser tool has no configured CDP endpoint; provide 'endpoint'".to_owned(),
+                )
+            })?,
+            Some(Value::String(endpoint)) => {
+                let endpoint = endpoint.trim();
+                if endpoint.is_empty() {
+                    return Err(HermesError::Validation(
+                        "'endpoint' must be a non-empty string".to_owned(),
+                    ));
+                }
+                let mut config = self.cdp_config.clone().unwrap_or_default();
+                endpoint.clone_into(&mut config.endpoint);
+                config
+            }
+            Some(_) => {
+                return Err(HermesError::Validation(
+                    "'endpoint' must be a string".to_owned(),
+                ));
+            }
+        };
+        let endpoint = config.endpoint.clone();
+        let transport = shared_transport(CdpClient::connect(config).await?);
+        let opened = match self
+            .sessions
+            .open_session(session_id, &tab, Arc::clone(&transport))
+            .await
+        {
+            Ok(_) => true,
+            Err(error) => {
+                // A concurrent action may have registered this tab first; prefer its transport.
+                let existing = self.sessions.transport(session_id, &tab).await;
+                let _ = transport.close().await;
+                if existing.is_err() {
+                    return Err(error);
+                }
+                false
+            }
+        };
+        self.redacted_output(
+            json!({
+                "action": "open",
+                "session_id": session_id,
+                "tab": tab,
+                "opened": opened,
+                "endpoint": endpoint,
+            }),
+            ctx,
+        )
     }
 
     async fn navigate(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
@@ -90,7 +229,7 @@ impl BrowserTool {
         let url = required_string(args, "url")?;
         let checked = self.policy.resolve_and_validate_url(url).await?;
         let session_id = ctx.session_id.as_str();
-        let transport = self.sessions.transport(session_id, &tab).await?;
+        let transport = self.ensure_transport(session_id, &tab).await?;
         let response = transport.navigate(checked.as_str()).await?;
         let title = response
             .get("title")
@@ -122,8 +261,7 @@ impl BrowserTool {
             )));
         }
         let html = self
-            .sessions
-            .transport(ctx.session_id.as_str(), &tab)
+            .ensure_transport(ctx.session_id.as_str(), &tab)
             .await?
             .dom_snapshot(max_chars)
             .await?;
@@ -146,8 +284,7 @@ impl BrowserTool {
         let tab = tab_name(args)?;
         let full_page = optional_bool(args, "full_page")?.unwrap_or(false);
         let image_base64 = self
-            .sessions
-            .transport(ctx.session_id.as_str(), &tab)
+            .ensure_transport(ctx.session_id.as_str(), &tab)
             .await?
             .screenshot_png_base64(full_page)
             .await?;
@@ -171,8 +308,8 @@ impl BrowserTool {
             ));
         }
         let session_id = ctx.session_id.as_str();
+        let transport = self.ensure_transport(session_id, &tab).await?;
         let info = self.sessions.info(session_id, &tab).await?;
-        let transport = self.sessions.transport(session_id, &tab).await?;
         let target = if let Some(selector) = selector {
             let selector = selector
                 .as_str()
@@ -210,8 +347,7 @@ impl BrowserTool {
         ensure_fields(args, &["action", "tab", "text"])?;
         let tab = tab_name(args)?;
         let text = required_text(args, "text", MAX_DOM_SNAPSHOT_CHARS)?;
-        self.sessions
-            .transport(ctx.session_id.as_str(), &tab)
+        self.ensure_transport(ctx.session_id.as_str(), &tab)
             .await?
             .type_text(text)
             .await?;
@@ -236,8 +372,7 @@ impl BrowserTool {
             ));
         }
         let response = self
-            .sessions
-            .transport(ctx.session_id.as_str(), &tab)
+            .ensure_transport(ctx.session_id.as_str(), &tab)
             .await?
             .evaluate_js(expression)
             .await?;
@@ -276,8 +411,7 @@ impl BrowserTool {
             ));
         }
         let session_id = ctx.session_id.as_str();
-        self.sessions
-            .transport(session_id, &tab)
+        self.ensure_transport(session_id, &tab)
             .await?
             .handle_dialog(accept, prompt_text)
             .await?;
@@ -353,9 +487,10 @@ impl Tool for BrowserTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["navigate", "snapshot", "screenshot", "click", "type", "evaluate", "dialog", "tabs", "close"]
+                    "enum": ["open", "navigate", "snapshot", "screenshot", "click", "type", "evaluate", "dialog", "tabs", "close"]
                 },
                 "tab": {"type": "string", "default": DEFAULT_TAB},
+                "endpoint": {"type": "string", "description": "CDP HTTP discovery endpoint used by the open action; defaults to the configured endpoint."},
                 "url": {"type": "string", "description": "Absolute HTTP(S) URL or about:blank for navigate."},
                 "max_chars": {"type": "integer", "minimum": 1, "maximum": MAX_DOM_SNAPSHOT_CHARS},
                 "full_page": {"type": "boolean", "default": false},
@@ -745,11 +880,15 @@ impl ComputerUseTool {
             ));
         }
         let full_page = optional_bool(args, "full_page")?.unwrap_or(true);
-        let image = self.backend.annotate_preview(annotation, full_page).await?;
+        // Redact before the backend paints anything: whatever the preview
+        // renderer draws becomes pixels in the returned PNG and can never be
+        // un-redacted afterwards.
+        let redacted = self.redactor.redact_with_scope(annotation, &ctx.secrets);
+        let image = self.backend.annotate_preview(&redacted, full_page).await?;
         self.redacted_output(
             json!({
                 "action": "annotate_preview",
-                "annotation": annotation,
+                "annotation": redacted,
                 "mime_type": "image/png",
                 "image_base64": image,
                 "full_page": full_page,
@@ -1099,14 +1238,29 @@ mod tests {
         assert_eq!(tool.name(), "browser");
         assert_eq!(tool.toolset(), "browser");
         let schema = tool.parameters_schema();
-        assert_eq!(
-            schema["properties"]["action"]["enum"]
-                .as_array()
-                .unwrap()
-                .len(),
-            9
-        );
+        let actions = schema["properties"]["action"]["enum"].as_array().unwrap();
+        assert_eq!(actions.len(), 10);
+        assert!(actions.contains(&json!("open")));
+        assert!(schema["properties"].get("endpoint").is_some());
         assert_eq!(schema["additionalProperties"], false);
+    }
+
+    #[test]
+    fn browser_tool_with_cdp_config_keeps_new_backward_compatible() {
+        let sessions = Arc::new(BrowserSessionManager::default());
+        let lazy = BrowserTool::with_cdp_config(
+            Arc::clone(&sessions),
+            BrowserUrlPolicy::new(),
+            CdpConfig::new("http://127.0.0.1:9222"),
+        );
+        assert!(
+            lazy.cdp_config
+                .as_ref()
+                .is_some_and(|config| config.endpoint == "http://127.0.0.1:9222")
+        );
+        let plain = BrowserTool::new(sessions, BrowserUrlPolicy::new());
+        assert!(plain.cdp_config.is_none());
+        assert_eq!(lazy.name(), plain.name());
     }
 
     #[test]

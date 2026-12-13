@@ -650,6 +650,7 @@ impl CloudSandboxBackend for DaytonaTerminal {
             .sandbox
             .active_id()
             .unwrap_or_else(|| self.config.sandbox_id.clone());
+        validate_path_segment("daytona", "sandbox id", &target)?;
         let url = format!(
             "{}/v1/sandboxes/{target}/execute",
             self.config.base_prefix()
@@ -1037,6 +1038,7 @@ async fn create_sandbox_on_cloud(
                     "{backend} sandbox creation response was not valid JSON: {error}"
                 ))
             })?;
+        validate_path_segment(backend, "sandbox id", &parsed.sandbox_id)?;
         Ok(parsed.sandbox_id)
     };
     match created.await {
@@ -1063,6 +1065,10 @@ async fn destroy_sandbox_on_cloud(
     let Some(sandbox_id) = slot.take_active() else {
         return Ok(false);
     };
+    if let Err(error) = validate_path_segment(backend, "sandbox id", &sandbox_id) {
+        slot.restore(sandbox_id);
+        return Err(error);
+    }
     let url = format!("{base_prefix}/v1/sandboxes/{sandbox_id}");
     if let Err(error) = send_json_request(
         backend,
@@ -1098,9 +1104,10 @@ async fn resolve_url(
     .map_err(|error| HermesError::Tool(format!("{backend} URL resolution task failed: {error}")))?
 }
 
-/// Build a redirect-refusing client pinned to the resolved addresses.
+/// Build a proxy-free, redirect-refusing client pinned to the resolved addresses.
 fn pinned_client(url: &Url, addrs: &[SocketAddr], timeout_secs: u64) -> HermesResult<Client> {
     let mut builder = Client::builder()
+        .no_proxy()
         .redirect(redirect::Policy::none())
         .timeout(Duration::from_secs(timeout_secs.max(1)))
         .user_agent(concat!("hermes-sandbox/", env!("CARGO_PKG_VERSION")));
@@ -1134,7 +1141,7 @@ async fn send_json_request(
     let response = request
         .send()
         .await
-        .map_err(|error| transport_error(backend, timeout_secs, &error))?;
+        .map_err(|error| transport_error(backend, timeout_secs, error))?;
     let status = response.status();
     let bounded = read_bounded_response(response).await?;
     if !status.is_success() {
@@ -1180,14 +1187,15 @@ async fn read_bounded_response(mut response: Response) -> HermesResult<BoundedBo
 
 /// Classify a transport failure, mapping request timeouts to the timeout
 /// error category.
-fn transport_error(backend: &str, timeout_secs: u64, error: &reqwest::Error) -> HermesError {
+fn transport_error(backend: &str, timeout_secs: u64, error: reqwest::Error) -> HermesError {
     if error.is_timeout() {
         HermesError::Timeout(format!(
             "{backend} sandbox request timed out after {}s",
             timeout_secs.max(1)
         ))
     } else {
-        HermesError::Tool(format!("{backend} sandbox request failed: {error}"))
+        let sanitized = Redactor::redact_text(&error.without_url().to_string(), None);
+        HermesError::Tool(format!("{backend} sandbox request failed: {sanitized}"))
     }
 }
 
@@ -1956,5 +1964,117 @@ mod tests {
         ))
         .unwrap();
         assert!(vercel.exec(exec_request("echo hi")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn malicious_server_sandbox_id_is_rejected_and_rolled_back() {
+        async fn malicious_create(
+            State(state): State<SharedRequests>,
+            request: Request,
+        ) -> Json<Value> {
+            record(&state, request).await;
+            Json(json!({"sandbox_id": "../v1/admin?action=delete"}))
+        }
+
+        let requests: SharedRequests = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/v1/sandboxes", post(malicious_create))
+            .with_state(Arc::clone(&requests));
+        let endpoint = serve(app).await;
+        let terminal = DaytonaTerminal::with_allow_loopback_for_tests(
+            DaytonaConfig::new(endpoint, "sbx-configured").with_bearer_token("test-bearer"),
+            true,
+        )
+        .unwrap();
+
+        let error = terminal.create_sandbox().await.unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        assert_eq!(terminal.sandbox_id(), None);
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert!(terminal.create_sandbox().await.is_err());
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        assert!(
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|request| { request.method == "POST" && request.path == "/v1/sandboxes" })
+        );
+    }
+
+    #[tokio::test]
+    async fn transport_errors_strip_request_urls_and_secret_material() {
+        let secret = "sk-test-1234567890abcdef";
+        let raw_url = format!("http://127.0.0.1:9/v1/sandboxes?token={secret}");
+        let error = Client::new()
+            .get(raw_url)
+            .header("invalid header", "value")
+            .send()
+            .await
+            .unwrap_err();
+        let rendered = transport_error("test backend", 5, error).to_string();
+        assert!(!rendered.contains("127.0.0.1"), "{rendered}");
+        assert!(!rendered.contains("/v1/sandboxes"), "{rendered}");
+        assert!(!rendered.contains(secret), "{rendered}");
+    }
+
+    #[test]
+    #[ignore = "spawned with isolated proxy variables by pinned_client_ignores_ambient_proxy"]
+    fn pinned_client_proxy_child() {
+        let Ok(raw_url) = std::env::var("HERMES_SANDBOX_TEST_DIRECT_URL") else {
+            return;
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let url = Url::parse(&raw_url).unwrap();
+                let addrs = url.socket_addrs(|| None).unwrap();
+                let client = pinned_client(&url, &addrs, 5).unwrap();
+                let response = client
+                    .get(url)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                assert_eq!(response.text().await.unwrap(), "direct");
+            });
+    }
+
+    #[tokio::test]
+    async fn pinned_client_ignores_ambient_proxy() {
+        let direct = serve(Router::new().route("/direct", get(|| async { "direct" }))).await;
+        let proxy = serve(Router::new().fallback(|| async { StatusCode::BAD_GATEWAY })).await;
+        let test_binary = std::env::current_exe().unwrap();
+        let output = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(test_binary)
+                .args([
+                    "--exact",
+                    "cloud::tests::pinned_client_proxy_child",
+                    "--ignored",
+                    "--test-threads=1",
+                ])
+                .env("HERMES_SANDBOX_TEST_DIRECT_URL", format!("{direct}/direct"))
+                .env("HTTP_PROXY", &proxy)
+                .env("HTTPS_PROXY", &proxy)
+                .env("ALL_PROXY", &proxy)
+                .env("http_proxy", &proxy)
+                .env("https_proxy", &proxy)
+                .env("all_proxy", &proxy)
+                .env("NO_PROXY", "")
+                .env("no_proxy", "")
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "child stdout:\n{}\nchild stderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

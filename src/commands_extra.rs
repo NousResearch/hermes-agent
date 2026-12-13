@@ -1,7 +1,8 @@
 //! Extended CLI subcommands wiring `hermes-ecosystem`, `hermes-media`,
 //! `hermes-platforms`, and the React 19 `mad-core-ux` Web Dashboard.
 
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -1055,7 +1056,10 @@ fn inspect_msgraph(secrets: &SecretScope) -> Value {
     })
 }
 
-fn load_delivery_ledger(path: &PathBuf) -> HermesResult<(DeliveryLedger, bool)> {
+/// Maximum permitted size for a persisted delivery ledger JSON file (16 MiB).
+pub(crate) const MAX_LEDGER_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+pub(crate) fn load_delivery_ledger(path: &Path) -> HermesResult<(DeliveryLedger, bool)> {
     if !path.exists() {
         return Ok((DeliveryLedger::new(), false));
     }
@@ -1066,6 +1070,34 @@ fn load_delivery_ledger(path: &PathBuf) -> HermesResult<(DeliveryLedger, bool)> 
             path.display()
         )));
     }
-    let raw = std::fs::read_to_string(path)?;
+    if !meta.file_type().is_file() {
+        return Err(HermesError::Security(format!(
+            "refusing non-regular delivery ledger '{}'",
+            path.display()
+        )));
+    }
+    if meta.len() > MAX_LEDGER_FILE_BYTES {
+        return Err(HermesError::Validation(format!(
+            "delivery ledger '{}' exceeds maximum size of {MAX_LEDGER_FILE_BYTES} bytes",
+            path.display()
+        )));
+    }
+    let file = std::fs::File::open(path)?;
+    let capacity = usize::try_from(meta.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(MAX_LEDGER_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_LEDGER_FILE_BYTES {
+        return Err(HermesError::Validation(format!(
+            "delivery ledger '{}' exceeds maximum size of {MAX_LEDGER_FILE_BYTES} bytes",
+            path.display()
+        )));
+    }
+    let raw = String::from_utf8(bytes).map_err(|error| {
+        HermesError::Validation(format!(
+            "delivery ledger '{}' is not valid UTF-8: {error}",
+            path.display()
+        ))
+    })?;
     Ok((DeliveryLedger::from_json(&raw)?, true))
 }

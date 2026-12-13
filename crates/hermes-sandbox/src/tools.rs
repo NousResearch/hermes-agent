@@ -7,16 +7,15 @@
 //! returns structured JSON metadata (`exit_code`, `duration_ms`,
 //! `truncated`, `language`) alongside rendered output.
 //!
-//! The tool is deliberately independent of [`hermes_tools::ToolContext`]:
 //! [`CodeExecutionTool::run`] validates and executes against the shared
-//! [`CodeExecutionKernel`] alone, so the tool can be exercised without a live
-//! session and wired into any registry.
+//! [`CodeExecutionKernel`] without a live session, while the [`Tool`]
+//! implementation additionally uses the session's secret scope for output redaction.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use hermes_core::{HermesError, HermesResult};
+use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_tools::{Tool, ToolContext, ToolResult};
 use serde_json::{Value, json};
 
@@ -53,8 +52,16 @@ impl CodeExecutionTool {
     /// This is the context-free core of [`Tool::execute`]; failures map to
     /// validation errors and nonzero exits to `is_error` results.
     pub async fn run(&self, args: &Value) -> HermesResult<ToolResult> {
+        self.run_with_secrets(args, None).await
+    }
+
+    async fn run_with_secrets(
+        &self,
+        args: &Value,
+        secrets: Option<&SecretScope>,
+    ) -> HermesResult<ToolResult> {
         let request = Self::parse_args(args)?;
-        let output = self.kernel.execute(request).await?;
+        let output = self.kernel.execute_with_secrets(request, secrets).await?;
         let metadata = json!({
             "exit_code": output.exit_code,
             "duration_ms": output.duration_ms,
@@ -164,8 +171,9 @@ impl Tool for CodeExecutionTool {
         })
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
-        self.run(&args).await
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        self.run_with_secrets(&args, Some(ctx.secrets.as_ref()))
+            .await
     }
 }
 
@@ -348,6 +356,29 @@ mod tests {
             .unwrap();
         assert!(result.output.contains("token=[REDACTED]"));
         assert!(!result.output.contains("supersecrettoolvalue"));
+    }
+
+    #[tokio::test]
+    async fn tool_redacts_custom_session_secret_values() {
+        let directory = tempdir().unwrap();
+        let tool = tool(&directory);
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("CUSTOM_SESSION_CREDENTIAL", "opaque-session-value-918273")
+            .unwrap();
+        let result = tool
+            .run_with_secrets(
+                &json!({
+                    "language": "sh",
+                    "code": "printf 'stdout=opaque-session-value-918273'; printf 'stderr=opaque-session-value-918273' >&2"
+                }),
+                Some(&secrets),
+            )
+            .await
+            .unwrap();
+        assert!(result.output.contains("stdout=[REDACTED]"));
+        assert!(result.output.contains("stderr=[REDACTED]"));
+        assert!(!result.output.contains("opaque-session-value-918273"));
     }
 
     #[tokio::test]

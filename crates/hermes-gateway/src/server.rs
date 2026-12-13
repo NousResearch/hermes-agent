@@ -2,9 +2,12 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -19,7 +22,7 @@ use axum::routing::{get, post};
 use base64::Engine;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt, stream};
-use hermes_agent::AIAgent;
+use hermes_agent::{AIAgent, ApprovalHandler, ApprovalRequest};
 use hermes_core::{
     AgentEvent, ApprovalChoice, GatewayConfig, HermesError, HermesResult, Message, SessionId,
     SessionMetadata, TokenUsage,
@@ -32,7 +35,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -45,10 +48,204 @@ type HmacSha256 = Hmac<Sha256>;
 type SharedSender = mpsc::UnboundedSender<WsMessage>;
 
 /// Strict Content-Security-Policy applied to React 19 dashboard responses.
-pub const DASHBOARD_CSP: &str = "default-src 'self'; connect-src 'self' ws: wss:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'";
+pub const DASHBOARD_CSP: &str = "default-src 'self'; connect-src 'self' ws: wss:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+/// Default first-frame authentication timeout for browser WebSocket connections.
+pub const WS_AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Default timeout for a parked interactive gateway approval before failing closed.
+pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Maximum length accepted for echoed WhatsApp `hub.challenge` and MS Graph `validationToken` values.
 const MAX_WEBHOOK_ECHO_TOKEN_CHARS: usize = 512;
+
+#[derive(Default)]
+struct BrokerInner {
+    pending: HashMap<String, (u64, oneshot::Sender<ApprovalChoice>)>,
+    aliases: HashMap<String, String>,
+}
+
+struct PendingApprovalGuard {
+    inner: Arc<Mutex<BrokerInner>>,
+    key: String,
+    entry_id: u64,
+}
+
+impl Drop for PendingApprovalGuard {
+    fn drop(&mut self) {
+        let mut inner = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if inner
+            .pending
+            .get(&self.key)
+            .is_some_and(|(id, _)| *id == self.entry_id)
+        {
+            inner.pending.remove(&self.key);
+            inner.aliases.retain(|_, target| target != &self.key);
+        }
+    }
+}
+
+/// Interactive approval broker shared between an [`AIAgent`] and the gateway.
+///
+/// When a gated tool requires human approval, [`GatewayApprovalBroker`] parks
+/// the agent turn on a [`oneshot::Receiver<ApprovalChoice>`] until the gateway
+/// delivers a decision via [`GatewayApprovalBroker::respond`]. Dropping,
+/// superseding, or timing out a pending prompt always fails closed to
+/// [`ApprovalChoice::Deny`].
+pub struct GatewayApprovalBroker {
+    inner: Arc<Mutex<BrokerInner>>,
+    next_id: AtomicU64,
+    timeout: Duration,
+}
+
+impl Default for GatewayApprovalBroker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for GatewayApprovalBroker {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GatewayApprovalBroker")
+            .field("pending_count", &self.pending_count())
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GatewayApprovalBroker {
+    /// Create a broker using [`DEFAULT_APPROVAL_TIMEOUT`].
+    pub fn new() -> Self {
+        Self::with_timeout(DEFAULT_APPROVAL_TIMEOUT)
+    }
+
+    /// Create a broker whose parked approvals fail closed after `timeout`.
+    pub fn with_timeout(timeout: Duration) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(BrokerInner::default())),
+            next_id: AtomicU64::new(1),
+            timeout,
+        }
+    }
+
+    /// Register a pending approval channel under `approval_id`.
+    ///
+    /// Superseding an existing entry with the same identifier drops its sender,
+    /// causing the older waiter to fail closed.
+    pub fn register(&self, approval_id: impl Into<String>) -> oneshot::Receiver<ApprovalChoice> {
+        let (sender, receiver) = oneshot::channel();
+        let entry_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let key = approval_id.into();
+        let mut inner = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        inner.pending.insert(key, (entry_id, sender));
+        receiver
+    }
+
+    /// Associate a live tool `call_id` emitted on the event stream with the
+    /// session key under which its [`ApprovalRequest`] is parked.
+    pub fn associate_call_id(&self, call_id: impl Into<String>, key: impl Into<String>) {
+        let call_id = call_id.into();
+        let key = key.into();
+        if call_id.is_empty() || key.is_empty() {
+            return;
+        }
+        let mut inner = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        inner.aliases.insert(call_id, key);
+    }
+
+    /// Deliver `choice` to the parked approval identified by `approval_id`.
+    ///
+    /// Matches direct approval/session keys, `call_id` aliases recorded from
+    /// live `ApprovalRequested` events, or `"current"` when exactly one prompt
+    /// is pending. Returns `true` if a waiting approval was unblocked.
+    pub fn respond(&self, approval_id: &str, choice: ApprovalChoice) -> bool {
+        let sender = {
+            let mut inner = match self.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let direct = inner
+                .pending
+                .remove(approval_id)
+                .map(|(_, tx)| (approval_id.to_owned(), tx));
+            let resolved = direct
+                .or_else(|| {
+                    let target = inner.aliases.remove(approval_id)?;
+                    inner.pending.remove(&target).map(|(_, tx)| (target, tx))
+                })
+                .or_else(|| {
+                    if approval_id == "current" && inner.pending.len() == 1 {
+                        let only_key = inner.pending.keys().next()?.clone();
+                        inner
+                            .pending
+                            .remove(&only_key)
+                            .map(|(_, tx)| (only_key, tx))
+                    } else {
+                        None
+                    }
+                });
+            if let Some((resolved_key, tx)) = resolved {
+                inner.aliases.retain(|_, target| target != &resolved_key);
+                Some(tx)
+            } else {
+                None
+            }
+        };
+        sender.is_some_and(|tx| tx.send(choice).is_ok())
+    }
+
+    /// Number of currently parked approval requests.
+    pub fn pending_count(&self) -> usize {
+        let inner = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        inner.pending.len()
+    }
+
+    async fn park(&self, request: ApprovalRequest) -> HermesResult<ApprovalChoice> {
+        let key = request.session_id.to_string();
+        let entry_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = oneshot::channel();
+        {
+            let mut inner = match self.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            inner.pending.insert(key.clone(), (entry_id, sender));
+        }
+        let _guard = PendingApprovalGuard {
+            inner: Arc::clone(&self.inner),
+            key,
+            entry_id,
+        };
+        match tokio::time::timeout(self.timeout, receiver).await {
+            Ok(Ok(choice)) => Ok(choice),
+            Ok(Err(_)) | Err(_) => Ok(ApprovalChoice::Deny),
+        }
+    }
+}
+
+#[async_trait]
+impl ApprovalHandler for GatewayApprovalBroker {
+    async fn request_approval(&self, request: ApprovalRequest) -> HermesResult<ApprovalChoice> {
+        self.park(request).await
+    }
+
+    async fn approve(&self, request: ApprovalRequest) -> HermesResult<ApprovalChoice> {
+        self.park(request).await
+    }
+}
 
 /// Shared state required by every gateway surface.
 pub struct GatewayState {
@@ -64,8 +261,16 @@ pub struct GatewayState {
     pub pairing: Arc<Mutex<PairingGate>>,
     /// Optional bearer credential for HTTP and WebSocket clients.
     pub bearer_token: Option<Zeroizing<String>>,
-    /// Optional shared secret for `x-hermes-signature` and WhatsApp webhook verification.
+    /// Optional shared secret for `x-hermes-signature` and fallback webhook verification.
     pub webhook_secret: Option<Zeroizing<String>>,
+    /// Optional Meta WhatsApp Cloud API app secret for `X-Hub-Signature-256`.
+    pub whatsapp_app_secret: Option<Zeroizing<String>>,
+    /// Optional Meta WhatsApp webhook subscription `hub.verify_token`.
+    pub whatsapp_verify_token: Option<Zeroizing<String>>,
+    /// Optional Microsoft Graph notification `clientState` secret.
+    pub msgraph_client_state: Option<Zeroizing<String>>,
+    /// Optional interactive approval broker shared with the gateway's [`AIAgent`].
+    pub approval_broker: Option<Arc<GatewayApprovalBroker>>,
     /// Optional directory containing the built React 19 dashboard (`index.html` + static assets).
     pub web_dist_dir: Option<PathBuf>,
     /// Listener and platform configuration.
@@ -80,9 +285,44 @@ struct RuntimeState {
     pairing: Arc<Mutex<PairingGate>>,
     bearer_token: Option<Zeroizing<String>>,
     webhook_secret: Option<Zeroizing<String>>,
+    whatsapp_app_secret: Option<Zeroizing<String>>,
+    whatsapp_verify_token: Option<Zeroizing<String>>,
+    msgraph_client_state: Option<Zeroizing<String>>,
+    approval_broker: Option<Arc<GatewayApprovalBroker>>,
     web_dist_dir: Option<PathBuf>,
     config: GatewayConfig,
     controls: Arc<TurnControls>,
+    ws_auth_timeout: Duration,
+}
+
+impl RuntimeState {
+    fn whatsapp_app_secret(&self) -> Option<Zeroizing<String>> {
+        self.whatsapp_app_secret
+            .clone()
+            .or_else(|| env_secret("WHATSAPP_APP_SECRET"))
+            .or_else(|| self.webhook_secret.clone())
+    }
+
+    fn whatsapp_verify_token(&self) -> Option<Zeroizing<String>> {
+        self.whatsapp_verify_token
+            .clone()
+            .or_else(|| env_secret("WHATSAPP_VERIFY_TOKEN"))
+            .or_else(|| self.webhook_secret.clone())
+    }
+
+    fn msgraph_client_state(&self) -> Option<Zeroizing<String>> {
+        self.msgraph_client_state
+            .clone()
+            .or_else(|| env_secret("MSGRAPH_CLIENT_STATE"))
+            .or_else(|| self.webhook_secret.clone())
+    }
+}
+
+fn env_secret(name: &str) -> Option<Zeroizing<String>> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .map(Zeroizing::new)
 }
 
 /// Result of an agent turn, normalized for all gateway wire formats.
@@ -105,6 +345,14 @@ pub(crate) trait GatewayAgent: Send + Sync {
     /// Ensure a transport-generated session exists with its real system prompt.
     async fn create_session(&self, _session_id: &SessionId, _platform: &str) -> HermesResult<()> {
         Ok(())
+    }
+
+    /// Queue a mid-turn steering instruction for an active session.
+    fn steer(&self, _session_id: &SessionId, _text: &str) {}
+
+    /// Resolve a parked approval prompt handled directly by the agent backend.
+    fn respond_approval(&self, _approval_id: &str, _choice: ApprovalChoice) -> bool {
+        false
     }
 
     /// Whether [`GatewayAgent::execute_turn`] forwards live agent events itself.
@@ -168,6 +416,10 @@ impl GatewayAgent for AIAgent {
         AIAgent::ensure_session(self, session_id, platform).map(|_| ())
     }
 
+    fn steer(&self, session_id: &SessionId, text: &str) {
+        self.steer_session(session_id, text);
+    }
+
     fn streams_events(&self) -> bool {
         true
     }
@@ -206,7 +458,6 @@ pub(crate) fn control_action(input: &str) -> ControlAction {
 pub(crate) struct TurnControls {
     active: Mutex<HashMap<SessionId, watch::Sender<bool>>>,
     steering: Mutex<HashMap<SessionId, Vec<String>>>,
-    approvals: Mutex<HashMap<String, ApprovalChoice>>,
 }
 
 impl TurnControls {
@@ -260,12 +511,6 @@ impl TurnControls {
             .and_then(|mut steering| steering.remove(session_id))
             .unwrap_or_default()
     }
-
-    fn approve(&self, approval_id: String, choice: ApprovalChoice) {
-        if let Ok(mut approvals) = self.approvals.lock() {
-            approvals.insert(approval_id, choice);
-        }
-    }
 }
 
 pub(crate) struct ActiveTurn {
@@ -282,6 +527,7 @@ impl Drop for ActiveTurn {
 }
 
 /// Execute a turn with both ingress and execution-layer control interception.
+#[cfg(test)]
 pub(crate) async fn run_controlled_turn(
     agent: Arc<dyn GatewayAgent>,
     controls: Arc<TurnControls>,
@@ -289,7 +535,28 @@ pub(crate) async fn run_controlled_turn(
     prompt: String,
     events: Option<mpsc::UnboundedSender<AgentEvent>>,
 ) -> HermesResult<TurnOutput> {
-    run_controlled_turn_inner(agent, controls, session_id, prompt, events, None).await
+    run_controlled_turn_inner(agent, controls, None, session_id, prompt, events, None).await
+}
+
+/// Execute a turn with explicit approval-broker forwarding for Layer-2 control commands.
+async fn run_controlled_turn_with_broker(
+    agent: Arc<dyn GatewayAgent>,
+    controls: Arc<TurnControls>,
+    approval_broker: Option<Arc<GatewayApprovalBroker>>,
+    session_id: SessionId,
+    prompt: String,
+    events: Option<mpsc::UnboundedSender<AgentEvent>>,
+) -> HermesResult<TurnOutput> {
+    run_controlled_turn_inner(
+        agent,
+        controls,
+        approval_broker,
+        session_id,
+        prompt,
+        events,
+        None,
+    )
+    .await
 }
 
 /// Execute a turn using a pre-registered [`ActiveTurn`] handle so cancellation
@@ -302,12 +569,43 @@ pub(crate) async fn run_controlled_turn_prebooked(
     events: Option<mpsc::UnboundedSender<AgentEvent>>,
     prebooked: (watch::Receiver<bool>, ActiveTurn),
 ) -> HermesResult<TurnOutput> {
-    run_controlled_turn_inner(agent, controls, session_id, prompt, events, Some(prebooked)).await
+    run_controlled_turn_inner(
+        agent,
+        controls,
+        None,
+        session_id,
+        prompt,
+        events,
+        Some(prebooked),
+    )
+    .await
+}
+
+async fn run_controlled_turn_prebooked_with_broker(
+    agent: Arc<dyn GatewayAgent>,
+    controls: Arc<TurnControls>,
+    approval_broker: Option<Arc<GatewayApprovalBroker>>,
+    session_id: SessionId,
+    prompt: String,
+    events: Option<mpsc::UnboundedSender<AgentEvent>>,
+    prebooked: (watch::Receiver<bool>, ActiveTurn),
+) -> HermesResult<TurnOutput> {
+    run_controlled_turn_inner(
+        agent,
+        controls,
+        approval_broker,
+        session_id,
+        prompt,
+        events,
+        Some(prebooked),
+    )
+    .await
 }
 
 async fn run_controlled_turn_inner(
     agent: Arc<dyn GatewayAgent>,
     controls: Arc<TurnControls>,
+    approval_broker: Option<Arc<GatewayApprovalBroker>>,
     session_id: SessionId,
     prompt: String,
     events: Option<mpsc::UnboundedSender<AgentEvent>>,
@@ -321,9 +619,17 @@ async fn run_controlled_turn_inner(
             ));
         }
         ControlAction::Approve(choice) => {
-            controls.approve(session_id.to_string(), choice);
+            let resolved = approval_broker
+                .as_ref()
+                .is_some_and(|broker| broker.respond(session_id.as_str(), choice))
+                || agent.respond_approval(session_id.as_str(), choice);
+            let content = if resolved {
+                "Approval decision recorded.".to_owned()
+            } else {
+                "No approval prompt is pending.".to_owned()
+            };
             return Ok(TurnOutput {
-                content: "Approval decision recorded.".to_owned(),
+                content,
                 usage: TokenUsage::default(),
             });
         }
@@ -431,9 +737,14 @@ pub fn build_router(state: Arc<GatewayState>) -> Router {
         pairing: state.pairing.clone(),
         bearer_token: state.bearer_token.clone(),
         webhook_secret: state.webhook_secret.clone(),
+        whatsapp_app_secret: state.whatsapp_app_secret.clone(),
+        whatsapp_verify_token: state.whatsapp_verify_token.clone(),
+        msgraph_client_state: state.msgraph_client_state.clone(),
+        approval_broker: state.approval_broker.clone(),
         web_dist_dir: state.web_dist_dir.clone(),
         config: state.config.clone(),
         controls: Arc::new(TurnControls::default()),
+        ws_auth_timeout: WS_AUTH_TIMEOUT,
     });
     router_from_runtime(runtime)
 }
@@ -581,9 +892,10 @@ async fn chat_completions(
     if request.get("stream").and_then(Value::as_bool) == Some(true) {
         stream_chat(state, session_id, prompt, &model, &response_id)
     } else {
-        match run_controlled_turn(
+        match run_controlled_turn_with_broker(
             state.agent.clone(),
             state.controls.clone(),
+            state.approval_broker.clone(),
             session_id,
             prompt,
             None,
@@ -665,9 +977,10 @@ fn stream_chat(
     let (events_tx, events_rx) = mpsc::unbounded_channel::<AgentEvent>();
     let (result_tx, result_rx) = mpsc::unbounded_channel::<HermesResult<TurnOutput>>();
     tokio::spawn(async move {
-        let result = run_controlled_turn(
+        let result = run_controlled_turn_with_broker(
             state.agent.clone(),
             state.controls.clone(),
+            state.approval_broker.clone(),
             session_id,
             prompt,
             Some(events_tx),
@@ -801,20 +1114,83 @@ async fn websocket_upgrade(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    if let Err(response) = require_auth(&state, &headers) {
-        return response;
-    }
+    let authenticated = if let Some(expected) = state.bearer_token.as_ref() {
+        if headers.contains_key(AUTHORIZATION) {
+            if bearer_authorized(&headers, Some(expected)) {
+                true
+            } else {
+                return error_response(StatusCode::UNAUTHORIZED, "Unauthorized");
+            }
+        } else {
+            // Browser WebSocket clients cannot attach custom Authorization headers;
+            // allow upgrade into an unauthenticated state gated by a first-frame `auth` RPC.
+            false
+        }
+    } else {
+        true
+    };
     upgrade
-        .on_upgrade(move |socket| serve_websocket(state, socket))
+        .on_upgrade(move |socket| serve_websocket(state, socket, authenticated))
         .into_response()
 }
 
-async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket) {
+fn verify_ws_auth_token(params: &Value, state: &RuntimeState) -> bool {
+    let Some(expected) = state.bearer_token.as_ref() else {
+        return true;
+    };
+    params
+        .get("token")
+        .and_then(Value::as_str)
+        .is_some_and(|provided| {
+            Redactor::constant_time_eq(provided.as_bytes(), expected.as_bytes())
+        })
+}
+
+fn handle_ws_auth_frame(value: &Value, state: &RuntimeState) -> (bool, Value) {
+    let response_id = value.get("id").cloned().unwrap_or(Value::Null);
+    if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return (
+            false,
+            ws_rpc_error(response_id, -32001, "Unauthorized", None),
+        );
+    }
+    if value.get("method").and_then(Value::as_str) != Some("auth") {
+        return (
+            false,
+            ws_rpc_error(response_id, -32001, "Unauthorized", None),
+        );
+    }
+    let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
+    if verify_ws_auth_token(&params, state) {
+        (
+            true,
+            ws_rpc_result(response_id, json!({ "authenticated": true })),
+        )
+    } else {
+        (
+            false,
+            ws_rpc_error(response_id, -32001, "Unauthorized", None),
+        )
+    }
+}
+
+async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authenticated: bool) {
     let (mut writer, mut reader) = socket.split();
     let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<WsMessage>();
     let mut tasks = JoinSet::new();
+    let auth_deadline = tokio::time::Instant::now() + state.ws_auth_timeout;
     loop {
         tokio::select! {
+            () = tokio::time::sleep_until(auth_deadline), if !authenticated => {
+                let response = ws_rpc_error(
+                    Value::Null,
+                    -32001,
+                    "Unauthorized: authentication timeout",
+                    None,
+                );
+                let _ = writer.send(ws_text(&response)).await;
+                break;
+            }
             incoming = reader.next() => {
                 match incoming {
                     Some(Ok(WsMessage::Text(text))) => {
@@ -827,22 +1203,24 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket) {
                                     "Parse error",
                                     Some(json!(error.to_string())),
                                 );
-                                if writer
-                                    .send(WsMessage::Text(response.to_string().into()))
-                                    .await
-                                    .is_err()
-                                {
+                                let _ = writer.send(ws_text(&response)).await;
+                                if !authenticated {
                                     break;
                                 }
                                 continue;
                             }
                         };
+                        if !authenticated {
+                            let (ok, response) = handle_ws_auth_frame(&value, &state);
+                            if writer.send(ws_text(&response)).await.is_err() || !ok {
+                                break;
+                            }
+                            authenticated = true;
+                            continue;
+                        }
                         if let Some(response) =
                             handle_ws_request(&value, &state, &outgoing_tx, &mut tasks).await
-                            && writer
-                                .send(WsMessage::Text(response.to_string().into()))
-                                .await
-                                .is_err()
+                            && writer.send(ws_text(&response)).await.is_err()
                         {
                             break;
                         }
@@ -854,8 +1232,12 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket) {
                     }
                     Some(Ok(WsMessage::Close(_)) | Err(_)) | None => break,
                     Some(Ok(_)) => {
-                        let response = ws_rpc_error(Value::Null, -32600, "Binary frames are not JSON-RPC", None);
-                        if writer.send(WsMessage::Text(response.to_string().into())).await.is_err() {
+                        let response = if authenticated {
+                            ws_rpc_error(Value::Null, -32600, "Binary frames are not JSON-RPC", None)
+                        } else {
+                            ws_rpc_error(Value::Null, -32001, "Unauthorized", None)
+                        };
+                        if writer.send(ws_text(&response)).await.is_err() || !authenticated {
                             break;
                         }
                     }
@@ -885,6 +1267,7 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket) {
     let _ = writer.close().await;
 }
 
+#[allow(clippy::too_many_lines)]
 async fn handle_ws_request(
     value: &Value,
     state: &Arc<RuntimeState>,
@@ -902,6 +1285,13 @@ async fn handle_ws_request(
     };
     let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
     let result = match method {
+        "auth" => {
+            if verify_ws_auth_token(&params, state) {
+                Ok(json!({ "authenticated": true }))
+            } else {
+                Err((-32001, "Unauthorized".to_owned()))
+            }
+        }
         "health" => Ok(json!({
             "status": "ok",
             "protocol": PROTOCOL_VERSION,
@@ -973,9 +1363,14 @@ async fn handle_ws_request(
                 .and_then(Value::as_str)
             {
                 Some(text) if !text.trim().is_empty() => {
-                    match state.controls.steer(session_id.clone(), text.to_owned()) {
-                        Ok(()) => Ok(json!({ "session_id": session_id, "queued": true })),
-                        Err(error) => Err((-32603, error.to_string())),
+                    state.agent.steer(&session_id, text);
+                    if !state.agent.streams_events()
+                        && let Err(error) =
+                            state.controls.steer(session_id.clone(), text.to_owned())
+                    {
+                        Err((-32603, error.to_string()))
+                    } else {
+                        Ok(json!({ "session_id": session_id, "queued": true }))
                     }
                 }
                 _ => Err((
@@ -1004,8 +1399,12 @@ async fn handle_ws_request(
                 .and_then(parse_approval_choice)
             {
                 Some(choice) => {
-                    state.controls.approve(approval_id.to_owned(), choice);
-                    Ok(json!({ "approval_id": approval_id, "accepted": true }))
+                    let accepted = state
+                        .approval_broker
+                        .as_ref()
+                        .is_some_and(|broker| broker.respond(approval_id, choice))
+                        || state.agent.respond_approval(approval_id, choice);
+                    Ok(json!({ "approval_id": approval_id, "accepted": accepted }))
                 }
                 None => Err((
                     -32602,
@@ -1051,10 +1450,16 @@ async fn spawn_ws_turn(
     let outgoing = outgoing.clone();
     tasks.spawn(async move {
         let (events_tx, events_rx) = mpsc::unbounded_channel::<AgentEvent>();
-        spawn_ws_event_forwarder(events_rx, &outgoing, session_id.clone());
-        let result = run_controlled_turn_prebooked(
+        spawn_ws_event_forwarder(
+            events_rx,
+            &outgoing,
+            session_id.clone(),
+            state.approval_broker.clone(),
+        );
+        let result = run_controlled_turn_prebooked_with_broker(
             state.agent.clone(),
             state.controls.clone(),
+            state.approval_broker.clone(),
             session_id.clone(),
             prompt,
             Some(events_tx),
@@ -1081,10 +1486,16 @@ fn spawn_ws_event_forwarder(
     mut events: mpsc::UnboundedReceiver<AgentEvent>,
     outgoing: &SharedSender,
     session_id: SessionId,
+    approval_broker: Option<Arc<GatewayApprovalBroker>>,
 ) {
     let outgoing = outgoing.clone();
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
+            if let AgentEvent::ApprovalRequested { ref call_id, .. } = event
+                && let Some(broker) = approval_broker.as_ref()
+            {
+                broker.associate_call_id(call_id.clone(), session_id.as_str());
+            }
             let notification = json!({
                 "jsonrpc": "2.0",
                 "method": "event",
@@ -1224,14 +1635,14 @@ async fn whatsapp_webhook_verify(
     State(state): State<Arc<RuntimeState>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let Some(secret) = state.webhook_secret.as_ref() else {
+    let Some(secret) = state.whatsapp_verify_token() else {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             "Webhook authentication is not configured",
         );
     };
     let mode = query.get("hub.mode").map_or("", |value| value.trim());
-    if mode != "subscribe" {
+    if !mode.eq_ignore_ascii_case("subscribe") {
         return error_response(StatusCode::FORBIDDEN, "Invalid hub.mode");
     }
     let verify_token = query.get("hub.verify_token").map_or("", String::as_str);
@@ -1252,7 +1663,47 @@ async fn whatsapp_webhook_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    webhook_inner(state, "whatsapp", headers, body).await
+    let Some(secret) = state.whatsapp_app_secret() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Webhook authentication is not configured",
+        );
+    };
+    let verified = if let Some(hub_sig) = headers
+        .get("x-hub-signature-256")
+        .and_then(|value| value.to_str().ok())
+    {
+        verify_whatsapp_hub_signature(secret.as_bytes(), &body, hub_sig)
+    } else if let Some(hermes_sig) = headers
+        .get("x-hermes-signature")
+        .and_then(|value| value.to_str().ok())
+    {
+        verify_webhook_signature(secret.as_bytes(), &body, hermes_sig)
+    } else {
+        false
+    };
+    if !verified {
+        return error_response(StatusCode::UNAUTHORIZED, "Invalid webhook signature");
+    }
+    let payload = match serde_json::from_slice::<Value>(&body) {
+        Ok(payload) => payload,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
+    };
+    if let Some(messages) = extract_whatsapp_cloud_messages(&payload) {
+        if messages.is_empty() {
+            return (
+                StatusCode::ACCEPTED,
+                axum::Json(json!({ "accepted": true, "processed": 0 })),
+            )
+                .into_response();
+        }
+        return process_webhook_messages(&state, "whatsapp", messages).await;
+    }
+    let Some(sender_id) = webhook_sender("whatsapp", &payload) else {
+        return error_response(StatusCode::BAD_REQUEST, "Webhook sender id is required");
+    };
+    let text = webhook_text(&payload).unwrap_or_default();
+    process_webhook_message(&state, "whatsapp", sender_id, text).await
 }
 
 async fn msgraph_webhook(
@@ -1267,7 +1718,78 @@ async fn msgraph_webhook(
             Err(response) => response,
         };
     }
-    webhook_inner(state, "msgraph", headers, body).await
+    let Some(client_state_secret) = state.msgraph_client_state() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Webhook authentication is not configured",
+        );
+    };
+    let hermes_sig = headers
+        .get("x-hermes-signature")
+        .and_then(|value| value.to_str().ok());
+    let valid_hermes_sig = hermes_sig.is_some_and(|sig| {
+        verify_webhook_signature(client_state_secret.as_bytes(), &body, sig)
+            || state
+                .webhook_secret
+                .as_ref()
+                .is_some_and(|secret| verify_webhook_signature(secret.as_bytes(), &body, sig))
+    });
+    if hermes_sig.is_some() && !valid_hermes_sig {
+        return error_response(StatusCode::UNAUTHORIZED, "Invalid webhook signature");
+    }
+    let payload = match serde_json::from_slice::<Value>(&body) {
+        Ok(payload) => payload,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
+    };
+    if let Some(items) = payload.get("value").and_then(Value::as_array) {
+        if items.is_empty() {
+            if !valid_hermes_sig {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "Missing Microsoft Graph clientState",
+                );
+            }
+            return (
+                StatusCode::ACCEPTED,
+                axum::Json(json!({ "accepted": true, "processed": 0 })),
+            )
+                .into_response();
+        }
+        let any_client_state = items.iter().any(|item| item.get("clientState").is_some());
+        let all_client_states_match = items.iter().all(|item| {
+            item.get("clientState")
+                .and_then(Value::as_str)
+                .is_some_and(|provided| {
+                    Redactor::constant_time_eq(provided.as_bytes(), client_state_secret.as_bytes())
+                })
+        });
+        if !all_client_states_match && (any_client_state || !valid_hermes_sig) {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "Invalid Microsoft Graph clientState",
+            );
+        }
+        let messages = extract_msgraph_messages(items);
+        if messages.is_empty() {
+            return (
+                StatusCode::ACCEPTED,
+                axum::Json(json!({ "accepted": true, "processed": 0 })),
+            )
+                .into_response();
+        }
+        return process_webhook_messages(&state, "msgraph", messages).await;
+    }
+    if !valid_hermes_sig {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "Missing Microsoft Graph clientState",
+        );
+    }
+    let Some(sender_id) = webhook_sender("msgraph", &payload) else {
+        return error_response(StatusCode::BAD_REQUEST, "Webhook sender id is required");
+    };
+    let text = webhook_text(&payload).unwrap_or_default();
+    process_webhook_message(&state, "msgraph", sender_id, text).await
 }
 
 async fn webhook(
@@ -1312,78 +1834,204 @@ async fn webhook_inner(
         return error_response(StatusCode::BAD_REQUEST, "Webhook sender id is required");
     };
     let text = webhook_text(&payload).unwrap_or_default();
+    process_webhook_message(&state, platform, sender_id, text).await
+}
+
+async fn process_webhook_messages(
+    state: &Arc<RuntimeState>,
+    platform: &str,
+    mut messages: Vec<(String, String)>,
+) -> Response {
+    if messages.len() == 1 {
+        let (sender_id, text) = messages.remove(0);
+        return process_webhook_message(state, platform, sender_id, text).await;
+    }
+    let mut results = Vec::with_capacity(messages.len());
+    for (sender_id, text) in messages {
+        match dispatch_webhook_message(state, platform, &sender_id, text).await {
+            Ok((_status, value)) => results.push(value),
+            Err(response) => return response,
+        }
+    }
+    (
+        StatusCode::OK,
+        axum::Json(json!({ "processed": results.len(), "responses": results })),
+    )
+        .into_response()
+}
+
+async fn process_webhook_message(
+    state: &Arc<RuntimeState>,
+    platform: &str,
+    sender_id: String,
+    text: String,
+) -> Response {
+    match dispatch_webhook_message(state, platform, &sender_id, text).await {
+        Ok((status, value)) => (status, axum::Json(value)).into_response(),
+        Err(response) => response,
+    }
+}
+
+async fn dispatch_webhook_message(
+    state: &Arc<RuntimeState>,
+    platform: &str,
+    sender_id: &str,
+    text: String,
+) -> Result<(StatusCode, Value), Response> {
     if let ControlAction::Pair(code) = control_action(&text) {
         return match state.pairing.lock() {
-            Ok(mut gate) => match gate.pair(platform, &sender_id, &code) {
-                Ok(()) => (StatusCode::OK, axum::Json(json!({ "paired": true }))).into_response(),
-                Err(error) => error_response(StatusCode::FORBIDDEN, error.to_string()),
+            Ok(mut gate) => match gate.pair(platform, sender_id, &code) {
+                Ok(()) => Ok((StatusCode::OK, json!({ "paired": true }))),
+                Err(error) => Err(error_response(StatusCode::FORBIDDEN, error.to_string())),
             },
-            Err(_) => error_response(
+            Err(_) => Err(error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Pairing registry is unavailable",
-            ),
+            )),
         };
     }
     let configured_sender = state
         .config
         .allow_from
         .iter()
-        .any(|allowed| allowed == &sender_id || allowed == &format!("{platform}:{sender_id}"));
+        .any(|allowed| allowed == sender_id || allowed == &format!("{platform}:{sender_id}"));
     let paired_sender = match state.pairing.lock() {
-        Ok(gate) => gate.is_authorized(platform, &sender_id),
+        Ok(gate) => gate.is_authorized(platform, sender_id),
         Err(_) => {
-            return error_response(
+            return Err(error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Pairing registry is unavailable",
-            );
+            ));
         }
     };
     if !configured_sender && !paired_sender {
-        return error_response(StatusCode::FORBIDDEN, "Sender is not paired");
+        return Err(error_response(
+            StatusCode::FORBIDDEN,
+            "Sender is not paired",
+        ));
     }
-    let session_id = webhook_session(platform, &sender_id);
+    let session_id = webhook_session(platform, sender_id);
     match control_action(&text) {
         ControlAction::Stop => {
-            return (
+            return Ok((
                 StatusCode::OK,
-                axum::Json(json!({ "session_id": session_id, "cancelled": state.controls.cancel(&session_id) })),
-            )
-                .into_response();
+                json!({ "session_id": session_id, "cancelled": state.controls.cancel(&session_id) }),
+            ));
         }
         ControlAction::Approve(choice) => {
-            state.controls.approve(session_id.to_string(), choice);
-            return (StatusCode::OK, axum::Json(json!({ "accepted": true }))).into_response();
+            let resolved = state
+                .approval_broker
+                .as_ref()
+                .is_some_and(|broker| broker.respond(session_id.as_str(), choice))
+                || state.agent.respond_approval(session_id.as_str(), choice);
+            return Ok((
+                StatusCode::OK,
+                json!({ "accepted": true, "resolved": resolved }),
+            ));
         }
         ControlAction::Pair(_) | ControlAction::None => {}
     }
     if text.trim().is_empty() {
-        return (
-            StatusCode::ACCEPTED,
-            axum::Json(json!({ "accepted": true })),
-        )
-            .into_response();
+        return Ok((StatusCode::ACCEPTED, json!({ "accepted": true })));
     }
     if let Err(error) =
         ensure_session_for_agent(&state.agent, &state.store, &session_id, platform, "hermes").await
     {
-        return hermes_error(&error);
+        return Err(hermes_error(&error));
     }
-    match run_controlled_turn(
+    match run_controlled_turn_with_broker(
         state.agent.clone(),
         state.controls.clone(),
+        state.approval_broker.clone(),
         session_id,
         text,
         None,
     )
     .await
     {
-        Ok(output) => (
+        Ok(output) => Ok((
             StatusCode::OK,
-            axum::Json(json!({ "response": output.content, "usage": output.usage })),
-        )
-            .into_response(),
-        Err(error) => hermes_error(&error),
+            json!({ "response": output.content, "usage": output.usage }),
+        )),
+        Err(error) => Err(hermes_error(&error)),
     }
+}
+
+fn verify_whatsapp_hub_signature(secret: &[u8], body: &[u8], header: &str) -> bool {
+    let trimmed = header.trim();
+    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("sha256=") {
+        return false;
+    }
+    let Ok(provided) = hex::decode(&trimmed[7..]) else {
+        return false;
+    };
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
+        return false;
+    };
+    mac.update(body);
+    let expected = mac.finalize().into_bytes();
+    Redactor::constant_time_eq(&expected, &provided)
+}
+
+fn extract_whatsapp_cloud_messages(payload: &Value) -> Option<Vec<(String, String)>> {
+    let entries = payload.get("entry")?.as_array()?;
+    let mut messages = Vec::new();
+    for entry in entries {
+        let Some(changes) = entry.get("changes").and_then(Value::as_array) else {
+            continue;
+        };
+        for change in changes {
+            let Some(items) = change
+                .get("value")
+                .and_then(|value| value.get("messages"))
+                .and_then(Value::as_array)
+            else {
+                continue;
+            };
+            for item in items {
+                let Some(sender) = valid_webhook_sender_value(item.get("from")) else {
+                    continue;
+                };
+                let Some(text) = item.pointer("/text/body").and_then(Value::as_str) else {
+                    continue;
+                };
+                messages.push((sender, text.to_owned()));
+            }
+        }
+    }
+    Some(messages)
+}
+
+fn extract_msgraph_messages(items: &[Value]) -> Vec<(String, String)> {
+    let mut messages = Vec::new();
+    for item in items {
+        let resource = item.get("resourceData").unwrap_or(item);
+        let sender = valid_webhook_sender_value(
+            resource
+                .pointer("/from/user/id")
+                .or_else(|| resource.pointer("/from/id"))
+                .or_else(|| resource.get("senderId"))
+                .or_else(|| item.get("sender_id")),
+        );
+        let text = resource
+            .pointer("/body/content")
+            .or_else(|| resource.get("content"))
+            .or_else(|| item.get("text"))
+            .and_then(Value::as_str);
+        if let (Some(sender), Some(text)) = (sender, text) {
+            messages.push((sender, text.to_owned()));
+        }
+    }
+    messages
+}
+
+fn valid_webhook_sender_value(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(id) if !id.trim().is_empty() => Some(id.clone()),
+        Value::Number(id) => Some(id.to_string()),
+        _ => None,
+    }
+    .filter(|id| id.len() <= 128 && !id.chars().any(char::is_control))
 }
 
 pub(crate) fn verify_webhook_signature(secret: &[u8], body: &[u8], signature: &str) -> bool {
@@ -1422,13 +2070,8 @@ fn webhook_sender(platform: &str, payload: &Value) -> Option<String> {
             .pointer("/value/0/resourceData/from/user/id")
             .or_else(|| payload.get("sender_id")),
         _ => payload.get("sender_id").or_else(|| payload.get("user_id")),
-    }?;
-    match value {
-        Value::String(id) if !id.trim().is_empty() => Some(id.clone()),
-        Value::Number(id) => Some(id.to_string()),
-        _ => None,
-    }
-    .filter(|id| id.len() <= 128 && !id.chars().any(char::is_control))
+    };
+    valid_webhook_sender_value(value)
 }
 
 fn webhook_text(payload: &Value) -> Option<String> {
@@ -1569,6 +2212,36 @@ pub async fn serve(
 }
 
 #[cfg(test)]
+pub(crate) struct TestRouterOptions {
+    pub(crate) bearer_token: Option<Zeroizing<String>>,
+    pub(crate) webhook_secret: Option<Zeroizing<String>>,
+    pub(crate) whatsapp_app_secret: Option<Zeroizing<String>>,
+    pub(crate) whatsapp_verify_token: Option<Zeroizing<String>>,
+    pub(crate) msgraph_client_state: Option<Zeroizing<String>>,
+    pub(crate) approval_broker: Option<Arc<GatewayApprovalBroker>>,
+    pub(crate) web_dist_dir: Option<PathBuf>,
+    pub(crate) config: GatewayConfig,
+    pub(crate) ws_auth_timeout: Duration,
+}
+
+#[cfg(test)]
+impl Default for TestRouterOptions {
+    fn default() -> Self {
+        Self {
+            bearer_token: None,
+            webhook_secret: None,
+            whatsapp_app_secret: None,
+            whatsapp_verify_token: None,
+            msgraph_client_state: None,
+            approval_broker: None,
+            web_dist_dir: None,
+            config: GatewayConfig::default(),
+            ws_auth_timeout: WS_AUTH_TIMEOUT,
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn build_router_for_test(
     agent: Arc<dyn GatewayAgent>,
     pairing: Arc<Mutex<PairingGate>>,
@@ -1588,6 +2261,25 @@ pub(crate) fn build_router_for_test_with_web_dist(
     config: GatewayConfig,
     web_dist_dir: Option<PathBuf>,
 ) -> HermesResult<(Router, Arc<StateStore>, Arc<TurnControls>)> {
+    build_router_for_test_with_options(
+        agent,
+        pairing,
+        TestRouterOptions {
+            bearer_token,
+            webhook_secret,
+            web_dist_dir,
+            config,
+            ..TestRouterOptions::default()
+        },
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn build_router_for_test_with_options(
+    agent: Arc<dyn GatewayAgent>,
+    pairing: Arc<Mutex<PairingGate>>,
+    options: TestRouterOptions,
+) -> HermesResult<(Router, Arc<StateStore>, Arc<TurnControls>)> {
     let store = Arc::new(StateStore::open_in_memory()?);
     let cron = Arc::new(CronScheduler::new(
         store.clone(),
@@ -1601,11 +2293,16 @@ pub(crate) fn build_router_for_test_with_web_dist(
         cron,
         _coordinator: None,
         pairing,
-        bearer_token,
-        webhook_secret,
-        web_dist_dir,
-        config,
+        bearer_token: options.bearer_token,
+        webhook_secret: options.webhook_secret,
+        whatsapp_app_secret: options.whatsapp_app_secret,
+        whatsapp_verify_token: options.whatsapp_verify_token,
+        msgraph_client_state: options.msgraph_client_state,
+        approval_broker: options.approval_broker,
+        web_dist_dir: options.web_dist_dir,
+        config: options.config,
         controls: controls.clone(),
+        ws_auth_timeout: options.ws_auth_timeout,
     });
     Ok((router_from_runtime(runtime), store, controls))
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
-use hermes_core::{HermesError, HermesResult, SecretScope};
+use hermes_core::{HermesError, HermesResult, SecretScope, truncate_head_tail};
 use hermes_security::{Redactor, SsrfPolicy};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,9 @@ const DEFAULT_DEVICE_POLL_INTERVAL_SECS: u64 = 5;
 
 /// RFC 8628 `slow_down` increment in seconds.
 const DEVICE_SLOW_DOWN_INCREMENT_SECS: u64 = 5;
+
+/// Maximum characters preserved in sanitized OAuth error descriptions.
+const MAX_OAUTH_ERROR_DESC_CHARS: usize = 240;
 
 /// RFC 7636 PKCE verifier and S256 challenge pair.
 ///
@@ -496,9 +499,13 @@ impl OAuthClient {
                         ));
                     }
                     other => {
-                        let desc = err_payload.error_description.unwrap_or_default();
+                        let code = sanitize_oauth_error_text(other);
+                        let desc = err_payload
+                            .error_description
+                            .as_deref()
+                            .map_or_default(sanitize_oauth_error_text);
                         return Err(HermesError::Protocol(format!(
-                            "OAuth device token error '{other}': {desc}"
+                            "OAuth device token error '{code}': {desc}"
                         )));
                     }
                 }
@@ -573,7 +580,10 @@ impl OAuthClient {
             .form(form)
             .send()
             .await
-            .map_err(|err| HermesError::Protocol(format!("OAuth HTTP POST failed: {err}")))?;
+            .map_err(|err| {
+                let detail = Redactor::redact_text(&err.without_url().to_string(), None);
+                HermesError::Protocol(format!("OAuth HTTP POST failed: {detail}"))
+            })?;
         reject_redirect(&response)?;
         let status = response.status();
         let body = read_bounded_bytes(response, MAX_OAUTH_RESPONSE_BYTES).await?;
@@ -693,13 +703,19 @@ fn parse_token_response(
     })
 }
 
+fn sanitize_oauth_error_text(raw: &str) -> String {
+    let redacted = Redactor::redact_text(raw, None);
+    truncate_head_tail(&redacted, MAX_OAUTH_ERROR_DESC_CHARS)
+}
+
 fn parse_oauth_error(status: reqwest::StatusCode, body: &[u8]) -> HermesError {
     if let Ok(err) = serde_json::from_slice::<WireOAuthError>(body) {
-        let desc = err.error_description.unwrap_or_default();
-        return HermesError::Protocol(format!(
-            "OAuth endpoint error ({status}) '{}': {desc}",
-            err.error
-        ));
+        let code = sanitize_oauth_error_text(&err.error);
+        let desc = err
+            .error_description
+            .as_deref()
+            .map_or_default(sanitize_oauth_error_text);
+        return HermesError::Protocol(format!("OAuth endpoint error ({status}) '{code}': {desc}"));
     }
     HermesError::Protocol(format!("OAuth endpoint returned HTTP {status}"))
 }

@@ -2,6 +2,7 @@ import {
   type AgentEvent,
   type ApprovalChoice,
   type ApprovalRespondResult,
+  type AuthResult,
   type ConnectionState,
   type CronJobRecord,
   type GatewayEventNotification,
@@ -33,6 +34,7 @@ const GATEWAY_URL_STORAGE_KEY = "hermes.gateway.baseUrl";
 
 const DEFAULT_FALLBACK_ORIGIN = "http://127.0.0.1:8787";
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
+const AUTH_RPC_TIMEOUT_MS = 5_000;
 const TURN_RPC_TIMEOUT_MS = 300_000;
 
 export class GatewayRpcError extends Error {
@@ -379,6 +381,7 @@ export class HermesGatewayClient {
   #wsPath: string;
   #fallbackWsPath: string | null;
   #bearerToken: string;
+  #useSessionStorageFallback: boolean;
   #fetchImpl: typeof fetch;
   #webSocketFactory: WebSocketFactory;
 
@@ -396,6 +399,7 @@ export class HermesGatewayClient {
     this.#fallbackWsPath =
       options.fallbackWsPath === undefined ? "/api/ws" : options.fallbackWsPath;
     this.#bearerToken = (options.bearerToken ?? "").trim();
+    this.#useSessionStorageFallback = options.bearerToken === undefined;
     this.#fetchImpl = options.fetchImpl ?? ((...args) => globalThis.fetch(...args));
     this.#webSocketFactory =
       options.webSocketFactory ?? ((url: string) => new WebSocket(url) as unknown as WebSocketLike);
@@ -413,8 +417,18 @@ export class HermesGatewayClient {
     return this.#activeWsUrl;
   }
 
+  #effectiveBearerToken(): string {
+    if (this.#bearerToken.length > 0) {
+      return this.#bearerToken;
+    }
+    if (this.#useSessionStorageFallback) {
+      return readSessionBearerToken().trim();
+    }
+    return "";
+  }
+
   get hasBearerToken(): boolean {
-    return this.#bearerToken.length > 0;
+    return this.#effectiveBearerToken().length > 0;
   }
 
   configure(update: { baseUrl?: string; bearerToken?: string; wsPath?: string }): void {
@@ -423,6 +437,7 @@ export class HermesGatewayClient {
     }
     if (update.bearerToken !== undefined) {
       this.#bearerToken = update.bearerToken.trim();
+      this.#useSessionStorageFallback = false;
     }
     if (update.wsPath !== undefined && update.wsPath.trim().length > 0) {
       this.#wsPath = update.wsPath.trim();
@@ -455,8 +470,9 @@ export class HermesGatewayClient {
 
   #authHeaders(extra?: Record<string, string>): Record<string, string> {
     const headers: Record<string, string> = { ...extra };
-    if (this.#bearerToken.length > 0) {
-      headers.Authorization = `Bearer ${this.#bearerToken}`;
+    const token = this.#effectiveBearerToken();
+    if (token.length > 0) {
+      headers.Authorization = `Bearer ${token}`;
     }
     return headers;
   }
@@ -613,6 +629,10 @@ export class HermesGatewayClient {
       await this.#openSocket(primaryUrl);
       return;
     } catch (primaryError) {
+      if (primaryError instanceof GatewayRpcError) {
+        this.#setState("error");
+        throw primaryError;
+      }
       if (this.#fallbackWsPath && this.#fallbackWsPath !== this.#wsPath) {
         const fallbackUrl = buildWebSocketUrl(this.#baseUrl, this.#fallbackWsPath);
         try {
@@ -634,11 +654,50 @@ export class HermesGatewayClient {
 
     return new Promise<void>((resolve, reject) => {
       let settled = false;
+      let authenticating = false;
       const socket = this.#webSocketFactory(url);
       this.#socket = socket;
 
       socket.onopen = () => {
         if (this.#socket !== socket) {
+          return;
+        }
+        const token = this.#effectiveBearerToken();
+        if (token.length > 0) {
+          authenticating = true;
+          void this.request<AuthResult>("auth", { token }, AUTH_RPC_TIMEOUT_MS)
+            .then(() => {
+              authenticating = false;
+              if (this.#socket !== socket || settled) {
+                return;
+              }
+              settled = true;
+              this.#setState("connected");
+              resolve();
+            })
+            .catch((error: unknown) => {
+              authenticating = false;
+              const isCurrent = this.#socket === socket;
+              if (isCurrent) {
+                this.#socket = null;
+                socket.onopen = null;
+                socket.onmessage = null;
+                socket.onerror = null;
+                socket.onclose = null;
+                try {
+                  socket.close(4001, "authentication failed");
+                } catch {
+                  // Ignore close errors on already-closed sockets.
+                }
+                this.#setState("error");
+              }
+              if (!settled) {
+                settled = true;
+                reject(
+                  error instanceof Error ? error : new Error("WebSocket authentication failed"),
+                );
+              }
+            });
           return;
         }
         settled = true;
@@ -657,7 +716,7 @@ export class HermesGatewayClient {
         if (this.#socket !== socket) {
           return;
         }
-        if (!settled) {
+        if (!settled && !authenticating) {
           settled = true;
           reject(new Error(`WebSocket connection failed for ${url}`));
         }
@@ -669,6 +728,10 @@ export class HermesGatewayClient {
         }
         this.#socket = null;
         this.#rejectAllPending(new Error("WebSocket connection closed"));
+        if (authenticating) {
+          this.#setState("error");
+          return;
+        }
         if (!settled) {
           settled = true;
           this.#setState("error");

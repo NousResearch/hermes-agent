@@ -11,8 +11,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine as _;
 use hermes_browser::{
-    BrowserDesktopBackend, BrowserSessionManager, BrowserTool, BrowserUrlPolicy, CdpTransport,
-    ComputerUseTool, DesktopBackend, MouseButton, SessionConfig, VaultPreviewRedactor, Viewport,
+    BrowserDesktopBackend, BrowserSessionManager, BrowserTool, BrowserUrlPolicy, CdpConfig,
+    CdpTransport, ComputerUseTool, DesktopBackend, MouseButton, SessionConfig,
+    VaultPreviewRedactor, Viewport,
 };
 use hermes_core::{
     ApprovalConfig, ApprovalMode, HermesError, HermesHome, HermesResult, SecretScope, SessionId,
@@ -24,6 +25,7 @@ use hermes_tools::{Tool, ToolContext};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
 
 const PNG_BASE64: &str = "iVBORw0KGgo=";
 
@@ -562,4 +564,306 @@ async fn browser_desktop_backend_validates_direct_calls() {
     assert!(backend.scroll(0.0, 0.0, 0.0, 0.0).await.is_err());
     assert!(backend.key("Ctrl+C").await.is_err());
     assert_eq!(transport.commands().await.len(), 0);
+}
+
+/// Desktop backend which records every annotation it is asked to paint.
+#[derive(Default)]
+struct RecordingBackend {
+    annotations: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl DesktopBackend for RecordingBackend {
+    async fn mouse_move(&self, _x: f64, _y: f64) -> HermesResult<()> {
+        Ok(())
+    }
+
+    async fn click(
+        &self,
+        _x: f64,
+        _y: f64,
+        _button: MouseButton,
+        _click_count: u8,
+    ) -> HermesResult<()> {
+        Ok(())
+    }
+
+    async fn type_text(&self, _text: &str) -> HermesResult<()> {
+        Ok(())
+    }
+
+    async fn key(&self, _key: &str) -> HermesResult<()> {
+        Ok(())
+    }
+
+    async fn scroll(&self, _x: f64, _y: f64, _delta_x: f64, _delta_y: f64) -> HermesResult<()> {
+        Ok(())
+    }
+
+    async fn screenshot(&self, _full_page: bool) -> HermesResult<String> {
+        Ok(PNG_BASE64.to_owned())
+    }
+
+    async fn annotate_preview(&self, annotation: &str, _full_page: bool) -> HermesResult<String> {
+        self.annotations.lock().await.push(annotation.to_owned());
+        Ok(PNG_BASE64.to_owned())
+    }
+}
+
+#[tokio::test]
+async fn computer_use_annotate_preview_redacts_before_painting() {
+    let directory = TempDir::new().unwrap();
+    let mut secrets = SecretScope::in_memory();
+    secrets.set("ANNOTATE_SECRET", "paint-secret-789").unwrap();
+    let ctx = context_with_secrets(directory.path(), secrets);
+    let backend = Arc::new(RecordingBackend::default());
+    let tool = ComputerUseTool::new(
+        Arc::clone(&backend) as Arc<dyn DesktopBackend>,
+        Viewport::default(),
+    );
+
+    let annotated = execute(
+        &tool,
+        json!({
+            "action": "annotate_preview",
+            "annotation": "annotating paint-secret-789",
+        }),
+        &ctx,
+    )
+    .await;
+    assert_eq!(annotated["image_base64"], PNG_BASE64);
+    assert!(!annotated.to_string().contains("paint-secret-789"));
+
+    // The secret never reached the painter, so it can never be burned into
+    // the preview pixels: only the redacted text was painted.
+    let painted = backend.annotations.lock().await.clone();
+    assert_eq!(painted, ["annotating [REDACTED]"]);
+}
+
+/// Minimal loopback CDP peer used by the lazy-connection tool tests.
+struct LoopbackCdpServer {
+    endpoint: String,
+    commands: Arc<Mutex<Vec<RecordedCommand>>>,
+    task: JoinHandle<()>,
+}
+
+impl LoopbackCdpServer {
+    async fn start() -> Self {
+        use axum::extract::State;
+        use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use axum::{Json, Router};
+        use futures_util::StreamExt;
+
+        #[derive(Clone)]
+        struct State_ {
+            socket_url: String,
+            commands: Arc<Mutex<Vec<RecordedCommand>>>,
+        }
+
+        async fn version(State(state): State<State_>) -> Json<Value> {
+            Json(json!({
+                "Browser": "HermesMock/1.0",
+                "Protocol-Version": "1.3",
+                "webSocketDebuggerUrl": state.socket_url,
+            }))
+        }
+
+        async fn targets(State(state): State<State_>) -> Json<Value> {
+            Json(json!([{
+                "id": "hermes",
+                "type": "page",
+                "title": "Loopback tool page",
+                "url": "about:blank",
+                "webSocketDebuggerUrl": state.socket_url,
+            }]))
+        }
+
+        async fn upgrade(
+            State(state): State<State_>,
+            websocket: WebSocketUpgrade,
+        ) -> impl IntoResponse {
+            websocket.on_upgrade(move |socket| serve(socket, state))
+        }
+
+        async fn serve(mut socket: WebSocket, state: State_) {
+            while let Some(Ok(message)) = socket.next().await {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let Ok(request) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                let Some(id) = request.get("id").and_then(Value::as_u64) else {
+                    continue;
+                };
+                let method = request
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                state.commands.lock().await.push(RecordedCommand {
+                    method: method.clone(),
+                    params: request.get("params").cloned().unwrap_or_else(|| json!({})),
+                });
+                let result = match method.as_str() {
+                    "Page.navigate" => json!({
+                        "frameId": "main",
+                        "loaderId": "loader-1",
+                        "title": "Navigated loopback page",
+                    }),
+                    "Runtime.evaluate" => json!({
+                        "result": {"type": "object", "value": "<html><body>ok</body></html>"}
+                    }),
+                    _ => json!({}),
+                };
+                let response = json!({"id": id, "result": result});
+                if socket
+                    .send(Message::Text(response.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let endpoint = format!("http://{address}");
+        let socket_url = format!("ws://{address}/devtools/page/hermes");
+        let commands: Arc<Mutex<Vec<RecordedCommand>>> = Arc::default();
+        let state = State_ {
+            socket_url,
+            commands: Arc::clone(&commands),
+        };
+        let app = Router::new()
+            .route("/json/version", get(version))
+            .route("/json/list", get(targets))
+            .route("/devtools/page/hermes", get(upgrade))
+            .with_state(state);
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Self {
+            endpoint,
+            commands,
+            task,
+        }
+    }
+
+    fn config(&self) -> CdpConfig {
+        let mut config = CdpConfig::new(self.endpoint.clone());
+        config.timeout = Duration::from_secs(5);
+        config
+    }
+
+    async fn commands(&self) -> Vec<RecordedCommand> {
+        self.commands.lock().await.clone()
+    }
+}
+
+impl Drop for LoopbackCdpServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[tokio::test]
+async fn browser_tool_with_cdp_config_lazily_connects_and_opens_tabs() {
+    let directory = TempDir::new().unwrap();
+    let ctx = context(directory.path());
+    let server = LoopbackCdpServer::start().await;
+    let sessions = Arc::new(BrowserSessionManager::default());
+    let tool = BrowserTool::with_cdp_config(
+        Arc::clone(&sessions),
+        BrowserUrlPolicy::new_allow_private(),
+        server.config(),
+    );
+
+    // No tab is registered, yet navigate lazily connects through CDP.
+    let target = format!("{}/start", server.endpoint);
+    let result = execute(&tool, json!({"action": "navigate", "url": target}), &ctx).await;
+    assert_eq!(result["tab"], "main");
+    assert_eq!(result["title"], "Navigated loopback page");
+    assert_eq!(sessions.session_count().await, 1);
+    let commands = server.commands().await;
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].method, "Page.navigate");
+    assert_eq!(commands[0].params["url"], target);
+    let info = sessions
+        .info(ctx.session_id.as_str(), "main")
+        .await
+        .unwrap();
+    assert_eq!(info.url_history, [target.as_str()]);
+
+    // The explicit open action creates a second tab against the same mock.
+    let opened = execute(&tool, json!({"action": "open", "tab": "research"}), &ctx).await;
+    assert_eq!(opened["opened"], true);
+    assert_eq!(opened["tab"], "research");
+    assert_eq!(opened["endpoint"], server.endpoint);
+    assert_eq!(sessions.session_count().await, 2);
+    let navigated = execute(
+        &tool,
+        json!({"action": "navigate", "tab": "research", "url": format!("{}/docs", server.endpoint)}),
+        &ctx,
+    )
+    .await;
+    assert_eq!(navigated["tab"], "research");
+    assert_eq!(
+        server
+            .commands()
+            .await
+            .iter()
+            .filter(|command| command.method == "Page.navigate")
+            .count(),
+        2
+    );
+
+    // Re-opening a live tab is idempotent and opens no second connection.
+    let reopened = execute(&tool, json!({"action": "open", "tab": "research"}), &ctx).await;
+    assert_eq!(reopened["opened"], false);
+    assert_eq!(sessions.session_count().await, 2);
+    assert_eq!(server.commands().await.len(), 2);
+
+    // Closing the lazily opened tab closes its real transport.
+    let closed = execute(&tool, json!({"action": "close", "tab": "main"}), &ctx).await;
+    assert_eq!(closed["closed"], true);
+    assert_eq!(sessions.session_count().await, 1);
+}
+
+#[tokio::test]
+async fn browser_open_without_endpoint_configuration_is_rejected() {
+    let directory = TempDir::new().unwrap();
+    let ctx = context(directory.path());
+    let sessions = Arc::new(BrowserSessionManager::default());
+    let tool = BrowserTool::new(Arc::clone(&sessions), BrowserUrlPolicy::new_allow_private());
+
+    let error = tool
+        .execute(json!({"action": "open"}), &ctx)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, HermesError::Validation(_)), "{error}");
+    // An explicitly provided loopback endpoint still works without a
+    // pre-configured CDP endpoint.
+    let server = LoopbackCdpServer::start().await;
+    let opened = execute(
+        &tool,
+        json!({"action": "open", "tab": "direct", "endpoint": server.endpoint}),
+        &ctx,
+    )
+    .await;
+    assert_eq!(opened["opened"], true);
+    assert_eq!(sessions.session_count().await, 1);
+
+    // Unknown fields are still rejected for the new action.
+    let error = tool
+        .execute(
+            json!({"action": "open", "tab": "other", "session": "bogus"}),
+            &ctx,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, HermesError::Validation(_)), "{error}");
 }

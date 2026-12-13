@@ -198,12 +198,17 @@ impl BrowserSessionManager {
     }
 
     /// Open a uniquely named tab with an injected real or mock transport.
+    ///
+    /// Tabs whose idle deadline has passed are swept before the capacity
+    /// check, so expired entries never consume [`SessionConfig::max_sessions`]
+    /// slots or collide with a re-opened tab name.
     pub async fn open_session(
         &self,
         session_id: &str,
         tab: &str,
         transport: Arc<dyn CdpTransport>,
     ) -> HermesResult<BrowserSessionInfo> {
+        self.cleanup_expired().await?;
         validate_component(session_id, "session id")?;
         validate_component(tab, "tab name")?;
         let key = SessionKey {
@@ -249,16 +254,24 @@ impl BrowserSessionManager {
         tab: &str,
     ) -> HermesResult<Arc<dyn CdpTransport>> {
         let key = key(session_id, tab);
-        let mut sessions = self.sessions.write().await;
-        if sessions
-            .get(&key)
-            .is_some_and(|session| self.is_expired(session))
-        {
-            sessions.remove(&key);
+        let expired = {
+            let mut sessions = self.sessions.write().await;
+            if sessions
+                .get(&key)
+                .is_some_and(|session| self.is_expired(session))
+            {
+                sessions.remove(&key)
+            } else {
+                None
+            }
+        };
+        if let Some(session) = expired {
+            let _ = session.transport.close().await;
             return Err(HermesError::NotFound(format!(
                 "browser tab '{tab}' expired in session '{session_id}'"
             )));
         }
+        let mut sessions = self.sessions.write().await;
         let session = sessions.get_mut(&key).ok_or_else(|| {
             HermesError::NotFound(format!(
                 "browser tab '{tab}' does not exist in session '{session_id}'"
@@ -405,14 +418,35 @@ impl BrowserSessionManager {
         self.sessions.read().await.len()
     }
 
+    /// Update a live tab. Idle-expired tabs are removed and their transport
+    /// closed instead of being resurrected by a touch, mirroring the
+    /// expiry refusal of [`BrowserSessionManager::transport`].
     async fn update<F>(&self, session_id: &str, tab: &str, update: F) -> HermesResult<()>
     where
         F: FnOnce(&mut BrowserSession),
     {
+        let key = key(session_id, tab);
+        let expired = {
+            let mut sessions = self.sessions.write().await;
+            if sessions
+                .get(&key)
+                .is_some_and(|session| self.is_expired(session))
+            {
+                sessions.remove(&key)
+            } else {
+                None
+            }
+        };
+        if let Some(session) = expired {
+            let _ = session.transport.close().await;
+            return Err(HermesError::NotFound(format!(
+                "browser tab '{tab}' expired in session '{session_id}'"
+            )));
+        }
         self.sessions
             .write()
             .await
-            .get_mut(&key(session_id, tab))
+            .get_mut(&key)
             .map(|session| {
                 session.touch();
                 update(session);
@@ -466,4 +500,104 @@ fn validate_component(value: &str, name: &str) -> HermesResult<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use async_trait::async_trait;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use hermes_core::HermesResult;
+
+    #[derive(Default)]
+    struct CountingTransport {
+        closes: AtomicUsize,
+    }
+
+    impl CountingTransport {
+        fn close_count(&self) -> usize {
+            self.closes.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl CdpTransport for CountingTransport {
+        async fn command(&self, _method: &str, _params: Value) -> HermesResult<Value> {
+            Ok(json!({}))
+        }
+
+        async fn close(&self) -> HermesResult<()> {
+            self.closes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_tabs_cannot_be_resurrected_by_update_or_info() {
+        let transport = Arc::new(CountingTransport::default());
+        let sessions = BrowserSessionManager::new(Duration::from_millis(1));
+        sessions
+            .open_session("one", "main", transport.clone())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        let error = sessions
+            .set_title("one", "main", Some("late".to_owned()))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::NotFound(_)), "{error}");
+        assert!(error.to_string().contains("expired"), "{error}");
+        for result in [
+            sessions.info("one", "main").await.map(|_| ()),
+            sessions
+                .record_navigation("one", "main", "https://example.test/", None)
+                .await,
+            sessions
+                .set_dialog("one", "main", DialogState::default())
+                .await,
+        ] {
+            let error = result.unwrap_err();
+            assert!(matches!(error, HermesError::NotFound(_)), "{error}");
+        }
+
+        assert_eq!(sessions.session_count().await, 0);
+        assert_eq!(transport.close_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn expired_tabs_are_swept_before_capacity_enforcement() {
+        let first = Arc::new(CountingTransport::default());
+        let sessions = BrowserSessionManager::with_config(SessionConfig {
+            idle_ttl: Duration::from_millis(1),
+            max_sessions: 1,
+            ..SessionConfig::default()
+        });
+        sessions
+            .open_session("one", "main", first.clone())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        // The idle tab must not consume the single capacity slot.
+        let second = Arc::new(CountingTransport::default());
+        sessions
+            .open_session("two", "main", second.clone())
+            .await
+            .unwrap();
+        assert_eq!(sessions.session_count().await, 1);
+        assert_eq!(first.close_count(), 1);
+        assert_eq!(second.close_count(), 0);
+
+        // A live tab still enforces the limit.
+        let error = sessions
+            .open_session("three", "main", Arc::new(CountingTransport::default()))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+    }
 }

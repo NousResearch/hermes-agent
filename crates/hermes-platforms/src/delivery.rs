@@ -46,10 +46,27 @@ const ELF_MAGIC: &[u8] = &[0x7F, b'E', b'L', b'F'];
 const MZ_MAGIC: &[u8] = b"MZ";
 /// Unix shebang magic bytes.
 const SHEBANG_MAGIC: &[u8] = b"#!";
+/// Mach-O 32-bit/64-bit (big/little endian) and fat/universal binary magic bytes.
+const MACHO_MAGICS: &[&[u8]] = &[
+    &[0xFE, 0xED, 0xFA, 0xCE],
+    &[0xFE, 0xED, 0xFA, 0xCF],
+    &[0xCE, 0xFA, 0xED, 0xFE],
+    &[0xCF, 0xFA, 0xED, 0xFE],
+    &[0xCA, 0xFE, 0xBA, 0xBE],
+    &[0xBE, 0xBA, 0xFE, 0xCA],
+];
 /// HTML `<html` tag prologue (lowercase; compared ASCII-insensitively).
 const HTML_TAG: &[u8] = b"<html";
 /// HTML `<script` tag prologue (lowercase; compared ASCII-insensitively).
 const SCRIPT_TAG: &[u8] = b"<script";
+/// SVG `<svg` tag prologue (lowercase; compared ASCII-insensitively).
+const SVG_TAG: &[u8] = b"<svg";
+/// XML processing instruction `<?xml` prologue (lowercase; compared ASCII-insensitively).
+const XML_TAG: &[u8] = b"<?xml";
+/// HTML `<iframe` tag prologue (lowercase; compared ASCII-insensitively).
+const IFRAME_TAG: &[u8] = b"<iframe";
+/// Active/polyglot markup markers forbidden anywhere inside media payloads.
+const FORBIDDEN_MARKUP_TAGS: &[&[u8]] = &[HTML_TAG, SCRIPT_TAG, SVG_TAG, XML_TAG, IFRAME_TAG];
 
 /// Split `text` into chunks of at most `max_chars` characters without ever
 /// splitting a UTF-8 character or panicking on emoji and other multi-byte
@@ -519,13 +536,14 @@ fn is_mpeg_audio_frame(bytes: &[u8]) -> bool {
 
 /// Validate an outbound media payload.
 ///
-/// Rejects empty payloads, payloads larger than `max_bytes`, and
-/// executable/HTML polyglots: ELF objects, Windows `MZ` executables, Unix
-/// shebang scripts, and any payload containing `<html` or `<script` markup
-/// (ASCII case-insensitive). Image and audio payloads that merely embed such
-/// byte sequences deep inside otherwise valid media are rejected too — the
-/// check is deliberately strict because a polyglot that renders as media in
-/// one consumer and markup in another is exactly the threat being prevented.
+/// Enforces an allowlist of recognized safe [`MediaKind`] formats (`Png`,
+/// `Jpeg`, `Gif`, `Webp`, `Pdf`, `Ogg`, `Mp3`, `Wav` — rejecting
+/// [`MediaKind::Unknown`]) and explicitly rejects empty payloads, payloads
+/// larger than `max_bytes`, executable/script magic headers (ELF, Windows `MZ`,
+/// Mach-O/universal binaries, Unix `#!` shebangs), and any payload containing
+/// `<html`, `<script`, `<svg`, `<?xml`, or `<iframe` markup (ASCII
+/// case-insensitive). Image and audio payloads that embed such markup deep
+/// inside otherwise valid media are rejected too to defeat polyglot attacks.
 pub fn validate_media_payload(bytes: &[u8], max_bytes: usize) -> HermesResult<()> {
     if bytes.is_empty() {
         return Err(HermesError::Validation(
@@ -541,18 +559,33 @@ pub fn validate_media_payload(bytes: &[u8], max_bytes: usize) -> HermesResult<()
     if bytes.starts_with(ELF_MAGIC)
         || bytes.starts_with(MZ_MAGIC)
         || bytes.starts_with(SHEBANG_MAGIC)
+        || MACHO_MAGICS.iter().any(|magic| bytes.starts_with(magic))
     {
         return Err(HermesError::Security(
             "media payload looks like an executable or script".to_owned(),
         ));
     }
-    if contains_ascii_ignore_case(bytes, HTML_TAG) || contains_ascii_ignore_case(bytes, SCRIPT_TAG)
+    if FORBIDDEN_MARKUP_TAGS
+        .iter()
+        .any(|tag| contains_ascii_ignore_case(bytes, tag))
     {
         return Err(HermesError::Security(
-            "media payload contains HTML or script markup".to_owned(),
+            "media payload contains forbidden HTML, SVG, XML, or script markup".to_owned(),
         ));
     }
-    Ok(())
+    match sniff_media_kind(bytes) {
+        MediaKind::Png
+        | MediaKind::Jpeg
+        | MediaKind::Gif
+        | MediaKind::Webp
+        | MediaKind::Pdf
+        | MediaKind::Ogg
+        | MediaKind::Mp3
+        | MediaKind::Wav => Ok(()),
+        MediaKind::Unknown => Err(HermesError::Security(
+            "media payload does not match an allowed media format".to_owned(),
+        )),
+    }
 }
 
 /// ASCII case-insensitive substring search for a lowercase `needle`.
@@ -800,5 +833,89 @@ mod tests {
 
         assert!(validate_media_payload(&png, 4).is_err());
         assert!(validate_media_payload(b"", 1024).is_err());
+    }
+
+    #[test]
+    fn validate_media_payload_rejects_svg_xml_iframe_macho_and_unknown() {
+        // Recognized safe media kinds are accepted.
+        let png = [0x89_u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
+        let jpeg = [0xFF_u8, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        let gif = b"GIF89a\x01\x00\x01\x00";
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+        webp.extend_from_slice(b"WEBP");
+        let pdf = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n";
+        let ogg = b"OggS\x00\x02";
+        let mp3 = b"ID3\x04\x00\x00\x00";
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+        wav.extend_from_slice(b"WAVE");
+
+        for valid in [
+            png.as_slice(),
+            jpeg.as_slice(),
+            gif.as_slice(),
+            webp.as_slice(),
+            pdf.as_slice(),
+            ogg.as_slice(),
+            mp3.as_slice(),
+            wav.as_slice(),
+        ] {
+            assert!(validate_media_payload(valid, 1024).is_ok(), "{valid:?}");
+        }
+
+        // Unknown/unrecognized formats must be rejected (allowlist enforcement).
+        assert!(matches!(
+            validate_media_payload(b"plain text disguised as media", 1024).unwrap_err(),
+            HermesError::Security(_)
+        ));
+        assert!(matches!(
+            validate_media_payload(&[0x01, 0x02, 0x03, 0x04, 0x05], 1024).unwrap_err(),
+            HermesError::Security(_)
+        ));
+
+        // SVG, XML, and iframe payloads (standalone AND embedded inside valid PNG/GIF headers).
+        let markup_attacks: &[&[u8]] = &[
+            b"<svg onload=alert(1)></svg>",
+            b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+            b"<IFRAME src=\"https://evil.example\"></IFRAME>",
+        ];
+        for attack in markup_attacks {
+            assert!(
+                matches!(
+                    validate_media_payload(attack, 1024).unwrap_err(),
+                    HermesError::Security(_)
+                ),
+                "standalone attack should be blocked: {attack:?}"
+            );
+            let mut polyglot = png.to_vec();
+            polyglot.extend_from_slice(attack);
+            assert!(
+                matches!(
+                    validate_media_payload(&polyglot, 1024).unwrap_err(),
+                    HermesError::Security(_)
+                ),
+                "PNG polyglot should be blocked: {attack:?}"
+            );
+        }
+
+        // Mach-O 32/64-bit (BE/LE) and universal/fat binary magics must be rejected.
+        let macho_samples: &[&[u8]] = &[
+            &[0xFE, 0xED, 0xFA, 0xCE, 0x00, 0x00],
+            &[0xFE, 0xED, 0xFA, 0xCF, 0x00, 0x00],
+            &[0xCE, 0xFA, 0xED, 0xFE, 0x00, 0x00],
+            &[0xCF, 0xFA, 0xED, 0xFE, 0x00, 0x00],
+            &[0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x00],
+            &[0xBE, 0xBA, 0xFE, 0xCA, 0x00, 0x00],
+        ];
+        for sample in macho_samples {
+            assert!(
+                matches!(
+                    validate_media_payload(sample, 1024).unwrap_err(),
+                    HermesError::Security(_)
+                ),
+                "Mach-O payload should be blocked: {sample:?}"
+            );
+        }
     }
 }

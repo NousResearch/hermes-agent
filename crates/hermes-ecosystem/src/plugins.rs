@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::support::{
-    atomic_write_private, normalize_sha256_hex, reject_symlink, validate_safe_relative_path,
-    validate_slug, verify_sha256_hex,
+    atomic_write_private, normalize_sha256_hex, read_file_bounded, read_to_string_bounded,
+    reject_symlink, validate_safe_relative_path, validate_slug, verify_sha256_hex,
 };
 use crate::updater::SemVer;
 
@@ -26,6 +26,15 @@ pub const PLUGIN_LOCK_FILENAME: &str = "plugins.lock.json";
 
 /// Current plugin lockfile schema version.
 pub const PLUGIN_LOCK_SCHEMA_VERSION: u32 = 1;
+
+/// Maximum allowed size of a `plugin.json` / `plugin.yaml` manifest file (256 KiB).
+pub const MAX_PLUGIN_MANIFEST_BYTES: usize = 256 * 1024;
+
+/// Maximum allowed size of a plugin entrypoint binary or bundled asset (16 MiB).
+pub const MAX_PLUGIN_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum allowed size of `plugins.lock.json` (2 MiB).
+pub const MAX_PLUGIN_LOCK_BYTES: usize = 2 * 1024 * 1024;
 
 /// Maximum allowed plugin description length.
 const MAX_DESCRIPTION_LEN: usize = 1024;
@@ -128,7 +137,7 @@ impl PluginLockFile {
         if !path.exists() {
             return Ok(Self::default());
         }
-        let raw = std::fs::read_to_string(path)?;
+        let raw = read_to_string_bounded(path, MAX_PLUGIN_LOCK_BYTES, "plugin lockfile")?;
         let parsed: Self = serde_json::from_str(&raw)?;
         Ok(parsed)
     }
@@ -225,7 +234,8 @@ impl PluginGuard {
         reject_symlink(plugin_dir)?;
         let policy = PathPolicy::new(plugin_dir)?;
 
-        // Reject any symlink hiding inside the plugin directory tree.
+        // Reject any symlink hiding inside the plugin directory tree and enforce
+        // manifest size caps even when `verify_plugin_dir` is invoked directly.
         for walk_entry in WalkDir::new(plugin_dir).follow_links(false) {
             let item = walk_entry.map_err(|err| {
                 HermesError::Io(std::io::Error::other(format!(
@@ -240,6 +250,25 @@ impl PluginGuard {
                     item.path().display()
                 )));
             }
+            if item.file_type().is_file()
+                && let Some(file_name) = item.file_name().to_str()
+                && (file_name == PLUGIN_MANIFEST_JSON || file_name == PLUGIN_MANIFEST_YAML)
+            {
+                let meta = item.metadata().map_err(|err| {
+                    HermesError::Io(std::io::Error::other(format!(
+                        "failed reading plugin manifest metadata '{}': {err}",
+                        item.path().display()
+                    )))
+                })?;
+                if meta.len() > MAX_PLUGIN_MANIFEST_BYTES as u64 {
+                    return Err(HermesError::Security(format!(
+                        "plugin '{}' manifest '{}' size ({} bytes) exceeds limit ({MAX_PLUGIN_MANIFEST_BYTES} bytes)",
+                        manifest.name,
+                        file_name,
+                        meta.len()
+                    )));
+                }
+            }
         }
 
         let entry_rel = Path::new(&manifest.entry);
@@ -252,7 +281,11 @@ impl PluginGuard {
                 manifest.name, manifest.entry
             )));
         }
-        let bytes = std::fs::read(&canonical_entry)?;
+        let bytes = read_file_bounded(
+            &canonical_entry,
+            MAX_PLUGIN_ENTRY_BYTES,
+            "plugin entrypoint",
+        )?;
         let _ = verify_sha256_hex(&bytes, &manifest.sha256)?;
         Ok(canonical_entry)
     }
@@ -348,25 +381,17 @@ impl PluginManager {
         let policy = PathPolicy::new(&self.plugins_root)?;
         let plugin_dir = policy.check_read(Path::new(name))?;
         let manifest = load_manifest_from_dir(&plugin_dir)?;
-        let manifest_sha = normalize_sha256_hex(&manifest.sha256)?;
-        let locked_sha = normalize_sha256_hex(&locked.sha256)?;
-
-        if !Redactor::constant_time_eq(manifest_sha.as_bytes(), locked_sha.as_bytes()) {
-            return Err(HermesError::Security(format!(
-                "plugin '{name}' manifest SHA-256 ({manifest_sha}) diverges from lockfile ({locked_sha})"
-            )));
-        }
-        if manifest.entry != locked.entry || manifest.version != locked.version {
-            return Err(HermesError::Security(format!(
-                "plugin '{name}' manifest metadata diverges from lockfile"
-            )));
-        }
+        verify_manifest_against_lock(&manifest, locked)?;
 
         let _ = self.guard.verify_plugin_dir(&plugin_dir, &manifest)?;
         Ok(manifest)
     }
 
     /// Discover all valid installed plugins inside `<plugins_root>`.
+    ///
+    /// Cross-checks every plugin present in `plugins.lock.json` against its locked SHA-256
+    /// digest, entrypoint path, semantic version, and capability list, refusing tampered
+    /// manifests or entrypoints rather than reporting them as enabled.
     pub fn discover(&self) -> HermesResult<Vec<DiscoveredPlugin>> {
         if !self.plugins_root.exists() {
             return Ok(Vec::new());
@@ -402,11 +427,13 @@ impl PluginManager {
                     manifest.name
                 )));
             }
+            let enabled = if let Some(locked) = lock.plugins.get(&manifest.name) {
+                verify_manifest_against_lock(&manifest, locked)?;
+                locked.enabled
+            } else {
+                false
+            };
             let entry_path = self.guard.verify_plugin_dir(&canonical_dir, &manifest)?;
-            let enabled = lock
-                .plugins
-                .get(&manifest.name)
-                .is_some_and(|rec| rec.enabled);
             discovered.push(DiscoveredPlugin {
                 manifest,
                 dir: canonical_dir,
@@ -480,6 +507,39 @@ impl PluginManager {
     }
 }
 
+fn verify_manifest_against_lock(
+    manifest: &PluginManifest,
+    locked: &PluginLockEntry,
+) -> HermesResult<()> {
+    if manifest.name != locked.name {
+        return Err(HermesError::Security(format!(
+            "plugin manifest name '{}' diverges from lockfile entry '{}'",
+            manifest.name, locked.name
+        )));
+    }
+    let manifest_sha = normalize_sha256_hex(&manifest.sha256)?;
+    let locked_sha = normalize_sha256_hex(&locked.sha256)?;
+    if !Redactor::constant_time_eq(manifest_sha.as_bytes(), locked_sha.as_bytes()) {
+        return Err(HermesError::Security(format!(
+            "plugin '{}' manifest SHA-256 ({manifest_sha}) diverges from lockfile ({locked_sha})",
+            manifest.name
+        )));
+    }
+    if manifest.entry != locked.entry || manifest.version != locked.version {
+        return Err(HermesError::Security(format!(
+            "plugin '{}' manifest metadata diverges from lockfile",
+            manifest.name
+        )));
+    }
+    if manifest.capabilities != locked.capabilities {
+        return Err(HermesError::Security(format!(
+            "plugin '{}' manifest capabilities diverge from lockfile",
+            manifest.name
+        )));
+    }
+    Ok(())
+}
+
 fn load_manifest_from_dir(dir: &Path) -> HermesResult<PluginManifest> {
     reject_symlink(dir)?;
     let policy = PathPolicy::new(dir)?;
@@ -487,14 +547,14 @@ fn load_manifest_from_dir(dir: &Path) -> HermesResult<PluginManifest> {
     if json_path.exists() {
         reject_symlink(&json_path)?;
         let confined = policy.check_read(Path::new(PLUGIN_MANIFEST_JSON))?;
-        let raw = std::fs::read_to_string(&confined)?;
+        let raw = read_to_string_bounded(&confined, MAX_PLUGIN_MANIFEST_BYTES, "plugin manifest")?;
         return Ok(serde_json::from_str(&raw)?);
     }
     let yaml_path = dir.join(PLUGIN_MANIFEST_YAML);
     if yaml_path.exists() {
         reject_symlink(&yaml_path)?;
         let confined = policy.check_read(Path::new(PLUGIN_MANIFEST_YAML))?;
-        let raw = std::fs::read_to_string(&confined)?;
+        let raw = read_to_string_bounded(&confined, MAX_PLUGIN_MANIFEST_BYTES, "plugin manifest")?;
         return Ok(serde_yaml_ng::from_str(&raw)?);
     }
     Err(HermesError::NotFound(format!(
@@ -532,7 +592,7 @@ fn copy_directory_confined(src_dir: &Path, dst_dir: &Path) -> HermesResult<()> {
             ensure_private_dir(&dest)?;
         } else {
             let src_file = src_policy.check_read(rel)?;
-            let bytes = std::fs::read(&src_file)?;
+            let bytes = read_file_bounded(&src_file, MAX_PLUGIN_ENTRY_BYTES, "plugin file")?;
             atomic_write_private(&dest, &bytes)?;
         }
     }

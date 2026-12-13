@@ -32,7 +32,15 @@ class ScriptedWebSocket implements WebSocketLike {
     const req = JSON.parse(data) as RpcRequest;
     this.sent.push(req);
 
-    if (req.method === "health") {
+    if (req.method === "auth") {
+      queueMicrotask(() =>
+        this.emit({
+          jsonrpc: "2.0",
+          id: req.id,
+          result: { authenticated: true },
+        }),
+      );
+    } else if (req.method === "health") {
       queueMicrotask(() =>
         this.emit({
           jsonrpc: "2.0",
@@ -386,6 +394,10 @@ describe("Hermes Dashboard App", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Gateway Online")).toBeInTheDocument();
+    });
+    expect(ws.sent[0]).toMatchObject({
+      method: "auth",
+      params: { token: "ephemeral-secret-42" },
     });
     expect(window.sessionStorage.getItem("hermes.gateway.bearerToken")).toBe("ephemeral-secret-42");
     expect(JSON.stringify(window.localStorage)).not.toContain("ephemeral-secret-42");

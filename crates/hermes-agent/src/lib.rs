@@ -718,6 +718,66 @@ mod tests {
         assert_eq!(handler.calls(), 1);
     }
 
+    async fn assert_dynamic_execution_needs_approval_for_every_payload(
+        tool_name: &'static str,
+        first_args: Value,
+        second_args: Value,
+    ) {
+        let (tool, calls) = counting_tool(tool_name, "test", false);
+        let handler = Arc::new(ScriptedApprovalHandler::new(vec![
+            ApprovalChoice::ApproveSession,
+        ]));
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call("call-1", tool_name, first_args)),
+                final_response("first"),
+                tool_response(tool_call("call-2", tool_name, second_args)),
+                final_response("second"),
+            ],
+            vec![tool as Arc<dyn Tool>],
+            Arc::clone(&handler) as Arc<dyn ApprovalHandler>,
+        );
+        let session = harness
+            .agent
+            .new_session("Per-payload approval", "cli")
+            .unwrap();
+        for input in ["one", "two"] {
+            harness
+                .agent
+                .run_turn(&session.id, input, watch::channel(false).1)
+                .await
+                .unwrap();
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(handler.calls(), 2);
+        let messages = harness.store.load_messages(&session.id).unwrap();
+        assert!(messages.iter().any(|message| {
+            message.role == Role::Tool && message.content.to_lowercase().contains("denied")
+        }));
+    }
+
+    #[tokio::test]
+    async fn approve_session_does_not_cover_later_code_execution_payloads() {
+        assert_dynamic_execution_needs_approval_for_every_payload(
+            "code_execution",
+            serde_json::json!({"language": "python", "code": "print('first')"}),
+            serde_json::json!({"language": "python", "code": "print('second')"}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn approve_session_does_not_cover_later_browser_evaluate_payloads() {
+        assert_dynamic_execution_needs_approval_for_every_payload(
+            "browser",
+            serde_json::json!({"action": "evaluate", "expression": "1 + 1"}),
+            serde_json::json!({"action": "evaluate", "expression": "2 + 2"}),
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn tool_errors_become_recoverable_tool_results() {
         let (tool, calls) = counting_tool("read_file", "filesystem", true);

@@ -891,7 +891,7 @@ impl AIAgent {
         drained
     }
 
-    /// Return whether a non-terminal tool was approved for this session.
+    /// Return whether a tool name has a blanket approval recorded for this session.
     fn tool_is_session_approved(&self, session_id: &SessionId, tool_name: &str) -> bool {
         match self.session_approved_tools.lock() {
             Ok(sessions) => sessions
@@ -904,7 +904,7 @@ impl AIAgent {
         }
     }
 
-    /// Remember a non-terminal tool approval for the remainder of one session.
+    /// Remember a blanket tool approval for the remainder of one session.
     fn approve_tool_for_session(&self, session_id: &SessionId, tool_name: &str) {
         match self.session_approved_tools.lock() {
             Ok(mut sessions) => {
@@ -1159,7 +1159,15 @@ impl AIAgent {
         max_delegation_depth: usize,
         cancel: &watch::Receiver<bool>,
     ) -> HermesResult<ToolResult> {
-        if call.name != "terminal" && self.tool_is_session_approved(session_id, &call.name) {
+        let requires_per_call_approval = call.name == "terminal"
+            || call.name == "code_execution"
+            || (call.name == "browser"
+                && call
+                    .arguments
+                    .get("action")
+                    .and_then(|value| value.as_str())
+                    == Some("evaluate"));
+        if !requires_per_call_approval && self.tool_is_session_approved(session_id, &call.name) {
             return self
                 .run_registered_tool(
                     session_id,

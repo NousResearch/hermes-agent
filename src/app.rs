@@ -276,14 +276,22 @@ pub(crate) fn build_full_native_registry(
 
     if enabled("browser") {
         let sessions = Arc::new(BrowserSessionManager::default());
-        registry.register(Arc::new(BrowserTool::new(
+        let cdp_config = secrets
+            .get("HERMES_BROWSER_CDP_URL")
+            .or_else(|| secrets.get("HERMES_CDP_ENDPOINT"))
+            .map_or_else(CdpConfig::default, |endpoint| {
+                CdpConfig::new(endpoint.as_str())
+            });
+        registry.register(Arc::new(BrowserTool::with_cdp_config(
             sessions,
-            BrowserUrlPolicy::new(),
+            BrowserUrlPolicy::default(),
+            cdp_config,
         )));
     }
     if enabled("computer_use") {
         let cdp_config = secrets
             .get("HERMES_CDP_ENDPOINT")
+            .or_else(|| secrets.get("HERMES_BROWSER_CDP_URL"))
             .map_or_else(CdpConfig::default, |endpoint| {
                 CdpConfig::new(endpoint.as_str())
             });

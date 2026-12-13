@@ -6,15 +6,19 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use hermes_core::{HermesError, HermesResult};
+use hermes_security::Redactor;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use crate::support::{atomic_write_private, reject_symlink};
+use crate::support::{atomic_write_private, read_to_string_bounded, reject_symlink};
 
 /// Default character limit for [`EvalResult::output_preview`].
 pub const DEFAULT_PREVIEW_MAX_CHARS: usize = 240;
+
+/// Maximum allowed JSONL evaluation suite file size on disk (16 MiB).
+pub const MAX_EVAL_JSONL_BYTES: usize = 16 * 1024 * 1024;
 
 /// Single evaluation test case loaded from a JSONL evaluation suite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,21 +121,50 @@ impl EvalReport {
         }
     }
 
-    /// Atomically write the full [`EvalReport`] as pretty-printed JSON (`0600` permissions).
+    /// Atomically write the full [`EvalReport`] as pretty-printed JSON (`0600` permissions),
+    /// redacting any secrets in `output_preview` and `error` prior to persistence.
     pub fn write_json(&self, path: &Path) -> HermesResult<()> {
-        let bytes = serde_json::to_vec_pretty(self)?;
+        let sanitized = self.redacted_clone();
+        let bytes = serde_json::to_vec_pretty(&sanitized)?;
         atomic_write_private(path, &bytes)
     }
 
-    /// Atomically write per-case [`EvalResult`] records as newline-delimited JSONL (`0600` permissions).
+    /// Atomically write per-case [`EvalResult`] records as newline-delimited JSONL (`0600` permissions),
+    /// redacting any secrets in `output_preview` and `error` prior to persistence.
     pub fn write_jsonl(&self, path: &Path) -> HermesResult<()> {
         let mut buf = String::new();
         for result in &self.results {
-            let line = serde_json::to_string(result)?;
+            let sanitized = redact_eval_result(result);
+            let line = serde_json::to_string(&sanitized)?;
             buf.push_str(&line);
             buf.push('\n');
         }
         atomic_write_private(path, buf.as_bytes())
+    }
+
+    fn redacted_clone(&self) -> Self {
+        Self {
+            total: self.total,
+            passed: self.passed,
+            failed: self.failed,
+            pass_rate: self.pass_rate,
+            avg_latency_ms: self.avg_latency_ms,
+            results: self.results.iter().map(redact_eval_result).collect(),
+        }
+    }
+}
+
+fn redact_eval_result(result: &EvalResult) -> EvalResult {
+    EvalResult {
+        case_id: result.case_id.clone(),
+        passed: result.passed,
+        latency_ms: result.latency_ms,
+        score: result.score,
+        output_preview: Redactor::redact_text(&result.output_preview, None),
+        error: result
+            .error
+            .as_deref()
+            .map(|msg| Redactor::redact_text(msg, None)),
     }
 }
 
@@ -196,10 +229,11 @@ impl EvalRunner {
         Ok(cases)
     }
 
-    /// Load and validate a JSONL evaluation suite from disk (refusing symlinks).
+    /// Load and validate a JSONL evaluation suite from disk (refusing symlinks and files
+    /// larger than [`MAX_EVAL_JSONL_BYTES`]).
     pub fn load_jsonl(path: &Path) -> HermesResult<Vec<EvalCase>> {
         reject_symlink(path)?;
-        let raw = std::fs::read_to_string(path)?;
+        let raw = read_to_string_bounded(path, MAX_EVAL_JSONL_BYTES, "eval JSONL suite")?;
         Self::parse_jsonl(&raw)
     }
 
@@ -243,12 +277,13 @@ impl EvalRunner {
             )
         };
 
+        let redacted_output = Redactor::redact_text(output, None);
         Ok(EvalResult {
             case_id: case.id.clone(),
             passed,
             latency_ms,
             score,
-            output_preview: truncate_preview(output, self.preview_max_chars),
+            output_preview: truncate_preview(&redacted_output, self.preview_max_chars),
             error: None,
         })
     }
@@ -271,8 +306,11 @@ impl EvalRunner {
                     passed: false,
                     latency_ms,
                     score: 0.0,
-                    output_preview: truncate_preview(&output, self.preview_max_chars),
-                    error: Some(err.to_string()),
+                    output_preview: truncate_preview(
+                        &Redactor::redact_text(&output, None),
+                        self.preview_max_chars,
+                    ),
+                    error: Some(Redactor::redact_text(&err.to_string(), None)),
                 },
             },
             Err(err) => EvalResult {
@@ -281,7 +319,7 @@ impl EvalRunner {
                 latency_ms,
                 score: 0.0,
                 output_preview: String::new(),
-                error: Some(err.to_string()),
+                error: Some(Redactor::redact_text(&err.to_string(), None)),
             },
         }
     }

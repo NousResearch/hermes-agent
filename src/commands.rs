@@ -7,9 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
-use hermes_core::{HermesConfig, HermesError, HermesResult, SecretScope, SessionId, ThemeName};
+use hermes_agent::{AllowAllApprovalHandler, ApprovalHandler};
+use hermes_core::{
+    ApprovalMode, HermesConfig, HermesError, HermesResult, SecretScope, SessionId, ThemeName,
+};
 use hermes_cron::{CronExpr, CronScheduler, MissedRunPolicy, parse_schedule_input};
-use hermes_gateway::{GatewayState, SessionTurnCoordinator};
+use hermes_gateway::{GatewayApprovalBroker, GatewayState, SessionTurnCoordinator};
 use hermes_providers::{ModelCatalog, ModelInfo};
 use hermes_security::PairingGate;
 use hermes_skills::SkillFrontmatter;
@@ -751,7 +754,17 @@ pub(crate) async fn serve_gateway(
     printer: &mut Printer<'_>,
 ) -> HermesResult<()> {
     let environment = Environment::load(cli)?;
-    let runtime = environment.build_agent(cli).await?;
+    let effective_config = environment.effective_config(cli)?;
+    let approval_broker = Arc::new(GatewayApprovalBroker::new());
+    let approval_handler: Arc<dyn ApprovalHandler> =
+        if effective_config.approval.mode == ApprovalMode::Yolo {
+            Arc::new(AllowAllApprovalHandler)
+        } else {
+            Arc::clone(&approval_broker) as Arc<dyn ApprovalHandler>
+        };
+    let runtime = environment
+        .build_agent_with_approval(cli, approval_handler)
+        .await?;
     let mut config = runtime.config.gateway.clone();
     if let Some(bind) = bind {
         if bind.trim().is_empty() {
@@ -777,6 +790,10 @@ pub(crate) async fn serve_gateway(
         pairing: Arc::new(Mutex::new(build_pairing_gate(&environment)?)),
         bearer_token: environment.secrets.get("HERMES_GATEWAY_BEARER_TOKEN"),
         webhook_secret: environment.secrets.get("HERMES_GATEWAY_WEBHOOK_SECRET"),
+        whatsapp_app_secret: environment.secrets.get("WHATSAPP_APP_SECRET"),
+        whatsapp_verify_token: environment.secrets.get("WHATSAPP_VERIFY_TOKEN"),
+        msgraph_client_state: environment.secrets.get("MSGRAPH_CLIENT_STATE"),
+        approval_broker: Some(approval_broker),
         web_dist_dir: web_dist_dir.clone(),
         config: config.clone(),
     });

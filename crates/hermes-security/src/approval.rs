@@ -401,7 +401,9 @@ impl ApprovalEngine {
     /// their `env` argument is inspected: any key that can hijack a dynamic loader,
     /// shell, language runtime, or VCS tooling (`LD_PRELOAD`, `PATH`, `DYLD_*`, ...)
     /// escalates the whole invocation to `Critical` risk — it is never allowed in
-    /// `Safe` or `Smart` mode, regardless of allow patterns. `write_file`,
+    /// `Safe` or `Smart` mode, regardless of allow patterns. Code execution and
+    /// browser evaluation are at least high risk, with snippet deny patterns and
+    /// critical threats refusing execution even in Yolo mode. `write_file`,
     /// `patch_file`, and `cronjob` are medium risk; `read_file`, `search_files`, and
     /// `todo` are low risk; every unrecognized tool is medium risk.
     pub fn evaluate_tool(&self, tool_name: &str, args: &serde_json::Value) -> ApprovalDecision {
@@ -423,6 +425,15 @@ impl ApprovalEngine {
                 }
                 decision
             }
+            "code_execution" => self.evaluate_code_execution(args),
+            "browser"
+                if args.get("action").and_then(serde_json::Value::as_str) == Some("evaluate") =>
+            {
+                self.decide_by_risk(
+                    RiskLevel::High,
+                    "browser evaluate executes arbitrary JavaScript".to_owned(),
+                )
+            }
             "write_file" | "patch_file" | "cronjob" => self.decide_by_risk(
                 RiskLevel::Medium,
                 format!("tool '{tool_name}' mutates persistent state"),
@@ -434,6 +445,69 @@ impl ApprovalEngine {
                 self.decide_by_risk(RiskLevel::Medium, format!("unrecognized tool '{unknown}'"))
             }
         }
+    }
+
+    fn evaluate_code_execution(&self, args: &serde_json::Value) -> ApprovalDecision {
+        let (Some(code), Some(language)) = (
+            args.get("code").and_then(serde_json::Value::as_str),
+            args.get("language").and_then(serde_json::Value::as_str),
+        ) else {
+            return self.decide_by_risk(
+                RiskLevel::High,
+                "code execution requires string 'code' and 'language' arguments".to_owned(),
+            );
+        };
+
+        if matches!(language.trim().to_ascii_lowercase().as_str(), "bash" | "sh") {
+            return self.evaluate_shell_code(code);
+        }
+
+        for pattern in &self.deny_patterns {
+            if pattern.is_match(code) {
+                return ApprovalDecision::Deny {
+                    reason: format!("code snippet matches deny pattern '{}'", pattern.as_str()),
+                    risk: RiskLevel::Critical,
+                };
+            }
+        }
+        if let Some((risk, reason)) = self.match_threat(code) {
+            if risk == RiskLevel::Critical {
+                return ApprovalDecision::Deny { reason, risk };
+            }
+            return self.decide_by_risk(risk.max(RiskLevel::High), reason);
+        }
+        self.decide_by_risk(
+            RiskLevel::High,
+            format!("code execution runs arbitrary {language} code"),
+        )
+    }
+
+    fn evaluate_shell_code(&self, code: &str) -> ApprovalDecision {
+        let mut gated: Option<(RiskLevel, String)> = None;
+        for line in code.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            if let Some((RiskLevel::Critical, reason)) = self.match_threat(line) {
+                return ApprovalDecision::Deny {
+                    reason,
+                    risk: RiskLevel::Critical,
+                };
+            }
+            match self.evaluate_command(line) {
+                decision @ ApprovalDecision::Deny { .. } => return decision,
+                ApprovalDecision::RequireApproval { risk, reason } => {
+                    if gated.as_ref().is_none_or(|(current, _)| risk > *current) {
+                        gated = Some((risk, reason));
+                    }
+                }
+                ApprovalDecision::Allow => {}
+            }
+        }
+        if let Some((risk, reason)) = gated {
+            return self.decide_by_risk(risk.max(RiskLevel::High), reason);
+        }
+        self.decide_by_risk(
+            RiskLevel::High,
+            "code execution runs arbitrary shell code".to_owned(),
+        )
     }
 
     /// Approve an additional regex pattern for the rest of this session.

@@ -206,21 +206,17 @@ async def _generate_edge_tts(text: str, output_path: str, tts_config: dict[str, 
 
 
 # --- ElevenLabs ---
-def _elevenlabs_environment_kwargs(el_config: dict[str, Any]) -> dict[str, Any]:
-    """SDK client kwargs for ``tts.elevenlabs.base_url``/``wss_url``; empty (SDK default) without a
-    base_url. ``wss_url`` defaults to the base_url host with a ``ws(s)://`` scheme."""
-    base_url = (el_config.get("base_url") or "").rstrip("/")
-    if not base_url:
-        return {}
-    from elevenlabs.environment import ElevenLabsEnvironment
-    wss_url = (el_config.get("wss_url") or "").rstrip("/") or re.sub(r"^http", "ws", base_url)
-    return {"environment": ElevenLabsEnvironment(base=base_url, wss=wss_url)}
+def _elevenlabs_client(api_key: str, el_config: dict[str, Any]) -> Any:
+    """Build an ElevenLabs SDK client for the configured HTTP synthesis endpoint."""
+    base_url = (el_config.get("base_url") or "").strip().rstrip("/")
+    kwargs = {"base_url": base_url} if base_url else {}
+    return _origin()._import_elevenlabs()(api_key=api_key, **kwargs)
 
 
 def _generate_elevenlabs(text: str, output_path: str, tts_config: dict[str, Any]) -> str:
     api_key = _require_key("ELEVENLABS_API_KEY", "elevenlabs", "Get one at https://elevenlabs.io/")
     el_config = tts_config.get("elevenlabs") or {}
-    client = _origin()._import_elevenlabs()(api_key=api_key, **_elevenlabs_environment_kwargs(el_config))
+    client = _elevenlabs_client(api_key, el_config)
     try:
         audio_generator = client.text_to_speech.convert(
             text=text, voice_id=el_config.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID),

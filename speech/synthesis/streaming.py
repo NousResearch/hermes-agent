@@ -24,7 +24,12 @@ from tools.tts_tool import _get_provider, _load_tts_config
 from speech.synthesis.openai_compatible import (
     DEFAULT_OPENAI_MODEL, _openai_extra_body, default_openai_voice, openai_tts_instructions)
 from speech.synthesis.plugins import _plugin_pcm_streaming_provider, _plugin_voice_kwargs
-from speech.synthesis.providers import DEFAULT_XAI_SAMPLE_RATE
+from speech.synthesis.providers import (
+    DEFAULT_ELEVENLABS_STREAMING_MODEL_ID,
+    DEFAULT_ELEVENLABS_VOICE_ID,
+    DEFAULT_XAI_SAMPLE_RATE,
+    _elevenlabs_client,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -238,13 +243,7 @@ class ElevenLabsStreamer(StreamingTTSProvider):
         return bool(_resolve_key("ELEVENLABS_API_KEY", "elevenlabs"))
 
     def stream(self, text: str) -> Iterator[bytes]:
-        from tools.tts_tool import _import_elevenlabs
-        from speech.synthesis.providers import (
-            DEFAULT_ELEVENLABS_STREAMING_MODEL_ID, DEFAULT_ELEVENLABS_VOICE_ID, _elevenlabs_environment_kwargs,
-        )
-        client = _import_elevenlabs()(
-            api_key=_resolve_key("ELEVENLABS_API_KEY", "elevenlabs"), **_elevenlabs_environment_kwargs(self.section),
-        )
+        client = _elevenlabs_client(_resolve_key("ELEVENLABS_API_KEY", "elevenlabs"), self.section)
         try:
             yield from client.text_to_speech.convert(
                 text=text, voice_id=self.section.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID),

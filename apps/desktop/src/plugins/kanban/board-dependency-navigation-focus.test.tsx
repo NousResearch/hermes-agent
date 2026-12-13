@@ -110,7 +110,7 @@ describe('kanban desktop board: the navigation band opens on focus', () => {
     await h.open(baseBoard(), { t_a: ABOVE, t_b: BELOW })
 
     h.hoverAndDraw('t_c')
-    expect(h.bandCounter(), 'precondition: a hover of C counts its two off-screen linked cards').toEqual(['2'])
+    expect(h.bandCounter(), 'precondition: a hover of C counts its three linked cards').toEqual(['3'])
     h.leave('t_c')
     h.nextFrame()
     expect(h.bandRoot(), 'precondition: the pointer left C, so the band is gone').toBeNull()
@@ -121,8 +121,8 @@ describe('kanban desktop board: the navigation band opens on focus', () => {
     expect(h.bandRoot(), 'the focus on the pin button of C must open its band').not.toBeNull()
     expect(
       h.bandCounter(),
-      'the band opened by focus counts the same off-screen cards as the band opened by hover'
-    ).toEqual(['2'])
+      'the band opened by focus counts the same linked cards as the band opened by hover'
+    ).toEqual(['3'])
   })
 
   it('steps from a band opened by focus to an off-screen linked card and consumes the arrow', async () => {

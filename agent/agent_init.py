@@ -24,7 +24,8 @@ from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.context_compressor import ContextCompressor
 from agent.agent_init_fallback import (
-    bind_init_fallback_runtime, _init_fallback_chain, raise_init_provider_unresolved, walk_init_fallback_chain)
+    bind_init_fallback_runtime, _fallback_entries, _init_fallback_chain, raise_init_provider_unresolved,
+    walk_init_fallback_chain)
 from agent.agent_init_params import _CALLBACK_PARAMS, _GATEWAY_IDENTITY_PARAMS, _PASSTHROUGH_PARAMS
 from agent.agent_runtime_helpers import _ra
 from agent.iteration_budget import IterationBudget, normalize_budget_warning_ratio
@@ -834,16 +835,34 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
     try:
         _construct_openai_client(agent, client_kwargs, base_url)
     except Exception as e:
-        # A primary that resolves but cannot build its client (a process plugin whose SDK is gone)
-        # is as unusable as one without credentials: walk the same chain before failing (#157305).
-        _pick = walk_init_fallback_chain(agent, fallback_model)
-        if not (_pick.bound or _pick.client is not None):
+        if not _build_on_init_fallback(agent, fallback_model, e):
             raise
+
+
+def _build_on_init_fallback(agent, fallback_model, primary_exc: Exception) -> bool:
+    """A primary that resolves but cannot build its client (a process plugin whose SDK is gone) is as
+    unusable as one without credentials: put the agent on the first fallback rung that resolves AND
+    builds (#157305). A rung that resolves but cannot build (an Anthropic-wire rung without the SDK) is
+    skipped for the next one. False when none does: the caller re-raises the primary's error."""
+    primary = (agent.provider, agent.model)
+    entries = _fallback_entries(fallback_model)
+    while entries:
+        pick = walk_init_fallback_chain(agent, entries, primary=primary)
+        if not (pick.bound or pick.client is not None):
+            return False
+        entries = entries[pick.index + 1:]
+        try:
+            client_kwargs = _init_fallback_client_kwargs(agent, pick)
+            if client_kwargs is not None:  # None: a MoA facade or an Anthropic-wire client, already bound
+                _construct_openai_client(agent, client_kwargs, None)
+        except Exception as fb_exc:
+            logger.warning("Init-time fallback %s/%s could not build its client either: %s",
+                           agent.provider, agent.model, fb_exc, exc_info=True)
+            continue
         logger.warning("Primary client failed to initialize (%s); falling back to %s via %s",
-                       e, agent.model, agent.provider, exc_info=True)
-        client_kwargs = _init_fallback_client_kwargs(agent, _pick)
-        if client_kwargs is not None:  # None: a MoA facade or an Anthropic-wire client, already bound
-            _construct_openai_client(agent, client_kwargs, None)
+                       primary_exc, agent.model, agent.provider, exc_info=primary_exc)
+        return True
+    return False
 
 
 def _construct_openai_client(agent, client_kwargs, base_url):

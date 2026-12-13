@@ -2102,6 +2102,13 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
         _normalize_job_updates(job, updates)
         _apply_pin_update(job, updates)
         updated = _apply_skill_fields({**job, **updates})
+        # Pausing supersedes a run-now that has not yet been claimed. Restore its
+        # displaced schedule under the same jobs lock so a concurrent trigger or
+        # claim cannot leave stale manual intent to fire after a later resume.
+        if updates.get("state") == "paused" and updates.get("enabled") is False and extra_fire.queued(job):
+            updated["next_run_at"] = job.get(extra_fire.RESTORE_KEY)
+            for key in ("manual_run_at", extra_fire.RESTORE_KEY, "manual_run_prompt"):
+                updated.pop(key, None)
         _reject_terminal_activation(job, updated, job_id)
         # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
         if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):

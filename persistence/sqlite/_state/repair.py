@@ -870,6 +870,36 @@ def _install_integrity_check_lease(conn: sqlite3.Connection, *, phase: str,
     conn.set_progress_handler(_on_progress, _INTEGRITY_CHECK_PROGRESS_OPS)
 
 
+@contextlib.contextmanager
+def _integrity_check_lease(conn: sqlite3.Connection, *, phase: str,
+                           deadline_at: Optional[float] = None):
+    """Hold and renew *phase*'s startup-watchdog lease across a SQLite integrity scan.
+
+    SQLite's ``PRAGMA integrity_check`` can walk thousands of B-tree pages inside one ``OP_IntegrityCk``
+    opcode without invoking the progress handler. A daemon heartbeat thread therefore renews the lease
+    independently of SQLite callbacks, while the progress handler remains installed for ``deadline_at``
+    interruption and is cleared in ``finally`` alongside stopping the heartbeat thread.
+    """
+    from hermes_startup_watchdog import report_startup_progress as renew
+
+    _install_integrity_check_lease(conn, phase=phase, deadline_at=deadline_at)
+    stop = threading.Event()
+    interval = max(0.005, float(_INTEGRITY_CHECK_LEASE_RENEW_S))
+
+    def _heartbeat() -> None:
+        while not stop.wait(interval):
+            renew(_INTEGRITY_CHECK_LEASE_S, phase=phase)
+
+    thread = threading.Thread(target=_heartbeat, name=f"sqlite-lease-{phase}", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=1.0)
+        conn.set_progress_handler(None, 0)
+
+
 def _db_opens_cleanly(db_path: Path) -> Optional[str]:
     """Probe a DB on a fresh connection. Returns None if healthy, else a reason.
 
@@ -892,11 +922,8 @@ def _db_opens_cleanly(db_path: Path) -> Optional[str]:
             # Retirement must not hold the live write lock across a full integrity scan.
             if retired_cjk_index_present(conn.cursor()):
                 return _retired_cjk_snapshot_health(db_path, conn)
-            _install_integrity_check_lease(conn, phase=_REPAIR_INTEGRITY_CHECK_LEASE_PHASE)
-            try:
+            with _integrity_check_lease(conn, phase=_REPAIR_INTEGRITY_CHECK_LEASE_PHASE):
                 rows = conn.execute("PRAGMA integrity_check").fetchall()
-            finally:
-                conn.set_progress_handler(None, 0)
             problems = [str(r[0]) for r in rows if r and str(r[0]).lower() != "ok"]
             if problems:
                 return "; ".join(problems[:3])

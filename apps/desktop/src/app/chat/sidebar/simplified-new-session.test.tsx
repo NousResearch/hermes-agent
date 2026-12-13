@@ -1,7 +1,13 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import { togglePaneReveal } from '@/components/pane-shell'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
+import { $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
+import { registry } from '@/contrib/registry'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
@@ -10,9 +16,11 @@ import * as metrics from '@/store/ia-metrics'
 import { $portalAgentAvatars, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
 import * as profile from '@/store/profile'
 import { $selectedStoredSessionId } from '@/store/session'
+import { _resetUserSessionOpenForTests } from '@/store/session-open-intent'
 import { $sessionTiles } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
+import { stubResizeObserver } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { type NewSessionPlacement, startNewSessionDrag } from '../new-session-drag'
@@ -62,6 +70,41 @@ it('starts directly with the sole agent, without a picker', () => {
   fireEvent.click(screen.getByRole('button', { name: 'New session' }))
   expect(screen.queryByRole('listbox')).toBeNull()
   expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+})
+
+it.each([
+  { name: 'dismisses the drawer', narrow: true, staysOpen: false },
+  { name: 'keeps the docked sidebar open', narrow: false, staysOpen: true }
+])('$name after starting a new session', ({ narrow, staysOpen }) => {
+  stubResizeObserver()
+  const dispose = registry.registerMany([
+    {
+      area: 'panes',
+      id: 'sessions',
+      data: { collapsible: true, placement: 'left', width: '237px' },
+      render: () => <SimplifiedNewSession sessions={[]} />
+    },
+    { area: 'panes', id: 'workspace', data: { placement: 'main' }, render: () => <div>Chat</div> }
+  ])
+  const previousNarrow = $narrowViewport.get()
+  const previousTree = $layoutTree.get()
+  onTestFinished(() => {
+    dispose()
+    $layoutTree.set(previousTree)
+    $narrowViewport.set(previousNarrow)
+    _resetUserSessionOpenForTests()
+  })
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace'])]))
+  $narrowViewport.set(narrow)
+  render(<LayoutTreeRoot />, { wrapper: MemoryRouter })
+  if (narrow) {
+    act(() => togglePaneReveal('sessions', 'open'))
+  }
+
+  fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+
+  expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+  expect(Boolean(screen.queryByRole('button', { name: 'New session' }))).toBe(staysOpen)
 })
 
 it('cancels without creating anything, and a pick opens a chat with exactly that gateway’s agent', () => {

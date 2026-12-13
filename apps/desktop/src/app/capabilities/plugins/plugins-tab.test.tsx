@@ -448,6 +448,17 @@ describe('PluginsTab', () => {
     expect(screen.getByRole('switch', { name: 'Desktop: Clock' })).toBeTruthy()
   })
 
+  it('links a core-owned plugin’s gear to its Settings ▸ Plugins page, with no config_schema', async () => {
+    const row = { description: '', key: 'advanced-delegation', name: 'advanced-delegation', source: 'user' }
+
+    $agentPlugins.set([{ ...row, status: 'disabled', version: '1.2.1' }])
+    requestGateway.mockImplementation(async () => ({ plugins: $agentPlugins.get() }))
+    renderPlugins({ profile: 'workbot' })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Settings: advanced-delegation' }))
+    expect(window.location.hash).toBe('#/settings?tab=plugins&agent=advanced-delegation&profile=workbot')
+  })
+
   it('toggles by canonical key through plugins.manage', async () => {
     $agentPlugins.set([
       {

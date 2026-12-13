@@ -1,9 +1,12 @@
+import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createPluginContext } from '@/contrib/plugin'
 import { type PluginSettingsRoute, resolvePluginSettingsTarget } from '@/contrib/settings-pages'
+import type { HermesApiRequest } from '@/global'
+import { queryClient } from '@/lib/query-client'
 import { $agentPlugins, $agentPluginsStatus, type AgentPluginRow } from '@/store/agent-plugins'
 
 import { OverlayNav } from '../overlays/overlay-split-layout'
@@ -20,7 +23,7 @@ const notesRow: AgentPluginRow = {
   version: '1.0.0'
 }
 
-const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>): Promise<unknown> => {
+async function defaultGateway(method: string, params?: Record<string, unknown>): Promise<unknown> {
   if (method === 'plugins.manage' && params?.action === 'list') {
     return { plugins: [notesRow] }
   }
@@ -30,7 +33,9 @@ const requestGateway = vi.fn(async (method: string, params?: Record<string, unkn
   }
 
   return {}
-})
+}
+
+const requestGateway = vi.fn(defaultGateway)
 
 vi.mock('@/app/gateway/hooks/use-gateway-request', () => ({
   useGatewayRequest: () => ({ requestGateway })
@@ -72,6 +77,7 @@ describe('Settings ▸ Plugins', () => {
     $agentPlugins.set([])
     $agentPluginsStatus.set('idle')
     requestGateway.mockClear()
+    requestGateway.mockImplementation(defaultGateway)
   })
 
   afterEach(() => {
@@ -147,6 +153,73 @@ describe('Settings ▸ Plugins', () => {
     // Disable = the loader runs every tracked disposer.
     disposers.splice(0).forEach(dispose => dispose())
     await waitFor(() => expect(railItem('plugins:desktop:weather:main')).toBeNull())
+  })
+
+  it('gives an installed Advanced Delegation its own page: the Subagents routing editor, with the turn-on hint', async () => {
+    const delegationRow: AgentPluginRow = {
+      description: 'Two extra delegation modes',
+      key: 'advanced-delegation',
+      name: 'advanced-delegation',
+      source: 'user',
+      status: 'disabled',
+      version: '1.2.1'
+    }
+
+    const routingReads: HermesApiRequest[] = []
+
+    requestGateway.mockImplementation(async (method, params) =>
+      method === 'plugins.manage' && params?.action === 'list' ? { plugins: [notesRow, delegationRow] } : {}
+    )
+    queryClient.clear()
+    window.hermesDesktop = {
+      ...window.hermesDesktop,
+      api: async (request: HermesApiRequest) => {
+        if (request.path === '/api/delegation/routing') {
+          routingReads.push(request)
+
+          // A turned-off plugin registers no route backends: only Default can run.
+          return {
+            backends: [
+              { available: true, builtin: true, description: '', label: 'default', name: 'default', reason: '' }
+            ],
+            blocked_reason: null,
+            configured: 'default',
+            model_map: { default: null, options: [] },
+            profile_routes: { default: null, profiles: [] },
+            profiles: ['default']
+          }
+        }
+
+        if (request.path.startsWith('/api/model/options')) {
+          return { providers: [] }
+        }
+
+        throw new Error('404: Not Found')
+      }
+    } as typeof window.hermesDesktop
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Harness />
+      </QueryClientProvider>
+    )
+
+    // Listed with no config_schema, under its product name, beside the schema page.
+    await waitFor(() => expect(railItem('plugins:agent:advanced-delegation')?.textContent).toBe('Advanced Delegation'))
+    expect(railItem('plugins:agent:notes')).toBeTruthy()
+
+    fireEvent.click(railItem('plugins:agent:advanced-delegation')!)
+
+    // The same editor Model › Subagents shows: mode picker + the plugin's turn-on hint.
+    await screen.findByRole('radio', { name: /^Model routes/ })
+    expect(screen.getByRole('radiogroup', { name: 'Routing' })).toBeTruthy()
+    expect(screen.getByText('Advanced Delegation is installed but turned off for this profile.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Turn on' })).toBeTruthy()
+    // No dangling "Subagent defaults" heading: those fields stay on Model › Subagents.
+    expect(screen.queryByText('Subagent defaults')).toBeNull()
+    // No schema form either.
+    expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
+    expect(routingReads.length).toBeGreaterThan(0)
   })
 
   it('shows an overview with an empty state when no plugin has settings', async () => {

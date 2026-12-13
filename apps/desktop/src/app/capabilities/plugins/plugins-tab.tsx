@@ -17,7 +17,7 @@ import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { $pluginRecords, enablePackageDesktopHalf, type PluginRecord, setPluginEnabled } from '@/contrib/plugins-store'
 import { useContributions } from '@/contrib/react/use-contributions'
-import { pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settings-pages'
+import { corePluginSettingsPageFor, pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settings-pages'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
@@ -59,6 +59,7 @@ import { $capabilitiesManagedPerAgent } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { $gatewayRestarting, runGatewayRestart } from '@/store/system-actions'
 
+import { CORE_OWNED_PLUGIN_SETTINGS } from '../../settings/core-plugin-settings'
 import { Pill } from '../../settings/primitives'
 import { useSettingsOwner } from '../../settings/profile-scope'
 import { useSettingsGatewayRequest } from '../../settings/settings-owner-request'
@@ -306,7 +307,9 @@ function PackageSettingsButton({ pkg, scope }: PackageSettingsButtonProps) {
   const desktopSettings =
     !owner && Boolean(desktop && settingsPages.some(page => page.source === `plugin:${desktop.id}`))
 
-  const agentSettings = Boolean(agent?.key) && Boolean(agent?.settings_schema?.length)
+  // A core-owned page (CORE_OWNED_PLUGIN_SETTINGS) is the agent plugin's page too: same `?agent=` route.
+  const corePage = agent ? corePluginSettingsPageFor(CORE_OWNED_PLUGIN_SETTINGS, agent) : undefined
+  const agentSettings = Boolean(agent?.key) && (Boolean(agent?.settings_schema?.length) || Boolean(corePage))
   const hasSettings = desktopSettings || agentSettings
 
   const openSettings = () => {

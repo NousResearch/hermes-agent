@@ -41,6 +41,7 @@ import { desktopPackageName } from '../capabilities/plugins/plugin-packages'
 import type { OverlayNavLink } from '../overlays/overlay-split-layout'
 import { CAPABILITIES_ROUTE } from '../routes'
 
+import { CORE_OWNED_PLUGIN_SETTINGS } from './core-plugin-settings'
 import { PluginSettingsForm } from './plugin-settings-form'
 import { EmptyState, ListRowSkeleton, SectionHeading, SettingsContent } from './primitives'
 import { SettingsProfileScope, settingsScopeProfile, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
@@ -175,9 +176,10 @@ export function usePluginSettingsRoute(active: boolean) {
   return { entries, missing: Boolean(route) && !target && !waiting, open, pending: active && waiting, target }
 }
 
-/** Every plugin settings page, live: Desktop plugins' registered pages plus an
- *  automatic page for each agent plugin that declares a `config_schema`
- *  (scoped to the Settings profile selector). */
+/** Every plugin settings page, live: Desktop plugins' registered pages, an
+ *  automatic page for each agent plugin that declares a `config_schema`, and
+ *  the core-owned page of each installed `CORE_OWNED_PLUGIN_SETTINGS` plugin
+ *  (agent rows scoped to the Settings profile selector). */
 export function usePluginSettingsEntries(): PluginSettingsEntry[] {
   const { t } = useI18n()
   const requestGateway = useSettingsGatewayRequest()
@@ -208,6 +210,7 @@ export function usePluginSettingsEntries(): PluginSettingsEntry[] {
       pluginSettingsEntries({
         configTitle,
         contributions: pinnedOwner ? [] : contributions,
+        coreOwned: CORE_OWNED_PLUGIN_SETTINGS,
         packageOf: pluginId => {
           if (pinnedOwner) {
             return null

@@ -11,6 +11,10 @@
  *    automatic page rendering the schema form — no Desktop code required. A
  *    unified package that does both shows ONE entry; the schema form becomes
  *    its "Agent settings" sub-page.
+ *  - Agent plugins whose settings editor is core Desktop code (their data
+ *    lives outside `plugins.entries.<id>.settings`, so a `config_schema`
+ *    cannot describe it) get an entry rendering that core editor. The caller
+ *    passes the name → page map (`coreOwned`), so this module stays pure.
  *
  * The two feeds live in disjoint identity namespaces. A desktop plugin picks
  * any id it likes, so no string an agent key can form is safe to share with
@@ -177,6 +181,31 @@ function subpagesOf(data: unknown): PluginSettingsNode[] {
 const pluginIdOf = (source: string | undefined) =>
   source?.startsWith('plugin:') ? source.slice('plugin:'.length) : undefined
 
+/** A settings page core Desktop owns for an agent plugin (keyed by the
+ *  plugin's manifest name in `PluginSettingsEntriesInput.coreOwned`). */
+export interface CorePluginSettingsPage {
+  /** Rail label; the row's name when omitted. */
+  title?: string
+  /** Codicon name for the rail; a plug when omitted. */
+  icon?: string
+  render: () => ReactNode
+}
+
+/** The core page for `row`, matched by manifest name, then registry key. */
+export function corePluginSettingsPageFor(
+  coreOwned: Readonly<Record<string, CorePluginSettingsPage>> | undefined,
+  row: Pick<AgentPluginRow, 'key' | 'name'>
+): CorePluginSettingsPage | undefined {
+  if (!coreOwned) {
+    return undefined
+  }
+
+  const own = (name: string | undefined) =>
+    name && Object.prototype.hasOwnProperty.call(coreOwned, name) ? coreOwned[name] : undefined
+
+  return own(row.name) ?? own(row.key)
+}
+
 export interface PluginSettingsEntriesInput {
   /** Live `SETTINGS_PLUGINS_AREA` contributions. */
   contributions: readonly Contribution[]
@@ -187,11 +216,16 @@ export interface PluginSettingsEntriesInput {
   /** Desktop plugin id → its package folder name (the agent row's `name`),
    *  for unified packages. */
   packageOf?: (pluginId: string) => null | string | undefined
+  /** Agent plugin name → the core page that edits its settings. Such a
+   *  plugin gets that page as its (standalone, `?agent=<key>`) entry whether
+   *  or not it declares a `config_schema`: core owns its whole page. */
+  coreOwned?: Readonly<Record<string, CorePluginSettingsPage>>
 }
 
 export function pluginSettingsEntries({
   configTitle,
   contributions,
+  coreOwned,
   packageOf,
   rows
 }: PluginSettingsEntriesInput): PluginSettingsEntry[] {
@@ -219,7 +253,29 @@ export function pluginSettingsEntries({
   }
 
   for (const row of rows) {
-    if (!row.key || !row.settings_schema?.length) {
+    if (!row.key) {
+      continue
+    }
+
+    const core = corePluginSettingsPageFor(coreOwned, row)
+
+    if (core && typeof core.render === 'function') {
+      entries.push({
+        children: [],
+        icon: core.icon,
+        id: row.key,
+        key: row.key,
+        kind: 'agent',
+        order: 0,
+        render: core.render,
+        title: core.title || row.name || row.key,
+        uid: `agent:${row.key}`
+      })
+
+      continue
+    }
+
+    if (!row.settings_schema?.length) {
       continue
     }
 

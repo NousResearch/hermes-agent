@@ -41,7 +41,8 @@ def shoot(run: Run, scenario: Path, only: list[str], expectations: list[str]) ->
     out = run.dir / "shots"
     out.mkdir(exist_ok=True)
     # The attempt's own file list is what `publish` uploads: drop the last one first, so a
-    # failed attempt (which may have overwritten some legs' PNGs) leaves nothing to publish.
+    # failed attempt (which may have overwritten some legs' PNGs, or missed an --expect)
+    # leaves nothing to publish.
     (out / LATEST).unlink(missing_ok=True)
     results, shots = {}, []
     for row in run.state["legs"]:
@@ -59,5 +60,8 @@ def shoot(run: Run, scenario: Path, only: list[str], expectations: list[str]) ->
         results[row["name"]] = {"shots": leg.shots, "records": leg.records,
                                 "seconds": round(time.monotonic() - started, 1)}
     (out / f"{scenario.stem}.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
-    (out / LATEST).write_text(json.dumps({"scenario": str(scenario), "shots": sorted(shots)}, indent=1), encoding="utf-8")
-    return {"run": run.id, "scenario": str(scenario), "legs": results, "failed": check(results, expectations)}
+    failed = check(results, expectations)
+    if not failed:  # shots that fail their own --expect are not evidence to publish
+        (out / LATEST).write_text(json.dumps({"scenario": str(scenario), "shots": sorted(shots)}, indent=1),
+                                  encoding="utf-8")
+    return {"run": run.id, "scenario": str(scenario), "legs": results, "failed": failed}

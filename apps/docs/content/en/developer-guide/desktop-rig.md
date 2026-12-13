@@ -40,7 +40,8 @@ just desktop-rig shoot scripts/desktop_rig/scenarios/about_updates.py \
 
 # Upload the shots to a new public gist (or --gist <id>), verify raw URLs, print a main|head table;
 # --pr <N> also writes the table into that PR's body between desktop-rig markers. It uploads only
-# the shots of the last `shoot` that finished, never PNGs a failed or older attempt left behind
+# the shots of the last `shoot` that finished with every `--expect` met, never PNGs a failed or
+# older attempt left behind
 just desktop-rig publish --legs main,head
 
 just desktop-rig down          # stop the newest run (or --run <id>)

@@ -9,6 +9,9 @@ import { requestClassicRecovery } from '@/store/shell-presentation'
 export interface ErrorBoundaryFallbackProps {
   error: Error
   reset: () => void
+  /** React's component stack for the crash, when the boundary caught one. It
+   *  names the component that threw, which a DOM race's message never does. */
+  componentStack?: string | null
 }
 
 interface ErrorBoundaryProps {
@@ -20,6 +23,11 @@ interface ErrorBoundaryProps {
 
 interface ErrorBoundaryState {
   error: Error | null
+  /** React's component stack for the crash. It names the component that threw,
+   *  which is the one piece of evidence a DOM race does not carry in its
+   *  message — the message says the anchor is gone, the stack says who moved
+   *  it. The fallback shows it so a report can carry it. */
+  componentStack: string | null
 }
 
 // Some assistant-ui lookup races escape the message-local boundary and reach
@@ -57,14 +65,14 @@ const isTransientPortalUnmountError = (error: Error): boolean => PORTAL_UNMOUNT_
 const isTransientDomDesyncError = (error: Error): boolean => DOM_DESYNC_ERROR.test(error.message)
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
-  state: ErrorBoundaryState = { error: null }
+  state: ErrorBoundaryState = { error: null, componentStack: null }
   private autoRecoveryCount = 0
   private autoRecoveryPending = false
   private autoRecoveryTimer: number | null = null
   private autoRecoveryWindowStart = 0
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { error }
+    return { error, componentStack: null }
   }
 
   componentDidMount() {
@@ -80,6 +88,15 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     const label = this.props.label ?? ''
     const tag = label ? `[error-boundary:${label}]` : '[error-boundary]'
     console.error(tag, error, info.componentStack)
+
+    // Keep the component stack in state so the fallback can show it. A DOM
+    // race names its victim ("the node before which the new node is to be
+    // inserted is not a child of this node") but not its cause; the stack
+    // names the component that threw, which is what identifies the code
+    // that moved the node.
+    if (info.componentStack && !this.state.componentStack) {
+      this.setState({ componentStack: info.componentStack })
+    }
 
     // Persist to desktop.log via Electron (#79428): console.error only reaches
     // the main process for windows with a console hook, is minified, and loses
@@ -121,7 +138,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     this.autoRecoveryPending = false
     this.autoRecoveryCount = 0
     this.autoRecoveryWindowStart = 0
-    this.setState({ error: null })
+    this.setState({ error: null, componentStack: null })
   }
 
   private takeAutoRecoveryAttempt(): boolean {
@@ -152,7 +169,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   private autoRecover = () => {
     this.autoRecoveryTimer = null
     this.autoRecoveryPending = false
-    this.setState({ error: null })
+    this.setState({ error: null, componentStack: null })
   }
 
   render() {
@@ -163,7 +180,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     }
 
     if (this.props.fallback) {
-      return this.props.fallback({ error, reset: this.reset })
+      return this.props.fallback({ error, reset: this.reset, componentStack: this.state.componentStack })
     }
 
     return <RootErrorFallback error={error} reset={this.reset} />
@@ -174,7 +191,7 @@ export function RootErrorBoundary({ children }: { children: ReactNode }) {
   return <ErrorBoundary label="root">{children}</ErrorBoundary>
 }
 
-function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
+function RootErrorFallback({ error, reset, componentStack }: ErrorBoundaryFallbackProps) {
   const { t } = useI18n()
   const portalShell = typeof document !== 'undefined' && document.documentElement.getAttribute('data-shell') === 'portal'
 
@@ -195,6 +212,14 @@ function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
                 <summary className="cursor-pointer select-none text-center">{t.errors.boundaryDetails}</summary>
                 <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap wrap-break-word font-mono text-[0.6875rem]">
                   {error.message}
+                </pre>
+              </details>
+            ) : null}
+            {componentStack ? (
+              <details className="mt-2 text-left text-xs text-muted-foreground">
+                <summary className="cursor-pointer select-none text-center">{t.errors.boundaryComponentStack}</summary>
+                <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap wrap-break-word font-mono text-[0.6875rem]">
+                  {componentStack}
                 </pre>
               </details>
             ) : null}

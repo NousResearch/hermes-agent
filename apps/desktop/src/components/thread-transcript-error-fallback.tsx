@@ -6,6 +6,7 @@ import { useI18n } from '@/i18n'
 interface ThreadTranscriptErrorFallbackProps {
   error: Error
   reset: () => void
+  componentStack?: string | null
 }
 
 /** The fallback for a crash inside the transcript.
@@ -19,7 +20,7 @@ interface ThreadTranscriptErrorFallbackProps {
  *  The recovery is automatic, so this is deliberately quiet — a short notice
  *  in the transcript's own space rather than a full-screen page.
  */
-export function ThreadTranscriptErrorFallback({ error, reset }: ThreadTranscriptErrorFallbackProps) {
+export function ThreadTranscriptErrorFallback({ error, reset, componentStack }: ThreadTranscriptErrorFallbackProps) {
   const { t } = useI18n()
 
   return (
@@ -45,6 +46,16 @@ export function ThreadTranscriptErrorFallback({ error, reset }: ThreadTranscript
             {error.message}
           </pre>
         </details>
+        {componentStack ? (
+          <details className="w-full text-left">
+            <summary className="cursor-pointer text-xs text-(--ui-muted-foreground)">
+              {t.errors.boundaryComponentStack}
+            </summary>
+            <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-(--ui-border) bg-(--ui-muted) p-2 text-[11px] leading-relaxed text-(--ui-muted-foreground)">
+              {componentStack}
+            </pre>
+          </details>
+        ) : null}
       </div>
     </div>
   )

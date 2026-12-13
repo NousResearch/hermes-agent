@@ -14,8 +14,8 @@ import { ErrorBoundary } from '@/components/error-boundary'
 export function ModelSettingsBoundary({ children }: { children: ReactNode }) {
   return (
     <ErrorBoundary
-      fallback={({ error, reset }) => (
-        <SettingsErrorFallback error={error} reset={reset} />
+      fallback={({ error, reset, componentStack }) => (
+        <SettingsErrorFallback componentStack={componentStack} error={error} reset={reset} />
       )}
       label="settings:model"
     >

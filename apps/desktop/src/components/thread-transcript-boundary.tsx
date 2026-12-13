@@ -21,8 +21,8 @@ import { ThreadTranscriptErrorFallback } from '@/components/thread-transcript-er
 export function ThreadTranscriptBoundary({ children }: { children: ReactNode }) {
   return (
     <ErrorBoundary
-      fallback={({ error, reset }) => (
-        <ThreadTranscriptErrorFallback error={error} reset={reset} />
+      fallback={({ error, reset, componentStack }) => (
+        <ThreadTranscriptErrorFallback componentStack={componentStack} error={error} reset={reset} />
       )}
       label="chat:transcript"
     >

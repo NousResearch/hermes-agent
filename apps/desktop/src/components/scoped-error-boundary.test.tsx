@@ -106,4 +106,43 @@ describe('scoped error boundary', () => {
     expect(screen.getByTestId('the-view')).toBeTruthy()
     expect(screen.queryByTestId('inner-fallback')).toBeNull()
   })
+
+  it('hands the component stack to the fallback', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    let seenStack: string | null | undefined
+
+    let setShouldThrow: (value: boolean) => void = () => undefined
+
+    function App() {
+      const [shouldThrow, set] = useState(false)
+
+      setShouldThrow = set
+
+      return (
+        <ErrorBoundary
+          fallback={({ componentStack }) => {
+            seenStack = componentStack
+
+            return <div data-testid="inner-fallback">inner fallback</div>
+          }}
+          label="chat:transcript"
+        >
+          <Throwing shouldThrow={shouldThrow} />
+        </ErrorBoundary>
+      )
+    }
+
+    render(<App />)
+
+    act(() => {
+      setShouldThrow(true)
+    })
+
+    expect(screen.getByTestId('inner-fallback')).toBeTruthy()
+    // The stack names the component that threw — the one piece of evidence a
+    // DOM race's own message never carries.
+    expect(typeof seenStack).toBe('string')
+    expect(seenStack).toContain('Throwing')
+  })
 })

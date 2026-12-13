@@ -6,6 +6,7 @@ import { useI18n } from '@/i18n'
 interface SettingsErrorFallbackProps {
   error: Error
   reset: () => void
+  componentStack?: string | null
 }
 
 /** The fallback for a crash inside a settings section.
@@ -15,7 +16,7 @@ interface SettingsErrorFallbackProps {
  *  user needs to leave the page. A boundary here keeps the blast radius to
  *  the section that broke.
  */
-export function SettingsErrorFallback({ error, reset }: SettingsErrorFallbackProps) {
+export function SettingsErrorFallback({ error, reset, componentStack }: SettingsErrorFallbackProps) {
   const { t } = useI18n()
 
   return (
@@ -38,6 +39,16 @@ export function SettingsErrorFallback({ error, reset }: SettingsErrorFallbackPro
             {error.message}
           </pre>
         </details>
+        {componentStack ? (
+          <details className="w-full text-left">
+            <summary className="cursor-pointer text-xs text-(--ui-muted-foreground)">
+              {t.errors.boundaryComponentStack}
+            </summary>
+            <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-(--ui-border) bg-(--ui-muted) p-2 text-[11px] leading-relaxed text-(--ui-muted-foreground)">
+              {componentStack}
+            </pre>
+          </details>
+        ) : null}
       </div>
     </div>
   )

@@ -1,20 +1,20 @@
 name: duotask
 repo: https://github.com/tuancookiez-hub/hermes-duotask
-sha: 1a7bedae15a7452a41910a901a807bc607842c7f
+sha: b9ff17c20a81ba284149175ac87f75205254487c
 version: "0.5.0"
 requires_hermes: ">=0.23.0"
 title: DuoTask
-description: "A Claude Duet-style home for Hermes Desktop. Every recent chat becomes a task with a status ring (Working, Needs input, Ready for review, Waiting on someone, Stopped, Done) and an AI plan card (goal, steps, what it waits on). An Everything feed collects updates from all your chats under each task's name, a morning brief at a time you pick says what needs you, and a task panel lets you read the task as an Overview or its Chat, reply into it, open it, or mark it done with Undo. A Suggested tab holds work DuoTask noticed, waiting for your Do it. Six agent tools (duotask_list, duotask_read, duotask_update, duotask_followup, duotask_start, duotask_mark_done) and a bundled skill let any chat list, read, update, start, follow up on and tick off tasks. Disclosure: reads state.db (your chats) and cron/jobs.json (your routines) read-only and writes only its own state file; sends ordinary chat messages for the daily brief, for tasks the DuoTask chat starts, and for follow-ups (automatic ones are off by default; any message that sends, posts, pays, deletes, signs, deploys or pushes waits for your Do it, enforced by the backend); optional plan cards spend llm.oneshot calls on your own model, one per changed chat. No network requests of its own, no telemetry, no credentials, no self-update."
+description: "DuoTask: do your task, together. A home for your Hermes work in Desktop. Everything is your conversation with DuoTask (a fresh chat each day, opened by a morning brief at a time you pick) where you ask what is going on and hand it new work. Tasks: every recent chat with a status (Working, Needs input, Ready for review, Waiting on someone, Stopped, Done) and an AI plan card (goal, steps, what it waits on), plus an Overview / Chat panel to reply, open the chat or mark it done. Files and Sessions in the left column. Agent tools let the DuoTask chat list, read, update, start, follow up on and tick off tasks. Disclosures: reads state.db (your chats) and cron/jobs.json (your routines, for the Scheduled tab) read-only, and writes only its own state file and settings. Plan cards are optional llm.oneshot calls, one per changed chat. Chat messages are sent when you press Send, for the daily brief, for tasks the DuoTask chat starts, and for follow-ups (automatic ones only if you turn that on); any message that sends, posts, pays, deletes, signs, deploys or pushes waits for your Do it. No network requests of its own, no telemetry, no background processes."
 maintainer: tuancookiez-hub
 tier: community
 category: desktop
-docs_url: https://github.com/tuancookiez-hub/hermes-duotask/blob/1a7bedae15a7452a41910a901a807bc607842c7f/README.md
+docs_url: https://github.com/tuancookiez-hub/hermes-duotask/blob/b9ff17c20a81ba284149175ac87f75205254487c/README.md
 readme: true
-image: https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/1a7bedae15a7452a41910a901a807bc607842c7f/docs/banner.png
+image: https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/b9ff17c20a81ba284149175ac87f75205254487c/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/1a7bedae15a7452a41910a901a807bc607842c7f/docs/screenshots/everything.png
-  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/1a7bedae15a7452a41910a901a807bc607842c7f/docs/screenshots/tasks.png
-  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/1a7bedae15a7452a41910a901a807bc607842c7f/docs/screenshots/task-panel.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/b9ff17c20a81ba284149175ac87f75205254487c/docs/screenshots/everything.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/b9ff17c20a81ba284149175ac87f75205254487c/docs/screenshots/tasks.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/b9ff17c20a81ba284149175ac87f75205254487c/docs/screenshots/task-panel.png
 platforms:
   - linux
   - macos

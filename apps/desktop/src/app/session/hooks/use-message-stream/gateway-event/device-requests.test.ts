@@ -3,7 +3,7 @@ import { DEVICE_NOT_THIS, userDeviceAgentKey } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { resetServerRequestsForTests } from '@/store/server-requests'
+import { forgetServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { $userDevice, setUserDeviceMode } from '@/store/user-device'
 
 import { UserDeviceAuthority } from '../../../../../../electron/user-device/authority'
@@ -162,6 +162,53 @@ describe('device.* server requests', () => {
     expect(
       (await deliver('device.authorize', { device_id: DEVICE_ID, summary: 'id', tool: 'terminal' }).settled).result
     ).toMatchObject({ scope: 'session' })
+  })
+
+  /** Holds main's authorize answer until `release()`, as a slow IPC round trip would. */
+  function slowAuthorize(bridge: UserDeviceBridge) {
+    const authorize = bridge.authorize
+    let release: () => void = () => undefined
+    const gate = new Promise<void>(resolve => (release = resolve))
+    const asked = vi.fn()
+
+    bridge.authorize = async (params, agent) => {
+      asked()
+      await gate
+
+      return authorize(params, agent)
+    }
+
+    return { asked, release }
+  }
+
+  it('a chat stopped while main is still answering declines and never hands over the grant', async () => {
+    const { bridge } = installBridge({})
+    const { asked, release } = slowAuthorize(bridge)
+    const { settled } = deliver('device.authorize', { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' })
+
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled())
+    interrupted = true
+    release()
+
+    const answer = await settled
+
+    expect(answer.error).toBeDefined()
+    expect(answer.result).toBeUndefined()
+  })
+
+  it('a request withdrawn while main is still answering is never answered with a grant', async () => {
+    const { bridge } = installBridge({})
+    const { asked, release } = slowAuthorize(bridge)
+    const { id, settled } = deliver('device.authorize', { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' })
+    let answered = false
+
+    void settled.then(() => (answered = true))
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled())
+    forgetServerRequest(id) // what `request.cancel` does
+    release()
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    expect(answered).toBe(false)
   })
 
   it('a stopped chat declines instead of granting', async () => {

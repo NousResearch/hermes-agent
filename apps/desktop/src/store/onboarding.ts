@@ -1081,6 +1081,13 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
     const account = pendingCliAccount
     pendingCliAccount = null
 
+    // Its CLI is not installed where Hermes runs: stop at the pick with the install sentence, nothing saved.
+    if (provider.cli_missing) {
+      setFlow({ status: 'error', provider, message: provider.cli_missing })
+
+      return
+    }
+
     if (account && provider.cli_login) {
       await startCliSignIn(provider, ctx, account)
 
@@ -1453,7 +1460,13 @@ async function pollCliSignIn(provider: OAuthProvider, start: CliStart, ctx: Onbo
       const message = result.cli_message ?? null
 
       if (page || message !== flow.message) {
-        const current = liveCliFlow(start.session_id, generation) ?? flow
+        const current = liveCliFlow(start.session_id, generation)
+
+        // Cancelled (or replaced) while the page was opening: never restore the stale flow.
+        if (!current) {
+          return
+        }
+
         setFlow({
           ...current,
           opened: current.opened ?? page,
@@ -1551,6 +1564,13 @@ export async function recheckExternalSignin(ctx: OnboardingContext) {
   }
 
   const { provider } = flow
+
+  if (provider.cli_missing) {
+    setFlow({ status: 'error', provider, message: provider.cli_missing })
+
+    return
+  }
+
   // A `saved_model` card's command saved its own pick (for a discontinued login, another provider):
   // confirm that choice instead of writing this card's provider back as the default (#161244).
   const target: DefaultsSource = provider.completion === 'saved_model' ? SAVED_MODEL : [provider.id]

@@ -137,3 +137,26 @@ def test_a_failed_sign_in_reports_the_cli_and_leaves_no_folder(cli_app):
     assert done["error_message"] == "Login failed: the server said no."
     assert not added
     assert list((Path(get_hermes_home()) / "cli-logins" / name).iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
+def test_a_stale_pinned_command_signs_in_with_the_cli_core_launches(cli_app, monkeypatch, tmp_path):
+    # A pin that points at a file that is gone falls back to the profile's own command, as core's launch does.
+    client, name, _ = cli_app
+    monkeypatch.setattr(providers.get_provider_profile(name), "process_command_env_vars", ("TEST_CLI_LOGIN_COMMAND",))
+    monkeypatch.setenv("TEST_CLI_LOGIN_COMMAND", str(tmp_path / "moved-away" / "cli"))
+    card = next(p for p in client.get("/api/providers/oauth").json()["providers"] if p["id"] == name)
+    assert "cli_missing" not in card
+    started = client.post(f"/api/providers/oauth/{name}/start", json={}).json()
+    assert started["flow"] == "cli_login"
+    client.delete(f"/api/providers/oauth/sessions/{started['session_id']}")
+
+
+def test_a_cli_that_is_not_installed_stops_setup_with_the_install_sentence(cli_app, monkeypatch, tmp_path):
+    # The card carries the sentence, so the app stops at the pick and saves nothing; the sign-in refuses the same way.
+    client, name, _ = cli_app
+    monkeypatch.setattr(providers.get_provider_profile(name), "process_command", str(tmp_path / "not-installed"))
+    card = next(p for p in client.get("/api/providers/oauth").json()["providers"] if p["id"] == name)
+    assert card["cli_missing"].startswith("Test CLI needs the `")
+    refused = client.post(f"/api/providers/oauth/{name}/start", json={})
+    assert refused.status_code == 400 and refused.json()["detail"] == card["cli_missing"]

@@ -67,11 +67,19 @@ def cli_login_profile(provider_id: str):
 
 
 def card_extras(provider_id: str) -> dict[str, Any]:
-    """``{"cli_login": {"accounts": bool}}`` for a card the app can sign in itself, else ``{}``."""
-    prof = cli_login_profile(provider_id)
-    if prof is None:
-        return {}
-    return {"cli_login": {"accounts": bool(getattr(prof, "login_dir_env_var", ""))}}
+    """An external-process card's extras: ``cli_missing`` (the install sentence) when its CLI resolves nowhere, so
+    the app stops at the pick and saves nothing; ``cli_login`` (``{"accounts": bool}``) when the app can sign in."""
+    from hermes_cli.auth_external_process import external_process_command_and_path, missing_command_message
+    from providers import get_provider_profile
+    extras: dict[str, Any] = {}
+    prof = get_provider_profile(provider_id)
+    if prof is None or prof.auth_type != "external_process":
+        return extras
+    if not str(getattr(prof, "base_url", "") or "").startswith("acp+tcp://") and not external_process_command_and_path(prof)[1]:
+        extras["cli_missing"] = missing_command_message(prof, provider_id)
+    if cli_login_profile(provider_id) is not None:
+        extras["cli_login"] = {"accounts": bool(getattr(prof, "login_dir_env_var", ""))}
+    return extras
 
 
 def _login_root(provider_id: str) -> Path:
@@ -129,12 +137,12 @@ def _target(prof, provider_id: str, account: str) -> tuple[Optional[str], bool]:
 def _spawn(prof, provider_id: str, account: str) -> dict[str, Any]:
     """Resolve the CLI and spawn its login in the caller's profile scope; the session's private fields."""
     from hermes_cli._subprocess_compat import IS_WINDOWS, windows_hide_flags
-    from hermes_cli.auth_external_process import external_process_command, resolve_external_process_command
+    from hermes_cli.auth_external_process import external_process_command_and_path, missing_command_message
 
-    command = external_process_command(prof)
-    binary = resolve_external_process_command(command)
+    # Core's launch resolution: a pinned override that points nowhere falls back to the profile's command.
+    command, binary = external_process_command_and_path(prof)
     if not binary:
-        raise HTTPException(400, f"`{command or provider_id}` is not installed on the computer running Hermes")
+        raise HTTPException(400, missing_command_message(prof, provider_id))
     login_dir, created = _target(prof, provider_id, account)
     try:
         env = _login_env(prof, login_dir)

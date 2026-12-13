@@ -6,11 +6,7 @@ import React from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ModelPicker } from '../components/modelPicker.js'
-import {
-  providerIndexAfterClearingFilter,
-  reanchorCursor,
-  useCatalogChanges
-} from '../components/modelPickerCatalog.js'
+import { providerIndexAfterClearingFilter, reanchorCursor, useModelOptions } from '../components/modelPickerCatalog.js'
 import { GatewayClient } from '../gatewayClient.js'
 import { DEFAULT_THEME } from '../theme.js'
 
@@ -67,7 +63,7 @@ describe('ModelPicker list replaced while open', () => {
     ]
 
     expect(
-      reanchorCursor(next, { filter: '', modelId: 'vendor/x', providerSlug: 'openrouter', stage: 'model' })
+      reanchorCursor(next, { modelFilter: '', modelId: 'vendor/x', providerFilter: '', providerSlug: 'openrouter' })
     ).toEqual({ modelIdx: 2, providerIdx: 1 })
   })
 
@@ -78,7 +74,12 @@ describe('ModelPicker list replaced while open', () => {
       provider('nous', 'Nous Portal', ['hermes-4'])
     ]
 
-    const at = reanchorCursor(next, { filter: 'ollama', modelId: '', providerSlug: 'ollama-cloud', stage: 'provider' })
+    const at = reanchorCursor(next, {
+      modelFilter: '',
+      modelId: '',
+      providerFilter: 'ollama',
+      providerSlug: 'ollama-cloud'
+    })
 
     expect(at.providerIdx).toBe(0)
   })
@@ -137,10 +138,21 @@ describe('ModelPicker catalog re-reads', () => {
     const replies: ((r: ModelOptionsResult) => void)[] = []
     vi.spyOn(gw, 'request').mockImplementation(() => new Promise<ModelOptionsResult>(resolve => replies.push(resolve)))
     const applied: string[][] = []
-    let supersede = () => {}
+    const state = React.createRef<ReturnType<typeof useModelOptions>>()
 
     const Harness = () => {
-      supersede = useCatalogChanges(gw, null, r => applied.push((r.providers ?? []).map(p => p.slug)))
+      const options = useModelOptions({
+        gw,
+        sessionId: null,
+        initialRefresh: false,
+        blocked: false,
+        apply: (r, opening) => {
+          if (!opening) {
+            applied.push((r.providers ?? []).map(p => p.slug))
+          }
+        }
+      })
+      React.useImperativeHandle(state, () => options)
 
       return null
     }
@@ -152,8 +164,10 @@ describe('ModelPicker catalog re-reads', () => {
       await new Promise(resolve => setTimeout(resolve, 0))
     }
 
+    replies.shift()?.({ providers: [] })
+    await vi.waitFor(() => expect(state.current?.loading).toBe(false))
     gw.emit('event', { type: 'model_catalog.changed', payload: {} })
-    supersede()
+    state.current?.supersede()
     replies.shift()?.({ providers: [provider('before-save')] })
     await new Promise(resolve => setTimeout(resolve, 0))
     await changed([provider('after-save')])

@@ -21,12 +21,11 @@ import type { Theme } from '../theme.js'
 import {
   filterModelRows,
   filterProviderRows,
-  modelOptionsParams,
   pickerProviderRows,
   providerIndexAfterClearingFilter,
   reanchorCursor,
   type Stage,
-  useCatalogChanges
+  useModelOptions
 } from './modelPickerCatalog.js'
 import { OverlayHint, useOverlayKeys, windowItems } from './overlayControls.js'
 import { chipRowProps, clampOverlayWidth } from './overlayPrimitives.js'
@@ -109,8 +108,6 @@ export function ModelPicker({
 }: ModelPickerProps) {
   const [providers, setProviders] = useState<ModelOptionProvider[]>([])
   const [currentModel, setCurrentModel] = useState('')
-  const [err, setErr] = useState('')
-  const [loading, setLoading] = useState(true)
   const [persistGlobal, setPersistGlobal] = useState(false)
   const [providerIdx, setProviderIdx] = useState(0)
   const [modelIdx, setModelIdx] = useState(0)
@@ -142,81 +139,39 @@ export function ModelPicker({
     M.persist.label(allowPersistGlobal && persistGlobal ? M.persist.scopeGlobal : M.persist.scopeSession) +
     (allowPersistGlobal ? M.persist.toggleHint : M.persist.onlySuffix)
 
-  useEffect(() => {
-    let active = true
-    setLoading(true)
-    gw.request<ModelOptionsResult>('model.options', modelOptionsParams(sessionId, initialRefresh))
-      .then(raw => {
-        if (!active) {
-          return
-        }
-
-        const r = asRpcResult<ModelOptionsResult>(raw)
-
-        if (!r) {
-          setErr(messages().pickers.common.invalidResponse('model.options'))
-          setLoading(false)
-
-          return
-        }
-
-        const next = r.providers ?? []
-        setProviders(next)
-        setCurrentModel(String(r.model ?? ''))
-        setProviderIdx(
-          Math.max(
-            0,
-            next.findIndex(p => p.is_current)
-          )
-        )
-        setModelIdx(0)
-        setStage('provider')
-        setErr('')
-        setLoading(false)
-      })
-      .catch((e: unknown) => {
-        if (active) {
-          setErr(rpcErrorMessage(e))
-          setLoading(false)
-        }
-      })
-
-    return () => {
-      active = false
-    }
-  }, [gw, initialRefresh, sessionId])
-
+  const providerFilter = stage === 'provider' ? filter : ''
+  const modelFilter = stage === 'model' || stage === 'reasoning' ? filter : ''
   const providerRows = useMemo(() => pickerProviderRows(providers), [providers])
-
-  // providerIdx / modelIdx always index into the *displayed* (filtered) lists.
-  // With an empty filter the filtered list equals the full list. Filtering only
-  // applies on the relevant stage.
   const filteredProviderRows = useMemo(
-    () => filterProviderRows(providerRows, stage, filter),
-    [providerRows, filter, stage]
+    () => filterProviderRows(providerRows, providerFilter),
+    [providerRows, providerFilter]
   )
-
   const provider = filteredProviderRows[providerIdx]?.provider
-  const allModels = useMemo(() => provider?.models ?? [], [provider])
-  const models = useMemo(() => filterModelRows(allModels, stage, filter), [allModels, filter, stage])
+  const models = useMemo(() => filterModelRows(provider?.models ?? [], modelFilter), [provider, modelFilter])
 
-  // A list replaced while the picker is open keeps the cursor on the same provider and model id.
-  // The key and disconnect stages own their provider row and keep the list they started with.
-  const applyCatalogChange = (next: ModelOptionsResult) => {
-    if (!next.providers) {
+  const applyOptions = (result: ModelOptionsResult, opening: boolean) => {
+    const next = result.providers ?? []
+    setProviders(next)
+    setCurrentModel(String(result.model ?? ''))
+
+    if (opening) {
+      setProviderIdx(
+        Math.max(
+          0,
+          next.findIndex(p => p.is_current)
+        )
+      )
+      setModelIdx(0)
+      setStage('provider')
       return
     }
 
-    const at = reanchorCursor(next.providers, {
-      filter,
+    const at = reanchorCursor(next, {
+      modelFilter,
       modelId: stage === 'reasoning' ? pendingModel : (models[modelIdx] ?? ''),
-      providerSlug: provider?.slug ?? '',
-      stage: stage === 'reasoning' ? 'model' : stage
+      providerFilter,
+      providerSlug: provider?.slug ?? ''
     })
-
-    setErr('')
-    setProviders(next.providers)
-    setCurrentModel(String(next.model ?? ''))
 
     if (at.providerIdx < 0) {
       setProviderIdx(0)
@@ -239,7 +194,17 @@ export function ModelPicker({
   }
 
   const listStage = stage === 'provider' || stage === 'model' || stage === 'reasoning'
-  const supersedeCatalogReplies = useCatalogChanges(gw, sessionId, applyCatalogChange, loading || keySaving || !listStage)
+  const {
+    err,
+    loading,
+    supersede: supersedeCatalogReplies
+  } = useModelOptions({
+    gw,
+    sessionId,
+    initialRefresh,
+    blocked: keySaving || !listStage,
+    apply: applyOptions
+  })
 
   // Keep the active selection within the (possibly filtered) list bounds.
   useEffect(() => {
@@ -866,7 +831,7 @@ export function ModelPicker({
         const idx = offset + i
 
         if (!row) {
-          return (!allModels.length || noModelMatches) && i === 0 ? (
+          return !models.length && i === 0 ? (
             <Text color={t.color.muted} key="empty" wrap="truncate-end">
               {noModelMatches ? M.modelStage.noMatches : M.modelStage.noneListed}
             </Text>

@@ -14,7 +14,7 @@ import {
   providerTitle,
   sortProviders
 } from '@/components/onboarding'
-import { connectedAccountEmail } from '@/components/onboarding/providers'
+import { connectedAccountEmail, providerSignedIn } from '@/components/onboarding/providers'
 import { Button } from '@/components/ui/button'
 import { RowButton } from '@/components/ui/row-button'
 import { SearchField } from '@/components/ui/search-field'
@@ -350,7 +350,7 @@ function OAuthPicker({
 
   // The free tier holds a token but no account: it is never "connected"; the featured Nous row
   // names it (Nous · free tier) and offers the sign-in that keeps its connectors.
-  const isConnected = (p: OAuthProvider) => Boolean(p.status?.logged_in) && p.status?.free_tier !== true
+  const isConnected = providerSignedIn
   const featured = ordered.find(p => p.id === FEATURED_ID && !isConnected(p)) ?? null
   const rest = featured ? ordered.filter(p => p.id !== FEATURED_ID) : ordered
   // Keep connected accounts grouped and always visible; only the unconnected
@@ -536,7 +536,8 @@ function ConnectedProviderRow({
   const title = providerTitle(provider)
   const canRunInTerminal = useCanRunInTerminal()
   const connectedEmail = connectedAccountEmail(provider)
-  const Trail = provider.flow === 'external' ? Terminal : ChevronRight
+  // A CLI the app signs in itself opens the sign-in card, not a terminal.
+  const Trail = provider.flow === 'external' && !provider.cli_login ? Terminal : ChevronRight
   // Hermes can clear this provider's creds via the API.
   const canDisconnect = provider.disconnectable ?? provider.flow !== 'external'
   // External (CLI-managed) provider Hermes can't clear via the API, but ships a
@@ -549,7 +550,8 @@ function ConnectedProviderRow({
   const hint =
     provider.disconnect_hint?.trim() ||
     (provider.flow === 'external' ? copy.removeExternalGeneric(title) : copy.removeKeyManaged(title))
-  const showHint = !canDisconnect && !terminalDisconnect
+  // The accounts list below carries its own Remove; "remove it there" would contradict it.
+  const showHint = !canDisconnect && !terminalDisconnect && !provider.cli_login?.accounts
   const open = () => {
     if (terminalDisconnect) {
       onTerminalDisconnect(provider)
@@ -590,7 +592,8 @@ function ConnectedProviderRow({
             <p className="mt-0.5 truncate text-xs font-medium text-foreground/85">{connectedEmail}</p>
           ) : null}
           <p className="mt-1 text-xs leading-5 text-muted-foreground">
-            {provider.subtitle || t.onboarding.flowSubtitles[provider.flow]}
+            {provider.subtitle ||
+              (provider.cli_login ? t.onboarding.cliSignIn.rowSubtitle : t.onboarding.flowSubtitles[provider.flow])}
           </p>
           {showHint && (
             <p className="mt-0.5 text-[0.68rem] leading-5 text-muted-foreground/70">{hint}</p>

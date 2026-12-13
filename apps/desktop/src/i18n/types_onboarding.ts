@@ -62,10 +62,12 @@ export interface OnboardingTranslations {
   startChatting: string
   docs: (provider: string) => string
   cliSignIn: {
-    intro: (provider: string) => string
+    intro: string
     runYourself: string
-    starting: (provider: string) => string
-    opened: (provider: string) => string
+    starting: string
+    opened: string
+    startButton: string
+    rowSubtitle: string
     codeLabel: string
     codePlaceholder: string
     reopen: string

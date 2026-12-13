@@ -238,15 +238,17 @@ export function installBrowserDesktopBridge(): boolean {
     ...createBrowserDesktopPluginsBridge({ api, files, previews: previewWatch.bridge }),
     ...uploads,
     api: rendererApi,
-    // This renderer is built from the serving checkout, so its version is the
-    // server's, read the way native Desktop reads its runtime's: the app's and
-    // the backend's version are the same one.
-    getVersion: async () => {
-      const version = await resolveGatewayVersion(path => api({ path, timeoutMs: 5000 }))
+    // This renderer is built from the serving checkout, so the app's version is the serving host's.
+    // The backend's is the gateway the scope names (else the window's), as in native Desktop.
+    getVersion: async scope => {
+      const versionOf = (connectionId: string) =>
+        resolveGatewayVersion(path => browserApi(bootstrapFor(connectionId), { path, timeoutMs: 5000 }))
+      const backendId = scope?.connectionId || activeConnectionId()
+      const appVersion = await versionOf(LOCAL_CONNECTION_ID)
 
       return {
-        appVersion: version,
-        backendVersion: version,
+        appVersion,
+        backendVersion: backendId === LOCAL_CONNECTION_ID ? appVersion : await versionOf(backendId),
         electronVersion: '',
         hermesRoot: '',
         nodeVersion: '',

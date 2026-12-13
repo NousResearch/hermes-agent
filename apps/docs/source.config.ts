@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { defineConfig, defineDocs } from 'fumadocs-mdx/config';
 import { pageSchema } from 'fumadocs-core/source/schema';
@@ -69,15 +70,22 @@ function remarkChain(preset: Pluggable[]): Pluggable[] {
 
 // Dynamic MDX compiles on the server, where Git is unavailable. Store dates in the build's page index.
 function documentDates() {
-  const result = spawnSync('git', ['-c', 'core.quotepath=off', 'log', '--relative', '--format=@%aI', '--name-only', '--', 'content'], {
+  const dates = new Map<string, string>();
+  const shallow = spawnSync('git', ['rev-parse', '--git-path', 'shallow'], { encoding: 'utf8' });
+  if (shallow.status !== 0) return dates;
+  // Git lists the whole tree as added at each shallow boundary, regardless of when files changed.
+  const file = shallow.stdout.trim();
+  const boundaries = new Set(existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : []);
+  const result = spawnSync('git', ['-c', 'core.quotepath=off', 'log', '--relative', '--format=@%H %aI', '--name-only', '--', 'content'], {
     encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
   });
-  const dates = new Map<string, string>();
   if (result.status !== 0) return dates;
   let date = '';
   for (const line of result.stdout.split('\n')) {
-    if (line.startsWith('@')) date = line.slice(1);
-    else if (line && date && !dates.has(line)) dates.set(line, date);
+    if (line.startsWith('@')) {
+      const [commit, authored] = line.slice(1).split(' ');
+      date = boundaries.has(commit) ? '' : authored;
+    } else if (line && date && !dates.has(line)) dates.set(line, date);
   }
   return dates;
 }

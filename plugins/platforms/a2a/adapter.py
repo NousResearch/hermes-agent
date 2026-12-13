@@ -122,11 +122,19 @@ def _profile_home(profile: str) -> Optional[str]:
     return None
 
 
+_LISTEN_BACKLOG = 128  # the stdlib default of 5 drops SYNs under a burst; the client then waits 1 s to retry
+
+
+class _ThreadingHTTPServerV4(ThreadingHTTPServer):
+    request_queue_size = _LISTEN_BACKLOG
+
+
 class _ThreadingHTTPServerV6(ThreadingHTTPServer):
     """IPv6 listener. ``V6ONLY=0`` makes the ``::`` wildcard dual-stack (IPv4 peers arrive as
     ``::ffff:a.b.c.d``), so one socket serves IPv6-only private networks and IPv4 alike."""
 
     address_family = socket.AF_INET6
+    request_queue_size = _LISTEN_BACKLOG
 
     def server_bind(self):
         with contextlib.suppress(OSError, AttributeError):  # no IPV6_V6ONLY: the bind stays v6-only
@@ -136,7 +144,7 @@ class _ThreadingHTTPServerV6(ThreadingHTTPServer):
 
 def _http_server_class(host: str) -> type:
     """``ThreadingHTTPServer`` is AF_INET only, so an IPv6 bind (``::1``, ``::``) needs the v6 family."""
-    return _ThreadingHTTPServerV6 if ":" in host else ThreadingHTTPServer
+    return _ThreadingHTTPServerV6 if ":" in host else _ThreadingHTTPServerV4
 
 
 def _daemon_thread(target, name: str) -> threading.Thread:

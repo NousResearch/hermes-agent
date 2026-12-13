@@ -15,9 +15,10 @@ const PROMISE_MAX_WORDS = 16
 /** "Sure, " / "Okay. " openers; no leading quote, so a quoted word ("'Checking' is…") is not one. */
 const LEAD = String.raw`^(?:(?:sure|okay|ok|alright|all right|yes|yeah|yep|got it|great|right|of course)\b[\s,.!-]*)*`
 
-/** Looking something up or doing the asked-for work: what only Hermes can do. Not "switch to
- *  Spanish", "remember that" or "make it simpler", which the voice does itself. */
-const WORK = String.raw`(?:check|look|find|search|pull|grab|fetch|dig|take a look|compare|add|run(?! (?:you|through)\b)|get(?! (?:this|that|it) (?:straight|right)\b))`
+/** Looking something up or doing the asked-for work with a tool (save, send, schedule, book…):
+ *  what only Hermes can do. Not "switch to Spanish", "remember that" or "make it simpler", which
+ *  the voice does itself. */
+const WORK = String.raw`(?:check|look|find|search|pull|grab|fetch|dig|take a look|compare|add|save|send|schedule|book|write|draft|create|set up|run(?! (?:you|through)\b)|get(?! (?:this|that|it) (?:straight|right)\b))`
 
 const PROMISE_RE = new RegExp(
   [

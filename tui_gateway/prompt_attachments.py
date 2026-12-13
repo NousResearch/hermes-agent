@@ -170,6 +170,9 @@ def _session_attachments_workspace(session: dict) -> Path | None:
         return None
     with _contextlib.suppress(Exception):
         workspace = Path(_session_cwd(session)).resolve()
+        if own_home := session.get("attachment_own_home"):
+            from agent.context_references import _ensure_own_profile_path
+            _ensure_own_profile_path((workspace / ".hermes" / "attachments").resolve(), own_home)
         if workspace.is_dir():
             return workspace
     return None

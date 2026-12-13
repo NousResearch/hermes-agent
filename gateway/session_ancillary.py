@@ -163,6 +163,10 @@ async def attach_file(connection, ref, params):
     from tui_gateway import server
 
     def stage():
+        if policy is None:
+            from tools.session_search_tool import _cross_profile_reads_confined
+            if _cross_profile_reads_confined(None):
+                session['attachment_own_home'] = Path(authority.profile_id)
         if staged_upload is not None:
             # Only the receipt is read: a supplied path/data_url never stands in for a missing upload.
             return server._stage_browser_file_attachment(session, staged_upload, params.get('name', ''))

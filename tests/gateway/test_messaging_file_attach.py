@@ -58,13 +58,17 @@ async def _messaging(tmp_path, monkeypatch, *, detached=False, terminal=None, ga
             'session_id': 'conversation', 'name': '../voice.aac',
             'data_url': 'data:audio/aac;base64,' + base64.b64encode(_AUDIO).decode(), **extra}})
 
+    async def context_length(source, session_key):
+        return 100_000
+    runner._inbound_model_context_length = context_length
+
     async def turn_text(ref_text):
-        """*ref_text* as the lane's turn expands it: in the workspace that turn reads."""
+        """*ref_text* as the lane's turn expands it: its workspace and its profile's read boundary."""
         from gateway.session_authorities import owner_scope
-        from gateway.session_context_refs import _inbound_cwd, expand_references
+        from gateway.session_context_refs import inbound_references
         with owner_scope(authority):
-            cwd = _inbound_cwd(runner, authority.sessions['conversation'].source)
-        text, refusal = await expand_references(ref_text, cwd=cwd, context_length=100_000, plugins=False)
+            text, refusal = await inbound_references(
+                runner, authority.sessions['conversation'].source, 'conversation', ref_text)
         assert refusal is None, refusal
         return text
 
@@ -349,3 +353,41 @@ async def test_an_empty_workspace_is_refused(tmp_path, monkeypatch):
         reply = await env.attach(conn)
         assert reply.get('error', {}).get('message') == 'storage_unavailable', reply
         assert not (env.home / 'attachments').is_dir()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('picked', [False, True], ids=['pasted-bytes', 'picked-file'])
+async def test_a_confined_profiles_upload_is_staged_where_its_turn_may_read(tmp_path, monkeypatch, picked):
+    """A secondary profile of a multiplexed gateway reads only its own home at the turn. With
+    ``attachments.storage: workspace`` and the account home as its workspace, the workspace store
+    is ``~/.hermes/attachments``, the root profile's home, which that turn refuses: the copy goes
+    to the owner's ``attachments/`` instead."""
+    from gateway.session_identity import RoutingIdentity
+    account = tmp_path / 'account'
+    root = account / '.hermes'
+    root.mkdir(parents=True)
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: account))
+    monkeypatch.setenv('HOME', str(account))
+    monkeypatch.setenv('USERPROFILE', str(account))
+    outside = tmp_path / 'picked.txt'
+    outside.write_text('the attached file')
+    async with _messaging(tmp_path, monkeypatch, terminal={}, gateway_cwd=account, multiplex=True) as env:
+        (env.home / 'config.yaml').write_text(json.dumps({'attachments': {'storage': 'workspace'}}))
+        conn = env.connect()
+        await env.resume(conn)
+        # The gateway was launched for the root profile and serves this one beside it.
+        monkeypatch.setenv('HERMES_HOME', str(root))
+        env.authority.sessions['conversation'].source._identity = RoutingIdentity('default', 'alpha', root, env.home)
+        extra = {'path': str(outside), 'data_url': ''} if picked else {
+            'name': 'notes.txt', 'data_url': 'data:text/plain;base64,' + base64.b64encode(b'the attached file').decode()}
+        reply = await env.attach(conn, **extra)
+        assert 'result' in reply and reply['result']['uploaded'], reply
+        assert 'the attached file' in await env.turn_text(reply['result']['ref_text'])
+        assert Path(reply['result']['path']).parent == env.home / 'attachments'
+        # A workspace that holds no other profile's home keeps the store the profile opted into.
+        (env.home / 'config.yaml').write_text(json.dumps({
+            'terminal': {'cwd': str(env.workspace)}, 'attachments': {'storage': 'workspace'}}))
+        reply = await env.attach(conn, **extra)
+        assert Path(reply['result']['path']).parent == env.workspace / '.hermes' / 'attachments', reply
+        assert 'the attached file' in await env.turn_text(reply['result']['ref_text'])
+

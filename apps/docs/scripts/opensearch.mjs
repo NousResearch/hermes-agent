@@ -1,11 +1,4 @@
-#!/usr/bin/env node
-// Browser search-engine descriptors, generated during postbuild.
-// Standalone: node scripts/opensearch.mjs [outputDir]
-
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { LOCALES, SITE_URL, canonicalUrl, localizedHref, publicHref } from '../src/lib/urls.ts';
+import { SITE_URL, canonicalUrl, localizedHref, publicHref } from '../src/lib/urls.ts';
 
 const SHORT_NAME = 'Hermes Agent';
 const DESCRIPTION = 'Search Hermes Agent';
@@ -37,23 +30,4 @@ export function openSearchXml(locale = 'en') {
     '</OpenSearchDescription>',
     '',
   ].join('\n');
-}
-
-/** Write one descriptor per locale; English owns the root, others nest by locale. */
-export function writeOpenSearch(outputDir) {
-  const written = [];
-  for (const locale of LOCALES) {
-    const file = locale === 'en' ? join(outputDir, 'opensearch.xml') : join(outputDir, locale, 'opensearch.xml');
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, openSearchXml(locale));
-    written.push(file);
-  }
-  return written;
-}
-
-if (import.meta.main) {
-  const outputDir = process.argv[2] ? resolve(process.argv[2]) : resolve(dirname(fileURLToPath(import.meta.url)), '..', 'out');
-  for (const file of writeOpenSearch(outputDir)) {
-    console.log(`[docs opensearch] wrote ${file}`);
-  }
 }

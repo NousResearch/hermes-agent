@@ -13,7 +13,7 @@ const config = withMDX({
   serverExternalPackages: ['shiki', 'fumadocs-mdx'],
   outputFileTracingRoot: import.meta.dirname,
   turbopack: { root: import.meta.dirname },
-  outputFileTracingExcludes: { '/docs/**': ['./public/**', './tests/**', './og/design/**', './out/**'] },
+  outputFileTracingExcludes: { '/docs/**': ['./public/**', './tests/**', './og/design/**'] },
   redirects,
   async rewrites() {
     return [

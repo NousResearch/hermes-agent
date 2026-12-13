@@ -30,15 +30,14 @@ export function splitLocalePath(href: string): { locale: Locale; path: string } 
   return { locale, path: (path || '/') + suffix };
 }
 
-/** Pages exports paths relative to the mount, while Next links include it. */
-export function exportPath(href: string, locale: Locale): string {
+function localePath(href: string, locale: Locale): string {
   const { path } = splitLocalePath(href.startsWith('/') ? href : `/${href}`);
   return locale === 'en' ? path : `/${locale}${path === '/' ? '' : path}`;
 }
 
 export function localizedHref(href: string, locale: Locale = 'en'): string {
   if (isOutsidePath(href)) return href;
-  return DOCS_BASE_PATH + exportPath(href, locale).replace(/^([^?#]*?)\/+(?=[?#]|$)/, '$1');
+  return DOCS_BASE_PATH + localePath(href, locale).replace(/^([^?#]*?)\/+(?=[?#]|$)/, '$1');
 }
 
 export function publicHref(href: string): string {

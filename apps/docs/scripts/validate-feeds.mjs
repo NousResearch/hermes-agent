@@ -59,20 +59,17 @@ function tally(rows, key, initial = []) {
   return Object.fromEntries([...initial, ...Object.keys(groups)].map(name => [name, groups[name]?.length ?? 0]));
 }
 
-function checkSkills(dir, fail, preview) {
+function checkSkills(dir, fail) {
   const skills = readFeed(dir, 'skills.json', fail);
   const meta = readFeed(dir, 'skills-meta.json', fail);
   if (!skills || !meta) return;
-  if (!skills.length && !preview?.allowEmptySkills()) fail('api/skills.json is empty (extract-skills.py)');
   if (meta.totalSkills !== skills.length || meta.localSkills + meta.externalSkills !== skills.length) {
     fail('api/skills-meta.json totalSkills or local/external counts disagree with skills.json');
   }
   if (!isDeepStrictEqual(meta.bySource, tally(skills, 'source'))) fail('api/skills-meta.json bySource disagrees with skills.json');
-  if (preview && !existsSync(path.join(dir, 'skills-index.json'))) return;
   const index = readFeed(dir, 'skills-index.json', fail);
   if (!index) return;
   if (index.skill_count !== index.skills.length) fail('api/skills-index.json skill_count disagrees with skills');
-  if (preview) return;
   validateIndex(index, meta, fail);
 }
 
@@ -90,12 +87,12 @@ function validateIndex(index, meta, fail) {
   }
 }
 
-function checkPlugins(dir, fail, preview) {
+function checkPlugins(dir, fail) {
   const plugins = readFeed(dir, 'plugins.json', fail);
   const meta = readFeed(dir, 'plugins-meta.json', fail);
   const raw = readFeed(dir, 'plugin-catalog.json', fail);
   if (!plugins) return;
-  if (!plugins.length && !preview?.allowEmptyPlugins()) fail('api/plugins.json is empty (extract-plugins.py, plugin-catalog/)');
+  if (!plugins.length) fail('api/plugins.json is empty (extract-plugins.py, plugin-catalog/)');
   if (!meta || !raw) return;
   if (plugins.length !== meta.total) fail('api/plugins-meta.json total disagrees with plugins.json');
   if (raw.removed.length !== meta.removedCount) fail('api/plugins-meta.json removedCount disagrees with plugin-catalog.json');
@@ -111,16 +108,15 @@ function checkPlugins(dir, fail, preview) {
     }
     seen.add(name);
   }
-  if (preview) return;
   const stars = readFeed(dir, 'plugin-stars.json', fail);
   if (!Object.keys(stars.stars).length || meta.starsFetchedAt !== stars.fetched_at) {
     fail('plugin-stars.json is empty or disagrees with plugins-meta.json');
   }
 }
 
-export function checkFeeds(dir, fail, preview) {
-  checkSkills(dir, fail, preview);
-  checkPlugins(dir, fail, preview);
+function checkFeeds(dir, fail) {
+  checkSkills(dir, fail);
+  checkPlugins(dir, fail);
   readFeed(dir, 'automation-blueprints-index.json', fail);
   const catalog = readFeed(dir, 'model-catalog.json', fail);
   if (catalog && !Object.keys(catalog.providers).length) fail('api/model-catalog.json has no providers');

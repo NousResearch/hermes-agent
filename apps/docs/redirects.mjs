@@ -1,5 +1,3 @@
-import { LEGACY_REDIRECTS } from './scripts/postbuild.mjs';
-
 const movedSkills = [
   'creative/creative-baoyu-article-illustrator',
   'creative/creative-baoyu-comic',
@@ -21,7 +19,21 @@ const movedSkills = [
 
 const localized = [
   ...movedSkills.map((id) => [`/user-guide/skills/bundled/${id}`, `/user-guide/skills/optional/${id}`]),
-  ...Object.entries(LEGACY_REDIRECTS),
+  ['/guides/automation-templates', '/guides/automation-blueprints'],
+  ['/guides/build-a-hermes-plugin', '/developer-guide/plugins'],
+  ['/quickstart', '/getting-started/quickstart'],
+  ['/installation', '/getting-started/installation'],
+  ['/user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-opencode', '/user-guide/skills/optional/autonomous-ai-agents/autonomous-ai-agents-opencode'],
+  ['/user-guide/skills/bundled/creative/creative-design-md', '/user-guide/skills/optional/creative/creative-design-md'],
+  ['/user-guide/skills/bundled/media/media-gif-search', '/user-guide/skills/optional/media/media-gif-search'],
+  ['/user-guide/skills/bundled/media/media-songsee', '/user-guide/skills/optional/media/media-songsee'],
+  ['/user-guide/skills/bundled/productivity/productivity-box', '/user-guide/skills/optional/productivity/productivity-box'],
+  ['/user-guide/skills/bundled/productivity/productivity-google-workspace', '/user-guide/skills/optional/productivity/productivity-google-workspace'],
+  ['/user-guide/skills/bundled/research/research-llm-wiki', '/user-guide/skills/optional/research/research-llm-wiki'],
+  ['/user-guide/skills/bundled/software-development/software-development-hermes-agent-skill-authoring', '/user-guide/skills/optional/software-development/software-development-hermes-agent-skill-authoring'],
+  ['/user-guide/skills/bundled/software-development/software-development-inspecting-hermes-desktop-dom', '/user-guide/skills/optional/software-development/software-development-inspecting-hermes-desktop-dom'],
+  ['/user-guide/skills/bundled/software-development/software-development-node-inspect-debugger', '/user-guide/skills/optional/software-development/software-development-node-inspect-debugger'],
+  ['/user-guide/skills/bundled/software-development/software-development-python-debugpy', '/user-guide/skills/optional/software-development/software-development-python-debugpy'],
   ['/docs/:rest*', '/:rest*'],
   ['/user-guide/messaging/index', '/user-guide/messaging'],
   ['/user-guide/skills/bundled/media/media-heartmula', '/user-guide/skills/optional/creative/creative-heartmula'],

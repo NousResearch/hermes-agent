@@ -69,9 +69,4 @@ jobs:
 
       - name: Check the bilingual search index without publishing
         working-directory: apps/docs
-        run: |
-          if [ -d out ]; then
-            node scripts/validate-output.mjs
-          else
-            npm run search:sync -- --dry-run
-          fi
+        run: npm run search:sync -- --dry-run

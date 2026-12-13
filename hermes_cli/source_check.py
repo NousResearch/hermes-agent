@@ -657,6 +657,10 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         profile_config = require_readable_config_before_write(home / "config.yaml")
         if (profile_config.get("updates") or {}).get("check") is False:
             return {**result, "reason": "disabled"}
+        from hermes_cli.config_offline import offline_mode_enabled
+
+        if offline_mode_enabled(profile_config):
+            return {**result, "reason": "offline"}
     if profile_config is not None and home == root_cfg_path.parent.resolve():
         channel_config = profile_config
     else:

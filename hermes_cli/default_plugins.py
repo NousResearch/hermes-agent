@@ -818,12 +818,16 @@ def step_install_default_plugins() -> dict:
     when local files cannot prove settled (e.g. cache missing/expired), spawns the detached child."""
     from pm.environments import dependency_home_root
     from pm.plugins_state import dependency_homes
+    from hermes_cli.config_offline import offline_mode_enabled
+
     try:
         if _is_remote_config_backend():
             return {"ok": True, "skipped": "remote-config-backend"}
         homes = list(dependency_homes())
         if any(_is_remote_config_backend(home) for home in homes):
             return {"ok": True, "skipped": "remote-config-backend"}
+        if offline_mode_enabled():  # agent.offline: `hermes plugins install` still works on demand
+            return {"ok": True, "skipped": "offline"}
         policies = {home: fetch_policy(home) for home in homes}
         if homes and all(policy == "denied" for policy in policies.values()):
             return {"ok": True, "skipped": "lazy-installs-disabled"}

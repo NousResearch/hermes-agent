@@ -566,7 +566,9 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
             return data
     except Exception as exc:
         logger.debug("Plugin catalog: unreadable live cache %s: %s", cache, exc)
-    if not force and time.time() < _live_fetch_failed_until:
+    from hermes_cli.config_offline import offline_mode_enabled
+
+    if not force and (time.time() < _live_fetch_failed_until or offline_mode_enabled()):
         return _stale_live_cache(cache)
     try:
         import httpx

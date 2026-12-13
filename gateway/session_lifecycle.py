@@ -188,18 +188,13 @@ class SessionLifecycleMixin(SessionStoreHost):
             entry = self._entries.get(session_key)
             if entry is None or mutate(entry) is False:
                 return False
-            needs_reconcile = self._state.awaits_db_reconcile
-            data = None if needs_reconcile else self._routing_data_locked()
-            generation = 0 if needs_reconcile else self._state.next_full_snapshot_generation_locked()
-        if needs_reconcile:
-            # Reconcile recovered state.db off-lock before a full-index write so DB-only routes
-            # are never erased if state.db recovered after startup fallback.
+            save = None if self._state.awaits_db_reconcile else self._routing_save_locked()
+        if save is None:
+            # Reconcile a recovered state.db off-lock first, so the full write keeps DB-only routes.
             self._ensure_loaded()
             with self._lock:
-                data = self._routing_data_locked()
-                generation = self._state.next_full_snapshot_generation_locked()
-        assert data is not None
-        self._persist_routing_data(data, generation)
+                save = self._routing_save_locked()
+        self._persist_routing_data(*save)
         return True
 
     def _update_entry_metadata(self, session_key: str, mutate) -> bool:

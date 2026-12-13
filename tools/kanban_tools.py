@@ -21,6 +21,7 @@ from hermes_cli.goals import judge_goal
 from tools.registry import no_cache_check_fn, registry, tool_error
 from hermes_cli.config import cfg_get, load_config
 from hermes_cli.kanban_db_project_link import same_dir_workspace
+from hermes_cli import kanban_usage
 from tools.kanban_tools_schemas import (
     KANBAN_ATTACH_SCHEMA,
     KANBAN_ATTACH_URL_SCHEMA, KANBAN_ATTACHMENTS_SCHEMA, KANBAN_BLOCK_SCHEMA, KANBAN_COMMENT_SCHEMA,
@@ -245,6 +246,20 @@ def _stamp_worker_session_metadata(task_id: str, metadata: Optional[dict]) -> Op
     """Add trusted worker session id metadata for this worker's own task."""
     session_id = _own_task_env(task_id, "HERMES_SESSION_ID")
     return {**(metadata or {}), "worker_session_id": session_id} if session_id else metadata
+
+
+def _stamp_worker_usage_metadata(task_id: str, metadata: Optional[dict]) -> Optional[dict]:
+    """Attach this worker's own token/cost totals to the handoff.
+
+    Cost per card is only real if the card carries it: the session id alone forces
+    every reader to join back to a state store that may not keep the rows. The
+    rollup is best-effort — see hermes_cli.kanban_usage — and must never turn a
+    successful completion into a tool error.
+    """
+    session_id = _own_task_env(task_id, "HERMES_SESSION_ID")
+    if not session_id:
+        return metadata
+    return kanban_usage.stamp(metadata, session_id)
 
 
 def _reject_inherited_task_mutation(tid: str, env_tid: Optional[str] = None) -> None:
@@ -768,6 +783,7 @@ def _handle_complete(args: dict, **kw) -> str:
     _check(summary or result, "provide at least one of: summary (preferred), result")
     _require_dict_metadata(metadata)
     metadata = _stamp_worker_session_metadata(tid, metadata)
+    metadata = _stamp_worker_usage_metadata(tid, metadata)
     with _board(args.get("board")) as (kb, conn):
         # Goal-mode pre-completion judge gate (Issue #38367). Prevent workers from bypassing the auxiliary
         # judge by calling kanban_complete before acceptance criteria are met. Only enforce when a judge is

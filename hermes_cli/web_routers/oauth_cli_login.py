@@ -30,13 +30,13 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import HTTPException
 
+from agent.memory_provider import spawn_context_thread
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_oauth import _new_oauth_session, _oauth_sessions_lock, _start_poller
@@ -179,7 +179,7 @@ async def start(provider_id: str, profile: Optional[str], account: Optional[str]
     sid, sess = _new_oauth_session(provider_id, FLOW, profile=profile)
     with _oauth_sessions_lock:
         sess.update(fields, expires_at=time.time() + _EXPIRES_IN)
-    threading.Thread(target=_read_output, args=(sess,), daemon=True, name=f"cli-login-out-{sid[:6]}").start()
+    spawn_context_thread(_read_output, args=(sess,), name=f"cli-login-out-{sid[:6]}").start()
     _start_poller(_wait_for_exit, sid, prefix="cli-login")
     return {"session_id": sid, "flow": FLOW, "account": account, "expires_in": _EXPIRES_IN, "poll_interval": 1}
 
@@ -203,7 +203,7 @@ def refresh(sess: dict[str, Any]) -> None:
     if sess.get("callback_url") or record is None:
         return
     with contextlib.suppress(OSError):
-        line = record.read_text(encoding="utf-8").strip().splitlines()
+        line = record.read_text(encoding="utf-8-sig").strip().splitlines()
         if line and _URL.fullmatch(line[0].strip()):
             sess["callback_url"] = line[0].strip()
 
@@ -275,8 +275,8 @@ def _wait_for_exit(session_id: str) -> None:
             outcome = _finish(sess)
         else:
             outcome = {"status": "error", "error_message": _failure(sess, returncode)}
-    except Exception as exc:  # the thread has no caller; the app reads the session's status
-        _log.warning("cli sign-in for %s failed (session=%s): %s", sess["provider"], session_id, exc)
+    except Exception as exc:  # health: allow BLE001 -- the waiter thread has no caller; the app reads the error
+        _log.exception("cli sign-in for %s failed (session=%s)", sess["provider"], session_id)
         outcome = {"status": "error", "error_message": str(exc)}
     if outcome["status"] != "approved" and sess.get("_created"):
         shutil.rmtree(sess["_login_dir"], ignore_errors=True)

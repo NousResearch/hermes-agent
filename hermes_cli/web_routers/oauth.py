@@ -854,9 +854,9 @@ async def start_oauth_login(
     flow = await _begin_oauth_setup_metric(provider_id, profile)
     try:
         if catalog_entry["flow"] == "pkce":
-            body = await oauth_pkce.start(provider_id, profile)
+            started = await oauth_pkce.start(provider_id, profile)
         else:
-            body = await _start_device_code_flow(provider_id, profile=profile)
+            started = await _start_device_code_flow(provider_id, profile=profile)
     except Exception as e:
         await _end_oauth_setup_metric(flow, e)
         if isinstance(e, HTTPException):
@@ -864,8 +864,8 @@ async def start_oauth_login(
         _log.exception("oauth/start %s failed", provider_id)
         raise HTTPException(status_code=500, detail=str(e))
     if flow is not None:
-        await asyncio.to_thread(_track_oauth_setup, flow, body["session_id"])
-    return body
+        await asyncio.to_thread(_track_oauth_setup, flow, started["session_id"])
+    return started
 
 
 async def _begin_oauth_setup_metric(provider_id: str, profile: Optional[str]):

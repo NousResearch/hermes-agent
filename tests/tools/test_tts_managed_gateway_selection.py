@@ -40,6 +40,16 @@ def test_legacy_use_gateway_selection_synthesizes_through_the_managed_route(monk
     assert tts_tool.check_tts_requirements() is True
 
 
+def test_voice_config_relays_the_managed_gateway_through_the_host(monkeypatch, managed_route):
+    """The managed gateway answers no CORS preflight and its bearer rotates: the renderer must not call it."""
+    from speech.voice.client_config import resolve_client_voice_config
+
+    _write_config("tts:\n  provider: nous\n")
+    tts = resolve_client_voice_config()["tts"]
+    assert (tts["mode"], tts["available"]) == ("relay", True)
+    assert "api_key" not in tts
+
+
 def test_voice_config_reports_whether_the_agent_can_speak(monkeypatch):
     import importlib
 

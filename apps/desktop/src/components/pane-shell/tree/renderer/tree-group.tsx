@@ -1190,6 +1190,7 @@ export function TreeGroup({
               <ZoneMenu {...zoneMenu}>
                 <PaneTabStrip
                   className={cn('flex-1', tabsBelowControls && 'absolute inset-x-0 bottom-0')}
+                  data-workspace-tabs={(portal && !sidebarGroup) || undefined}
                   // data-zone-tabstrip: a drop over here STACKS (drag-session reads it).
                   data-zone-tabstrip={node.id}
                   dragReserve={headerDrag === 'strip' ? <HeaderDragReserve /> : undefined}

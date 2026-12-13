@@ -29,6 +29,7 @@ import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
 import type { ComposerAttachment } from '@/store/composer'
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import type { ConfirmRequest } from '@/store/confirm'
+import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
 import { captureSubmissionDestination } from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
@@ -38,7 +39,6 @@ import {
   isAdmittedFailedTurn,
   isFailedUserTurn,
   isSessionBusyError,
-  isSessionNotFoundError,
   isVisibleUserMessage,
   readImageForRemoteAttach,
   submitWithAgentNoteFallback,

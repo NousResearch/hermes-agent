@@ -14,8 +14,10 @@ import logging
 import os
 from pathlib import Path
 import queue
+import random
 import sys
 import threading
+import time
 from hermes_dir_acl import make_user_dir
 # The owner-wire-loss marker (t_fce58510). Leaf module: imports nothing, so the worker CLI, the
 # worker entrypoint and the exit-code computation can share one exception identity cheaply.
@@ -132,19 +134,72 @@ class _OwnerLink:
         return reply
 
 
+# How long a worker waits for its owner gateway to come back before declaring there is none
+# (t_62260c49). A planned restart (SIGTERM, systemd restart-after-stop) measured ~35-90 s on
+# host hermes on 2026-12-12 (drain timed out at +46 s; six board runs died in the gap at zero
+# patience). The budget must stay well under the kanban owner-silence watchdog (~185 s) and the
+# claim-lock lifetime (~900 s), so a wait only converts a crash into a stall and the dispatcher's
+# requeue semantics are untouched: a host that never comes back still dies with OwnerUnavailable
+# and is_owner_wire_loss keeps classifying the death as infrastructure.
+_OWNER_RECONNECT_PATIENCE_SECONDS = 90.0
+# Poll cadence while waiting: exponential 1 s -> 5 s, jittered 0.5x-1.5x. A dead control socket
+# refuses in milliseconds, so the cadence only bounds the dial storm as the owner boots.
+_OWNER_POLL_BASE_SECONDS = 1.0
+_OWNER_POLL_CAP_SECONDS = 5.0
+
+
 class WorkerRPC:
     """Bounded authenticated calls to an existing owner; never starts a daemon.
 
     No owner-loop synchronous self-RPC or SQLite fallback is permitted.
     One connection serves every call (serialized by ``lock``, correlated by id); it is
     discovered, identified and ticketed on connect exactly as each call once was.
+    ``sleep``/``monotonic`` are injectable so tests run the full patience budget on a
+    virtual clock (no real sleeps); production never passes them.
     """
-    def __init__(self, home):
+    def __init__(self, home, *, patience_seconds=_OWNER_RECONNECT_PATIENCE_SECONDS,
+                 sleep=time.sleep, monotonic=time.monotonic):
         self.home = Path(home).resolve()
+        self.patience_seconds = patience_seconds
+        self._sleep = sleep
+        self._monotonic = monotonic
         self.lock = threading.Lock()
         self.endpoint = None
         self.link = None
         self.request_id = 0
+
+    def _await_owner(self, discover):
+        """Resolve a connectable owner, waiting out a bounded gateway restart first.
+
+        Sets ``self.endpoint`` on a ``ready`` discovery; a ``draining`` owner is connectable
+        only on the endpoint this RPC already held. Raises ``OwnerUnavailable`` only after the
+        patience budget expires. The wait happens solely here, at connection establishment:
+        the outbox journal is never reordered and journaled writes are never dropped because
+        of it.
+        """
+        started = self._monotonic()
+        deadline = started + self.patience_seconds
+        polled_down = 0
+        while True:
+            discovery = discover(self.home, timeout=5)
+            if discovery.state == 'ready' and discovery.endpoint is not None:
+                self.endpoint = discovery.endpoint
+                break
+            if discovery.state == 'draining' and self.endpoint is not None:
+                # The draining owner can still take the result on the endpoint we already hold.
+                break
+            remaining = deadline - self._monotonic()
+            if remaining <= 0:
+                # Nothing to hand the result to and no draining owner that could still take it,
+                # after the full restart window of polling: this death is the host's, so it
+                # carries the marker the dispatcher forgives it for.
+                raise OwnerUnavailable('owner_unavailable')
+            interval = min(_OWNER_POLL_CAP_SECONDS, _OWNER_POLL_BASE_SECONDS * 2 ** min(polled_down, 3))
+            self._sleep(min(random.uniform(0.5, 1.5) * interval, remaining))
+            polled_down += 1
+        if polled_down:
+            logger.warning('owner connection waited %.0fs through a gateway restart; '
+                           'journaled writes replayed', self._monotonic() - started)
 
     def _connection(self):
         if self.link is not None:
@@ -157,13 +212,7 @@ class WorkerRPC:
         from websockets.sync.client import connect
         # A served secondary has no socket; its multiplexer's descriptor names it.
         from hermes_cli.gateway_runtime import discover_gateway_endpoint
-        discovery = discover_gateway_endpoint(self.home, timeout=5)
-        if discovery.state == 'ready' and discovery.endpoint is not None:
-            self.endpoint = discovery.endpoint
-        elif discovery.state != 'draining' or self.endpoint is None:
-            # Nothing to hand the result to and no draining owner that could still take it: this
-            # death is the host's, so it carries the marker the dispatcher forgives it for.
-            raise OwnerUnavailable('owner_unavailable')
+        self._await_owner(discover_gateway_endpoint)
         from hermes_cli.gateway_runtime import control_home_for
         endpoint = self.endpoint
         descriptor = query_identify(control_home_for(self.home, endpoint), timeout=5)

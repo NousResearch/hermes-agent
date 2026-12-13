@@ -1,0 +1,39 @@
+name: autobot-governor
+title: AutoBot Governor
+repo: https://github.com/1nc0gn30/hermes-autobot-governor
+sha: 55d75e712d0693a75daefcd8b5d1268e755679fc
+description: >-
+  Context-window-aware 5-axis Shannon focus governor, Schmitt-trigger hysteresis state
+  machine (CALM -> FOCUSED -> DRIFTING -> HANDOFF_READY), and secret-redacted handoff brief
+  generator with /autobot slash command (4 tools, 6 hooks, 1 skill; stdlib-only, offline).
+  Disclosure: local-only with zero network calls, subprocesses, or background services;
+  persists bounded session telemetry counters and transition history (capped at 1000 sessions
+  and 256 tool keys per session) in SQLite WAL at <HERMES_HOME>/plugin-data/autobot-governor/governor.db
+  (0600, symlink-refused); observes on_session_start, post_tool_call, post_api_request,
+  post_compaction, pre_llm_call, and on_session_end; auto_nudge is off by default and when
+  enabled injects at most 400 chars of focus/handoff guidance on pre_llm_call without ever
+  blocking turns; all persisted fields and handoff briefs pass through ctx.redact_text(force=True)
+  and home-path scrubbing.
+maintainer: 1nc0gn30
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/1nc0gn30/hermes-autobot-governor#readme
+version: "1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - autobot_governor_status
+    - autobot_handoff_brief
+    - autobot_focus_history
+    - autobot_governor_reset
+  provides_hooks:
+    - on_session_start
+    - post_tool_call
+    - post_api_request
+    - post_compaction
+    - pre_llm_call
+    - on_session_end
+  provides_middleware: []
+  requires_env: []

@@ -1109,11 +1109,76 @@ fn openai_response_value(id: &str, model: &str, output: &TurnOutput) -> Value {
     })
 }
 
+fn websocket_origin_allowed(headers: &HeaderMap, state: &RuntimeState) -> bool {
+    if state.bearer_token.is_some() {
+        return true;
+    }
+    let mut origins = headers.get_all(axum::http::header::ORIGIN).iter();
+    let Some(origin) = origins.next() else {
+        return true;
+    };
+    if origins.next().is_some() {
+        return false;
+    }
+    let mut hosts = headers.get_all(axum::http::header::HOST).iter();
+    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+        return false;
+    };
+    let (Ok(origin_str), Ok(host_str)) = (origin.to_str(), host.to_str()) else {
+        return false;
+    };
+    let Some((scheme, rest)) = origin_str.split_once("://") else {
+        return false;
+    };
+    let Some(default_port) = (match scheme {
+        "http" => Some(80),
+        "https" => Some(443),
+        _ => None,
+    }) else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@']) || host_str.contains('@') {
+        return false;
+    }
+    let (Ok(authority), Ok(host)) = (
+        rest.parse::<axum::http::uri::Authority>(),
+        host_str.parse::<axum::http::uri::Authority>(),
+    ) else {
+        return false;
+    };
+    if !authority.host().eq_ignore_ascii_case(host.host())
+        || authority.port_u16().unwrap_or(default_port) != host.port_u16().unwrap_or(default_port)
+    {
+        return false;
+    }
+    let bind_is_loopback = state.config.bind.eq_ignore_ascii_case("localhost")
+        || state
+            .config
+            .bind
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if bind_is_loopback {
+        let hostname = authority.host();
+        let unbracketed = hostname
+            .strip_prefix('[')
+            .and_then(|inner| inner.strip_suffix(']'))
+            .unwrap_or(hostname);
+        return hostname.eq_ignore_ascii_case("localhost")
+            || unbracketed
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+    }
+    true
+}
+
 async fn websocket_upgrade(
     State(state): State<Arc<RuntimeState>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
+    if !websocket_origin_allowed(&headers, &state) {
+        return error_response(StatusCode::FORBIDDEN, "Forbidden WebSocket origin");
+    }
     let authenticated = if let Some(expected) = state.bearer_token.as_ref() {
         if headers.contains_key(AUTHORIZATION) {
             if bearer_authorized(&headers, Some(expected)) {

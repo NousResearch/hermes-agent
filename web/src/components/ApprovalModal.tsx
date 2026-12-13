@@ -17,29 +17,75 @@ export function ApprovalModal({
 }: ApprovalModalProps): React.JSX.Element | null {
   const titleId = useId();
   const descId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const denyButtonRef = useRef<HTMLButtonElement | null>(null);
+  const onRespondRef = useRef(onRespond);
+  const submittingRef = useRef(submitting);
 
   useEffect(() => {
-    if (!request) {
+    onRespondRef.current = onRespond;
+    submittingRef.current = submitting;
+  }, [onRespond, submitting]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!request || !dialog) {
       return;
     }
+    const previousFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     denyButtonRef.current?.focus();
+    if (!dialog.contains(document.activeElement)) {
+      dialog.focus();
+    }
 
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        if (!submitting) {
-          onRespond(request.callId, "deny");
+        if (!submittingRef.current) {
+          onRespondRef.current(request.callId, "deny");
         }
+        return;
+      }
+      if (event.key !== "Tab") {
+        return;
+      }
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      if (!first || !last) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      if (
+        event.shiftKey &&
+        (document.activeElement === first || !dialog.contains(document.activeElement))
+      ) {
+        event.preventDefault();
+        last.focus();
+      } else if (
+        !event.shiftKey &&
+        (document.activeElement === last || !dialog.contains(document.activeElement))
+      ) {
+        event.preventDefault();
+        first.focus();
       }
     };
 
     window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("keydown", handleKeyDown, true);
+      if (previousFocus?.isConnected) {
+        previousFocus.focus();
+      }
     };
-  }, [onRespond, request, submitting]);
+  }, [request]);
 
   if (!request) {
     return null;
@@ -62,7 +108,11 @@ export function ApprovalModal({
         tabIndex={-1}
         type="button"
       />
-      <div className="relative z-10 w-full max-w-lg rounded-xl border border-line-strong bg-surface p-6 shadow-overlay">
+      <div
+        className="relative z-10 w-full max-w-lg rounded-xl border border-line-strong bg-surface p-6 shadow-overlay"
+        ref={dialogRef}
+        tabIndex={-1}
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-sev-high-bg text-sev-high-fg">

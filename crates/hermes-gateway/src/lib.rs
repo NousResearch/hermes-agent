@@ -1588,6 +1588,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn websocket_rejects_cross_origin_and_dns_rebinding_without_bearer() {
+        let fixture = fixture(None, None);
+        let (address, server) = spawn_router(fixture.router).await;
+
+        let same_origin = format!("http://{address}");
+        let mut client =
+            WsClient::connect_with_headers(address, "/ws", &[("Origin", same_origin.as_str())])
+                .await;
+        client
+            .send_text(&json!({ "jsonrpc": "2.0", "id": 1, "method": "health" }).to_string())
+            .await;
+        let response = ws_responses(&mut client, &[1]).await;
+        assert_eq!(response[0]["result"]["status"], "ok");
+        drop(client);
+
+        for (host, extra_headers) in [
+            (
+                address.to_string(),
+                "Origin: https://attacker.example\r\n".to_owned(),
+            ),
+            (
+                "attacker.example".to_owned(),
+                "Origin: http://attacker.example\r\n".to_owned(),
+            ),
+            (address.to_string(), "Origin: null\r\n".to_owned()),
+            (
+                address.to_string(),
+                format!("Origin: http://user@{address}\r\n"),
+            ),
+            (
+                format!("user@{address}"),
+                format!("Origin: http://{address}\r\n"),
+            ),
+            (
+                address.to_string(),
+                format!("Origin: http://{address}/\r\n"),
+            ),
+            (
+                address.to_string(),
+                format!("Origin: http://{address}/?x=1\r\n"),
+            ),
+            (
+                address.to_string(),
+                format!("Origin: http://{address}\r\nOrigin: https://attacker.example\r\n"),
+            ),
+        ] {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            let key =
+                base64::engine::general_purpose::STANDARD.encode(uuid::Uuid::new_v4().as_bytes());
+            let upgrade = format!(
+                "GET /ws HTTP/1.1\r\nHost: {host}\r\n{extra_headers}Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            );
+            stream.write_all(upgrade.as_bytes()).await.unwrap();
+            let mut head = [0_u8; 512];
+            let read = stream.read(&mut head).await.unwrap();
+            let head = String::from_utf8_lossy(&head[..read]);
+            assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+        }
+
+        // Valid IPv6 loopback Host + Origin matching port is accepted.
+        let ipv6_host = format!("[::1]:{}", address.port());
+        let mut ipv6_stream = TcpStream::connect(address).await.unwrap();
+        let key = base64::engine::general_purpose::STANDARD.encode(uuid::Uuid::new_v4().as_bytes());
+        let upgrade = format!(
+            "GET /ws HTTP/1.1\r\nHost: {ipv6_host}\r\nOrigin: http://{ipv6_host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        ipv6_stream.write_all(upgrade.as_bytes()).await.unwrap();
+        let mut head = [0_u8; 512];
+        let read = ipv6_stream.read(&mut head).await.unwrap();
+        let head = String::from_utf8_lossy(&head[..read]);
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn browser_ws_first_frame_auth_succeeds_and_rejects_unauthenticated_requests() {
         let agent = MockAgent::new("authed");
         let pairing = Arc::new(Mutex::new(PairingGate::new(b"ws-auth-pairing").unwrap()));

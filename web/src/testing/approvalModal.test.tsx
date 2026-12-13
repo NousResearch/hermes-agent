@@ -34,6 +34,37 @@ describe("ApprovalModal", () => {
     await expectNoA11yViolations(container);
   });
 
+  it("traps keyboard focus, avoids refocusing on parent updates, and restores trigger focus", () => {
+    const trigger = document.createElement("button");
+    trigger.textContent = "Open approval";
+    document.body.appendChild(trigger);
+    try {
+      trigger.focus();
+      const onRespond = vi.fn();
+      const { rerender } = render(
+        <ApprovalModal onRespond={onRespond} request={SAMPLE_APPROVAL} />,
+      );
+
+      const deny = screen.getByRole("button", { name: /Deny \(Esc\)/i });
+      const approveOnce = screen.getByRole("button", { name: /Approve Once/i });
+      expect(deny).toHaveFocus();
+
+      fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+      expect(approveOnce).toHaveFocus();
+
+      rerender(<ApprovalModal onRespond={vi.fn()} request={SAMPLE_APPROVAL} />);
+      expect(approveOnce).toHaveFocus();
+
+      fireEvent.keyDown(window, { key: "Tab" });
+      expect(deny).toHaveFocus();
+
+      rerender(<ApprovalModal onRespond={onRespond} request={null} />);
+      expect(trigger).toHaveFocus();
+    } finally {
+      trigger.remove();
+    }
+  });
+
   it("fails closed with Escape-to-Deny when Escape is pressed", () => {
     const onRespond = vi.fn();
     render(<ApprovalModal onRespond={onRespond} request={SAMPLE_APPROVAL} />);

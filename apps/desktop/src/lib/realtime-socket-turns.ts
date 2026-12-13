@@ -201,6 +201,12 @@ export class ResponseTurns {
     this.deferredKind = kind
   }
 
+  /** The request was replaced: its sentences still waiting for the slot are never said. */
+  dropRelayed(): void {
+    const kept = this.speechQueue.filter(entry => !entry.relayed)
+    this.speechQueue.splice(0, this.speechQueue.length, ...kept)
+  }
+
   dispose(): void {
     window.clearTimeout(this.ackTimer)
     window.clearTimeout(this.settleTimer)

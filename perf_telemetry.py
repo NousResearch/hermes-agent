@@ -263,6 +263,22 @@ def _rpc_status(resp: Any) -> str:
     return "error" if isinstance(resp, dict) and "error" in resp else "ok"
 
 
+def _err_code_of(resp: Any) -> int | None:
+    """The JSON-RPC contract code carried by an error response (None: no envelope code).
+
+    The code is the error-CLASS identity (session.resume answers 4007/4009/5035/4130/4132/
+    -32603 ...), and card t_af61cac4 proved an error burst is unattributable without it.
+    Strict int, bool excluded (Python ints include bool; bool is never a code): a string
+    code or a flat-string error leaves the record class-unnamed rather than inventing one.
+    Raw-log field only — the metrics label set stays the ADR-293 five.
+    """
+    if isinstance(resp, dict) and isinstance(resp.get("error"), dict):
+        code = resp["error"].get("code")
+        if isinstance(code, int) and not isinstance(code, bool):
+            return code
+    return None
+
+
 def _method_of(req: Any) -> str:
     if isinstance(req, dict):
         method = req.get("method")
@@ -275,10 +291,14 @@ def _method_of(req: Any) -> str:
 # ── completion helpers (one per hook; all no-op on a None stamp) ────────────
 
 
-def emit_error(*, proto: str, surface: str, op: str, conn: str,
-               ms: float | None = None, status: Any = "error") -> None:
-    """A malformed/pre-method failure (JSON-RPC parse error): kind=error, never kind=request."""
-    emit(proto=proto, surface=surface, op=op, conn=conn, kind="error", ms=ms, status=status)
+def emit_error(*, proto: str, surface: str, op: str, conn: str, ms: float | None = None,
+               status: Any = "error", err_code: int | None = None) -> None:
+    """A malformed/pre-method failure (JSON-RPC parse error): kind=error, never kind=request.
+
+    ``err_code`` names the class the same way the finish_* helpers do; None leaves it off.
+    """
+    emit(proto=proto, surface=surface, op=op, conn=conn, kind="error", ms=ms, status=status,
+         err_code=err_code)
 
 
 def finish_stdio(t0: float | None, req: Any, resp: Any) -> None:
@@ -292,7 +312,7 @@ def finish_stdio(t0: float | None, req: Any, resp: Any) -> None:
         return
     emit(proto="stdio", surface="tui_gateway.rpc", op=_method_of(req),
          conn=f"pid{os.getpid()}", ms=(time.monotonic() - t0) * 1000.0,
-         status=_rpc_status(resp))
+         status=_rpc_status(resp), err_code=_err_code_of(resp))
 
 
 def finish_ws(t0: float | None, req: Any, resp: Any, transport: Any) -> None:
@@ -312,7 +332,7 @@ def finish_ws(t0: float | None, req: Any, resp: Any, transport: Any) -> None:
     peers = _peers_of(transport)
     emit(proto=_proto_of(transport), surface="tui_gateway.rpc", op=_method_of(req),
          conn=_conn_of(transport), ms=(time.monotonic() - t0) * 1000.0,
-         status=_rpc_status(resp), peers=peers)
+         status=_rpc_status(resp), err_code=_err_code_of(resp), peers=peers)
 
 
 def finish_pool(t0_submit: float | None, method: str, transport: Any, resp: Any) -> None:
@@ -326,7 +346,7 @@ def finish_pool(t0_submit: float | None, method: str, transport: Any, resp: Any)
     peers = _peers_of(transport)
     emit(proto=_proto_of(transport), surface="tui_gateway.rpc", op=_method_of({"method": method}),
          conn=_conn_of(transport), ms=(time.monotonic() - t0_submit) * 1000.0,
-         status=_rpc_status(resp), peers=peers)
+         status=_rpc_status(resp), err_code=_err_code_of(resp), peers=peers)
 
 
 def finish_http(t0: float | None, *, surface: str, path: str, route: str | None,

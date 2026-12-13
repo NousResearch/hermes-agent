@@ -206,6 +206,77 @@ def test_failing_rpc_records_status_error(capture):
     assert "status=error" in capture.lines()[0]
 
 
+# ── error-class attribution (card t_af61cac4) ────────────────────────────────
+# The histogram answers HOW MANY resume refusals; only the raw record can answer WHICH
+# class. Every JSON-RPC error envelope that closes an exchange carries its contract code
+# (session.resume answers 4007/4009/5035/4130/4132/-32603 ...); without the code on the
+# line, an error burst during deploy churn is unattributable — the exact blind spot that
+# made the 2026-12-13 session.resume incident unresolvable from logs.
+
+def test_ws_error_record_names_the_contract_code(capture):
+    # A fast-but-refused session.resume must name its class: the JSON-RPC code rides the
+    # raw record (raw-log only — the metrics label set is fixed by ADR-293 Decision 7).
+    perf_telemetry.finish_ws(0.0, {"id": 1, "method": "session.resume"},
+                             {"error": {"code": 4007, "message": "session not found"}},
+                             _Transport())
+    line = capture.lines()[0]
+    assert "status=error" in line and "err_code=4007" in line, line
+
+
+def test_pool_error_record_names_the_contract_code(capture):
+    # The pool lane closes at the response write; a retirement refusal (5035) must be
+    # class-named there exactly as on the inline lane.
+    perf_telemetry.finish_pool(perf_telemetry.now(), "session.resume", _Transport(),
+                               {"error": {"code": 5035, "message": "backend is retiring"}})
+    line = capture.lines()[0]
+    assert "status=error" in line and "err_code=5035" in line, line
+
+
+def test_stdio_error_record_names_the_contract_code(capture):
+    perf_telemetry.finish_stdio(perf_telemetry.now(), {"id": 3, "method": "session.resume"},
+                                {"error": {"code": 4130, "message": "transcript too large"}})
+    line = capture.lines()[0]
+    assert "status=error" in line and "err_code=4130" in line, line
+
+
+def test_parse_error_record_names_the_contract_code(capture):
+    # emit_error answers a malformed frame before any method is known; the JSON-RPC parse
+    # code (-32700) is the whole class identity there.
+    perf_telemetry.emit_error(proto="stdio", surface="tui_gateway.rpc", op="<parse-error>",
+                              conn="pid1", ms=None, err_code=-32700)
+    line = capture.lines()[0]
+    assert "kind=error" in line and "err_code=-32700" in line, line
+
+
+def test_error_code_never_invents_one_and_never_rides_ok_records(capture):
+    # Malformed envelopes stay class-unnamed rather than carrying a bogus code (str/int
+    # confusion, a flat string); ok records must never grow the field.
+    perf_telemetry.finish_ws(0.0, {"id": 1, "method": "x"},
+                             {"error": {"message": "no code"}}, _Transport())
+    perf_telemetry.finish_ws(0.0, {"id": 2, "method": "x"},
+                             {"error": {"code": "4007"}}, _Transport())
+    perf_telemetry.finish_ws(0.0, {"id": 3, "method": "x"}, {"error": "flat string"}, _Transport())
+    perf_telemetry.finish_ws(0.0, {"id": 4, "method": "x"}, {"result": {}}, _Transport())
+    lines = capture.lines()
+    assert len(lines) == 4, lines
+    assert all("err_code=" not in ln for ln in lines), lines
+
+
+def test_error_code_stays_off_the_always_on_metrics_half(capture, monkeypatch):
+    # ADR-293 pins the metric labels to proto/surface/op/status_class/proc: the code must
+    # ride the RAW line only. Pin the exact kwargs observe() may receive — an err_code
+    # sneaking into the always-on half would grow the label set and break the contract.
+    seen = []
+    monkeypatch.setattr(perf_telemetry.perf_metrics, "observe",
+                        lambda **kw: seen.append(kw))
+    perf_telemetry.finish_ws(perf_telemetry.now(), {"id": 1, "method": "session.resume"},
+                             {"error": {"code": 4007, "message": "session not found"}},
+                             _Transport())
+    assert seen and "err_code" not in seen[0], seen
+    assert set(seen[0]) <= {"kind", "proto", "surface", "op", "ms", "status",
+                            "ttfb_ms", "frames"}, seen
+
+
 # ── (d) late pool replies close at the response WRITE with nonzero ms ────────
 
 

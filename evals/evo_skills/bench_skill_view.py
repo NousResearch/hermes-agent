@@ -81,11 +81,7 @@ def worker(home: str, op: str, name: str, reps: int) -> None:
         times.append(time.perf_counter_ns() - t)
         digests.add(hashlib.sha256(str(out).encode()).hexdigest())
     digests.add(hashlib.sha256(str(first).encode()).hexdigest())
-    ok = None
-    try:
-        ok = json.loads(first).get("success")
-    except Exception:
-        pass
+    ok = json.loads(first).get("success")
     print(json.dumps({"times_ns": times, "digests": sorted(digests), "success": ok,
                       "module": st.__file__}))
 
@@ -97,7 +93,7 @@ def run_arm(tree: str, home: str, op: str, name: str, reps: int, core) -> dict:
         cmd = ["taskset", "-c", str(core)] + cmd
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([tree] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p])
-    r = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, timeout=600)
+    r = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, timeout=600, check=False)
     if r.returncode != 0:
         raise SystemExit(f"worker failed ({tree}, {op}, {name}):\n{r.stderr[-2000:]}")
     return json.loads(r.stdout.strip().splitlines()[-1])
@@ -140,7 +136,7 @@ def ab(args) -> None:
            "all_parity": all(r["parity"] for r in records),
            "geomean_speedup": statistics.geometric_mean(allsp), "summary": summary,
            "records": records}
-    Path(args.out).write_text(json.dumps(out, indent=1))
+    Path(args.out).write_text(json.dumps(out, indent=1), encoding="utf-8")
     print(json.dumps({k: v for k, v in out.items() if k != "records"}, indent=1))
 
 

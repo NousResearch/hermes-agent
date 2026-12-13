@@ -601,6 +601,12 @@ def effort_fields(config, tier, model, provider, base_url, api_mode=None):
     return {'reasoning_effort': effort, 'reasoning_effort_wire': wire, 'service_tier': tier, 'fast': fast}
 
 
+def _optional_agent(authority, ref):
+    has_agent_lookup = (getattr(authority.runner, '_resident_agent_for', None) is not None
+                        or getattr(authority.runner, '_cached_agent_for', None) is not None)
+    return authority.agent(ref) if has_agent_lookup else None
+
+
 def service_tier_fast(authority, ref, tier: str) -> bool:
     """Whether ``tier`` activates fast mode on ``ref``'s effective route."""
     from agent.fast_mode import STATIC_TIERS
@@ -608,16 +614,14 @@ def service_tier_fast(authority, ref, tier: str) -> bool:
         return False
     from gateway.session_policy import policy_for_source
     live = authority.sessions[ref.session_id]
-    has_agent_lookup = (getattr(authority.runner, '_resident_agent_for', None) is not None
-                        or getattr(authority.runner, '_cached_agent_for', None) is not None)
-    agent = authority.agent(ref) if has_agent_lookup else None
+    agent = _optional_agent(authority, ref)
     policy = policy_for_source(authority.runner, live.source)
     return bool(_resolve_session_effort_fields(authority, live, agent, policy, tier_override=tier).get('fast'))
 
 
 def local_session_info(authority, ref):
     live = authority.sessions[ref.session_id]
-    agent = authority.agent(ref)
+    agent = _optional_agent(authority, ref)
     from gateway.session_authorities import served_profile_name
     from gateway.session_policy import policy_for_source
     policy = policy_for_source(authority.runner, live.source)

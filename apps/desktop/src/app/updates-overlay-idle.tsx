@@ -349,6 +349,7 @@ export function UpdatesOverlayIdleView({
           renderHeading={heading => (
             <DialogTitle className="text-lg font-semibold tracking-tight">{heading}</DialogTitle>
           )}
+          target={target}
           version={version}
         />
         <div className="flex flex-col items-center gap-2 text-center">
@@ -375,6 +376,7 @@ export function UpdatesOverlayIdleView({
           renderHeading={heading => (
             <DialogTitle className="text-lg font-semibold tracking-tight">{heading}</DialogTitle>
           )}
+          target={target}
           version={version}
         />
         <UpdateStatusCard target={target} version={version} />

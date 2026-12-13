@@ -191,10 +191,7 @@ function FixtureWindowControls() {
   }
 
   return (
-    <WindowControls
-      isFullscreen={Boolean(connection.isFullscreen)}
-      isMaximized={Boolean(connection.isMaximized)}
-    />
+    <WindowControls isFullscreen={Boolean(connection.isFullscreen)} isMaximized={Boolean(connection.isMaximized)} />
   )
 }
 

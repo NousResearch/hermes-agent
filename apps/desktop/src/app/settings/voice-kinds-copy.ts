@@ -12,7 +12,8 @@ const en = {
   chatOption: 'Voice Chat (not live)',
   callLive: (engine: string) => `The call button starts live voice with ${engine}.`,
   callChat: 'The call button starts Voice Chat (not live).',
-  callNotReady: (engine: string) => `The call button is set to ${engine}, which is not ready yet, so calls use Voice Chat.`,
+  callNotReady: (engine: string) =>
+    `The call button is set to ${engine}, which is not ready yet, so calls use Voice Chat.`,
   howToLive:
     'No live voice is set up yet. To make calls live, get one of the engines below ready. Your Nous subscription covers Voice Chat, not live voice.',
   ready: 'Ready',
@@ -33,7 +34,8 @@ const copy = {
     chatOption: 'Voice Chat (pas en direct)',
     callLive: engine => `Le bouton d’appel lance la voix en direct avec ${engine}.`,
     callChat: 'Le bouton d’appel lance Voice Chat (pas en direct).',
-    callNotReady: engine => `Le bouton d’appel est réglé sur ${engine}, qui n’est pas encore prêt : les appels utilisent donc Voice Chat.`,
+    callNotReady: engine =>
+      `Le bouton d’appel est réglé sur ${engine}, qui n’est pas encore prêt : les appels utilisent donc Voice Chat.`,
     howToLive:
       'Aucune voix en direct n’est encore configurée. Pour des appels en direct, préparez l’un des moteurs ci-dessous. Votre abonnement Nous couvre Voice Chat, pas la voix en direct.',
     ready: 'Prêt',
@@ -49,7 +51,8 @@ const copy = {
     chatOption: 'Voice Chat (nicht live)',
     callLive: engine => `Der Anruf-Button startet die Live-Stimme mit ${engine}.`,
     callChat: 'Der Anruf-Button startet Voice Chat (nicht live).',
-    callNotReady: engine => `Der Anruf-Button ist auf ${engine} gestellt, das noch nicht bereit ist, daher nutzen Anrufe Voice Chat.`,
+    callNotReady: engine =>
+      `Der Anruf-Button ist auf ${engine} gestellt, das noch nicht bereit ist, daher nutzen Anrufe Voice Chat.`,
     howToLive:
       'Noch keine Live-Stimme eingerichtet. Für Live-Anrufe mach eine der Engines unten bereit. Dein Nous-Abo deckt Voice Chat ab, nicht die Live-Stimme.',
     ready: 'Bereit',
@@ -65,7 +68,8 @@ const copy = {
     chatOption: 'Voice Chat (no en vivo)',
     callLive: engine => `El botón de llamada inicia la voz en vivo con ${engine}.`,
     callChat: 'El botón de llamada inicia Voice Chat (no en vivo).',
-    callNotReady: engine => `El botón de llamada está configurado en ${engine}, que aún no está listo, así que las llamadas usan Voice Chat.`,
+    callNotReady: engine =>
+      `El botón de llamada está configurado en ${engine}, que aún no está listo, así que las llamadas usan Voice Chat.`,
     howToLive:
       'Aún no hay ninguna voz en vivo configurada. Para llamadas en vivo, prepara uno de los motores de abajo. Tu suscripción de Nous cubre Voice Chat, no la voz en vivo.',
     ready: 'Listo',
@@ -81,7 +85,8 @@ const copy = {
     chatOption: 'Voice Chat（ライブではない）',
     callLive: engine => `通話ボタンは ${engine} のライブ音声を開始します。`,
     callChat: '通話ボタンは Voice Chat（ライブではない）を開始します。',
-    callNotReady: engine => `通話ボタンは ${engine} に設定されていますが、まだ準備ができていないため、通話は Voice Chat を使います。`,
+    callNotReady: engine =>
+      `通話ボタンは ${engine} に設定されていますが、まだ準備ができていないため、通話は Voice Chat を使います。`,
     howToLive:
       'ライブ音声はまだ設定されていません。ライブ通話にするには、下のエンジンのどれかを準備してください。Nous のサブスクリプションは Voice Chat に対応し、ライブ音声には対応していません。',
     ready: '準備完了',
@@ -129,7 +134,8 @@ const copy = {
     chatOption: 'Voice Chat (не в реальном времени)',
     callLive: engine => `Кнопка звонка запускает живой голос с ${engine}.`,
     callChat: 'Кнопка звонка запускает Voice Chat (не в реальном времени).',
-    callNotReady: engine => `Кнопка звонка настроена на ${engine}, но он ещё не готов, поэтому звонки используют Voice Chat.`,
+    callNotReady: engine =>
+      `Кнопка звонка настроена на ${engine}, но он ещё не готов, поэтому звонки используют Voice Chat.`,
     howToLive:
       'Живой голос пока не настроен. Чтобы звонки шли вживую, подготовьте один из движков ниже. Подписка Nous включает Voice Chat, но не живой голос.',
     ready: 'Готово',

@@ -35,7 +35,9 @@ const listedTargets = (rows: unknown): Map<string, string> | null =>
   Array.isArray(rows)
     ? new Map(
         rows
-          .filter((row): row is ListedConnectionTarget => typeof row?.id === 'string' && typeof row?.target === 'string')
+          .filter(
+            (row): row is ListedConnectionTarget => typeof row?.id === 'string' && typeof row?.target === 'string'
+          )
           .map(row => [row.id, row.target])
       )
     : null
@@ -57,7 +59,9 @@ export function updateAllSelection<T extends ConnectionTargetFields & { id: stri
   const options = (payload ?? {}) as { excludeIds?: unknown; onlyTargets?: unknown }
   const excluded = idSet(options.excludeIds)
   const listed = listedTargets(options.onlyTargets)
-  const reached = connections.filter(connection => !excluded?.has(connection.id) && (!listed || listed.has(connection.id)))
+  const reached = connections.filter(
+    connection => !excluded?.has(connection.id) && (!listed || listed.has(connection.id))
+  )
   const moved = (connection: T) => listed !== null && listed.get(connection.id) !== connectionTargetKey(connection)
 
   return { changed: reached.filter(moved), run: reached.filter(connection => !moved(connection)) }

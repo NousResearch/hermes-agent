@@ -39,22 +39,25 @@ def offline_catalog_install(tmp_path, monkeypatch):
     return plugin, row, installed_at
 
 
-@pytest.mark.parametrize("tree_is_newer", [False, True])
+@pytest.mark.parametrize("tree_is_newer,git_checkout", [(False, True), (True, True), (True, False)])
 def test_a_stale_shipped_catalog_never_offers_or_applies_a_downgrade(offline_catalog_install, monkeypatch,
-                                                                     tree_is_newer):
+                                                                     tree_is_newer, git_checkout):
     from hermes_cli import plugins_cmd, plugins_cmd_catalog
     from hermes_cli.plugins_updates import check_provenanced
 
     plugin, row, installed_at = offline_catalog_install
     # A checkout whose catalog changed after the install (the `hermes update` that bumped the pin) is
-    # newer than the install; one frozen before it is not.
-    monkeypatch.setattr(catalog, "in_tree_catalog_time", lambda: installed_at + (100 if tree_is_newer else -100))
+    # newer than the install; one frozen before it is not. A release/pip copy has no catalog date at
+    # all: fresh file mtimes (a reinstall, an env rebuild) say only when it was unpacked.
+    tree_time = installed_at + (100 if tree_is_newer else -100)
+    monkeypatch.setattr(catalog, "in_tree_catalog_time", lambda: tree_time if git_checkout else None)
+    monkeypatch.setattr(catalog, "_catalog_worktree_mtime", lambda: tree_time)
     clones = []
     monkeypatch.setattr(plugins_cmd, "_clone_plugin_repo", lambda *a, **k: clones.append(a))
 
     result = check_provenanced(Provenance("demo", ProvenanceClass.GIT, plugin, row),
                                fetch=lambda _u: "", ls_remote=lambda _s: "")
-    if tree_is_newer:
+    if tree_is_newer and git_checkout:
         assert result.update_available is True and result.latest == OLDER_PIN
         return
     assert result.update_available is None
@@ -124,6 +127,24 @@ def test_the_user_is_told_once_what_was_updated_and_what_needs_review(tmp_path, 
     # The same pending review is not repeated every day; a newer target is news again.
     assert tick([_Row("needs-deps", "3" * 40, "4" * 40)]) == []
     assert len(tick([_Row("needs-deps", "3" * 40, "5" * 40)])) == 1
+    # A notice that could not be queued (unwritable home, lock timeout) is not counted as told.
+    from hermes_cli.left_core_migration import notices
+    real_queue = notices._queue_notice
+    monkeypatch.setattr(notices, "_queue_notice", lambda *_a: False)
+    assert tick([_Row("needs-deps", "3" * 40, "6" * 40)]) == []
+    monkeypatch.setattr(notices, "_queue_notice", real_queue)
+    assert len(tick([_Row("needs-deps", "3" * 40, "6" * 40)])) == 1
+
+
+def test_an_unreadable_config_never_overrides_an_opt_out(tmp_path, monkeypatch):
+    """Auto-apply is on when unset, but a config.yaml that cannot be parsed may hold the user's opt-out:
+    its stand-in defaults must not switch unattended updates back on."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config = tmp_path / "config.yaml"
+    config.write_text("plugins:\n  auto_apply: false\nmodel: [unclosed\n", encoding="utf-8")
+    assert cad.auto_apply_enabled() is False
+    config.write_text("model: {}\n", encoding="utf-8")
+    assert cad.auto_apply_enabled() is True
 
 
 def test_a_gateway_whose_checkout_moved_waits_for_its_restart(tmp_path, monkeypatch):

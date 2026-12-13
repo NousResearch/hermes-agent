@@ -105,7 +105,12 @@ def apply_unattended(name: str) -> bool:
     if not update_one(name, target, pc._console(), interactive=False, unattended=True):
         return False
     # The tick runs in the gateway: reload the plugin here, or the gateway keeps serving the old
-    # version and a lazily imported file of the new one mixes in (#153300).
+    # version and a lazily imported file of the new one mixes in (#153300). Unless the checkout moved
+    # under this gateway while the update ran (`hermes update --no-gateway-restart`): new plugin code
+    # must not load into the pre-update process; the restart that update owes loads it (#168534).
+    from gateway.code_skew import detect_code_skew
+    if detect_code_skew() is not None:
+        return True
     from hermes_cli.plugins_activation import load_and_go_live
     load_and_go_live(target.name)
     return True

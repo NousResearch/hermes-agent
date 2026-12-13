@@ -1369,6 +1369,11 @@
   line-height: 1.35;
 }
 
+/* Why the wake word could not turn on — the switch has already flipped back. */
+:root[data-shell='portal'] .portal-composer-voice-hint[data-tone='error'] {
+  color: var(--portal-status-error);
+}
+
 /* ── Live transcript (HADESK-621) ─────────────────────────────────────────── */
 /* The streamed words sit directly above the strip in the editor's own type, so the draft the
    editor keeps above them reads as one paragraph of crisp ink followed by muted speech. The pane

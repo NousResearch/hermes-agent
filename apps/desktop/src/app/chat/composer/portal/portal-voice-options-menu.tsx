@@ -52,6 +52,9 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
   // On means the ear really listens. A wake word config has on but that could not arm (mic
   // refused, engine unavailable) reads off and says why, as the classic ear does.
   const wakeOn = wake.listening
+  // A click flips the switch at once (green while it arms); a failed arm flips it back and the
+  // reason shows beside it. Pending always moves away from the state it started in.
+  const wakeShownOn = wake.pending ? !wakeOn : wakeOn
   const unheard = useWakeUnheardNotice()
   const wakeProblem = unheard || wakeWordProblem(wake)
 
@@ -79,9 +82,11 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
       </Tip>
       <DropdownMenuContent align="end" className="min-w-56">
         <DropdownMenuItem
-          aria-checked={wakeOn}
+          aria-checked={wakeShownOn}
           className={cn(dropdownMenuRow, 'portal-composer-voice-row')}
-          disabled={disabled || wake.pending}
+          // Not disabled while it arms: a greyed row read as broken. toggleWakeWord ignores
+          // clicks until the pending one settles.
+          disabled={disabled}
           onSelect={event => {
             event.preventDefault()
             const next = !wakeOn
@@ -110,7 +115,9 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
           <span aria-hidden className="sw portal-composer-switch" />
           <span className="min-w-0 flex-1">
             <span className="block">{c.wakeWordLabel}</span>
-            <span className="portal-composer-voice-hint">{wakeProblem || c.wakeWordHint(titleCasePhrase(phrase))}</span>
+            <span className="portal-composer-voice-hint" data-tone={wakeProblem ? 'error' : undefined}>
+              {wakeProblem || c.wakeWordHint(titleCasePhrase(phrase))}
+            </span>
           </span>
         </DropdownMenuItem>
         <DropdownMenuItem

@@ -134,7 +134,7 @@ export function FlowPanel({
     const c = t.onboarding.cliSignIn
 
     return (
-      <Step title={t.onboarding.signInWith(title)}>
+      <Step title={flow.account === 'new' ? c.accountAddedTitle : c.signedInAgainTitle}>
         <p className="text-sm text-muted-foreground" data-slot="cli-sign-in-done">
           {flow.account === 'new' ? c.accountAdded(title) : c.signedInAgain(title)}
         </p>

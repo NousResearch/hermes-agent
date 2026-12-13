@@ -103,14 +103,18 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
     intro: 'Ihr Browser öffnet die Anmeldeseite. Bestätigen Sie dort, den Rest erledigt Hermes.',
     runYourself: 'Lieber im Terminal? Befehl selbst ausführen',
     starting: 'Anmeldeseite wird geöffnet…',
-    opened: 'Die Anmeldeseite ist in Ihrem Browser geöffnet. Bestätigen Sie dort, dann geht es von selbst weiter. Zeigt die Seite stattdessen einen Code, fügen Sie ihn unten ein.',
+    opened:
+      'Die Anmeldeseite ist in Ihrem Browser geöffnet. Bestätigen Sie dort, dann geht es von selbst weiter. Zeigt die Seite stattdessen einen Code, fügen Sie ihn unten ein.',
     startButton: 'Anmeldeseite öffnen',
     rowSubtitle: 'Anmeldung im Browser',
     codeLabel: 'Code von der Anmeldeseite',
     codePlaceholder: 'Code einfügen',
     reopen: 'Anmeldeseite erneut öffnen',
     waiting: 'Warte auf den Abschluss im Browser…',
-    accountAdded: provider => `Weiteres ${provider}-Konto hinzugefügt. Hermes wechselt zum nächsten Konto, wenn eines sein Planlimit erreicht.`,
+    accountAddedTitle: 'Konto hinzugefügt',
+    signedInAgainTitle: 'Angemeldet',
+    accountAdded: provider =>
+      `Weiteres ${provider}-Konto hinzugefügt. Hermes wechselt zum nächsten Konto, wenn eines sein Planlimit erreicht.`,
     signedInAgain: provider => `${provider}-Konto erneut angemeldet.`,
     accountsTitle: 'Konten',
     accountsIntro: 'Hermes nutzt jeweils ein Konto und wechselt zum nächsten, wenn es sein Planlimit erreicht.',
@@ -121,6 +125,7 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
     stateRateLimited: time => `Planlimit erreicht · wieder ab ${time}`,
     signInAgain: 'Erneut anmelden',
     remove: label => `${label} entfernen`,
-    removeDetail: 'Hermes verwendet dieses Konto nicht mehr. Ein von Hermes dafür angelegter Anmeldeordner wird gelöscht; das Konto selbst bleibt unverändert.'
+    removeDetail:
+      'Hermes verwendet dieses Konto nicht mehr und vergisst seine Anmeldung auf diesem Computer. Das Konto selbst bleibt unverändert.'
   }
 }

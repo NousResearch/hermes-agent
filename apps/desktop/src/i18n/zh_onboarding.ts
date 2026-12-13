@@ -86,6 +86,8 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
     codePlaceholder: '粘贴代码',
     reopen: '重新打开登录页面',
     waiting: '正在等待你在浏览器中完成…',
+    accountAddedTitle: '已添加账户',
+    signedInAgainTitle: '已登录',
     accountAdded: provider => `已添加另一个 ${provider} 账号。某个账号达到套餐上限时，Hermes 会切换到下一个。`,
     signedInAgain: provider => `${provider} 账号已重新登录。`,
     accountsTitle: '账号',
@@ -97,6 +99,6 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
     stateRateLimited: time => `已达套餐上限 · ${time} 恢复`,
     signInAgain: '重新登录',
     remove: label => `移除 ${label}`,
-    removeDetail: 'Hermes 将不再使用此账号。Hermes 为它创建的登录文件夹会被删除；账号本身不受影响。'
+    removeDetail: 'Hermes 将停止使用此账户，并删除它在这台电脑上的登录信息。账户本身不受影响。'
   }
 }

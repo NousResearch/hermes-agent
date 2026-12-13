@@ -539,7 +539,7 @@ class GatewayPluginInjectionMixin:
             logger.warning("Plugin durable injection refused: plugin=%s no accepting session authority serves its "
                            "profile home %s", plugin_id, plugin_home)
             return False
-        entry = await self.async_session_store.lookup_by_session_key(session_key)
+        entry = await self.async_session_store.lookup_by_session_key(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         target = self._durable_injection_target(entry, session_key, plugin_home=plugin_home, plugin_id=plugin_id)
         if target is None:
             return False
@@ -593,14 +593,14 @@ class GatewayPluginInjectionMixin:
         if entry is None or entry.origin is None:
             return None
         from gateway.session_identity import replace_source
-        source = replace_source(self._restored_source(entry))
+        source = replace_source(self._restored_source(entry))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if source.platform == Platform.LOCAL:
             live = self._plugin_local_session(source, session_key, plugin_home=plugin_home, plugin_id=plugin_id)
-            return None if live is None else (live.source, self._adapter_for_source(live.source))
+            return None if live is None else (live.source, self._adapter_for_source(live.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if not (self._plugin_messaging_session_owned(session_key, plugin_home=plugin_home, plugin_id=plugin_id)
                 and self._plugin_injection_authorized(source, plugin_id=plugin_id, target=f"session={session_key}")):
             return None
-        adapter = self._delivery_adapter_for(source)
+        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return None if adapter is None else (source, adapter)
 
 

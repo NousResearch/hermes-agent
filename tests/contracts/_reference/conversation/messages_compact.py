@@ -19,7 +19,7 @@ from persistence.conversation.messages import (
     Watermark,
 )
 from persistence.core.identity import JsonValue, MessageId, SessionId
-from gateway.message_timestamps import strip_leading_message_timestamps
+from agent.message_timestamps import strip_leading_message_timestamps
 
 from . import _turn_policy as policy
 from .._lease_fence import verify_lease, verify_turn_lease

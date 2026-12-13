@@ -1,13 +1,14 @@
 // The persisted half of "Execution on this computer": each agent's setting
-// (keyed by userDeviceAgentKey; an agent with none is on, Ask every time) and
-// this install's stable device id. One small JSON file in userData; a missing
-// or malformed file reads as a fresh install. The machine-wide `mode` an older
-// build saved is not read: the setting is per agent now and on by default.
+// (keyed by userDeviceAgentKey; an agent with none is On) and this install's
+// stable device id. One small JSON file in userData; a missing or malformed
+// file reads as a fresh install. The machine-wide `mode` an older build saved
+// is not read: the setting is per agent now and on by default. An older
+// build's per-agent Ask every time / Always allow both read as On.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { DEFAULT_USER_DEVICE_MODE, isUserDeviceMode, type UserDeviceMode } from '../../../shared/src/user-device'
+import { DEFAULT_USER_DEVICE_MODE, savedUserDeviceMode, type UserDeviceMode } from '../../../shared/src/user-device'
 
 export interface UserDeviceSettings {
   agents: Record<string, UserDeviceMode>
@@ -43,9 +44,11 @@ function readAgents(raw: unknown): Record<string, UserDeviceMode> {
   }
 
   return Object.fromEntries(
-    Object.entries(raw).filter(
-      ([key, mode]) => isAgentKey(key) && isUserDeviceMode(mode) && mode !== DEFAULT_USER_DEVICE_MODE
-    )
+    Object.entries(raw).flatMap(([key, value]) => {
+      const mode = savedUserDeviceMode(value)
+
+      return isAgentKey(key) && mode && mode !== DEFAULT_USER_DEVICE_MODE ? [[key, mode]] : []
+    })
   )
 }
 

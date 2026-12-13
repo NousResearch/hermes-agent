@@ -11,8 +11,14 @@ import { Loader2, RefreshCw } from '@/lib/icons'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { type MachineState, useMachineState } from '@/store/machine-status'
-import { $machineVersions, isCloudMachineRow, refreshMachineVersions } from '@/store/machine-versions'
-import { checkBackendUpdates, checkUpdates, openUpdateOverlayFor, startActiveUpdate } from '@/store/updates'
+import { $machineVersions, isCloudMachineRow, machineVersionFrom, refreshMachineVersions } from '@/store/machine-versions'
+import {
+  $backendUpdateStatus,
+  checkBackendUpdates,
+  checkUpdates,
+  openUpdateOverlayFor,
+  startActiveUpdate
+} from '@/store/updates'
 
 import {
   MachineUpdateAction,
@@ -83,7 +89,14 @@ function MachineVersionRow({ connection, liveBackend, thisWindow }: MachineVersi
   const copy = useMachineVersionCopy()
   const pages = useSettingsPagesCopy()
   const status = useI18n().t.shell.gatewayMenu
-  const version = useStore($machineVersions)[connection.id]
+  // The window's own remote machine reads its whole row (version, status, badge) from the live
+  // check its Update button follows, so a channel switch can't leave the two disagreeing.
+  const backendStatus = useStore($backendUpdateStatus)
+  const saved = useStore($machineVersions)[connection.id]
+  const version =
+    liveBackend && backendStatus?.supported
+      ? machineVersionFrom(backendStatus, isCloudMachineRow(connection))
+      : saved
   const reach = STATUS_KEY[useMachineState(connection.id)]
   const current =
     version?.state === 'known' && version.checked && !version.behind && !version.cloud ? copy.upToDate : null

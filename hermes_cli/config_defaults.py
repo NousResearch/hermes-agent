@@ -1826,6 +1826,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # promotes dependency-satisfied todos to ready, and fires `hermes -p <assignee> chat -q ...` per
     # claimable task. Run ONE dispatcher per profile; two on the same kanban.db race for claims.
     "kanban": {
+        # Short labels for shared write roots: `repos/RomAudit: C:\Users\me\repos\RomAudit`,
+        # `vault: C:\Users\me\wiki`. A card's `write_scope` (kanban create --scope) may name the
+        # label or the path and both resolve to the same scope; any path INSIDE a registered root
+        # resolves to that root, which is also the only way a non-git shared root gets an identity.
+        # Dispatch admits one live card per write scope, so two cards that share a working tree
+        # never run beside each other's half-finished edits. Empty = only declared paths and `dir`
+        # workspaces are scopes (derived from their git toplevel).
+        "write_scopes": {},
         # Auto-subscribe the originating gateway/TUI session to completion + block events when
         # kanban_create is called from a session with a persistent delivery channel. Disable for
         # profiles that prefer explicit kanban_notify-subscribe calls per task.

@@ -96,6 +96,11 @@ class DispatchResult:
     """``(task_id, assignee, current_running_count)`` deferred because the
     assignee is at ``kanban.max_in_progress_per_profile``. Picked up on a later
     tick; separate bucket so dashboards show "profile busy" vs "stuck"."""
+    skipped_scope_wait: list[tuple[str, str, str]] = field(default_factory=list)
+    """``(task_id, scope_display, holder_task_id)`` deferred because another
+    card holds the write scope the two of them share. The card stays ``ready``
+    with a ``scope_wait`` event naming the holder; it starts on the next tick
+    after the holder's run ends or its lease expires."""
     crashed: list[str] = field(default_factory=list)
     """Task ids reclaimed because their worker PID disappeared."""
     auto_blocked: list[str] = field(default_factory=list)
@@ -140,6 +145,8 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
             counts[reason] = counts.get(reason, 0) + 1
         if res.rate_limited:
             counts["rate_limited"] = counts.get("rate_limited", 0) + len(res.rate_limited)
+        if res.skipped_scope_wait:
+            counts["scope_wait"] = counts.get("scope_wait", 0) + len(res.skipped_scope_wait)
         if res.skipped_locked:
             counts["skipped_locked"] = counts.get("skipped_locked", 0) + 1
         if res.memory_pressure:
@@ -1940,6 +1947,22 @@ def _dispatch_lane_task(
         if not dry_run:
             with _kb.write_txn(conn):
                 _kb._append_event(conn, task_id, "respawn_guarded", {"reason": guard_reason})
+        return False
+
+    # One live card per write scope. The worker's own claim then re-checks this
+    # atomically (``claim_task``/``claim_review_task``); this read-only probe is
+    # what lets the tick SAY why the card is waiting instead of silently
+    # leaving it in ``ready``. The card is not failed or capped — it is queued
+    # behind a live lease on the same scope, and it starts on the first tick
+    # after the holder's run ends (no unblock, no manual step).
+    lease_block = _kb.write_scope_blocker(conn, task_id)
+    if lease_block is not None:
+        result.skipped_scope_wait.append(
+            (task_id, lease_block["scope"], lease_block["task_id"])
+        )
+        if not dry_run:
+            with _kb.write_txn(conn):
+                _kb._append_scope_wait(conn, task_id, lease_block)
         return False
 
     def _count_spawn(name: str) -> None:

@@ -169,6 +169,13 @@ _SPECS = [
         _arg("--workspace",
              help="scratch | worktree | worktree:<path> | dir:<path> (default: scratch; "
                   "an explicit 'scratch' also opts out of a project-scoped board's project)"),
+        _arg("--scope", dest="write_scope", metavar="ROOT",
+             help="The shared root this card WRITES to (a checkout, the vault, a config dir), "
+                  "as a path or a kanban.write_scopes label. Dispatch admits one live card per "
+                  "scope, so two cards on the same root never build beside each other's "
+                  "half-finished edits; the second waits with a stated reason and starts when "
+                  "the first finishes. Default: derived from a 'dir' workspace, else none "
+                  "(scratch-only cards never block one another)."),
         _arg("--branch", help="Branch name for worktree tasks, e.g. wt/t6-wire"),
         _arg("--project",
              help="Link to a project (id or slug). Anchors the task's "
@@ -303,6 +310,10 @@ _SPECS = [
         _arg("--force", action="store_true",
              help="Override the live-claim guard: complete a running, claimed task "
                   "even without owning its run (closes the worker's run)."),
+        _arg("--leave-dirty", dest="leave_dirty", metavar="REASON",
+             help="Accept a checkout that still has uncommitted changes. Completion "
+                  "refuses a dirty checkout (listing the files) because a working tree "
+                  "is not a handoff; this flag records the reason on the run."),
     ], help="Mark one or more tasks done"),
     _cmd("edit", [
         _TASK_ID,

@@ -374,6 +374,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
             goal_mode=bool(getattr(args, "goal_mode", False)),
             goal_max_turns=getattr(args, "goal_max_turns", None),
             completion_contract=getattr(args, "completion_contract", None),
+            write_scope=getattr(args, "write_scope", None),
             initial_status=getattr(args, "initial_status", "running"),
             creator_task_id=(os.environ.get("HERMES_KANBAN_TASK")
                              if is_dispatcher_owned_worker_context() else None),
@@ -739,6 +740,15 @@ def _cmd_claim(args: argparse.Namespace) -> int:
             existing = kb.get_task(conn, args.task_id)
             if existing is None:
                 return _err(f"no such task: {args.task_id}")
+            lease = kb.write_scope_blocker(conn, args.task_id)
+            if lease is not None:
+                return _err(
+                    f"cannot claim {args.task_id}: write scope {lease['scope']} is held "
+                    f"by {lease['task_id']} ({lease.get('title') or 'no title'}) until "
+                    f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(lease['expires_at']))}. "
+                    f"One live card per write scope — the card starts on the first tick "
+                    f"after that run ends or its lease expires."
+                )
             return _err(f"cannot claim {args.task_id}: status={existing.status} "
                         f"lock={existing.claim_lock or '(none)'}")
         workspace = kbw.resolve_workspace(task)
@@ -907,6 +917,7 @@ def _cmd_complete(args: argparse.Namespace) -> int:
     metadata, rc = _parse_metadata_flag(raw_meta)
     if rc:
         return rc
+    leave_dirty = (getattr(args, "leave_dirty", None) or "").strip() or None
     fail_msg: dict[str, str] = {}
     with kbc.connect_closing() as conn:
         def op(tid):
@@ -921,7 +932,13 @@ def _cmd_complete(args: argparse.Namespace) -> int:
             try:
                 done = kb.complete_task(conn, tid, result=args.result, summary=summary, metadata=metadata,
                                         expected_run_id=_worker_run_id_for(tid),
-                                        force=bool(getattr(args, "force", False)))
+                                        force=bool(getattr(args, "force", False)),
+                                        leave_dirty_reason=leave_dirty)
+            except kb.DirtyCheckoutError as dirty_err:
+                fail_msg[tid] = (f"cannot complete {tid}: {dirty_err} Nothing changed. "
+                                 f"Commit the listed paths, or re-run with "
+                                 f"--leave-dirty <reason> to record the residue.")
+                return False
             except kb.LiveClaimError:
                 fail_msg[tid] = (f"cannot complete {tid}: a live worker is running it. Wait for the "
                                  f"worker, `hermes kanban reclaim {tid}` to release it, or re-run with "

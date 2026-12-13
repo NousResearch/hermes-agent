@@ -7,6 +7,8 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import os
 import shutil
 import sqlite3
@@ -16,8 +18,8 @@ import unicodedata
 from pathlib import Path
 from typing import Optional
 from typing import TYPE_CHECKING
-import contextlib
 
+from hermes_cli import kanban_worktree_base as kwbase
 from hermes_cli.worktree_ops import release_lsp_clients
 from utils.git import run_git
 
@@ -679,39 +681,121 @@ def _repo_root_for_worktree_target(path: Path) -> Optional[Path]:
         current = current.parent
 
 
-def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> None:
-    """Materialize ``target`` as a linked git worktree under ``repo_root``."""
+def _lane_base_for(
+    repo_root: Path,
+    target: Path,
+    branch_name: str,
+    declared: Optional[str],
+) -> kwbase.LaneBase:
+    """The base a not-yet-created lane branch must be cut from.
+
+    An existing branch is its own base (explicit stacking: a lane that
+    pre-created its branch owns that base); otherwise the remote default
+    branch, fetched -- never the shared checkout's ``HEAD``.
+    """
+    if _git_branch_exists(repo_root, branch_name):
+        return kwbase.describe_existing_branch(repo_root, branch_name)
+    base = kwbase.resolve_lane_base(repo_root, declared=declared)
+    for warning in base.warnings:
+        _kb._log.warning("kanban: lane base for %s: %s (%s)", target, warning, base.banner())
+    return base
+
+
+def _ensure_git_worktree(
+    repo_root: Path,
+    target: Path,
+    branch_name: str,
+    *,
+    declared_base: Optional[str] = None,
+) -> kwbase.LaneBase:
+    """Materialize ``target`` as a linked git worktree under ``repo_root``.
+
+    Returns the :class:`~hermes_cli.kanban_worktree_base.LaneBase` the lane was
+    actually cut from, so the caller can record it on the card. The branch is
+    cut from the remote default branch (see :mod:`hermes_cli.kanban_worktree_base`);
+    falling back to local ``HEAD`` is attempted only when the resolved base
+    cannot be checked out, and the fallback is flagged in the returned value.
+    """
     target = target.expanduser()
     repo_common = _git_common_dir(repo_root)
     if target.exists() and repo_common is not None and _path_key(_git_common_dir(target)) == _path_key(repo_common):
-        return
+        return kwbase.describe_checkout(target) or kwbase.describe_existing_branch(repo_root, branch_name)
     target.parent.mkdir(parents=True, exist_ok=True)
+    base = _lane_base_for(repo_root, target, branch_name, declared_base)
     if _git_branch_exists(repo_root, branch_name):
         args = ["worktree", "add", str(target), branch_name]
     else:
+        args = ["worktree", "add", "-b", branch_name, str(target), base.ref]
+    result = _git(repo_root, *args, timeout=120)
+    if result.returncode != 0 and base.ref != "HEAD" and not _git_branch_exists(repo_root, branch_name):
+        # A partial fetch can leave the remote ref unusable; an unusable base must
+        # degrade to HEAD loudly rather than fail the claim (worktree_ops._worktree_add
+        # takes the same route). The returned lane base carries the warning.
+        _kb._log.warning(
+            "kanban: worktree add from %s failed for %s (%s); retrying from local HEAD",
+            base.ref, target, (result.stderr or result.stdout or "").strip(),
+        )
+        base = dataclasses.replace(
+            base,
+            ref="HEAD",
+            label="HEAD (local -- resolved base could not be checked out)",
+            source=kwbase.SOURCE_LOCAL_HEAD,
+            sha=kwbase._resolve_commit(repo_root, "HEAD"),
+            warnings=(
+                *base.warnings,
+                f"fell back to local HEAD: git could not check out {base.ref}",
+            ),
+        )
         args = ["worktree", "add", "-b", branch_name, str(target), "HEAD"]
-    result = _git(repo_root, *args, timeout=60)
+        result = _git(repo_root, *args, timeout=120)
     if result.returncode != 0:
         stderr = (result.stderr or result.stdout or "").strip()
         raise RuntimeError(
             f"git worktree add failed for {target} on branch {branch_name}: {stderr}"
         )
+    if base.sha is None:
+        base = dataclasses.replace(base, sha=kwbase._resolve_commit(repo_root, base.ref))
+    return base
 
 
-def _anchored_worktree(repo_root: Path, task_id: str, branch_name: str) -> tuple[Path, str]:
+def _anchored_worktree(
+    repo_root: Path,
+    task_id: str,
+    branch_name: str,
+    *,
+    declared_base: Optional[str] = None,
+) -> tuple[Path, str, kwbase.LaneBase]:
     """Materialize the canonical ``<repo>/.worktrees/<task-id>`` worktree."""
     target = repo_root / ".worktrees" / task_id
-    _ensure_git_worktree(repo_root, target, branch_name)
-    return target, branch_name
+    base = _ensure_git_worktree(repo_root, target, branch_name, declared_base=declared_base)
+    return target, branch_name, base
 
 
-def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> tuple[Path, str]:
+def _declared_base_for_board(board: Optional[str]) -> Optional[str]:
+    """Board-level explicit base ref (``kanban.base_ref`` board metadata)."""
+    slug = board if board else _kb.get_current_board()
+    try:
+        meta = _kb.read_board_metadata(slug)
+    except (OSError, ValueError):
+        return None
+    value = (meta.get(kwbase.BOARD_BASE_KEY) or "").strip()
+    return value or None
+
+
+def _resolve_worktree_workspace(
+    task: Task, *, board: Optional[str] = None
+) -> tuple[Path, str, Optional[kwbase.LaneBase]]:
     """Resolve + materialize a linked git worktree for ``task``. With no
     ``task.workspace_path`` the anchor is the board's ``default_workdir`` so
     every worktree lands under a board-owned repo (``<repo>/.worktrees/<id>``)
     instead of the dispatcher's incidental CWD (whatever dir the gateway was
-    launched from); with no anchor configured we fail loudly rather than guess."""
+    launched from); with no anchor configured we fail loudly rather than guess.
+
+    Returns ``(path, branch, lane_base)``: *lane_base* is the commit the lane
+    was cut from, for the caller to record on the card. A lane that reuses an
+    existing checkout reports the base read off that checkout."""
     branch_name = (task.branch_name or "").strip() or f"wt/{task.id}"
+    declared_base = _declared_base_for_board(board)
     if not task.workspace_path:
         board_slug = board if board else _kb.get_current_board()
         board_default = (_kb.read_board_metadata(board_slug).get("default_workdir") or "").strip()
@@ -734,7 +818,7 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
                 f"task {task.id} has workspace_kind=worktree but board "
                 f"{board_slug!r} default_workdir {board_default!r} is not inside a git repo"
             )
-        return _anchored_worktree(repo_root, task.id, branch_name)
+        return _anchored_worktree(repo_root, task.id, branch_name, declared_base=declared_base)
 
     requested = Path(task.workspace_path).expanduser()
     if not requested.is_absolute():
@@ -747,7 +831,7 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
     if requested.exists() and _is_linked_worktree_checkout(requested):
         actual_branch = _git_current_branch(requested)
         if actual_branch == branch_name:
-            return requested_resolved, actual_branch
+            return requested_resolved, actual_branch, kwbase.describe_checkout(requested)
         # The requested path is an existing checkout of a DIFFERENT task's
         # branch (decompose children inherit the root's workspace_path
         # verbatim, so siblings all point here). Reusing it would run this task
@@ -757,15 +841,17 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
         if fallback_root is not None:
             fallback = fallback_root / ".worktrees" / task.id
             if _path_key(fallback.resolve(strict=False)) != _path_key(requested_resolved):
-                _ensure_git_worktree(fallback_root, fallback, branch_name)
-                return fallback.resolve(strict=False), branch_name
+                base = _ensure_git_worktree(
+                    fallback_root, fallback, branch_name, declared_base=declared_base
+                )
+                return fallback.resolve(strict=False), branch_name, base
         # No repo to anchor a fallback on (or the occupied path IS this task's
         # own canonical worktree): keep the legacy reuse rather than fail dispatch.
-        return requested_resolved, actual_branch or branch_name
+        return requested_resolved, actual_branch or branch_name, kwbase.describe_checkout(requested)
 
     repo_root = _git_toplevel(requested)
     if repo_root is not None and _path_key(requested_resolved) == _path_key(repo_root):
-        return _anchored_worktree(repo_root, task.id, branch_name)
+        return _anchored_worktree(repo_root, task.id, branch_name, declared_base=declared_base)
 
     repo_root = _repo_root_for_worktree_target(requested.parent)
     if repo_root is None:
@@ -773,8 +859,8 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
             f"task {task.id} worktree path {task.workspace_path!r} is not inside a git repo "
             "and does not point at a git repo root"
         )
-    _ensure_git_worktree(repo_root, requested, branch_name)
-    return requested, branch_name
+    base = _ensure_git_worktree(repo_root, requested, branch_name, declared_base=declared_base)
+    return requested, branch_name, base
 
 
 def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:

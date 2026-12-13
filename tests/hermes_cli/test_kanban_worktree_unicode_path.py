@@ -72,7 +72,7 @@ def test_nfc_workspace_path_resolves_against_nfd_repo_root(tmp_path):
         workspace_path = str(composed)
         branch_name = None
 
-    resolved, _branch = kbw._resolve_worktree_workspace(_Task())
+    resolved, _branch, _base = kbw._resolve_worktree_workspace(_Task())
 
     expected = repo / ".worktrees" / "t_unicode_probe"
     assert expected.is_dir()

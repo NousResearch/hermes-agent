@@ -84,7 +84,7 @@ def _ctx_tail(items: list, cap: int, noun: str) -> tuple[list, Optional[str]]:
     )
 
 
-def _ctx_header(lines: list[str], task: Task) -> None:
+def _ctx_header(lines: list[str], task: Task, conn=None) -> None:
     lines.append(f"# Kanban task {task.id}: {task.title}")
     lines.append("")
     lines.append(f"Assignee: {task.assignee or '(unassigned)'}")
@@ -102,11 +102,37 @@ def _ctx_header(lines: list[str], task: Task) -> None:
             lines.append(f"Terminal timeout: {effective_terminal_timeout}s")
     if task.branch_name:
         lines.append(f"Branch:   {task.branch_name}")
+    # The base ref belongs with the workspace/branch identity, and it must be
+    # read BEFORE the body: a lane cut from the wrong commit needs to rebase
+    # before it starts work, not after a gate measures its diff.
+    if conn is not None:
+        _ctx_lane_base(lines, conn, task)
     lines.append("")
     if task.body and task.body.strip():
         lines.append("## Body")
         lines.append(_ctx_cap(task.body, _CTX_MAX_BODY_BYTES))
         lines.append("")
+
+
+def _ctx_lane_base(lines: list[str], conn, task: Task) -> None:
+    """The commit this lane was cut from, and any warning about it.
+
+    Recorded by the dispatcher before the worker starts (see
+    :mod:`hermes_cli.kanban_worktree_base`); rendering it here is what makes a
+    polluted base *worker-visible* instead of a line in a log the worker never
+    reads. A lane cut from another branch must rebase before it starts work,
+    not after a gate measures its diff against ``origin/main``.
+    """
+    if (task.workspace_kind or "") != "worktree":
+        return
+    from hermes_cli.kanban_worktree_base import lane_base_metadata, render_lane_base
+
+    meta = lane_base_metadata(conn, task)
+    if not meta:
+        return
+    rendered = render_lane_base(meta)
+    if rendered:
+        lines.extend(rendered)
 
 
 def _ctx_attachments(lines: list[str], attachments: list[Attachment]) -> None:

@@ -1958,8 +1958,9 @@ def _dispatch_lane_task(
         return False
     try:
         resolved_branch_name = None
+        lane_base = None
         if claimed.workspace_kind == "worktree":
-            workspace, resolved_branch_name = _kbw._resolve_worktree_workspace(claimed, board=board)
+            workspace, resolved_branch_name, lane_base = _kbw._resolve_worktree_workspace(claimed, board=board)
         else:
             workspace = _kbw.resolve_workspace(claimed, board=board)
     except Exception as exc:
@@ -1972,6 +1973,11 @@ def _dispatch_lane_task(
     _kbw.set_workspace_path(conn, claimed.id, str(workspace))
     if claimed.workspace_kind == "worktree":
         _kbw.set_branch_name(conn, claimed.id, resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}")
+        # Record the base BEFORE the worker starts: a lane cut from a shared
+        # checkout's HEAD inherits other lanes' unmerged commits, and the worker
+        # must learn that from the card rather than from a failed gate later.
+        if lane_base is not None:
+            _kbwt_base.record_lane_base(conn, claimed.id, claimed.current_run_id, lane_base)
     _kbw._maybe_emit_scratch_tip(conn, claimed.id, claimed.workspace_kind)
     if lane == "review":
         # Force-load sdlc-review; the kanban lifecycle is already in every
@@ -2728,3 +2734,4 @@ from hermes_cli import kanban_db_workspace as _kbw
 # ``_kb`` import, so this binds even while ``kanban_db`` is mid-import, and it
 # keeps ``kanban_db_dispatch.check_respawn_guard`` patchable for tests.
 from hermes_cli.kanban_db_respawn_guard import check_respawn_guard
+from hermes_cli import kanban_worktree_base as _kbwt_base

@@ -15,7 +15,11 @@ from __future__ import annotations
 
 import os
 
-from cron.lifecycle_guard import _MAX_REFERENCED_SCRIPT_BYTES, scan_gateway_lifecycle
+from cron.lifecycle_guard import (
+    _MAX_LIFECYCLE_SCAN_LINE_BYTES,
+    _MAX_REFERENCED_SCRIPT_BYTES,
+    scan_gateway_lifecycle,
+)
 from hermes_cli.sqlite_safe_read import connect_tracked
 
 
@@ -100,6 +104,13 @@ def test_a_mention_never_stands_in_for_a_later_shell_execution(tmp_path):
         unsafe, refusal = scan_gateway_lifecycle(command, cwd=str(tmp_path))
         assert unsafe is True and refusal, command
     assert scan_gateway_lifecycle("./report.py; ./wrapper", cwd=str(tmp_path)) == (False, None)
+
+    # Under the size cap but over the per-line cap: the mention's scan rejects it, and the later
+    # run must not tokenize it through a free re-scan of the text the mention read.
+    (tmp_path / "long.sh").write_text("x" * (_MAX_LIFECYCLE_SCAN_LINE_BYTES + 1) + "\n", encoding="utf-8")
+    _script(tmp_path / "notes.py", 'open("./long.sh").read()\n')
+    unsafe, refusal = scan_gateway_lifecycle("./notes.py; bash ./long.sh", cwd=str(tmp_path))
+    assert unsafe is True and refusal
 
 
 def test_unknown_or_env_wrapped_shell_shebangs_stay_shell(tmp_path):

@@ -532,17 +532,19 @@ class _LifecycleScanBudget:
         encoded = len(text.encode("utf-8", errors="replace"))
         if encoded > self.bytes_remaining:
             return False
-        lines = text.count("\n") + 1
-        if lines > self.lines_remaining:
-            return False
-        # One huge token is the quadratic shlex case; bound the longest physical line (chars, a
-        # lower bound on bytes — tight enough for a DoS bound without a per-line encode).
-        longest = max((len(line) for line in text.split("\n")), default=0)
-        if longest > _MAX_LIFECYCLE_SCAN_LINE_BYTES:
+        if not self.fits_shape(text):
             return False
         self.bytes_remaining -= encoded
-        self.lines_remaining -= lines
+        self.lines_remaining -= text.count("\n") + 1
         return True
+
+    def fits_shape(self, text: str) -> bool:
+        """The line limits alone: line count within the remainder, no line over the per-line cap.
+        One huge token is the quadratic shlex case; bound the longest physical line (chars, a
+        lower bound on bytes — tight enough for a DoS bound without a per-line encode)."""
+        if text.count("\n") + 1 > self.lines_remaining:
+            return False
+        return max((len(line) for line in text.split("\n")), default=0) <= _MAX_LIFECYCLE_SCAN_LINE_BYTES
 
     def charge_path(self) -> bool:
         """Charge one unique referenced path before any local/remote read."""
@@ -1573,6 +1575,11 @@ def _contains_unsafe_gateway_action(
         # and its first re-scan is free like a written body (so the walk budget is not spent twice).
         script_text = budget.read_texts.get(resolved)
         rescan = script_text is not None
+        if rescan and not budget.fits_shape(script_text):
+            # Text the budget rejected never reaches the tokenizer through the free re-scan.
+            if candidate_executed:
+                return _budget_exhausted(budget, "text", depth)
+            continue
         if not rescan:
             script_text, stop = _read_walk_candidate(
                 script_path, candidate_executed, budget, read_remote_script, depth)

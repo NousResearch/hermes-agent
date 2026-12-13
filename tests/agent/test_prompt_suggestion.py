@@ -25,7 +25,7 @@ pytest_plugins = ["tests.agent.test_side_question_request"]
 
 
 def _local_parent(**kwargs):
-    return _make_parent(platform="local", **kwargs)
+    return _make_parent(platform="cli", **kwargs)
 
 
 def test_a_finished_local_turn_leaves_a_capture_and_the_prediction_extends_its_prefix(provider):
@@ -62,6 +62,13 @@ def test_the_prediction_is_billed_as_its_own_task(provider, monkeypatch):
     provider.replies.append(_response("ship it", usage=_usage()))
     assert predict(take_capture(parent)) == "ship it"
     assert billed == ["prompt_suggestion"]
+
+
+@pytest.mark.parametrize("surface", ["cli", "tui", "desktop"])
+def test_every_composer_surface_gets_a_capture(provider, surface):
+    parent = _make_parent(platform=surface)
+    _run_parent_turn(parent, provider)
+    assert take_capture(parent) is not None
 
 
 @pytest.mark.parametrize("why, tweak", [

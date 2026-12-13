@@ -28,6 +28,7 @@ export function createDocsSearch(client: LiteClient) {
         if (!url || splitLocalePath(url).locale !== locale) return [];
         return [{
           id: hit.objectID,
+          content: hit.content,
           href: hit.section_id ? `${url}#${hit.section_id}` : url,
           title: hit.section || hit.title,
           breadcrumb: hit.section && hit.section !== hit.title ? hit.title : null,

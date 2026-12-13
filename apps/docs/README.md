@@ -82,8 +82,8 @@ tables instead of ASCII box diagrams.
 
 ## Search verification
 
-The search page and dialog query `hermes-docs-fumadocs-v1` with a locale
-filter. Run `npm run search:sync -- --dry-run` to build the index without
+The search page, dialog and MCP `search` tool query `hermes-docs-fumadocs-v1`
+with a locale filter. MCP returns matching text and section links. Run `npm run search:sync -- --dry-run` to build the index without
 contacting Algolia. The pinned Pages site retains its own DocSearch setup.
 
 Run `node scripts/check-live-search.mjs` to check the deployed index, both

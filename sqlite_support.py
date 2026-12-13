@@ -167,12 +167,11 @@ def resolve_journal_mode() -> str:
     durability: macOS virtiofs, NFS, SMB). Invalid values fail safe to ``wal``."""
     try:
         from hermes_cli.config import load_config_readonly
-        database = (load_config_readonly() or {}).get("database", {})
-        raw = database.get("journal_mode", "wal") if isinstance(database, dict) else "wal"
+        from hermes_cli.config_schema import DatabaseSection
+
+        return DatabaseSection.from_config(load_config_readonly()).journal_mode
     except Exception:  # health: allow BLE001 -- an unreadable config means the WAL default
         return "wal"
-    mode = raw.strip().lower() if isinstance(raw, str) else ""
-    return mode if mode in ("wal", "delete") else "wal"
 
 
 def routed_sessions_setting(key: str, env_var: str) -> Any:

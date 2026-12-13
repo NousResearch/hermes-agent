@@ -1,9 +1,13 @@
 import { createI18nMiddleware } from 'fumadocs-core/i18n/middleware';
-import Negotiator from 'negotiator';
+import { isMarkdownPreferred } from 'fumadocs-core/negotiation';
 import { NextResponse, type NextFetchEvent, type NextRequest } from 'next/server';
 import { i18n } from '@/lib/i18n';
 import { DOCS_BASE_PATH, LEGACY_SITE_URL, SITE_URL, splitLocalePath } from '@/lib/urls';
 
+const legacyHost = new URL(LEGACY_SITE_URL).host;
+const nonArticles = new Set([
+  'markdown', 'mcp', 'og', 'opensearch.xml', 'search-config.json', '_next', 'fonts', 'img', '.nojekyll',
+]);
 const machineFiles = new Set(['/sitemap.xml', '/llms.txt', '/llms-full.txt']);
 
 const localize = createI18nMiddleware({
@@ -23,31 +27,24 @@ const localize = createI18nMiddleware({
   },
 });
 
-function prefersMarkdown(request: NextRequest) {
-  const accept = request.headers.get('accept') ?? '';
-  return !request.headers.has('rsc') && /\btext\/markdown\b/i.test(accept) &&
-    new Negotiator({ headers: { accept } }).mediaType(['text/html', 'text/markdown']) === 'text/markdown';
-}
-
 export async function proxy(request: NextRequest, event: NextFetchEvent) {
   const url = new URL(request.url);
   const { pathname, search, searchParams } = url;
   if (request.method !== 'GET' && request.method !== 'HEAD') return NextResponse.next();
   const { path, locale } = splitLocalePath(pathname);
   if (machineFiles.has(path) || /^\/(api|oauth)(\/|$)/.test(path)) return NextResponse.next();
-  if (request.headers.get('host') === new URL(LEGACY_SITE_URL).host && !searchParams.has('embed')) {
+  if (request.headers.get('host') === legacyHost && !searchParams.has('embed')) {
     return NextResponse.redirect(new URL(pathname + search, SITE_URL), 301);
   }
 
   // NextURL canonicalizes loopback IPs to localhost, which turns internal rewrites into a second request.
   request.nextUrl.host = url.host;
   if (path === '/search' || /^\/en(?:\/|$)/.test(path)) return localize(request, event);
-  const slug = path.replace(/\.md$/, '');
-  if (!/^\/(?:index|user-stories|(?:developer-guide|getting-started|guides|integrations|reference|user-guide)(?:\/[\w-]+)*)?$/.test(slug)) {
-    return NextResponse.next();
-  }
+  if (nonArticles.has(path.split('/')[1])) return NextResponse.next();
 
-  if (path !== slug || prefersMarkdown(request)) {
+  const slug = path.replace(/\.md$/, '');
+  const markdown = !request.headers.has('rsc') && isMarkdownPreferred(request, { markdownMediaTypes: ['text/markdown'] });
+  if (path !== slug || markdown) {
     const prefix = locale === i18n.defaultLanguage ? '' : `/${locale}`;
     const article = slug === '/' || slug === '/index' ? '' : slug;
     url.pathname = `${DOCS_BASE_PATH}/markdown${prefix}${article}`;

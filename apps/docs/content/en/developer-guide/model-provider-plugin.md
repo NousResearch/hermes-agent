@@ -654,6 +654,22 @@ Hermes passes the parsed namespace, not provider-declared flags: ask for provide
 interactively (or read your own config/env). Rows the plugin stores in the pool are its own — extra keys
 survive `load → save → load`, and Hermes passes no secrets beyond that pooled row to `refresh_credential`.
 
+### Profile-owned OAuth for custom provider flows
+
+When a provider needs to exchange its own grants or shares a credential pool with API keys,
+use `ProfileOAuthStore` from `hermes_cli.auth_oauth_pool`. Construct it with the provider slug,
+a distinct `manual:` source, and the canonical OAuth inference base URL.
+
+- Call `require_owned()` before initiating sign-in, then `add()` after a successful exchange.
+  `add()` checks ownership again and saves only in the active profile.
+- Use `bearer_row_id()` to recognize a saved, live bearer before building a client. It rejects
+  a matching grant if it is unavailable or the requested endpoint does not match.
+- Call `detach()` to sign out locally. The returned refresh tokens are for optional issuer
+  revocation after the local transaction. Detaching cannot remove API keys or another source's grants.
+- `browser_login_available()` allows the CLI to choose a device flow when browser sign-in is unavailable.
+
+Do not open or modify `auth.json` directly from the plugin.
+
 ### Declarative OAuth (PKCE) for plugins
 
 A provider whose IdP speaks standard OAuth 2.0 Authorization Code + PKCE does not need to write the

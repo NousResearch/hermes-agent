@@ -67,6 +67,20 @@ def _native_metadata(event):
     return projected
 
 
+def project_event_metadata(event) -> dict:
+    """Bounded, JSON-safe deep copy of ``event.metadata`` for plugin hook snapshots.
+
+    Reuses :func:`_native_metadata` so hook payloads enforce the same closed key set,
+    16 KiB size bound and JSON-safety checks as durable native admission; disallowed or
+    non-JSON-serializable metadata drops to ``{}``.
+    """
+    source = getattr(event, 'source', None)
+    if source is None or getattr(source, 'platform', None) is None:
+        return {}
+    projected = _native_metadata(event)
+    return deepcopy(projected) if isinstance(projected, dict) else {}
+
+
 def _adapter_event(event, **changes):
     """An adapter's event at the envelope boundary: an absent media list (``None``) is no media.
     Any other non-list still reaches ``_validate_native`` and refuses."""

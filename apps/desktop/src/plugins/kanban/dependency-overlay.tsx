@@ -17,7 +17,6 @@ import {
 } from './dependency-cluster'
 import {
   buildEdgeIndex,
-  directRelatives,
   type EdgeCardBox,
   type EdgeIndex,
   type EdgePath,
@@ -75,15 +74,14 @@ interface HeldNav {
   at: number
 }
 
-/** What the last frame applied: the group it measured and drew, and the off-screen linked cards of `shown`. */
+/** What the last frame applied: the group it measured and drew. The lists are derived from it. */
 interface Applied {
   shown: string | null
   geometry: CardGeometry | null
-  lists: NavList | null
 }
 
 const EMPTY_LAYOUT: DependencyLayout = { paths: [], width: 0, height: 0 }
-const NOTHING: Applied = { shown: null, geometry: null, lists: null }
+const NOTHING: Applied = { shown: null, geometry: null }
 const NO_CARDS: ReadonlyMap<string, HTMLElement> = new Map()
 const NO_EDGES: readonly KanbanEdge[] = []
 
@@ -303,20 +301,33 @@ interface ReadingPlace {
 /** The reading order: column index, then top. Negative when `a` comes before `b`. */
 const readsBefore = (a: ReadingPlace, b: ReadingPlace) => a.column - b.column || a.top - b.top
 
-/** Linked cards of `id` off screen (middle outside the band or the lane window), in reading order, and the place of `id`. */
-function offScreenList(id: string, links: readonly KanbanEdge[], geometry: CardGeometry, lane: HTMLElement): NavList {
+/**
+ * Cards of the drawn scope of `id` off screen (middle outside the band or the lane window), in reading
+ * order, and the place of `id`. Derived from the measured geometry alone, so a scope switch costs no measure.
+ */
+function offScreenList(
+  id: string,
+  links: readonly KanbanEdge[],
+  cluster: DependencyCluster,
+  scope: EdgeScope,
+  geometry: CardGeometry
+): NavList {
   const me = geometry.cards.get(id)
 
   if (!me) {
     return { ids: [], place: 0 }
   }
 
-  const from = lane.scrollLeft
-  const to = from + lane.clientWidth
-  const { parents, children } = directRelatives(links, id)
+  const from = geometry.visible.left
+  const to = from + geometry.visible.width
   const found: (ReadingPlace & { id: string })[] = []
 
-  for (const other of new Set([...parents, ...children])) {
+  for (const other of litCards(links, id, cluster, scope)) {
+    // The source is always lit: it is never its own target.
+    if (other === id) {
+      continue
+    }
+
     const box = geometry.cards.get(other)
 
     if (!box) {
@@ -360,17 +371,14 @@ export function leaveHover(hover: DependencyHover, id: string, next: EventTarget
   hover.leave()
 }
 
-/** The group's geometry and off-screen linked cards, measured now: the one place a frame and a board load share. */
+/** The group's geometry, measured now: the one place a frame and a board load share. */
 function measureApplied(
   lane: HTMLElement,
   shown: string | null,
   involved: ReadonlySet<string> | null,
-  cards: ReadonlyMap<string, HTMLElement>,
-  links: readonly KanbanEdge[]
+  cards: ReadonlyMap<string, HTMLElement>
 ): Applied {
-  const geometry = involved ? measureCards(lane, cards, involved) : null
-
-  return { shown, geometry, lists: shown && geometry ? offScreenList(shown, links, geometry, lane) : null }
+  return { shown, geometry: involved ? measureCards(lane, cards, involved) : null }
 }
 
 /** An edge outside the shown group is dimmed; inside it, only a scoped edge is classified. */
@@ -437,10 +445,10 @@ function pinKeysBlocked(event: KeyboardEvent): boolean {
  * The navigation of the shown card: its held list when a press froze one, else the live list of the frame.
  * A zone is shown only for the card the last frame measured: a card that goes leaves at once, with its zones.
  */
-function navViewOf(applied: Applied, held: HeldNav | null, shown: string | null): NavView | null {
+function navViewOf(applied: Applied, held: HeldNav | null, shown: string | null, live: NavList | null): NavView | null {
   const heldHere = held && held.id === applied.shown ? held : null
   // A held list stays as it was pressed: its targets back on screen stay in it.
-  const list: NavList | null = heldHere ? { ids: heldHere.ids, place: applied.lists?.place ?? 0 } : applied.lists
+  const list: NavList | null = heldHere ? { ids: heldHere.ids, place: live?.place ?? 0 } : live
   const geometry = applied.geometry
   // The band sits on the target of the last step, else on the shown card: its box is the one measured.
   const focus = heldHere?.focus ?? null
@@ -590,7 +598,7 @@ export function DependencyEdgesLayer({
 
     const apply = () => {
       frame = 0
-      setApplied(measureApplied(lane, shown, involved, cards, links))
+      setApplied(measureApplied(lane, shown, involved, cards))
     }
 
     const schedule = () => {
@@ -618,7 +626,7 @@ export function DependencyEdgesLayer({
       lane.removeEventListener('scroll', schedule, { capture: true })
       observer.disconnect()
     }
-  }, [cards, involved, laneRef, links, rendered, shown])
+  }, [cards, involved, laneRef, rendered, shown])
 
   // A new set of cards (a board load, a re-render of the cards) is measured at once. A hover waits for
   // its frame, in the effect above, which this one leaves alone.
@@ -626,7 +634,7 @@ export function DependencyEdgesLayer({
     const lane = laneRef.current
 
     if (lane) {
-      setApplied(measureApplied(lane, shown, involved, cards, links))
+      setApplied(measureApplied(lane, shown, involved, cards))
     }
     // Deliberately keyed on the cards only: a hover change must not measure here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -666,7 +674,11 @@ export function DependencyEdgesLayer({
     [applied, cluster, dragging, links, mode, scope]
   )
 
-  const nav = navViewOf(applied, held, shown)
+  // The list follows the scope without a measure: it is derived from the geometry of the frame.
+  const live = applied.shown && applied.geometry && cluster
+    ? offScreenList(applied.shown, links, cluster, scope, applied.geometry)
+    : null
+  const nav = navViewOf(applied, held, shown, live)
 
   useEffect(() => {
     mountedHover = hover

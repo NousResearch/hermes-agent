@@ -320,9 +320,19 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             or any(row.get("parent_session_id") == session_id for row in sessions.values()))
 
     def receipt(self, session_id: SessionId) -> SessionBinding:
-        stored = self._committed()[0].get(RECEIPT_PREFIX + str(session_id))
+        meta, sessions = self._committed()
+        stored = meta.get(RECEIPT_PREFIX + str(session_id))
         if stored is None:
-            raise AuthorityRefusal("storage_unavailable")
+            # A missing receipt answers with what the WHOLE store proves: behind a retired fence,
+            # or with no receipt, fence and row at all, the id provably never existed or is fully
+            # deleted — final ``not_found`` (wake producers treat ``storage_unavailable`` as
+            # "maybe later" and hammered one provably-absent sid 2,897 times a day, t_6fd3748f).
+            # Only the half-delete (a row standing without its receipt) can still be repaired.
+            if str(session_id) in self._state().snapshot["retired"]:
+                raise AuthorityRefusal("not_found")
+            if str(session_id) in sessions:
+                raise AuthorityRefusal("storage_unavailable")
+            raise AuthorityRefusal("not_found")
         return _to_binding(stored)
 
     def local_session_ids(self) -> list[SessionId]:

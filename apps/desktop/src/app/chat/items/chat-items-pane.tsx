@@ -150,7 +150,9 @@ function RoutineRow({ job }: { job: CronJob }) {
       title={routineTitle(job)}
       trailing={
         <>
-          {routineNeedsAttention(job) && <span aria-label={copy.status.failed} className="chat-items-attention" role="img" />}
+          {routineNeedsAttention(job) && (
+            <span aria-label={copy.status.failed} className="chat-items-attention" role="img" />
+          )}
           <PixelIcon name="chevron-right" />
         </>
       }

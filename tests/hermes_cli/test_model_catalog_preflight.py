@@ -117,17 +117,20 @@ def test_a_stale_open_answered_200_replaces_the_list_and_revalidates_with_the_ne
     assert catalog["requests"][-1] == ("/model-catalog.json", '"v2"', 304)
 
 
-def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openrouter_models(catalog, clock):
-    """What an open TUI picker reads on ``model_catalog.changed``: the cache-only OpenRouter row."""
-    from hermes_cli.models import fetch_openrouter_models
+def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openrouter_models(catalog, clock, monkeypatch):
+    from hermes_cli.inventory import build_model_options_payload, load_picker_context
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    monkeypatch.setattr("agent.account_usage_cache.refresh_account_usage_async", lambda *a, **kw: None)
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda *a, **kw: {"openrouter": {"env": ["OPENROUTER_API_KEY"]}})
+    ctx = load_picker_context().with_overrides(current_provider="openrouter")
 
     def openrouter_row() -> list[str]:
-        ids = [mid for mid, _ in fetch_openrouter_models(cache_only=True)]
+        rows = build_model_options_payload(ctx)["providers"]
         _join_background_refreshes()
-        return ids
+        return next(row["models"] for row in rows if row["slug"] == "openrouter")
 
-    _open_picker()
-    fetch_openrouter_models()
+    openrouter_row()
     assert openrouter_row() == ["vendor/a"]
     catalog["body"], catalog["etag"] = _manifest("vendor/a", "vendor/b"), '"v2"'
 

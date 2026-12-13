@@ -651,14 +651,11 @@ def fetch_openrouter_models(
     ``cache_only`` never opens a socket: the persisted list (an out-of-date one is served while a
     background refresh replaces it), then the in-repo snapshot."""
     snapshot = _read_openrouter_catalog_disk()
-    if snapshot is not None and not force_refresh:
-        if snapshot.fresh:
-            return list(snapshot.curated)
-        if cache_only:
-            _spawn_swr_refresh("openrouter")
-            return list(snapshot.curated)
+    if snapshot is not None and snapshot.fresh and not force_refresh:
+        return list(snapshot.curated)
     if cache_only:
-        return list(OPENROUTER_MODELS)
+        _spawn_swr_refresh("openrouter")
+        return list(snapshot.curated if snapshot is not None else OPENROUTER_MODELS)
 
     # Remote catalog manifest first, in-repo snapshot when unreachable; the live /v1/models filter
     # (tool support, free pricing) is applied on top either way.

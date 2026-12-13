@@ -1,0 +1,37 @@
+name: duotask
+repo: https://github.com/tuancookiez-hub/hermes-duotask
+sha: 1a7bedae15a7452a41910a901a807bc607842c7f
+version: "0.5.0"
+requires_hermes: ">=0.23.0"
+title: DuoTask
+description: "A Claude Duet-style home for Hermes Desktop. Every recent chat becomes a task with a status ring (Working, Needs input, Ready for review, Waiting on someone, Stopped, Done) and an AI plan card (goal, steps, what it waits on). An Everything feed collects updates from all your chats under each task's name, a morning brief at a time you pick says what needs you, and a task panel lets you read the task as an Overview or its Chat, reply into it, open it, or mark it done with Undo. A Suggested tab holds work DuoTask noticed, waiting for your Do it. Six agent tools (duotask_list, duotask_read, duotask_update, duotask_followup, duotask_start, duotask_mark_done) and a bundled skill let any chat list, read, update, start, follow up on and tick off tasks. Disclosure: reads state.db (your chats) and cron/jobs.json (your routines) read-only and writes only its own state file; sends ordinary chat messages for the daily brief, for tasks the DuoTask chat starts, and for follow-ups (automatic ones are off by default; any message that sends, posts, pays, deletes, signs, deploys or pushes waits for your Do it, enforced by the backend); optional plan cards spend llm.oneshot calls on your own model, one per changed chat. No network requests of its own, no telemetry, no credentials, no self-update."
+maintainer: tuancookiez-hub
+tier: community
+category: desktop
+docs_url: https://github.com/tuancookiez-hub/hermes-duotask/blob/1a7bedae15a7452a41910a901a807bc607842c7f/README.md
+readme: true
+image: https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/1a7bedae15a7452a41910a901a807bc607842c7f/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/1a7bedae15a7452a41910a901a807bc607842c7f/docs/screenshots/everything.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/1a7bedae15a7452a41910a901a807bc607842c7f/docs/screenshots/tasks.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/1a7bedae15a7452a41910a901a807bc607842c7f/docs/screenshots/task-panel.png
+platforms:
+  - linux
+  - macos
+  - windows
+capabilities:
+  provides_tools:
+    - duotask_list
+    - duotask_read
+    - duotask_update
+    - duotask_followup
+    - duotask_start
+    - duotask_mark_done
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "The morning brief and automatic follow-ups run from the Desktop page's timer, so Hermes Desktop has to be open; a brief missed while it was closed is written when the page next opens."
+  - "Working is read from live events for chats this window can see; for other chats it is a guess from the transcript (a fresh last step that is not a final reply)."
+  - "Plan cards spend one llm.oneshot call per changed chat (at most 24 per refresh); turn them off in DuoTask's Settings."
+  - "Reads the current profile's chats only."

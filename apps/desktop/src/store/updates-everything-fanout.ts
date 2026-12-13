@@ -15,7 +15,6 @@ import { currentShellWording, resolveTranslations } from '@/i18n/registry'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
 import {
-  $machineVersions,
   recheckAfterUpdate,
   refreshMachineVersion,
   uncheckedMachines,
@@ -56,8 +55,8 @@ async function fanOutOne(
   excludeIds: string[],
   updateAll: NonNullable<UpdateAllBridge>
 ): Promise<void> {
-  await refreshMachineVersion(connection, { interactive: true })
-  const plan = updateAllPlan([connection], $machineVersions.get())
+  const version = await refreshMachineVersion(connection, { interactive: true })
+  const plan = updateAllPlan([connection], { [connection.id]: version })
 
   if (uncheckedMachines(plan).length) {
     const locale = getRuntimeI18nLocale()

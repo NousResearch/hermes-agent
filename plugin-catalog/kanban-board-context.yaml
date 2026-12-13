@@ -1,0 +1,32 @@
+name: kanban-board-context
+repo: https://github.com/tsteffek/hermes-kanban-board-context
+sha: "0b6bae08a566a7c2b601930246c194d49f6437fa"
+description: >-
+  Injects the active Kanban board (slug plus where it resolved from — env pin,
+  current-board pointer, or default fallback), the project owning the session
+  cwd and its bound board, and a routing hint into non-worker session prompts
+  via register_system_prompt_section; each line is toggleable (include_board /
+  include_project / include_hint, all default on). Dispatcher-owned workers are
+  skipped. No tools, no network, no credentials, no self-updater. Disclosure —
+  reads only local state: the HERMES_KANBAN_BOARD / HERMES_KANBAN_DB /
+  HERMES_KANBAN_TASK env vars, the ~/.hermes/kanban/current pointer file, and a
+  read-only hermes_cli.projects_db lookup (disclosed validate warning, see
+  known_issues; skipped entirely when include_project is off); nothing is
+  written or sent anywhere.
+maintainer: tsteffek
+tier: community
+category: general
+requires_hermes: ">=0.23.1"
+version: "0.2.0"
+docs_url: https://github.com/tsteffek/hermes-kanban-board-context#readme
+platforms: []
+known_issues:
+  - "hermes plugins validate warns on the hermes_cli.projects_db import (rule 9: undocumented core module). The call is read-only, wrapped in try/except, only adds the project line, and is skipped entirely when include_project is off; with projects_db unreachable the section still renders. A ctx.* seam for project bindings would replace it."
+  - "The section is frozen at session start (the anchor's documented semantics); switching boards mid-session does not update an already-started session. Toggling the include_* settings likewise applies from the next session start."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+  # config_schema (in plugin.yaml, not an entry field): include_board,
+  # include_project, include_hint — all bool, default true.

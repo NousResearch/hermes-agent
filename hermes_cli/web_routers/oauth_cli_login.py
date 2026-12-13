@@ -73,13 +73,15 @@ def cli_login_profile(provider_id: str):
 def card_extras(provider_id: str) -> dict[str, Any]:
     """An external-process card's extras: ``cli_missing`` (the install sentence) when its CLI resolves nowhere, so
     the app stops at the pick and saves nothing; ``cli_login`` (``{"accounts": bool}``) when the app can sign in."""
-    from hermes_cli.auth_external_process import external_process_command_and_path, missing_command_message
+    from hermes_cli.auth import get_external_process_provider_status
+    from hermes_cli.auth_external_process import missing_command_message
     from providers import get_provider_profile
     extras: dict[str, Any] = {}
     prof = get_provider_profile(provider_id)
     if prof is None or prof.auth_type != "external_process":
         return extras
-    if not str(getattr(prof, "base_url", "") or "").startswith("acp+tcp://") and not external_process_command_and_path(prof)[1]:
+    # Core's own availability verdict: a resolving binary or an acp+tcp:// endpoint (incl. one from base_url_env_var).
+    if not get_external_process_provider_status(provider_id).get("configured"):
         extras["cli_missing"] = missing_command_message(prof, provider_id)
     if cli_login_profile(provider_id) is not None:
         extras["cli_login"] = {"accounts": bool(getattr(prof, "login_dir_env_var", ""))}

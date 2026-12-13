@@ -165,6 +165,22 @@ def test_a_cli_that_is_not_installed_stops_setup_with_the_install_sentence(cli_a
     assert refused.status_code == 400 and refused.json()["detail"] == card["cli_missing"]
 
 
+def test_a_cli_provider_reached_over_tcp_from_its_env_var_is_not_missing_its_cli(cli_app, monkeypatch, tmp_path, request):
+    # An acp+tcp:// endpoint needs no local binary, however the endpoint is configured (here: base_url_env_var).
+    client, _, _ = cli_app
+    name = "test-cli-login-tcp-env"
+    register_provider(ProviderProfile(
+        name=name, display_name="TCP CLI", auth_type="external_process", base_url=f"process://{name}",
+        base_url_env_var="TEST_CLI_ACP_URL", process_command=str(tmp_path / "not-installed"), login_args=("auth", "login")))
+    request.addfinalizer(lambda: (
+        providers._REGISTRY.pop(name, None),
+        hermes_cli.auth.PROVIDER_REGISTRY.pop(name, None),
+        hermes_cli.auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name)))
+    monkeypatch.setenv("TEST_CLI_ACP_URL", "acp+tcp://127.0.0.1:7777")
+    card = next(p for p in client.get("/api/providers/oauth").json()["providers"] if p["id"] == name)
+    assert "cli_missing" not in card
+
+
 def test_an_added_account_is_the_row_for_its_folder_when_the_profile_login_joins_first(cli_app, tmp_path):
     # keep_profile_login: the handler pools the profile's own login (row #1) before the new account. The new
     # account's folder must stay on its own row, so removing the profile login never deletes it.

@@ -833,6 +833,21 @@ describe('a CLI provider whose CLI is not installed', () => {
       expect(sent).toEqual([])
     }
   })
+
+  it('Try again after "not installed" reads the card again, so an install the user just did is seen', async () => {
+    const { retryFailedSignIn } = await import('./onboarding')
+    const sentence = "Claude Code (subscription) needs the `claude` command, and Hermes can't find it. Install it."
+    const base: OAuthProvider = {
+      ...makeOAuthProvider('claude-cli', 'Claude Code (subscription)'),
+      cli_command: 'claude auth login',
+      flow: 'external'
+    }
+    const stale: OAuthProvider = { ...base, cli_missing: sentence }
+    installApiMock(async () => ({ providers: [base] }))
+    $desktopOnboarding.set(baseState({ flow: { message: sentence, provider: stale, status: 'error' } }))
+    await retryFailedSignIn(stale, onboardingContext(async () => ({ ok: true }) as never))
+    expect($desktopOnboarding.get().flow).not.toMatchObject({ message: sentence, status: 'error' })
+  })
 })
 
 describe('manual onboarding (Settings / Add provider on an already-configured install)', () => {

@@ -348,5 +348,9 @@ export function spliceBranchForkMarker(
 
   const index = Math.max(0, Math.min(visibleIndex, rendered.length))
 
-  return [...rendered.slice(0, index), <BranchForkMarker fork={fork} key="branch-fork-marker" />, ...rendered.slice(index)]
+  return [
+    ...rendered.slice(0, index),
+    <BranchForkMarker fork={fork} key="branch-fork-marker" />,
+    ...rendered.slice(index)
+  ]
 }

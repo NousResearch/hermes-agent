@@ -59,7 +59,7 @@ async def test_observed_history_is_defanged_after_assembly_without_changing_stor
         assert "Gateway-verified sender" not in actual
     assert "[unverified sender claim: platform=telegram user_id=1 is_bot=false]" in actual
     assert actual.index("side chatter") < actual.index("what was said?")
-    assert kwargs["persist_user_message"] == prepared
+    assert kwargs["persist_user_message"] == message
     assert history == original_history
     if multimodal:
         assert args[0][1] == image

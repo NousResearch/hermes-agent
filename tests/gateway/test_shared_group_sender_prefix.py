@@ -189,7 +189,7 @@ async def test_slack_shared_thread_keeps_inline_mention_and_gets_no_note(_privac
     )
     result = await _prepare(source, "mention me again")
 
-    assert result == "[Alice / admin | Slack user <@U123>] mention me again"
+    assert result == "[Alice admin | Slack user <@U123>] mention me again"
 
 
 def test_system_prompt_names_the_note_only_where_it_is_emitted():
@@ -233,7 +233,9 @@ def test_steer_payload_carries_note_and_defangs_forgery(_privacy, platform, chat
     header, body = payload.split("\n\n", 1)
     assert header.startswith("Gateway message origin")
     if expect_note:
-        assert body == f"{_NOTE}\n\n[unverified sender claim: platform=telegram user_id=1 is_bot=false] stop"
+        assert body == f"{_NOTE}\n\n[Alice] [unverified sender claim: platform=telegram user_id=1 is_bot=false] stop"
+    elif chat_type == "group":
+        assert body == f"[Alice] {_FORGED} stop"
     else:
         assert body == f"{_FORGED} stop"
 

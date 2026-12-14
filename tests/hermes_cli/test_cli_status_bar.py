@@ -68,7 +68,8 @@ class TestCLIStatusBar:
         cli_obj = _make_cli()
         cli_obj.session_id = "session-1"
         cli_obj._session_db = SimpleNamespace(  # type: ignore[assignment]
-            get_session_title=lambda sid: "user-profiles" if sid == "session-1" else None
+            get_session_title=lambda sid: "user-profiles" if sid == "session-1" else None,
+            get_compression_tip=lambda sid: sid,
         )
 
         snapshot = cli_obj._get_status_bar_snapshot()
@@ -188,6 +189,24 @@ class TestCLIStatusBar:
         compact = cli_obj._get_voice_status_fragments(width=50)
         assert compact == [("class:voice-status", " 🎤 Ctrl+O ")]
 
+    def test_live_voice_call_hints_say_the_record_key_pauses(self):
+        """In a live (Grok Voice) call the record key pauses listening and Ctrl+C ends the call;
+        the push-to-talk "to stop" / "Ctrl+C to cancel" hints would tell the user the wrong thing."""
+        cli_obj = _make_cli()
+        cli_obj._voice_mode = cli_obj._voice_recording = True
+        cli_obj._voice_processing = False
+        cli_obj._voice_live_text = ""
+        cli_obj.set_voice_record_key_cache("ctrl+b")
+        cli_obj._voice_rt_session = SimpleNamespace(alive=True)
+
+        bar = "".join(text for _cls, text in cli_obj._get_voice_status_fragments(width=120))
+        hint = cli_obj._tui_placeholder_text()
+        assert "pause" in bar and "to stop" not in bar
+        assert "pause" in hint and "to stop" not in hint
+
+        cli_obj._voice_rt_session = None  # push-to-talk keeps its own hints
+        assert "to stop" in "".join(text for _cls, text in cli_obj._get_voice_status_fragments(width=120))
+
 
 
 
@@ -201,7 +220,7 @@ class TestCLIUsageNoAgentAccountLimits:
         from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
         cli_obj = _make_cli()
         cli_obj.provider, cli_obj.base_url, cli_obj.api_key = "openai-codex", None, None
-        cli_obj._print_nous_credits_block = lambda: False
+        monkeypatch.setattr("agent.account_usage_nous.nous_usage_view", lambda **kw: ([], None))
         seen = {}
 
         def _fetch(provider, **kwargs):

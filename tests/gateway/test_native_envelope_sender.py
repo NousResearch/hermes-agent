@@ -7,7 +7,7 @@ import pytest
 
 from gateway.platforms.event import absorb_envelope_sender
 from gateway.session_envelope import prepare_native, restore_native, snapshot_native
-from hermes_state_runtime import RuntimeStoreError
+from persistence.core.errors import AuthorityRefusal
 from tests.gateway.test_mixed_sender_batching import _alice, _mallory, _prepared
 
 
@@ -21,6 +21,7 @@ def runner(monkeypatch):
         session_store=SimpleNamespace(_generate_session_key=lambda source: 'topic'),
         _adapter_flag=lambda *args: False,
         _adapter_profile_for_source=lambda source: None,
+        _authorization_home_for_source=lambda source: None,
         _is_user_authorized_for_source=lambda *args, **kwargs: True,
         _adapter_for_source=lambda source: adapter,
     )
@@ -60,7 +61,7 @@ async def test_native_sender_round_trip_preserves_verified_note(runner, kind):
     replace(_alice('').source, is_bot='false'),
 ])
 def test_native_sender_rejects_invalid_adapter_attribution(runner, bad):
-    with pytest.raises(RuntimeStoreError, match='invalid_params'):
+    with pytest.raises(AuthorityRefusal, match='invalid_params'):
         snapshot_native(runner, _alice('hello', envelope_sender=bad))
 
 
@@ -71,7 +72,7 @@ async def test_native_sender_is_frozen_before_role_reauthorization(runner, monke
 
     async def reauthorize(*args):
         event.envelope_sender.user_id = '5151'
-        return False
+        return False, False
 
     monkeypatch.setattr(context, 'reauthorize_roles', reauthorize)
     restored = restore_native(await prepare_native(runner, event))
@@ -82,5 +83,5 @@ async def test_native_sender_is_frozen_before_role_reauthorization(runner, monke
 def test_native_sender_rejects_malformed_snapshot(runner, bad):
     payload = snapshot_native(runner, _alice('hello'))
     payload['native_text_v1']['event']['envelope_sender'] = bad
-    with pytest.raises(RuntimeStoreError, match='invalid_params'):
+    with pytest.raises(AuthorityRefusal, match='invalid_params'):
         restore_native(payload)

@@ -1,6 +1,8 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createSharedMic } from '@/lib/voice-shared-mic'
+
 import { type MicRecorderErrorCopy, type MicRecording, useMicRecorder } from './use-mic-recorder'
 
 const meter = vi.hoisted(() => ({
@@ -83,6 +85,10 @@ class FakeAudioContext extends EventTarget {
     return { connect: vi.fn() }
   }
 
+  createScriptProcessor() {
+    return { connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null }
+  }
+
   resume = vi.fn(async () => undefined)
 
   close() {
@@ -118,6 +124,7 @@ class FakeMediaRecorder {
 
   stop() {
     this.state = 'inactive'
+
     const deliver = () => {
       this.ondataavailable?.({ data: new Blob(['clip'], { type: 'audio/webm' }) })
       this.onstop?.()
@@ -269,7 +276,7 @@ describe('useMicRecorder level meter', () => {
     await act(async () => {
       recording = await result.current.handle.stop()
     })
-    expect(recording).toMatchObject({ heardSpeech: true, meterFailed: false })
+    expect(recording).toMatchObject({ heardSpeech: true, meterFailed: false, speechStartedAt: expect.any(Number) })
   })
 
   it('measures idle silence from this context’s audio-clock origin', async () => {
@@ -291,6 +298,7 @@ describe('useMicRecorder level meter', () => {
   it.each(['idle', 'utterance'])('drains historical %s silence before ending captured speech', async boundary => {
     const { result } = renderHook(() => useMicRecorder(copy))
     let stopped: Promise<MicRecording | null> | undefined
+
     const onSilence = vi.fn(() => {
       stopped = result.current.handle.stop()
     })
@@ -407,6 +415,7 @@ describe('useMicRecorder level meter', () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     const onSilence = vi.fn()
     let renders = 0
+
     const { result } = renderHook(() => {
       renders++
 
@@ -421,12 +430,117 @@ describe('useMicRecorder level meter', () => {
     expect(renders).toBe(before)
     visibility.mockReturnValue('visible')
     act(() => meter.onLevel?.(0.3, 40_033))
-    expect(result.current.level).toBe(0.3)
+    expect(result.current.levelStore.get()).toBe(0.3)
     visibility.mockReturnValue('hidden')
     act(() => {
       meter.onLevel?.(0, 40_050)
       meter.onLevel?.(0, 41_300)
     })
     expect(onSilence).toHaveBeenCalledOnce()
+  })
+  it('publishes the meter level without re-rendering the recorder consumer', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    let renders = 0
+
+    const { result } = renderHook(() => {
+      renders += 1
+
+      return useMicRecorder(copy)
+    })
+
+    await act(async () => {
+      await result.current.handle.start()
+    })
+    const before = renders
+
+    act(() => meter.onLevel?.(0.4, 40_017))
+
+    expect(result.current.levelStore.get()).toBe(0.4)
+    expect(renders).toBe(before)
+    visibility.mockRestore()
+  })
+})
+
+/** A capture track the OS can end (device switch, another app took the mic, sleep). */
+function endableStream() {
+  const track = Object.assign(new EventTarget(), { readyState: 'live' as MediaStreamTrackState, stop: vi.fn() })
+  const stream = { getAudioTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream
+  const end = () => {
+    track.readyState = 'ended'
+    track.dispatchEvent(new Event('ended'))
+  }
+
+  return { end, stream }
+}
+
+describe('a capture the OS ends under a take', () => {
+  it('closes the take, keeps what it recorded for the next stop(), and tells the caller', async () => {
+    const { end, stream } = endableStream()
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockResolvedValueOnce(stream)
+    const onCaptureEnded = vi.fn()
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({ onCaptureEnded, onSilence: vi.fn(), silenceLevel: 0.075, silenceMs: 1_250 })
+    })
+    act(() => meter.onLevel?.(0.4, 40_017))
+    act(end)
+    await flush()
+
+    expect(onCaptureEnded).toHaveBeenCalledOnce()
+
+    let recording: MicRecording | null = null
+
+    await act(async () => {
+      recording = await result.current.handle.stop()
+    })
+
+    expect(recording).toMatchObject({ heardSpeech: true })
+  })
+
+  it('a stop() in the gap before the ended take reaches onstop still gets the recording', async () => {
+    FakeMediaRecorder.deferStop = true
+    const { end, stream } = endableStream()
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockResolvedValueOnce(stream)
+    const onCaptureEnded = vi.fn()
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({ onCaptureEnded, onSilence: vi.fn(), silenceLevel: 0.075, silenceMs: 1_250 })
+    })
+    act(() => meter.onLevel?.(0.4, 40_017))
+    act(end)
+
+    let recording: MicRecording | null = null
+    let settled = false
+
+    // The user (or the call's turn timeout) stops while the recorder's events are still queued.
+    const stopping = result.current.handle.stop().then(take => {
+      recording = take
+      settled = true
+    })
+
+    await flush()
+    expect(settled).toBe(false)
+
+    await act(async () => {
+      FakeMediaRecorder.pendingStops.splice(0).forEach(deliver => deliver())
+      await stopping
+    })
+
+    expect(recording).toMatchObject({ heardSpeech: true })
+    // The waiting stop took the take: no separate "capture ended" notice.
+    await flush()
+    expect(onCaptureEnded).not.toHaveBeenCalled()
+  })
+
+  it('reads a shared conversation mic whose capture ended as failed, so the next take reopens the device', async () => {
+    const { end, stream } = endableStream()
+    const mic = await createSharedMic(stream, { uncancelled: Promise.resolve(null), voiceAudible: () => false })
+
+    expect(mic.failed).toBe(false)
+    end()
+    expect(mic.failed).toBe(true)
+    mic.release()
   })
 })

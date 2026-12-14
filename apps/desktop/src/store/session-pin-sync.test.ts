@@ -17,7 +17,14 @@ import { $pinnedSessionIds } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $cronSessions, $messagingSessions, $sessions, applySessionTitle, touchSessionActivity } from '@/store/session'
 
-import { $unconfirmedPinWrites, forgetPinSyncState, resetSessionPinMirror, watchSessionPins } from './session-pin-sync'
+import {
+  $unconfirmedPinWrites,
+  forgetPinSyncState,
+  localPinToggleCount,
+  resetSessionPinMirror,
+  settleRemotePinWrite,
+  watchSessionPins
+} from './session-pin-sync'
 
 const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
@@ -118,6 +125,218 @@ describe('watchSessionPins', () => {
     await flush()
 
     expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('does not re-pin an older chat unpinned elsewhere once its row loads', async () => {
+    // A local pin for a chat outside the loaded window waits, pending, for its row.
+    $pinnedSessionIds.set(['old'])
+    await flush()
+    expect(patch).not.toHaveBeenCalled()
+
+    // The sidebar unpinned it on the backend directly.
+    settleRemotePinWrite(row('old', { pinned: false }), false)
+    await flush()
+    expect($pinnedSessionIds.get()).not.toContain('old')
+    expect(patch).not.toHaveBeenCalled()
+
+    // The chat loads later (opened, or back in the recents window).
+    $sessions.set([row('old', { pinned: false })])
+    await flush()
+
+    expect(patch).not.toHaveBeenCalled()
+    expect($pinnedSessionIds.get()).not.toContain('old')
+  })
+
+  it('keeps a settled unpin when the loaded row, or a late page, still says pinned', async () => {
+    $sessions.set([row('stale', { pinned: true })])
+    await flush()
+    expect($pinnedSessionIds.get()).toContain('stale')
+    patch.mockClear()
+
+    settleRemotePinWrite(row('stale', { pinned: false }), false)
+    await flush()
+    expect($pinnedSessionIds.get()).not.toContain('stale')
+    expect($sessions.get()[0].pinned).toBe(false)
+
+    // A page requested before the sidebar's PATCH lands after it.
+    $sessions.set([row('stale', { pinned: true })])
+    await flush()
+
+    expect($pinnedSessionIds.get()).not.toContain('stale')
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('settles an unpin under an older tip of the lineage the pin set holds', async () => {
+    // Held under an earlier tip, from before a compression rotated the id.
+    $pinnedSessionIds.set(['tip1'])
+    await flush()
+    const current = { _lineage_ids: ['root', 'tip1', 'tip2'], _lineage_root_id: 'root' }
+
+    settleRemotePinWrite(row('tip2', { ...current, pinned: false }), false)
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual([])
+
+    // The chat loads; a page from before the write still says pinned.
+    $sessions.set([row('tip2', { ...current, pinned: true })])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it("keeps an older tip's pin when that id is a same-id chat in the active profile", async () => {
+    $activeGatewayProfile.set('work')
+    // 'tip1' is both an older tip of home's chat and a pinned chat of its own in work.
+    $sessions.set([row('tip1', { profile: 'work', pinned: true })])
+    await flush()
+    $pinnedSessionIds.set(['tip1', 'root'])
+    await flush()
+
+    settleRemotePinWrite(
+      row('tip2', { _lineage_ids: ['root', 'tip1', 'tip2'], _lineage_root_id: 'root', profile: 'home', pinned: false }),
+      false
+    )
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['tip1'])
+    $activeGatewayProfile.set('default')
+  })
+
+  it('settles an unpin under the lineage root the pin set holds', async () => {
+    $pinnedSessionIds.set(['root'])
+    await flush()
+
+    settleRemotePinWrite(row('tip', { _lineage_root_id: 'root', pinned: false }), false)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('fences a late pinned page for a chat the pin set does not hold', async () => {
+    $sessions.set([row('recent', { pinned: false })])
+    await flush()
+
+    settleRemotePinWrite(row('recent', { pinned: false }), false)
+    await flush()
+
+    // A page requested before the sidebar's PATCH lands after it.
+    $sessions.set([row('recent', { pinned: true })])
+    await flush()
+
+    expect($pinnedSessionIds.get()).not.toContain('recent')
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('lets a sidebar pin right after a sidebar unpin show, without a PATCH from here', async () => {
+    $sessions.set([row('again', { pinned: true })])
+    await flush()
+    patch.mockClear()
+
+    settleRemotePinWrite(row('again', { pinned: false }), false)
+    await flush()
+    settleRemotePinWrite(row('again', { pinned: true }), true)
+    await flush()
+
+    // A page from between the two writes still says unpinned.
+    $sessions.set([row('again', { pinned: false })])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['again'])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('takes a sidebar pin of a chat that is not loaded without PATCHing it again', async () => {
+    settleRemotePinWrite(row('unloaded', { pinned: true }), true)
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['unloaded'])
+
+    $sessions.set([row('unloaded', { pinned: true })])
+    await flush()
+
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('makes no pin PATCH when a sidebar unpin settles over a failed pin', async () => {
+    $sessions.set([row('failed', { pinned: false })])
+    await flush()
+    patch.mockRejectedValueOnce(new Error('offline'))
+    $pinnedSessionIds.set(['failed'])
+    await flush()
+    await flush()
+    expect(patch).toHaveBeenCalledWith('failed', true, undefined)
+    patch.mockClear()
+
+    // The pin waits, pending, for a retry; the sidebar unpins the chat meanwhile.
+    settleRemotePinWrite(row('failed', { pinned: false }), false)
+    await flush()
+
+    expect(patch).not.toHaveBeenCalled()
+    expect($pinnedSessionIds.get()).not.toContain('failed')
+  })
+
+  it('counts pins made in the app, not ones adopted from a page or settled from the sidebar', async () => {
+    const count = localPinToggleCount
+    const before = { mine: count('mine'), theirs: count('theirs'), side: count('side') }
+
+    $pinnedSessionIds.set(['mine'])
+    await flush()
+    $sessions.set([row('theirs', { pinned: true })])
+    await flush()
+    settleRemotePinWrite(row('side', { pinned: true }), true)
+    await flush()
+    $pinnedSessionIds.set($pinnedSessionIds.get().filter(id => id !== 'mine'))
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['theirs', 'side'])
+    expect(count('mine') - before.mine).toBe(2)
+    expect(count('theirs') - before.theirs).toBe(0)
+    expect(count('side') - before.side).toBe(0)
+  })
+
+  it('does not take a row cached before the sidebar re-pin as its confirmation', async () => {
+    $sessions.set([row('flip', { pinned: false })])
+    await flush()
+    settleRemotePinWrite(row('flip', { pinned: false }), false)
+    await flush()
+    // A page from before that unpin lands: fenced, but now cached as pinned.
+    $sessions.set([row('flip', { pinned: true })])
+    await flush()
+    patch.mockClear()
+
+    settleRemotePinWrite(row('flip', { pinned: true }), true)
+    await flush()
+    // An unrelated update reconciles against the cached row.
+    $pinnedSessionIds.set([...$pinnedSessionIds.get(), 'unrelated'])
+    await flush()
+    // A still older page, from before both writes.
+    $sessions.set([row('flip', { pinned: false })])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toContain('flip')
+  })
+
+  it("leaves the pin set alone for another gateway's row", async () => {
+    $pinnedSessionIds.set(['shared'])
+    await flush()
+
+    settleRemotePinWrite(row('shared', { connection_id: 'other-gateway', pinned: false }), false)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['shared'])
+  })
+
+  it('keeps the pin when the id resolves to a same-id chat in the active profile', async () => {
+    $activeGatewayProfile.set('work')
+    $sessions.set([row('twin', { profile: 'work', pinned: true }), row('twin', { profile: 'home', pinned: false })])
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['twin'])
+
+    settleRemotePinWrite(row('twin', { profile: 'home', pinned: false }), false)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['twin'])
+    $activeGatewayProfile.set('default')
   })
 })
 

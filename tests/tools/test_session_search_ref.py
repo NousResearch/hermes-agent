@@ -11,7 +11,11 @@ import json
 
 import pytest
 
-from hermes_state import SessionDB
+from persistence import MessageId, SessionId
+from persistence.conversation.messages import ConversationRequest, NewMessage, Watermark
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_seed import seed_messages, seed_session
 from tools.session_search_tool import SESSION_SEARCH_SCHEMA, session_search
 
 BIG_OUTPUT = ("build line\n" * 400) + "fatal: EXACT_NEEDLE_4242"
@@ -19,17 +23,15 @@ BIG_OUTPUT = ("build line\n" * 400) + "fatal: EXACT_NEEDLE_4242"
 
 @pytest.fixture
 def db(tmp_path):
-    handle = SessionDB(tmp_path / "state.db")
-    try:
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as handle:
         yield handle
-    finally:
-        handle.close()
 
 
 def _rows(db, sid):
-    return [dict(r) for r in db._conn.execute(
-        "SELECT id, role, content, message_uid, active, compacted FROM messages WHERE session_id = ? ORDER BY id",
-        (sid,)).fetchall()]
+    with raw_holder(db)._read_ctx() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT id, role, content, message_uid, active, compacted FROM messages WHERE session_id = ? ORDER BY id",
+            (sid,)).fetchall()]
 
 
 def _compacted_session(db, sid="s_live"):
@@ -39,25 +41,30 @@ def _compacted_session(db, sid="s_live"):
     call and its full tool result) become superseded duplicates (``active=0, compacted=0``) while
     their live copies keep the uids, the tool copy holding only a stub.
     """
-    db.create_session(sid, source="cli")
-    db.append_message(sid, role="user", content="first question about the build")
-    db.append_message(sid, role="assistant", content="first answer")
-    db.append_message(sid, role="user", content="second question")
-    db.append_message(sid, role="assistant", content="compacted detail COMPACTED_NEEDLE_77")
+    seed_session(db, sid, "cli")
     call = {"id": "call_1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
-    db.append_message(sid, role="assistant", content="", tool_calls=[call])
-    db.append_message(sid, role="tool", content=BIG_OUTPUT, tool_name="terminal", tool_call_id="call_1")
+    seed_messages(
+        db, sid,
+        {"role": "user", "content": "first question about the build"},
+        {"role": "assistant", "content": "first answer"},
+        {"role": "user", "content": "second question"},
+        {"role": "assistant", "content": "compacted detail COMPACTED_NEEDLE_77"},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "content": BIG_OUTPUT, "tool_name": "terminal", "tool_call_id": "call_1"},
+    )
     stored = _rows(db, sid)
-    restored = db.get_messages_as_conversation(sid)
+    restored = [m.as_openai_message() for m in db.messages.read_conversation(SessionId(sid), ConversationRequest())]
     stub = copy.copy(restored[5])
     stub["content"] = "[terminal output demoted at compaction — 4,423 chars preserved in session history.]"
-    compacted = [{"role": "user", "content": "[CONTEXT COMPACTION] summary"}, copy.copy(restored[4]), stub]
-    db.archive_and_compact(sid, compacted, watermark=stored[-1]["id"], tail_count=2)
+    compacted = [NewMessage.from_live(m) for m in [
+        {"role": "user", "content": "[CONTEXT COMPACTION] summary"}, copy.copy(restored[4]), stub]]
+    db.messages.compact(
+        SessionId(sid), compacted, watermark=Watermark(last_active=MessageId(stored[-1]["id"])), carried_tail_count=2)
     return stored
 
 
 def _call(db, **kwargs):
-    return json.loads(session_search(db=db, current_session_id=kwargs.pop("current", "s_live"), **kwargs))
+    return json.loads(session_search(persistence=db, current_session_id=kwargs.pop("current", "s_live"), **kwargs))
 
 
 class TestRefRecoversOriginals:
@@ -78,7 +85,7 @@ class TestRefRecoversOriginals:
         target = stored[5]
         after = {r["id"]: r for r in _rows(db, "s_live")}[target["id"]]
         assert (after["active"], after["compacted"]) == (0, 0)
-        # Neither discovery nor scroll can reach it today.
+        # Bare discovery still filters out a superseded carried-tail original.
         discovered = _call(db, query="EXACT_NEEDLE_4242", role_filter="tool")
         assert "fatal: EXACT_NEEDLE_4242" not in json.dumps(discovered)
 
@@ -89,8 +96,8 @@ class TestRefRecoversOriginals:
         assert "note" not in result
 
     def test_a_ref_whose_original_is_still_live_says_so(self, db):
-        db.create_session("s_live", source="cli")
-        db.append_message("s_live", role="user", content="still in context")
+        seed_session(db, "s_live", "cli")
+        seed_messages(db, "s_live", {"role": "user", "content": "still in context"})
         uid = _rows(db, "s_live")[0]["message_uid"]
         result = _call(db, ref="m:" + uid[:12])
         assert result["success"] is True
@@ -114,8 +121,9 @@ class TestWindow:
     def test_large_neighbours_are_capped_but_the_anchor_is_whole(self, db):
         from tools.session_search_tool import _READ_MAX_CONTENT
         stored = _compacted_session(db)
-        db.append_message("s_live", role="tool", content="late " + BIG_OUTPUT, tool_name="terminal",
-                          tool_call_id="call_1")
+        seed_messages(db, "s_live", {
+            "role": "tool", "content": "late " + BIG_OUTPUT, "tool_name": "terminal", "tool_call_id": "call_1",
+        })
         late = _rows(db, "s_live")[-1]
         # Anchor on the big output: whole. Its big neighbour (a later row) is capped at the read-shape cap.
         result = _call(db, ref="m:" + stored[5]["message_uid"][:12], window=20)
@@ -143,8 +151,8 @@ class TestWindow:
 class TestDispatchAndIsolation:
     def test_ref_overrides_query_and_session_id(self, db):
         stored = _compacted_session(db)
-        db.create_session("s_other", source="cli")
-        db.append_message("s_other", role="user", content="other session")
+        seed_session(db, "s_other", "cli")
+        seed_messages(db, "s_other", {"role": "user", "content": "other session"})
         result = _call(db, ref="m:" + stored[3]["message_uid"][:12], query="other", session_id="s_other",
                        around_message_id=_rows(db, "s_other")[0]["id"])
         assert result["mode"] == "ref" and result["session_id"] == "s_live"
@@ -152,11 +160,10 @@ class TestDispatchAndIsolation:
     def test_a_ref_from_another_profiles_store_needs_profile(self, db, tmp_path, monkeypatch):
         other_home = tmp_path / "work_home"
         other_home.mkdir()
-        other = SessionDB(other_home / "state.db")
-        other.create_session("s_far", source="cli")
-        other.append_message("s_far", role="user", content="secret far message")
-        uid = _rows(other, "s_far")[0]["message_uid"]
-        other.close()
+        with open_persistence(profile_scope(home=other_home), eager=True) as other:
+            seed_session(other, "s_far", "cli")
+            seed_messages(other, "s_far", {"role": "user", "content": "secret far message"})
+            uid = _rows(other, "s_far")[0]["message_uid"]
 
         missed = _call(db, ref="m:" + uid[:12])
         assert missed["success"] is False and "secret" not in json.dumps(missed)
@@ -171,34 +178,32 @@ class TestDispatchAndIsolation:
         assert named["success"] is True and named["messages"][0]["content"] == "secret far message"
         assert named["link"] == "@session:work/s_far"
 
-
     def test_a_slash_session_id_never_switches_a_refs_store(self, db, tmp_path, monkeypatch):
         import tools.session_search_tool as tool_module
         stored = _compacted_session(db)
         requested = []
         real_resolve = tool_module._resolve_profile_db
         monkeypatch.setattr(tool_module, "_resolve_profile_db",
-                            lambda profile: requested.append(profile) or real_resolve(profile))
+                            lambda profile, handles: requested.append(profile) or real_resolve(profile, handles))
         ref = "m:" + stored[3]["message_uid"][:12]
         result = _call(db, ref=ref, session_id="work/abc")
         assert result["mode"] == "ref" and result["session_id"] == "s_live"
-        assert "work" not in result["link"] and requested == [None]
+        assert "work" not in result["link"] and requested == []
 
         # An explicit profile= still routes the ref to that store.
         other_home = tmp_path / "work_home"
         other_home.mkdir()
-        other = SessionDB(other_home / "state.db")
-        other.create_session("s_far", source="cli")
-        other.append_message("s_far", role="user", content="far message")
-        far_uid = _rows(other, "s_far")[0]["message_uid"]
-        other.close()
+        with open_persistence(profile_scope(home=other_home), eager=True) as other:
+            seed_session(other, "s_far", "cli")
+            seed_messages(other, "s_far", {"role": "user", "content": "far message"})
+            far_uid = _rows(other, "s_far")[0]["message_uid"]
         from hermes_cli import profiles as profiles_mod
         monkeypatch.setattr(profiles_mod, "normalize_profile_name", lambda n: n)
         monkeypatch.setattr(profiles_mod, "validate_profile_name", lambda n: None)
         monkeypatch.setattr(profiles_mod, "profile_exists", lambda n: True)
         monkeypatch.setattr(profiles_mod, "get_profile_dir", lambda n: other_home)
         routed = _call(db, ref="m:" + far_uid[:12], session_id="work/abc", profile="work")
-        assert routed["session_id"] == "s_far" and requested[-1] == "work"
+        assert routed["session_id"] == "s_far" and requested == ["work"]
 
 
 class TestErrors:
@@ -215,10 +220,13 @@ class TestErrors:
 
     def test_ambiguous(self, db):
         stored = _compacted_session(db)
-        for row, tail in ((stored[0], "0"), (stored[1], "1")):
-            db._conn.execute("UPDATE messages SET message_uid = ? WHERE message_uid = ?",
+
+        def _collide(conn):
+            for row, tail in ((stored[0], "0"), (stored[1], "1")):
+                conn.execute("UPDATE messages SET message_uid = ? WHERE message_uid = ?",
                              ("abcdef012345" + tail * 20, row["message_uid"]))
-        db._conn.commit()
+
+        raw_holder(db)._execute_write(_collide)
         result = _call(db, ref="m:abcdef012345")
         assert result["success"] is False and "ambiguous" in result["error"]
         assert "longer" in result["error"]
@@ -236,12 +244,12 @@ class TestSchema:
 
     def test_ref_is_appended_after_the_frozen_positional_params(self):
         params = list(inspect.signature(session_search).parameters)
-        assert params[-1] == "ref" and params[:-1][-1] == "exclude_session_ids"
+        assert params[-1] == "ref" and params[-2] == "persistence"
 
     def test_registry_handler_forwards_ref(self, db):
         from tools.registry import registry
         stored = _compacted_session(db)
         handler = registry.get_entry("session_search").handler
-        result = json.loads(handler({"ref": "m:" + stored[3]["message_uid"][:12]}, db=db,
+        result = json.loads(handler({"ref": "m:" + stored[3]["message_uid"][:12]}, persistence=db,
                                     current_session_id="s_live"))
         assert result["mode"] == "ref"

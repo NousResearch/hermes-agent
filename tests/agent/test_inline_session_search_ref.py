@@ -8,7 +8,9 @@ import json
 from types import SimpleNamespace
 
 from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_seed import seed_messages, seed_session
 from tools.session_search_tool import SESSION_SEARCH_SCHEMA
 
 
@@ -17,18 +19,16 @@ def _ctx():
 
 
 def test_a_ref_call_through_the_inline_executor_returns_the_original(tmp_path):
-    db = SessionDB(tmp_path / "state.db")
-    try:
-        db.create_session("s1", source="cli")
-        db.append_message("s1", role="user", content="the original words")
-        row_id, uid = db._conn.execute("SELECT id, message_uid FROM messages").fetchone()
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as store:
+        seed_session(store, "s1", "cli")
+        seed_messages(store, "s1", {"role": "user", "content": "the original words"})
+        with raw_holder(store)._read_ctx() as conn:
+            row_id, uid = conn.execute("SELECT id, message_uid FROM messages").fetchone()
         # Take the original out of live context, the way compaction archives it.
-        db._conn.execute("UPDATE messages SET active = 0, compacted = 1 WHERE id = ?", (row_id,))
-        db._conn.commit()
-        agent = SimpleNamespace(_get_session_db_for_recall=lambda: db, session_id="s1")
+        raw_holder(store)._execute_write(
+            lambda conn: conn.execute("UPDATE messages SET active = 0, compacted = 1 WHERE id = ?", (row_id,)))
+        agent = SimpleNamespace(_get_session_db_for_recall=lambda: store, persistence=store, session_id="s1")
         result = json.loads(INLINE_TOOL_EXECUTORS["session_search"](agent, {"ref": f"m:{uid[:12]}"}, _ctx()))
-    finally:
-        db.close()
     assert result["success"] is True and result["mode"] == "ref"
     assert [(m["id"], m["content"]) for m in result["messages"]] == [(row_id, "the original words")]
 

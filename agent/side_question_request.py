@@ -92,7 +92,8 @@ def has_server_side_tools(api_kwargs: dict[str, Any]) -> bool:
     with a non-client ``type`` (transports rewrite client tools, e.g. Codex/xAI swap a client
     ``web_search`` for ``{"type": "web_search"}``), OpenAI ``web_search_options``, or an
     OpenRouter plugin other than a routing-only one."""
-    extra_body = api_kwargs.get("extra_body") if isinstance(api_kwargs.get("extra_body"), dict) else {}
+    raw_extra = api_kwargs.get("extra_body")
+    extra_body: dict[str, Any] = raw_extra if isinstance(raw_extra, dict) else {}
     # ``request_overrides`` land in extra_body, whose ``tools`` the SDK merge sends over the top level.
     for tool in [*(api_kwargs.get("tools") or ()), *(extra_body.get("tools") or ())]:
         tool_type = tool.get("type") if isinstance(tool, dict) else None
@@ -204,7 +205,7 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit) -
 
 def _answer_text(fork: Any, assistant_message: Any) -> Optional[str]:
     """Visible text of the reply; its ``tool_calls`` are dropped, never dispatched."""
-    from agent.message_content import flatten_message_text
+    from session_rules.turns import flatten_message_text
 
     content = assistant_message.content
     text = content if isinstance(content, str) else flatten_message_text(content)
@@ -232,6 +233,7 @@ def ask_text_only(
     max_tokens, tool_choice) are the parent's verbatim: changing any of them changes the cache
     key, and an inherited thinking budget 400s against a smaller max_tokens."""
     from agent.background_review import release_cache_parity_fork
+    from agent.turn_facade import bind_detached_fork_origin
 
     audit = _Audit(plugin_id)
     parent = capture.parent_ref()
@@ -266,7 +268,9 @@ def ask_text_only(
         if runtime_key(parent) != capture.runtime:
             audit.outcome = "refused:runtime_changed"
             return None
-        assistant_message = _send(fork, capture, prompt, audit)
+        # Plugin side questions skip run_conversation(), but still fire auxiliary hooks.
+        with bind_detached_fork_origin(SIDE_QUESTION_ORIGIN):
+            assistant_message = _send(fork, capture, prompt, audit)
         if assistant_message is None:
             return None
         answer = _answer_text(fork, assistant_message)

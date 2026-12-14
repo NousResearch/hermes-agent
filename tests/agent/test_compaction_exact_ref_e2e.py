@@ -1,11 +1,11 @@
 """End-to-end: lean compaction emits exact ``m:<12hex>`` refs that ``session_search(ref=...)`` resolves.
 
-Drives the real ``AIAgent`` -> ``compress_context()`` -> ``archive_and_compact()`` path with only the
+Drives the real ``AIAgent`` -> ``compress_context()`` -> ``compact()`` path with only the
 auxiliary summary call mocked, then follows every pointer the compaction wrote exactly as the model
 would: parse the emitted ``session_search(...)`` call out of the text and run it.
 
-A demoted tail tool result is the case keyword recovery cannot reach at all: its full original is a
-superseded carried-tail duplicate (``active=0, compacted=0``), outside every search and scroll shape.
+A demoted tail tool result is the case bare discovery cannot reach: its full original is a
+superseded carried-tail duplicate (``active=0, compacted=0``).
 """
 
 import ast
@@ -22,7 +22,11 @@ from agent.context_compressor import (
     _LEAN_USER_MESSAGES_HEADING,
 )
 from agent.message_metadata import MESSAGE_UID
-from hermes_state import SessionDB
+from persistence import SessionId
+from persistence.conversation.messages import ConversationRequest, NewMessage
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 TAIL_NEEDLE = "TAILMARK_3141"
 MID_NEEDLE = "MIDMARK_2718"
@@ -56,7 +60,7 @@ def _search(db, **kwargs):
     """Run a call exactly as a model's tool call runs: through the inline executor, not the function."""
     from types import SimpleNamespace
     from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
-    agent = SimpleNamespace(_get_session_db_for_recall=lambda: db, session_id=SESSION_ID)
+    agent = SimpleNamespace(_get_session_db_for_recall=lambda: db, persistence=db, session_id=SESSION_ID)
     return json.loads(INLINE_TOOL_EXECUTORS["session_search"](
         agent, kwargs, InlineToolContext(effective_task_id="task", tool_call_id="call")))
 
@@ -83,32 +87,38 @@ def _seed(db, rounds=12, prefix="recent", start=0):
     ids = {}
     for index in range(start, start + rounds):
         call_id = f"call_{prefix}_{index:02d}"
-        db.append_message(session_id=SESSION_ID, role="user", content=f"Run {prefix} check {index}")
-        db.append_message(session_id=SESSION_ID, role="assistant", content="", tool_calls=[{
-            "id": call_id, "type": "function", "function": {"name": "terminal", "arguments": "{}"}}])
+        seed_messages(db, SESSION_ID,
+                      {"role": "user", "content": f"Run {prefix} check {index}"},
+                      {"role": "assistant", "content": "", "tool_calls": [{
+                          "id": call_id, "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]})
         needle = TAIL_NEEDLE if (prefix == "recent" and index == 5) else f"FILLER_{prefix}_{index:02d}"
-        ids[index] = (call_id, db.append_message(
-            session_id=SESSION_ID, role="tool", content=(f"{prefix} build {index} output\n" * 170) + f"fatal: {needle}",
-            tool_name="terminal", tool_call_id=call_id))
-        db.append_message(session_id=SESSION_ID, role="assistant", content=f"{prefix} check {index} completed")
+        tool_id = db.messages.append(
+            SessionId(SESSION_ID),
+            NewMessage(role="tool", content=(f"{prefix} build {index} output\n" * 170) + f"fatal: {needle}",
+                       tool_name="terminal", tool_call_id=call_id))
+        ids[index] = (call_id, int(tool_id))
+        seed_messages(db, SESSION_ID, {"role": "assistant", "content": f"{prefix} check {index} completed"})
     return ids
 
 
 def _build_session(db):
-    db.create_session(SESSION_ID, source="cli", model="gpt-5")
-    for index in range(12):
-        db.append_message(session_id=SESSION_ID, role="user" if index % 2 == 0 else "assistant",
-                          content=f"historical filler {index}")
-    db.append_message(session_id=SESSION_ID, role="user", content="Run the historical positive-control check")
-    db.append_message(session_id=SESSION_ID, role="assistant", content="", tool_calls=[{
-        "id": "call_mid", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}])
-    db.append_message(session_id=SESSION_ID, role="tool", content=("historical build output\n" * 180)
-                      + f"fatal: {MID_NEEDLE}", tool_name="terminal", tool_call_id="call_mid")
-    db.append_message(session_id=SESSION_ID, role="assistant", content="The historical check completed")
+    seed_session(db, SESSION_ID, "cli", model="gpt-5")
+    seed_messages(db, SESSION_ID, *(
+        {"role": "user" if index % 2 == 0 else "assistant", "content": f"historical filler {index}"}
+        for index in range(12)))
+    seed_messages(
+        db, SESSION_ID,
+        {"role": "user", "content": "Run the historical positive-control check"},
+        {"role": "assistant", "content": "", "tool_calls": [{
+            "id": "call_mid", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]},
+        {"role": "tool", "content": ("historical build output\n" * 180) + f"fatal: {MID_NEEDLE}",
+         "tool_name": "terminal", "tool_call_id": "call_mid"},
+        {"role": "assistant", "content": "The historical check completed"},
+    )
     # Twelve recent tool rounds: round 5 is inside the lean protected tail but older than the six rounds kept
     # verbatim, so its output is demoted to a stub.
     tail = _seed(db)
-    db.append_message(session_id=SESSION_ID, role="user", content="What was the exact fatal line from check 5?")
+    seed_messages(db, SESSION_ID, {"role": "user", "content": "What was the exact fatal line from check 5?"})
     return tail
 
 
@@ -116,7 +126,7 @@ def _agent(db):
     from run_agent import AIAgent
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
         agent = AIAgent(api_key="test-key", base_url="https://openrouter.ai/api/v1", model="gpt-5",
-                        quiet_mode=True, session_db=db, session_id=SESSION_ID,
+                        quiet_mode=True, persistence=db, session_id=SESSION_ID,
                         skip_context_files=True, skip_memory=True)
     agent.compression_in_place = True
     agent.context_compressor.tail_mode = "lean"
@@ -133,24 +143,27 @@ def _compress(agent, messages):
     return compressed
 
 
+def _conversation(db):
+    return [m.as_openai_message() for m in db.messages.read_conversation(
+        SessionId(SESSION_ID), ConversationRequest(include_row_ids=True))]
+
+
 def _rows(db):
-    return [dict(r) for r in db._conn.execute(
-        "SELECT id, role, content, message_uid, active, compacted FROM messages WHERE session_id = ? ORDER BY id",
-        (SESSION_ID,)).fetchall()]
+    with raw_holder(db)._read_ctx() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT id, role, content, message_uid, active, compacted FROM messages WHERE session_id = ? ORDER BY id",
+            (SESSION_ID,)).fetchall()]
 
 
 @pytest.fixture()
 def db(tmp_path):
-    handle = SessionDB(db_path=tmp_path / "state.db")
-    try:
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as handle:
         yield handle
-    finally:
-        handle.close()
 
 
 def test_every_emitted_ref_resolves_exactly(db):
     tail = _build_session(db)
-    messages = db.get_messages_as_conversation(SESSION_ID, include_row_ids=True)
+    messages = _conversation(db)
     agent = _agent(db)
     compressed = _compress(agent, messages)
     live_uids = {m.get(MESSAGE_UID) for m in compressed}
@@ -178,7 +191,7 @@ def test_every_emitted_ref_resolves_exactly(db):
     assert ref_calls and ref_calls[0]["ref"] == first_ref
     opened = _search(db, **ref_calls[0])
     first_row = next(r for r in rows if r["id"] == _anchor(opened)["id"])
-    last_row = next(r for r in rows if r["id"] == db.resolve_message_ref(last_ref)["id"])
+    last_row = next(r for r in rows if r["id"] == db.search.resolve_message_ref(last_ref).message_id)
     ordered = rows
     first_pos, last_pos = ordered.index(first_row), ordered.index(last_row)
     assert first_pos < last_pos
@@ -201,11 +214,11 @@ def test_every_emitted_ref_resolves_exactly(db):
 def _two_compactions(db):
     _build_session(db)
     agent = _agent(db)
-    first = _compress(agent, db.get_messages_as_conversation(SESSION_ID, include_row_ids=True))
+    first = _compress(agent, _conversation(db))
     first_range = _REF_RE.findall(_section(_summary_text(first), _LEAN_RECOVERY_HEADING))[:2]
     _seed(db, rounds=12, prefix="later", start=0)
-    db.append_message(session_id=SESSION_ID, role="user", content="And the later checks?")
-    second = _compress(agent, db.get_messages_as_conversation(SESSION_ID, include_row_ids=True))
+    seed_messages(db, SESSION_ID, {"role": "user", "content": "And the later checks?"})
+    second = _compress(agent, _conversation(db))
     second_footer = _section(_summary_text(second), _LEAN_RECOVERY_HEADING)
     second_range = _REF_RE.findall(second_footer)[:2]
     summary_one = next(r for r in _rows(db) if isinstance(r["content"], str)
@@ -215,9 +228,9 @@ def _two_compactions(db):
 
 def test_a_second_compaction_footer_range_spans_the_first_summary_row(db):
     first_range, (start_ref, end_ref), summary_one, _footer = _two_compactions(db)
-    start, end = db.resolve_message_ref(start_ref), db.resolve_message_ref(end_ref)
-    assert start["session_id"] == end["session_id"] == SESSION_ID
-    assert start["id"] < summary_one["id"] < end["id"]
+    start, end = db.search.resolve_message_ref(start_ref), db.search.resolve_message_ref(end_ref)
+    assert start.session_id == end.session_id == SESSION_ID
+    assert start.message_id < summary_one["id"] < end.message_id
     # The first footer's own range still resolves: level two of the walk starts from it.
     level_two = _anchor(_search(db, ref=first_range[0]))
     assert level_two["id"] < summary_one["id"]
@@ -244,7 +257,7 @@ def test_the_second_footer_start_reaches_a_first_generation_summarized_original(
 
 def test_a_transcript_without_uids_emits_todays_exact_text(db):
     tail = _build_session(db)
-    messages = db.get_messages_as_conversation(SESSION_ID, include_row_ids=True)
+    messages = _conversation(db)
     for message in messages:
         message.pop(MESSAGE_UID, None)
     compressed = _compress(_agent(db), messages)
@@ -252,19 +265,25 @@ def test_a_transcript_without_uids_emits_todays_exact_text(db):
     call_id, tail_row_id = tail[5]
     original = next(r for r in _rows(db) if r["id"] == tail_row_id)
     stub = next(m for m in compressed if m.get("tool_call_id") == call_id)["content"]
-    assert stub == (
+    expected_stub = (
         f"[terminal output demoted at compaction — {len(original['content']):,} chars preserved in session "
-        f"history. Recover with session_search(query=..., session_id='{SESSION_ID}')]")
+        f"history. Recover with session_search(query=..., session_id='{SESSION_ID}', "
+        "role_filter='tool', detail='full')]")
+    # Local backend may also append the cache/pruned archive pointer after the stub.
+    assert stub == expected_stub or stub.startswith(expected_stub + " — full result: "), stub
 
     summary = _summary_text(compressed)
     footer = _section(summary, _LEAN_RECOVERY_HEADING)
     region_len = int(re.search(r"The (\d+) compacted message\(s\)", footer).group(1))
-    assert footer == (
+    expected_footer = (
         f"{_LEAN_RECOVERY_HEADING}\nThe {region_len} compacted message(s) remain fully preserved in "
         "session history. If you need any detail this summary does not carry (exact command output, file "
         "contents, error text, earlier reasoning), recover it with: "
-        f"session_search(query='<keywords>', session_id='{SESSION_ID}') — do not guess at lost specifics "
+        f"session_search(query='<keywords>', session_id='{SESSION_ID}', "
+        "role_filter='user,assistant,tool', detail='full') — do not guess at lost specifics "
         "when you can look them up.")
+    assert footer.startswith(expected_footer), footer
+    assert "The region spans m:" not in footer
     quotes = _section(summary, _LEAN_USER_MESSAGES_HEADING)
     assert "[m:" not in quotes and re.search(r"^> Run recent check", quotes, flags=re.MULTILINE)
 

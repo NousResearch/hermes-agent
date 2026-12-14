@@ -13,7 +13,7 @@ from hermes_cli.cli_output import (
     print_warning as _print_warning)
 from hermes_cli.config import get_env_value
 from hermes_cli.tools_config_cua import _cua_driver_install_ready, install_cua_driver
-from tools.transcription_common import DEFAULT_LOCAL_MODEL, STT_MODEL_CATALOG
+from speech.transcription.settings import DEFAULT_LOCAL_MODEL, STT_MODEL_CATALOG
 
 _LOCAL_STT_MODEL_SUMMARY = ", ".join(
     f"{model} (default)" if model == DEFAULT_LOCAL_MODEL else model for model in STT_MODEL_CATALOG["local"]
@@ -41,7 +41,7 @@ def _ensure_browser_use_cli() -> None:
 def _post_setup_lightpanda() -> None:
     # browser_exec spawns ``lightpanda serve`` and attaches over CDP. No Chromium needed.
     _ensure_browser_use_cli()
-    from tools.browser_lightpanda import LIGHTPANDA_INSTALL_HINT, find_lightpanda_binary
+    from browser.lightpanda import LIGHTPANDA_INSTALL_HINT, find_lightpanda_binary
 
     lightpanda_bin = find_lightpanda_binary()
     if lightpanda_bin:
@@ -57,11 +57,11 @@ def _post_setup_chromium() -> None:
     """Local Browser row: browser_exec launches pm's Chromium. Termux (system Chromium) and the Hermes
     Docker image (its baked build) own their payloads, so a miss there is a hint, never a download."""
     import pm
-    from hermes_cli.browser_runtime import BAKED_EXECUTABLE_FILE, chromium_executable, chromium_missing_hint
+    from hermes_cli.browser_runtime import baked_marker_present, chromium_executable, chromium_missing_hint
     from hermes_constants import is_termux
 
     _ensure_browser_use_cli()
-    if chromium_executable() is None and not (is_termux() or BAKED_EXECUTABLE_FILE.exists()):
+    if chromium_executable() is None and not (is_termux() or baked_marker_present()):
         try:
             pm.ensure("chromium", explicit=True)
         except (RuntimeError, OSError) as exc:  # pm.InstallError, a download or worker failure
@@ -146,12 +146,18 @@ def _post_setup_xai_grok() -> None:
 
     _print_info("    xAI needs credentials. Choose one:")
     try:
-        from hermes_cli.setup import prompt_choice, prompt as _setup_prompt
+        from hermes_cli.setup import is_noninteractive, prompt_choice, prompt as _setup_prompt
         from hermes_cli.setup_tts import _run_xai_oauth_login_from_setup
         from hermes_cli.config import save_env_value
     except Exception as exc:
         _print_warning(f"    Could not load setup helpers: {exc}")
         _info_lines("Run later: hermes auth add xai-oauth   (or set XAI_API_KEY)")
+        return
+
+    if is_noninteractive():
+        # Dashboard/Desktop spawn post-setup hooks with stdin=DEVNULL: nobody can answer an
+        # interactive prompt here, and Desktop drives xai-oauth via its in-app device-code flow.
+        _info_lines("No terminal to sign in from. Run: hermes auth add xai-oauth   (or set XAI_API_KEY)")
         return
 
     idx = prompt_choice(
@@ -174,6 +180,27 @@ def _post_setup_xai_grok() -> None:
     else:
         _print_info("    xAI will remain inactive until credentials are configured.")
 
+
+def _post_setup_xai_oauth() -> None:
+    """OAuth-only xAI bootstrap for rows dedicated to SuperGrok/Premium+ OAuth (x_search).
+    Never short-circuits on XAI_API_KEY — selecting the OAuth row means the user wants OAuth."""
+    if _xai_oauth_credentials_ready():
+        _print_success("    xAI Grok OAuth (SuperGrok / Premium+) is already connected")
+        return
+    try:
+        from hermes_cli.setup import is_noninteractive
+        from hermes_cli.setup_tts import _run_xai_oauth_login_from_setup
+    except Exception as exc:  # health: allow BLE001 -- optional interactive setup helper import boundary
+        _print_warning(f"    Could not load setup helpers: {exc}")
+        _info_lines("Run later: hermes auth add xai-oauth")
+        return
+    if is_noninteractive():
+        _info_lines("No terminal to sign in from. Run: hermes auth add xai-oauth")
+        return
+    if _run_xai_oauth_login_from_setup():
+        _print_success("    Logged in — xAI Grok OAuth credentials saved")
+    else:
+        _print_warning("    xAI Grok OAuth login did not complete. Run later: hermes auth add xai-oauth")
 
 def _codex_credentials_present() -> bool:
     """Cheap offline check for Codex/ChatGPT OAuth credentials (auth store + pool only)."""
@@ -224,14 +251,23 @@ def _post_setup_openai_codex() -> None:
 
 
 def _xai_credentials_ready() -> bool:
-    from hermes_cli.tools_config import _xai_credentials_present  # facade binding: tests patch it there
+    from tools.toolsets import _xai_credentials_present
     return _xai_credentials_present()
 
+
+def _xai_oauth_credentials_ready() -> bool:
+    """Cheap offline check for xAI Grok OAuth credentials (excludes XAI_API_KEY)."""
+    try:
+        from hermes_cli.auth import get_xai_oauth_auth_status
+        return bool(get_xai_oauth_auth_status().get("logged_in"))
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return False
 
 # Credential-bootstrap post_setup keys -> "credentials present" predicate. These rows have no install
 # side-effect; ``provider_readiness_status`` reports them ready/needs_auth from the auth store.
 _POST_SETUP_AUTH_READY: dict = {
     "xai_grok": _xai_credentials_ready,
+    "xai_oauth": _xai_oauth_credentials_ready,
     "openai_codex": _codex_credentials_present,
 }
 
@@ -244,6 +280,7 @@ _POST_SETUP_HOOKS: dict = {
     "browserbase": lambda: _ensure_browser_use_cli(),
     "cua_driver": lambda: install_cua_driver(upgrade=False),
     "xai_grok": _post_setup_xai_grok,
+    "xai_oauth": _post_setup_xai_oauth,
     "openai_codex": _post_setup_openai_codex,
     **{key: (lambda spec=spec: _post_setup_python(spec)) for key, spec in _PYTHON_POST_SETUP_HOOKS.items()},
 }
@@ -339,7 +376,7 @@ def _browser_harness_installed() -> bool:
 def _lightpanda_installed() -> bool:
     """True when a lightpanda binary is on PATH or in a known install dir."""
     try:
-        from tools.browser_lightpanda import find_lightpanda_binary
+        from browser.lightpanda import find_lightpanda_binary
         return find_lightpanda_binary() is not None
     except Exception:
         return False

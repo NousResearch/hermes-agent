@@ -13,11 +13,16 @@ blob pair is unchanged stay viewed), jump to the next unviewed file, move a view
 (flagged, mark not carried), then check out a second branch with identical content (nothing
 viewed there) and come back (marks return). Nothing leaves the scratch repos.
 
+The batch is also read back from the leg's ``state.db`` (the complete prompt the agent got),
+and a Send for the main chat races a move of the pane to another chat that writes its own note:
+that note must stay in the other chat's list and never reach the main chat.
+
 A CDP screencast of the whole flow is saved as ``<run>/shots/<leg>-review-flow.mp4``.
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/review_notes_viewed.py --run <id> \\
         --expect "rchead.note_stale=true" --expect "rchead.viewed_after_force_push=2 of 4 viewed" \\
-        --expect "rchead.sent_has_held=false" --expect "rchead.renamed_flags=1" \\
+        --expect "rchead.received_has_range=true" --expect "rchead.received_has_held=false" \\
+        --expect "rchead.cross_chat_leaked=false" --expect "rchead.renamed_flags=1" \\
         --expect "rchead.viewed_other_branch_count=0"
 """
 
@@ -26,11 +31,14 @@ from __future__ import annotations
 import base64
 import json
 import shutil
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
 
 REVIEW = "await import('/src/store/review.ts')"
+# Comment state has its own module on newer builds; older ones keep it in review.ts.
+COMMENTS = "await import('/src/store/review-comments.ts').catch(() => import('/src/store/review.ts'))"
 
 FILES = {
     "src/math.ts": "export function add(a, b) {\n  return a + b\n}\n\nexport const LIMIT = 20\n",
@@ -171,7 +179,7 @@ def refresh(leg) -> None:
 
 
 def note_rows(leg):
-    return leg.eval(f"(async () => {{ const r = {REVIEW}; return r.$reviewComments.get()"
+    return leg.eval(f"(async () => {{ const r = {COMMENTS}; return r.$reviewComments.get()"
                     f".map(c => [c.path, c.line, c.endLine ?? null, !!c.stale, !!c.held]) }})()")
 
 
@@ -200,8 +208,72 @@ def send_batch(leg, rec) -> None:
     leg.record("sent_has_math", str("src/math.ts:2" in sent).lower())
     leg.record("sent_has_held", str("docs/notes.md" in sent).lower())
     leg.record("reply", leg.eval("[...document.querySelectorAll('[data-role=\"assistant\"]')].pop()?.innerText ?? ''"))
+    record_received(leg)
     leg.record("notes_after_send", json.dumps(note_rows(leg)))
     leg.shot("sent")
+
+
+def stored_user_prompts(leg) -> list[str]:
+    """User messages the leg's gateway stored, oldest first (the complete text the agent got)."""
+    db = Path(leg.out_dir).parent / "legs" / leg.name / "home" / ".hermes" / "state.db"
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+    try:
+        rows = con.execute("SELECT content FROM messages WHERE role = 'user' ORDER BY id").fetchall()
+    finally:
+        con.close()
+    return [row[0] or "" for row in rows]
+
+
+def record_received(leg) -> None:
+    """The batch as the agent received it: both checked notes, the range, the Outdated label, no held note."""
+    prompt = next((p for p in reversed(stored_user_prompts(leg)) if "review comments" in p), "")
+    leg.record("received_prompt", prompt)
+    checks = {
+        "received_has_math": "Guard against NaN here." in prompt and "src/math.ts:2" in prompt,
+        "received_has_range": "src/format.ts:1-2 (new lines" in prompt and "Return type, please." in prompt,
+        "received_has_outdated": "outdated: this code changed after the comment was written" in prompt,
+        "received_has_held": "docs/notes.md" in prompt or "Why drop this line?" in prompt,
+    }
+    for key, value in checks.items():
+        leg.record(key, str(value).lower())
+
+
+def cross_chat_send(leg, rec, repo: Path) -> None:
+    """Send for the main chat, and in the same tick move the pane to another chat that writes its own note.
+
+    The send's pre-check is still reading the noted file over IPC when the pane moves, which is
+    the window the review bot described: the old build hands chat B's note to the main chat and
+    clears it from B's list.
+    """
+    other = repo.parent / "work-b"
+    shutil.rmtree(other, ignore_errors=True)
+    shutil.copytree(repo, other)
+    comment(leg, "src/math.ts", "new:5", "Chat A: name this limit.")
+    rec.hold(0.6)
+    leg.shot("chat-a-note")
+    before = len(stored_user_prompts(leg))
+    leg.eval(f"""(async () => {{ const r = {REVIEW}; const c = {COMMENTS};
+        [...document.querySelectorAll('[data-slot="review-pane"] button')]
+          .find(b => b.innerText.trim() === 'Send comments to Hermes').click();
+        r.revealReview({json.dumps(str(other))}, 'tile:rig-chat-b');
+        c.addReviewComment({{ body: 'Chat B only: do not send this to chat A.', kind: 'add', line: 1,
+          path: 'src/util.ts', side: 'new', snippet: 'export const id = <T>(x: T) => x' }});
+        return true }})()""")
+    rec.hold(4.0)
+    leaked = [p for p in stored_user_prompts(leg)[before:] if "Chat B only" in p]
+    leg.record("cross_chat_leaked", str(bool(leaked)).lower())
+    leg.record("cross_chat_b_notes", json.dumps(note_rows(leg)))
+    leg.record("cross_chat_pane_target", leg.eval(f"(async () => ({REVIEW}).$reviewScopeTarget.get())()"))
+    if leaked:
+        leg.wait_for("""(() => { const rows = document.querySelectorAll('[data-role="assistant"]');
+            const text = rows[rows.length - 1]?.innerText.trim() ?? ''; return !!text && !text.startsWith('Waiting for') })()""",
+                     90, "reply to the leaked batch")
+    rec.hold(1.0)
+    leg.shot("cross-chat")
+    # Back to the main chat's own review for the viewed-marks flow.
+    leg.eval(f"""(async () => {{ const r = {REVIEW}; const c = {COMMENTS}; r.revealReview({json.dumps(str(repo))}, 'main');
+        c.clearReviewComments(); return true }})()""")
+    leg.wait_for(f"(async () => ({REVIEW}).$reviewFiles.get().length === 4)()", 30, "back on the main chat's repo")
 
 
 def viewed_text(leg) -> str:
@@ -288,13 +360,13 @@ def run(leg):
     # Fresh pane per attempt (a re-shoot reuses the running app): close it, forget marks from
     # an earlier attempt where the build has them, then reveal it on this leg's repo.
     leg.eval(f"""(async () => {{ const r = {REVIEW}; r.closeReview(); r.$reviewScope.set('uncommitted');
-        r.clearReviewComments?.();
+        (({COMMENTS}).clearReviewComments ?? (() => {{}}))();
         try {{ (await import('/src/store/review-viewed.ts')).$reviewViewedMarks.set({{}}) }} catch {{}}
         r.revealReview({json.dumps(str(repo))}); return true }})()""")
     leg.wait_for(f"(async () => {{ const r = {REVIEW}; return r.$reviewFiles.get().length === 4 }})()", 30, "4 changed files")
     rec.hold(1.0)
 
-    commentable = leg.eval(f"(async () => 'addReviewComment' in ({REVIEW}))()")
+    commentable = leg.eval(f"(async () => 'addReviewComment' in ({COMMENTS}))()")
     leg.record("commentable", str(bool(commentable)).lower())
     if not commentable:
         open_file(leg, "src/math.ts")
@@ -324,6 +396,7 @@ def run(leg):
     leg.shot("after-rewrite")
 
     send_batch(leg, rec)
+    cross_chat_send(leg, rec, repo)
 
     has_viewed = leg.eval(f"(async () => 'toggleReviewViewed' in ({REVIEW}))()")
     leg.record("has_viewed", str(bool(has_viewed)).lower())

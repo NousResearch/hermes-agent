@@ -1550,6 +1550,9 @@ platform_toolsets:
 #         allow_silence: true
 #   slack:
 #     extra:
+#       # Require full membership in the receiving workspace in addition to
+#       # sender authorization. Requires users:read; lookup failures deny access.
+#       workspace_members_only: false
 #       # Render live tool calls as Slack-native plan/task cards. This explicit
 #       # opt-in works even though Slack text tool_progress defaults to off.
 #       native_task_cards: false

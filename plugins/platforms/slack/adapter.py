@@ -62,6 +62,7 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 
 try:  # sibling modules; support both package and flat plugin-dir import
     from .block_kit import render_blocks, sanitize_blocks
+    from .users import display_identity, explicit_bot_post, members_only, verified_identity
     from .adapter_slash_lane import SlashHandoffLanes
     from .adapter_slash_reply import (
         attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
@@ -84,6 +85,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
         append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
         slack_file_marker as _slack_file_marker)
     from block_kit import render_blocks, sanitize_blocks  # type: ignore
+    from users import display_identity, explicit_bot_post, members_only, verified_identity  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
     from adapter_slash_reply import (  # type: ignore
         attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
@@ -1000,6 +1002,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     Needs SLACK_BOT_TOKEN (xoxb-, API calls) and SLACK_APP_TOKEN (xapp-, Socket Mode). DMs +
     mention-gated channels, threads, attachments, slash commands, status text."""
 
+    _workspace_members_only = False
     MAX_MESSAGE_LENGTH = 39000  # Slack API allows 40,000 chars; leave margin
     supports_code_blocks = True  # Slack mrkdwn renders fenced code blocks
     # Typing indicator is a text status line (assistant.threads.setStatus): fed live phrases.
@@ -1033,6 +1036,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.SLACK)
+        self._workspace_members_only = members_only(config.extra)
         self._app: Optional[Any] = None
         self._handler: Optional[Any] = None
         self._socket_mode_task: Optional[asyncio.Task] = None
@@ -1564,7 +1568,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
         def _reaction(removed: bool):
             async def _handler(event, body):
-                await self._handle_slack_reaction(event, removed=removed)
+                await self._handle_slack_reaction(event, removed=removed, body=body)
 
             return _handler
 
@@ -1661,6 +1665,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         def _make_wrapper(cb, plugin_name):
             async def _wrapped(ack, body, action):
                 try:
+                    if not await self._workspace_allows_action(body):
+                        await ack()
+                        return
                     await cb(ack, body, action)
                 except Exception as exc:  # pragma: no cover - defensive
                     logger.error(
@@ -2820,16 +2827,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return value
 
     def _slack_api_human_users(self) -> frozenset:
-        """User IDs whose Web-API posts count as human (``extra.api_human_users`` /
-        ``SLACK_API_HUMAN_USERS``): ``xoxp-`` posts carry ``app_id`` and no ``client_msg_id`` so
-        look like bots. Users only — an app-id allowlist would admit the app's own posts.
-
-        A message posted with a *user* token (``xoxp-``) is authored by a real person, but Slack still
-        stamps it with the posting ``app_id`` and it carries no ``client_msg_id`` — exactly the #35777
-        app/bot signature in ``_event_declares_bot_sender``. Operators running their own front-end
-        (dashboard, mobile shell) allowlist those *users* via ``platforms.slack.extra.api_human_users``
-        (``SLACK_API_HUMAN_USERS`` fallback) instead of ``allow_bots: all``.
-        """
+        """User-token posts carry app_id but no client_msg_id (#35777). Allowlist the users,
+        not the app: the latter would also admit the app's own posts."""
         cached = getattr(self, "_api_human_users_cache", None)
         if cached is None:
             raw = self.config.extra.get("api_human_users")
@@ -2841,20 +2840,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return cached
 
     def _event_declares_bot_sender(self, event: dict) -> bool:
-        """Return True when the Slack event itself identifies a bot sender."""
-        if event.get("bot_id") or event.get("bot_profile") or event.get("subtype") == "bot_message":
-            return True
         profile = event.get("user_profile")
-        if isinstance(profile, dict) and bool(profile.get("is_bot")):
+        if explicit_bot_post(event) or (isinstance(profile, dict) and profile.get("is_bot")):
             return True
-        # App-originated events may lack bot_id/subtype but carry app_id and no client_msg_id
-        # (humans have one) → bot-authored unless the user is in _slack_api_human_users
-        # (classic bot posts have no ``user`` so never match).
-        # Real human-authored messages normally carry client_msg_id, so treat the combination as
-        # app/bot-authored (#35777).
-        if event.get("app_id") and not event.get("client_msg_id"):
-            return event.get("user") not in self._slack_api_human_users()
-        return False
+        return bool(event.get("app_id") and not event.get("client_msg_id")
+                    and event.get("user") not in self._slack_api_human_users())
 
     def _resolve_thread_ts(
         self, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None
@@ -3244,7 +3234,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 self._user_is_bot_cache[cache_key] = False
                 self._user_name_cache[cache_key] = user_id
                 return user_id
-            name, self._user_is_bot_cache[cache_key] = self._parse_users_info(payload, user_id)
+            name, self._user_is_bot_cache[cache_key] = display_identity(payload, user_id)
         except Exception as e:
             logger.debug("[Slack] users.info failed for %s: %s", user_id, e)
             name = user_id
@@ -3336,7 +3326,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 self._user_is_bot_cache[cache_key] = False
                 self._user_name_cache.setdefault(cache_key, user_id)
                 return False
-            name, is_bot = self._parse_users_info(payload, user_id)
+            name, is_bot = display_identity(payload, user_id)
             self._user_is_bot_cache[cache_key] = is_bot
             self._trim_oldest_dict_entries(self._user_is_bot_cache, self._USER_NAME_CACHE_MAX)
             # Populate the name cache from the same users.info response so the
@@ -3353,22 +3343,27 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         client = self._get_client(chat_id, team_id=team_id or None) if chat_id else self._app.client
         return _slack_response_payload(await client.users_info(user=user_id))
 
-    @staticmethod
-    def _parse_users_info(payload: dict, user_id: str) -> tuple[str, bool]:
-        """``(display name, is_bot)`` from a users.info payload; name prefers display → real → id."""
-        user = payload.get("user", {})
-        profile = user.get("profile", {}) if isinstance(user, dict) else {}
-        is_bot = bool(
-            user.get("is_bot")
-            or user.get("is_workflow_bot")
-            or (isinstance(profile, dict) and profile.get("bot_id")))
-        name = (
-            profile.get("display_name")
-            or profile.get("real_name")
-            or user.get("real_name")
-            or user.get("name")
-            or user_id)
-        return name, is_bot
+    async def _workspace_allows(self, user_id: str, team_id: str, *, bot_event: Optional[dict] = None) -> bool:
+        """An extra restriction, never a grant. Never fall back to the primary client."""
+        if not self._workspace_members_only or (bot_event is not None and explicit_bot_post(bot_event)):
+            return True
+        client = self._team_clients.get(team_id)
+        if not user_id or not team_id or client is None:
+            return False
+        identity = await verified_identity(
+            client, user_id, team_id, bot=bot_event is not None, unpack=_slack_response_payload)
+        if not identity or self._team_clients.get(team_id) is not client:
+            return False
+        # Only populate display caches; never read them as proof of membership.
+        key = (team_id, user_id)
+        self._user_name_cache[key], self._user_is_bot_cache[key] = identity
+        self._trim_oldest_dict_entries(self._user_name_cache, self._USER_NAME_CACHE_MAX)
+        self._trim_oldest_dict_entries(self._user_is_bot_cache, self._USER_NAME_CACHE_MAX)
+        return True
+
+    async def _workspace_allows_action(self, body: dict) -> bool:
+        return not self._workspace_members_only or await self._workspace_allows(
+            (body.get("user") or {}).get("id", ""), self._event_team_id({}, body, install_set=self._team_clients))
 
     async def send_image_file(
         self, chat_id: str, image_path: str, caption: Optional[str] = None,
@@ -3827,7 +3822,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         "heavy_check_mark": "✅", "x": "❌", "no_entry": "⛔", "warning": "⚠️", "rotating_light": "🚨",
         "eyes": "👀", "rocket": "🚀", "tada": "🎉", "fire": "🔥", "wave": "👋"}
 
-    async def _handle_slack_reaction(self, event: dict, removed: bool = False) -> None:
+    async def _handle_slack_reaction(
+        self, event: dict, removed: bool = False, *, body: Optional[dict] = None) -> None:
         """Forward reactions as a synthetic ``reaction:<added|removed>:<emoji>`` message
         (Feishu/Photon convention) from the reactor in the reacted-to thread, so the normal auth
         gate applies. Hooks fire for every non-self reaction; agent routing is opt-in via
@@ -3844,9 +3840,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Self-reactions (e.g. :eyes: lifecycle marker) would feed back.
         if self._bot_user_id and user_id == self._bot_user_id:
             return
-        team_id = self._channel_team.get(channel_id) or ""
-        if not team_id and self._team_clients:
-            team_id = next(iter(self._team_clients))
+        if self._workspace_members_only:
+            team_id = self._event_team_id(event, body, install_set=self._team_clients)
+            if not team_id:
+                return
+        else:
+            team_id = self._channel_team.get(channel_id) or next(iter(self._team_clients), "")
         client = self._team_clients.get(team_id) if team_id else None
         action = "removed" if removed else "added"
         # Hooks fire before the opt-in gate so consumers see every human
@@ -4032,7 +4031,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 "[Slack] Ignoring file_shared event in configured ignored channel %s", channel_id)
             return
         file_id = event.get("file_id") or (event.get("file") or {}).get("id") or ""
-        if not channel_id or not file_id:
+        # The file owner need not be the person who shared it.
+        if not channel_id or not file_id or (self._workspace_members_only and not event.get("user_id")):
             return
         team_id = self._event_team_id(event, body, install_set=getattr(self, "_team_clients", None))
         try:
@@ -4699,12 +4699,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Reject unauthorized users before the expensive lookups/downloads;
         # the runner's own auth check only runs after MessageEvent is built.
         thread_ts = self._session_thread_ts(event, ts, is_dm, assistant_meta)
-        # _drop_bot_sender already resolved bot-user posts without payload bot markers.
-        # Preserve that verdict at the early authorization seam: otherwise an allowed
-        # peer bot is checked as a human before MessageEvent.source.is_bot is set.
-        # Same probe condition as _drop_bot_sender, so normally a cache hit. The team key can
-        # differ when only the outer payload carries it; this then makes _peer_bot_drop's
-        # users.info lookup earlier instead of adding one.
+        # Match _drop_bot_sender so early auth doesn't judge an allowed peer bot as human.
+        # Normally cached; the team key can differ if only the envelope carries it.
         sender_is_bot = self._event_declares_bot_sender(event) or bool(
             user_id and not event.get("client_msg_id") and await self._resolve_user_is_bot(
                 user_id, chat_id=channel_id, team_id=team_id))
@@ -4739,6 +4735,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         _claim_ts = str(event.get("ts") or "")
         if _claim_ts:
             self._remember_processed_message_ts(_claim_ts)
+        # Thread metadata is display context, not proof of who sent this event.
+        if not await self._workspace_allows(event.get("user", ""), team_id, bot_event=event if sender_is_bot else None):
+            return
         if is_mentioned:
             text, original_text, command_probe_text, is_command_text = self._apply_bot_mention(
                 text, original_text, command_probe_text, is_command_text, bot_uid, thread_ts,
@@ -5320,19 +5319,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         model stage, model static_select runs ``on_model_selected``, Back
         returns to the provider stage, Cancel dismisses the picker.
         """
-        await ack()
-
-        team_id = self._event_team_id({}, body, install_set=getattr(self, "_team_clients", None))
-        action_id = action.get("action_id", "")
-        message = body.get("message", {})
-        msg_ts = message.get("ts", "")
-        channel_id = body.get("channel", {}).get("id", "")
-        user_name = body.get("user", {}).get("name", "unknown")
-        user_id = body.get("user", {}).get("id", "")
-
-        if not self._is_interactive_user_authorized(user_id, channel_id=channel_id, user_name=user_name, team_id=team_id):
-            logger.warning("[Slack] Unauthorized model picker click by %s - ignoring", user_id)
+        started = await self._begin_interaction(ack, body, action, "model picker")
+        if started is None:
             return
+        team_id, action_id, _, message, msg_ts, channel_id, _, user_id = started
 
         # Look up the picker state. The send path may have stored it under a
         # bare ts (metadata-poor send, no team id) while this click event
@@ -5621,7 +5611,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         auth_kwargs: dict[str, Any] = {"channel_id": channel_id, "user_name": user_name}
         if team_scoped:
             auth_kwargs["team_id"] = team_id
-        if not self._is_interactive_user_authorized(user_id, **auth_kwargs):
+        if (not self._is_interactive_user_authorized(user_id, **auth_kwargs)
+                or not await self._workspace_allows(user_id, team_id)):
             logger.warning(
                 "[Slack] Unauthorized %s click by %s - ignoring", kind, user_id)
             return None
@@ -5708,6 +5699,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         message = body.get("message", {}) or {}
         channel_id = (body.get("channel") or {}).get("id", "")
         user_id = (body.get("user") or {}).get("id", "")
+        if not await self._workspace_allows_action(body):
+            return
         logger.info(
             "[Slack] Feedback button clicked: value=%s user=%s channel=%s ts=%s", value, user_id,
             channel_id, message.get("ts", ""))
@@ -6172,7 +6165,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     async def _handle_hermes_command(self, ack, command: dict) -> None:
         """Bolt listener for every native slash: ack within 3s, then run. A gated channel gets a
         bare ack, never a "Running /x" promise the gate in _handle_slash_command will break."""
-        if self._slash_channel_gated(command.get("channel_id", "")):
+        if self._workspace_members_only or self._slash_channel_gated(command.get("channel_id", "")):
             await ack()
         else:
             slash = (command.get("command") or "").lstrip("/")
@@ -6232,6 +6225,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if command.get("response_url") and user_id and channel_id and text.startswith("/"):
             attach_reply_owner(command, user_id, channel_id, team_id)
         try:
+            # Reserve the lane before any await, including the membership check.
+            if not await self._workspace_allows(user_id, team_id):
+                return
             if lane is not None:
                 source.chat_name = await self._resolve_channel_name(channel_id, team_id=team_id)
                 source.user_name = await self._resolve_user_name(user_id, chat_id=channel_id, team_id=team_id)
@@ -7010,7 +7006,10 @@ _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge
 def _apply_yaml_config(yaml_cfg: dict, slack_cfg: dict) -> dict | None:
     """``apply_yaml_config_fn`` (#24849): ``slack:`` YAML keys → ``SLACK_*`` env (explicit env wins; skipped
     under a multiplexed secondary profile's scope) + ``PlatformConfig.extra`` (extra-first readers)."""
-    return _apply_yaml_bridge(slack_cfg, _YAML_BRIDGE)
+    extra = _apply_yaml_bridge(slack_cfg, _YAML_BRIDGE) or {}
+    if "workspace_members_only" in slack_cfg:
+        extra["workspace_members_only"] = slack_cfg["workspace_members_only"]
+    return extra or None
 
 
 _is_connected = _env_is_connected("SLACK_BOT_TOKEN")

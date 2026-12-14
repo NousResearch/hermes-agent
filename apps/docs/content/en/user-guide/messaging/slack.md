@@ -502,6 +502,7 @@ platforms:
 | `platforms.slack.extra.native_task_cards` | `false` | When `true`, renders live tool calls as Slack-native plan/task cards. Cards work with Slack's built-in default `tool_progress: off`; an explicitly configured `display.tool_progress: off` (global or `display.platforms.slack`; `/verbose` writes the same key) disables cards too. Cards need a thread: when the card lane is active and the chat has no thread to anchor on (a top-level DM with `reply_in_thread: false`), Hermes shows no tool progress instead of text bubbles, unless you explicitly set `tool_progress: new`/`all`, which falls back to editable text progress there. Recoverable native API failures fall back to one continuously edited text update. |
 | `platforms.slack.extra.suggested_prompts` | `[]` | Up to four `{title, message}` prompts for Agent/Assistant DM entry points; accepts either a list or `{title, prompts}`. |
 | `platforms.slack.extra.assistant_thread_titles` | `true` | When `true`, names Agent/Assistant DM threads from the first user message. |
+| `platforms.slack.extra.workspace_members_only` | `false` | Require full membership in the receiving workspace for human senders. Also available as `slack.workspace_members_only`. See [full workspace members](#restrict-human-senders-to-full-workspace-members). |
 | `platforms.slack.extra.allow_bots` | `"none"` | Controls messages from other Slack bots: `"none"` ignores them, `"mentions"` accepts a bot message only when **that message itself** @mentions Hermes, and `"all"` accepts all of them. Use `"mentions"` for the safest bot-to-bot collaboration mode. See [Accepting messages from other bots](#accepting-messages-from-other-bots-allow_bots). |
 | `platforms.slack.extra.api_human_users` | `[]` | Slack user IDs whose **Web-API (user-token) posts count as human**. Such posts carry the posting `app_id` and no `client_msg_id`, so by default they are dropped as app traffic; allowlist your own front-end's users here instead of `allow_bots: all`. See [Treating your own app's user-token posts as human](#treating-your-own-apps-user-token-posts-as-human-api_human_users). |
 | `platforms.slack.extra.cron_continuable_surface` | `"thread"` | Delivery surface for [continuable cron jobs](../features/cron.md#flat-in-channel-continuation-slack). `"thread"` opens a dedicated thread per delivery (default); `"in_channel"` delivers flat into the channel timeline. Pair `in_channel` with `reply_in_thread: false` (and `require_mention: false`) so a plain channel reply continues the job. |
@@ -892,6 +893,23 @@ Behavior:
 - Slack channel IDs start with `C` (public), `G` (private), or `D` (DM). Look them up via the Slack UI's "Open channel details" → "About" panel, or via the API.
 
 See also: [admin/user slash command split](../../reference/slash-commands.md#permissions-and-adminuser-split).
+
+### Restrict human senders to full workspace members
+
+To let Slack manage membership instead of copying a roster of user IDs, set this in `config.yaml`:
+
+```yaml
+slack:
+  workspace_members_only: true
+```
+
+This is an **additional restriction**, off by default. Keep your existing allowlist for a subset of members. To admit all full members without a list, use `SLACK_ALLOW_ALL_USERS=true` in the Slack profile's `.env` **only with the restriction enabled**. On its own, that variable allows everyone. Restart the gateway after changing the policy. Remove the allow-all setting before disabling the restriction or downgrading to a version without it.
+
+Hermes checks the sender with [`users.info`](https://docs.slack.dev/reference/methods/users.info/) (`users:read`) before accepting messages, DMs, group DMs, reaction-triggered turns, native slash commands and interactive actions. The returned user ID must match the sender and `team_id` must match the receiving installation, not just another workspace in the same Enterprise Grid organization. Guests, pending invitations, deactivated accounts and Slack Connect users from another workspace are refused. Missing role information, rate limits, lookup errors and timeouts (2 seconds) also refuse the request.
+
+Each membership check makes a fresh API call, even when the display name is cached. A role change takes effect on the next check once Slack reports it. There is no background sync. Channel, mention, approval and `allow_bots` rules still apply. For user-token posts with an `app_id`, configure `api_human_users` so they are handled as human messages.
+
+This controls **who can invoke Hermes**, not who can read its replies. Other participants in a shared channel can still see a reply to a full member. The check covers adapter-managed actions, including `register_slack_action_handler`. It does not filter raw reaction hooks or third-party listeners installed directly on the Slack app.
 
 ### Unauthorized User Handling
 

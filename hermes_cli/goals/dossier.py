@@ -63,6 +63,10 @@ class BriefingError(PortfolioError):
     """No briefing could be opened; nothing was marked as read."""
 
 
+class WriteFailed(Exception):
+    """An allowed action whose write did not happen; it is recorded on the link."""
+
+
 @dataclass(frozen=True)
 class GoalRef:
     goal_id: str
@@ -170,13 +174,11 @@ def _view_report(ref: GoalRef) -> RefView:
 
 
 def _card(task_id: str):
-    from hermes_cli import kanban_db
+    from hermes_cli.kanban_db import get_task
+    from hermes_cli.kanban_db_connect import connect_closing
 
-    conn = kanban_db.connect()
-    try:
-        return kanban_db.get_task(conn, task_id)
-    finally:
-        conn.close()
+    with connect_closing() as conn:
+        return get_task(conn, task_id)
 
 
 def _check_card(ref: str) -> str:
@@ -448,12 +450,18 @@ def _pause(ref: GoalRef) -> str:
         raise PortfolioError(f"Only scheduled jobs can be paused here; manage the {ref.kind} where it lives.")
     from cron.jobs import pause_job
 
-    if pause_job(ref.ref, reason=f"goal {ref.goal_id} retired") is None:
-        raise PortfolioError(f"job {ref.ref} no longer exists")
+    try:
+        paused = pause_job(ref.ref, reason=f"goal {ref.goal_id} retired")
+    except ValueError as exc:  # a finished job has nothing to pause
+        raise WriteFailed(str(exc)) from exc
+    if paused is None:
+        raise WriteFailed(f"job {ref.ref} no longer exists")
     return "paused"
 
 
 def _delete(ref: GoalRef) -> str:
+    if ref.kind not in ("job", "report"):
+        raise PortfolioError(f"A {ref.kind} is deleted where it lives, not from a goal; detach it instead.")
     if not ref.owned:
         raise PortfolioError("Only work created for this goal can be deleted from it; detach a merely linked item.")
     others = shared_with(ref)
@@ -463,16 +471,18 @@ def _delete(ref: GoalRef) -> str:
         from cron.jobs import remove_job
 
         if not remove_job(ref.ref):
-            raise PortfolioError(f"job {ref.ref} no longer exists")
-    elif ref.kind == "report":
-        Path(ref.ref).unlink()
+            raise WriteFailed(f"job {ref.ref} no longer exists")
     else:
-        raise PortfolioError(f"A {ref.kind} is deleted where it lives, not from a goal.")
+        try:
+            Path(ref.ref).unlink()
+        except OSError as exc:
+            raise WriteFailed(f"could not delete {ref.ref}: {exc.strerror or exc}") from exc
     return "deleted"
 
 
 def resolve(goal_id: str, text: str, action: str) -> WorkOutcome:
-    """Pause, detach or delete one linked item; the outcome (or failure) is kept on the link."""
+    """Pause, detach or delete one linked item. A refused action raises and changes nothing; a
+    write that fails is kept on the link (``last_error``) until a later action succeeds."""
     kind, value = parse_ref(text)
     ref = next((r for r in refs(goal_id) if (r.kind, r.ref) == (kind, value)), None)
     if ref is None:
@@ -484,10 +494,9 @@ def resolve(goal_id: str, text: str, action: str) -> WorkOutcome:
     if handler is None:
         raise PortfolioError("Action must be pause, detach or delete.")
     try:
-        done = handler(ref)
-    except (PortfolioError, OSError) as exc:
-        if ref.kind != "session":
-            _set_ref(ref.goal_id, ref, last_action=f"{action} failed", last_error=str(exc), last_action_at=time.time())
+        done = handler(ref)  # a refusal (PortfolioError) propagates and records nothing
+    except WriteFailed as exc:
+        _set_ref(ref.goal_id, ref, last_action=f"{action} failed", last_error=str(exc), last_action_at=time.time())
         return WorkOutcome(ref, "failed", error=str(exc))
     if done == "deleted":
         unlink(ref.goal_id, ref.text)

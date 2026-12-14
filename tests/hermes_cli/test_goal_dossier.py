@@ -133,6 +133,12 @@ def test_retiring_stops_only_owned_unshared_work_and_records_failed_writes(goals
     dossier.link(garden.id, f"job:{linked}")
     dossier.link(garden.id, f"job:{vanished}", owned=True)
     remove_job(vanished)
+    from hermes_cli.kanban_db import create_task
+    from hermes_cli.kanban_db_connect import connect_closing
+
+    with connect_closing() as conn:
+        card = create_task(conn, title="Build raised beds")
+    dossier.link(garden.id, f"card:{card}", owned=True)
 
     outcomes = {o.ref.ref: o for o in dossier.retire(garden.id, "moved flat", pause_owned=True)}
 
@@ -142,5 +148,9 @@ def test_retiring_stops_only_owned_unshared_work_and_records_failed_writes(goals
     assert get_job(linked)["state"] != "paused" and outcomes[linked].action == "left"
     assert outcomes[vanished].error
     after = {r.ref: r for r in dossier.refs(garden.id)}
-    assert set(after) == {owned, shared, linked, vanished}
+    assert set(after) == {owned, shared, linked, vanished, card}
     assert after[vanished].last_error and after[owned].last_action == "paused"
+    assert outcomes[card].action == "left" and dossier.inspect(after[card]).state == "card ready"
+    with pytest.raises(portfolio.PortfolioError):  # shared work is never deleted from one goal
+        dossier.resolve(garden.id, f"job:{shared}", "delete")
+    assert get_job(shared) is not None and dossier.refs(garden.id)[1].last_error is None

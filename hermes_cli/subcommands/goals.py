@@ -63,18 +63,21 @@ def _cmd_list(args, portfolio) -> int:
     return 0
 
 
-def _loop_status(session_id: str) -> str:
-    from hermes_cli.goals.manager import load_goal
-
-    state = load_goal(session_id)
-    return f"/goal loop {state.status}: {state.goal}" if state else "no /goal loop"
+def _view_json(view, dossier) -> dict:
+    return dict(view.ref.__dict__, available=view.available, state=view.state, updated_at=view.updated_at,
+                shared_with=dossier.shared_with(view.ref))
 
 
 def _cmd_show(args, portfolio) -> int:
+    from hermes_cli.goals import dossier
+
     goal = portfolio.get(args.id)
     linked = portfolio.links(goal.id)
+    views = dossier.inspect_all(goal.id)
     if args.json:
         print(json.dumps(dict(goal.to_dict(), rollup=portfolio.rollup(goal.id), links=linked,
+                              work=[_view_json(v, dossier) for v in views],
+                              momentum=dossier.momentum(goal.id).__dict__,
                               history=[e.__dict__ for e in portfolio.history(goal.id)]), indent=2))
         return 0
     print(f"{_STATUS_MARK.get(goal.status, '?')} {goal.title}   ({goal.kind} {goal.id}, revision {goal.revision})")
@@ -87,12 +90,44 @@ def _cmd_show(args, portfolio) -> int:
     if goal.kind == "idea" or goal.promoted_at:
         print(f"  Origin: {goal.origin}" + (f" ({goal.evidence})" if goal.evidence else ""))
     print(f"  Milestones: {_rollup_text(portfolio.rollup(goal.id)) or 'none'}")
-    for sid in linked:
-        print(f"  Linked chat {sid}: {_loop_status(sid)}")
-    print("  History:")
-    for event in portfolio.history(goal.id):
-        print(f"    {_when(event.at)}  {event.action}" + (f"  {event.detail}" if event.detail else ""))
+    _print_momentum(dossier.momentum(goal.id))
+    _print_work(views, dossier)
+    print("  Recent updates:")
+    for at, text in dossier.recent_updates(goal.id):
+        print(f"    {_when(at)}  {text}")
+    if args.history:
+        print("  History:")
+        for event in portfolio.history(goal.id):
+            print(f"    {_when(event.at)}  {event.action}" + (f"  {event.detail}" if event.detail else ""))
     return 0
+
+
+def _print_momentum(m) -> None:
+    last = f", last {_when(m.last_progress_at)}" if m.last_progress_at else ""
+    print(f"  Progress: {m.progress} milestone{'s' if m.progress != 1 else ''} or outcome"
+          f"{'s' if m.progress != 1 else ''}{last}")
+    if m.activity_chats:
+        verdict = f", last verdict {m.last_verdict}" if m.last_verdict else ""
+        print(f"  Activity: {m.activity_turns} /goal turns in {m.activity_chats} linked chat"
+              f"{'s' if m.activity_chats != 1 else ''}{verdict} (activity is not progress)")
+
+
+def _print_work(views, dossier) -> None:
+    if not views:
+        print("  Linked work: none (hermes goals link <id> <chat id | report:<path> | card:<id> | job:<id>>)")
+        return
+    print("  Linked work:")
+    for view in views:
+        ref = view.ref
+        role = "owned" if ref.owned else "linked"
+        name = f"{ref.label} ({ref.ref})" if ref.label and ref.label != ref.ref else ref.ref
+        others = dossier.shared_with(ref)
+        print(f"    {'✓' if view.available else '✗'} {ref.kind} {name}  [{role}] {view.state}"
+              + (f"; also linked by {', '.join(others)}" if others else ""))
+        if ref.last_error:
+            print(f"        {ref.last_action} on {_when(ref.last_action_at)}: {ref.last_error}")
+        elif ref.last_action:
+            print(f"        {ref.last_action} on {_when(ref.last_action_at)}")
 
 
 def _cmd_add(args, portfolio) -> int:
@@ -128,9 +163,61 @@ def _status_cmd(status: str) -> Callable:
     return run
 
 
+def _print_outcomes(outcomes) -> None:
+    for outcome in outcomes:
+        ref = outcome.ref
+        detail = outcome.error or outcome.note
+        print(f"  {outcome.action:9} {ref.kind} {ref.label or ref.ref}" + (f"  ({detail})" if detail else ""))
+
+
 def _cmd_retire(args, portfolio) -> int:
-    goal = portfolio.retire(args.id, args.reason or "")
+    from hermes_cli.goals import dossier
+
+    outcomes = dossier.retire(args.id, args.reason or "", pause_owned=args.pause_owned)
+    goal = portfolio.get(args.id)
     print(f"Retired {goal.id}: {goal.title}. History and links are kept; linked chats were not changed.")
+    if outcomes:
+        print("Linked work:")
+        _print_outcomes(outcomes)
+    failed = [o for o in outcomes if o.action == "failed"]
+    if failed:
+        print(f"{len(failed)} write(s) failed; `hermes goals show {goal.id}` keeps listing them.", file=sys.stderr)
+    return 1 if failed else 0
+
+
+def _cmd_resolve(args, portfolio) -> int:
+    from hermes_cli.goals import dossier
+
+    outcome = dossier.resolve(args.id, args.ref, args.action)
+    _print_outcomes([outcome])
+    return 1 if outcome.action == "failed" else 0
+
+
+def _cmd_progress(args, portfolio) -> int:
+    from hermes_cli.goals import dossier
+
+    goal = portfolio.get(args.id)
+    if args.add:
+        at = time.mktime(time.strptime(args.date, "%Y-%m-%d")) if args.date else None
+        entry, created = dossier.record_progress(goal.id, args.add, key=args.key, at=at)
+        print(f"Recorded {entry.key} for {goal.id}." if created else f"{entry.key} was already recorded; unchanged.")
+    for key, retracted in ((args.retract, True), (args.reinstate, False)):
+        if key:
+            entry = dossier.correct_progress(goal.id, key, retracted=retracted)
+            print(f"{'Retracted' if retracted else 'Reinstated'} {entry.key}.")
+    _print_momentum(dossier.momentum(goal.id))
+    for entry in dossier.progress_entries(goal.id):
+        mark = "✗ retracted" if entry.retracted else "✓"
+        print(f"    {_when(entry.at)}  {mark}  {entry.key}: {entry.summary}  (from {entry.source})")
+    return 0
+
+
+def _cmd_brief(args, portfolio) -> int:
+    from hermes_cli.goals import dossier
+
+    ref, text = dossier.open_briefing(args.id, args.report)
+    print(f"── {ref.label or ref.ref}  ({ref.ref})")
+    print(text.rstrip("\n"))
     return 0
 
 
@@ -243,14 +330,20 @@ def _cmd_rank(args, portfolio) -> int:
 
 
 def _cmd_link(args, portfolio) -> int:
-    goal = portfolio.link_session(args.id, args.session)
-    print(f"Linked chat {args.session} to {goal.id} ({_loop_status(args.session)}; not changed).")
+    from hermes_cli.goals import dossier
+
+    ref = dossier.link(args.id, args.session, owned=args.owned)
+    state = dossier.inspect(ref).state
+    role = "created for this goal" if ref.owned else "linked"
+    print(f"Linked {ref.kind} {ref.label or ref.ref} to {ref.goal_id} ({role}; {state}; not changed).")
     return 0
 
 
 def _cmd_unlink(args, portfolio) -> int:
-    goal = portfolio.unlink_session(args.id, args.session)
-    print(f"Unlinked chat {args.session} from {goal.id}.")
+    from hermes_cli.goals import dossier
+
+    removed = dossier.unlink(args.id, args.session)
+    print(f"Unlinked {args.session} from {portfolio.get(args.id).id}." if removed else f"{args.session} was not linked.")
     return 0
 
 
@@ -258,7 +351,7 @@ _HANDLERS: dict[str, Callable] = {
     "list": _cmd_list, "show": _cmd_show, "add": _cmd_add, "propose": _cmd_propose, "promote": _cmd_promote,
     "edit": _cmd_edit, "pause": _status_cmd("paused"), "activate": _status_cmd("active"), "done": _status_cmd("done"),
     "retire": _cmd_retire, "restore": _cmd_restore, "nest": _cmd_nest, "move": _cmd_move, "rank": _cmd_rank,
-    "link": _cmd_link, "unlink": _cmd_unlink,
+    "link": _cmd_link, "unlink": _cmd_unlink, "resolve": _cmd_resolve, "progress": _cmd_progress, "brief": _cmd_brief,
 }
 
 
@@ -289,8 +382,9 @@ def _build_list_show(sub) -> None:
     p.add_argument("--all", action="store_true", help="Include retired goals")
     p.add_argument("--ideas", action="store_true", help="List tentative ideas instead of goals")
     add_json_flag(p, "Print JSON")
-    p = sub.add_parser("show", help="Show a goal's intent, milestones, linked chats and history")
+    p = sub.add_parser("show", help="Show a goal's intent, milestones, progress, linked work and recent updates")
     _id(p)
+    p.add_argument("--history", action="store_true", help="Also print the goal's full history")
     add_json_flag(p, "Print JSON")
 
 
@@ -321,6 +415,25 @@ def _build_lifecycle(sub) -> None:
     p = sub.add_parser("retire", help="Archive a goal you are no longer pursuing, keeping its history")
     _id(p)
     p.add_argument("--reason", help="Why it was retired")
+    p.add_argument("--pause-owned", action="store_true",
+                   help="Pause scheduled jobs created for this goal that no other goal links")
+    p = sub.add_parser("resolve", help="Pause, detach or delete one item linked to a goal")
+    _id(p)
+    p.add_argument("ref", help="The linked item: a chat id, report:<path>, card:<id> or job:<id>")
+    act = p.add_mutually_exclusive_group(required=True)
+    for name, help_text in (("pause", "Pause a scheduled job"), ("detach", "Remove the link, keep the item"),
+                            ("delete", "Delete a job or report created for this goal (refused when shared)")):
+        act.add_argument(f"--{name}", dest="action", action="store_const", const=name, help=help_text)
+    p = sub.add_parser("progress", help="Record or correct real progress, kept apart from loop activity")
+    _id(p)
+    p.add_argument("--add", metavar="OUTCOME", help="Record a confirmed outcome or milestone reached")
+    p.add_argument("--key", help="Stable key for the outcome; recording the same key again changes nothing")
+    p.add_argument("--date", help="When it happened (YYYY-MM-DD; default now)")
+    p.add_argument("--retract", metavar="KEY", help="Mark an outcome as not counting")
+    p.add_argument("--reinstate", metavar="KEY", help="Count a retracted outcome again")
+    p = sub.add_parser("brief", help="Open a goal's linked report (preferred one, else the next readable)")
+    _id(p)
+    p.add_argument("report", nargs="?", help="report:<path> to open first")
     p = sub.add_parser("nest", help="Move a goal under another goal, or back to the top level")
     _id(p)
     where = p.add_mutually_exclusive_group(required=True)
@@ -338,11 +451,13 @@ def _build_order_links(sub) -> None:
     p.add_argument("--expect-order", help="Comma-separated sibling ids as you last saw them; refuse if changed")
     p = sub.add_parser("rank", help="Reorder goals with the keyboard (top level, or the milestones of --parent)")
     p.add_argument("--parent", help="Rank this goal's milestones instead")
-    for name, help_text in (("link", "Link a chat whose /goal loop works toward this goal (starts nothing)"),
-                            ("unlink", "Remove a chat link")):
+    for name, help_text in (("link", "Link a chat, report, card or job that works toward this goal (starts nothing)"),
+                            ("unlink", "Remove a link")):
         p = sub.add_parser(name, help=help_text)
         _id(p)
-        p.add_argument("session", help="Session id of the chat")
+        p.add_argument("session", metavar="ref", help="A chat id, report:<path>, card:<task id> or job:<id>")
+        if name == "link":
+            p.add_argument("--owned", action="store_true", help="The item was created for this goal")
 
 
 def build_goals_parser(subparsers) -> None:

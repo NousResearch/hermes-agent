@@ -6,6 +6,9 @@
   finishes its card), judged by ``manager``'s judge.
 - ``portfolio``: tracked goals and ideas kept per profile without running anything
   (``hermes goals``); links chats but never drives their loops. Imported by module path.
+- ``dossier``: a tracked goal's links to chats, reports, cards and jobs (owned vs linked, read
+  live), progress kept apart from loop activity, briefings, and what retiring does to linked work.
+  Imported by module path.
 """
 from hermes_cli.goals.kanban_loop import (
     KANBAN_GOAL_CONTINUATION_TEMPLATE,

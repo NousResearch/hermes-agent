@@ -59,12 +59,34 @@ hermes goals show g-12fa505c                                          # intent, 
 | `nest <id> --under <id>` / `--top` | Move a goal under another goal, or back to the top level. Moving a goal under its own milestone is refused. |
 | `move <id> --to N \| --up \| --down \| --first \| --last [--expect-order a,b,c]` | Rank a goal among its siblings. With `--expect-order` (the order you last saw), a reorder someone else made first is refused (exit 3) and the current order is printed; title and status edits never conflict with a reorder. |
 | `rank [--parent <id>]` | Reorder with the keyboard: ↑/↓ select, Space picks a goal up and drops it, q leaves. Each move shows at once and is saved with the order on screen as its version; if another terminal changed the order meanwhile, the move is not saved and the screen reloads the stored order (with any new titles). |
-| `link <id> <session>` / `unlink` | Record that a chat works toward this goal. `show` reports each linked chat's `/goal` loop status; linking, pausing, retiring or restoring never starts, resumes or pauses that loop. Start one with `/goal` in the chat. |
+| `link <id> <ref> [--owned]` / `unlink <id> <ref>` | Link work toward this goal: a chat id, `report:<path>`, `card:<task id>` (a kanban card) or `job:<id>` (a scheduled job). `--owned` says the item was created for this goal. Linking, pausing, retiring or restoring never starts, resumes or pauses a chat's `/goal` loop. Start one with `/goal` in the chat. |
+| `show <id> [--history]` | Intent, milestones, progress, every linked item with its current state, and recent updates. |
+| `progress <id> [--add <outcome> --key K --date YYYY-MM-DD] [--retract K \| --reinstate K]` | Record a confirmed outcome, or correct one that did not hold up. |
+| `brief <id> [report:<path>]` | Print a linked report: the one you name, else the next readable one. |
+| `retire <id> --pause-owned` / `resolve <id> <ref> --pause \| --detach \| --delete` | Deal with the work a retired goal leaves behind (see below). |
 | `propose <title> --origin <who> [--evidence]` | Save a tentative idea with where it came from (you, or an installed plugin). Ideas are listed apart (`list --ideas`) and never mix into your goals. |
 | `promote <id>` | Make an idea one of your goals, keeping its id, origin and evidence. Running it again changes nothing. |
 | `list [--all] [--ideas] [--json]` | Goals in your order with milestones nested and counted by status; `--all` includes retired ones. |
 
 The list lives in `goals/portfolio.db` under the agent's home, so every chat, terminal and process of that agent sees the same goals, and other agents (profiles) keep their own.
+
+### Linked work, progress and briefings
+
+A goal stores **references** to work, never copies of it. When you link something, Hermes checks that it belongs to this agent: the chat is in its sessions, the card is on its current board, the job is in its schedule, the report is a file you can read. Each time you `show` the goal, every item is read again from where it lives. A report whose permissions you have since revoked shows as `unavailable: no access`, never as remembered text, and a card shows the board's current status.
+
+`show` keeps **progress** separate from **activity**. Progress counts milestones marked done and outcomes you recorded with `progress --add`. Activity is the number of `/goal` turns spent in linked chats. Ten turns that went nowhere leave progress at zero. An outcome recorded twice under the same `--key` (by you, or by a script re-running) counts once. `--retract` takes back an outcome that did not hold up without deleting it, and `show --history` lists every underlying event.
+
+Linked reports double as **briefings**. `hermes goals brief <id>` prints the report you name, or else the first one you have not opened yet (newest link first). If that report has been deleted, the next readable one opens instead. If a report exists but cannot be read (permission denied), it stops with an error and marks nothing as read. A report counts as opened only after it was actually read.
+
+### Retiring a goal and the work it leaves behind
+
+`show` lists each linked item as **owned** (linked with `--owned`: created for this goal) or **linked** (merely related), and names any other goal that links the same item. Retiring changes nothing in that work unless you ask:
+
+```bash
+hermes goals retire g-12fa505c --reason "moved flat" --pause-owned
+```
+
+`--pause-owned` pauses only scheduled jobs owned by this goal that no other live goal links. Shared jobs, merely linked items, reports and chats are left as they are, and each one is listed with the reason. Use `resolve` for one item at a time: `--pause` a job, `--detach` anything (the item stays), or `--delete` a job or report created for this goal (refused while another goal links it). If a write fails (for example, the job was already removed), the command exits non-zero and `show` keeps listing the failure on that link until a later action succeeds.
 
 ## Quick start
 

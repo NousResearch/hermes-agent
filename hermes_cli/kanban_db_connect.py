@@ -160,6 +160,178 @@ def _cross_process_init_lock(path: Path):
             handle.close()
 
 
+# Cross-process reservation lock for the per-profile concurrency cap (S1).
+# Bounded acquire on purpose: the critical section is a host-wide recount plus
+# one board claim, so a healthy holder is back within milliseconds, while a
+# wedged one must not stall a sibling board's tick indefinitely (same bounded
+# pattern and rationale as ``_cross_process_init_lock`` above).
+_PROFILE_CAP_LOCK_TIMEOUT_SECONDS = 5.0
+_PROFILE_CAP_LOCK_POLL_SECONDS = 0.02
+_PROFILE_CAP_LOCK_DIRNAME = "caps"
+
+# One reentrant gate per profile for the THIS-PROCESS half of the reservation.
+# The OS file lock alone cannot serialize two threads of the same process: a
+# byte-range lock is taken per open file description, so two threads that open
+# their own handle on the same lock file BOTH succeed on POSIX (``flock`` is
+# per open-file-description) — and on Windows ``msvcrt.locking`` conflicts even
+# within one process across handles, so a NESTED acquire must not re-take the
+# file lock at all. Concurrent dispatcher threads on different boards of one
+# profile exist in tests and in-process embedders, so the pair of layers —
+# thread gate, then file lock — is what makes the whole reservation
+# host-atomic. ``acquire`` reports whether the calling thread ALREADY held the
+# gate (nested use): the file lock is then already ours and must be skipped.
+class _ProfileThreadGate:
+    """Reentrant, per-thread ownership gate for one profile's reservation."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._owner: Optional[int] = None
+        self._depth = 0
+
+    def acquire(self, timeout: float) -> tuple[bool, bool]:
+        """``(acquired, reentrant)``: reentrant = this thread already owned it."""
+        me = threading.get_ident()
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while self._owner is not None and self._owner != me:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not self._cond.wait(remaining):
+                    return False, False
+            reentrant = self._owner == me
+            self._owner = me
+            self._depth += 1
+            return True, reentrant
+
+    def release(self) -> None:
+        with self._cond:
+            if self._owner != threading.get_ident() or self._depth <= 0:
+                raise RuntimeError("release of an unowned profile cap gate")
+            self._depth -= 1
+            if self._depth == 0:
+                self._owner = None
+                self._cond.notify_all()
+
+
+_PROFILE_CAP_THREAD_LOCKS: dict[str, _ProfileThreadGate] = {}
+_PROFILE_CAP_THREAD_LOCKS_GUARD = threading.Lock()
+
+
+def _profile_cap_lock_key(profile: str) -> str:
+    """Filesystem-safe, collision-proof lock-file stem for one assignee.
+
+    Profile names are operator-chosen strings, so a readable prefix (for
+    ``hermes kanban diagnostics`` and debugging) is paired with a digest of the
+    exact name: two names that sanitize to the same stem keep separate locks.
+    """
+    safe = re.sub(r"[^a-z0-9._-]+", "-", (profile or "").strip().lower())[:40] or "unnamed"
+    digest = hashlib.sha256((profile or "").encode("utf-8", "surrogatepass")).hexdigest()[:12]
+    return f"{safe}-{digest}"
+
+
+def _profile_cap_thread_lock(key: str) -> _ProfileThreadGate:
+    """Process-wide reentrant gate for one profile's cap reservation."""
+    with _PROFILE_CAP_THREAD_LOCKS_GUARD:
+        gate = _PROFILE_CAP_THREAD_LOCKS.get(key)
+        if gate is None:
+            gate = _ProfileThreadGate()
+            _PROFILE_CAP_THREAD_LOCKS[key] = gate
+        return gate
+
+
+@contextlib.contextmanager
+def _profile_cap_lock(profile: str):
+    """Host-wide reservation lock for ONE profile's ``max_in_progress_per_profile``.
+
+    The cap counts workers per assignee across every board (S1), but each board
+    ticks under its own ``.dispatch.lock``, so two board ticks run in parallel
+    and both read the same pre-tick host-wide count: with ``cap=1`` both pass
+    the check and both claim, and the profile ends up with two workers (the
+    TOCTOU this lock closes). Holding it across the recount AND the claim makes
+    the pair atomic — the loser re-reads the count, sees the winner's committed
+    ``running`` row, and defers its own row to a later tick instead of
+    over-spawning.
+
+    Two layers, in this order: a process-wide reentrant ``threading`` lock (the
+    file lock is per open-file-description, so it does NOT exclude two threads
+    of this process — see ``_PROFILE_CAP_THREAD_LOCKS``), then the advisory file
+    lock under the shared kanban home for the cross-process half (gateway vs
+    ``hermes kanban dispatch`` vs ``run_daemon``). Both are bounded: losing
+    either past ``_PROFILE_CAP_LOCK_TIMEOUT_SECONDS`` yields ``False`` and the
+    caller defers — spawning on a count that cannot be trusted is what the
+    reservation exists to prevent.
+
+    Acquired INSIDE the board's dispatch lock, never the other way round, so
+    the order is dispatch → profile-cap → (per-board init lock from
+    ``connect``) with no cycle; one profile's lock is held at a time, so the
+    order never nests on itself. Degrades to a held no-op when the lock file
+    cannot be created (read-only FS) — a probe failure must not brick dispatch,
+    exactly like ``_dispatch_tick_lock``.
+    """
+    try:
+        caps_dir = _kb.kanban_home() / "kanban" / _PROFILE_CAP_LOCK_DIRNAME
+    except Exception:
+        caps_dir = None
+    if caps_dir is None:
+        # No resolvable home: nothing to key a host-wide lock on.
+        yield True
+        return
+    key = _profile_cap_lock_key(profile)
+    gate = _profile_cap_thread_lock(key)
+    gate_acquired, reentrant = gate.acquire(_PROFILE_CAP_LOCK_TIMEOUT_SECONDS)
+    if not gate_acquired:
+        yield False
+        return
+    if reentrant:
+        # Same thread, nested use: this thread already holds the reservation
+        # and its file lock, and a second handle on the lock file would
+        # conflict with itself (Windows byte-range locks conflict across
+        # handles inside one process; POSIX flock is per open-file
+        # description). The outer frame releases both.
+        try:
+            yield True
+        finally:
+            gate.release()
+        return
+    try:
+        handle = None
+        acquired = False
+        try:
+            lock_path = caps_dir / f"cap-{key}.lock"
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            handle = lock_path.open("a+b")
+
+            def _try_lock() -> bool:
+                try:
+                    return _try_lock_nb(handle)
+                except (OSError, AttributeError):
+                    # POSIX reports contention as BlockingIOError, Windows
+                    # (msvcrt) as EACCES — both are "held elsewhere", neither
+                    # is a reason to give up the reservation outright.
+                    return False
+
+            acquired = poll_until(
+                _try_lock, _PROFILE_CAP_LOCK_TIMEOUT_SECONDS, _PROFILE_CAP_LOCK_POLL_SECONDS,
+            )
+        except OSError:
+            # Can't even open the lock file (permissions, read-only FS):
+            # degrade to a no-op so a probe failure never blocks dispatch.
+            acquired = True
+            handle = None
+        try:
+            yield acquired
+        finally:
+            if handle is not None:
+                try:
+                    if acquired:
+                        _unlock(handle)
+                except (OSError, AttributeError):
+                    pass
+                finally:
+                    handle.close()
+    finally:
+        gate.release()
+
+
 @contextlib.contextmanager
 def _dispatch_tick_lock(db_path: Path):
     """Non-blocking single-writer guard around one dispatcher tick; yields
@@ -913,6 +1085,8 @@ _LATER_TASK_COLUMNS = (
     ("worker_started_at", "worker_started_at INTEGER"),
     # Wake deadline (epoch) of a ``scheduled`` park; NULL = woken only by unblock.
     ("scheduled_until", "scheduled_until INTEGER"),
+    # K-A3: explicit base commit sha of an isolated code card's worktree.
+    ("worktree_base", "worktree_base TEXT"),
 )
 
 _NOTIFY_SUB_COLUMNS = (

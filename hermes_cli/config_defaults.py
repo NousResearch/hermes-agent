@@ -1839,6 +1839,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Auto-claim tasks in the review column and spawn the assigned profile with the bundled
         # sdlc-review skill. Disable where every review is done manually from the dashboard.
         "review_dispatch": True,
+        # Continue the PREVIOUS attempt's session after an infrastructure interruption
+        # (crash/timeout/stale lock/reclaim/orphan) instead of starting a new one, when
+        # every eligibility condition holds (identity, safe transcript boundary, no live
+        # worker, retries left). Off = today's behaviour: a fresh session per attempt,
+        # the resumed brief riding the worker context. Kill switch: any refusal (boundary,
+        # identity, authority) falls back to a new session with no user-visible error.
+        "resume_session": False,
         # Seconds between dispatcher ticks. Lower = snappier pickup; higher = less SQL pressure.
         "dispatch_interval_seconds": 60,
         # Auto-block after this many consecutive non-success attempts (spawn_failed, timed_out,
@@ -1878,6 +1885,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # root profile named "default", so on a shared kanban.db every home can otherwise claim
         # default-assigned cards.
         "dispatch_profiles": None,
+        # Per-profile availability cooldowns read by the dispatcher (K-A4): profile
+        # name -> {"unavailable_until": "<ISO-8601 instant>", "reason": "<short, no
+        # secret>", "context_cap": <int, informational>}. A profile whose instant is
+        # in the future is NOT spawned: its ready/review cards keep their lane with a
+        # structured ``profile_unavailable`` event/diagnostic, and a tick after the
+        # deadline spawns them normally. None = no availability gating (today's
+        # behaviour). Fail-safe: an entry that does not parse fully is dropped with
+        # a warning (the profile dispatches normally) — a half-readable hold must
+        # never strand the board. Re-read every tick, so an edit applies on the
+        # next dispatcher tick without a restart. Schema + YAML example: user guide
+        # "Profile availability cooldowns" (features/kanban).
+        "availability": None,
         # Auto-run the decomposer on Triage tasks every tick. False = manual via `hermes kanban
         # decompose <id>` or the dashboard's Decompose button.
         "auto_decompose": True,
@@ -1895,6 +1914,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # On boards that never archive, the notifier GC purges subscriptions for tasks done with no
         # activity for this many days so stale rows aren't scanned forever. 0 = off.
         "done_sub_retention_days": 30,
+        # Anti-burst digest for gateway notifier pings: a task's pure-diagnostic failure events
+        # (crashed / timed_out / gave_up, blocks and status flips that need no owner input) hold
+        # for this many seconds and arrive as ONE summary — per-kind counts, the latest issue,
+        # the last event id and the card id. Review verdicts (completed / review_requested /
+        # changes_requested) and needs_input gates stay immediate. 0 = legacy per-event pings.
+        # Values are capped at 1800 (30 min) so the window stays short.
+        "notify_digest_seconds": 900,
     },
     # Bot Mode cross-connection relay (bots/relay.py): envelopes queued by message_agent for
     # agents on other connections wait in an on-disk outbox until the Desktop drains them.

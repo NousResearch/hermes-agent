@@ -61,6 +61,8 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
     # Honour kanban.default_assignee, kanban.max_in_progress,
     # kanban.max_in_progress_per_profile and kanban.max_spawn with the same
     # semantics as the gateway dispatch path.
+    # Also the source of K-A4 kanban.availability (cooldowns), read each invocation.
+    _kanban_cfg: dict = {}
     try:
         from hermes_cli.config import load_config
         _cfg = load_config()
@@ -90,6 +92,11 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             failure_limit=getattr(args, "failure_limit", kbd.DEFAULT_FAILURE_LIMIT),
             default_assignee=default_assignee,
             max_in_progress_per_profile=max_in_progress_per_profile,
+            # K-A4 profile availability cooldowns: the RAW mapping — dispatch_once
+            # parses it itself (once per tick, fail-safe). Passing pre-parsed
+            # holds here would re-parse them as config and every entry would be
+            # dropped as "not a mapping", silently ignoring the cooldown.
+            profile_availability=_kanban_cfg.get("availability"),
         )
     if getattr(args, "json", False):
         _print_json({
@@ -111,6 +118,11 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
                 for (tid, reason) in res.respawn_guarded
             ],
             "rate_limited": res.rate_limited,
+            "availability_deferred": [
+                {"task_id": tid, "assignee": who, "unavailable_until": until,
+                 "reason": reason}
+                for (tid, who, until, reason) in res.availability_deferred
+            ],
             "skipped_locked": res.skipped_locked,
             "memory_pressure": res.memory_pressure,
         }, ascii=True)
@@ -141,9 +153,14 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         print(f"Skipped (unassigned): {', '.join(res.skipped_unassigned)}")
     for tid, who, current in res.skipped_per_profile_capped:
         print(f"Deferred ({who} at per-profile cap, {current} running): {tid}")
+    for tid, who, until, reason in res.availability_deferred:
+        until_s = _fmt_ts(until)
+        reason_s = f" [{reason}]" if reason else ""
+        print(f"Deferred ({who} unavailable until {until_s}{reason_s}): {tid}")
     if res.skipped_nonspawnable:
         print(
-            f"Skipped (non-spawnable assignee — terminal lane, OK): "
+            f"Skipped (non-spawnable assignee — capability gap, never spawns; "
+            f"no live profile or not in kanban.dispatch_profiles): "
             f"{', '.join(res.skipped_nonspawnable)}"
         )
     for tid, reason in res.respawn_guarded:

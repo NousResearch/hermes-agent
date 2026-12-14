@@ -679,8 +679,15 @@ def _repo_root_for_worktree_target(path: Path) -> Optional[Path]:
         current = current.parent
 
 
-def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> None:
-    """Materialize ``target`` as a linked git worktree under ``repo_root``."""
+def _ensure_git_worktree(
+    repo_root: Path, target: Path, branch_name: str, base_ref: str = "HEAD",
+) -> None:
+    """Materialize ``target`` as a linked git worktree under ``repo_root``.
+
+    *base_ref* is the commit-ish a NEW branch is cut from (K-A3: a card may
+    declare its explicit base); an existing branch is always reused as-is, so a
+    retry keeps the base the branch was originally cut from.
+    """
     target = target.expanduser()
     repo_common = _git_common_dir(repo_root)
     if target.exists() and repo_common is not None and _path_key(_git_common_dir(target)) == _path_key(repo_common):
@@ -689,7 +696,7 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
     if _git_branch_exists(repo_root, branch_name):
         args = ["worktree", "add", str(target), branch_name]
     else:
-        args = ["worktree", "add", "-b", branch_name, str(target), "HEAD"]
+        args = ["worktree", "add", "-b", branch_name, str(target), base_ref or "HEAD"]
     result = _git(repo_root, *args, timeout=60)
     if result.returncode != 0:
         stderr = (result.stderr or result.stdout or "").strip()
@@ -829,6 +836,16 @@ def set_workspace_path(conn: sqlite3.Connection, task_id: str, path: Path | str)
 
 def set_branch_name(conn: sqlite3.Connection, task_id: str, branch_name: str) -> None:
     _set_task_column(conn, task_id, "branch_name", str(branch_name))
+
+
+def set_worktree_base(conn: sqlite3.Connection, task_id: str, base: str) -> None:
+    """K-A3: record the explicit base (commit sha) a card's worktree was cut from."""
+    _set_task_column(conn, task_id, "worktree_base", str(base))
+
+
+def set_workspace_kind(conn: sqlite3.Connection, task_id: str, kind: str) -> None:
+    """K-A3: flip a redirected card's kind so its worktree is cleaned as one."""
+    _set_task_column(conn, task_id, "workspace_kind", str(kind))
 
 
 # Late-bound origin namespace (see module docstring); imported LAST so this

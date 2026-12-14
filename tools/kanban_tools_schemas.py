@@ -19,9 +19,19 @@ _DESC_BOARD = (
     "Kanban board slug to target. When omitted, the call resolves the "
     "active board the usual way: HERMES_KANBAN_DB env → "
     "HERMES_KANBAN_BOARD env → the 'current' symlink under the kanban "
-    "home → 'default'. Pass an explicit slug only when the caller (e.g. "
-    "a Telegram routing layer) needs to override the env-pinned active "
-    "board for this one call."
+    "home → 'default'. For a task-id call with no pin and no fence "
+    "(never a dispatched worker or a delegated child), a task_id that "
+    "exists on exactly one active board also resolves to that board; an "
+    "id present on several boards is rejected with the slug list. Pass "
+    "an explicit slug when the caller (e.g. a Telegram routing layer) "
+    "needs to override the env-pinned active board for this one call."
+)
+
+_DESC_COMPACT = (
+    "Optional bounded view. kanban_show returns status/assignee/board/links "
+    "plus the last few comments, events and runs instead of the full history "
+    "and worker_context; kanban_list returns the routing fields only. Defaults "
+    "to off (full output)."
 )
 
 
@@ -60,6 +70,7 @@ KANBAN_SHOW_SCHEMA = _schema(
     ),
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
+        "compact": {**_prop("boolean", _DESC_COMPACT), "default": False},
     },
     [],
 )
@@ -86,6 +97,7 @@ KANBAN_LIST_SCHEMA = _schema(
         "include_archived": {**_prop("boolean", "Include archived tasks."), "default": False},
         "limit": {**_prop("integer", "Optional maximum rows to return."),
                   "default": KANBAN_LIST_DEFAULT_LIMIT, "maximum": KANBAN_LIST_MAX_LIMIT},
+        "compact": {**_prop("boolean", _DESC_COMPACT), "default": False},
     },
     [],
 )
@@ -177,10 +189,15 @@ KANBAN_BLOCK_SCHEMA = _schema(
         "needed), 'needs_input' (you need a human decision/answer), "
         "'capability' (a hard wall: no access, missing credentials, an action "
         "no agent can do), or 'transient' (a flaky failure that may clear). "
-        "``reason`` is shown to the human on the board. If a task keeps "
-        "getting unblocked and re-blocked for the same reason, it is "
-        "auto-escalated to triage. Use for genuine blockers only — don't "
-        "block on things you can resolve yourself."
+        "``reason`` is shown to the human on the board. If ``kind`` is "
+        "omitted the kernel deterministically classifies it from ``reason`` "
+        "— a fresh block never lands untyped. 'needs_input'/'capability' "
+        "events carry a structured ro_action payload (ro_action, "
+        "summary_simple, options, recommendation, consequence_if_delayed) "
+        "the orchestrator reads instead of prose. If a task keeps getting "
+        "unblocked and re-blocked for the same reason, it is auto-escalated "
+        "to triage. Use for genuine blockers only — don't block on things "
+        "you can resolve yourself."
     ),
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
@@ -196,7 +213,9 @@ KANBAN_BLOCK_SCHEMA = _schema(
                 "Why you're blocked. 'dependency' waits in todo and "
                 "resumes automatically when an incomplete parent finishes; "
                 "if no parent is open it is recorded as needs_input instead. "
-                "The others surface to a human. Omit only if none apply."
+                "The others surface to a human. Omit only when none of the "
+                "four fits — the kernel then classifies the block "
+                "deterministically from the reason, so it still lands typed."
             ),
         },
     },
@@ -252,8 +271,15 @@ KANBAN_REQUEST_REVIEW_SCHEMA = _schema(
         "metadata": {
             "type": "object",
             "description": (
-                "Optional structured handoff facts for the reviewer, such "
-                "as changed_files, tests_run, commit, or decisions."
+                "Optional structured handoff facts for the reviewer. A card that "
+                "declares file changes must carry: changed_files (non-empty list of "
+                "the files you touched), checks_run (non-empty — each entry the exact "
+                "command you ran and its result, or a reference to the captured "
+                "output) and limits (what this verification does NOT cover). "
+                "Read-only/docs/tests-only work instead marks its proof type "
+                "explicitly, e.g. checks_run=['none: lecture seule — inspected ...']. "
+                "A handoff without proof is refused: the task stays with you and a "
+                "review_proof_refused event records why."
             ),
             "additionalProperties": True,
         },
@@ -320,7 +346,22 @@ KANBAN_COMMENT_SCHEMA = _schema(
         "Append a comment to a task's thread. Use for durable notes "
         "that should outlive this run (questions for the next worker, "
         "partial findings, rationale). Ephemeral reasoning doesn't "
-        "belong here — use your normal response instead."
+        "belong here — use your normal response instead.\n\n"
+        "On a long-running card, post a structured checkpoint before the "
+        "dispatcher's 50%/80% alerts instead of a plain note:\n"
+        "```\n"
+        "## Checkpoint\n"
+        "- changed_files: [\"a.py\", \"b.py\"]\n"
+        "- checks_run: [\"pytest tests/x.py -q -> 12 passed\"]\n"
+        "- blockers: []\n"
+        "- next_step: fix the failing test and re-run it\n"
+        "- diff_state: sale\n"
+        "```\n"
+        "Use `hermes kanban checkpoint <id> --next-step ... --diff-state ...` "
+        "for the validated write path (a checkpoint missing a field or with an "
+        "unknown diff_state is refused). A checkpoint suppresses the dispatcher's "
+        "checkpoint alerts and is what a bounded timeout resumes from; without "
+        "one, a retry mandates a disk inventory before any edit."
     ),
     {
         "task_id": _prop("string", (

@@ -14,8 +14,9 @@ import shlex
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
+from hermes_cli import kanban_card_locate as kcl
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
@@ -55,7 +56,7 @@ def _parse_metadata_flag(raw: Optional[str]) -> tuple[Optional[dict], int]:
     return metadata, 0
 
 
-def _run_state_kwargs(args: argparse.Namespace, cmd: str) -> tuple[Optional[dict[str, str]], int]:
+def _run_state_kwargs(args: argparse.Namespace, cmd: str) -> tuple[Optional[dict[str, Any]], int]:
     """``--state-type``/``--state-name`` must be given together: ``(kwargs, 0)`` or ``(None, 2)``."""
     st = getattr(args, "state_type", None)
     sn = getattr(args, "state_name", None)
@@ -207,11 +208,11 @@ def _profile_author() -> str:
 
 _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
     "init", "create", "swarm", "assign", "reclaim", "reassign", "link", "unlink",
-    "claim", "comment", "attach", "attach-rm", "complete", "edit", "block",
+    "claim", "comment", "checkpoint", "attach", "attach-rm", "complete", "edit", "block",
     "schedule", "unblock", "promote", "archive", "dispatch", "daemon", "repair",
     "heartbeat", "notify-subscribe", "notify-unsubscribe", "specify", "decompose",
     "request-review", "request-changes", "reopen-review",
-    "gc",
+    "gc", "sync-install",
 })
 
 _DELEGATED_CHILD_DENIED_BOARD_ACTIONS: frozenset[str] = frozenset({
@@ -261,6 +262,26 @@ def _require_ids(args: argparse.Namespace) -> tuple[list[str], int]:
     if not ids:
         return ids, _err("at least one task_id is required")
     return ids, 0
+
+
+@contextlib.contextmanager
+def _card_board_scope(task_id: Optional[str]):
+    """K-A10: scope this call to the one active board holding ``task_id`` when
+    the caller named no board (no ``--board``, no env pin, no fence). Resolving
+    is exactly what ``--board <slug>`` does, so every downstream read/write
+    inherits the dispatcher's resolution. An ambiguous id raises ValueError
+    listing the slugs (nothing is modified); an unknown id raises the standard
+    "no such task" — both are printed by ``kanban_command``.
+    """
+    tid = str(task_id).strip() if task_id else ""
+    if not tid or not kcl.board_fallback_allowed():
+        yield
+        return
+    slug, error = kcl.resolve_card_board(tid)
+    if error or slug is None:
+        raise ValueError(error or f"could not resolve the board holding {tid}")
+    with kb.scoped_current_board(slug):
+        yield
 
 
 def _parse_duration(val) -> Optional[int]:
@@ -471,34 +492,80 @@ def _print_section(title: str, lines) -> None:
         print(line)
 
 
+def _print_show_compact(task, parents, children, comments, runs) -> None:
+    """``show --compact`` (K-A10): one bounded view of a card — the lines an
+    orchestrator needs to route it (status, assignee, board, links) plus the
+    last few comments/runs — instead of the full body/result/event dump that
+    turns a card read into a giant context."""
+    def field(label: str, value) -> None:
+        print(f"  {label + ':':<11}{value}")
+
+    print(f"Task {task.id}: {task.title}")
+    field("status", task.status)
+    field("assignee", task.assignee or "-")
+    field("board", kb.get_current_board())
+    if task.tenant:
+        field("tenant", task.tenant)
+    if parents:
+        field("parents", ", ".join(parents))
+    if children:
+        field("children", ", ".join(children))
+    if task.started_at:
+        field("started", _fmt_ts(task.started_at))
+    if task.completed_at:
+        field("completed", _fmt_ts(task.completed_at))
+    if runs:
+        tail = runs[-2:]
+        label = f"Runs ({len(runs)}, last {len(tail)}):" if len(runs) > len(tail) else "Runs:"
+        _print_section(label, (
+            f"  #{r.id:<3} {r.outcome or r.status or 'active':<12} @{r.profile or '-'}  "
+            f"{_fmt_ts(r.started_at)}" + (f"  → {r.summary.splitlines()[0][:120]}"
+                                           if r.summary else "")
+            for r in tail))
+    if comments:
+        tail = comments[-3:]
+        label = (f"Comments ({len(comments)}, last {len(tail)}):"
+                 if len(comments) > len(tail) else "Comments:")
+        _print_section(label, (
+            f"  [{_fmt_ts(c.created_at)}] {c.author}: {c.body.splitlines()[0][:120]}"
+            if c.body else f"  [{_fmt_ts(c.created_at)}] {c.author}:"
+            for c in tail))
+    print("\n(compact — full detail: `hermes kanban show " + task.id + "`)")
+
+
 def _cmd_show(args: argparse.Namespace) -> int:
     rsk, rc = _run_state_kwargs(args, "show")
     if rc:
         return rc
-    graph = None
     want_json = getattr(args, "json", False)
-    with kbc.connect_closing() as conn:
-        task = kb.get_task(conn, args.task_id)
-        if not task:
-            return _err(f"no such task: {args.task_id}")
-        comments = kb.list_comments(conn, args.task_id)
-        events = kb.list_events(conn, args.task_id)
-        parents = kb.parent_ids(conn, args.task_id)
-        children = kb.child_ids(conn, args.task_id)
-        runs = kb.list_runs(conn, args.task_id, **rsk)
-        # Workers hand off via task_runs.summary; tasks.result stays NULL unless set.
-        latest_summary = kb.latest_summary(conn, args.task_id)
-        if not want_json:
-            graph = kb.task_graph_context(conn, task.id)
+    compact = bool(getattr(args, "compact", False))
+    graph = None
+    with _card_board_scope(args.task_id):
+        with kbc.connect_closing() as conn:
+            task = kb.get_task(conn, args.task_id)
+            if not task:
+                return _err(f"no such task: {args.task_id}")
+            comments = kb.list_comments(conn, args.task_id)
+            events = kb.list_events(conn, args.task_id)
+            parents = kb.parent_ids(conn, args.task_id)
+            children = kb.child_ids(conn, args.task_id)
+            runs = kb.list_runs(conn, args.task_id, **(rsk or {}))
+            # Workers hand off via task_runs.summary; tasks.result stays NULL unless set.
+            latest_summary = kb.latest_summary(conn, args.task_id)
+            if not want_json:
+                graph = kb.task_graph_context(conn, task.id)
 
-    if want_json:
-        _print_json({
-            "task": _task_to_dict(task), "latest_summary": latest_summary, "parents": parents, "children": children,
-            "comments": [_obj_dict(c, ("author", "body", "created_at")) for c in comments],
-            "events": [_obj_dict(e, ("kind", "payload", "created_at", "run_id")) for e in events],
-            "runs": [_obj_dict(r, _SHOW_RUN_FIELDS) for r in runs],
-        })
-        return 0
+        if want_json:
+            _print_json({
+                "task": _task_to_dict(task), "latest_summary": latest_summary, "parents": parents, "children": children,
+                "comments": [_obj_dict(c, ("author", "body", "created_at")) for c in comments],
+                "events": [_obj_dict(e, ("kind", "payload", "created_at", "run_id")) for e in events],
+                "runs": [_obj_dict(r, _SHOW_RUN_FIELDS) for r in runs],
+            })
+            return 0
+        if compact:
+            _print_show_compact(task, parents, children, comments, runs)
+            return 0
 
     def field(label: str, value) -> None:
         print(f"  {label + ':':<11}{value}")
@@ -511,6 +578,8 @@ def _cmd_show(args: argparse.Namespace) -> int:
     field("workspace", f"{task.workspace_kind}" + (f" @ {task.workspace_path}" if task.workspace_path else ""))
     if task.branch_name:
         field("branch", task.branch_name)
+    if task.worktree_base:
+        field("base", task.worktree_base)
     if task.skills:
         field("skills", ", ".join(task.skills))
     if task.model_override:
@@ -638,44 +707,48 @@ def _cmd_diagnostics(args: argparse.Namespace) -> int:
 
     diag_config = kd.config_from_runtime_config(load_config())
 
-    with kbc.connect_closing() as conn:
-        # Either one-task mode or fleet mode.
-        if getattr(args, "task", None):
-            task = kb.get_task(conn, args.task)
-            if task is None:
-                return _err(f"no such task: {args.task}")
-            diags_by_task = {args.task: kd.compute_task_diagnostics(
-                task, kb.list_events(conn, args.task), kb.list_runs(conn, args.task),
-                graph=kb.task_graph_context(conn, args.task), config=diag_config)}
-        else:
-            # Fleet mode: pull all non-archived tasks + their events/runs.
-            rows = list(conn.execute("SELECT * FROM tasks WHERE status != 'archived'").fetchall())
-            ids = [r["id"] for r in rows]
-            diags_by_task = {}
-            if ids:
-                ev_by = _rows_by_task(conn, "task_events", ids)
-                run_by = _rows_by_task(conn, "task_runs", ids)
-                graph_by = kb.task_graph_contexts(conn, ids)
-                for r in rows:
-                    tid = r["id"]
-                    dl = kd.compute_task_diagnostics(r, ev_by.get(tid, []), run_by.get(tid, []),
-                                                     graph=graph_by.get(tid), config=diag_config)
-                    if dl:
-                        diags_by_task[tid] = dl
+    # K-A10: one-task mode on another board resolves the id globally.
+    with _card_board_scope(getattr(args, "task", None)):
+        with kbc.connect_closing() as conn:
+            # Either one-task mode or fleet mode.
+            if getattr(args, "task", None):
+                task = kb.get_task(conn, args.task)
+                if task is None:
+                    return _err(f"no such task: {args.task}")
+                diags_by_task = {args.task: kd.compute_task_diagnostics(
+                    task, kb.list_events(conn, args.task), kb.list_runs(conn, args.task),
+                    graph=kb.task_graph_context(conn, args.task), config=diag_config)}
+            else:
+                # Fleet mode: pull all non-archived tasks + their events/runs.
+                rows = list(conn.execute("SELECT * FROM tasks WHERE status != 'archived'").fetchall())
+                ids = [r["id"] for r in rows]
+                diags_by_task = {}
+                if ids:
+                    ev_by = _rows_by_task(conn, "task_events", ids)
+                    run_by = _rows_by_task(conn, "task_runs", ids)
+                    graph_by = kb.task_graph_contexts(conn, ids)
+                    for r in rows:
+                        tid = r["id"]
+                        dl = kd.compute_task_diagnostics(r, ev_by.get(tid, []), run_by.get(tid, []),
+                                                         graph=graph_by.get(tid), config=diag_config)
+                        if dl:
+                            diags_by_task[tid] = dl
 
-        sev = getattr(args, "severity", None)
-        if sev:
-            floor = kd.SEVERITY_ORDER.index(sev)
-            diags_by_task = {tid: kept for tid, dl in diags_by_task.items()
-                             if (kept := [d for d in dl if kd.SEVERITY_ORDER.index(d.severity) >= floor])}
+            sev = getattr(args, "severity", None)
+            if sev:
+                floor = kd.SEVERITY_ORDER.index(sev)
+                diags_by_task = {tid: kept for tid, dl in diags_by_task.items()
+                                 if (kept := [d for d in dl
+                                              if kd.SEVERITY_ORDER.index(d.severity) >= floor])}
 
-        # Map task_id → title/status/assignee for the table output.
-        meta: dict[str, dict] = {}
-        if diags_by_task:
-            placeholders = ",".join(["?"] * len(diags_by_task))
-            for r in conn.execute(f"SELECT id, title, status, assignee FROM tasks WHERE id IN ({placeholders})",
-                                  tuple(diags_by_task.keys())):
-                meta[r["id"]] = {k: r[k] for k in ("title", "status", "assignee")}
+            # Map task_id → title/status/assignee for the table output.
+            meta: dict[str, dict] = {}
+            if diags_by_task:
+                placeholders = ",".join(["?"] * len(diags_by_task))
+                for r in conn.execute(
+                        f"SELECT id, title, status, assignee FROM tasks WHERE id IN ({placeholders})",
+                        tuple(diags_by_task.keys())):
+                    meta[r["id"]] = {k: r[k] for k in ("title", "status", "assignee")}
 
     # What this home believes it may claim on a shared board (#113620).
     allowlist = kbd.dispatch_profile_allowlist_summary()
@@ -702,6 +775,20 @@ def _cmd_diagnostics(args: argparse.Namespace) -> int:
         _print_diagnostics(dl, "    ", with_kind=True)
         print()
     return 0
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    """Read-only board health pass (O5): names mechanism-level breakage and
+    writes nothing — every check is a SELECT or a parse-only compile()."""
+    from hermes_cli import kanban_diagnostics as kd
+
+    with kbc.connect_closing() as conn:
+        report = kd.run_board_doctor(conn, config=_kanban_config())
+    if getattr(args, "json", False):
+        _print_json(report)
+    else:
+        print(kd.format_doctor_report(report))
+    return 0 if report.get("ok") else 1
 
 
 def _cmd_link(args: argparse.Namespace) -> int:
@@ -747,6 +834,111 @@ def _cmd_claim(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_sync_install(args: argparse.Namespace) -> int:
+    """K-A3: copy a card's changed files repo→install, proven by sha256 both sides.
+
+    Plan-only by default; ``--yes`` applies. The completion-contract gate refuses
+    a local-only unreviewed card (``--force`` overrides deliberately). The file
+    set is the card's own ``changed_files`` handoff — never a whole-tree copy —
+    and the target is the live install's editable workspace resolved from the
+    card's repo, so a launcher-named install state process is refused rather
+    than writing the real install.
+    """
+    from hermes_cli import kanban_card_isolation as kci
+
+    with kbc.connect_closing() as conn:
+        task = kb.get_task(conn, args.task_id)
+        if task is None:
+            return _err(f"no such task: {args.task_id}")
+        isolation = kb._latest_event(conn, task.id, "worktree_isolated")
+        payload = kb._json_dict(isolation["payload"]) if isolation is not None else {}
+        # The card's file set: newest run handoff that recorded changed_files.
+        files: list[str] = []
+        for run in reversed(kb.list_runs(conn, task.id)):
+            changed = (run.metadata or {}).get("changed_files")
+            if changed:
+                files = [str(f) for f in changed]
+                break
+
+    if not files:
+        return _err(
+            f"kanban sync-install {task.id}: no changed_files in any run handoff — "
+            "complete the card with --metadata '{\"changed_files\": [...]}' first",
+        )
+    repo_root = Path(payload.get("repo_root") or task.workspace_path or ".")
+    worktree = payload.get("worktree") or ""
+    source = Path(worktree) if worktree and Path(worktree).is_dir() else (
+        Path(task.workspace_path) if task.workspace_path and Path(task.workspace_path).is_dir() else repo_root)
+    install = kci.install_workspace(repo_root)
+    if install is None:
+        return _err(
+            f"kanban sync-install {task.id}: the live install workspace for "
+            f"{repo_root} cannot be resolved on this host (no committed PM "
+            "environment, or a launcher-named install state) — nothing to sync to",
+        )
+
+    allowed, gate_reason = kci.sync_gate(task)
+    forced = bool(getattr(args, "force", False)) and not allowed
+    apply_now = bool(getattr(args, "yes", False)) and (allowed or forced)
+    if getattr(args, "yes", False) and not (allowed or forced):
+        return _err(
+            f"kanban sync-install {task.id}: refused — {gate_reason}. "
+            "Review the card first, or pass --force to override deliberately.",
+        )
+
+    try:
+        entries = (kci.sync_install_apply(source, install, files) if apply_now
+                   else kci.sync_install_plan(source, install, files))
+    except RuntimeError as exc:
+        # A torn/foreign destination: fail loudly, write nothing durable, exit non-zero.
+        return _err(f"kanban sync-install {task.id}: apply failed — {exc}")
+    report = {
+        "task_id": task.id,
+        "source": str(source),
+        "install": str(install),
+        "repo_root": str(repo_root),
+        "gate": {"allowed": allowed, "reason": gate_reason},
+        "forced": forced,
+        "applied": apply_now,
+        "files": [
+            {"path": e.path, "source_sha256": e.source_sha256,
+             "install_before": e.install_before, "install_after": e.install_after,
+             "action": e.action}
+            for e in entries
+        ],
+    }
+    if getattr(args, "json", False):
+        _print_json(report)
+    else:
+        mode = "applied" if apply_now else "plan (nothing written)"
+        print(f"sync-install {task.id} [{mode}]")
+        print(f"  source : {source}")
+        print(f"  install: {install}")
+        for e in entries:
+            note = "" if e.action != "missing" else "  (missing — skipped)"
+            print(f"  {e.action:10s} {e.path}  sha256={e.source_sha256 or '-'}{note}")
+        if not allowed:
+            print(f"  gate   : {gate_reason}" + (" — overridden by --force" if forced else ""))
+    if not apply_now:
+        return 0
+    with kbc.connect_closing() as conn:
+        with kb.write_txn(conn):
+            kb._append_event(conn, task.id, "install_synced", {
+                "install": str(install),
+                "source": str(source),
+                "forced": forced,
+                "files": [{"path": e.path, "sha256": e.source_sha256,
+                           "install_after": e.install_after} for e in entries],
+            })
+    missing = [e.path for e in entries if e.action == "missing"]
+    suffix = f" ({len(missing)} missing: {', '.join(missing)})" if missing else ""
+    verified = all(e.install_after == e.source_sha256
+                   for e in entries if e.action == "copied")
+    print(f"Synced {len(entries)} file(s) to {install}"
+          f"{' (sha256 verified both sides)' if verified else ''}{suffix}")
+    return 0
+
+
 def _cmd_comment(args: argparse.Namespace) -> int:
     body = " ".join(args.text).strip()
     if args.max_len is not None:
@@ -756,9 +948,45 @@ def _cmd_comment(args: argparse.Namespace) -> int:
             suffix = f"\n\n[trimmed to {args.max_len} chars by --max-len]"
             body = body[: max(0, args.max_len - len(suffix))].rstrip() + suffix
     author = args.author or _profile_author()
-    with kbc.connect_closing() as conn:
+    with _card_board_scope(args.task_id), kbc.connect_closing() as conn:
         kb.add_comment(conn, args.task_id, author, body)
     print(f"Comment added to {args.task_id}")
+    return 0
+
+
+def _cmd_checkpoint(args: argparse.Namespace) -> int:
+    """Append a structured ``## Checkpoint`` comment, refusing malformed payloads.
+
+    This is the validated write path for the O4 contract: the five fields and a
+    known ``diff_state`` are checked before the comment is stored, so a worker
+    (or a human) cannot leave a checkpoint the dispatcher will silently ignore.
+    """
+    from hermes_cli import kanban_checkpoint as _kcp
+
+    changed = [item for chunk in args.changed_files for item in _kcp._as_list(chunk)]
+    checks = [item for chunk in args.checks_run for item in _kcp._as_list(chunk)]
+    blockers = [item for chunk in args.blockers for item in _kcp._as_list(chunk)]
+    diff_state = _kcp.normalize_diff_state(args.diff_state)
+    if diff_state is None:
+        return _err(f"kanban: unknown --diff-state {args.diff_state!r} "
+                    f"(expected propre|sale|worktree|snapshot)", 2)
+    body = "\n".join([
+        _kcp.CHECKPOINT_HEADING,
+        "- changed_files: " + json.dumps(changed, ensure_ascii=False),
+        "- checks_run: " + json.dumps(checks, ensure_ascii=False),
+        "- blockers: " + json.dumps(blockers, ensure_ascii=False),
+        f"- next_step: {args.next_step.strip()}",
+        f"- diff_state: {diff_state}",
+        "",
+    ])
+    parsed = _kcp.parse_checkpoint(body)
+    if parsed is None:
+        return _err("kanban: checkpoint is missing required fields "
+                    f"({', '.join(_kcp.CHECKPOINT_FIELDS)}) or has an invalid diff_state", 2)
+    author = args.author or _profile_author()
+    with _card_board_scope(args.task_id), kbc.connect_closing() as conn:
+        kb.add_comment(conn, args.task_id, author, body)
+    print(json.dumps({"task_id": args.task_id, "checkpoint": parsed}, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -1034,7 +1262,9 @@ def _cmd_unblock(args: argparse.Namespace) -> int:
     reason = _stripped_or_none(getattr(args, "reason", None))
     author = _profile_author() if reason else None
     suffix = f": {reason}" if reason else ""
-    with kbc.connect_closing() as conn:
+    # Bulk mode scopes the whole call through the first id: K-A10 resolves it
+    # across boards, and any id not on that board fails with the usual error.
+    with _card_board_scope(ids[0]), kbc.connect_closing() as conn:
         op = _commented(conn, reason, author, "UNBLOCK", lambda tid: kb.unblock_task(conn, tid))
         return _bulk_apply(ids, op, lambda tid: f"Unblocked {tid}{suffix}",
                            lambda tid: f"cannot unblock {tid} (not blocked/scheduled?)")
@@ -1250,7 +1480,7 @@ def _cmd_runs(args: argparse.Namespace) -> int:
     if rc:
         return rc
     with kbc.connect_closing() as conn:
-        runs = kb.list_runs(conn, args.task_id, **rsk)
+        runs = kb.list_runs(conn, args.task_id, **(rsk or {}))
     if _json_out(args, [_obj_dict(r, _RUNS_RUN_FIELDS) for r in runs]):
         return 0
     if not runs:
@@ -1352,8 +1582,10 @@ _HANDLERS = {
     "assign": _cmd_assign, "set-model": _cmd_set_model,
     "reclaim": _cmd_reclaim, "reassign": _cmd_reassign,
     "diagnostics": _cmd_diagnostics, "diag": _cmd_diagnostics,
+    "doctor": _cmd_doctor,
     "link": _cmd_link, "unlink": _cmd_unlink, "claim": _cmd_claim,
-    "comment": _cmd_comment, "attach": _cmd_attach,
+    "sync-install": _cmd_sync_install,
+    "comment": _cmd_comment, "checkpoint": _cmd_checkpoint, "attach": _cmd_attach,
     "attachments": _cmd_attachments, "attach-rm": _cmd_attach_rm,
     "complete": _cmd_complete, "edit": _cmd_edit, "block": _cmd_block,
     "schedule": _cmd_schedule, "unblock": _cmd_unblock,
@@ -1380,6 +1612,7 @@ Common subcommands:
   `stats`               Per-status / per-assignee counts
   `create <title>…`     Create a task (auto-subscribes you to events)
   `comment <id> <msg>`  Append a comment
+  `checkpoint <id> --next-step ... --diff-state sale`  Append a structured checkpoint (changed_files/checks_run/blockers/next_step/diff_state)
   `attach <id> <path>`  Attach a local file; `attachments <id>` to list
   `complete <id>…`      Mark task(s) done
   `request-review <id>` Enter first-class review; `request-changes <id> <reason>` returns an active review to its implementer

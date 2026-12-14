@@ -183,6 +183,7 @@ def _insert_decomposed_child(
     from hermes_cli.kanban_db import (
         _new_task_id, _canonical_assignee, _append_event,
     )
+    from hermes_cli.kanban_db_trace import creator_trace
 
     root_ws_kind = root_row["workspace_kind"] or "scratch"
     child_ws_kind = child.get("workspace_kind") or root_ws_kind
@@ -207,8 +208,16 @@ def _insert_decomposed_child(
             root_row["tenant"], now, (author or "decomposer"),
         ),
     )
+    # ALPHA-LOT: same identity trace as create_task — a decomposed child is
+    # still a card whose author must be attributable (transport is 'cli' when a
+    # human ran `hermes kanban decompose`, otherwise the dispatcher/graph path).
     _append_event(
-        conn, new_id, "created", {"by": author or "decomposer", "from_decompose_of": root_id},
+        conn, new_id, "created",
+        {
+            "by": author or "decomposer",
+            "from_decompose_of": root_id,
+            "trace": creator_trace(created_by=author or "decomposer"),
+        },
     )
     inherit_creator_origin(conn, new_id, root_id, created_at=now)
     return new_id

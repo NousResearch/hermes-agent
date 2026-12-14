@@ -25,6 +25,18 @@ from typing import Mapping
 from typing import Optional
 from typing import TYPE_CHECKING
 
+from agent.deadline import poll_until
+from hermes_cli import kanban_card_runtime as _kcr
+from hermes_cli import kanban_checkpoint as _kcp
+from hermes_cli.kanban_card_preflight import parse_contract
+from hermes_cli.kanban_card_preflight import preflight_check as _preflight_check
+from hermes_cli.kanban_profile_availability import (
+    PROFILE_UNAVAILABLE_EVENT as _PROFILE_UNAVAILABLE_EVENT,
+)
+from hermes_cli.kanban_profile_availability import (
+    availability_resolver as _availability_resolver,
+)
+from hermes_cli.kanban_profile_availability import hold_payload as _hold_payload
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.kanban_worker_log import open_task_worker_log as _open_worker_log
@@ -88,14 +100,34 @@ class DispatchResult:
     tick before spawning, so telemetry/CLI/dashboard can show the dispatcher
     acting on the fallback rule rather than explicit assignments."""
     skipped_nonspawnable: list[str] = field(default_factory=list)
-    """Ready task ids whose assignee names a control-plane lane (e.g. a Claude
-    Code terminal like ``orion-cc``), not a Hermes profile. Expected steady-state
-    on multi-lane setups, NOT operator-actionable; tracked apart so health
-    telemetry can tell "stuck" from "correctly idle"."""
+    """Ready task ids whose assignee resolves to no live profile here (or is not
+    in ``kanban.dispatch_profiles``), so the dispatcher must not spawn it.
+
+    Kept under the historical name for telemetry/JSON stability; the board
+    event is ``unknown_assignee`` (:func:`_skip_unknown_assignee`), which is
+    what ``show``/``tail`` and ``hermes kanban doctor`` surface. A missing
+    profile is a capability wall, not a decision for Ro — never
+    ``needs_input`` — except when the assignee is a live profile this home is
+    not allowed to claim, which is an operator config decision
+    (:func:`unknown_assignee_classification`)."""
+    # Non-profile assignees (control-plane lanes that pull via ``claim_task``)
+    # would fail ``hermes -p <assignee>`` at startup and loop ready→crash→ready
+    # forever. Bucketed apart from skipped_unassigned: the operator cannot fix
+    # it by assigning a profile, and health telemetry suppresses "stuck" for it.
     skipped_per_profile_capped: list[tuple[str, str, int]] = field(default_factory=list)
     """``(task_id, assignee, current_running_count)`` deferred because the
-    assignee is at ``kanban.max_in_progress_per_profile``. Picked up on a later
-    tick; separate bucket so dashboards show "profile busy" vs "stuck"."""
+    assignee is at ``kanban.max_in_progress_per_profile``. The count is
+    HOST-wide (S1): this board's running workers plus every other board's,
+    recounted per assignee by
+    :func:`_host_running_for_profile` inside the profile's reservation lock.
+    Picked up on a later tick; separate bucket so dashboards show "profile
+    busy" vs "stuck"."""
+    skipped_cap_lock: list[str] = field(default_factory=list)
+    """Ready/review task ids deferred because another process held the
+    profile's reservation lock past the deadline. Transient — NOT
+    operator-actionable: the lock is only held across one recount + claim, so
+    the row is claimed on the next tick. Deferring is the safe alternative to
+    spawning on a stale host-wide count (which is how the cap was overshot)."""
     crashed: list[str] = field(default_factory=list)
     """Task ids reclaimed because their worker PID disappeared."""
     auto_blocked: list[str] = field(default_factory=list)
@@ -112,6 +144,43 @@ class DispatchResult:
     """Task ids whose workers bailed on a provider rate-limit / quota wall
     (EX_TEMPFAIL sentinel exit) and were released to ``ready`` WITHOUT counting
     a failure — a long quota window must never trip the circuit breaker."""
+    preflight_blocked: list[tuple[str, str]] = field(default_factory=list)
+    """``(task_id, refusal_code)`` refused by the K-A1 card-contract preflight
+    BEFORE the claim/spawn: a declared dir workspace that does not exist
+    (``workspace_missing``), or a ``Preflight: code`` card with no test command
+    (``no_test_command``). The card keeps its lane (nothing claimed, no worker
+    spawned) and a structured ``preflight_refused`` task event carries the
+    reason; fixing the card (path / test command) makes the next tick spawn
+    it. Operator-actionable, so it is its own bucket in
+    :func:`describe_suppression`."""
+    runtime_blocked: list[tuple[str, str]] = field(default_factory=list)
+    """``(task_id, file)`` refused by the K-O2 importability smoke BEFORE the
+    claim: the Python the card would work on does not compile, so no worker,
+    no claim and no run were created and the retry budget is untouched. The
+    structured ``runtime_not_importable`` event carries the file and the first
+    error; fixing the tree makes the next tick spawn it normally.
+    Separate bucket so dashboards show a broken checkout vs a busy profile."""
+    availability_deferred: list[tuple[str, str, int, str]] = field(default_factory=list)
+    """``(task_id, assignee, unavailable_until_epoch, reason)`` held because the
+    assignee declared a ``kanban.availability`` cooldown (K-A4): unavailable
+    until an instant, with a short reason. No claim, no spawn, no worker, no
+    failure counted — the card keeps its lane and a deduplicated
+    ``profile_unavailable`` task event carries the reason; a tick after the
+    instant spawns it normally. Separate bucket so dashboards can show "profile
+    cooling down" vs "stuck"; never counted as a failure."""
+    writer_deferred: list[tuple[str, str, str]] = field(default_factory=list)
+    """``(task_id, repo_root, blocking_task_id)`` held because another code
+    card of the same shared Git repo is ``running`` (K-O1, one writer per
+    repo): no claim, no spawn, no failure counted — the card keeps its lane
+    and a deduplicated ``writer_busy`` task event names the blocker; a tick
+    after the running writer finishes spawns it. Review/read-only lanes are
+    never gated, and different repos lock different keys, so they spawn in
+    parallel. Separate bucket so dashboards show "repo busy" vs "stuck"."""
+    skipped_writer_lock: list[str] = field(default_factory=list)
+    """Ready code cards deferred because another process held the repo's
+    writer reservation lock past the deadline. Transient — NOT
+    operator-actionable: the lock spans one recount + claim, so the row is
+    claimed on the next tick. Same contract as ``skipped_cap_lock``."""
     skipped_locked: bool = False
     """True when another process held the board's dispatch lock: this tick did
     no DB writes; the lock holder is making progress on the same board."""
@@ -125,11 +194,13 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
     """One line naming why the tick(s) held ready work back, or ``""``.
 
     ``active_pr=1, recent_success=2, rate_limited=1, skipped_locked=1,
-    memory_pressure=critical`` — the respawn-guard reasons counted per task
-    plus the tick-level holds. Feeds the "dispatcher stuck" warnings of the
-    CLI daemon and the embedded gateway dispatcher, which otherwise report a
-    bare zero-spawn count while ``hermes kanban tail`` is the only place the
-    guard reason is written (#111910).
+    per_profile_capped=1, cap_lock=1, writer_busy=1,
+    preflight_workspace_missing=1, memory_pressure=critical`` — the
+    respawn-guard reasons counted per task plus the tick-level holds. Feeds the
+    "dispatcher stuck" warnings of the CLI daemon and the embedded gateway
+    dispatcher, which otherwise report a bare zero-spawn count while
+    ``hermes kanban tail`` is the only place the guard reason is written
+    (#111910).
     """
     counts: dict[str, int] = {}
     pressure: Optional[str] = None
@@ -140,10 +211,24 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
             counts[reason] = counts.get(reason, 0) + 1
         if res.rate_limited:
             counts["rate_limited"] = counts.get("rate_limited", 0) + len(res.rate_limited)
+        for _task_id, code in res.preflight_blocked:
+            counts[f"preflight_{code}"] = counts.get(f"preflight_{code}", 0) + 1
+        for _task_id, _file in res.runtime_blocked:
+            counts["runtime_not_importable"] = counts.get("runtime_not_importable", 0) + 1
         if res.skipped_locked:
             counts["skipped_locked"] = counts.get("skipped_locked", 0) + 1
         if res.memory_pressure:
             pressure = res.memory_pressure
+        for _tid, _assignee, _count in res.skipped_per_profile_capped:
+            counts["per_profile_capped"] = counts.get("per_profile_capped", 0) + 1
+        if res.skipped_cap_lock:
+            counts["cap_lock"] = counts.get("cap_lock", 0) + len(res.skipped_cap_lock)
+        if res.writer_deferred:
+            counts["writer_busy"] = counts.get("writer_busy", 0) + len(res.writer_deferred)
+        if res.skipped_writer_lock:
+            counts["writer_lock"] = counts.get("writer_lock", 0) + len(res.skipped_writer_lock)
+        if res.availability_deferred:
+            counts["availability_deferred"] = counts.get("availability_deferred", 0) + len(res.availability_deferred)
     parts = [f"{k}={v}" for k, v in sorted(counts.items())]
     if pressure:
         parts.append(f"memory_pressure={pressure}")
@@ -709,6 +794,27 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
                 end_run=False,
                 event_payload_extra={"pid": pid, "sigkill": killed, "retry_status": retry_status},
             )
+            # O4: a structured checkpoint turns the timeout into a typed, sticky
+            # block (the worker left a trace — resume it deliberately, never
+            # blind). Without one the card goes back to its lane and the resume
+            # brief mandates a disk inventory before any edit.
+            #
+            # The tick scopes checkpoints to the current attempt; the timeout
+            # branch falls back to the latest checkpoint overall (documented
+            # latest-any) so a previous attempt's trace still prevents a blind
+            # retry, and labels the provenance in the block.
+            run_started_epoch = _kb._to_epoch(row["active_started_at"])
+            run_started = int(run_started_epoch) if run_started_epoch is not None else now
+            checkpoint = _kcp.current_run_checkpoint(conn, tid, run_id, run_started)
+            checkpoint_current = checkpoint is not None
+            if checkpoint is None:
+                checkpoint = _kcp.latest_checkpoint(conn, tid)
+            if checkpoint is not None:
+                _kcp.block_after_timeout_with_checkpoint(
+                    conn, tid, run_id, checkpoint,
+                    elapsed_seconds=int(elapsed), limit_seconds=limit,
+                    checkpoint_from_current_run=checkpoint_current,
+                )
     return timed_out
 
 
@@ -1338,6 +1444,26 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
     return sweep.crashed
 
 
+def deduce_trip_block_kind(
+    *, outcome: str, error: str, force_trip: bool,
+    event_payload_extra: Optional[dict] = None,
+) -> str:
+    """O3 (kanban optimisation D4): a breaker trip is a SYSTEM block and must
+    land typed — an untyped park left the board with silent blocks the
+    orchestrator had to guess at. The deduction is deterministic, by signal:
+    a terminal-provider crash (revoked credential / missing model) is a
+    capability wall no retry or agent can clear; a force_trip (the caller
+    already applied its own bounded policy: the protocol-violation budget, a
+    systemic crash wave) asks an operator decision; every other exhausted
+    unified-budget trip is transient — unblock + retry may clear it.
+    """
+    if (event_payload_extra or {}).get("terminal_provider"):
+        return "capability"
+    if force_trip:
+        return "needs_input"
+    return "transient"
+
+
 def _record_task_failure(
     conn: sqlite3.Connection,
     task_id: str,
@@ -1420,15 +1546,23 @@ def _record_task_failure(
                 _kb._append_event(conn, task_id, outcome, {"error": error, **detail}, run_id=run_id)
             return False
 
+        # O3: a trip is a SYSTEM block — it must never park the card untyped.
+        # The deduced kind (:func:`deduce_trip_block_kind`) is written to
+        # ``block_kind`` so the card carries its type and the orchestrator's
+        # queue never meets a silent block.
+        trip_kind = deduce_trip_block_kind(
+            outcome=outcome, error=error, force_trip=force_trip,
+            event_payload_extra=event_payload_extra,
+        )
         # Spawn path (release_claim) is still running and also clears claim
         # state; the timeout/crash path already did.
         conn.execute(
             "UPDATE tasks SET status = 'blocked', "
             + ("claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL, "
                if release_claim else "")
-            + "consecutive_failures = ?, last_failure_error = ? "
+            + "consecutive_failures = ?, last_failure_error = ?, block_kind = ? "
             "WHERE id = ? AND status IN ('running', 'ready', 'review')",
-            (failures, error, task_id),
+            (failures, error, trip_kind, task_id),
         )
         payload = {
             "failures": failures,
@@ -1437,6 +1571,7 @@ def _record_task_failure(
             "error": error,
             "trigger_outcome": outcome,
             "retry_status": retry_status,
+            "block_kind": trip_kind,
         }
         run_id = None
         if end_run:
@@ -1449,6 +1584,7 @@ def _record_task_failure(
                     "effective_limit": effective_limit,
                     "limit_source": limit_source,
                     "retry_status": retry_status,
+                    "block_kind": trip_kind,
                 },
             )
         if force_trip:
@@ -1457,6 +1593,10 @@ def _record_task_failure(
             payload["sticky"] = True
         if event_payload_extra:
             payload.update(event_payload_extra)
+        # O3: human-trip kinds carry the structured Ro action (no secrets);
+        # transient trips stay out of the Ro queue and are diagnostics-only.
+        if trip_kind in _kb.RO_ACTION_KINDS:
+            payload.update(_kb.ro_action_payload(trip_kind, error))
         _kb._append_event(conn, task_id, "gave_up", payload, run_id=run_id)
         return True
 
@@ -1788,6 +1928,88 @@ def count_running_tasks_other_boards(board: Optional[str] = None) -> int:
     return total
 
 
+def count_running_tasks_by_profile_other_boards(
+    board: Optional[str] = None, assignee: Optional[str] = None,
+) -> dict[str, int]:
+    """Running-task counts per assignee across every board EXCEPT ``board``.
+
+    The per-profile cap bounds ONE profile on the whole HOST (#21582), exactly
+    like ``max_in_progress`` bounds the machine: each board's tick only sees
+    its own DB, so counting locally multiplied the cap by the number of
+    active boards and let one profile run N workers across N boards (S1).
+    Same enumeration as :func:`count_running_tasks_other_boards` — boards
+    matched by resolved DB path, ``HERMES_KANBAN_DB`` pins collapse to zero,
+    and a broken/failed board fails open (its workers simply don't count)
+    rather than bricking dispatch on healthy boards.
+
+    ``assignee`` narrows the per-board query to one profile; the reservation
+    path (:func:`_host_running_for_profile`) uses it to recount a single
+    profile inside the cap lock instead of paying for every assignee.
+    """
+    try:
+        current_path = str(_kb.kanban_db_path(board=board).expanduser().resolve())
+    except Exception:
+        current_path = None
+    try:
+        boards = _kb.list_boards(include_archived=False)
+    except Exception:
+        return {}
+    counts: dict[str, int] = {}
+    for meta in boards:
+        slug = meta.get("slug") or _kb.DEFAULT_BOARD
+        try:
+            path = _kb.kanban_db_path(board=slug).expanduser()
+            resolved = str(path.resolve())
+            if current_path is not None and resolved == current_path:
+                continue
+            if not path.exists():
+                continue
+            other = _kbc.connect(board=slug)
+            try:
+                query = (
+                    "SELECT assignee, COUNT(*) AS n FROM tasks "
+                    "WHERE status = 'running' AND assignee IS NOT NULL"
+                )
+                params: tuple = ()
+                if assignee is not None:
+                    query += " AND assignee IS ?"
+                    params = (assignee,)
+                query += " GROUP BY assignee"
+                for prow in other.execute(query, params):
+                    row_assignee = prow["assignee"]
+                    counts[row_assignee] = counts.get(row_assignee, 0) + int(prow["n"])
+            finally:
+                with contextlib.suppress(Exception):
+                    other.close()
+        except Exception:
+            continue
+    return counts
+
+
+def _host_running_for_profile(
+    conn: sqlite3.Connection, board: Optional[str], assignee: str,
+) -> int:
+    """FRESH host-wide ``running`` count for one assignee, for the cap reservation.
+
+    Read inside :func:`_kbc._profile_cap_lock` and therefore AFTER any claim
+    another board committed: the tick's pre-computed ``per_profile_running``
+    snapshot is taken before those claims, so trusting it here is exactly the
+    TOCTOU the reservation closes. Local count first (cheap, this board), then
+    the other boards' enumeration, which fails open per board.
+    """
+    try:
+        local = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM tasks "
+                "WHERE status = 'running' AND assignee IS ?",
+                (assignee,),
+            ).fetchone()[0]
+        )
+    except Exception:
+        local = 0
+    return local + count_running_tasks_by_profile_other_boards(board, assignee=assignee).get(assignee, 0)
+
+
 def _memory_pressure_level(sample: Optional[Mapping[str, Any]] = None) -> str:
     """Classify system memory pressure: ok/elevated/critical/unknown.
 
@@ -1821,7 +2043,8 @@ def dispatch_once(
     default_assignee: Optional[str] = None,
     max_in_progress_per_profile: Optional[int] = None,
     reconcile_orphans: bool = True,
-) -> DispatchResult:
+    profile_availability: Optional[Mapping[str, Any]] = None,
+    ) -> DispatchResult:
     """Run one dispatcher tick under the board's single-writer lock.
 
     Wraps :func:`_dispatch_once_locked` in the non-blocking :func:`_dispatch_tick_lock`
@@ -1829,6 +2052,16 @@ def dispatch_once(
     frames. The loser returns an empty ``DispatchResult`` with
     ``skipped_locked=True`` and writes nothing; the lock is keyed on the
     resolved DB path so unrelated boards tick in parallel.
+
+    ``max_in_progress_per_profile`` is the operator-wide DEFAULT per-profile
+    cap; each assignee's own ``kanban.max_in_progress_per_profile`` overrides
+    it (S1) and the counting is host-wide across every board — no profile may
+    ever hold more workers than its cap, however many boards are active.
+
+    ``profile_availability`` is the raw ``kanban.availability`` mapping
+    (K-A4): profiles declaring an ``unavailable_until`` instant are not spawned
+    until it passes. Parsed once per tick; fail-safe (an unparsable entry is
+    dropped, never a board-wide hold).
     """
     def _locked_tick() -> DispatchResult:
         return _dispatch_once_locked(
@@ -1844,6 +2077,7 @@ def dispatch_once(
             default_assignee=default_assignee,
             max_in_progress_per_profile=max_in_progress_per_profile,
             reconcile_orphans=reconcile_orphans,
+            profile_availability=profile_availability,
         )
 
     try:
@@ -1879,89 +2113,105 @@ def _call_spawn_fn(spawn_fn, task: Task, workspace: str, board: Optional[str]) -
         return spawn_fn(task, workspace)
 
 
-def _dispatch_lane_task(
+def _bump_profile_running(
+    per_profile_running: dict[str, int],
+    per_profile_cap_for: Optional[Callable[[Optional[str]], Optional[int]]],
+    name: Optional[str],
+) -> None:
+    """Track one more worker for an assignee inside this tick's running counts.
+
+    Later rows in the same tick must respect the cap on top of what this tick
+    already spawned (subsequent ticks recount from the DB). Only tracked when
+    the profile HAS a cap, so an uncapped board grows no shadow counter.
+    """
+    if per_profile_cap_for is None or not name:
+        return
+    if per_profile_cap_for(name) is None:
+        return
+    per_profile_running[name] = per_profile_running.get(name, 0) + 1
+
+
+def _claim_and_spawn_lane_row(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
     assignee: str,
     result: DispatchResult,
     *,
     lane: str,
-    dry_run: bool,
     ttl_seconds: Optional[int],
     board: Optional[str],
     failure_limit: int,
     spawn_fn,
-    per_profile_cap: Optional[int],
+    per_profile_cap_for: Optional[Callable[[Optional[str]], Optional[int]]],
     per_profile_running: dict[str, int],
 ) -> bool:
-    """Guard, claim, resolve the workspace and spawn one ready/review row.
-    Returns True when a spawn slot was consumed (real or ``dry_run``); every
-    skip is recorded on ``result``.
+    """Claim one row (CAS) and spawn its worker; False when the claim was lost.
+
+    Split out of :func:`_dispatch_lane_task` so a caller can hold the profile's
+    reservation lock across BOTH the claim and the cap check that preceded it:
+    the reservation is only sound if nothing claims in between. The claim itself
+    stays the existing CAS (``claim_task`` / ``claim_review_task``); losing it
+    means another dispatcher committed first, which the recount inside the lock
+    has already priced in.
     """
     task_id = row["id"]
-    # Non-profile assignees (control-plane lanes that pull via ``claim_task``)
-    # would fail ``hermes -p <assignee>`` at startup and loop ready→crash→ready
-    # forever. Bucketed apart from skipped_unassigned: the operator cannot fix
-    # it by assigning a profile, and health telemetry suppresses "stuck" for it.
-    profile_exists = _profile_exists_fn()
-    if profile_exists is not None and not profile_exists(assignee):
-        result.skipped_nonspawnable.append(task_id)
-        # Per-task diagnostic so ``show``/``tail`` name the missing profile instead of leaving
-        # the card in ``ready`` with zero board evidence (#122422). Unlike a respawn guard the
-        # condition never expires on its own, so write it once: a repeat only when something
-        # else happened on the card since (reassign, comment) — not one row per tick forever,
-        # and not one row per foreign home per tick on a shared board (#101015).
-        if not dry_run:
-            with _kb.write_txn(conn):
-                last = conn.execute(
-                    "SELECT kind, payload FROM task_events WHERE task_id = ? "
-                    "ORDER BY created_at DESC, id DESC LIMIT 1", (task_id,)).fetchone()
-                if (last is None or last["kind"] != "skipped_nonspawnable"
-                        or last["payload"] != _kb._json_or_null({"assignee": assignee})):
-                    _kb._append_event(conn, task_id, "skipped_nonspawnable", {"assignee": assignee})
-        return False
-    # Per-profile cap: one profile's local model / API quota / browser pool
-    # must not be overwhelmed by a fan-out even with global headroom.
-    if per_profile_cap is not None:
-        current = per_profile_running.get(assignee, 0)
-        if current >= per_profile_cap:
-            result.skipped_per_profile_capped.append((task_id, assignee, current))
-            return False
-    guard_reason = check_respawn_guard(conn, task_id, lane=lane)
-    if guard_reason is not None:
-        result.respawn_guarded.append((task_id, guard_reason))
-        # Event so ``hermes kanban tail`` shows why the task looks stuck.
-        # Honour kanban.default_assignee: when the dispatcher hits an unassigned ready task and an
-        # operator-configured fallback exists, persist the assignment and proceed. This removes the
-        # dashboard footgun where a task created without an assignee parks in 'ready' forever even though
-        # the operator's intent ("default") was perfectly clear (#27145). Mutating the row (not just the
-        # in-memory view) keeps diagnostics and the board state consistent: the task is now legitimately
-        # owned by ``kanban.default_assignee``, not "unassigned but secretly routed".
-        if not dry_run:
-            with _kb.write_txn(conn):
-                _kb._append_event(conn, task_id, "respawn_guarded", {"reason": guard_reason})
-        return False
-
-    def _count_spawn(name: str) -> None:
-        # Later rows in this tick respect the per-profile cap; subsequent
-        # ticks re-query from the DB.
-        if per_profile_cap is not None and name:
-            per_profile_running[name] = per_profile_running.get(name, 0) + 1
-
-    if dry_run:
-        result.spawned.append((task_id, assignee, ""))
-        _count_spawn(assignee)
-        return True
     claim = _kb.claim_review_task if lane == "review" else _kb.claim_task  # reassigned since the gates: CAS loses (#147534)
     claimed = claim(conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee)
     if claimed is None:
         return False
+    # O4: a card without an explicit cap gets its type default now (45 min code,
+    # 20 min review/audit, 45 min research), persisted once so the worker prompt, the
+    # terminal timeout and enforce_max_runtime all agree. The type comes from the
+    # DISPATCH LANE — the claimed row is already 'running' post-claim, so its
+    # status must never drive the cap — and an audit-labelled card resolves to the
+    # 20-minute review cap. An explicit max_runtime_seconds is kept verbatim.
+    limit, source = _kcp.runtime_limit(
+        claimed.max_runtime_seconds, lane, claimed.body
+    )
+    if claimed.max_runtime_seconds != limit:
+        with _kb.write_txn(conn):
+            conn.execute(
+                "UPDATE tasks SET max_runtime_seconds = ? "
+                "WHERE id = ? AND max_runtime_seconds IS NULL",
+                (limit, task_id),
+            )
+            _kb._append_event(
+                conn, task_id, "runtime_default_applied",
+                {"limit_seconds": limit, "source": source},
+            )
+        claimed.max_runtime_seconds = limit
+    isolated_event: Optional[dict] = None
+    isolated_base: Optional[str] = None
     try:
         resolved_branch_name = None
         if claimed.workspace_kind == "worktree":
             workspace, resolved_branch_name = _kbw._resolve_worktree_workspace(claimed, board=board)
         else:
             workspace = _kbw.resolve_workspace(claimed, board=board)
+        # K-A3: a code card whose declared workspace identifies a git repo runs
+        # in its own <repo>/.worktrees/<id> worktree with the explicit base
+        # recorded, not in the shared checkout. None keeps the workspace
+        # resolved above (no repo identifiable, not a code card, no path
+        # declared); a declared snapshot is overlaid into the worktree. Raises
+        # when the base turned dirty between the preflight and this claim.
+        isolation = _kci.resolve_isolation(
+            claimed, workspace,
+            contract=parse_contract(claimed.body),
+            board_default=_board_default_workdir(board),
+            resolved_branch=resolved_branch_name,
+        )
+        if isolation is not None:
+            workspace = isolation.worktree
+            resolved_branch_name = isolation.branch or resolved_branch_name
+            isolated_base = isolation.base or None
+            isolated_event = {
+                "repo_root": str(isolation.repo_root),
+                "worktree": str(isolation.worktree),
+                "branch": isolation.branch,
+                "base": isolation.base,
+                "mode": isolation.mode,
+                "snapshot": [dict(entry) for entry in isolation.snapshot],
+            }
     except Exception as exc:
         if _record_task_failure(
             conn, claimed.id, f"workspace: {exc}",
@@ -1970,9 +2220,37 @@ def _dispatch_lane_task(
             result.auto_blocked.append(claimed.id)
         return False
     _kbw.set_workspace_path(conn, claimed.id, str(workspace))
-    if claimed.workspace_kind == "worktree":
+    if claimed.workspace_kind == "worktree" or isolated_event is not None:
         _kbw.set_branch_name(conn, claimed.id, resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}")
+        if claimed.workspace_kind != "worktree":
+            # The card now lives in a linked worktree, so completion's cleanup
+            # reaps it as one instead of preserving a shared dir forever.
+            _kbw.set_workspace_kind(conn, claimed.id, "worktree")
+    if isolated_event is not None:
+        if isolated_base:
+            _kbw.set_worktree_base(conn, claimed.id, isolated_base)
+        with _kb.write_txn(conn):
+            _kb._append_event(conn, claimed.id, "worktree_isolated", isolated_event)
     _kbw._maybe_emit_scratch_tip(conn, claimed.id, claimed.workspace_kind)
+    # K-O2: the isolated worktree the worker is about to receive must compile.
+    # The pre-claim gate checked the declared tree; this re-checks the final
+    # path (a snapshot overlay may have just changed it). If it still does not
+    # compile, release the claim through the host-level spawn-refusal path:
+    # no failure counter, no gave_up, the run is closed, the card goes back to
+    # its lane and the next tick re-checks it - no worker was spawned.
+    runtime_refusal = _kcr.runtime_refusal(
+        claimed.body, claimed.workspace_kind, workspace,
+        board_default=_board_default_workdir(board),
+    )
+    if runtime_refusal is not None:
+        _record_task_failure(
+            conn, claimed.id,
+            runtime_refusal["error"],
+            outcome=_kcr.RUNTIME_NOT_IMPORTABLE,
+            release_claim=True, end_run=True, infrastructure=True,
+        )
+        result.runtime_blocked.append((claimed.id, str(runtime_refusal.get("file") or "")))
+        return False
     if lane == "review":
         # Force-load sdlc-review; the kanban lifecycle is already in every
         # worker's system prompt via KANBAN_GUIDANCE.
@@ -1987,7 +2265,7 @@ def _dispatch_lane_task(
         # spawn would let a task that keeps timing out loop forever. Cleared
         # only on successful completion (complete_task).
         result.spawned.append((claimed.id, claimed.assignee or "", str(workspace)))
-        _count_spawn(claimed.assignee)
+        _bump_profile_running(per_profile_running, per_profile_cap_for, claimed.assignee)
         return True
     except Exception as exc:
         from hermes_cli.kanban_worker_preflight import ProfileConfigUnavailable
@@ -2005,6 +2283,702 @@ def _dispatch_lane_task(
         ):
             result.auto_blocked.append(claimed.id)
         return False
+
+
+def _record_respawn_guarded(
+    conn: sqlite3.Connection, task_id: str, guard_reason: str, *, dry_run: bool,
+) -> None:
+    """Deduplicated ``respawn_guarded`` task event.
+
+    Both the direct spawn path and the reserved (per-profile-cap) path defer a
+    respawn-guarded task; the event names the reason so ``hermes kanban tail``
+    explains the stall in place. The write dedups on the last
+    ``respawn_guarded`` event (payload-equality, this file's convention): a
+    stable reason is not re-appended every tick, a changed reason re-arms.
+    Dry-run ticks report on ``result`` only and write nothing.
+    """
+    if dry_run:
+        return
+    with _kb.write_txn(conn):
+        payload = {"reason": guard_reason}
+        last = conn.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'respawn_guarded' "
+            "ORDER BY created_at DESC, id DESC LIMIT 1", (task_id,)).fetchone()
+        if not (last is not None and last["payload"] == _kb._json_or_null(payload)):
+            _kb._append_event(conn, task_id, "respawn_guarded", payload)
+
+
+def _dispatch_lane_task_reserved(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    assignee: str,
+    result: DispatchResult,
+    *,
+    lane: str,
+    ttl_seconds: Optional[int],
+    board: Optional[str],
+    failure_limit: int,
+    spawn_fn,
+    cap: int,
+    per_profile_cap_for: Optional[Callable[[Optional[str]], Optional[int]]],
+    per_profile_running: dict[str, int],
+) -> bool:
+    """Reserve the per-profile slot, then claim and spawn — as ONE step (S1).
+
+    ``per_profile_running`` is a HOST-wide snapshot read at tick start, so a
+    check against it followed by a claim left a window: any dispatcher on any
+    other board (its own dispatch lock, its own tick) could claim a worker for
+    the same assignee in between, and with ``cap=1`` both ticks then claimed —
+    the profile ran two workers (the S1 TOCTOU). Here the whole read-decide-claim
+    sequence runs inside ``_kbc._profile_cap_lock(assignee)``, the one lock
+    shared by every board for that assignee, so the recount sees whatever the
+    winner committed and this row is deferred instead of overshooting.
+
+    Losing the lock (another process holding it past the deadline) defers the
+    row: spawning on a count that cannot be trusted is what the reservation
+    exists to prevent, and a next tick costs one dispatch interval.
+    """
+    task_id = row["id"]
+    with _kbc._profile_cap_lock(assignee) as cap_lock_held:
+        if not cap_lock_held:
+            result.skipped_cap_lock.append(task_id)
+            return False
+        current = _host_running_for_profile(conn, board, assignee)
+        if current >= cap:
+            per_profile_running[assignee] = current
+            result.skipped_per_profile_capped.append((task_id, assignee, current))
+            return False
+        per_profile_running[assignee] = current
+        # Respawn guard (bounded successor of the K-A1 review finding
+        # t_0b0c0173): this path used to claim+spawn a task the respawn guard
+        # has put in cooldown, because it only ever priced the cap. With a
+        # cap configured, a cooled-down task re-spawned on the very next tick
+        # through the reservation while the direct path deferred it. The check
+        # runs under the cap lock, AFTER the under-cap recount: a task at cap
+        # still buckets skipped_per_profile_capped (cap precedence kept), and
+        # an under-cap but guarded task is deferred here — no claim, no spawn,
+        # no slot consumed.
+        guard_reason = check_respawn_guard(conn, task_id, lane=lane)
+        if guard_reason is not None:
+            result.respawn_guarded.append((task_id, guard_reason))
+            _record_respawn_guarded(conn, task_id, guard_reason, dry_run=False)
+            return False
+        return _claim_and_spawn_lane_row(
+            conn, row, assignee, result,
+            lane=lane, ttl_seconds=ttl_seconds, board=board, failure_limit=failure_limit,
+            spawn_fn=spawn_fn, per_profile_cap_for=per_profile_cap_for,
+            per_profile_running=per_profile_running,
+        )
+
+
+def _board_default_workdir(board: Optional[str]) -> str:
+    """The board's ``default_workdir`` (a git repo for K-A3 isolation), or ""."""
+    try:
+        slug = board or _kb.get_current_board()
+        return (_kb.read_board_metadata(slug).get("default_workdir") or "").strip()
+    except Exception:
+        return ""
+
+
+def _preflight_gate(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    result: DispatchResult,
+    *,
+    dry_run: bool,
+    board: Optional[str] = None,
+) -> bool:
+    """K-A1/K-A3/O2: refuse to claim a card whose contract or tree is broken.
+
+    Read-only checks, run BEFORE the claim (no claim, no spawn, no worker, no
+    directory created): a declared ``dir`` workspace that does not exist on
+    this host, a ``Preflight: code`` card with no ``Test command:`` line, a
+    code card whose declared workspace identifies a git repo carrying
+    uncommitted diffs that would be silently dropped from the base of its
+    isolated worktree (K-A3 ``dirty_base`` - refused unless the card declares a
+    snapshot), and - K-O2 - a card whose declared Python does not compile, so
+    a worker is never spawned on a broken tree and no retry budget is spent.
+
+    The refusal is structured - a deduplicated task event (``preflight_refused``
+    for the contract, ``runtime_not_importable`` with file + first error for
+    the tree) plus the matching ``result`` bucket - so ``tail``/diagnostics
+    name the fix while the card waits in its lane; fixing the tree/card makes
+    the next tick spawn it. Dry-run ticks report on ``result`` without writing
+    the event. Returns True when the caller must skip the lane task.
+    """
+    refusal = _preflight_check(row["body"], row["workspace_kind"], row["workspace_path"])
+    if refusal is None:
+        refusal = _kci.isolation_preflight(
+            row["body"], row["workspace_kind"], row["workspace_path"],
+            board_default=_board_default_workdir(board),
+        )
+    if refusal is None:
+        # K-O2: the Python the card would work on does not compile. Refuse
+        # before the claim: no claim, no run row, no worker, no failure.
+        refusal = _kcr.runtime_refusal(
+            row["body"], row["workspace_kind"], row["workspace_path"],
+            board_default=_board_default_workdir(board),
+        )
+    if refusal is None:
+        return False
+    if refusal.get("code") == _kcr.RUNTIME_NOT_IMPORTABLE:
+        result.runtime_blocked.append((row["id"], str(refusal.get("file") or "")))
+        kind = _kcr.RUNTIME_NOT_IMPORTABLE
+    else:
+        result.preflight_blocked.append((row["id"], str(refusal.get("code") or "")))
+        kind = "preflight_refused"
+    _record_refusal_once(conn, row["id"], kind, refusal, dry_run=dry_run)
+    return True
+
+
+def _record_refusal_once(
+    conn: sqlite3.Connection,
+    task_id: str,
+    kind: str,
+    refusal: dict,
+    *,
+    dry_run: bool,
+) -> None:
+    """Deduplicated refusal event: one row per distinct refusal payload.
+
+    Compared against the last event of *kind*, not the absolute last event, so
+    an unrelated comment/manual unblock in between does not re-arm a duplicate
+    row; a dry run reports on ``result`` without writing anything.
+    """
+    if dry_run:
+        return
+    with _kb.write_txn(conn):
+        last = conn.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? "
+            "AND kind = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+            (task_id, kind),
+        ).fetchone()
+        if not (last is not None and last["payload"] == _kb._json_or_null(refusal)):
+            _kb._append_event(conn, task_id, kind, refusal)
+
+
+# ---------------------------------------------------------------------------
+# K-O1 — one writer at a time per shared Git repo (plan Phase 1, Task 3)
+# ---------------------------------------------------------------------------
+
+WRITER_BUSY_EVENT = "writer_busy"
+
+# K-O6 — a ready card whose assignee is not a live profile of this home. The
+# dispatcher never spawns it; the board event names the missing assignee so
+# ``show``/``tail`` and ``hermes kanban doctor`` explain the card in place
+# (#122422, renamed from the historical ``skipped_nonspawnable`` event).
+UNKNOWN_ASSIGNEE_EVENT = "unknown_assignee"
+
+# Host-wide reservation lock per canonical repo root. Bounded acquire on
+# purpose, exactly like ``_kbc._profile_cap_lock``: the critical section is
+# one bounded DB recount plus one claim+spawn, so a healthy holder is back
+# within seconds while a wedged one must not stall sibling writers forever.
+_REPO_WRITER_LOCK_TIMEOUT_SECONDS = 5.0
+_REPO_WRITER_LOCK_POLL_SECONDS = 0.02
+_REPO_WRITER_LOCK_DIRNAME = "writers"
+
+
+def _repo_lock_key(repo_root: str) -> str:
+    """Normalized, case-insensitive key for one canonical repo root.
+
+    Git prints Windows paths with forward slashes and either drive case;
+    the lock file and the blocker comparison must treat all spellings of
+    the same checkout as one repo, or the gate forks into per-spelling
+    locks that no longer serialize.
+    """
+    try:
+        return os.path.normcase(str(Path(repo_root).resolve()))
+    except OSError:
+        return os.path.normcase(repo_root)
+
+
+@contextlib.contextmanager
+def _repo_writer_lock(repo_key: str):
+    """Host-wide single-writer reservation lock for ONE canonical Git repo.
+
+    Same two layers and rationale as :func:`_kbc._profile_cap_lock` (whose
+    sanitizing/gate/file-lock primitives are reused): a process-wide
+    reentrant thread gate, then the advisory file lock under the shared
+    kanban home (``<kanban home>/kanban/writers/``) for the cross-process
+    half — a gateway dispatcher on one board and ``hermes kanban dispatch``
+    on another share the repo, so they must share the lock. Holding it
+    across the busy recount AND the claim makes the pair atomic: the loser
+    re-reads the running-writer set, sees the winner's committed ``running``
+    row, and defers. Losing either layer past the deadline yields ``False``
+    and the caller defers without consuming the retry budget. Degrades to a
+    held no-op when the lock file cannot be created (read-only FS) — a probe
+    failure must never brick dispatch.
+
+    Acquired INSIDE the board's dispatch lock, and only ever WRAPS the
+    per-profile cap lock (writer -> cap), so the order has no cycle.
+    """
+    try:
+        writers_dir = _kb.kanban_home() / "kanban" / _REPO_WRITER_LOCK_DIRNAME
+    except Exception:
+        # No resolvable home: nothing to key a host-wide lock on.
+        yield True
+        return
+    key = _kbc._profile_cap_lock_key(repo_key)
+    gate = _kbc._profile_cap_thread_lock(f"writer:{key}")
+    gate_acquired, reentrant = gate.acquire(_REPO_WRITER_LOCK_TIMEOUT_SECONDS)
+    if not gate_acquired:
+        yield False
+        return
+    if reentrant:
+        # Same thread, nested use (two same-repo rows in one tick): this
+        # thread already holds the lock, and a second handle on the lock
+        # file would conflict with itself (Windows byte-range locks
+        # conflict across handles inside one process; POSIX flock is per
+        # open-file description). The outer frame releases both.
+        try:
+            yield True
+        finally:
+            gate.release()
+        return
+    handle = None
+    acquired = False
+    try:
+        try:
+            lock_path = writers_dir / f"writer-{key}.lock"
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            handle = lock_path.open("a+b")
+
+            def _try_lock() -> bool:
+                try:
+                    return _kbc._try_lock_nb(handle)
+                except (OSError, AttributeError):
+                    # POSIX reports contention as BlockingIOError, Windows
+                    # (msvcrt) as EACCES — both are "held elsewhere", neither
+                    # is a reason to give up the reservation outright.
+                    return False
+
+            acquired = poll_until(
+                _try_lock, _REPO_WRITER_LOCK_TIMEOUT_SECONDS, _REPO_WRITER_LOCK_POLL_SECONDS,
+            )
+        except OSError:
+            # Can't even open the lock file (permissions, read-only FS):
+            # degrade to a no-op so a probe failure never blocks dispatch.
+            acquired = True
+            handle = None
+        try:
+            yield acquired
+        finally:
+            if handle is not None:
+                try:
+                    if acquired:
+                        _kbc._unlock(handle)
+                except (OSError, AttributeError):
+                    pass
+                finally:
+                    handle.close()
+    finally:
+        gate.release()
+
+
+def _memoized_repo_root(memo: dict, path: str) -> Optional[str]:
+    """Cached ``_kci.repo_root_for`` — one git probe per distinct path per
+    tick (the memo lives for one ``dispatch_once`` pass only, so a path that
+    gains or loses its repo mid-process is re-probed on the next tick)."""
+    if path in memo:
+        return memo[path]
+    try:
+        root = _kci.repo_root_for(path)
+    except Exception:
+        root = None
+    memo[path] = str(root) if root is not None else None
+    return memo[path]
+
+
+def _writer_repo_key(
+    row: sqlite3.Row,
+    board: Optional[str],
+    memo: Optional[dict],
+) -> Optional[tuple[str, str]]:
+    """``(lock_key, repo_root)`` for a ready card that would WRITE to a shared
+    Git repo, else ``None``.
+
+    A card is a writer only when its contract declares ``Preflight: code``
+    (K-A1's marker — the deterministic writer signal; legacy marker-less
+    cards keep today's behaviour). The repo resolves through K-A3's probe —
+    the declared workspace, else the board's ``default_workdir``, mirroring
+    :func:`_kci.resolve_isolation` — so the key is the canonical MAIN root,
+    identical for the source checkout and every linked worktree under it.
+    ``None`` = not a writer, or no repo identifiable: today's behaviour, no
+    gate.
+    """
+    if parse_contract(row["body"]).get("mode") != "code":
+        return None
+    kind = str(row["workspace_kind"] or "scratch")
+    declared = (row["workspace_path"] or "").strip()
+    if kind != "worktree" and not declared:
+        return None  # scratch: generated at claim time, nothing shared
+    path = declared or _board_default_workdir(board)
+    if not path:
+        return None
+    root = _memoized_repo_root(memo if memo is not None else {}, path)
+    if root is None:
+        return None
+    return _repo_lock_key(root), root
+
+
+def _running_writer_blocker(
+    conn: sqlite3.Connection,
+    lock_key: str,
+    memo: Optional[dict],
+    *,
+    board: Optional[str] = None,
+) -> Optional[dict]:
+    """The running code card writing to ``lock_key``, or ``None``.
+
+    One bounded DB query over running rows (the tick's reclaim phase has
+    already requeued crashed/stale ones before the spawn loop), each resolved
+    through the same per-tick probe memo: a code card claimed into a K-A3
+    worktree resolves to the same main root as its source checkout, which is
+    what makes the lock per repo rather than per checkout. A running card
+    that does not declare ``Preflight: code`` (review, readonly) never
+    blocks — reads stay parallel.
+
+    The repo is shared HOST-wide, so the sweep then covers every OTHER
+    board's running rows — the same host-wide shape and fail-open-per-board
+    policy as the per-profile cap's recount. A stale row on another board is
+    released by THAT board's reclaim phase, exactly like the cap.
+    """
+    mem = memo if memo is not None else {}
+    rows = conn.execute(
+        "SELECT id, current_run_id, body, workspace_path FROM tasks "
+        "WHERE status = 'running' AND workspace_path IS NOT NULL"
+    ).fetchall()
+    for r in rows:
+        if parse_contract(r["body"]).get("mode") != "code":
+            continue
+        path = (r["workspace_path"] or "").strip()
+        if not path:
+            continue
+        root = _memoized_repo_root(mem, path)
+        if root is not None and _repo_lock_key(root) == lock_key:
+            return {"task_id": r["id"], "run_id": r["current_run_id"]}
+    for other_id, other_run, other_body, other_path in _other_board_running_rows(board):
+        if parse_contract(other_body).get("mode") != "code":
+            continue
+        path = (other_path or "").strip()
+        if not path:
+            continue
+        root = _memoized_repo_root(mem, path)
+        if root is not None and _repo_lock_key(root) == lock_key:
+            return {"task_id": other_id, "run_id": other_run}
+    return None
+
+
+def _other_board_running_rows(
+    board: Optional[str],
+) -> Iterable[tuple[str, Optional[int], Optional[str], Optional[str]]]:
+    """Running rows on every board except *board*, fail-open per board.
+
+    Same enumeration as :func:`count_running_tasks_by_profile_other_boards`
+    (boards matched by resolved DB path, a broken board skipped, the pin case
+    collapsing to the current path). This tick never writes other boards, so
+    the sweep is stable for the tick's duration.
+    """
+    try:
+        current_path = str(_kb.kanban_db_path(board=board).expanduser().resolve())
+    except Exception:
+        current_path = None
+    try:
+        boards = _kb.list_boards(include_archived=False)
+    except Exception:
+        return
+    for meta in boards:
+        slug = meta.get("slug") or _kb.DEFAULT_BOARD
+        try:
+            path = _kb.kanban_db_path(board=slug).expanduser()
+            if current_path is not None and str(path.resolve()) == current_path:
+                continue
+            if not path.exists():
+                continue
+            other = _kbc.connect(board=slug)
+            try:
+                for r in other.execute(
+                    "SELECT id, current_run_id, body, workspace_path FROM tasks "
+                    "WHERE status = 'running' AND workspace_path IS NOT NULL"
+                ):
+                    yield (r["id"], r["current_run_id"], r["body"], r["workspace_path"])
+            finally:
+                with contextlib.suppress(Exception):
+                    other.close()
+        except Exception:
+            continue
+
+
+def _record_writer_busy_event(
+    conn: sqlite3.Connection, task_id: str, repo_root: str, blocker: dict,
+) -> None:
+    """Deduplicated ``writer_busy`` event (payload-equality dedup, like the
+    preflight/availability gates): a repeat only when the blocker changes."""
+    payload = {
+        "repo_root": repo_root,
+        "blocking_task_id": blocker["task_id"],
+        "blocking_run_id": blocker["run_id"],
+    }
+    with _kb.write_txn(conn):
+        last = conn.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? "
+            "AND kind = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+            (task_id, WRITER_BUSY_EVENT)).fetchone()
+        if not (last is not None and last["payload"] == _kb._json_or_null(payload)):
+            _kb._append_event(conn, task_id, WRITER_BUSY_EVENT, payload)
+
+
+def _record_unknown_assignee(
+    conn: sqlite3.Connection, task_id: str, assignee: str,
+) -> None:
+    """Append the one-shot ``unknown_assignee`` event for a non-spawnable card.
+
+    The condition never expires on its own, so it is written once per card: a
+    repeat only when something else happened on the card since (reassign,
+    comment) — not one row per tick forever, and not one row per foreign home
+    per tick on a shared board (#122422, #101015). The dedupe keys on the event
+    kind AND the payload, so reassigning to a different missing profile still
+    rewrites it; a dry-run tick writes nothing.
+
+    The event classifies the card ``capability`` (a missing profile or
+    registration, not a decision for Ro — see
+    :func:`kanban_diagnostics._rule_unknown_assignee`), so the classification
+    travels with the payload and ``block_review(kind="capability")`` agrees on
+    both the review and ready lanes.
+    """
+    payload = _kb._json_or_null({"assignee": assignee, "classification": "capability"})
+    last = conn.execute(
+        "SELECT kind, payload FROM task_events WHERE task_id = ? "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    if last is not None and last["kind"] == UNKNOWN_ASSIGNEE_EVENT and last["payload"] == payload:
+        return
+    _kb._append_event(
+        conn, task_id, UNKNOWN_ASSIGNEE_EVENT,
+        {"assignee": assignee, "classification": "capability"},
+    )
+
+
+def _dispatch_lane_task(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    assignee: str,
+    result: DispatchResult,
+    *,
+    lane: str,
+    dry_run: bool,
+    ttl_seconds: Optional[int],
+    board: Optional[str],
+    failure_limit: int,
+    spawn_fn,
+    per_profile_cap_for: Optional[Callable[[Optional[str]], Optional[int]]],
+    per_profile_running: dict[str, int],
+    availability_for: Optional[Callable[[Optional[str]], Optional[Any]]] = None,
+    writer_probe_memo: Optional[dict] = None,
+    ) -> bool:
+    """Guard, claim, resolve the workspace and spawn one ready/review row.
+    Returns True when a spawn slot was consumed (real or ``dry_run``); every
+    skip is recorded on ``result``.
+    """
+    task_id = row["id"]
+    # Non-profile assignees (control-plane lanes that pull via ``claim_task``)
+    # would fail ``hermes -p <assignee>`` at startup and loop ready→crash→ready
+    # forever. Bucketed apart from skipped_unassigned: the operator cannot fix
+    # it by assigning a profile, and health telemetry suppresses "stuck" for it.
+    profile_exists = _profile_exists_fn()
+    if profile_exists is not None and not profile_exists(assignee):
+        result.skipped_nonspawnable.append(task_id)
+        # Per-task diagnostic so ``show``/``tail`` name the missing profile
+        # instead of leaving the card in ``ready`` with zero board evidence
+        # (#122422). Unlike a respawn guard the condition never expires on its
+        # own, so write it once — see :func:`_record_unknown_assignee`.
+        if not dry_run:
+            with _kb.write_txn(conn):
+                _record_unknown_assignee(conn, task_id, assignee)
+        return False
+    # K-A4 availability cooldown: a profile that declared itself unavailable
+    # until an instant (``kanban.availability`` in the dispatching home's config) is
+    # NOT spawned this tick. No claim, no spawn, no worker, no failure counted -
+    # the card keeps its lane, a deduplicated ``profile_unavailable`` event names
+    # the instant/reason, and a tick after the instant spawns it normally.
+    # ``availability_for`` is None whenever the config parsed to no active hold,
+    # so profiles without availability behave exactly as before (absent key,
+    # unknown profile, all instants expired = today's behaviour).
+    hold = availability_for(assignee) if availability_for is not None else None
+    if hold is not None:
+        result.availability_deferred.append(
+            (task_id, assignee, int(hold.unavailable_until), hold.reason))
+        if not dry_run:
+            with _kb.write_txn(conn):
+                last = conn.execute(
+                    "SELECT payload FROM task_events WHERE task_id = ? "
+                    "AND kind = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+                    (task_id, _PROFILE_UNAVAILABLE_EVENT)).fetchone()
+                payload = _hold_payload(hold, assignee)
+                if last is None or last["payload"] != _kb._json_or_null(payload):
+                    _kb._append_event(
+                        conn, task_id, _PROFILE_UNAVAILABLE_EVENT, payload)
+        return False
+    # K-A1 card-contract preflight: refuse a broken contract BEFORE anything
+    # that can claim — including the reserved per-profile-cap branch below,
+    # which claims inside its own lock. A capped assignee must not become the
+    # bypass around the gate: on refusal the structured reason lands on the
+    # task event, the card keeps its lane, and no claim/spawn happens
+    # (dry-run included — it never claims but still reports the refusal).
+    if _preflight_gate(conn, row, result, dry_run=dry_run, board=board):
+            return False
+
+    # K-O1 single-writer-per-repo gate: a READY code card whose declared
+    # workspace resolves to a shared Git repo is a WRITER of that repo. While
+    # another code card of the same repo is running, it defers with a
+    # deduplicated ``writer_busy`` event — no claim, no spawn, no failure, no
+    # ``blocked`` status. The busy recount runs INSIDE the repo's host-wide
+    # writer lock together with the claim (``_dispatch_lane_task_claim``
+    # below), so two boards sharing the repo cannot both win the
+    # count-then-claim window — the same reservation shape as the per-profile
+    # cap. Reviews and readonly cards never reach this gate (reads stay
+    # parallel), and different repos take different locks.
+    writer_key = (
+        _writer_repo_key(row, board, writer_probe_memo) if lane == "ready" else None
+    )
+    if writer_key is not None:
+        if dry_run:
+            # Dry-run only reports what the next real tick would do; nothing
+            # is claimed, so the unlocked recount stands alone.
+            blocker = _running_writer_blocker(
+                conn, writer_key[0], writer_probe_memo, board=board)
+            if blocker is not None:
+                result.writer_deferred.append(
+                    (task_id, writer_key[1], blocker["task_id"]))
+                return False
+        else:
+            with _repo_writer_lock(writer_key[0]) as writer_lock_held:
+                if not writer_lock_held:
+                    # Losing the lock defers WITHOUT a claim, a failure or a
+                    # retry: the recount+claim it protects is one tick wide.
+                    result.skipped_writer_lock.append(task_id)
+                    return False
+                blocker = _running_writer_blocker(
+                    conn, writer_key[0], writer_probe_memo, board=board)
+                if blocker is not None:
+                    result.writer_deferred.append(
+                        (task_id, writer_key[1], blocker["task_id"]))
+                    _record_writer_busy_event(conn, task_id, writer_key[1], blocker)
+                    return False
+                return _dispatch_lane_task_claim(
+                    conn, row, assignee, result,
+                    lane=lane, dry_run=dry_run, ttl_seconds=ttl_seconds,
+                    board=board, failure_limit=failure_limit, spawn_fn=spawn_fn,
+                    per_profile_cap_for=per_profile_cap_for,
+                    per_profile_running=per_profile_running,
+                )
+    return _dispatch_lane_task_claim(
+        conn, row, assignee, result,
+        lane=lane, dry_run=dry_run, ttl_seconds=ttl_seconds,
+        board=board, failure_limit=failure_limit, spawn_fn=spawn_fn,
+        per_profile_cap_for=per_profile_cap_for,
+        per_profile_running=per_profile_running,
+    )
+
+
+def _dispatch_lane_task_claim(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    assignee: str,
+    result: DispatchResult,
+    *,
+    lane: str,
+    dry_run: bool,
+    ttl_seconds: Optional[int],
+    board: Optional[str],
+    failure_limit: int,
+    spawn_fn,
+    per_profile_cap_for: Optional[Callable[[Optional[str]], Optional[int]]],
+    per_profile_running: dict[str, int],
+) -> bool:
+    """Cap-reserve, guard, claim and spawn one row — the post-preflight tail
+    of :func:`_dispatch_lane_task`, also the code path the K-O1 writer gate
+    runs INSIDE its repo's writer lock (writer -> cap, no lock-order cycle).
+    Returns True when a spawn slot was consumed; every skip lands on
+    ``result``.
+    """
+    task_id = row["id"]
+    # Per-profile cap: one profile's local model / API quota / browser pool
+    # must not be overwhelmed by a fan-out even with global headroom. The cap
+    # is host-wide (S1): ``per_profile_running`` counts this board's running
+    # workers PLUS every other board's
+    # (``count_running_tasks_by_profile_other_boards``).
+    cap = per_profile_cap_for(assignee) if per_profile_cap_for is not None else None
+    if cap is not None and not dry_run:
+        # A pre-tick snapshot checked before the claim leaves a window another
+        # board's tick can claim through, so recount and claim as one step.
+        return _dispatch_lane_task_reserved(
+            conn, row, assignee, result,
+            lane=lane, ttl_seconds=ttl_seconds, board=board, failure_limit=failure_limit,
+            spawn_fn=spawn_fn, cap=cap, per_profile_cap_for=per_profile_cap_for,
+            per_profile_running=per_profile_running,
+        )
+    if cap is not None:
+        # dry_run only reports; nothing is claimed, so the snapshot stands alone.
+        current = per_profile_running.get(assignee, 0)
+        if current >= cap:
+            result.skipped_per_profile_capped.append((task_id, assignee, current))
+            return False
+    guard_reason = check_respawn_guard(conn, task_id, lane=lane)
+    if guard_reason is not None:
+        result.respawn_guarded.append((task_id, guard_reason))
+        # Event so ``hermes kanban tail`` shows why the task looks stuck.
+        # Honour kanban.default_assignee: when the dispatcher hits an unassigned ready task and an
+        # operator-configured fallback exists, persist the assignment and proceed. This removes the
+        # dashboard footgun where a task created without an assignee parks in 'ready' forever even though
+        # the operator's intent ("default") was perfectly clear (#27145). Mutating the row (not just the
+        # in-memory view) keeps diagnostics and the board state consistent: the task is now legitimately
+        # owned by ``kanban.default_assignee``, not "unassigned but secretly routed".
+        _record_respawn_guarded(conn, task_id, guard_reason, dry_run=dry_run)
+        return False
+
+    def _count_spawn(name: str) -> None:
+        # Later rows in this tick respect the per-profile cap; subsequent
+        # ticks re-query from the DB.
+        _bump_profile_running(per_profile_running, per_profile_cap_for, name)
+
+    if dry_run:
+        result.spawned.append((task_id, assignee, ""))
+        _count_spawn(assignee)
+        return True
+    return _claim_and_spawn_lane_row(
+        conn, row, assignee, result,
+        lane=lane, ttl_seconds=ttl_seconds, board=board, failure_limit=failure_limit,
+        spawn_fn=spawn_fn, per_profile_cap_for=per_profile_cap_for,
+        per_profile_running=per_profile_running,
+    )
+
+
+def _checkpoint_tick(conn: sqlite3.Connection) -> None:
+    """Emit checkpoint_due/overdue/seen for every running task that has a cap.
+
+    Runs after the timeout sweep so a task killed in this tick is not reported
+    twice, and before the promotion pass so a card parked by a checkpoint
+    timeout is not re-spawned in the same tick. Blocked/other statuses are
+    excluded by the query; a valid checkpoint suppresses the thresholds.
+    """
+    now = int(time.time())
+    rows = conn.execute(
+        "SELECT t.id, t.current_run_id, t.max_runtime_seconds, "
+        "       COALESCE(r.started_at, t.started_at) AS active_started_at "
+        "FROM tasks t LEFT JOIN task_runs r ON r.id = t.current_run_id "
+        "WHERE t.status = 'running' AND t.current_run_id IS NOT NULL "
+        "  AND t.max_runtime_seconds IS NOT NULL"
+    ).fetchall()
+    for row in rows:
+        run_id = int(row["current_run_id"])
+        limit = int(row["max_runtime_seconds"] or 0)
+        started = _kb._to_epoch(row["active_started_at"]) or now
+        for kind, payload in _kcp.evaluate(
+            conn, row["id"], run_id, limit, now, started_at=started
+        ):
+            _kb._append_event(conn, row["id"], kind, payload, run_id=run_id)
 
 
 def _run_reclaim_phase(
@@ -2029,6 +3003,7 @@ def _run_reclaim_phase(
     result.auto_blocked.extend(getattr(detect_crashed_workers, "_last_auto_blocked", []))
     result.rate_limited.extend(getattr(detect_crashed_workers, "_last_rate_limited", []))
     result.timed_out = enforce_max_runtime(conn)
+    _checkpoint_tick(conn)
     result.promoted = _kb.recompute_ready(conn, failure_limit=failure_limit)
 
 
@@ -2094,9 +3069,10 @@ def _tick_spawn_budget(
 
 
 def _lane_rows(conn: sqlite3.Connection, status: str) -> list[sqlite3.Row]:
-    """Unclaimed rows of one lane in dispatch order."""
+    """Unclaimed rows of one lane in dispatch order; the K-A1 contract preflight
+    reads the card's body + workspace fields off the same row (no second query)."""
     return conn.execute(
-        "SELECT id, assignee FROM tasks "
+        "SELECT id, assignee, body, workspace_kind, workspace_path FROM tasks "
         f"WHERE status = '{status}' AND claim_lock IS NULL "
         "ORDER BY priority DESC, created_at ASC"
     ).fetchall()
@@ -2106,16 +3082,20 @@ def _any_spawnable_review(
     conn: sqlite3.Connection,
     review_rows: list[sqlite3.Row],
     *,
-    per_profile_cap: Optional[int] = None,
+    per_profile_cap_for: Optional[Callable[[Optional[str]], Optional[int]]] = None,
     per_profile_running: Optional[dict[str, int]] = None,
+    availability_for: Optional[Callable[[Optional[str]], Optional[Any]]] = None,
 ) -> bool:
     """Mirror review dispatch gates before reserving ready-lane capacity.
 
     Unimportable profiles fail open only when no allowlist is set. A
     review row that :func:`_dispatch_lane_task` would refuse this tick — its
-    assignee already at the per-profile cap, or respawn-guarded — cannot
+    assignee already at the per-profile cap, respawn-guarded, or refused by
+    the K-A1 contract preflight (missing workspace / no test command) — cannot
     consume the reservation, so it must not withhold capacity from an
     otherwise ready task (one such row would pin ``ready_budget`` to 0).
+    Same for the K-A4 availability cooldown: a review card whose assignee is
+    cooled down is refreshed by no spawn this tick, so it must not reserve.
     """
     if not review_rows:
         return False
@@ -2127,10 +3107,14 @@ def _any_spawnable_review(
             continue
         if profile_exists is not None and not profile_exists(assignee):
             continue
-        if per_profile_cap is not None and running.get(assignee, 0) >= per_profile_cap:
+        if availability_for is not None and availability_for(assignee) is not None:
+            continue
+        cap = per_profile_cap_for(assignee) if per_profile_cap_for is not None else None
+        if cap is not None and running.get(assignee, 0) >= cap:
             continue
         if check_respawn_guard(conn, row["id"], lane="review") is None:
-            return True
+            if _preflight_check(row["body"], row["workspace_kind"], row["workspace_path"]) is None:
+                return True
     return False
 
 
@@ -2147,6 +3131,89 @@ def _resolve_default_assignee(default_assignee: Optional[str]) -> Optional[str]:
         if profile_exists is not None and not profile_exists(name):
             return None
     return name
+
+
+def _profile_configured_cap(assignee: str) -> Optional[int]:
+    """``kanban.max_in_progress_per_profile`` as set in the ASSIGNEE profile's own
+    config.yaml, or ``None`` when unset/unreadable (S1).
+
+    The cap exists to protect THAT profile's local model / API quota /
+    browser pool, so its own config is the authority — the dispatcher-level
+    ``max_in_progress_per_profile`` (read once from the dispatching home's
+    config) is only the operator-wide fallback. Fail-open: a profile whose
+    home or config cannot be read yields ``None`` and the dispatcher-level
+    value applies; a cap absent everywhere means no cap (the documented
+    default). Read under the profile's bound scope, exactly like
+    :func:`_resolve_worker_cli_toolsets`.
+
+    ``ConfigBackendUnavailable`` is caught explicitly: it is a ``SystemExit``
+    the way tick code must treat it (``except Exception`` would not stop it),
+    and a cap READ must never be what kills the whole board's tick — the
+    outage degrades to the dispatcher-level fallback, and the spawn path
+    still reports the plane-outage as its own infrastructure deferral.
+    """
+    try:
+        from hermes_cli.profiles import normalize_profile_name, resolve_profile_env
+
+        home = resolve_profile_env(normalize_profile_name(assignee))
+    except Exception:
+        return None
+    try:
+        from hermes_cli.config import load_config
+        from hermes_cli.config_backend import ConfigBackendUnavailable
+    except Exception:
+        return None
+    try:
+        with _worker_profile_scope(home):
+            raw = ((load_config() or {}).get("kanban") or {}).get("max_in_progress_per_profile")
+    except ConfigBackendUnavailable:
+        # A SystemExit-class outage (the AGENTS.md tick rule): degrade to the
+        # dispatcher-level fallback instead of killing the board's tick.
+        _kb._log.debug(
+            "kanban: per-profile cap read for %s hit a config-backend outage; "
+            "using the dispatcher-level cap", assignee,
+        )
+        return None
+    except Exception:
+        return None
+    if raw is None:
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 1 else None
+
+
+class _PerProfileCapResolver:
+    """Per-tick effective per-profile caps, memoized per assignee.
+
+    Precedence (S1): the assignee's own ``kanban.max_in_progress_per_profile``
+    wins; the dispatcher-level value is the fallback; ``None`` everywhere means
+    no cap. One config read per distinct assignee per tick bounds the IO, and
+    every failure degrades to the fallback — a broken profile read must never
+    gate dispatch shut.
+    """
+
+    def __init__(self, dispatcher_cap: Optional[int]) -> None:
+        self._dispatcher_cap = (
+            dispatcher_cap if isinstance(dispatcher_cap, int) and dispatcher_cap > 0 else None
+        )
+        self._cache: dict[str, Optional[int]] = {}
+
+    def cap_for(self, assignee: Optional[str]) -> Optional[int]:
+        if not assignee:
+            return None
+        if assignee not in self._cache:
+            own = _profile_configured_cap(assignee)
+            self._cache[assignee] = own if own is not None else self._dispatcher_cap
+        return self._cache[assignee]
+
+    def any_cap(self) -> bool:
+        """True when any resolved cap (or the dispatcher-level one) gates a spawn."""
+        return self._dispatcher_cap is not None or any(
+            cap is not None for cap in self._cache.values()
+        )
 
 
 # The dispatch lock has been released here. Fire the tick observer strictly OUTSIDE the single-writer
@@ -2166,6 +3233,7 @@ def _dispatch_once_locked(
     default_assignee: Optional[str] = None,
     max_in_progress_per_profile: Optional[int] = None,
     reconcile_orphans: bool = True,
+    profile_availability: Optional[Mapping[str, Any]] = None,
 ) -> DispatchResult:
     """One dispatcher tick: reclaim stale/crashed running tasks, promote
     todo -> ready, then atomically claim each spawnable ready/review row and
@@ -2187,26 +3255,37 @@ def _dispatch_once_locked(
     # Review rows are enumerated up front so the budget split can see whether
     # review work exists at all.
     review_rows = _lane_rows(conn, "review") if review_dispatch_enabled() else []
-    # Per-profile cap. Deferred tasks go to skipped_per_profile_capped, not
-    # skipped_unassigned — "busy, retry later" differs from "needs routing".
-    # Resolved BEFORE the review reservation so the reservation can see which
-    # review rows the lane loop would refuse this tick.
-    per_profile_cap = max_in_progress_per_profile if (
-        # Per-profile concurrency cap (#21582): when set, track how many workers each assignee already has
-        # in flight, and refuse to spawn when this would push that assignee past the cap. Prevents fan-out
-        # workloads from melting a single profile's local model / API quota / browser pool while leaving
-        # other profiles idle.
-        isinstance(max_in_progress_per_profile, int)
-        and max_in_progress_per_profile > 0
-    ) else None
+    default_assignee = _resolve_default_assignee(default_assignee)
+    # Per-profile concurrency cap (#21582, S1). Resolved BEFORE the review
+    # reservation so the reservation can see which review rows the lane loop
+    # would refuse this tick. The effective cap for an assignee is read from
+    # THAT profile's own config, with the dispatcher-level
+    # ``max_in_progress_per_profile`` as the operator-wide fallback; absent
+    # everywhere means no cap (documented default, never a block).
+    cap_resolver = _PerProfileCapResolver(max_in_progress_per_profile)
+    for assignee in {row["assignee"] for row in ready_rows if row["assignee"]} | {
+        row["assignee"] for row in review_rows if row["assignee"]
+    } | ({default_assignee} if default_assignee else set()):
+        cap_resolver.cap_for(assignee)  # pre-warm: one config read per assignee per tick
+    # The cap is host-wide per profile: this board's running workers PLUS every
+    # other board's count against the same budget, else N boards multiply the
+    # cap by N and one profile runs N workers (the S1 finding).
     per_profile_running: dict[str, int] = {}
-    if per_profile_cap is not None:
+    if cap_resolver.any_cap():
+        per_profile_running.update(count_running_tasks_by_profile_other_boards(board))
         for prow in conn.execute(
             "SELECT assignee, COUNT(*) AS n FROM tasks "
             "WHERE status = 'running' AND assignee IS NOT NULL "
             "GROUP BY assignee"
         ):
-            per_profile_running[prow["assignee"]] = int(prow["n"])
+            per_profile_running[prow["assignee"]] = (
+                per_profile_running.get(prow["assignee"], 0) + int(prow["n"])
+            )
+    # K-A4 availability cooldowns: parsed ONCE per tick (pure, fail-safe -
+    # parse_availability drops an entry it cannot fully read). None when
+    # nothing is held, so the gate below is skipped entirely and unknown
+    # profiles / absent config / expired instants behave exactly as before.
+    availability_for = _availability_resolver(profile_availability)
     # Review-lane reservation: the ready loop runs first and would otherwise
     # consume the ENTIRE shared budget, starving reviews under a sustained ready
     # backlog. When spawnable review work exists and there is any budget, hold
@@ -2214,15 +3293,20 @@ def _dispatch_once_locked(
     ready_budget = spawn_budget
     if spawn_budget is not None and spawn_budget > 0 and _any_spawnable_review(
         conn, review_rows,
-        per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
+        per_profile_cap_for=cap_resolver.cap_for, per_profile_running=per_profile_running,
+        availability_for=availability_for,
     ):
         ready_budget = max(spawn_budget - 1, 0)
+    # K-O1: per-tick memo of repo-root probes shared by the writer gate's
+    # candidate and running-row lookups — one git probe per distinct
+    # workspace path per tick, never carried across ticks.
+    writer_probe_memo: dict[str, Optional[str]] = {}
     lane_kwargs: dict[str, Any] = dict(
         dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
         failure_limit=failure_limit, spawn_fn=spawn_fn,
-        per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
+        per_profile_cap_for=cap_resolver.cap_for, per_profile_running=per_profile_running,
+        availability_for=availability_for, writer_probe_memo=writer_probe_memo,
     )
-    default_assignee = _resolve_default_assignee(default_assignee)
     spawned = 0
     for row in ready_rows:
         if ready_budget is not None and spawned >= ready_budget:
@@ -2724,6 +3808,7 @@ from hermes_cli import kanban_db as _kb
 from hermes_cli import kanban_db_connect as _kbc
 from hermes_cli import kanban_db_default_assignee as _kbda
 from hermes_cli import kanban_db_workspace as _kbw
+from hermes_cli import kanban_card_isolation as _kci
 # Sibling import is last too: ``kanban_db_respawn_guard`` defers its own
 # ``_kb`` import, so this binds even while ``kanban_db`` is mid-import, and it
 # keeps ``kanban_db_dispatch.check_respawn_guard`` patchable for tests.

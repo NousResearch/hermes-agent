@@ -38,6 +38,15 @@ def _json_flag(**kw):
     return _arg("--json", action="store_true", **kw)
 
 
+def _compact_flag(**kw):
+    """K-A10: bounded one-screen view instead of the full body/result/event dump."""
+    return _arg(
+        "--compact", action="store_true",
+        help="Bounded view: status/assignee/board/links plus the last few runs and comments",
+        **kw,
+    )
+
+
 def _reason(help: str):
     return _arg("--reason", help=help)
 
@@ -159,7 +168,14 @@ _SPECS = [
          )),
     _cmd("create", [
         _arg("title", help="Task title"),
-        _arg("--body", help="Optional opening post"),
+        _arg("--body", help="Optional opening post. For code work, include the "
+             "code-contract lines (`Preflight: code`, `Workspace: <abs path> "
+             "(<kind>)`, `Authorized files:`, `Test command:`, `Verification "
+             "criteria:`) so the dispatcher's preflight can verify scope before "
+             "spawning; add `Base: snapshot` + `Snapshot files: <paths/globs>` to "
+             "declare the uncommitted files to overlay into the card's worktree "
+             "(a dirty checkout is otherwise refused); read-only/docs work is "
+             "marked `Preflight: readonly` instead."),
         _arg("--body-file", metavar="PATH",
              help="Read the opening post from a file ('-' = stdin), so bodies with embedded "
                   "newlines or flag-like lines survive shell quoting. "
@@ -246,7 +262,8 @@ _SPECS = [
         _arg("--step-key", dest="current_step_key", metavar="KEY",
              help="Restrict to tasks with this current_step_key"),
     ], aliases=["ls"], help="List tasks"),
-    _cmd("show", [_TASK_ID, _json_flag(), *_run_state_args("filter listed runs by task_runs column")],
+    _cmd("show", [_TASK_ID, _json_flag(), *_run_state_args("filter listed runs by task_runs column"),
+                  _compact_flag()],
          help="Show a task with comments + events"),
     _cmd("assign", [_TASK_ID, _arg("profile", help="Profile name (or 'none' to unassign)")],
          help="Assign or reassign a task"),
@@ -271,18 +288,54 @@ _SPECS = [
         _arg("--task", help="Only show diagnostics for one task id"),
         _json_flag(help="Emit JSON (structured) instead of the default human table"),
     ], aliases=["diag"], help="List active diagnostics on the current board"),
+    _cmd("doctor", [
+        _json_flag(help="Emit JSON (structured) instead of the default human report"),
+    ], help="Read-only board health check (zero DB writes; exit 1 when unhealthy)"),
     _cmd("link", [_arg("parent_id"), _arg("child_id")], help="Add a parent->child dependency"),
     _cmd("unlink", [_arg("parent_id"), _arg("child_id")], help="Remove a parent->child dependency"),
     _cmd("claim", [
         _TASK_ID,
         _arg("--ttl", type=int, default=kb.DEFAULT_CLAIM_TTL_SECONDS, help="Claim TTL in seconds (default: 900)"),
     ], help="Atomically claim a ready task (prints resolved workspace path)"),
+    _cmd("sync-install", [
+        _TASK_ID,
+        _arg("--yes", action="store_true",
+             help="Actually copy the files (default: plan only — print the per-file "
+                  "sha256 comparison and write nothing)."),
+        _arg("--force", action="store_true",
+             help="Override the completion-contract gate: sync a local-only card that "
+                  "has not been reviewed (the override is recorded on the event)."),
+        _json_flag(help="Emit the plan/apply report as JSON"),
+    ], help=(
+        "K-A3: copy a reviewed card's files from the repo (or its isolated worktree) "
+        "into the live install's editable workspace, proven by sha256 on both sides. "
+        "Read-only by default (--yes applies); refused for a local-only unreviewed "
+        "card unless --force."
+    )),
     _cmd("comment", [
         _TASK_ID,
         _arg("text", nargs="+", help="Comment body"),
         _arg("--author", help="Author name (default: $HERMES_PROFILE or 'user')"),
         _arg("--max-len", type=int, help="Trim the stored comment body to this many characters"),
     ], help="Append a comment"),
+    _cmd("checkpoint", [
+        _TASK_ID,
+        _arg("--changed-files", action="append", default=[], metavar="PATH",
+             help="File changed by this step (repeatable); a delimited value also works"),
+        _arg("--checks-run", action="append", default=[], metavar="CMD",
+             help="Test/command run and its result (repeatable)"),
+        _arg("--blockers", action="append", default=[], metavar="TEXT",
+             help="Blocker or open decision (repeatable); omit or empty when none"),
+        _arg("--next-step", required=True, help="What the next worker/attempt does first"),
+        _arg("--diff-state", required=True,
+             choices=["propre", "sale", "worktree", "snapshot", "clean", "dirty"],
+             help="Working-tree state the checkpoint describes"),
+        _arg("--author", help="Author name (default: $HERMES_PROFILE or 'user')"),
+    ], help=(
+        "Append a structured '## Checkpoint' comment (changed_files, checks_run, "
+        "blockers, next_step, diff_state). The dispatcher reads it to resume a "
+        "bounded attempt and to suppress the 50%%/80%% checkpoint alerts."
+    )),
     _cmd("attach", [
         _TASK_ID,
         _arg("path", help="Path to the local file to attach"),
@@ -318,10 +371,12 @@ _SPECS = [
         _bulk_ids("block"),
         _arg("--kind", choices=sorted(kb.VALID_BLOCK_KINDS),
              help="Typed block reason. 'dependency' waits in todo (auto-promoted when "
-                  "parents finish, no human); 'needs_input'/'capability' go to "
-                  "blocked for a human; 'transient' marks a maybe-flaky failure. "
-                  "Repeated same-kind re-blocks after unblock route the task to "
-                  "triage to break unblock loops. Omit for a generic block."),
+                 "parents finish, no human); 'needs_input'/'capability' go to "
+                 "blocked for a human; 'transient' marks a maybe-flaky failure. "
+                 "Repeated same-kind re-blocks after unblock route the task to "
+                 "triage to break unblock loops. Omitted: the reason is classified "
+                 "deterministically by the kernel (needs_input by default), so a "
+                 "fresh block never lands untyped."),
     ], help="Mark one or more tasks blocked"),
     _cmd("schedule", [
         _TASK_ID,
@@ -339,7 +394,14 @@ _SPECS = [
         _TASK_ID,
         _arg("--summary", help="What was implemented and how it was verified — shown to the reviewer."),
         _arg("--reviewer", help="Optional reviewer profile; reassigns the task before review dispatch."),
-        _arg("--metadata", help="JSON object with structured reviewer handoff facts."),
+        _arg("--metadata", help=(
+            "JSON object with structured reviewer handoff facts. A card that declares "
+            "file changes must carry changed_files (non-empty), checks_run (non-empty: "
+            "the exact commands and their results, or a reference to the captured "
+            "output) and limits (what this verification does NOT cover); read-only / "
+            "docs / tests-only work marks its proof type explicitly, e.g. "
+            "checks_run=[\"none: lecture seule — inspected ...\"]. A handoff without "
+            "proof is refused and the card stays with the implementer.")),
         _arg("--force", action="store_true",
              help="Override the live-claim guard: move a running, claimed "
                   "task to review even without owning its run (clears the worker's claim)."),

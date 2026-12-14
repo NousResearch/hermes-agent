@@ -11,6 +11,7 @@ recovery action and auto-clears when the failure mode resolves.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 import json
 import time
@@ -110,6 +111,23 @@ def _first_field(task, primary: str, legacy: str, default=None):
 def _latest_event_ts(events: Iterable[Any], kinds: set[str]) -> int:
     """Max ``created_at`` over events whose kind is in ``kinds`` (0 if none)."""
     return max([0, *(_event_ts(ev) for ev in events if _event_kind(ev) in kinds)])
+
+
+def _skip_event_ts(events: Iterable[Any], assignee: str) -> int:
+    """Timestamp of the dispatcher's refusal event for ``assignee`` (0 if none).
+
+    The dispatcher writes ``unknown_assignee`` — and older rows
+    ``skipped_nonspawnable`` — once per card when the assignee is not a profile
+    in this home. The payload carries the assignee so the rule can tell a real
+    unknown profile apart from a stale skip of a previous assignment.
+    """
+    ts = 0
+    for ev in events:
+        if _event_kind(ev) not in ("unknown_assignee", "skipped_nonspawnable"):
+            continue
+        if _parse_payload(ev).get("assignee") == assignee:
+            ts = max(ts, _event_ts(ev))
+    return ts
 
 
 def _latest_gave_up_is_terminal_provider(events: Iterable[Any]) -> bool:
@@ -679,12 +697,156 @@ def _rule_block_unblock_cycling(task, events, runs, now, cfg) -> list[Diagnostic
     )]
 
 
+def _rule_unknown_assignee(task, events, runs, now, cfg) -> list[Diagnostic]:
+    """A ``ready`` card the dispatcher refused to spawn: its assignee is not a
+    profile in this home (or not in ``kanban.dispatch_profiles``).
+
+    The dispatcher writes ``unknown_assignee`` with classification
+    ``capability`` on the first tick; the card never spawns and stays ready.
+    Classify it ``capability``, never ``needs_input``: the gap is a missing
+    profile/registration (install, allowlist entry or reassignment), not a
+    decision for Ro. An explicit ``needs_input`` block lives on a ``blocked``
+    card and is a different status, so it is not reclassified here.
+    """
+    if _task_field(task, "status") != "ready":
+        return []
+    assignee = _task_field(task, "assignee") or ""
+    if not assignee.strip():
+        return []
+    skip_ts = _skip_event_ts(events, assignee)
+    if not skip_ts:
+        return []
+    task_id = _task_field(task, "id")
+    return [Diagnostic(
+        kind="unknown_assignee",
+        severity="error",
+        title=f"Ready card with unknown assignee {assignee!r}",
+        detail=(f"The dispatcher refused to spawn this card at its first tick: assignee "
+                f"{assignee!r} is not a profile in this home (or is not listed in "
+                f"kanban.dispatch_profiles). The card stays in `ready` and is never spawned. "
+                f"Install/create the profile, add it to the dispatch allowlist, or reassign "
+                f"the card. Classified `capability`, not `needs_input`."),
+        actions=[_cli_hint("List profiles", "hermes profile list"),
+                 _cli_hint("Reassign the card", f"hermes kanban reassign {task_id}")],
+        first_seen_at=skip_ts, last_seen_at=skip_ts, count=1,
+        data={"assignee": assignee, "classification": "capability",
+              "block_kind": "capability", "since": skip_ts},
+    )]
+
+
+def _rule_preflight_refused(task, events, runs, now, cfg) -> list[Diagnostic]:
+    """K-A1: the dispatcher's card-contract preflight refused to spawn this card
+    (declared dir workspace missing, code card without a test command). The card
+    keeps its lane with a structured reason — this rule turns that event into an
+    operator-actionable diagnostic. It auto-clears the moment the card moves: a
+    claimed/spawned card is no longer ``ready``/``review``, and a repeated
+    refusal is deduplicated on the dispatcher side, so at most one event names
+    the current reason. Not a failure loop and no unblock needed."""
+    if _task_field(task, "status") not in ("ready", "review"):
+        return []
+    hits = [ev for ev in events if _event_kind(ev) == "preflight_refused"]
+    if not hits:
+        return []
+    last = hits[-1]
+    payload = _parse_payload(last)
+    code = payload.get("code") or "unknown"
+    ts = _event_ts(last) or now
+    task_id = _task_field(task, "id", "")
+    if code == "workspace_missing":
+        path = payload.get("workspace_path") or "(path)"
+        detail = (f"The declared dir workspace '{path}' does not exist on this host, so the "
+                  "dispatcher refuses to spawn a worker into a just-created empty dir. "
+                  "Create the directory or repoint the card; the next dispatcher tick spawns it.")
+        fix_cmd = f"mkdir '{path}'  # then the dispatcher spawns the card on its next tick"
+    elif code == "no_test_command":
+        detail = ("The card declares 'Preflight: code' but has no 'Test command:' line, so the "
+                  "dispatcher cannot verify its work. Add the exact test command to the card "
+                  "body, or mark it 'Preflight: readonly' if it is read-only/docs work.")
+        fix_cmd = "hermes kanban show " + str(task_id) + "  # add a 'Test command:' line to the body"
+    else:
+        detail = f"The dispatcher's card-contract preflight refused this card: {payload.get('detail') or code}."
+        fix_cmd = "hermes kanban tail " + str(task_id) + "  # inspect the preflight_refused event"
+    return [Diagnostic(
+        kind="preflight_refused", severity="error",
+        title="Dispatcher preflight refused to spawn this card",
+        detail=detail,
+        actions=[_cli_hint("Fix the card contract", fix_cmd)],
+        first_seen_at=ts, last_seen_at=ts, count=1,
+        data={"code": code, **{k: v for k, v in payload.items() if k != "code"}},
+    )]
+
+
+def _rule_profile_unavailable(task, events, runs, now, cfg) -> list[Diagnostic]:
+    """K-A4: the dispatcher held this card because its assignee declared an
+    availability cooldown (``kanban.availability`` in the dispatching home's
+    config: unavailable until an instant). The card keeps its lane with the
+    instant and reason recorded on a ``profile_unavailable`` event — this rule
+    turns that event into an operator-readable diagnostic. It auto-clears when
+    the cooldown expires (a tick after the deadline spawns the card, the event
+    stops) or the operator removes the cooldown; it never blocks the card.
+    severity ``warning``: the card is held on purpose, nothing is failing, and
+    the reason names the condition being waited out (a degraded provider, a
+    rate-limited account) — until the deadline it recurs, which is correct."""
+    if _task_field(task, "status") not in ("ready", "review"):
+        return []
+    hits = [ev for ev in events if _event_kind(ev) == "profile_unavailable"]
+    if not hits:
+        return []
+    last = hits[-1]
+    payload = _parse_payload(last)
+    until = payload.get("unavailable_until") or 0
+    reason = (payload.get("reason") or "").strip()
+    assignee = payload.get("assignee") or _task_field(task, "assignee", "") or "(unassigned)"
+    ts = _event_ts(last) or now
+    task_id = _task_field(task, "id", "")
+    if until and int(now) > int(until):
+        # Expired but the card still has not been claimed/spawned: either the
+        # tick has not run yet, or the hold was lifted from config while the
+        # lane moved — either way the card is dispatchable again, not stuck.
+        detail = (
+            f"{assignee}'s cooldown expired at {until}; the next dispatcher tick "
+            "should spawn this card."
+        )
+    else:
+        until_fmt = (
+            f"{int(until)} (unix epoch; see `hermes kanban show {task_id}`)"
+            if until else "(unspecified)"
+        )
+        reason_fmt = f" Reason: {reason}" if reason else ""
+        detail = (
+            f"{assignee} is in a dispatcher cooldown until {until_fmt}.{reason_fmt} "
+            "The card stays ready with no worker and no failure counted; a tick "
+            "after the deadline spawns it normally."
+        )
+    return [Diagnostic(
+        kind="profile_unavailable", severity="warning",
+        title="Profile is in a dispatcher cooldown",
+        detail=detail,
+        actions=[_cli_hint(
+            "Inspect the hold",
+            "hermes kanban show " + str(task_id) + "  # + the profile_unavailable event")],
+        first_seen_at=ts, last_seen_at=ts, count=1,
+        data={
+            "assignee": assignee,
+            "unavailable_until": int(until) if until else None,
+            "reason": reason,
+        },
+    )]
+
+
 def _rule_stranded_in_ready(task, events, runs, now, cfg) -> list[Diagnostic]:
     """Assigned, unclaimed, ``ready`` for >= cfg["stranded_threshold_seconds"]
     (default 30 min). Deliberately age-based and identity-agnostic so it
     catches typo'd assignees, deleted profiles, and down external worker
     pools alike without a registry to curate. Unassigned tasks are excluded —
-    the dispatcher's ``skipped_unassigned`` already covers them."""
+    the dispatcher's ``skipped_unassigned`` already covers them.
+
+    A card carrying a dispatcher refusal event is reported by
+    ``_rule_unknown_assignee`` as ``capability`` so the board does not list it
+    twice.
+    """
+    if _skip_event_ts(events, _task_field(task, "assignee") or ""):
+        return []
     threshold_seconds = float(cfg.get("stranded_threshold_seconds", 30 * 60))
     if _task_field(task, "status") != "ready":
         return []
@@ -818,6 +980,9 @@ _RULES: list[RuleFn] = [
     _rule_running_with_open_parents,
     _rule_stuck_in_blocked,
     _rule_block_unblock_cycling,
+    _rule_unknown_assignee,
+    _rule_preflight_refused,
+    _rule_profile_unavailable,
     _rule_stranded_in_ready,
     _rule_stale_running,
 ]
@@ -908,3 +1073,489 @@ def compute_task_diagnostics(
     severity_idx = {s: i for i, s in enumerate(SEVERITY_ORDER)}
     out.sort(key=lambda d: (-severity_idx.get(d.severity, -1), -(d.last_seen_at or 0)))
     return out
+
+
+# ===========================================================================
+# Board-level doctor (plan 2026-12-13 Task 13 / O5) — read-only health pass.
+#
+# The rules above are per-task and dashboard-facing; the doctor is one
+# whole-board pass behind `hermes kanban doctor` that names MECHANISM-level
+# breakage: untyped blocks, missing ro_action payloads, unknown assignees in
+# ready, expired claims / stale heartbeats, capped runs past 50% without a
+# checkpoint, self-reviews, per-profile cap overruns, concurrent writers on
+# one repo, and core-module compilability. Strictly read-only: SELECTs and
+# parse-only compile() — no DB writes, no unblock, no reclaim. Every finding
+# names its subject so a dirty board yields explicit, greppable errors.
+# ===========================================================================
+
+_DOCTOR_CORE_MODULES = (
+    "kanban_db.py", "kanban_db_connect.py", "kanban_db_context.py",
+    "kanban_db_dispatch.py", "kanban.py", "kanban_checkpoint.py",
+    "kanban_diagnostics.py",
+)
+
+# Event kinds carrying block provenance; O3 writes the five-field ro_action
+# payload on the human kinds (needs_input / capability).
+_RO_ACTION_EVENT_KINDS = (
+    "blocked", "block_loop_detected", "gave_up", "classified_in_place",
+)
+_RO_ACTION_REQUIRED_FIELDS = (
+    "ro_action", "summary_simple", "options", "recommendation",
+    "consequence_if_delayed",
+)
+
+
+@dataclass
+class DoctorFinding:
+    """One named problem the doctor found. ``subject`` is the task id,
+    profile, repo root or module the finding is about."""
+
+    check: str
+    severity: str  # "warning" | "error" | "critical"
+    subject: str
+    message: str
+    data: dict = field(default_factory=dict)
+    # Why the card is in this state, in the orchestrator's vocabulary:
+    # ``capability`` = a system wall no retry clears (missing profile/agent),
+    # ``needs_input`` = a decision or config change for Ro. Empty = not classified.
+    classification: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class DoctorContext:
+    """Everything a doctor check may read: the open connection, the evaluation
+    instant, the board's ``kanban`` config section, the core-module paths to
+    compile, and the board slug."""
+
+    conn: Any
+    now: int
+    config: dict
+    core_module_paths: list[Path]
+    board_slug: str
+
+
+def default_doctor_core_module_paths() -> list[Path]:
+    """The core kanban modules of the running install, by real path."""
+    pkg_dir = Path(__file__).resolve().parent
+    return [pkg_dir / name for name in _DOCTOR_CORE_MODULES]
+
+
+def _doctor_core_imports(ctx: DoctorContext) -> tuple[str, list[DoctorFinding]]:
+    """Parse-compile every core kanban module (no .pyc is written)."""
+    findings: list[DoctorFinding] = []
+    for path in ctx.core_module_paths:
+        try:
+            compile(path.read_text(encoding="utf-8"), str(path), "exec")
+        except (OSError, SyntaxError, ValueError) as exc:
+            findings.append(DoctorFinding(
+                check="core_imports", severity="critical", subject=path.name,
+                message=f"core module does not compile: {exc}",
+                data={"path": str(path)}))
+    total = len(ctx.core_module_paths)
+    return f"{total - len(findings)}/{total} core module(s) compile", findings
+
+
+def _doctor_profile_caps(ctx: DoctorContext) -> tuple[str, list[DoctorFinding]]:
+    """Running tasks per profile vs ``kanban.max_in_progress_per_profile``."""
+    cap = ctx.config.get("max_in_progress_per_profile")
+    if not isinstance(cap, int) or cap <= 0:
+        cap = None
+    rows = ctx.conn.execute(
+        "SELECT assignee, COUNT(*) AS n FROM tasks "
+        "WHERE status = 'running' AND assignee IS NOT NULL "
+        "GROUP BY assignee ORDER BY n DESC, assignee"
+    ).fetchall()
+    per_profile = {row["assignee"]: row["n"] for row in rows}
+    findings = [
+        DoctorFinding(
+            check="profile_caps", severity="error", subject=f"@{profile}",
+            message=f"{n} running task(s) exceed the per-profile cap of {cap}",
+            data={"profile": profile, "running": n, "cap": cap})
+        for profile, n in per_profile.items()
+        if cap is not None and n > cap
+    ]
+    counts = ", ".join(f"@{p}={n}" for p, n in sorted(per_profile.items()))
+    limit = f"cap {cap}/profile" if cap is not None else "no per-profile cap set"
+    return f"{limit}: {counts or '(no running tasks)'}", findings
+
+
+def _doctor_repo_writers(ctx: DoctorContext) -> tuple[str, list[DoctorFinding]]:
+    """Running code cards grouped by the Git repo they would write (K-O1 key)."""
+    from hermes_cli.kanban_db_dispatch import _writer_repo_key
+
+    memo: dict = {}
+    repos: dict[str, tuple[str, list[str]]] = {}
+    for row in ctx.conn.execute(
+            "SELECT * FROM tasks WHERE status = 'running'").fetchall():
+        key = _writer_repo_key(row, ctx.board_slug, memo)
+        if key is not None:
+            lock_key, root = key
+            repos.setdefault(lock_key, (root, []))[1].append(row["id"])
+    findings = []
+    for root, task_ids in repos.values():
+        if len(task_ids) > 1:
+            findings.append(DoctorFinding(
+                check="repo_writers", severity="error", subject=root,
+                message=(f"{len(task_ids)} running code card(s) write the same "
+                         f"repo: {', '.join(task_ids)}"),
+                data={"repo_root": root, "task_ids": list(task_ids)}))
+    writers = sum(len(ids) for _root, ids in repos.values())
+    return f"{writers} active writer(s) across {len(repos)} repo(s)", findings
+
+
+def _doctor_stale_claims(ctx: DoctorContext) -> tuple[str, list[DoctorFinding]]:
+    """Running cards with an expired claim or a heartbeat past the
+    dispatcher's own stale backstop."""
+    from hermes_cli import kanban_db as kb
+
+    findings: list[DoctorFinding] = []
+    expired = stale = 0
+    for row in ctx.conn.execute(
+            "SELECT id, claim_expires, last_heartbeat_at FROM tasks "
+            "WHERE status = 'running'").fetchall():
+        expires = kb._to_epoch(row["claim_expires"])
+        if expires is not None and expires < ctx.now:
+            expired += 1
+            findings.append(DoctorFinding(
+                check="stale_claims", severity="error", subject=row["id"],
+                message=f"claim expired {int((ctx.now - expires) / 60)} min ago "
+                        f"on a running card",
+                data={"claim_expires": expires}))
+        hb = kb._to_epoch(row["last_heartbeat_at"])
+        if (hb is not None
+                and (ctx.now - hb) > kb.DEFAULT_CLAIM_HEARTBEAT_MAX_STALE_SECONDS):
+            stale += 1
+            findings.append(DoctorFinding(
+                check="stale_claims", severity="warning", subject=row["id"],
+                message=(f"no heartbeat for {int((ctx.now - hb) / 60)} min "
+                         f"(backstop "
+                         f"{kb.DEFAULT_CLAIM_HEARTBEAT_MAX_STALE_SECONDS // 60} min)"),
+                data={"last_heartbeat_at": hb}))
+    return f"{expired} expired claim(s), {stale} stale heartbeat(s)", findings
+
+
+def _doctor_untyped_blocks(ctx: DoctorContext) -> tuple[str, list[DoctorFinding]]:
+    """Blocked cards whose ``block_kind`` is NULL (no Ro triage possible)."""
+    untyped = ctx.conn.execute(
+        "SELECT id FROM tasks WHERE status = 'blocked' AND block_kind IS NULL "
+        "ORDER BY id").fetchall()
+    total = ctx.conn.execute(
+        "SELECT COUNT(*) AS n FROM tasks WHERE status = 'blocked'"
+    ).fetchone()["n"]
+    findings = [
+        DoctorFinding(
+            check="untyped_blocks", severity="error", subject=row["id"],
+            message="blocked without block_kind — cannot be triaged for Ro",
+            data={"task_id": row["id"]})
+        for row in untyped
+    ]
+    return f"{len(untyped)}/{total} blocked task(s) untyped", findings
+
+
+def _doctor_missing_ro_action(ctx: DoctorContext) -> tuple[str, list[DoctorFinding]]:
+    """``needs_input``/``capability`` blocks whose blocking event lacks the
+    five-field ro_action payload (O3 contract)."""
+    from hermes_cli import kanban_db as kb
+
+    findings: list[DoctorFinding] = []
+    rows = ctx.conn.execute(
+        "SELECT id, block_kind FROM tasks WHERE status = 'blocked' "
+        "AND block_kind IN ('needs_input', 'capability') ORDER BY id"
+    ).fetchall()
+    for row in rows:
+        ev = ctx.conn.execute(
+            "SELECT kind, payload FROM task_events WHERE task_id = ? "
+            f"AND kind IN ({', '.join('?' * len(_RO_ACTION_EVENT_KINDS))}) "
+            "ORDER BY id DESC LIMIT 1",
+            (row["id"], *_RO_ACTION_EVENT_KINDS),
+        ).fetchone()
+        if ev is None:
+            findings.append(DoctorFinding(
+                check="missing_ro_action", severity="error", subject=row["id"],
+                message=(f"blocked as {row['block_kind']} but no blocking "
+                         f"event carries the ro_action payload"),
+                data={"block_kind": row["block_kind"]}))
+            continue
+        payload = kb._json_dict(ev["payload"])
+        missing = [f for f in _RO_ACTION_REQUIRED_FIELDS if not payload.get(f)]
+        opts = payload.get("options")
+        if (isinstance(opts, list) and opts and payload.get("recommendation")
+                and payload["recommendation"] not in opts):
+            missing.append("recommendation (not in options)")
+        if missing:
+            findings.append(DoctorFinding(
+                check="missing_ro_action", severity="error", subject=row["id"],
+                message=(f"blocked as {row['block_kind']} via {ev['kind']} "
+                         f"event without a complete ro_action payload "
+                         f"({', '.join(missing)})"),
+                data={"block_kind": row["block_kind"], "event_kind": ev["kind"],
+                      "missing_fields": missing}))
+    return (f"{len(rows)} human-kind block(s), {len(findings)} without "
+            f"ro_action payload", findings)
+
+
+def unknown_assignee_classification(assignee: str) -> str:
+    """Classify a ready card the dispatcher will not spawn, in Ro's vocabulary.
+
+    ``capability`` — the assignee is not a live profile here: a system wall no
+    retry or agent clears, and the dispatcher will never spawn it. It is NOT a
+    decision for Ro, so it must never be reported as ``needs_input``; the fixes
+    (create/install the profile, or reassign the card) are capability fixes.
+
+    ``needs_input`` — the one exception: the assignee IS a live profile this
+    home refuses to claim because ``kanban.dispatch_profiles`` is set and
+    excludes it. That is an operator config decision (add the profile to the
+    allowlist or reassign), not a missing capability.
+
+    Returns ``capability`` when the profile roster cannot be read (fail-safe:
+    the report still names the card and the missing assignee).
+    """
+    try:
+        from hermes_cli import kanban_db_dispatch as kbd
+        from hermes_cli import profiles
+    except Exception:
+        return "capability"
+    try:
+        if not profiles.profile_exists(assignee):
+            return "capability"
+        allowlist = kbd._dispatch_profile_allowlist(str)
+        if allowlist is not None:
+            from hermes_cli.profiles import normalize_profile_name
+
+            if normalize_profile_name(assignee) not in allowlist:
+                return "needs_input"
+        # Live and claimable: the dispatcher would spawn it, so this helper is
+        # not called for it — never invent a classification, default to
+        # capability (the only one that applies to a skipped card).
+        return "capability"
+    except Exception:
+        return "capability"
+
+
+def _doctor_unknown_assignees(ctx: DoctorContext) -> tuple[str, list[DoctorFinding]]:
+    """Ready cards the dispatcher cannot spawn: no live profile here (or the
+    per-home allowlist excludes it).
+
+    Detection reuses the dispatcher's own predicate so the report never flags a
+    card the dispatcher would claim — and never stays silent about one it would
+    skip. Every finding carries :func:`unknown_assignee_classification`.
+    """
+    from hermes_cli import kanban_db as kb
+
+    try:
+        spawnable = _profile_spawnable_predicate()
+    except Exception:
+        return "profile roster unreadable — check skipped", []
+    rows = ctx.conn.execute(
+        "SELECT id, assignee FROM tasks WHERE status = 'ready' "
+        "AND assignee IS NOT NULL AND TRIM(assignee) != '' ORDER BY id"
+    ).fetchall()
+    findings = [
+        DoctorFinding(
+            check="unknown_assignees",
+            severity="error",
+            subject=row["id"],
+            message=(f"ready but assigned to unknown profile "
+                     f"'{row['assignee']}' — the dispatcher will never spawn it"),
+            data={"assignee": row["assignee"]},
+            classification=unknown_assignee_classification(row["assignee"]),
+        )
+        for row in rows
+        if not spawnable(row["assignee"])
+    ]
+    return (f"{len(rows)} assigned ready task(s), {len(findings)} not spawnable",
+            findings)
+
+
+def _profile_spawnable_predicate() -> Callable[[str], bool]:
+    """The dispatcher's own "would this assignee spawn here?" predicate.
+
+    Falls back to the on-disk roster when the dispatch module cannot be
+    imported, so a broken dispatch module cannot blind the check: unknown then
+    means "no profile directory on disk", exactly like before O6.
+    """
+    try:
+        from hermes_cli import kanban_db_dispatch as kbd
+
+        predicate = kbd._profile_exists_fn()
+    except Exception:
+        from hermes_cli import kanban_db as kb
+
+        on_disk = set(kb.list_profiles_on_disk())
+        return lambda name: name in on_disk
+    if predicate is None:
+        # Profiles unimportable and no allowlist: the dispatcher trusts the
+        # assignee and would claim it, so there is no wall to report.
+        return lambda name: True
+    return predicate
+
+
+def _doctor_missing_checkpoints(ctx: DoctorContext) -> tuple[str, list[DoctorFinding]]:
+    """Capped runs past 50% (80%) of their limit without a current-attempt
+    checkpoint — the same window the dispatcher's checkpoint policy uses."""
+    from hermes_cli import kanban_checkpoint as kcp
+    from hermes_cli import kanban_db as kb
+
+    rows = ctx.conn.execute(
+        "SELECT t.id AS task_id, t.current_run_id AS run_id, "
+        "       t.max_runtime_seconds AS limit_seconds, "
+        "       COALESCE(r.started_at, t.started_at) AS started_at "
+        "FROM tasks t LEFT JOIN task_runs r ON r.id = t.current_run_id "
+        "WHERE t.status = 'running' AND t.max_runtime_seconds IS NOT NULL"
+    ).fetchall()
+    findings: list[DoctorFinding] = []
+    capped = 0
+    for row in rows:
+        limit = int(row["limit_seconds"] or 0)
+        if limit <= 0:
+            continue
+        capped += 1
+        started = kb._to_epoch(row["started_at"])
+        if started is None:
+            continue
+        elapsed = max(0, ctx.now - started)
+        if elapsed < limit * kcp.DUE_FRACTION:
+            continue
+        checkpoint = None
+        if row["run_id"] is not None:
+            checkpoint = kcp.current_run_checkpoint(
+                ctx.conn, row["task_id"], int(row["run_id"]), started)
+        if checkpoint is not None:
+            continue
+        severity = ("error" if elapsed >= limit * kcp.OVERDUE_FRACTION
+                    else "warning")
+        findings.append(DoctorFinding(
+            check="missing_checkpoints", severity=severity, subject=row["task_id"],
+            message=(f"run at {int(elapsed * 100 / limit)}% of its {limit}s "
+                     f"cap with no current-attempt checkpoint"),
+            data={"progress_percent": int(elapsed * 100 / limit),
+                  "limit_seconds": limit, "run_id": row["run_id"]}))
+    return (f"{capped} capped run(s), {len(findings)} past 50% without "
+            f"checkpoint", findings)
+
+
+def _doctor_self_reviews(ctx: DoctorContext) -> tuple[str, list[DoctorFinding]]:
+    """Review handoffs where the reviewer is (or became) the implementer."""
+    from hermes_cli import kanban_db as kb
+
+    findings: list[DoctorFinding] = []
+    rows = ctx.conn.execute(
+        "SELECT id, assignee FROM tasks WHERE status = 'review' ORDER BY id"
+    ).fetchall()
+    for row in rows:
+        ev = ctx.conn.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? "
+            "AND kind = 'review_requested' ORDER BY id DESC LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        if ev is None:
+            continue  # legacy review card with no handoff provenance
+        payload = kb._json_dict(ev["payload"])
+        implementer = payload.get("implementer")
+        reviewer = payload.get("reviewer")
+        if implementer and reviewer and reviewer == implementer:
+            findings.append(DoctorFinding(
+                check="self_reviews", severity="error", subject=row["id"],
+                message="review handoff routed to its own implementer",
+                data={"reviewer": reviewer, "implementer": implementer}))
+        elif not reviewer and row["assignee"] and row["assignee"] == implementer:
+            findings.append(DoctorFinding(
+                check="self_reviews", severity="error", subject=row["id"],
+                message="review card assigned to its own implementer",
+                data={"reviewer": row["assignee"], "implementer": implementer}))
+    return f"{len(rows)} review card(s), {len(findings)} self-review(s)", findings
+
+
+_DOCTOR_CHECKS = [
+    ("core_imports", "Core module compilation", _doctor_core_imports),
+    ("profile_caps", "Per-profile caps & running tasks", _doctor_profile_caps),
+    ("repo_writers", "Active writers per repo", _doctor_repo_writers),
+    ("stale_claims", "Expired claims / stale heartbeats", _doctor_stale_claims),
+    ("untyped_blocks", "Blocked tasks without block_kind", _doctor_untyped_blocks),
+    ("missing_ro_action", "Human blocks without ro_action", _doctor_missing_ro_action),
+    ("unknown_assignees", "Ready tasks with unknown assignee", _doctor_unknown_assignees),
+    ("missing_checkpoints", "Runs past 50% without checkpoint", _doctor_missing_checkpoints),
+    ("self_reviews", "Reviewer == implementer", _doctor_self_reviews),
+]
+
+
+def run_board_doctor(
+    conn,
+    *,
+    now: Optional[int] = None,
+    config: Optional[dict] = None,
+    core_module_paths: Optional[list[Path]] = None,
+    board_slug: Optional[str] = None,
+) -> dict:
+    """One read-only health pass over the board ``conn``.
+
+    Returns ``{board, generated_at, ok, checks, findings, counts}``; ``ok`` is
+    True only with zero findings. Never writes, never unblocks — callers
+    render the dict (human) or ship it (``--json``) as-is.
+    """
+    now_ts = int(now if now is not None else time.time())
+    if board_slug is None:
+        try:
+            from hermes_cli import kanban_db as kb
+
+            board_slug = kb.get_current_board()
+        except Exception:
+            board_slug = "default"
+    ctx = DoctorContext(
+        conn=conn, now=now_ts, config=config or {},
+        core_module_paths=(list(core_module_paths) if core_module_paths is not None
+                           else default_doctor_core_module_paths()),
+        board_slug=board_slug,
+    )
+    checks: list[dict] = []
+    findings: list[DoctorFinding] = []
+    for check_id, _label, fn in _DOCTOR_CHECKS:
+        try:
+            summary, check_findings = fn(ctx)
+        except Exception as exc:  # a broken check must not kill the report
+            summary = f"check failed: {exc}"
+            check_findings = [DoctorFinding(
+                check=check_id, severity="critical", subject=check_id,
+                message=f"doctor check raised: {exc}", data={})]
+        findings.extend(check_findings)
+        checks.append({
+            "check": check_id, "ok": not check_findings, "summary": summary,
+            "findings": [f.to_dict() for f in check_findings],
+        })
+    counts: dict[str, int] = {"critical": 0, "error": 0, "warning": 0}
+    for f in findings:
+        counts[f.severity] = counts.get(f.severity, 0) + 1
+    counts["total"] = len(findings)
+    return {
+        "board": ctx.board_slug, "generated_at": now_ts,
+        "ok": not findings, "checks": checks,
+        "findings": [f.to_dict() for f in findings], "counts": counts,
+    }
+
+
+def format_doctor_report(report: dict) -> str:
+    """Human rendering: one line per check, findings under failing checks."""
+    name_width = max(len(check_id) for check_id, _l, _f in _DOCTOR_CHECKS)
+    lines = [f"kanban doctor — board {report.get('board') or 'default'}"]
+    for entry in report.get("checks", []):
+        mark = "OK  " if entry["ok"] else "FAIL"
+        lines.append(f"  {mark}  {entry['check']:<{name_width}}  {entry['summary']}")
+        for f in entry["findings"]:
+            classification = f.get("classification")
+            tag = f" [{classification}]" if classification else ""
+            lines.append(
+                f"        [{f['severity']}]{tag} {f['subject']}: {f['message']}")
+    if report.get("ok"):
+        lines.append(f"board OK — {len(report.get('checks', []))} check(s), 0 finding(s)")
+    else:
+        counts = report.get("counts", {})
+        breakdown = ", ".join(
+            f"{counts[k]} {k}" for k in ("critical", "error", "warning")
+            if counts.get(k))
+        lines.append(
+            f"board UNHEALTHY — {len(report.get('checks', []))} check(s), "
+            f"{counts.get('total', 0)} finding(s) ({breakdown})")
+    return "\n".join(lines)

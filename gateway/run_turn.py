@@ -480,12 +480,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             lines = [t("gateway.reload_mcp.header")] + [
                 t(key, names=", ".join(sorted(names))) for _label, key, names in changes if names
             ]
-            from tools.mcp.manager import mcp_servers_not_connected
+            from tools.mcp.manager import mcp_reload_unconnected_note, mcp_servers_not_connected
             failed = await self._run_in_executor_with_context(mcp_servers_not_connected)
-            lines.append(t("gateway.reload_mcp.none_connected") if not connected_servers else t(
-                "gateway.reload_mcp.tools_available", tools=len(new_tools), servers=len(connected_servers)))
+            lines += [t("gateway.reload_mcp.tools_available", tools=len(new_tools), servers=len(connected_servers))
+                      ] if connected_servers else [] if failed else [t("gateway.reload_mcp.none_connected")]
             if failed:  # a configured server that did not connect is named, never passed over as success
-                lines.append(t("gateway.reload_mcp.not_connected", names=", ".join(failed)))
+                lines.append(mcp_reload_unconnected_note(sorted(connected_servers), failed))
 
             from tools.mcp.schema import format_mcp_reconcile_notice
             notice = format_mcp_reconcile_notice(

@@ -350,8 +350,8 @@ def _(rid, params: dict) -> dict:
         from tui_gateway.ws_legacy_fallback import connection_profile_home
         target_home = connection_profile_home() or None
     slash_confirm = _tools_mod("approval.slash_confirm")
-    consent = slash_confirm.mcp_reload_choice(params)
     with _session_profile_runtime_scope({"profile_home": target_home}):
+        consent = slash_confirm.mcp_reload_choice(params)
         refusal = slash_confirm.mcp_reload_refusal(consent)
     if refusal is not None:
         return _ok(rid, refusal)

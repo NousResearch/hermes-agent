@@ -3197,6 +3197,86 @@ button[data-slot='aui_msg-reactions'] svg {
   }
 }
 
+/* Issa avatar motion is opt-in per Bot; ordinary photo avatars stay static. */
+.hb-issa-avatar__image {
+  transform-origin: 50% 84%;
+}
+
+.hb-issa-avatar[data-hb-mood='work'] .hb-issa-avatar__image {
+  animation: hb-issa-work 1.05s ease-in-out infinite;
+}
+
+.hb-issa-avatar[data-hb-mood='think'] .hb-issa-avatar__image {
+  animation: hb-issa-think 1.6s ease-in-out infinite;
+}
+
+.hb-issa-avatar__bubbles::before,
+.hb-issa-avatar__bubbles::after {
+  content: '';
+  position: absolute;
+  right: 9%;
+  top: 7%;
+  width: 3px;
+  height: 3px;
+  border: 1px solid var(--ui-accent);
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.hb-issa-avatar[data-hb-mood='work'] .hb-issa-avatar__bubbles::before {
+  animation: hb-issa-bubble-rise 1.2s ease-out infinite;
+}
+
+.hb-issa-avatar[data-hb-mood='work'] .hb-issa-avatar__bubbles::after {
+  animation: hb-issa-bubble-rise 1.2s 600ms ease-out infinite;
+}
+
+@keyframes hb-issa-work {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  35% {
+    transform: translateY(-1px) rotate(-2deg);
+  }
+  68% {
+    transform: translateY(0.5px) rotate(1.5deg);
+  }
+}
+
+@keyframes hb-issa-think {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-0.75px) rotate(2deg);
+  }
+}
+
+@keyframes hb-issa-bubble-rise {
+  0% {
+    opacity: 0;
+    transform: translate(1px, 4px) scale(0.55);
+  }
+  25% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-2px, -7px) scale(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hb-issa-avatar__image,
+  .hb-issa-avatar__bubbles::before,
+  .hb-issa-avatar__bubbles::after {
+    animation: none !important;
+  }
+}
+
 /* Pet generation progress bar — determinate (hatch rows: done/total) or         */
 /* indeterminate (drafts, which return together so a % would just snap).         */
 /* Sliding indeterminate block for the `accent` Progress variant (pet hatch

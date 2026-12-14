@@ -619,6 +619,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         proxy_key = get_secret_str("GATEWAY_PROXY_KEY").strip()
 
+        # Load the gateway config to get model.extra_headers (e.g., Referer for harness detection)
+        from gateway.run import _load_gateway_config
+        gateway_config = _load_gateway_config()
+        extra_headers = (gateway_config.get("model", {}) or {}).get("extra_headers", {}) or {}
+
         _run_still_current = self._run_still_current_fn(session_key, run_generation)
 
         def _stale_result(what: str) -> dict[str, Any]:
@@ -645,6 +650,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             headers["Authorization"] = f"Bearer {proxy_key}"
         if session_id:
             headers["X-Hermes-Session-Id"] = session_id
+        # Add profile's extra_headers (e.g., Referer for harness detection in Atlas proxy)
+        headers.update(extra_headers)
         body = {"model": "hermes-agent", "messages": api_messages, "stream": True}
 
         _thread_metadata: Optional[dict[str, Any]] = self._thread_metadata_for_source(source, event_message_id)

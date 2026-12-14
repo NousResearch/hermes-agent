@@ -26,6 +26,7 @@ const buildOverlayState = (): OverlayState => ({
   confirm: null,
   connection: null,
   connectors: false,
+  goals: false,
   ambient: [],
   widget: null,
   journey: false,
@@ -55,6 +56,7 @@ const BLOCKING_KEYS = [
   'confirm',
   'connection',
   'connectors',
+  'goals',
   'journey',
   'modelPicker',
   'pager',
@@ -128,6 +130,7 @@ export const $isBlocked = computed($overlayState, overlay => BLOCKING_KEYS.some(
 export const hasFloatingPanel = (overlay: OverlayState): boolean =>
   Boolean(
     overlay.connectors ||
+    overlay.goals ||
     overlay.modelPicker ||
     overlay.pager ||
     overlay.petPicker ||

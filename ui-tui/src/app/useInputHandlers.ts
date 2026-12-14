@@ -928,6 +928,13 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       return
     }
 
+    // F8 — the goals overlay (F7 is the dock preview; F8 was free). Contract,
+    // criteria, gates and the wait barrier of the session's standing /goal,
+    // with pause/resume/clear/un-wait.
+    if (event.keypress.name === 'f8' && !key.ctrl && !key.meta && !key.shift && !key.super) {
+      return patchOverlayState(prev => ({ ...prev, goals: !prev.goals }))
+    }
+
     const chord = key.ctrl ? CTRL_CHORDS[ch.toLowerCase()] : undefined
 
     if (chord) {

@@ -356,18 +356,31 @@ class GatewayInboundHooksMixin:
     ) -> tuple[bool, Optional[str], Optional[str]]:
         """Plugin-registered slash command *command* → ``(handled, result, command)``. No quick
         commands: a local session resolves those in its own profile before calling this."""
-        # The exact registered name first, then `_`/`-` folding (Telegram's underscored autocomplete
-        # form reaches a hyphen-registered plugin command).
+# The exact registered name first, then `_`/`-` folding (Telegram's underscored autocomplete
+        # form reaches a hyphen-registered plugin command). Lookup AND invocation run inside the
+        # session profile's runtime scope: the registry is per-profile (a multiplexed host serves
+        # several), the bare registry read answers for the launch profile only, and a handler
+        # that reads credentials via get_secret() would otherwise fail closed with
+        # UnscopedSecretError outside its own profile's scope (#133244's messaging twin).
         if command:
             try:
-                from hermes_cli.plugins import get_plugin_command_handler, registered_plugin_command
-                registered = registered_plugin_command(command)
-                plugin_handler = get_plugin_command_handler(registered) if registered else None
-                if plugin_handler:
+                async with self._async_profile_scope_for_source(source):
+                    from hermes_cli.plugins import get_plugin_command_handler, registered_plugin_command
+                    registered = registered_plugin_command(command)
+                    plugin_handler = get_plugin_command_handler(registered) if registered else None
+                    if plugin_handler is None:
+                        return False, None, command
                     # The early gate only knows exact names: gate the registered one `/my-tool` resolved to.
                     if (denied := self._check_slash_access(source, registered)) is not None:
                         return True, denied, command
-                    return True, await self._hm_run_plugin_handler(plugin_handler, event, source), command
+                    # A found handler is marked handled even when it raises, so the message
+                    # never falls through to the "unrecognized command" reply below.
+                    try:
+                        result = await self._hm_run_plugin_handler(plugin_handler, event, source)
+                    except Exception as handler_exc:
+                        logger.warning("Plugin command handler failed: %s", handler_exc, exc_info=True)
+                        return True, f"Plugin command '/{command}' failed: {handler_exc}", command
+                    return True, result, command
             except Exception as e:
                 logger.warning("Plugin command dispatch failed: %s", e, exc_info=True)
         return False, None, command

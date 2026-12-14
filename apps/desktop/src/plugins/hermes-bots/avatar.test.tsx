@@ -173,6 +173,30 @@ describe('rendering a blob face', () => {
   })
 })
 
+describe('animated Issa image avatars', () => {
+  it('renders an opted-in Issa image as an activity-aware avatar', async () => {
+    const { BotFace } = await import('./avatar')
+    const { container } = render(
+      <BotFace
+        avatarMotion="issa-v1"
+        color="#38bdf8"
+        image="data:image/png;base64,AAAA"
+        mood="work"
+        name="worker"
+        shape="circle"
+        size={34}
+      />
+    )
+    const avatar = container.querySelector('[data-hb-issa-avatar]')
+
+    expect(avatar).toBeTruthy()
+    expect(avatar?.getAttribute('data-hb-mood')).toBe('work')
+    expect(avatar?.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAA')
+  })
+})
+
+// Last: re-mocking the SDK re-links the whole avatar graph, so anything after
+// this would be running against the swapped module.
 describe('an SDK that predates blobatarSvg', () => {
   it('renders the legacy deterministic shape instead of nothing', async () => {
     vi.resetModules()

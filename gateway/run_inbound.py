@@ -932,7 +932,21 @@ class GatewayInboundMixin(
                     retired = None if _cmd_def else retired_command_notice(command)  # retired alias target
         if retired:
             return True, retired, command, canonical
-        if not (command and canonical and is_gateway_known_command(canonical)):
+
+        # Known = built-in, or a plugin command registered in the SESSION profile's registry.
+        # A bare registry lookup answers for the LAUNCH profile only: on a multiplexed host a
+        # plugin enabled solely in another profile must NOT make its command "known" here, and
+        # one enabled solely in THIS profile must be — both need the per-profile registry, which
+        # is only reachable inside that profile's runtime scope. Built-ins short-circuit so the
+        # common case pays no scope entry.
+        is_known = bool(command and canonical and is_gateway_known_command(canonical))
+        if command and canonical and not is_known:
+            with suppress(Exception):
+                async with self._async_profile_scope_for_source(source):
+                    from hermes_cli.plugins import get_plugin_commands
+                    is_known = canonical.replace("_", "-") in get_plugin_commands()
+
+        if not is_known:
             return False, None, command, canonical
 
         # Per-platform slash access control: only active when the operator set ``allow_admin_from``

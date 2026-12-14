@@ -2,10 +2,12 @@
 
 Turns the Welcome screen off through its Settings row, asks for the examples from the Notifications
 tray, and records whether the new chat shows them (head) or nothing at all while the tray stops
-offering them (main). Turns the Welcome screen back on at the end. Run after example_tasks.py:
+offering them (main). Turns the Welcome screen back on at the end. Run it first on a fresh `up`
+(it never edits the guidance ledger), so all three examples show:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/example_tasks_welcome_off.py \\
-        --expect "head.welcome_off=True" --expect "head.examples_with_welcome_off=2"
+        --expect "head.clean_start=True" --expect "head.welcome_off=True" \\
+        --expect "head.examples_with_welcome_off=3"
 """
 
 import time
@@ -48,8 +50,9 @@ def _intro_splash(leg) -> bool:
 def run(leg):
     leg.record("flipped_by", _welcome(leg, False))
     leg.record("welcome_off", _intro_splash(leg) is False)
-    leg.eval("""(async () => { const g = await import('/src/store/guidance-ledger.ts');
-        const { exampleTasks, ...rest } = g.$guidanceLedger.get(); g.$guidanceLedger.set(rest); return true })()""")
+    # The ledger is only read, never edited: run it on a fresh `up`, before the examples are answered.
+    ledger = leg.eval("(async () => (await import('/src/store/guidance-ledger.ts')).$guidanceLedger.get())()")
+    leg.record("clean_start", "exampleTasks" not in ledger and "dismissedExamples" not in ledger)
     leg.goto("/")
     time.sleep(1.5)
     leg.record("greeting_shown", leg.eval("!!document.querySelector('.discovery-landing-greeting')"))

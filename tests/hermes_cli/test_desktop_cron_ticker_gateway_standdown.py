@@ -30,6 +30,8 @@ def ticker_env(tmp_path, monkeypatch):
     import cron.scheduler_provider as sp
 
     monkeypatch.setattr(sp, "resolve_cron_scheduler", lambda: _Provider())
+    # A single-profile host, where an external provider is the one the gateway runs too.
+    monkeypatch.setattr(sp, "cron_registry_profile_count", lambda *_a, **_k: 1)
     return tmp_path, started
 
 

@@ -19,7 +19,7 @@ async def owner(tmp_path, monkeypatch):
     from gateway.session_authority import initialize_session_authority
     from gateway.session_controls import AuthorityConnection
     from gateway.session_local import create_local_session
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     from persistence_assembly import open_persistence
 
     monkeypatch.setattr(run, '_load_gateway_config', lambda: {'platform_toolsets': {'cli': []}})
@@ -65,7 +65,7 @@ async def test_goal_mutations_land_in_the_owners_row(owner):
 
 @pytest.mark.asyncio
 async def test_the_goal_judge_runs_on_the_owner(owner, monkeypatch):
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     seen = []
 
     def judge(goal, response, **kw):

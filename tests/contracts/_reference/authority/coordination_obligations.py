@@ -54,7 +54,8 @@ def _claimed_row(row: dict[str, Any], profile: str, *, needs_marker: bool, runti
         obligation_id=row["obligation_id"], session_key=row["session_key"], platform=row["platform"], chat_id=row["chat_id"],
         thread_id=row["thread_id"], content=row["content"], profile=profile, attempts=row["attempts"] + 1,
         needs_marker=needs_marker, marker=marker if needs_marker and marker else None, runtime_recovery=runtime,
-        last_error=last_error or None, media_path=path, media_kind=kind)
+        last_error=last_error or None, media_path=path, media_kind=kind,
+        routing_metadata=row.get("routing_metadata"))
 
 
 class ObligationLedger:
@@ -66,7 +67,7 @@ class ObligationLedger:
     def _obligations(self) -> dict[str, dict[str, Any]]:
         return self._table("delivery_obligations")
 
-    def record_delivery_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None, media_path: Optional[str] = None, media_kind: Optional[str] = None, owner: OwnerStamp) -> None:
+    def record_delivery_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None, owner: OwnerStamp, routing_metadata: Optional[str] = None, media_path: Optional[str] = None, media_kind: Optional[str] = None) -> None:
         now = time.time()
         rows = self._obligations()
         stored_kind = str(media_kind).strip().lower() if media_kind else None
@@ -74,7 +75,7 @@ class ObligationLedger:
             "obligation_id": obligation_id, "session_key": session_key, "platform": platform, "chat_id": str(chat_id),
             "thread_id": str(thread_id) if thread_id else None, "content": content, "state": "pending", "attempts": 0,
             "created_at": now, "updated_at": now, "owner_pid": owner.pid, "owner_started_at": owner.started_at,
-            "last_error": None, "adapter_profile": _profile(adapter_profile),
+            "last_error": None, "adapter_profile": _profile(adapter_profile), "routing_metadata": routing_metadata,
             "media_path": str(media_path) if media_path else None, "media_kind": stored_kind}
         for key in [key for key, row in rows.items() if row["state"] in ("delivered", "abandoned") and row["updated_at"] < now - OBLIGATION_RETENTION_SECONDS]:
             del rows[key]
@@ -143,8 +144,10 @@ class ObligationLedger:
                 obligation_id=row["obligation_id"], session_key=row["session_key"], platform=row["platform"], chat_id=row["chat_id"],
                 thread_id=row["thread_id"], content=row["content"], profile=profile, attempts=row["attempts"], adopted=True,
                 not_before=flood_not_before(row["updated_at"], row["last_error"]),
-                media_path=row.get("media_path"), media_kind=row.get("media_kind"))
-        claimed = _claimed_row(row, profile, needs_marker=row["state"] != "pending" or row["attempts"] > 0, flood=flood_row)
+                media_path=row.get("media_path"), media_kind=row.get("media_kind"),
+                routing_metadata=row.get("routing_metadata"))
+        claimed = _claimed_row(row, profile, needs_marker=row["state"] != "pending" or row["attempts"] > 0, flood=flood_row,
+                               last_error=row["last_error"])
         row.update(owner_pid=owner.pid, owner_started_at=owner.started_at, attempts=row["attempts"] + 1, updated_at=now,
                    adapter_profile=profile, state="attempting", last_error=None if flood_row else row["last_error"])
         return claimed
@@ -192,3 +195,7 @@ class ObligationLedger:
         return tuple(RetryCandidate(obligation_id=row["obligation_id"], updated_at=row["updated_at"], last_error=row["last_error"], attempts=row["attempts"])
                      for row in self._obligations().values()
                      if row["state"] == "failed" and row["platform"] == platform and row["adapter_profile"] == expected_profile and _stamped(row, owner))
+
+    def list_pending_obligation_sessions(self) -> frozenset[str]:
+        return frozenset(row["session_key"] for row in self._obligations().values()
+                         if row["state"] in ("pending", "attempting", "failed"))

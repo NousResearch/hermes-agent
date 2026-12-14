@@ -56,7 +56,7 @@ class GatewayBackgroundMixin:
             # /bg defaults to the operator's designated delegation route (delegation.model),
             # not the interactive session's model — a fire-and-forget prompt should not silently
             # inherit an expensive interactive tier. Falls back to the session route.
-            from tools.delegate_tool_config import bg_route_from_delegation
+            from agent.subagents.config import bg_route_from_delegation
             model, runtime_kwargs = bg_route_from_delegation(model, runtime_kwargs)
             if not runtime_kwargs.get("api_key"):
                 await adapter.send(source.chat_id, t("gateway.background.no_credentials"), metadata=_thread_metadata)
@@ -84,7 +84,8 @@ class GatewayBackgroundMixin:
                     logger.warning("Background task vision enrichment failed: %s", e, exc_info=True)
 
             def run_sync():
-                from gateway.session_context import declare_stateless_channel
+                from gateway.session_context import declare_stateless_channel, engage_session_context
+                engage_session_context()  # /bg can construct the first agent before any regular turn.
                 # This finite /bg session has no route for a completion after its final reply.
                 declare_stateless_channel()
                 agent = AIAgent(

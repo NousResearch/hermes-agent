@@ -1,0 +1,24 @@
+name: nvidia-bionemo
+title: NVIDIA BioNeMo
+repo: https://github.com/NVIDIA/skills
+sha: f69197ad27e6999ba010ec9d278929e46e14ae32
+subdir: plugins/nvidia-bionemo
+version: "0.2.7"
+description: "NVIDIA BioNeMo skills for biomolecular research: structure prediction, docking, generative chemistry, genomics, protein design, and workflow validation. Portable Agent Plugins v1 package with 43 skills; no plugin code, tools, MCP servers or stored credentials. Disclosure — skill-only package (no plugin code); its skills call NVIDIA-hosted BioNeMo NIM APIs at health.api.nvidia.com or NIM containers the user runs on localhost, log in to nvcr.io and start NIM and tool containers with `docker run`, run bundled Python and shell helper scripts, pip-install Python packages, clone NVIDIA's Proteina-Complexa repository from GitHub, download the third-party ipSAE scoring script from the DunbrackLab GitHub repository's main branch and run it, and download databases and model weights from NGC (api.ngc.nvidia.com) and NVIDIA's Hugging Face pages; some workflows send protein sequences or IDs to public services (the ColabFold MMseqs2 API at api.colabfold.com, RCSB PDB, the AlphaFold Database and UniProt); credentials (NGC_API_KEY, NVIDIA_API_KEY, NGC_CLI_API_KEY, and an optional HF_TOKEN) come from env vars or a .env file in the project or skill folder; bundled eval fixtures include a prompt-injection sample and a dev script that mounts ~/.ssh read-only into a container; the plugin registers no hooks."
+maintainer: NVIDIA
+tier: community
+category: tools
+docs_url: https://github.com/NVIDIA/skills/tree/main/plugins/nvidia-bionemo
+image: https://raw.githubusercontent.com/NVIDIA/skills/f69197ad27e6999ba010ec9d278929e46e14ae32/plugins/nvidia-skills/assets/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+
+reviewed_scan_findings:
+  - pattern_id: env_exfil_curl
+    file: skills/msa-search-nim/SKILL.md
+    lines: [78, 222, 257]
+    reason: NGC_API_KEY is sent only to NVIDIA's own NGC model registry (api.ngc.nvidia.com) to list the MSA-search NIM database files

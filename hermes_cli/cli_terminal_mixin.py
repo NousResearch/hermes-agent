@@ -514,7 +514,7 @@ class CLITerminalMixin:
                         _hold_paints()
                     if isinstance(width, int) and width > 0:  # truncated rows at the narrowest
                         self._resize_narrowest = min(width, getattr(self, "_resize_narrowest", None) or width)
-                    if now - self._resize_hold_since >= _RESIZE_HOLD_MAX:
+                    if self._resize_hold_since is not None and now - self._resize_hold_since >= _RESIZE_HOLD_MAX:
                         # Shortly after a width change, not on a timer: between two of a drag,
                         # once the terminal (a multiplexer re-wrapping its rows) has settled;
                         # one landing mid-recovery would move rows under its erase and replay.

@@ -1,4 +1,12 @@
-import { capabilityScoped, type OwnerScope, ownerScoped, type ProfileScope, profileScoped } from '@/api/client'
+import {
+  capabilityScoped,
+  hermesApiAs,
+  type OwnerScope,
+  type ProfileScope,
+  profileScoped,
+  type ResolvedOwner,
+  resolveOwnerNow
+} from '@/api/client'
 import { hermesApi } from '@/hermes'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
@@ -566,9 +574,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
    *  session answer; `handleStarted` replaces `sessionId` with the vendor's own id). Cleared once
    *  the release is asked for, so it is asked for once. */
   private releaseId: null | string = null
-  /** Where the session was created (connection + profile), so the release reaches that backend
-   *  profile even if the app switched profiles before the call tore down. */
-  private releaseScope: ReturnType<typeof ownerScoped> = {}
+  /** Where the session was created (connection + profile, resolved once), so the release reaches
+   *  that backend profile even if the app switched gateways or profiles before the call tore down. */
+  private releaseOwner: null | ResolvedOwner = null
   /** The one release of this call (in flight or settled): never two at once, never repeated. */
   private releasing: null | Promise<void> = null
   /** The delegation currently being answered by Hermes; late results for an
@@ -707,10 +715,11 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       throw new Error('Missing local SDP offer')
     }
 
-    // Resolved once: the create and the release must reach the same backend profile.
-    const requestScope = ownerScoped(this.owner ?? undefined)
+    // Resolved once, ambient connection included: the create and the release must reach the same
+    // backend profile even when the user switches gateways mid-call.
+    const requestOwner = resolveOwnerNow(this.owner ?? undefined)
 
-    const response = await hermesApi<{
+    const response = await hermesApiAs<{
       auth_fallback?: unknown
       greeting?: string
       ok: boolean
@@ -718,8 +727,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       release_id?: string
       session?: { id: string }
       transport?: { sdp: string; type: string }
-    }>({
-      ...requestScope,
+    }>(requestOwner, {
       body: { engine: 'gpt-live', history, sdp },
       method: 'POST',
       path: '/api/audio/voice-live/session',
@@ -729,7 +737,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     // A session the backend opened on Nous credits is billed until it is released, also when
     // the hangup landed during the request.
     this.releaseId = typeof response?.release_id === 'string' && response.release_id ? response.release_id : null
-    this.releaseScope = requestScope
+    this.releaseOwner = requestOwner
 
     if (this.finalized) {
       void this.release()
@@ -1093,8 +1101,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
         await new Promise(resolve => window.setTimeout(resolve, RELEASE_BACKOFF_MS[attempt - 1]))
       }
 
-      const answer = await hermesApi<{ released?: boolean; retry?: boolean }>({
-        ...this.releaseScope,
+      const answer = await hermesApiAs<{ released?: boolean; retry?: boolean }>(this.releaseOwner ?? resolveOwnerNow(), {
         body: { engine: 'gpt-live', release_id: releaseId },
         method: 'POST',
         path: '/api/audio/voice-live/release',

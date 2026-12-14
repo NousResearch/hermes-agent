@@ -618,6 +618,7 @@ import { installSystemCaTrust } from './system-ca'
 import { terminalGatewayTarget } from './terminal-gateway-target'
 import { registerTerminalIpc } from './terminal-ipc'
 import { applyTitleBarOverlay, isHexColor, nativeOverlayWidth, titleBarOverlayOptions } from './titlebar-overlay-width'
+import { TransferDestinationMismatch } from './transfer-destination'
 import {
   applyWindowsBackdrop,
   defaultTranslucencyState,
@@ -15106,6 +15107,7 @@ async function dispatchRegistryApiRequest(
 
   const authHost = nousAuthHostRequest(request, registryConnectionId)
   const { connection, requestPath, response } = await sendRegistryApiRequest<any, any>({
+    expectedTransferUrl: request?.expectedTransferUrl,
     ensure: () => request?.passive
       ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, passive: true })
       : backendDialClaims.run(`${backendScopeKey(registryConnectionId, routeProfile)}${authHost ? '#auth-host' : ''}`, () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost })),
@@ -15168,6 +15170,9 @@ async function handleHermesApiRequest(request) {
 
 // Every request the launched-profile host does not answer itself.
 async function forwardHermesApiRequest(request, registryConnectionId) {
+  if (!registryConnectionId && request?.expectedTransferUrl !== undefined) {
+    throw new TransferDestinationMismatch()
+  }
   if (registryConnectionId) {
     if (isAllProfilesSessionListRequest(request?.method, request?.path)) {
       const aggregate = await interceptSessionRequestForRemote(request, registryConnectionId)

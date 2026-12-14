@@ -4,7 +4,6 @@ import { computed, map } from 'nanostores'
 import { ambientOwnerConnectionId } from '@/api/client'
 import type { DesktopCloudAgent } from '@/global'
 import {
-  cloudDashboardKey,
   cloudEndpoint,
   createUndoLedger,
   transferAgent,
@@ -17,6 +16,8 @@ import {
   undoTransfer
 } from '@/lib/agent-transfer'
 import { connectCloudAgent, transferRequest } from '@/lib/hermes-cloud-agents'
+
+import { transferDestination as reservationUrl } from '../../electron/transfer-destination'
 
 // Capture identity separately: sending a 'local' pin would bypass per-profile routing.
 export const transferOwner = (source: TransferEndpoint): TransferEndpoint => ({
@@ -49,18 +50,6 @@ interface Operation extends Flow {
 }
 
 export const $agentTransfers = map<Record<string, Operation>>()
-
-function reservationUrl(value?: string | null) {
-  try {
-    const url = new URL(value ?? '')
-    url.search = ''
-    url.hash = ''
-    url.pathname = url.pathname.replace(/\/+$/, '')
-    return url.href
-  } catch {
-    return cloudDashboardKey(value)
-  }
-}
 
 // Portal can reassign a dashboard URL, and distinct URLs can resolve to one saved gateway.
 function sameDestination(other: Flow, agent: DesktopCloudAgent, target?: TransferEndpoint) {
@@ -137,7 +126,17 @@ function boundRequest(operation: Operation, target: TransferEndpoint): TransferR
       }
     }
     operation.controller.signal.throwIfAborted()
-    return transferRequest(owner === target ? target : currentAttempt(operation.controller)![1].source, request)
+    if (owner !== target) {
+      return transferRequest(currentAttempt(operation.controller)![1].source, request)
+    }
+    try {
+      return await transferRequest(target, { ...request, expectedTransferUrl: expected })
+    } catch (error) {
+      if (error && typeof error === 'object' && 'hermesIpc' in error && error.hermesIpc === 'transfer-target-changed') {
+        throw new TransferTargetChanged()
+      }
+      throw error
+    }
   }
 }
 

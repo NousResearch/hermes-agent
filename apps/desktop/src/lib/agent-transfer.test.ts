@@ -4,6 +4,10 @@ import type { DesktopCloudAgent, HermesApiRequest } from '@/global'
 import { transferRequest } from '@/lib/hermes-cloud-agents'
 import { $agentTransfers, retryTransfer, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
 
+import { unwrapCloudSignInIpc } from '../../../shared/src/cloud-signin-ipc'
+import { withCloudSignInSentinel } from '../../electron/cloud-auth-errors'
+import { checkTransferDestination } from '../../electron/transfer-destination'
+
 import {
   base64Bytes,
   CHUNK_BYTES,
@@ -16,6 +20,7 @@ import {
   type TransferProgress,
   type TransferRequestFn,
   TransferRestoreError,
+  TransferTargetChanged,
   undoTransfer
 } from './agent-transfer'
 
@@ -174,6 +179,44 @@ function savedGateway() {
   vi.stubGlobal('window', { hermesDesktop: { connections: { list: async () => ({ connections: [row] }) } } })
   return row
 }
+
+it.each(['/api/ops/transfer/chunk', '/api/ops/transfer/restore', '/api/ops/import'])(
+  'pins %s when the saved address changes after the registry snapshot', async path => {
+    const row = savedGateway()
+    const backend = fakeBackends(new Uint8Array(2))
+    const current = () => $agentTransfers.get()[transferKey(SOURCE)]
+    const wrongWrites: string[] = []
+    const dispatch = withCloudSignInSentinel(async (owner: TransferEndpoint, req: HermesApiRequest) => {
+      if (req.path === path) {
+        row.url = 'https://two.cloud.example'
+      }
+      checkTransferDestination(req.expectedTransferUrl, row.url ?? undefined)
+      if (req.path === path) {
+        wrongWrites.push(path)
+      }
+      return backend.request(owner, req)
+    })
+    vi.mocked(transferRequest).mockImplementation((owner, req) => dispatch(owner, req).then(unwrapCloudSignInIpc))
+    vi.useFakeTimers()
+    try {
+      startTransfer(SOURCE, agent)
+      await vi.runAllTimersAsync()
+      if (path === '/api/ops/import') {
+        expect(current().status.kind).toBe('done')
+        void undoAgentTransfer(current())
+        await vi.runAllTimersAsync()
+        expect(current()?.points.get(agent.id)?.archive).toBe('/cloud/pre-transfer.zip')
+      }
+      expect(wrongWrites).toEqual([])
+      expect(current().status).toMatchObject({ kind: 'failed', error: expect.any(TransferTargetChanged) })
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+      $agentTransfers.set({})
+      vi.mocked(transferRequest).mockReset()
+    }
+  }
+)
 
 it.each(['Retry', 'Undo', 'mid-upload', 'label'])('checks the saved destination on %s', async action => {
   const row = savedGateway()

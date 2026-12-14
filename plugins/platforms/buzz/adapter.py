@@ -1177,7 +1177,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
                     reconnecting = True
                     self._mark_degraded()
                 logger.warning("Buzz: WebSocket disconnected; retrying in %.1fs: %s", backoff, e)
-                await asyncio.sleep(backoff)
+                await self._ws_quota.wait(at_least=backoff)  # a replacement connection's burst honours the relay cooldown too
                 backoff = min(backoff * 2, 30.0)
 
     async def _ws_read_loop(self, websocket, subscriptions: dict[str, Optional[str]]) -> None:

@@ -860,7 +860,7 @@ async def test_pending_resend_is_cancelled_when_its_socket_closes(monkeypatch):
     subscription anyway, and a stale task would write to a dead socket."""
     adapter, _ = _one_channel_adapter()
     monkeypatch.setattr(adapter, "_write_runtime_status_safe", lambda context, **kw: None)
-    frames = [json.dumps(["CLOSED", "hermes-buzz-0", "rate-limited: quota exceeded; retry in 30s"])]
+    frames = [json.dumps(["CLOSED", "hermes-buzz-0", "rate-limited: quota exceeded; retry in 1s"])]  # the reconnect waits this out too
     pending = set()
 
     async def throttle_then_close():
@@ -887,6 +887,59 @@ async def test_pending_resend_is_cancelled_when_its_socket_closes(monkeypatch):
     assert all(task.cancelled() for task in pending)
     assert not adapter._ws_resend_tasks
     assert [frame[1] for frame in sockets[0].sent if frame[0] == "REQ"] == ["hermes-buzz-0", _buzz_mod._WS_MEMBERSHIP_SUB_ID]
+
+
+@pytest.mark.asyncio
+async def test_replacement_connection_waits_out_the_cooldown_before_its_burst(monkeypatch):
+    """A socket that closes during a relay cooldown must not reconnect straight into the
+    quota: the replacement connection's subscription burst waits for the cooldown too, or
+    repeated closes rebuild the reconnect storm in miniature. The first connect stays eager."""
+    adapter, _ = _one_channel_adapter()
+    monkeypatch.setattr(adapter, "_write_runtime_status_safe", lambda context, **kw: None)
+    monkeypatch.setattr(_relay_quota.random, "uniform", lambda a, b: 0.0)
+    frames = [json.dumps(["CLOSED", "hermes-buzz-0", "rate-limited: slow down", "1500"])]  # longer than the 1 s backoff
+    hang = asyncio.Event()
+    req_times = []  # (connection index, time.monotonic()) per REQ sent
+
+    async def throttle_then_close():
+        if frames:
+            return frames.pop()
+        raise StopAsyncIteration
+
+    async def stay_open():
+        await hang.wait()
+        raise StopAsyncIteration
+
+    sockets = []
+
+    class _TimedSocket(_ScriptedWebSocket):
+        async def send(self, raw):
+            await super().send(raw)
+            if self.sent[-1][0] == "REQ":
+                req_times.append((sockets.index(self), time.monotonic()))
+
+    def fake_connect(*args, **kwargs):
+        sockets.append(_TimedSocket(stay_open if sockets else throttle_then_close))
+        return sockets[-1]
+
+    import websockets as _ws_mod
+
+    monkeypatch.setattr(_ws_mod, "connect", fake_connect)
+    task = asyncio.create_task(adapter._websocket_loop())
+    try:
+        await async_wait_until(lambda: sum(index == 1 for index, _ in req_times) == 2, what="the replacement burst")
+    finally:
+        hang.set()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    assert sum(index == 0 for index, _ in req_times) == 2, "the first connect's burst is eager and its re-send died with it"
+    replacement_burst = [sent_at for index, sent_at in req_times if index == 1]
+    assert min(replacement_burst) >= adapter._ws_quota.until, "the replacement burst went out before the cooldown expired"
+    assert [frame[1] for frame in sockets[1].sent if frame[0] == "REQ"] == ["hermes-buzz-0", _buzz_mod._WS_MEMBERSHIP_SUB_ID]
 
 
 # ── WS periodic discovery (#93557 / #75107) ────────────────────────────────

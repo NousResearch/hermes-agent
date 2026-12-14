@@ -36,8 +36,9 @@ class RelayQuota:
         self.retries[subscription_id] = self.retries.get(subscription_id, 0) + 1
         return self.retries[subscription_id] <= MAX_RETRIES
 
-    async def wait(self) -> None:
-        """Sleep out the shared cooldown, which a later denial may extend. Up to the remaining wait again in
-        jitter spreads one burst's re-sends instead of releasing them together."""
+    async def wait(self, at_least: float = 0.0) -> None:
+        """Sleep ``at_least`` seconds, then out the shared cooldown, which a later denial may extend. Up to the
+        remaining wait again in jitter spreads one burst's re-sends instead of releasing them together."""
+        await asyncio.sleep(at_least)
         while (remaining := self.until - time.monotonic()) > 0:
             await asyncio.sleep(remaining + random.uniform(0, remaining))

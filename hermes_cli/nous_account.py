@@ -447,6 +447,23 @@ def local_nous_portal_account_info() -> Optional[NousPortalAccountInfo]:
         return None
 
 
+def nous_login_refreshable() -> bool:
+    """A stored Nous login whose access token has expired but which holds a refresh token, and whose
+    token claims do not deny paid access: the next real request refreshes it. Read only (never
+    refreshes, never fetches), for readiness reads that must not report such a login as signed out."""
+    try:
+        from hermes_cli.auth import _decode_jwt_claims, get_provider_auth_state
+        from hermes_cli.anon_auth import guest_without_free_tier
+
+        state = get_provider_auth_state("nous") or {}
+        if guest_without_free_tier(state) or not _nonblank(state.get("refresh_token")):
+            return False
+        return _decode_jwt_claims(state.get("access_token") or "").get("paid_access") is not False
+    except Exception:  # health: allow BLE001 -- a readiness read never raises; an unreadable store reads as "no"
+        logging.getLogger(__name__).debug("Stored Nous login unreadable", exc_info=True)
+        return False
+
+
 def _account_identity(access_token: str, portal_base_url: Optional[str]) -> str:
     """Portal + the token's user and org (stable across a refresh); an opaque token falls back to its hash."""
     from hermes_cli.auth_constants import _decode_jwt_claims

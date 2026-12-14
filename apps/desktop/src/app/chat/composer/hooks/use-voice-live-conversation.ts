@@ -67,6 +67,9 @@ interface VoiceLiveConversationOptions {
   onStartFailed?: (error: unknown, mode: LiveEngineMode) => boolean
   /** The call started on the API key because the subscription refused it or ran out. */
   onAuthFallback?: (fallback: LiveAuthFallback, mode: LiveEngineMode) => void
+  /** A call on Nous credits ended without the gateway confirming it (the user may be billed until
+   *  the gateway settles it): warn, and keep the warning up. */
+  onReleaseUnconfirmed?: (mode: LiveEngineMode) => void
   /** Start a new call after the service ended this one (the end notice's "Call again"). */
   onReconnect?: () => void
   /** Interrupt the in-flight Hermes turn (Stop-button seam). Fired when a new
@@ -137,6 +140,7 @@ export function useVoiceLiveConversation({
   enabled,
   mode = 'gpt-live',
   onAuthFallback,
+  onReleaseUnconfirmed,
   onFatalError,
   onAside,
   onReconnect,
@@ -281,6 +285,7 @@ export function useVoiceLiveConversation({
     onAside,
     onFatalError,
     onAuthFallback,
+    onReleaseUnconfirmed,
     onReconnect,
     onInterrupt,
     onStartFailed,
@@ -300,6 +305,7 @@ export function useVoiceLiveConversation({
     onAside,
     onFatalError,
     onAuthFallback,
+    onReleaseUnconfirmed,
     onReconnect,
     onInterrupt,
     onStartFailed,
@@ -537,6 +543,7 @@ export function useVoiceLiveConversation({
 
     const handlers: VoiceLiveHandlers = {
       onAuthFallback: fallback => latest.current.onAuthFallback?.(fallback, modeRef.current),
+      onReleaseUnconfirmed: () => latest.current.onReleaseUnconfirmed?.(modeRef.current),
       // The voice model answers a bare "stop" itself (it just goes quiet) and
       // never delegates it, so the spoken stop phrase is judged on the user
       // transcript once the utterance settles.

@@ -78,6 +78,7 @@ export const arDiagnostics = {
       authFallbackQuota: (engine, account, vendor) => `نفدت حصة الصوت في ${account}، لذا تعمل مكالمة ${engine} هذه عبر مفتاح ${vendor} API (يُحتسب بالدقيقة).`,
       authFallbackRefused: (engine, account, vendor) => `رفضت خطة ${account} تشغيل ${engine}، لذا تعمل هذه المكالمة عبر مفتاح ${vendor} API (يُحتسب بالدقيقة).`,
       authFallbackNous: (engine, account) => `لم تتمكن خطة ${account} من استقبال مكالمة ${engine} هذه، لذا تعمل عبر رصيد Nous (يُحتسب بالثانية).`,
+      releaseUnconfirmed: engine => `تعذّر على ${engine} التأكد من Nous أن المكالمة انتهت. قد تُحتسب حتى تسوّيها Nous خلال بضع دقائق.`,
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `تعذّر بدء ${engine} بخطة ${account}: نفدت حصة الصوت أو لا تشمل الخطة الصوت. حوّل ${engine} إلى مفتاح ${vendor} API لمتابعة الحديث.` : `تعذّر بدء ${engine} بخطة ${account}: نفدت حصة الصوت أو لا تشمل الخطة الصوت. أضف مفتاح ${vendor} API لمتابعة الحديث.`,
       useApiKey: vendor => `استخدام مفتاح ${vendor} API`,
       microphoneAccessDenied: 'تم رفض الوصول إلى الميكروفون.',

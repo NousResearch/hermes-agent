@@ -40,7 +40,7 @@ async function connected(own: Partial<VoiceLiveHandlers> = {}) {
   Object.defineProperty(globalThis, 'RTCPeerConnection', { configurable: true, value: PeerConnection })
   Object.defineProperty(window.navigator, 'mediaDevices', {
     configurable: true,
-    value: { getUserMedia: async () => ({ getAudioTracks: () => [] }) }
+    value: { getUserMedia: async () => ({ getAudioTracks: () => [], getTracks: () => [] }) }
   })
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,

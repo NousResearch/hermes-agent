@@ -73,7 +73,8 @@ def _forget(name, home):
         _store.scope_keys.pop(key, None)
         _store.tool_scopes.pop(key, None)
     for slot in (None, hermes_constants.hermes_home_key(home)):
-        registry.deregister(f"mcp__{name}__t", scope=slot)
+        for tool in ("t", "u"):
+            registry.deregister(f"mcp__{name}__{tool}", scope=slot)
 
 
 def test_named_launch_profile_keeps_its_mcp_tools_after_multi_profile_activation(named_launch_profile):
@@ -292,3 +293,152 @@ def test_launch_profile_lookup_during_the_activation_window_finds_its_server(nam
         release.set()
         activation.join(30)
         _forget("github", bot)
+
+
+def _two_tool_server(name):
+    """A connected server offering ``t`` and ``u``; its tools list answers the same pair."""
+    srv = _server(name)
+    srv._tools = [types.SimpleNamespace(name=n, description="d", inputSchema={"type": "object", "properties": {}},
+                                        annotations=None) for n in ("t", "u")]
+    srv.tool_timeout = 30
+
+    async def list_tools(*args, **kwargs):
+        return types.SimpleNamespace(tools=list(srv._tools), nextCursor=None)
+    srv.session = types.SimpleNamespace(list_tools=list_tools)
+    return srv
+
+
+def _overlap_with_activation(monkeypatch, sequence):
+    """Run *sequence* (which registers tools) on one thread, park it inside its first registration, start the
+    activation on another and release. Either the activation re-keys in the middle of the sequence, or it
+    waits for the sequence to finish."""
+    from tools.registry import registry
+    from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
+    in_register, release, contended, activated = (threading.Event() for _ in range(4))
+    real_register = registry.register
+
+    def held_register(*args, **kwargs):
+        in_register.set()
+        assert release.wait(30)
+        return real_register(*args, **kwargs)
+    monkeypatch.setattr(registry, "register", held_register)
+    monkeypatch.setattr(_store, "keying", _WatchedLock(contended), raising=False)
+
+    def activate():
+        activate_multi_profile_hosting()
+        activated.set()
+    runner = threading.Thread(target=sequence)
+    activation = threading.Thread(target=activate)
+    try:
+        runner.start()
+        assert in_register.wait(30), "the sequence never reached registration"
+        activation.start()
+        wait_until(lambda: activated.is_set() or contended.is_set(), timeout=30, what="activation settled")
+        release.set()
+        runner.join(30)
+        activation.join(30)
+        assert activated.is_set() and not runner.is_alive() and not activation.is_alive()
+    finally:
+        release.set()
+
+
+def _assert_tool_scoped_to_launch_profile(bot, tool, worker):
+    """The overlap left *tool* registered for the launch profile alone: not process-global, and a worker
+    profile neither lists it nor passes its availability check (so cannot run it)."""
+    from gateway.run import _profile_runtime_scope
+    from tools.mcp.handlers import _make_check_fn
+    from tools.registry import registry
+    launch = hermes_constants.hermes_home_key(bot)
+    assert registry.snapshot_registration(tool, scope=None) is None, f"{tool} stayed registered process-global"
+    assert registry.snapshot_registration(tool, scope=launch) is not None
+    with _profile_runtime_scope(bot):
+        assert _make_check_fn("github")()
+        assert registry.get_entry(tool) is not None
+    with _profile_runtime_scope(worker):
+        assert registry.get_entry(tool) is None, f"a worker profile lists {tool}"
+        assert tool not in {d["function"]["name"] for d in registry.get_definitions({tool}, quiet=True)}
+        assert not _make_check_fn("github")(), f"a worker profile can run {tool}"
+
+
+@pytest.fixture
+def worker_profile(named_launch_profile):
+    worker = named_launch_profile.parent / "worker"
+    worker.mkdir()
+    (worker / "config.yaml").write_text("model: {default: m}\n", encoding="utf-8")
+    return worker
+
+
+def test_hot_policy_reregistration_overlapping_activation_stays_scoped(named_launch_profile, worker_profile, monkeypatch):
+    """A config edit that adds a tool re-registers the live server (``_commit_view_policy_update``) and records
+    the new names. An activation landing in between must not leave the added tool process-global."""
+    from tools.mcp import manager
+    from tools.mcp.handlers import _register_server_tools
+    from tools.mcp.runtime import _commit_view_policy_update
+    bot = named_launch_profile
+    srv = _two_tool_server("github")
+    only_t = {**srv._config, "tools": {"include": ["t"]}}
+    srv._config = only_t
+    manager._adopt_server("github", srv)
+    srv._registered_tool_names = _register_server_tools("github", srv, only_t)
+    assert srv._registered_tool_names == ["mcp__github__t"]
+    both = {"url": only_t["url"]}
+    try:
+        _overlap_with_activation(monkeypatch, lambda: _commit_view_policy_update("github", "github", srv, both, None))
+        _assert_tool_scoped_to_launch_profile(bot, "mcp__github__u", worker_profile)
+        assert "mcp__github__u" in srv._registered_tool_names
+    finally:
+        _forget("github", bot)
+        _forget("github", worker_profile)
+
+
+def test_list_changed_refresh_overlapping_activation_stays_scoped(named_launch_profile, worker_profile, monkeypatch):
+    """A ``tools/list_changed`` refresh registers the server's new tools and records them. An activation
+    landing in between must not leave a newly listed tool process-global."""
+    from tools.mcp import manager
+    from tools.mcp.connection import MCPServerTask
+    from tools.mcp.handlers import _register_server_tools
+    bot = named_launch_profile
+    srv = _two_tool_server("github")
+    full = srv._tools
+    srv._tools = full[:1]
+    manager._adopt_server("github", srv)
+    srv._registered_tool_names = _register_server_tools("github", srv, srv._config)
+    assert srv._registered_tool_names == ["mcp__github__t"]
+
+    async def list_tools(*args, **kwargs):
+        return types.SimpleNamespace(tools=list(full), nextCursor=None)
+    srv.session = types.SimpleNamespace(list_tools=list_tools)
+    srv._refresh_lock, srv._rpc_lock, srv._generation = asyncio.Lock(), asyncio.Lock(), 0
+    srv._advertises_tools = lambda: True
+    srv._deregister_owned = types.MethodType(MCPServerTask._deregister_owned, srv)
+    try:
+        _overlap_with_activation(
+            monkeypatch, lambda: asyncio.run(MCPServerTask._refresh_tools(srv)))
+        _assert_tool_scoped_to_launch_profile(bot, "mcp__github__u", worker_profile)
+        assert "mcp__github__u" in srv._registered_tool_names
+    finally:
+        _forget("github", bot)
+        _forget("github", worker_profile)
+
+
+def test_parked_server_revival_overlapping_activation_stays_scoped(named_launch_profile, worker_profile, monkeypatch):
+    """A parked server (tools deregistered, connection still adopted) re-registers its tools when it
+    reconnects (``_register_discovered_tools_if_needed``). An activation landing in between must not leave
+    them process-global."""
+    from tools.mcp import manager
+    from tools.mcp.connection import MCPServerTask
+    bot = named_launch_profile
+    srv = _two_tool_server("github")
+    srv._parked_tool_names, srv._ready = {"mcp__github__t", "mcp__github__u"}, threading.Event()
+    srv._ready.set()
+    manager._adopt_server("github", srv)
+    assert not srv._registered_tool_names
+    try:
+        _overlap_with_activation(
+            monkeypatch, lambda: MCPServerTask._register_discovered_tools_if_needed(srv))
+        _assert_tool_scoped_to_launch_profile(bot, "mcp__github__t", worker_profile)
+        _assert_tool_scoped_to_launch_profile(bot, "mcp__github__u", worker_profile)
+        assert sorted(srv._registered_tool_names) == ["mcp__github__t", "mcp__github__u"]
+    finally:
+        _forget("github", bot)
+        _forget("github", worker_profile)

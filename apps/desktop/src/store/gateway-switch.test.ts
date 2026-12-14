@@ -10,6 +10,7 @@ import {
   $currentCwd,
   $freshDraftReady,
   $messagingSessions,
+  $sessionProfilesFailed,
   $sessionProfilesTruncated,
   $sessions,
   $sessionsLoading,
@@ -19,6 +20,7 @@ import {
   setCurrentCwdTransient,
   setFreshDraftReady,
   setMessagingSessions,
+  setSessionProfilesFailed,
   setSessionProfilesTruncated,
   setSessions,
   setSessionsLoading
@@ -59,6 +61,18 @@ vi.mock('@/lib/query-client', () => ({
   invalidateProfileScopedQueries: vi.fn()
 }))
 
+vi.mock('@/lib/github-pr-links', () => ({
+  resetGithubPrPreviews: vi.fn()
+}))
+
+const { resetGithubPrPreviews } = await import('@/lib/github-pr-links')
+
+vi.mock('@/lib/linear-issue-links', () => ({
+  resetLinearIssuePreviews: vi.fn()
+}))
+
+const { resetLinearIssuePreviews } = await import('@/lib/linear-issue-links')
+
 vi.mock(import('@/store/profile'), async importOriginal => {
   const actual = await importOriginal()
 
@@ -75,6 +89,7 @@ describe('wipeSessionListsForGatewaySwitch', () => {
     $gatewaySwitching.set(false)
     setSessions([{ id: 's1', title: 'old', profile: 'default' } as never])
     setSessionProfilesTruncated({ default: true })
+    setSessionProfilesFailed([{ profile: 'work' }])
     setCronSessions([{ id: 'c1', title: 'cron', profile: 'default' } as never])
     setMessagingSessions([{ id: 'm1', title: 'tg', profile: 'default' } as never])
     $stalledSessionIds.set(['s1'])
@@ -86,12 +101,25 @@ describe('wipeSessionListsForGatewaySwitch', () => {
   afterEach(() => {
     resetSessionsLimit()
     setSessions([])
+    setSessionProfilesFailed([])
     setCronSessions([])
     setMessagingSessions([])
     $stalledSessionIds.set([])
     setSessionsLoading(true)
     $gatewaySwitching.set(false)
     clearTranscriptTailPaging()
+  })
+
+  it("forgets the outgoing gateway's PR link previews", () => {
+    vi.mocked(resetGithubPrPreviews).mockClear()
+    wipeSessionListsForGatewaySwitch()
+    expect(resetGithubPrPreviews).toHaveBeenCalledTimes(1)
+  })
+
+  it("forgets the outgoing gateway's Linear issue link previews", () => {
+    vi.mocked(resetLinearIssuePreviews).mockClear()
+    wipeSessionListsForGatewaySwitch()
+    expect(resetLinearIssuePreviews).toHaveBeenCalledTimes(1)
   })
 
   it('clears lists and arms loading so sidebar skeletons retrigger', () => {
@@ -109,6 +137,8 @@ describe('wipeSessionListsForGatewaySwitch', () => {
 
     expect($sessions.get()).toEqual([])
     expect($sessionProfilesTruncated.get()).toEqual({})
+    // The outgoing gateway's failed scans must not hide the next one's empty profile sections.
+    expect($sessionProfilesFailed.get()).toEqual([])
     expect($cronSessions.get()).toEqual([])
     expect($messagingSessions.get()).toEqual([])
     expect($stalledSessionIds.get()).toEqual([])

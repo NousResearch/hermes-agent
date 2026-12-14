@@ -15,6 +15,7 @@ import type { HermesConnection } from '@/global'
 import { saveHermesConfigRecord } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Check, Globe } from '@/lib/icons'
+import { claimPreviewSigninsSync, syncPreviewSignins } from '@/lib/preview-signins'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $realProfilePromptClaim,
@@ -26,6 +27,7 @@ import {
 import { $connection } from '@/store/session'
 
 import { hermesConfigCacheWriter, useHermesConfigRecord } from '../../hooks/use-config-record'
+import { useHostSupport } from '../../hooks/use-host-support'
 
 interface RealProfileConsentDialogProps {
   /** The Browser tab this pane renders — used only to claim the prompt so
@@ -40,6 +42,9 @@ interface RealProfilePromptGate {
   dismissed: boolean
   enabled: boolean
   muted: boolean
+  /** The backend's `real_browser_profile`: false where Settings disables the switch (no default
+   *  Chromium with a profile on that machine). Only an explicit false closes the gate. */
+  realProfileSupported?: boolean
   tabId: string
 }
 
@@ -53,7 +58,8 @@ interface RealProfilePromptGate {
  * would write `browser.use_real_profile` into the remote config.yaml — which
  * unregisters its browser tools and re-appears after every reset (#119398).
  * An unresolved connection fails closed. Remote users can still opt in from
- * the Capabilities → Tools → Browser toggle.
+ * the Capabilities → Tools → Browser toggle. Nor where that machine cannot
+ * use a real profile: Settings shows the switch off there, with the reason.
  */
 export function shouldOfferRealProfilePrompt(gate: RealProfilePromptGate): boolean {
   return (
@@ -62,6 +68,7 @@ export function shouldOfferRealProfilePrompt(gate: RealProfilePromptGate): boole
     !gate.enabled &&
     !gate.dismissed &&
     !gate.muted &&
+    gate.realProfileSupported !== false &&
     gate.claim === gate.tabId
   )
 }
@@ -88,6 +95,7 @@ export function RealProfileConsentDialog({ tabId }: RealProfileConsentDialogProp
   const claim = useStore($realProfilePromptClaim)
   const connection = useStore($connection)
   const { data: config, writeScope } = useHermesConfigRecord()
+  const hostSupport = useHostSupport()
   const setConfig = hermesConfigCacheWriter()
   const [busy, setBusy] = useState(false)
 
@@ -111,7 +119,9 @@ export function RealProfileConsentDialog({ tabId }: RealProfileConsentDialogProp
 
     const next = { ...config, browser: { ...browser, use_real_profile: true } }
 
+    const scope = writeScope
     setBusy(true)
+    claimPreviewSigninsSync(true, scope)
     setConfig(next)
 
     try {
@@ -120,6 +130,8 @@ export function RealProfileConsentDialog({ tabId }: RealProfileConsentDialogProp
       await saveHermesConfigRecord({ browser: { use_real_profile: true } }, writeScope)
 
       notify({ kind: 'info', title: copy.enabledTitle, message: copy.enabledMessage })
+      // After the save, so the backend's own consent check sees it: signs this Browser tab in too.
+      void syncPreviewSignins(true, scope).catch(() => undefined)
     } catch (err) {
       setConfig(config)
       notifyError(err, copy.failedSave)
@@ -128,8 +140,8 @@ export function RealProfileConsentDialog({ tabId }: RealProfileConsentDialogProp
     }
   }, [busy, config, copy, setConfig, writeScope])
 
-  // Remote backend, config not loaded yet, feature already on, opted out, or
-  // another pane owns the prompt — render nothing. `enabled` flipping true
+  // Remote backend, no usable default browser there, config not loaded yet,
+  // feature already on, opted out, or another pane owns the prompt — render nothing. `enabled` flipping true
   // after a successful save is also what closes the dialog.
   const open = shouldOfferRealProfilePrompt({
     claim,
@@ -138,6 +150,8 @@ export function RealProfileConsentDialog({ tabId }: RealProfileConsentDialogProp
     dismissed,
     enabled,
     muted,
+    // Not before the machine answers: the prompt would open, then close under the user.
+    realProfileSupported: hostSupport.realBrowserProfile && !hostSupport.pending,
     tabId
   })
 

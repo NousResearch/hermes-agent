@@ -419,6 +419,17 @@ class FileLedger:
                     out[writer_tid].append(p)
         return dict(out)
 
+    def writes_by(self, task_id: str, since_ts: float, *, scope: str | None = None) -> list[str]:
+        """Sorted paths whose last recorded write is by ``task_id`` at/after ``since_ts`` (the source of
+        ``subagent.complete``'s ``files_written``). Last-writer semantics: a path rewritten by another task
+        after ``task_id`` no longer counts for it."""
+        s = self._scope(scope)
+        with self._state_lock:
+            return sorted(
+                p for (writer_scope, p), (writer_tid, _seq, ts) in self._writers.items()
+                if writer_scope == s and writer_tid == task_id and ts >= since_ts
+            )
+
     def forget_task(self, task_id: str, *, scope: str | None = None) -> None:
         """Release read views and writer claims owned by *task_id*.
 
@@ -547,6 +558,12 @@ def writes_since(exclude_task_id: str, since_ts: float, paths: Iterable[str | Pa
     return _ledger.writes_since(exclude_task_id, since_ts, [str(p) for p in paths])
 
 
+def writes_by(task_id: str, since_ts: float) -> list[str]:
+    if guard_disabled():
+        return []
+    return _ledger.writes_by(task_id, since_ts)
+
+
 def known_reads(task_id: str) -> list[str]:
     if guard_disabled():
         return []
@@ -572,5 +589,6 @@ __all__ = [
     "version_from_snapshot",
     "version_metadata_prefix",
     "version_sha256",
+    "writes_by",
     "writes_since",
 ]

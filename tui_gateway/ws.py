@@ -164,7 +164,8 @@ def _answers_open_request(req: Any) -> bool:
 # a short timer instead of waking the loop once per token (each wakeup competes with the agent turn for
 # the GIL). Anything a client must see promptly (tool/approval/status/completion) is non-streaming and
 # flushes the buffer ahead of itself, so ordering is preserved. _TOKEN_COALESCE_S: max buffer wait
-# (~30 fps; imperceptible).
+# (~30 fps; imperceptible). The first token after a quiet window is never held: it flushes on the next
+# loop tick, so a turn's first token reaches the client without waiting for the timer.
 _TOKEN_COALESCE_S = 0.033
 
 # starlette stays optional at import time; fall back to a generic sentinel.
@@ -211,6 +212,7 @@ class WSTransport:
         self._pending_tokens: list[str] = []
         self._token_flush_handle: asyncio.TimerHandle | None = None
         self._token_flush_armed = False
+        self._last_token_flush = float("-inf")
         # Socket writes need an async boundary: several batches can queue on the loop during a stall.
         self._send_lock = asyncio.Lock()
         self._abort_requested = False
@@ -238,7 +240,10 @@ class WSTransport:
                 self._pending_tokens.append(line)
                 if not self._token_flush_armed:
                     self._token_flush_armed = True
-                    self._loop.call_soon_threadsafe(self._arm_token_flush)
+                    # Leading edge: the first token after a quiet window (a turn's first token)
+                    # flushes on the next loop tick; only the tokens right behind it wait.
+                    quiet = time.monotonic() - self._last_token_flush >= _TOKEN_COALESCE_S
+                    self._loop.call_soon_threadsafe(self._arm_token_flush, 0.0 if quiet else _TOKEN_COALESCE_S)
             return not self._closed
         # Non-streaming frame: append behind any buffered tokens and flush the whole batch NOW so it
         # can never overtake them. The send is scheduled INSIDE the lock so wire order matches buffer
@@ -268,9 +273,9 @@ class WSTransport:
             _log.warning("ws write failed peer=%s error_type=%s error=%s", self._peer, type(exc).__name__, exc)
             return False
 
-    def _arm_token_flush(self) -> None:  # loop thread
+    def _arm_token_flush(self, delay: float) -> None:  # loop thread
         if not self._closed:
-            self._token_flush_handle = self._loop.call_later(_TOKEN_COALESCE_S, self._flush_tokens)
+            self._token_flush_handle = self._loop.call_later(delay, self._flush_tokens)
 
     def _flush_tokens(self) -> None:
         """Timer callback (loop thread): send buffered tokens as one batch, scheduled under the lock so
@@ -278,6 +283,7 @@ class WSTransport:
         with self._token_lock:
             self._token_flush_handle = None
             self._token_flush_armed = False
+            self._last_token_flush = time.monotonic()
             batch, self._pending_tokens = self._pending_tokens, []
             if batch and not self._closed:
                 self._loop.create_task(self._safe_send_many(batch))

@@ -315,3 +315,10 @@ def test_a_home_run_elsewhere_has_its_file_left_unread_by_the_cache(home, monkey
     current_profile_secret_snapshot()
 
     assert home / ".env" not in opened
+
+
+def test_a_source_fills_a_credential_the_load_cleans_to_empty(home, monkeypatch):
+    (home / ".env").write_text("X_API_KEY=\u200b\n", encoding="utf-8")
+    _sources(monkeypatch, home, {"X_API_KEY": "vault"}, override=False)
+
+    assert build_profile_secret_snapshot(home, process_home=False).values["X_API_KEY"] == "vault"

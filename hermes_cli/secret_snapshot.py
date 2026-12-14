@@ -101,13 +101,14 @@ def _walk(home: Path, layers: Mapping[Layer, Mapping[str, str]], *, process_home
             provenance[name] = layer
     _expand_winning_templates(home, values, provenance, managed_applied=layers[Layer.MANAGED_DOTENV].keys(),
                               process_home=process_home, template_env=template_env)
-    # A source fills a name the .env leaves empty as well as one it lacks: the load treats both as unset.
-    for name, value in layers[Layer.SOURCE_FILL].items():
-        if provenance.get(name) is Layer.PROFILE_DOTENV and values[name] == "":
-            values[name], provenance[name] = value, Layer.SOURCE_FILL
     from hermes_cli.env_loader import cleaned_credential  # as the load leaves os.environ: no copy-paste non-ASCII
 
     values = {name: cleaned_credential(name, value) for name, value in values.items()}
+    # A source fills a name the .env leaves empty as well as one it lacks: the load treats both as unset, after
+    # it cleans the value.
+    for name, value in layers[Layer.SOURCE_FILL].items():
+        if provenance.get(name) is Layer.PROFILE_DOTENV and values[name] == "":
+            values[name], provenance[name] = cleaned_credential(name, value), Layer.SOURCE_FILL
     return ProfileSecretSnapshot(home, values, provenance)
 
 

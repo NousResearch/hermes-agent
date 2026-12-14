@@ -114,6 +114,18 @@ def test_delete_inside_the_window_names_the_deleted_row_not_the_backfill(large):
     assert victim not in payload.get("session_ids", [])
 
 
+def test_leaving_overflow_at_the_threshold_forces_a_full_refresh(tmp_path):
+    profile = _Profile(tmp_path, MAX_TRACKED_ROWS + 1)
+    profile.write("DELETE FROM sessions WHERE id = 's0'")  # the one row outside the window
+    assert profile.notice() == {"profile": "default", "seq": 1, "full_refresh": True, "tree_changed": True}
+    # Mixed: entering overflow again while a tracked row is deleted.
+    profile.write(
+        "INSERT INTO sessions(id, source, started_at) VALUES ('a', 'cli', 1), ('b', 'cli', 2)",
+        "DELETE FROM sessions WHERE id = 's5'",
+    )
+    assert profile.notice() == {"profile": "default", "seq": 2, "full_refresh": True, "tree_changed": True}
+
+
 def test_journal_gap_falls_back_to_full_refresh(large):
     large.write("UPDATE sessions SET title = 'renamed' WHERE id = 's1'", _hot(large, 0))
     large.write("DELETE FROM sessions_change_journal")  # e.g. pruned past, or an older build's trigger

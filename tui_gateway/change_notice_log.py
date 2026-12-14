@@ -335,6 +335,8 @@ def diff_profile_sessions(
         or window is None
         or window.left is None
         or (window.truncated and window.touched is None)
+        or before is None
+        or window.truncated != before.truncated  # crossing the window size: the old baseline cannot vouch for it
     ):
         return {**full_refresh, "seq": log.next_sessions_seq(profile)}
 

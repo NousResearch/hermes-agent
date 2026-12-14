@@ -346,12 +346,27 @@ def _check_readable(p: Path) -> None:
         pass
 
 
+def frame_sampling_runs(
+    ffmpeg: str, src: Path, out_dir: Path, duration: Optional[float], *, max_frames: int, max_fps: float,
+    fallback_frames: int,
+) -> tuple[float, list[list[str]]]:
+    """``(fps, argvs)`` to sample a video's frames as ``out_dir/frame_NNNN.jpg`` (≤ 768 px, JPEG q4):
+    uniformly, ≤ *max_frames* at ≤ *max_fps*; then, for a clip shorter than one sample, up to
+    *fallback_frames* frames unsampled. Callers run the argvs in order with their own runner (sync
+    here, cancellable async in ``video_analyze``) and stop at the first that wrote frames."""
+    fps = max_fps if not duration else max(min(max_fps, max_frames / duration), 1e-6)
+    head = [ffmpeg, "-v", "error", "-y", "-i", str(src), "-vf"]
+    tail = ["-q:v", "4", str(out_dir / "frame_%04d.jpg")]
+    return fps, [[*head, f"fps={fps:.6g},{_SCALE_FILTER}", "-frames:v", str(max_frames), *tail],
+                 [*head, _SCALE_FILTER, "-frames:v", str(fallback_frames), *tail]]
+
+
 def _extract_frames(ffmpeg: str, src: Path, out_dir: Path, duration: Optional[float]) -> tuple[list[dict[str, Any]], float]:
-    fps = _MAX_FPS if not duration else min(_MAX_FPS, _MAX_FRAMES / duration)
-    pattern = str(out_dir / "frame_%04d.jpg")
-    for vf in (f"fps={fps:.6g},{_SCALE_FILTER}", _SCALE_FILTER):  # sub-frame clips: take the first frame
+    fps, runs = frame_sampling_runs(ffmpeg, src, out_dir, duration, max_frames=_MAX_FRAMES, max_fps=_MAX_FPS,
+                                    fallback_frames=_MAX_FRAMES)
+    for argv in runs:
         try:
-            _run([ffmpeg, "-v", "error", "-y", "-i", str(src), "-vf", vf, "-frames:v", str(_MAX_FRAMES), "-q:v", "4", pattern])
+            _run(argv)
         except subprocess.TimeoutExpired as exc:
             raise MediaUnavailable("frame extraction timed out") from exc
         frames = sorted(out_dir.glob("frame_*.jpg"))
@@ -564,6 +579,7 @@ __all__ = [
     "audio_payload_digest",
     "build_native_media_parts",
     "decide_media_input_mode",
+    "frame_sampling_runs",
     "known_audio_part_seconds",
     "lookup_supports_audio",
     "media_duration_label",

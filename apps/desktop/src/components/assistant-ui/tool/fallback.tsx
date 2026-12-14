@@ -376,6 +376,19 @@ function ToolTitle({
   )
 }
 
+/** Where a failed app call stopped ("Not sent", "Outcome unknown"), beside the row's title once it settles. */
+function ToolOutcomeLabel({ isPending, label }: { isPending: boolean; label?: string }) {
+  if (isPending || !label) {
+    return null
+  }
+
+  return (
+    <span className={SCAFFOLD_META_CLASS} data-slot="tool-outcome">
+      {label}
+    </span>
+  )
+}
+
 interface ToolEntryProps {
   part: ToolPart
 }
@@ -786,11 +799,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               title={view.title}
               titleAction={view.titleAction}
             />
-            {!isPending && view.outcomeLabel && (
-              <span className={SCAFFOLD_META_CLASS} data-slot="tool-outcome">
-                {view.outcomeLabel}
-              </span>
-            )}
+            <ToolOutcomeLabel isPending={isPending} label={view.outcomeLabel} />
             {!isPending && view.countLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">{view.countLabel}</span>}
             {/* Diff line counts keep the diff palette; they are not success / danger statuses. */}
             {showDiffStats && diffStats && (

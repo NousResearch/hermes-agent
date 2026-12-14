@@ -118,6 +118,33 @@ def test_ambiguous_cohorts_and_malformed_sources_are_refused(tmp_path):
         assert out.returncode == 2 and message in out.stderr, (message, out.stderr)
 
 
+def test_blank_values_and_padded_or_hostless_urls_never_complete_a_row(tmp_path):
+    cohort = {**COHORT, "required_fields": ["pricing", "ga"], "entities": [
+        {"id": "blank", "name": "Blank"}, {"id": "empty", "name": "Empty"},
+        {"id": "padded", "name": "Padded"}, {"id": "zero", "name": "Zero"}]}
+    two = ["https://a.example/x", "https://b.example/y"]
+    rows = [
+        {"entity": "Blank", "maturity": "GA", "fields": {"pricing": "   ", "ga": True}, "sources": two},
+        {"entity": "Empty", "maturity": "GA", "fields": {"pricing": [], "ga": {}}, "sources": two},
+        {"entity": "Padded", "maturity": "GA", "fields": {"pricing": "$5", "ga": True},
+         "sources": ["https://a.example/x", " https://a.example/x \n"]},
+        # Zero and false are answers, not gaps.
+        {"entity": "Zero", "maturity": "GA", "fields": {"pricing": 0, "ga": False}, "sources": two},
+    ]
+    out = _run(tmp_path, rows, cohort=cohort)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.startswith("**1/4 entities complete** · 3 unresolved (2 missing-data, 1 below-evidence-floor)")
+    assert "| zero | Zero | ✅ complete |" in out.stdout
+    assert "| padded | Padded | ⚠️ below-evidence-floor | GA | 1 |" in out.stdout
+    retry = json.loads((tmp_path / "retry.json").read_text(encoding="utf-8"))
+    assert [(e["id"], e["missing"]) for e in retry["entities"]] == [
+        ("blank", ["pricing"]), ("empty", ["pricing", "ga"]), ("padded", [])]
+
+    hostless = [{**rows[3], "sources": ["https://a.example/x", "https://not a host"]}]
+    refused = _run(tmp_path, hostless, cohort=cohort)
+    assert refused.returncode == 2 and "'https://not a host' for 'Zero' is not an http(s) URL" in refused.stderr
+
+
 def test_a_label_naming_two_entities_is_refused(tmp_path):
     clash = {**COHORT, "entities": [*COHORT["entities"], {"id": "acme-eu", "name": "ACME Inc"}]}
     cohort = tmp_path / "cohort.json"

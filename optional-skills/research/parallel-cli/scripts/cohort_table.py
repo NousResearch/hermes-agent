@@ -153,23 +153,34 @@ def load_results(paths: list[Path]) -> list[dict]:
 
 
 def _sources(record: dict) -> list[str]:
-    """The record's source URLs; anything but a list of http(s) URLs is refused, not counted."""
+    """The record's trimmed source URLs; anything but a list of http(s) URLs with a host is refused, not counted."""
     sources = record.get("sources") or []
     if not isinstance(sources, list):
         raise CohortError(f"sources for {record.get('entity')!r} must be a list of URLs, got {type(sources).__name__}")
+    urls = []
     for url in sources:
-        parts = urlsplit(url) if isinstance(url, str) else None
-        if parts is None or parts.scheme not in ("http", "https") or not parts.netloc:
+        trimmed = url.strip() if isinstance(url, str) else ""
+        parts = urlsplit(trimmed)
+        # A space inside the host ("https://not a host") is a sentence, not a site.
+        if parts.scheme not in ("http", "https") or not parts.hostname or any(c.isspace() for c in parts.netloc):
             raise CohortError(f"source {url!r} for {record.get('entity')!r} is not an http(s) URL")
-    return sources
+        urls.append(trimmed)
+    return urls
+
+
+def _blank(value: object) -> bool:
+    """No answer: None, whitespace-only text or an empty container. Zero and False are answers."""
+    if isinstance(value, str):
+        return not value.strip()
+    return value is None or (isinstance(value, (list, tuple, dict, set)) and not value)
 
 
 def _merge_ok(row: Row, record: dict, cohort: Cohort) -> None:
     row.ok += 1
     for name, value in (record.get("fields") or {}).items():
-        if value in (None, ""):
+        if _blank(value):
             continue
-        value = str(value)
+        value = str(value).strip()
         previous = row.fields.setdefault(name, value)
         if not same_value(previous, value):
             row.conflicts.append(f"{name}: {previous!r} vs {value!r}")

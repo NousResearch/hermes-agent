@@ -860,6 +860,40 @@ def test_empty_migrate_from_source_and_zero_commit_date_are_rejected(
 
 
 
+@pytest.mark.platforms("linux", "macos")
+def test_automatic_switch_rechecks_compatibility_before_removing_launchers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from hermes_cli.bundle_migration.__main__ import main as module_main
+
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root, version="0.24.0")
+    shim = fake_home / ".local" / "bin" / "hermes"
+    shim.parent.mkdir(parents=True)
+    command = f'#!/bin/sh\nexec "{source_root}/.hermes/bin/hermes" "$@"\n'
+    shim.write_text(command, encoding="utf-8")
+    opts = ["--source-root", str(source_root), "--bundle-version", "0.25.0", "--json"]
+    assert module_main(["inspect", *opts]) == 0
+    inspection = json.loads(capsys.readouterr().out)
+    assert not inspection["downgrade_risk"]["schema_newer"]
+    assert str(shim) in inspection["cli_shims"]
+
+    # Another client updates the database while Desktop is preparing the payload.
+    db = sqlite3.connect(hermes_home / "state.db")
+    try:
+        db.executescript("CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (999);")
+    finally:
+        db.close()
+
+    args = ["migrate", *opts, "--yes", "--keep-checkout", "--force-stop"]
+    assert module_main([*args, "--require-compatible"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "refused" and "schema v999" in result["error"]
+    assert shim.read_text(encoding="utf-8") == command
+    assert source_root.is_dir()
+
+
 def test_module_cli_rejects_empty_source_root_without_deleting_default_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

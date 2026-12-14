@@ -8,7 +8,8 @@
  * Wire contract matches `hermes_cli/bundle_migration/models.py` (`SourceInstallInspection.to_dict()`
  * and `MigrationResult.to_dict()`).
  *
- * User data (~/.hermes/, %LOCALAPPDATA%\hermes\data, Electron userData) is NEVER deleted.
+ * Compatible installs switch automatically, keeping the checkout. A downgrade or interruption
+ * of active work requires explicit confirmation. User data is never deleted.
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -128,6 +129,7 @@ export type SourceMigrationGuardResult = {
   action: 'continue'
   reason:
     | 'cleaned-dangling'
+    | 'cli-provision-suppressed'
     | 'dismissed'
     | 'ephemeral-bundle-location'
     | 'error'
@@ -144,7 +146,7 @@ export type SourceMigrationGuardResult = {
     | 'user-declined'
   remembered?: boolean
   error?: string
-  /** Set only when THIS launch completed an accepted migration of this source checkout. */
+  /** Set only when THIS launch completed migration of this source checkout. */
   sourceRoot?: string
 }
 
@@ -156,7 +158,6 @@ export interface SourceMigrationGuardDeps {
   userDataDir: string
   hermesHome: string
   payloadRoot: string | null
-  platform?: NodeJS.Platform
   env?: NodeJS.ProcessEnv
   argv?: readonly string[]
   bundleVersion?: string | null
@@ -165,10 +166,7 @@ export interface SourceMigrationGuardDeps {
   runningAppPath?: string | null
   /** On macOS, false while running from a DMG / App Translocation so we defer migration until moved. */
   canProvisionCliLinks?: () => boolean
-  /**
-   * False when this launch must not change CLI launchers (e.g. a Linux downgrade where the user chose
-   * to keep links unchanged): the accepted-migration launcher repair then never runs.
-   */
+  /** Both migration and repair must defer when this launch must leave CLI links unchanged. */
   canRepairLaunchers?: () => boolean
   /** True when a repaired launcher path now starts a working (executable) command. */
   launcherWorks?: (launcher: string) => boolean
@@ -189,6 +187,7 @@ export interface SourceMigrationGuardDeps {
     bundleCommit: string | null
     bundleCommitDate: number | null
     forceStop: boolean
+    allowDowngrade?: boolean
     /** Limited follow-up: only re-inspect and replace confirmed stale/dangling source launchers. */
     repairDanglingShims?: boolean
   }) => Promise<SourceMigrationExecutionResult>
@@ -279,82 +278,18 @@ export function writeSourceMigrationPreference(userDataDir: string, preference: 
   }
 }
 
-function buildHandoffParts(report: SourceInspectionReport): string[] {
-  const parts: string[] = []
-
-  if (report.running_gateway_pids.length > 0) {
-    parts.push('stops the current gateway')
-  }
-
-  if (report.services.length > 0) {
-    parts.push('replaces Hermes background services')
-  }
-
-  if (report.cli_shims.length || report.dangling_shims.length) {
-    parts.push('updates Hermes terminal commands')
-  }
-
-  if (report.gui_leftovers.length > 0) {
-    parts.push('removes old desktop app files')
-  }
-
-  return parts
+function hasDowngradeRisk(report: SourceInspectionReport): boolean {
+  return report.downgrade_risk.newer_than_bundle || report.downgrade_risk.schema_newer
 }
 
-function buildMigrationDetailLines(
-  report: SourceInspectionReport,
-  hasDowngradeRisk: boolean,
-  platform: NodeJS.Platform
-): string[] {
-  const lines: string[] = []
-
-  if (hasDowngradeRisk) {
-    const warning = report.downgrade_risk.warning || 'This app may be too old to read your existing Hermes data.'
-    lines.push(`Warning: ${warning}`)
-  } else {
-    lines.push('You’ll keep your chats, settings, API keys, skills, and memories.')
-  }
-
-  if (!report.source_root) {
-    lines.push('We found parts of a previous Hermes installation.')
-  }
-
-  const handoffParts = buildHandoffParts(report)
-
-  if (handoffParts.length > 0) {
-    lines.push(`Switching ${new Intl.ListFormat('en').format(handoffParts)}.`)
-  }
-
-  if (platform === 'win32' && report.source_root) {
-    lines.push(
-      'Switching removes the installer’s Start Menu shortcut and updates its Desktop shortcut to open this app. ' +
-        'This app has its own Start Menu entry. Other shortcuts stay unchanged.'
-    )
-  }
-
-  if (report.source_root) {
-    const version = report.git?.version ? ` ${report.git.version}` : ''
-    lines.push(`We’ll keep your Hermes${version} source folder:\n${report.source_root}`)
-  }
-
-  return lines
-}
-
-function buildMigrationPromptOptions(
-  appName: string,
-  report: SourceInspectionReport,
-  platform: NodeJS.Platform
-): MessageBoxOptions {
-  const hasDowngradeRisk = report.downgrade_risk.newer_than_bundle || report.downgrade_risk.schema_newer
-  const primaryLabel = report.source_root ? 'Switch now' : 'Clean up and switch'
-
+function downgradeWarning(appName: string, report: SourceInspectionReport): MessageBoxOptions {
   return {
-    type: hasDowngradeRisk ? 'warning' : 'question',
-    title: `Switch to ${appName}`,
-    message: `Switch to this app’s version of ${appName}?`,
-    detail: buildMigrationDetailLines(report, hasDowngradeRisk, platform).join('\n\n'),
-    buttons: [primaryLabel, 'Not now'],
-    defaultId: hasDowngradeRisk ? 1 : 0,
+    type: 'warning',
+    title: appName,
+    message: `This version of ${appName} may not be able to read your data`,
+    detail: report.downgrade_risk.warning || 'Use the latest version to avoid losing access to your chats.',
+    buttons: ['Switch anyway', 'Not now'],
+    defaultId: 1,
     cancelId: 1,
     checkboxLabel: "Don't ask again",
     checkboxChecked: false,
@@ -411,7 +346,6 @@ function isSourceMigrationDismissed(saved: SourceMigrationPreference | null, rep
  * Explicit declines, legacy dismissals, downgrade risk and live work are never overridden.
  */
 function acceptedMigrationRepairableLaunchers(
-  deps: SourceMigrationGuardDeps,
   saved: SourceMigrationPreference | null,
   report: SourceInspectionReport
 ): string[] {
@@ -422,10 +356,8 @@ function acceptedMigrationRepairableLaunchers(
   if (
     !accepted ||
     !sameScope ||
-    deps.canRepairLaunchers?.() === false ||
     !Array.isArray(report.repairable_shims) ||
-    report.downgrade_risk.newer_than_bundle ||
-    report.downgrade_risk.schema_newer ||
+    hasDowngradeRisk(report) ||
     report.live_work_units.length > 0
   ) {
     return []
@@ -542,7 +474,7 @@ function sameEvidence(a: readonly string[], b: readonly string[]): boolean {
 
 async function runMigrationWithLiveWorkPrompt(
   deps: SourceMigrationGuardDeps,
-  ctx: MigrationRunContext
+  ctx: MigrationRunContext & { allowDowngrade: boolean }
 ): Promise<{ cancelled: true } | { cancelled: false; result: SourceMigrationExecutionResult }> {
   const request = { ...ctx, hermesHome: deps.hermesHome }
   const execResult = await deps.migrateSource({ ...request, forceStop: false })
@@ -621,9 +553,11 @@ async function finalizeMigrationOutcome(
 
   savePreferenceBestEffort(deps.userDataDir, { dismissed: true, outcome, sourceRoot: report.source_root }, deps.log)
 
-  if (execResult.warnings.length > 0) {
-    const notes = execResult.warnings.join('\n')
+  // The CLI includes the compatibility warning already confirmed before switching.
+  const confirmed = hasDowngradeRisk(report) ? report.downgrade_risk.warning : null
+  const notes = execResult.warnings.filter(warning => warning !== confirmed).join('\n')
 
+  if (notes) {
     deps.log(`[migration] migration completed with warnings: ${notes}`)
     await deps.dialog.showMessageBox({
       type: 'info',
@@ -677,6 +611,10 @@ function precheckSourceMigration(deps: SourceMigrationGuardDeps): SourceMigratio
     return { action: 'continue', reason: 'ephemeral-bundle-location' }
   }
 
+  if (deps.canRepairLaunchers?.() === false) {
+    return { action: 'continue', reason: 'cli-provision-suppressed' }
+  }
+
   return null
 }
 
@@ -726,7 +664,7 @@ export async function guardSourceToBundleMigration(
     }
 
     const saved = readSourceMigrationPreference(deps.userDataDir)
-    const repairable = acceptedMigrationRepairableLaunchers(deps, saved, report)
+    const repairable = acceptedMigrationRepairableLaunchers(saved, report)
 
     if (saved && repairable.length > 0) {
       return await repairStaleSourceLaunchers(deps, saved, repairable, {
@@ -738,19 +676,23 @@ export async function guardSourceToBundleMigration(
     }
 
     if (isSourceMigrationDismissed(saved, report)) {
-      deps.log(`[migration] source migration prompt suppressed by saved preference (${saved?.outcome ?? 'dismissed'})`)
+      deps.log(`[migration] skipping source migration by saved preference (${saved?.outcome ?? 'dismissed'})`)
 
       return { action: 'continue', reason: 'dismissed' }
     }
 
-    const prompt = buildMigrationPromptOptions(deps.appName, report, deps.platform ?? process.platform)
-    const { response, checkboxChecked } = await deps.dialog.showMessageBox(prompt)
+    const risk = hasDowngradeRisk(report)
 
-    if (response !== 0) {
-      return recordDeclinedSourceMigration(deps, report, Boolean(checkboxChecked))
+    if (risk) {
+      const { response, checkboxChecked } = await deps.dialog.showMessageBox(downgradeWarning(deps.appName, report))
+
+      if (response !== 0) {
+        return recordDeclinedSourceMigration(deps, report, Boolean(checkboxChecked))
+      }
     }
 
     const outcome = await runMigrationWithLiveWorkPrompt(deps, {
+      allowDowngrade: risk,
       sourceRoot: report.source_root,
       runningAppPath,
       bundleVersion,

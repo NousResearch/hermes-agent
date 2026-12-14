@@ -18,7 +18,8 @@ mid-turn compression rotation) so an observer can correlate the two without a se
 
 Observer-only: return values are ignored and dispatch happens AFTER a successful send. Loop-side
 sites start a background task and the cron thread schedules onto the gateway loop. Awaitable
-callbacks on that loop are timeout-bounded; synchronous callbacks run inline and must stay brief
+callbacks on that loop are timeout-bounded when the configured timeout is positive; synchronous
+callbacks run inline and must stay brief
 (the timeout cannot preempt them). Without a running gateway loop, standalone cron dispatches
 synchronously and waits for dispatch to finish. Callback failures do not undo a successful send.
 Payload fields are plain strings/lists (no SDK objects, no adapter handles).

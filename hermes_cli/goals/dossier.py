@@ -454,11 +454,12 @@ def open_briefing(goal_id: str, preferred: Optional[str] = None) -> tuple[GoalRe
 def _stoppable(ref: GoalRef) -> None:
     """Work is stopped from a goal only when it was created for it and no other live goal links
     it, checked at the moment of the write."""
+    name = f"{KIND_NAMES[ref.kind]} {ref.label or ref.ref}"
     if not ref.owned:
-        raise PortfolioError(f"{ref.text} is only linked to {ref.goal_id}, not created for it; detach it instead.")
+        raise PortfolioError(f"The {name} is only linked to {ref.goal_id}, not created for it; detach it instead.")
     others = shared_with(ref)
     if others:
-        raise PortfolioError(f"{ref.text} is also linked by {', '.join(others)}; detach it instead.")
+        raise PortfolioError(f"The {name} is also linked by {', '.join(others)}; detach it instead.")
 
 
 def _pause(ref: GoalRef) -> str:

@@ -26,6 +26,22 @@ from gateway.config import (
 )
 
 
+@pytest.mark.parametrize("legacy_extra, yaml_extra", [(None, {}), ({}, None), ({}, {}), ("bad", [])])
+def test_platform_extra_does_not_discard_yaml_switches(tmp_path, monkeypatch, legacy_extra, yaml_extra):
+    import json
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "discord-token")
+    telegram = {"enabled": True, "token": "legacy", "extra": legacy_extra}
+    (tmp_path / "gateway.json").write_text(json.dumps({"platforms": {"telegram": telegram}}))
+    (tmp_path / "config.yaml").write_text(json.dumps({"platforms": {
+        "telegram": {"enabled": False, "extra": yaml_extra}, "discord": {"enabled": False},
+    }}))
+    bots = load_gateway_config().platforms
+    assert not bots[Platform.TELEGRAM].enabled
+    assert not bots[Platform.DISCORD].enabled
+
+
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
 def test_gateway_file_layers_preserve_unicode_and_fallback(tmp_path, monkeypatch, encoding):
     import json

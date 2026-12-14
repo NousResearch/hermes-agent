@@ -1084,6 +1084,26 @@ def test_transfer_legacy_bot_arrives_off(homes, monkeypatch, with_config):
     assert load_gateway_config().platforms[Platform.TELEGRAM].enabled
 
 
+@pytest.mark.parametrize("discord", [True, False])
+def test_legacy_null_extra_keeps_transferred_bots_off(homes, monkeypatch, discord):
+    from gateway.config import Platform, load_gateway_config
+    from hermes_cli.web_server_messaging import _write_platform_enabled
+
+    src, dst, tmp = homes
+    _write(src, "config.yaml", "display: {skin: ares}\n")
+    _write(src, ".env", "DISCORD_BOT_TOKEN=discord-token\n" if discord else "")
+    telegram = {"enabled": True, "token": "legacy", "extra": None}
+    _write(src, "gateway.json", json.dumps({"platforms": {"telegram": telegram}}))
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
+    if discord:
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "discord-token")
+        assert not load_gateway_config().platforms[Platform.DISCORD].enabled
+    assert not load_gateway_config().platforms[Platform.TELEGRAM].enabled
+    _write_platform_enabled("telegram", True)
+    bot = load_gateway_config().platforms[Platform.TELEGRAM]
+    assert bot.enabled and bot.token == "legacy"
+
+
 def test_transfer_profile_plugin_bot_arrives_off(homes, monkeypatch):
     from gateway.config import Platform, load_gateway_config
     from hermes_cli.profile_channels import platform_ids

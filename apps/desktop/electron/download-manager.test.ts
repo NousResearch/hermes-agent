@@ -598,4 +598,53 @@ describe('DownloadManager', () => {
     expect(manager.get(adopted.id)?.savePath).toBe(savePath)
     expect(manager.list().map(row => row.id)).toContain(adopted.id)
   })
+
+  test('track reports a live row the tray can render, and complete lands it', async () => {
+    const directory = await tmpDir()
+    const manager = new DownloadManager({ defaultDir: () => directory })
+    const savePath = path.join(directory, '安装包.exe')
+    const seen: Array<{ status: string; receivedBytes: number; totalBytes: number }> = []
+
+    manager.on('progress', progress =>
+      seen.push({ status: progress.status, receivedBytes: progress.receivedBytes, totalBytes: progress.totalBytes })
+    )
+
+    const tracked = manager.track({ filename: '安装包.exe', savePath, totalBytes: 1000, url: '/srv/out/installer.exe' })
+
+    expect(manager.get(tracked.id)?.status).toBe('downloading')
+
+    tracked.update(400, 1000)
+    // Throttled like any other row: the counter is live even when no frame was sent.
+    expect(manager.get(tracked.id)?.receivedBytes).toBe(400)
+    expect(manager.get(tracked.id)?.totalBytes).toBe(1000)
+
+    tracked.update(1000, 1000)
+    tracked.complete(1000)
+
+    const done = manager.get(tracked.id)
+    expect(done?.status).toBe('completed')
+    expect(done?.receivedBytes).toBe(1000)
+    expect(seen.at(-1)?.status).toBe('completed')
+
+    // No abort handle exists for a tracked stream: pause/cancel must not hang on a promise that never settles.
+    await expect(manager.pause(tracked.id)).resolves.toBeUndefined()
+    await expect(manager.cancel(tracked.id)).resolves.toBeUndefined()
+    expect(manager.get(tracked.id)?.status).toBe('completed')
+  })
+
+  test('track marks a failed save as failed with its message', async () => {
+    const directory = await tmpDir()
+    const manager = new DownloadManager({ defaultDir: () => directory })
+    const failures: string[] = []
+
+    manager.on('failed', progress => failures.push(progress.error || ''))
+
+    const tracked = manager.track({ savePath: path.join(directory, 'x.bin'), totalBytes: 10 })
+    tracked.update(3, 10)
+    tracked.fail('socket hang up')
+
+    expect(manager.get(tracked.id)?.status).toBe('failed')
+    expect(manager.get(tracked.id)?.error).toBe('socket hang up')
+    expect(failures).toEqual(['socket hang up'])
+  })
 })

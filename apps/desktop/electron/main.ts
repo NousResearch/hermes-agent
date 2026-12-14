@@ -7576,12 +7576,33 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
     payload.downloadPath
   )
 
+  // One tray row per save: this path streams its own bytes (token / session
+  // scope), so it reports progress into the manager instead of leaving the user
+  // watching a save dialog close and then nothing until the file lands.
+  let tracked: null | ReturnType<typeof downloadManager.track> = null
   const deps: GatewayFileSaveDeps = {
+    onSaveDone: info => {
+      tracked?.complete(info.totalBytes)
+      tracked = null
+    },
+    onSaveFailed: error => {
+      tracked?.fail(error instanceof Error ? error.message : String(error))
+      tracked = null
+    },
+    onSaveProgress: (receivedBytes, totalBytes) => tracked?.update(receivedBytes, totalBytes),
+    onSaveStart: info => {
+      tracked = downloadManager.track({
+        filename: info.filename,
+        savePath: info.savePath,
+        totalBytes: info.totalBytes,
+        url: filePath
+      })
+    },
     showSaveDialog: (options: GatewaySaveDialogOptions): Promise<GatewaySaveDialogResult> =>
       mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options)
   }
 
-  return saveGatewayDownload(requestPaths, ctx, {
+  const result = await saveGatewayDownload(requestPaths, ctx, {
     ...deps,
     download: async (requestPath: string, context: GatewayFileSaveContext): Promise<GatewayFileSaveResult> => {
       const url: string = joinBackendApiUrl(connection.baseUrl, requestPath)
@@ -7622,6 +7643,16 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
     },
     readDataUrl: (requestPath: string): Promise<string> => readGatewayFileDataUrl(connection, requestPath)
   })
+
+  // The data-URL fallback (no streaming endpoint) writes without a tracker;
+  // give that save its finished row too.
+  if (result.saved && result.path && !tracked) {
+    downloadManager.adoptCompleted({ filename: fallbackName, savePath: result.path, url: filePath })
+  }
+
+  tracked = null
+
+  return result
 }
 
 async function readGatewayFileDataUrl(connection: GatewayFileConnection, requestPath: string): Promise<string> {

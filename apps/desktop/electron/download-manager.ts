@@ -347,6 +347,96 @@ export class DownloadManager extends EventEmitter {
     return this.snapshot(task)
   }
 
+  /**
+   * Live row for a download this manager never fetches: the gateway save-dialog
+   * path streams its own bytes (token / session scope), so it reports progress
+   * here and the tray shows rate and a bar instead of a silent wait.
+   */
+  track(options: { filename?: string; savePath: string; totalBytes?: number; url?: string }): {
+    id: string
+    update: (receivedBytes: number, totalBytes?: number) => void
+    complete: (totalBytes?: number) => void
+    fail: (message: string) => void
+  } {
+    this.counter += 1
+    let settleFinished = () => undefined as void
+
+    const finished = new Promise<void>(resolve => {
+      settleFinished = resolve
+    })
+
+    const task: Task = {
+      controller: null,
+      error: undefined,
+      filename: options.filename || path.basename(options.savePath),
+      finished,
+      handle: null,
+      headers: {},
+      id: `dl-${Date.now().toString(36)}-${this.counter}`,
+      lastEmit: 0,
+      ranged: false,
+      receivedBytes: 0,
+      samples: [],
+      savePath: options.savePath,
+      segments: [],
+      settleFinished,
+      speedBps: 0,
+      status: 'downloading',
+      stopReason: null,
+      totalBytes: options.totalBytes ?? 0,
+      url: options.url || ''
+    }
+
+    this.tasks.set(task.id, task)
+    this.refreshRate(task)
+    this.emitProgress(task)
+
+    return {
+      id: task.id,
+      update: (receivedBytes: number, totalBytes?: number) => {
+        if (task.status !== 'downloading' && task.status !== 'queued') {
+          return
+        }
+
+        task.receivedBytes = Math.max(0, receivedBytes)
+
+        if (totalBytes && totalBytes > 0) {
+          task.totalBytes = totalBytes
+        }
+
+        this.maybeEmit(task)
+      },
+      complete: (totalBytes?: number) => {
+        if (task.status !== 'downloading' && task.status !== 'queued') {
+          return
+        }
+
+        if (totalBytes && totalBytes > 0) {
+          task.totalBytes = totalBytes
+        }
+
+        task.receivedBytes = task.totalBytes > 0 ? task.totalBytes : task.receivedBytes
+        task.status = 'completed'
+        task.speedBps = 0
+        settleFinished()
+        this.emitProgress(task)
+        this.emit('completed', this.snapshot(task))
+      },
+      fail: (message: string) => {
+        if (task.status !== 'downloading' && task.status !== 'queued') {
+          return
+        }
+
+        task.status = 'failed'
+        task.error = message
+        task.speedBps = 0
+        settleFinished()
+        this.emitProgress(task)
+        this.emit('failed', this.snapshot(task))
+      }
+    }
+  }
+
   async start(url: string, options: DownloadOptions = {}): Promise<DownloadProgress> {
     if (!/^https?:/i.test(url)) {
       throw new Error(`Unsupported download URL: ${url}`)
@@ -411,6 +501,12 @@ export class DownloadManager extends EventEmitter {
       return
     }
 
+    if (!task.controller) {
+      // A tracked row (gateway save dialog streams its own bytes): there is no
+      // abort handle here, and `finished` would never settle — pause is a no-op.
+      return
+    }
+
     task.stopReason = 'pause'
     // `pausing` is honest about what is happening: the abort is in flight and
     // the resume point has not been written yet.
@@ -458,6 +554,12 @@ export class DownloadManager extends EventEmitter {
     // `paused` stays cancelable — the download tray's cancel button is the
     // only way to discard a paused row, so it must still remove the file.
     if (!task || task.status === 'completed' || task.status === 'canceled') {
+      return
+    }
+
+    if (!task.controller) {
+      // Tracked row: this manager cannot stop the save-dialog stream, so a
+      // cancel would lie about a transfer that is still writing. No-op.
       return
     }
 

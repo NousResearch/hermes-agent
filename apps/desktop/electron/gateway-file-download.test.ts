@@ -169,6 +169,24 @@ test('pumpStreamToFile waits for the descriptor to close before renaming when th
   assert.equal(renamed[0][1], '/tmp/out.bin')
 })
 
+test('pumpStreamToFile reports bytes written, cumulatively, for the tray', async () => {
+  const res = new FakeResponse()
+  const ws = new FakeWriteStream()
+  const { deps } = recordingDeps(ws)
+  const seen: number[] = []
+
+  const promise = pumpStreamToFile(res as never, '/tmp/out.bin', { ...deps, onProgress: bytes => seen.push(bytes) })
+
+  res.emit('data', Buffer.from('abc'))
+  res.emit('data', Buffer.from('de'))
+  res.emit('end')
+
+  await promise
+
+  // Cumulative, chunk by chunk: the gateway save path is what feeds the live row.
+  assert.deepEqual(seen, [3, 5])
+})
+
 test('pumpStreamToFile applies backpressure: pauses on a full buffer and resumes on drain', async () => {
   const res = new FakeResponse()
   const ws = new FakeWriteStream([false]) // first write signals "buffer full"

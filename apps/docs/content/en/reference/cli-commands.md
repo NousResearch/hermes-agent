@@ -1927,6 +1927,7 @@ Subcommands:
 | `archive` | Bulk-archive (soft-hide, no deletion) sessions matching the same filters as `prune`. Requires at least one filter. |
 | `stats` | Show session-store statistics. |
 | `rename <session-id> <title>` | Set or change a session title. |
+| `file preview <plan.json>` / `file apply <id>` / `file undo <id>` | Rename chats, move them into projects and archive them from one plan: `preview` is read-only and prints the diff under a plan id, `apply` makes exactly that diff (a chat changed since the preview is skipped, never overwritten), `undo` puts it back except where a chat changed after filing. An agent running `apply`/`undo` asks for your approval. See [Sessions → File Chats from One Reviewed Plan](../user-guide/sessions.mdx#file-chats-from-one-reviewed-plan). |
 | `optimize` | Reclaim disk space: merge FTS5 index segments + VACUUM. Non-destructive — no session data changes. |
 | `optimize-storage` | Migrate the full-text search index to the compact v23 external-content layout; on large databases this reclaims a large fraction of `state.db`. |
 | `repair` | Repair a malformed `state.db` schema (e.g. `table messages_fts already exists`) so hidden sessions reappear; a backup is made first. |

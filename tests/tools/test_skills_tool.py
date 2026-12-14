@@ -244,6 +244,16 @@ class TestFindAllSkills:
         assert [s["category"] for s in skills if s["name"] == "axolotl"] == ["mlops"]
 
 
+    def test_frontmatter_longer_than_4000_chars_is_indexed(self, tmp_path):
+        history = "# " + ("historical change " * 300) + "\n"
+        _make_skill(tmp_path, "long-frontmatter", frontmatter_extra=history)
+
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            skills = {s["name"]: s for s in find_all_skills()}
+
+        assert skills["long-frontmatter"]["description"] == "Description for long-frontmatter."
+
+
     def test_description_falls_back_to_body_and_is_truncated(self, tmp_path):
         no_desc = tmp_path / "no-desc"
         no_desc.mkdir()

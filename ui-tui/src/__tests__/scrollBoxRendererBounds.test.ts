@@ -5,7 +5,9 @@ import React, { useLayoutEffect, useRef } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import SourceBox from '../../packages/hermes-ink/src/ink/components/Box.js'
-import SourceScrollBox, { type ScrollBoxHandle as SourceScrollBoxHandle } from '../../packages/hermes-ink/src/ink/components/ScrollBox.js'
+import SourceScrollBox, {
+  type ScrollBoxHandle as SourceScrollBoxHandle
+} from '../../packages/hermes-ink/src/ink/components/ScrollBox.js'
 import SourceText from '../../packages/hermes-ink/src/ink/components/Text.js'
 import type { DOMElement } from '../../packages/hermes-ink/src/ink/dom.js'
 import Output from '../../packages/hermes-ink/src/ink/output.js'
@@ -350,7 +352,10 @@ describe('ScrollBox renderer bounds', () => {
 
       return originalRepeat.call(this, count)
     })
-    vi.spyOn(Output.prototype, 'write').mockImplementation(function (this: Output, ...args: Parameters<Output['write']>) {
+    vi.spyOn(Output.prototype, 'write').mockImplementation(function (
+      this: Output,
+      ...args: Parameters<Output['write']>
+    ) {
       largestWriteInput = Math.max(largestWriteInput, args[2].length)
 
       if (args[2].length > 10_000) {
@@ -387,7 +392,8 @@ describe('ScrollBox renderer bounds', () => {
       expect(nestedTextWrapper?.yogaNode).toBeDefined()
 
       const nestedText = nestedTextWrapper!.childNodes.find(child => child.nodeName === 'ink-text') as
-        DOMElement | undefined
+        | DOMElement
+        | undefined
 
       const nestedTextChild = nestedText?.childNodes[0]
 

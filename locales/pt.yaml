@@ -217,6 +217,9 @@ gateway:
     invalid: "Objetivo inválido: {error}"
     set: "⊙ Objetivo definido (orçamento de {budget} turnos): {goal}\nVou continuar a trabalhar até o objetivo estar concluído, pausares/limpares ou o orçamento esgotar.\nControlos: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add exige um administrador do gateway configurado explicitamente (allow_admin_from para DMs, group_allow_admin_from para grupos)."
+    plan_linked: "📋 Arquivo de plano vinculado: {path} (revisão {revision}). Cada verificação de progresso o relê e o arquivo prevalece sobre o que foi lembrado; se ele sumir, o objetivo pausa e pergunta a você em vez de adivinhar."
+    plan_cleared: "✓ Arquivo de plano desvinculado."
+    plan_none: "Nenhum arquivo de plano vinculado."
   help:
     header: "📖 **Comandos do Hermes**\n"
     skill_header: "\n⚡ **Comandos de skill** ({count} ativos):"

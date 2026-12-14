@@ -217,6 +217,9 @@ gateway:
     invalid: "Sprioc neamhbhailí: {error}"
     set: "⊙ Sprioc socraithe (buiséad {budget} seal): {goal}\nLeanfaidh mé ag obair go dtí go bhfuil an sprioc críochnaithe, go gcuirfidh tú ar sos / go nglanfaidh tú í, nó go n-úsáidfear an buiséad.\nSmacht: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ Teastaíonn riarthóir gateway atá cumraithe go sainráite le /goal gate add (allow_admin_from do DMs, group_allow_admin_from do ghrúpaí)."
+    plan_linked: "📋 Comhad pleana nasctha: {path} (leagan {revision}). Léitear arís é ag gach seiceáil dul chun cinn agus is ag an gcomhad atá an t-údarás thar aon rud a cuimhníodh; má imíonn sé, cuirtear an sprioc ar sos agus fiafraítear díot in áit buille faoi thuairim."
+    plan_cleared: "✓ Comhad pleana dínasctha."
+    plan_none: "Níl aon chomhad pleana nasctha."
   help:
     header: "📖 **Orduithe Hermes**\n"
     skill_header: "\n⚡ **Orduithe Scileanna** ({count} gníomhach):"

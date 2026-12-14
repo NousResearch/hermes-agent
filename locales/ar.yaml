@@ -217,6 +217,9 @@ gateway:
     invalid: "هدف غير صالح: {error}"
     set: "⊙ حُدِّد الهدف (ميزانية {budget} دور): {goal}\nسأواصل العمل حتى يكتمل الهدف، أو توقفه/تمسحه، أو تنفد الميزانية.\nالتحكم: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ يتطلّب /goal gate add مشرف بوّابة مضبوطًا صراحةً (allow_admin_from للرسائل الخاصة، group_allow_admin_from للمجموعات)."
+    plan_linked: "📋 تم ربط ملف الخطة: {path} (المراجعة {revision}). كل فحص للتقدم يعيد قراءته، والملف هو المرجع على أي شيء محفوظ في الذاكرة؛ وإذا اختفى يتوقف الهدف مؤقتًا ويسألك بدلًا من التخمين."
+    plan_cleared: "✓ تم إلغاء ربط ملف الخطة."
+    plan_none: "لا يوجد ملف خطة مرتبط."
   help:
     header: "📖 **أوامر Hermes**\n"
     skill_header: "\n⚡ **أوامر المهارات** ({count} نشطة):"

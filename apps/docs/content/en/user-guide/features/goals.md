@@ -72,6 +72,8 @@ What you'll see:
 | `/goal gate` or `/goal gate list` | List the goal's gates and their pass/fail state. |
 | `/goal gate remove <N>` | Remove the Nth gate (1-based). |
 | `/goal gate clear` | Remove all gates. |
+| `/goal planfile <path>` | Link a file as the goal's **authoritative plan**. See [Linking an authoritative plan](#linking-an-authoritative-plan). |
+| `/goal planfile` / `/goal planfile clear` | Show the linked plan and its current revision / unlink it. |
 
 The classic CLI, TUI, Desktop, dashboard chat, and messaging gateway use one shared `/goal` command handler. This includes draft/show, inline contracts, wait/unwait, quality gates, and the clear/stop/done aliases. Desktop goal controls use the same handler, too. ACP does not currently advertise or implement `/goal`.
 
@@ -176,6 +178,21 @@ At each turn boundary the gate first re-hashes its frozen paths. If any byte cha
 - Freezing is opt-in per gate. A goal that legitimately adds tests should freeze only the files that must not change.
 - To change a frozen file on purpose, `/goal gate remove` the gate and add it again. This takes a new snapshot.
 - `/goal gate list` shows each gate's frozen paths. Freezes persist with the gate across `/resume` and context compression.
+
+## Linking an authoritative plan
+
+A precise plan (a training schedule, a release checklist, a study timetable) belongs in a file, not in what the agent remembers from earlier in the chat. Link it to the goal:
+
+```
+/goal Run the half marathon in March
+/goal planfile training-plan.md
+```
+
+A relative path resolves in the session's workspace, as gates do. The file must exist when you link it. Hermes stores only its path and a content revision, never its text.
+
+From then on, every continuation prompt names the file and its current revision, says when it changed since the last check (`It changed since the last check (was 3f2a…)`), and tells the agent to re-read it before advising on progress. Where the file disagrees with anything remembered, the file wins, and the agent says which points came from the file and which are remembered preferences. Edit the plan mid-goal (move Tuesday's run, say) and the next check names the new revision. The revision travels in a new user turn, so the cached conversation prefix is never touched.
+
+If the file goes missing or unreadable, the goal pauses with `the linked plan … is unavailable` instead of rebuilding it from memory. Restore the file or link another with `/goal planfile <path>`, then `/goal resume`. A resume while the file is still gone tells the agent to ask you for it. `/goal planfile` shows the linked path and its current revision, and `/goal planfile clear` unlinks it. The link persists with the goal across `/resume` and context compression.
 
 ## Parking on a background process: automatic, with a manual override
 

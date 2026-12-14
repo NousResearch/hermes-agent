@@ -243,6 +243,9 @@ gateway:
     invalid: "Objectif invalide : {error}"
     set: "⊙ Objectif défini (budget de {budget} tours) : {goal}\nJe continuerai jusqu'à ce que l'objectif soit terminé, que vous le mettiez en pause/effaciez, ou que le budget soit épuisé.\nContrôles : /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add nécessite un admin du gateway explicitement configuré (allow_admin_from pour les messages privés, group_allow_admin_from pour les groupes)."
+    plan_linked: "📋 Fichier de plan lié : {path} (révision {revision}). Chaque point d'avancement le relit et le fichier prime sur tout souvenir ; s'il disparaît, l'objectif se met en pause et vous demande au lieu de deviner."
+    plan_cleared: "✓ Fichier de plan délié."
+    plan_none: "Aucun fichier de plan lié."
   help:
     header: "📖 **Commandes Hermes**\n"
     skill_header: "\n⚡ **Commandes de skill** ({count} actives) :"

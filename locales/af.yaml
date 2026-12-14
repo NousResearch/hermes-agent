@@ -217,6 +217,9 @@ gateway:
     invalid: "Ongeldige doelwit: {error}"
     set: "⊙ Doelwit gestel ({budget}-beurt-begroting): {goal}\nEk sal aanhou werk totdat die doelwit klaar is, jy dit pouseer/verwyder, of die begroting opgebruik is.\nBeheer: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add vereis 'n uitdruklik opgestelde gateway-administrateur (allow_admin_from vir privaatgesprekke, group_allow_admin_from vir groepe)."
+    plan_linked: "📋 Planlêer gekoppel: {path} (hersiening {revision}). Elke vorderingskontrole lees dit weer en die lêer weeg swaarder as enigiets wat onthou is; as dit verdwyn, pouseer die doel en vra jou eerder as om te raai."
+    plan_cleared: "✓ Planlêer ontkoppel."
+    plan_none: "Geen planlêer gekoppel nie."
   help:
     header: "📖 **Hermes-opdragte**\n"
     skill_header: "\n⚡ **Vaardigheidsopdragte** ({count} aktief):"

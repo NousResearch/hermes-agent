@@ -217,6 +217,9 @@ gateway:
     invalid: "無効な目標: {error}"
     set: "⊙ 目標を設定しました ({budget} ターンの予算): {goal}\n目標が完了するか、一時停止/解除されるか、予算が尽きるまで作業を続けます。\nコントロール: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add には、明示的に設定されたゲートウェイ管理者が必要です (DM は allow_admin_from、グループは group_allow_admin_from)。"
+    plan_linked: "📋 計画ファイルをリンクしました: {path}（リビジョン {revision}）。進捗確認のたびに読み直し、記憶よりもファイルの内容を優先します。ファイルが見つからない場合は推測せず、目標を一時停止してあなたに確認します。"
+    plan_cleared: "✓ 計画ファイルのリンクを解除しました。"
+    plan_none: "リンクされた計画ファイルはありません。"
   help:
     header: "📖 **Hermes コマンド**\n"
     skill_header: "\n⚡ **スキルコマンド** ({count} 件アクティブ):"

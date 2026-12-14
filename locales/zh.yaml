@@ -217,6 +217,9 @@ gateway:
     invalid: "无效目标：{error}"
     set: "⊙ 目标已设置（{budget} 轮预算）：{goal}\n我将持续工作直到目标完成、你暂停/清除它，或预算耗尽。\n控制命令：/goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add 需要显式配置的网关管理员（私聊用 allow_admin_from，群组用 group_allow_admin_from）。"
+    plan_linked: "📋 已关联计划文件：{path}（修订 {revision}）。每次检查进度都会重新读取它，文件内容优先于任何记忆；如果文件丢失，目标会暂停并询问你，而不是猜测。"
+    plan_cleared: "✓ 已取消关联计划文件。"
+    plan_none: "未关联计划文件。"
   help:
     header: "📖 **Hermes 命令**\n"
     skill_header: "\n⚡ **技能命令**（{count} 个活跃）："

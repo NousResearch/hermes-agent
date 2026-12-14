@@ -220,6 +220,9 @@ gateway:
     invalid: "Invalid goal: {error}"
     set: "⊙ Goal set ({budget}-turn budget): {goal}\nI'll keep working until the goal is done, you pause/clear it, or the budget is exhausted.\nControls: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add requires an explicitly configured gateway admin (allow_admin_from for DMs, group_allow_admin_from for groups)."
+    plan_linked: "📋 Plan file linked: {path} (revision {revision}). Every progress check re-reads it and the file wins over anything remembered; if it goes missing the goal pauses and asks you instead of guessing."
+    plan_cleared: "✓ Plan file unlinked."
+    plan_none: "No plan file linked."
   help:
     header: "📖 **Hermes Commands**\n"
     skill_header: "\n⚡ **Skill Commands** ({count} active):"

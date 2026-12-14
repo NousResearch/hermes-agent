@@ -217,6 +217,9 @@ gateway:
     invalid: "Ungültiges Ziel: {error}"
     set: "⊙ Ziel gesetzt ({budget}-Zug-Budget): {goal}\nIch arbeite weiter, bis das Ziel erreicht ist, Sie es pausieren/löschen oder das Budget aufgebraucht ist.\nSteuerung: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add erfordert einen explizit konfigurierten Gateway-Admin (allow_admin_from für Direktnachrichten, group_allow_admin_from für Gruppen)."
+    plan_linked: "📋 Plandatei verknüpft: {path} (Revision {revision}). Jede Fortschrittsprüfung liest sie neu, und die Datei hat Vorrang vor allem Erinnerten; fehlt sie, pausiert das Ziel und fragt dich, statt zu raten."
+    plan_cleared: "✓ Plandatei entfernt."
+    plan_none: "Keine Plandatei verknüpft."
   help:
     header: "📖 **Hermes-Befehle**\n"
     skill_header: "\n⚡ **Skill-Befehle** ({count} aktiv):"

@@ -96,7 +96,7 @@ SOURCE_CONFIG = "voice.gpt_live.api_key"
 SOURCE_API_KEY = "OpenAI API key"
 SOURCE_CHATGPT = "ChatGPT subscription"
 SOURCE_NOUS = "Nous subscription"
-# The Nous tool gateway route for GPT-Live (``openai-live-gateway.<TOOL_GATEWAY_DOMAIN>``).
+# The Nous tool gateway route for GPT-Live (``tool-gateway.<TOOL_GATEWAY_DOMAIN>/api/passthrough/openai-live``).
 NOUS_GATEWAY_VENDOR = "openai-live"
 NO_CREDENTIAL_REASON = ("Sign in to a paid Nous account (hermes auth add nous), sign in with ChatGPT, "
                         "or add an OpenAI API key (hermes auth add openai-codex, OPENAI_API_KEY or "
@@ -173,11 +173,12 @@ def _nous_login(read_only: bool) -> _NousLogin:
         if read_only:
             account = nous_account.local_nous_portal_account_info()
             refresh = account is None and nous_account.nous_login_refreshable()
-            origin = managed_tool_gateway.build_vendor_gateway_url(NOUS_GATEWAY_VENDOR)
+            origin = managed_tool_gateway.build_vendor_passthrough_url(NOUS_GATEWAY_VENDOR)
             token = managed_tool_gateway.peek_nous_access_token()
         else:
             account = nous_account.get_nous_portal_account_info()
-            gateway = managed_tool_gateway.resolve_managed_tool_gateway(NOUS_GATEWAY_VENDOR)
+            gateway = managed_tool_gateway.resolve_managed_tool_gateway(
+                NOUS_GATEWAY_VENDOR, gateway_builder=managed_tool_gateway.build_vendor_passthrough_url)
             origin, token = (gateway.gateway_origin, gateway.nous_user_token) if gateway else ("", None)
     except (ValueError, OSError) as exc:  # a bad TOOL_GATEWAY_SCHEME or an unreadable auth store: no Nous credits
         logger.warning("GPT-Live: Nous credits are unavailable (%s)", exc)

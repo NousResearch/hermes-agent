@@ -149,6 +149,15 @@ def build_vendor_gateway_url(vendor: str) -> str:
     return f"{get_tool_gateway_scheme()}://{vendor}-gateway.{shared_domain}"
 
 
+def build_vendor_passthrough_url(vendor: str) -> str:
+    """The vendor's route on the tool gateway host itself (``tool-gateway.<domain>/api/passthrough/<vendor>``),
+    for vendors the portal serves as a path rather than a ``<vendor>-gateway`` host. The same
+    ``<VENDOR>_GATEWAY_URL`` override wins."""
+    if explicit_vendor_url := os.getenv(f"{vendor.upper().replace('-', '_')}_GATEWAY_URL", "").strip().rstrip("/"):
+        return explicit_vendor_url
+    return f"{build_vendor_gateway_url('tool')}/api/passthrough/{vendor}"
+
+
 def _vendor_gateway(vendor: str, gateway_builder, token_reader) -> Optional[ManagedToolGatewayConfig]:
     gateway_origin = (gateway_builder or build_vendor_gateway_url)(vendor)
     nous_user_token = (token_reader or read_nous_access_token)()

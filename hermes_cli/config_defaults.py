@@ -259,6 +259,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # provider or get a last-chance text fallback); "text" = always pre-analyze with
         # vision_analyze and prepend the description. vision_analyze stays a tool regardless.
         "image_input_mode": "auto",
+        # Same choice for audio files and videos (agent/media_input.py). "auto" = native when the
+        # model takes audio (supports_audio, models.dev, Nous Portal catalog) / images (video frames);
+        # "text" = a path note the agent hands to a tool. Voice notes keep going through STT.
+        "audio_input_mode": "auto",
+        "video_input_mode": "auto",
         "disabled_toolsets": [],
         # Model name (any reasonable spelling) -> effort level; overrides agent.reasoning_effort
         # when the current model matches. Edit in config.yaml (no CLI support: dots in keys).

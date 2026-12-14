@@ -2,10 +2,13 @@
 """Spend-free OpenAI-compatible model for rig homes: every chat completion answers "done".
 
 Usage: fake_provider.py <port> <requests.jsonl>. Streams when asked to; logs each request's
-path, message count and last role so a scenario can assert a turn reached the model.
+path, message count and last role so a scenario can assert a turn reached the model. A user message
+ending in ``[cache:<read>/<write>]`` makes that turn's usage report those prompt-cache reads and writes
+(the OpenAI ``prompt_tokens_details`` shape), so a scenario can script hits and misses.
 """
 
 import json
+import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +16,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT = int(sys.argv[1])
 LOG = sys.argv[2]
 MODEL = "fake-model"
+CACHE_MARK = re.compile(r"\[cache:(\d+)/(\d+)\]")
+
+
+def _usage(msgs: list) -> dict:
+    """10 prompt tokens, or the cache reads/writes the last user message scripts."""
+    content = next((m.get("content") for m in reversed(msgs) if m.get("role") == "user"), "")
+    text = content if isinstance(content, str) else json.dumps(content)
+    mark = CACHE_MARK.search(text or "")
+    if mark is None:
+        return {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
+    read, write = int(mark.group(1)), int(mark.group(2))
+    prompt = read + write + 10
+    return {"prompt_tokens": prompt, "completion_tokens": 1, "total_tokens": prompt + 1,
+            "prompt_tokens_details": {"cached_tokens": read, "cache_write_tokens": write}}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -33,7 +50,7 @@ class Handler(BaseHTTPRequestHandler):
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(json.dumps({"t": time.time(), "path": self.path, "messages": len(msgs),
                                   "last_role": msgs[-1].get("role")}) + "\n")
-        usage = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
+        usage = _usage(msgs)
         if req.get("stream"):
             base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
             chunks = [dict(base, choices=[{"index": 0, "delta": {"role": "assistant", "content": "done"}, "finish_reason": None}]),

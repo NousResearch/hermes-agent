@@ -225,6 +225,9 @@ def test_unsafe_source_checkouts_refuse_deletion_but_allow_switch_over(
     assert switched.ok is True
     assert switched.status == "switched_only"
     assert switched.deleted_checkout is False
+    assert inspection.git.keep_reasons
+    assert any("source folder" in note.lower() for note in switched.warnings)
+    assert all(code not in note for code in inspection.git.keep_reasons for note in switched.warnings)
     assert source_root.exists()
 
 

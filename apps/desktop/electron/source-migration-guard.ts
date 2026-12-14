@@ -280,107 +280,92 @@ export function writeSourceMigrationPreference(userDataDir: string, preference: 
   }
 }
 
-const KEEP_CODE_LABELS: Readonly<Record<string, string>> = {
-  custom_path: 'it is located at a custom checkout path',
-  custom_checkout_path: 'it is located at a custom checkout path',
-  non_official_origin: 'its git remote points to a fork or custom repository',
-  non_official_remote: 'its git remote points to a fork or custom repository',
-  dirty_worktree: 'it has uncommitted local changes',
-  uncommitted_changes: 'it has uncommitted local changes',
-  stashed_changes: 'it has stashed git changes',
-  ignored_local_files: 'it contains gitignored local files',
-  foreign_home_service: 'another Hermes home still has a service pointing at this checkout',
-  unpushed_commits: 'it has unpushed local commits',
-  unverified_remote_refs: 'its remote tracking refs could not be verified',
-  git_inspection_failed: 'its git state could not be verified safely',
-  git_unavailable: 'git could not be run to verify cleanliness',
-  not_a_git_repo: 'it is not a verified git checkout',
-  git_worktree: 'it is a linked git worktree',
-  worktree_checkout: 'it is a linked git worktree',
-  has_linked_worktrees: 'other linked git worktrees depend on its git metadata',
-  symlinked_checkout: 'it is a symlink pointing to an external checkout',
-  source_root_missing: 'the checkout directory is already absent'
+// Give one reason, prioritizing work the user could lose over Git details.
+const KEEP_REASONS: Readonly<Record<string, string>> = {
+  uncommitted_changes: 'it contains local changes',
+  dirty_worktree: 'it contains local changes',
+  unpushed_commits: 'it contains changes you haven’t pushed',
+  stashed_changes: 'it contains changes you saved in Git',
+  ignored_local_files: 'it contains local files that Git ignores',
+  foreign_home_service: 'another Hermes installation still uses it',
+  has_linked_worktrees: 'other copies of Hermes depend on it',
+  git_worktree: 'it’s linked to another copy of Hermes',
+  worktree_checkout: 'it’s linked to another copy of Hermes',
+  symlinked_checkout: 'it links to another folder',
+  non_official_origin: 'it uses a custom repository',
+  non_official_remote: 'it uses a custom repository',
+  custom_path: 'it’s in a custom location',
+  custom_checkout_path: 'it’s in a custom location'
 }
 
-function formatKeepReasons(reasons: readonly string[]): string {
-  return reasons.map(code => KEEP_CODE_LABELS[code] ?? code.replace(/_/g, ' ')).join('; ')
+function keepReason(reasons: readonly string[]): string {
+  const match = Object.keys(KEEP_REASONS).find(code => reasons.includes(code))
+
+  return match ? KEEP_REASONS[match] : 'we couldn’t verify that it’s safe to delete'
 }
 
 function buildHandoffParts(report: SourceInspectionReport): string[] {
   const parts: string[] = []
 
   if (report.running_gateway_pids.length > 0) {
-    parts.push('stop the running source gateway')
+    parts.push('stops the current gateway')
   }
 
   if (report.services.length > 0) {
-    parts.push(`replace ${report.services.length} background gateway service(s)`)
+    parts.push('replaces Hermes background services')
   }
 
-  const totalShims = report.cli_shims.length + report.dangling_shims.length
-
-  if (totalShims > 0) {
-    parts.push(`replace ${totalShims} source CLI shim(s)`)
+  if (report.cli_shims.length || report.dangling_shims.length) {
+    parts.push('updates Hermes terminal commands')
   }
 
   if (report.gui_leftovers.length > 0) {
-    parts.push(`clean up ${report.gui_leftovers.length} old source GUI shortcut(s)`)
+    parts.push('removes old desktop app files')
   }
 
   return parts
 }
 
 function buildMigrationDetailLines(
-  appName: string,
   report: SourceInspectionReport,
   hasDowngradeRisk: boolean,
   platform: NodeJS.Platform
 ): string[] {
   const lines: string[] = []
 
-  if (hasDowngradeRisk && report.downgrade_risk.warning) {
-    lines.push(`Warning: ${report.downgrade_risk.warning}`, '')
+  if (hasDowngradeRisk) {
+    const warning = report.downgrade_risk.warning || 'This app may be too old to read your existing Hermes data.'
+    lines.push(`Warning: ${warning}`)
+  } else {
+    lines.push('You’ll keep your chats, settings, API keys, skills, and memories.')
   }
 
-  if (report.source_root) {
-    const versionNote = report.git?.version ? ` (version ${report.git.version})` : ''
-    lines.push(`Detected source install: ${report.source_root}${versionNote}`)
-  } else {
-    lines.push('Detected leftover CLI shims or gateway services from a previous source install.')
+  if (!report.source_root) {
+    lines.push('We found parts of a previous Hermes installation.')
   }
 
   const handoffParts = buildHandoffParts(report)
 
   if (handoffParts.length > 0) {
-    lines.push(`Migrating will ${handoffParts.join(', ')} so bundled ${appName} takes over cleanly.`)
-  }
-
-  if (report.can_delete_checkout) {
-    lines.push(
-      'The source checkout is a clean NousResearch/hermes-agent clone with no local edits or unpushed commits, ' +
-        'so it can be safely removed.'
-    )
-  } else if (report.source_root) {
-    const reasonText = formatKeepReasons(report.git?.keep_reasons ?? [])
-    lines.push(
-      `Your source checkout will NOT be deleted because ${reasonText || 'it may contain local work'}. ` +
-        (platform === 'win32'
-          ? `Switching over hands off CLI links, the gateway and the installer's Hermes shortcuts to bundled ${appName}.`
-          : `Switching over only hands off CLI links and the gateway to bundled ${appName}.`)
-    )
+    lines.push(`Switching ${new Intl.ListFormat('en').format(handoffParts)}.`)
   }
 
   if (platform === 'win32' && report.source_root) {
     lines.push(
-      `${report.can_delete_checkout ? 'Migrating or switching over' : 'Switching over'} also removes the Start Menu Hermes shortcut the installer created for this checkout ` +
-        `(bundled ${appName} has its own Start Menu entry) and points its Desktop Hermes shortcut at bundled ${appName}; ` +
-        `other shortcuts are left unchanged.`
+      'Switching removes the installer’s Start Menu shortcut and updates its Desktop shortcut to open this app. ' +
+        'This app has its own Start Menu entry. Other shortcuts stay unchanged.'
     )
   }
 
-  lines.push(
-    `Your user data (${report.hermes_home}, configs, API keys, skills, memories, and sessions) will not be touched.`
-  )
+  if (report.source_root) {
+    const version = report.git?.version ? ` ${report.git.version}` : ''
+    lines.push(
+      `We found Hermes${version} in this source folder:\n${report.source_root}`,
+      report.can_delete_checkout
+        ? 'No local changes found. Deleting this folder also removes this installation’s support files.'
+        : `We’ll keep this folder because ${keepReason(report.git?.keep_reasons ?? [])}.`
+    )
+  }
 
   return lines
 }
@@ -396,46 +381,29 @@ function buildMigrationPromptOptions(
   cancelIndex: number
 } {
   const hasDowngradeRisk = report.downgrade_risk.newer_than_bundle || report.downgrade_risk.schema_newer
-  const detail = buildMigrationDetailLines(appName, report, hasDowngradeRisk, platform).join('\n')
-
-  if (report.can_delete_checkout) {
-    return {
-      options: {
-        type: hasDowngradeRisk ? 'warning' : 'question',
-        title: `Migrate to bundled ${appName}`,
-        message: `Migrate from your source install to bundled ${appName}?`,
-        detail,
-        buttons: ['Migrate & remove old install', 'Switch over (keep files)', 'Not now'],
-        defaultId: hasDowngradeRisk ? 2 : 0,
-        cancelId: 2,
-        checkboxLabel: "Don't ask again",
-        checkboxChecked: false,
-        noLink: true
-      },
-      deleteIndex: 0,
-      switchIndex: 1,
-      cancelIndex: 2
-    }
-  }
-
-  const primaryLabel = report.source_root ? 'Switch over (keep checkout)' : 'Clean up old shims & switch over'
+  const primaryLabel = report.source_root ? 'Switch now' : 'Clean up and switch'
+  const buttons = report.can_delete_checkout
+    ? ['Switch and delete folder', 'Switch and keep folder', 'Not now']
+    : [primaryLabel, 'Not now']
+  const switchIndex = report.can_delete_checkout ? 1 : 0
+  const cancelIndex = buttons.length - 1
 
   return {
     options: {
       type: hasDowngradeRisk ? 'warning' : 'question',
-      title: `Switch to bundled ${appName}`,
-      message: `Switch CLI and gateway to bundled ${appName}?`,
-      detail,
-      buttons: [primaryLabel, 'Not now'],
-      defaultId: hasDowngradeRisk ? 1 : 0,
-      cancelId: 1,
+      title: `Switch to ${appName}`,
+      message: `Switch to this app’s version of ${appName}?`,
+      detail: buildMigrationDetailLines(report, hasDowngradeRisk, platform).join('\n\n'),
+      buttons,
+      defaultId: hasDowngradeRisk ? cancelIndex : switchIndex,
+      cancelId: cancelIndex,
       checkboxLabel: "Don't ask again",
       checkboxChecked: false,
       noLink: true
     },
-    deleteIndex: null,
-    switchIndex: 0,
-    cancelIndex: 1
+    deleteIndex: report.can_delete_checkout ? 0 : null,
+    switchIndex,
+    cancelIndex
   }
 }
 
@@ -642,12 +610,10 @@ async function runMigrationWithLiveWorkPrompt(
     execResult.live_work_units.length > 0 ? `\n\nActive work: ${execResult.live_work_units.join(', ')}` : ''
   const { response: forceChoice } = await deps.dialog.showMessageBox({
     type: 'warning',
-    title: `Active work in ${deps.appName} gateway`,
-    message: 'The existing source gateway currently has active work running',
-    detail:
-      'Stopping it now will interrupt any in-flight conversation turns or background jobs. ' +
-      `You can cancel and migrate once the current work finishes, or stop the gateway now.${unitsNote}`,
-    buttons: ['Stop anyway and migrate', 'Cancel'],
+    title: `Active work in ${deps.appName}`,
+    message: `${deps.appName} is still working. Switch now?`,
+    detail: `Switching now will interrupt active chats and background jobs. Cancel and try again when they finish.${unitsNote}`,
+    buttons: ['Stop work and switch', 'Cancel'],
     defaultId: 1,
     cancelId: 1,
     noLink: true
@@ -720,16 +686,14 @@ async function finalizeMigrationOutcome(
   savePreferenceBestEffort(deps.userDataDir, { dismissed: true, outcome, sourceRoot: report.source_root }, deps.log)
 
   if (execResult.warnings.length > 0) {
-    const problems = execResult.warnings.join('\n')
+    const notes = execResult.warnings.join('\n')
 
-    deps.log(`[migration] migration completed with warnings: ${problems}`)
+    deps.log(`[migration] migration completed with warnings: ${notes}`)
     await deps.dialog.showMessageBox({
       type: 'info',
-      title: `Migrated to bundled ${appNameOrFallback(deps.appName)} with notes`,
-      message: `Switched to bundled ${deps.appName} with some items left behind`,
-      detail:
-        `Bundled ${deps.appName} is ready and your user data is intact, but some old source-install items could ` +
-        `not be removed automatically:\n\n${problems}`,
+      title: `Switch to ${appNameOrFallback(deps.appName)}`,
+      message: `Switched to this app’s version of ${deps.appName}`,
+      detail: notes,
       buttons: ['Continue'],
       defaultId: 0,
       cancelId: 0,

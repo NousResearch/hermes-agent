@@ -1,4 +1,4 @@
-"""@-reference expansion (``@file:``, ``@folder:``, ``@diff``, ``@git:``, ``@url:`` + plugin prefixes)."""
+"""@-reference expansion (``@file:``, ``@folder:``, ``@diff``, ``@git:``, ``@url:``, ``@source:`` + plugin prefixes)."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from hermes_platform.resolver.git import inspect_git
 
 # --------------------------------------------------------------------------- Plugin context-reference
 # provider API (Issue #26193) ---------------------------------------------------------------------------
-BUILTIN_PREFIXES = frozenset({"diff", "staged", "file", "folder", "git", "url"})
+BUILTIN_PREFIXES = frozenset({"diff", "staged", "file", "folder", "git", "url", "source"})
 
 _context_reference_providers: dict[str, ContextReferenceProvider] = {}
 _context_reference_owners: dict[str, object] = {}  # prefix -> owner given at registration (None: none given)
@@ -107,7 +107,7 @@ def get_context_reference_providers() -> dict[str, ContextReferenceProvider]:
 
 _QUOTED_REFERENCE_VALUE = r'(?:`[^`\n]+`|"[^"\n]+"|\'[^\'\n]+\')'
 REFERENCE_PATTERN = re.compile(
-    rf"(?<![\w/])@(?:(?P<simple>diff|staged)\b|(?P<kind>file|folder|git|url):(?P<value>{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?|\S+))"
+    rf"(?<![\w/])@(?:(?P<simple>diff|staged)\b|(?P<kind>file|folder|git|url|source):(?P<value>{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?|\S+))"
 )
 # Plugin fallback: any @<word>:<value> the built-in regex did not claim.
 _PLUGIN_REFERENCE_PATTERN = re.compile(
@@ -362,6 +362,8 @@ async def _expand_reference(
         if ref.kind in ("file", "folder"):
             return _expand_path_reference(ref, cwd, allowed_root=allowed_root, max_inline_tokens=max_inline_tokens,
                                           own_home=own_home)
+        if ref.kind == "source":
+            return _expand_source_reference(ref, cwd, max_inline_tokens=max_inline_tokens, own_home=own_home)
         if ref.kind in _GIT_REFERENCE_ARGS:
             git_args = _GIT_REFERENCE_ARGS[ref.kind](ref)
             return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args), own_home=own_home)
@@ -411,6 +413,34 @@ def _expand_path_reference(ref: ContextReference, cwd: Path, *, allowed_root: Pa
             guidance="Do not open this file directly while its database connection is live.",
         )
     return early or _format_file_reference(ref, path, text, max_inline_tokens)
+
+
+def _expand_source_reference(ref: ContextReference, cwd: Path, *, max_inline_tokens: int | None = None,
+                             own_home: str | Path | None = None) -> Expansion:
+    """``@source:<label>``: a source of the project owning ``cwd``, looked up by label or id in that
+    project's manifest only. The label is never read as a path, so a file beside an approved one is
+    unreachable here; a file source is read now (a moved or deleted file is reported, never served
+    from a copy) and must still be the very file that was approved."""
+    from hermes_cli import projects_db as pdb
+    if not pdb.projects_db_path().is_file():
+        return f"{ref.raw}: this folder belongs to no project", None
+    with pdb.connect_closing() as conn:
+        project = pdb.project_for_path(conn, str(cwd))
+        src = pdb.get_source(conn, project.id, ref.target) if project is not None else None
+    if project is None:
+        return f"{ref.raw}: this folder belongs to no project", None
+    if src is None:
+        return f"{ref.raw}: not a source of project '{project.name}'", None
+    if src.kind == pdb.SOURCE_KIND_REPLY:
+        body = src.body or ""
+        origin = f"saved reply from session {src.origin_session_id}" if src.origin_session_id else "saved reply"
+        return None, f"📌 {ref.raw} ({estimate_tokens_rough(body)} tokens, {origin})\n{body}"
+    if not src.file_status()["available"]:
+        return f"{ref.raw}: source file is missing ({src.path}); re-add or detach it", None
+    file_ref = ContextReference(ref.raw, "file", str(src.path), ref.start, ref.end)
+    # allowed_root = the approved file itself: a path swapped for a symlink resolves elsewhere and is refused.
+    return _expand_path_reference(file_ref, cwd, allowed_root=Path(str(src.path)), max_inline_tokens=max_inline_tokens,
+                                  own_home=own_home)
 
 
 def _read_file_reference(

@@ -369,8 +369,14 @@ const ThinkingDisclosure: FC<{
       >
         <span className={cn(SCAFFOLD_LABEL_CLASS, 'shrink-0', pending && 'shimmer')}>{thoughtLabel}</span>
         {snippet && !open && (
-          <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 truncate')} data-slot="aui_thinking-snippet">
-            {snippet}
+          // Live, the snippet is the newest words: clip the row's START, not its end, so a narrow
+          // pane still shows the tokens that just arrived (rtl box, ltr-isolated text).
+          <span
+            className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 truncate')}
+            data-slot="aui_thinking-snippet"
+            dir={pending ? 'rtl' : undefined}
+          >
+            {pending ? <bdi dir="ltr">{snippet}</bdi> : snippet}
           </span>
         )}
       </ScaffoldRow>
@@ -487,7 +493,9 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
 
 const SNIPPET_MAX_CHARS = 160
 
-/** One readable line of reasoning: markdown markers stripped, the newest line while it streams. */
+/** One readable line of reasoning: markdown markers stripped. Settled, the opening of its first
+ *  line; live, the TAIL of its newest line, so a model reasoning in one long paragraph visibly
+ *  moves as tokens stream instead of freezing on that paragraph's first words. */
 export function reasoningSnippet(text: string, live: boolean): string {
   const lines = text
     .split('\n')
@@ -501,7 +509,19 @@ export function reasoningSnippet(text: string, live: boolean): string {
 
   const line = (live ? lines.at(-1) : lines[0]) ?? ''
 
-  return line.length > SNIPPET_MAX_CHARS ? `${line.slice(0, SNIPPET_MAX_CHARS)}…` : line
+  if (line.length <= SNIPPET_MAX_CHARS) {
+    return line
+  }
+
+  if (!live) {
+    return `${line.slice(0, SNIPPET_MAX_CHARS)}…`
+  }
+
+  // Start the tail on a word boundary when one is near, never mid-word.
+  const tail = line.slice(-SNIPPET_MAX_CHARS)
+  const boundary = tail.search(/\s\S/)
+
+  return `…${boundary >= 0 && boundary < 24 ? tail.slice(boundary + 1) : tail}`
 }
 
 // Read the part from context, same contract as MarkdownText's

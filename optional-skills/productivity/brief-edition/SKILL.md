@@ -68,7 +68,7 @@ Edition source: `{"name", "kind", "run": [argv...] | "file": path, "check": [arg
 Kinds: `gmail`, `calendar` (google-workspace JSON), `kanban` (`hermes kanban list --json`),
 `items` (`[{"title", "url"?, "due"?, "urgent"?, "labels"?}]`), `lines` (one interest per line).
 Roles: `inbox`, `schedule`, `commitments`, `interests` (defaults per kind). `run` is an argv
-list, never a shell line. `check` is an access probe that must reach the service: Gmail and
+list, never a shell line; an argument starting with `~/` is expanded to the home directory. `check` is an access probe that must reach the service: Gmail and
 Calendar sources need one before a snapshot (`setup.py --check-live`; plain `--check` only
 reads the local token and misses a revoked grant). A rule value has a fixed type: lists of
 strings for `sources`/`roles`/`kinds`/`labels`/`keywords`/`from_contains`, a number for

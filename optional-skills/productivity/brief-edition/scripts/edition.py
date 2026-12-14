@@ -237,7 +237,9 @@ def _pump(stream, limit: int, out: dict, key: str, proc=None) -> None:
 
 
 def _run_argv(argv: list[str]) -> tuple[int, str, str]:
-    """Run argv with bounded output; raise TooLarge, OSError or TimeoutExpired."""
+    """Run argv with bounded output; raise TooLarge, OSError or TimeoutExpired.
+    A ``~/`` argument is expanded, so an edition file need not embed the home path."""
+    argv = [os.path.expanduser(a) if a.startswith("~/") else a for a in argv]
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE)
     got: dict = {"stdout": "", "stderr": ""}

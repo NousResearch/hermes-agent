@@ -29,7 +29,8 @@ sys.exit(1 if pathlib.Path(sys.argv[1]).exists() else 0)
 def _run(home, *args):
     proc = subprocess.run([sys.executable, str(SCRIPT), *map(str, args), "--now", NOW],
                           capture_output=True, text=True, encoding="utf-8", check=False,
-                          env={"HERMES_HOME": str(home), "PATH": "", "SYSTEMROOT": ""})
+                          env={"HERMES_HOME": str(home), "HOME": str(home.parent),
+                               "PATH": "", "SYSTEMROOT": ""})
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -109,6 +110,7 @@ def test_edition_compiles_only_chosen_sources_and_names_the_failed_one(tmp_path)
 def test_unapproved_or_malformed_sources_never_pass_as_a_quiet_day(tmp_path):
     fx = Fixture(tmp_path)
     tasks = fx.source("tasks", "kanban", _tasks("Approve the Q1 budget"))
+    tasks["run"][1] = "~/source.py"                                  # expanded at run time
     edition = fx.edition(tasks, approve=False)
     rc, _, err = _run(fx.home, "preview", "--edition", edition)
     assert rc == 2 and "approve" in err and "kanban" in err          # the read list is shown first

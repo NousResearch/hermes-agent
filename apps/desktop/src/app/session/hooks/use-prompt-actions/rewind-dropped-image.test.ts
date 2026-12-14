@@ -138,6 +138,22 @@ describe('resending a turn with a dropped image', () => {
     )
   })
 
+  it('restores and edits an attachment-only turn (no text) by resending its attachments', () => {
+    const refs = ['@image:/profile/images/shot.png']
+    const messages = [row('u1', 'user', '', { attachmentRefs: refs }), row('a1', 'assistant', 'a chart')]
+
+    expect(planRestore(messages, 'u1')).toMatchObject({ attachmentRefs: refs, text: '' })
+    expect(() => planRestore([row('u1', 'user', ''), row('a1', 'assistant', 'ok')], 'u1')).toThrow(
+      'Cannot restore an empty message.'
+    )
+
+    const captioned = [row('u1', 'user', 'what is this?', { attachmentRefs: refs }), row('a1', 'assistant', 'x')]
+    const cleared = { content: [{ text: '', type: 'text' }], parentId: null, role: 'user', sourceId: 'u1' } as never
+
+    expect(planEdit(captioned, cleared)).toMatchObject({ attachmentRefs: refs, text: '' })
+    expect(planEdit([row('u1', 'user', 'plain'), row('a1', 'assistant', 'ok')], cleared)).toBeNull()
+  })
+
   it('never sends an inline preview with no known source as prompt text', async () => {
     const params = await resend([`![gone.png](${BLOB})`, 'data:image/png;base64,QUJD', '@file:/tmp/brief.pdf'])
 

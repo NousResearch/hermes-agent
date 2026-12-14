@@ -987,7 +987,8 @@ export function planRestore(messages: ChatMessage[], messageId: string, target?:
   const sourceText = chatMessageText(source).trim()
   const text = (sourceText || target?.text?.trim() || '').trim()
 
-  if (!text) {
+  // An attachment-only turn (an image with no caption) restores by resending its attachments.
+  if (!text && !resendableRefs(source.attachmentRefs).length) {
     throw new Error('Cannot restore an empty message.')
   }
 
@@ -1034,7 +1035,7 @@ export function planEdit(messages: ChatMessage[], edited: AppendMessage): EditPl
   const sourceId = edited.sourceId || edited.parentId
   const text = appendText(edited)
 
-  if (!sourceId || !text || edited.role !== 'user') {
+  if (!sourceId || edited.role !== 'user') {
     return null
   }
 
@@ -1042,6 +1043,11 @@ export function planEdit(messages: ChatMessage[], edited: AppendMessage): EditPl
   const source = messages[sourceIndex]
 
   if (!source || source.role !== 'user' || chatMessageText(source).trim() === text) {
+    return null
+  }
+
+  // Clearing the text of a turn that carries attachments still resends them; with nothing to send it is no edit.
+  if (!text && !resendableRefs(source.attachmentRefs).length) {
     return null
   }
 

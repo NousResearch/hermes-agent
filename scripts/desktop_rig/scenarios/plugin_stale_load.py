@@ -10,11 +10,15 @@ Per leg, in the leg's own home and with the leg's own ``hermes`` CLI:
    pulled into the installed checkout outside Hermes (``git pull``). The detail is opened again and
    ``/rig-probe`` asked again: the agent still runs "old".
 4. ``rig-held``'s detail: a deliberately held pin is not flagged.
-5. Legs that offer Reload from disk click it; ``/rig-probe`` then answers "new".
+5. Legs that offer Reload from disk first meet a pending restart: the leg's source tree is moved to its
+   parent commit under the running gateway (what ``hermes update`` leaves behind), and Reload from disk
+   refuses with the restart it needs while the row stays stale. The tree is moved back.
+6. Reload from disk again; ``/rig-probe`` then answers "new".
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/plugin_stale_load.py --run <id> \\
         --expect "<head>.load_state_after_pull=stale" --expect "<head>.load_state_after_reload=current" \\
-        --expect "<head>.answer_after_reload=new" --expect "<head>.held_badge=None"
+        --expect "<head>.answer_after_reload=new" --expect "<head>.held_badge=None" \\
+        --expect "<head>.load_state_pending_restart=stale"
 """
 
 from __future__ import annotations
@@ -56,10 +60,14 @@ def _git(cwd: Path, *args: str) -> str:
     return done.stdout.decode("utf-8", "replace").strip()
 
 
+def _leg_row(leg) -> dict:
+    state = json.loads((Path(leg.out_dir).parent / "state.json").read_text(encoding="utf-8-sig"))
+    return next(r for r in state["legs"] if r["name"] == leg.name)
+
+
 def _hermes(leg, *args: str) -> None:
     """The leg's own CLI against the leg's own home: what a user types in a terminal beside the app."""
-    state = json.loads((Path(leg.out_dir).parent / "state.json").read_text(encoding="utf-8-sig"))
-    row = next(r for r in state["legs"] if r["name"] == leg.name)
+    row = _leg_row(leg)
     home = _home(leg)
     env = {"HOME": str(home), "HERMES_HOME": str(home / ".hermes"), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
            "HERMES_DISABLE_LAZY_INSTALLS": "1"}
@@ -212,10 +220,34 @@ def _run(leg, *, fresh: bool = True):
     if leg.eval(NOTICE) is None:
         leg.record("load_state_after_reload", "no-reload-action")
         return
+    _pending_restart(leg)
+    _open_detail(leg, NAME)
     leg.click("Reload from disk")
     leg.wait_for(f"{ROW.format(name=NAME, field='load_state')}.then(s => s !== 'stale')", 60, "row re-read after reload")
     time.sleep(1.5)
     leg.record("load_state_after_reload", leg.eval(ROW.format(name=NAME, field="load_state")))
     leg.record("notice_after_reload", leg.eval(NOTICE))
-    leg.shot("06-reloaded")
-    leg.record("answer_after_reload", ask(leg, "07-new-code-answers"))
+    leg.shot("07-reloaded")
+    leg.record("answer_after_reload", ask(leg, "08-new-code-answers"))
+
+
+def _pending_restart(leg) -> None:
+    """Hermes's own code moves under the running gateway (the leg tree's HEAD goes to its parent commit,
+    as an update leaves it): Reload from disk must refuse and name the restart, leaving the row stale."""
+    tree = Path(_leg_row(leg)["tree"])
+    if "desktop-rig" not in tree.parts:  # a path leg is someone's checkout: never move its HEAD
+        leg.record("load_state_pending_restart", "skipped-path-leg")
+        return
+    booted = _git(tree, "rev-parse", "HEAD")
+    _git(tree, "update-ref", "--no-deref", "HEAD", _git(tree, "rev-parse", "HEAD~1"))
+    try:
+        leg.click("Reload from disk")
+        leg.wait_for("document.body.innerText.includes('restart it to load the plugin')", 60, "the restart refusal")
+        time.sleep(1.5)
+        leg.record("pending_restart_message", leg.eval(
+            "document.body.innerText.split('\\n').find(l => l.includes('restart it to load the plugin')) ?? null"))
+        leg.record("load_state_pending_restart", leg.eval(ROW.format(name=NAME, field="load_state")))
+        leg.record("notice_pending_restart", leg.eval(NOTICE))
+        leg.shot("06-pending-restart")
+    finally:
+        _git(tree, "update-ref", "--no-deref", "HEAD", booted)

@@ -2,16 +2,18 @@
 
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 import gateway.run as gateway_run
-from gateway.config import HomeChannel, Platform, PlatformConfig
+from gateway.config import GatewayConfig, HomeChannel, Platform, PlatformConfig
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import build_session_key
 from tests.gateway.restart_test_helpers import (
+    RestartTestAdapter,
     make_restart_runner,
     make_restart_source,
 )
@@ -516,3 +518,135 @@ async def test_send_restart_notification_skips_when_authorization_raises(
     assert await runner._send_restart_notification() is None
     adapter.send.assert_not_called()
     assert not notify_path.exists()
+
+
+_CROSS_PROFILE_ENV = (
+    "TELEGRAM_ALLOWED_USERS",
+    "TELEGRAM_GROUP_ALLOWED_USERS",
+    "TELEGRAM_GROUP_ALLOWED_CHATS",
+    "GATEWAY_ALLOWED_USERS",
+    "GATEWAY_ALLOW_ALL_USERS",
+    "TELEGRAM_ALLOW_ALL_USERS",
+)
+
+
+def _write_side_marker(path: Path, *, chat_type: str | None = "dm") -> None:
+    payload = {
+        "platform": "telegram",
+        "chat_id": "42",
+        "user_id": "42",
+        "profile": "side",
+    }
+    if chat_type is not None:
+        payload["chat_type"] = chat_type
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _register_side_adapter(runner) -> RestartTestAdapter:
+    adapter = RestartTestAdapter()
+    runner._profile_adapters["side"] = {Platform.TELEGRAM: adapter}
+    return adapter
+
+
+@pytest.fixture
+def secondary_restart_profile(tmp_path, monkeypatch):
+    """Launch profile allowlists user 7; profile ``side`` allowlists user 42 and owns a down bot."""
+    from agent import secret_scope
+    from gateway.pairing import PairingStore
+    from hermes_cli.profiles import get_profile_dir
+
+    home = tmp_path / "hh"
+    side = home / "profiles" / "side"
+    side.mkdir(parents=True)
+    (home / ".env").write_text("TELEGRAM_ALLOWED_USERS=7\n", encoding="utf-8")
+    (side / ".env").write_text("TELEGRAM_ALLOWED_USERS=42\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(gateway_run, "_hermes_home", home)
+    for key in _CROSS_PROFILE_ENV:
+        monkeypatch.delenv(key, raising=False)
+    prev = secret_scope.is_multiplex_active()
+    secret_scope.set_multiplex_active(True)
+
+    runner = object.__new__(gateway_run.GatewayRunner)
+    runner.config = GatewayConfig(
+        multiplex_profiles=True,
+        platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="***")},
+    )
+    runner._primary_profile_name = "default"
+    runner._profile_bot_platforms = {"side": {Platform.TELEGRAM}}
+    primary = RestartTestAdapter()
+    runner.adapters = {Platform.TELEGRAM: primary}
+    runner._profile_adapters = {"side": {}}
+    runner.pairing_store = PairingStore(profile="default")
+    runner.pairing_stores = {}
+
+    def _profile_dir(name):
+        if name == "side":
+            return side
+        return get_profile_dir(name)
+
+    try:
+        with patch("hermes_cli.profiles.get_profile_dir", side_effect=_profile_dir):
+            yield SimpleNamespace(
+                runner=runner, home=home, side=side, primary=primary,
+                notify=home / ".restart_notify.json",
+            )
+    finally:
+        secret_scope.set_multiplex_active(prev)
+
+
+@pytest.mark.asyncio
+async def test_offline_secondary_keeps_allowlisted_marker_until_reconnect(
+    secondary_restart_profile,
+):
+    """User 42 is allowed only by the secondary profile. While its adapter is down the
+    boot pass must not authorize against the launch profile, and the reconnect replay
+    sends that marker once."""
+    rig = secondary_restart_profile
+    _write_side_marker(rig.notify)
+
+    assert await rig.runner._send_restart_notification() is None
+    assert rig.notify.exists()
+    assert rig.primary.sent == []
+
+    side = _register_side_adapter(rig.runner)
+    await rig.runner._replay_restart_notices()
+    assert [chat_id for chat_id, _content, _metadata in side.sent_calls] == ["42"]
+    assert rig.primary.sent == []
+    assert not rig.notify.exists()
+
+    await rig.runner._replay_restart_notices()
+    assert len(side.sent_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_offline_secondary_consumes_marker_missing_chat_type(
+    secondary_restart_profile,
+):
+    """A marker with no chat_type is still consumed while the secondary adapter is down."""
+    rig = secondary_restart_profile
+    _write_side_marker(rig.notify, chat_type=None)
+
+    assert await rig.runner._send_restart_notification() is None
+    assert not rig.notify.exists()
+    assert rig.primary.sent == []
+
+
+@pytest.mark.asyncio
+async def test_reconnect_replay_drops_requester_removed_from_secondary_allowlist(
+    secondary_restart_profile,
+):
+    """After the secondary adapter is back, a requester removed from its allowlist is not
+    sent and the kept marker is consumed."""
+    rig = secondary_restart_profile
+    _write_side_marker(rig.notify)
+    assert await rig.runner._send_restart_notification() is None
+    assert rig.notify.exists()
+
+    side = _register_side_adapter(rig.runner)
+    (rig.side / ".env").write_text("TELEGRAM_ALLOWED_USERS=99\n", encoding="utf-8")
+    await rig.runner._replay_restart_notices()
+
+    assert side.sent == []
+    assert rig.primary.sent == []
+    assert not rig.notify.exists()

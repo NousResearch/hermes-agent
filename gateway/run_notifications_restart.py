@@ -104,8 +104,8 @@ class GatewayRestartNoticeMixin:
         chat_type = data.get("chat_type")
         user_id = data.get("user_id")
         # SessionSource defaults a missing chat_type to "dm", so an old marker would be
-        # checked under the wrong scope. Missing identity and a requester who is no longer
-        # authorized are consumed: keeping either would retry a notice that must not be sent.
+        # checked under the wrong scope. Missing fields are consumed immediately, including
+        # while the platform is down: keeping them would retry a notice that must not be sent.
         if not platform_str or not chat_id or not chat_type:
             return None, False
         platform = Platform(platform_str)
@@ -113,7 +113,17 @@ class GatewayRestartNoticeMixin:
         if platform_cfg is not None and not platform_cfg.gateway_restart_notification:
             logger.info("Restart notification suppressed: %s has gateway_restart_notification=false", platform_str)
             return None, False
+        # Relay-aware transport over the REQUESTER'S profile adapter map; ``self.adapters`` is the
+        # default profile's, so a secondary's "restarted" notice would leave through the wrong bot.
+        # Authorize only after a live transport exists. A disconnected secondary has no
+        # authorization home, so checking first falls back to the launch profile and deletes a
+        # structurally valid marker the reconnect replay still owes.
         profile = self._marker_profile(data)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        transport = resolve_delivery_transport(
+            platform, self.config, self._adapters_for_profile(profile))
+        if transport is None:
+            logger.info("Restart notification pending: no live transport for %s yet", platform_str)
+            return None, True
         source = SessionSource(
             platform=platform, chat_id=str(chat_id), chat_type=str(chat_type),
             user_id=str(user_id) if user_id else None,
@@ -121,16 +131,11 @@ class GatewayRestartNoticeMixin:
             delivered_via_upstream_relay=data.get("delivered_via_upstream_relay") is True,
             scope_id=str(data["scope_id"]) if data.get("scope_id") else None,
         )
+        # A requester who is no longer authorized is consumed. An authorization exception
+        # leaves this function; the boot pass consumes the marker and does not send.
         if not self._is_user_authorized_for_source(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             logger.info("Restart notification skipped: %s:%s is not authorized", platform_str, chat_id)
             return None, False
-        # Relay-aware transport over the REQUESTER'S profile adapter map; ``self.adapters`` is the
-        # default profile's, so a secondary's "restarted" notice would leave through the wrong bot.
-        transport = resolve_delivery_transport(
-            platform, self.config, self._adapters_for_profile(self._marker_profile(data)))
-        if transport is None:
-            logger.info("Restart notification pending: no live transport for %s yet", platform_str)
-            return None, True
         metadata = self._pending_marker_metadata(platform, chat_id, data, transport.adapter)
         if data.get("delivered_via_upstream_relay") is True:
             metadata = dict(metadata or {})

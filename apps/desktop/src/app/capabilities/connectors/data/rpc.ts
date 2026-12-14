@@ -123,6 +123,14 @@ export const connectorPolicy = (scope: ProfileScope) => call(scope, 'connectors.
 export const connectorTools = (scope: ProfileScope, slug: string, refresh = false) =>
   call(scope, 'connectors.tools', { refresh, slug })
 
+export const connectorChecks = (scope: ProfileScope, slug: string) => call(scope, 'connectors.checks', { slug })
+
+/** One read the user consented to; the answer carries a status, never the item. */
+export const runConnectorCheck = (
+  scope: ProfileScope,
+  params: Omit<RpcMethods['connectors.check']['params'], 'consent' | 'profile'>
+) => call(scope, 'connectors.check', { ...params, consent: true }, 'foreground')
+
 export const accountOperationStatus = (scope: ProfileScope, opId: string) =>
   call(scope, 'connectors.operation.status', { op_id: opId, owner: ACCOUNT_OWNER })
 

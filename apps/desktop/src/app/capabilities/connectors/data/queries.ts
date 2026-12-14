@@ -257,6 +257,8 @@ export interface ConnectorToolsView {
   refresh: () => void
   retry: () => void
   signedOut: boolean
+  /** The last read of the listing failed; `tools` is what an earlier read found. */
+  stale: boolean
   status: ToolsEditorStatus | null
   tools: ToolInput[]
 }
@@ -280,6 +282,7 @@ export function useConnectorTools(scope: ProfileScope, slug: null | string, list
     refresh: () => revalidate.mutate(),
     retry: () => invalidateConnectorApp(scope, slug ?? ''),
     signedOut: reason === 'NEEDS_NOUS_AUTH',
+    stale: tools.data?.stale === true || revalidate.isError,
     status:
       slug === null
         ? null

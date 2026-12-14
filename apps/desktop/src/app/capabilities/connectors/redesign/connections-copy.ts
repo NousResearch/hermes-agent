@@ -17,6 +17,32 @@ export type ConnectionBadge = ToolFacet | 'off'
  */
 export interface ConnectionsCopy {
   access: {
+    notSignedIn: (accounts: string) => string
+    stale: (count: number) => string
+    check: {
+      account: string
+      cancel: string
+      consent: (account: string) => string
+      current: (when: string) => string
+      draft: (account: string) => string
+      draftOnly: (app: string) => string
+      draftPrompt: (app: string, account: string, field: string, value: string) => string
+      draftUnsent: string
+      expired: (when: string) => string
+      field: string
+      lastFailed: string
+      never: string
+      noCheck: (app: string) => string
+      noSwitch: (account: string) => string
+      pickAccount: string
+      reconnect: (account: string) => string
+      result: Record<'failed' | 'not_signed_in' | 'ok' | 'refused' | 'wrong_account', (account: string, answeredBy: string) => string>
+      run: string
+      start: string
+      title: string
+      tool: string
+      value: string
+    }
     failed: string
     failedHint: string
     found: (count: number) => string
@@ -214,6 +240,38 @@ export interface ConnectionsCopy {
 
 export const en: ConnectionsCopy = {
   access: {
+    notSignedIn: accounts => `Not signed in: ${accounts}`,
+    stale: count => `Couldn’t refresh tools; showing the ${count} found earlier`,
+    check: {
+      account: 'Account',
+      cancel: 'Cancel',
+      consent: account => `Read this one item once as ${account} to test access. Hermes shows only whether it worked; the item is not shown or saved.`,
+      current: when => `last successful read ${when}`,
+      draft: account => `Draft a reply as ${account}`,
+      draftOnly: app => `Hermes can’t send from ${app} here, so it will only draft; nothing is sent.`,
+      draftPrompt: (app, account, field, value) => `Using my ${app} account “${account}” (connector_alias ${account}), read the item where ${field} is ${value} and draft a reply to it. Show me the draft only; do not send anything.`,
+      draftUnsent: 'The draft opens in a new chat, unsent.',
+      expired: when => `last successful read ${when}, no longer current. Test again.`,
+      field: 'Item field (for example message_id)',
+      lastFailed: 'last test failed',
+      never: 'not tested yet',
+      noCheck: app => `Hermes has no read-only test for ${app}, so it won’t test this app.`,
+      noSwitch: account => `Hermes won’t switch to another account. Reconnect ${account} to fix it.`,
+      pickAccount: 'the account you choose',
+      result: {
+        failed: () => `The read failed; this account is not confirmed.`,
+        not_signed_in: account => `${account} needs to sign in again; nothing was read.`,
+        ok: account => `${account} read the item.`,
+        refused: () => `Hermes refused this test; nothing was read.`,
+        wrong_account: (account, answeredBy) => `A different account (${answeredBy}) answered, so ${account} is not confirmed.`
+      },
+      reconnect: account => `Reconnect ${account}`,
+      run: 'Run test',
+      start: 'Test access…',
+      title: 'Test access',
+      tool: 'Read with',
+      value: 'Item ID'
+    },
     failed: 'Couldn’t load tools',
     failedHint: 'Your sign-in is unaffected. Try again in a moment.',
     found: count => `${count} ${count === 1 ? 'tool' : 'tools'} found`,

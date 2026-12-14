@@ -2,6 +2,38 @@ import type { ConnectionsCopy } from './connections-copy'
 
 export const ja: ConnectionsCopy = {
   access: {
+    notSignedIn: accounts => `未サインイン: ${accounts}`,
+    stale: count => `ツールを更新できませんでした。以前見つかった${count}件を表示しています`,
+    check: {
+      account: 'アカウント',
+      cancel: 'キャンセル',
+      consent: account => `アクセスを確認するため、${account}としてこの項目を1回だけ読み取ります。Hermesは成功したかどうかだけを表示し、項目の内容は表示も保存もしません。`,
+      current: when => `最終読み取り成功 ${when}`,
+      draft: account => `${account}として返信を下書き`,
+      draftOnly: app => `ここでは${app}から送信できないため、下書きのみ作成します。何も送信されません。`,
+      draftPrompt: (app, account, field, value) => `${app}のアカウント「${account}」(connector_alias ${account})で、${field}が${value}の項目を読み、返信を下書きしてください。下書きだけを見せて、何も送信しないでください。`,
+      draftUnsent: '下書きは送信されないまま新しいチャットで開きます。',
+      expired: when => `最終読み取り成功 ${when}(期限切れ)。もう一度確認してください。`,
+      field: '項目のフィールド(例: message_id)',
+      lastFailed: '前回の確認は失敗',
+      never: '未確認',
+      noCheck: app => `${app}には読み取り専用の確認方法がないため、Hermesはこのアプリを確認しません。`,
+      noSwitch: account => `Hermesは別のアカウントに切り替えません。${account}を再接続してください。`,
+      pickAccount: '選んだアカウント',
+      result: {
+        failed: () => `読み取りに失敗しました。このアカウントは確認されていません。`,
+        not_signed_in: account => `${account}は再サインインが必要です。何も読み取られていません。`,
+        ok: account => `${account}が項目を読み取りました。`,
+        refused: () => `Hermesはこの確認を拒否しました。何も読み取られていません。`,
+        wrong_account: (account, answeredBy) => `別のアカウント(${answeredBy})が応答したため、${account}は確認されていません。`
+      },
+      reconnect: account => `${account}を再接続`,
+      run: '確認を実行',
+      start: 'アクセスを確認…',
+      title: 'アクセスを確認',
+      tool: '読み取りに使うツール',
+      value: '項目ID'
+    },
     failed: 'ツールを読み込めませんでした',
     failedHint: 'サインインには影響ありません。しばらくしてからもう一度お試しください。',
     found: count => `${count} 個のツールが見つかりました`,
@@ -280,6 +312,38 @@ export const ja: ConnectionsCopy = {
 
 export const zh: ConnectionsCopy = {
   access: {
+    notSignedIn: accounts => `未登录:${accounts}`,
+    stale: count => `无法刷新工具;显示之前找到的 ${count} 个`,
+    check: {
+      account: '账号',
+      cancel: '取消',
+      consent: account => `以 ${account} 的身份读取这一项一次,以测试访问权限。Hermes 只显示是否成功,不会显示或保存该项内容。`,
+      current: when => `上次读取成功 ${when}`,
+      draft: account => `以 ${account} 起草回复`,
+      draftOnly: app => `Hermes 无法在此通过 ${app} 发送,因此只起草,不会发送任何内容。`,
+      draftPrompt: (app, account, field, value) => `使用我的 ${app} 账号“${account}”(connector_alias ${account}),读取 ${field} 为 ${value} 的那一项并起草回复。只给我看草稿,不要发送任何内容。`,
+      draftUnsent: '草稿会在新对话中打开,不会发送。',
+      expired: when => `上次读取成功 ${when},已过期。请重新测试。`,
+      field: '项字段(例如 message_id)',
+      lastFailed: '上次测试失败',
+      never: '尚未测试',
+      noCheck: app => `Hermes 没有适用于 ${app} 的只读测试,因此不会测试此应用。`,
+      noSwitch: account => `Hermes 不会切换到其他账号。请重新连接 ${account} 来修复。`,
+      pickAccount: '你选择的账号',
+      result: {
+        failed: () => `读取失败;此账号未得到确认。`,
+        not_signed_in: account => `${account} 需要重新登录;未读取任何内容。`,
+        ok: account => `${account} 已读取该项。`,
+        refused: () => `Hermes 拒绝了此测试;未读取任何内容。`,
+        wrong_account: (account, answeredBy) => `由另一个账号(${answeredBy})响应,因此 ${account} 未得到确认。`
+      },
+      reconnect: account => `重新连接 ${account}`,
+      run: '运行测试',
+      start: '测试访问…',
+      title: '测试访问',
+      tool: '读取工具',
+      value: '项 ID'
+    },
     failed: '无法加载工具',
     failedHint: '你的登录不受影响。请稍后重试。',
     found: count => `找到 ${count} 个工具`,
@@ -556,6 +620,38 @@ export const zh: ConnectionsCopy = {
 
 export const zhHant: ConnectionsCopy = {
   access: {
+    notSignedIn: accounts => `未登入:${accounts}`,
+    stale: count => `無法重新整理工具;顯示先前找到的 ${count} 個`,
+    check: {
+      account: '帳號',
+      cancel: '取消',
+      consent: account => `以 ${account} 的身分讀取這一項一次,以測試存取權限。Hermes 只顯示是否成功,不會顯示或儲存該項內容。`,
+      current: when => `上次讀取成功 ${when}`,
+      draft: account => `以 ${account} 草擬回覆`,
+      draftOnly: app => `Hermes 無法在此透過 ${app} 傳送,因此只草擬,不會傳送任何內容。`,
+      draftPrompt: (app, account, field, value) => `使用我的 ${app} 帳號「${account}」(connector_alias ${account}),讀取 ${field} 為 ${value} 的那一項並草擬回覆。只給我看草稿,不要傳送任何內容。`,
+      draftUnsent: '草稿會在新對話中開啟,不會傳送。',
+      expired: when => `上次讀取成功 ${when},已過期。請重新測試。`,
+      field: '項目欄位(例如 message_id)',
+      lastFailed: '上次測試失敗',
+      never: '尚未測試',
+      noCheck: app => `Hermes 沒有適用於 ${app} 的唯讀測試,因此不會測試此應用程式。`,
+      noSwitch: account => `Hermes 不會切換到其他帳號。請重新連結 ${account} 以修正。`,
+      pickAccount: '你選擇的帳號',
+      result: {
+        failed: () => `讀取失敗;此帳號未獲確認。`,
+        not_signed_in: account => `${account} 需要重新登入;未讀取任何內容。`,
+        ok: account => `${account} 已讀取該項。`,
+        refused: () => `Hermes 拒絕了此測試;未讀取任何內容。`,
+        wrong_account: (account, answeredBy) => `由另一個帳號(${answeredBy})回應,因此 ${account} 未獲確認。`
+      },
+      reconnect: account => `重新連結 ${account}`,
+      run: '執行測試',
+      start: '測試存取…',
+      title: '測試存取',
+      tool: '讀取工具',
+      value: '項目 ID'
+    },
     failed: '無法載入工具',
     failedHint: '你的登入不受影響。請稍後再試。',
     found: count => `找到 ${count} 個工具`,
@@ -848,6 +944,38 @@ function ruPlural(count: number, one: string, few: string, many: string): string
 
 export const ru: ConnectionsCopy = {
   access: {
+    notSignedIn: accounts => `Не выполнен вход: ${accounts}`,
+    stale: count => `Не удалось обновить инструменты; показаны ${count}, найденные ранее`,
+    check: {
+      account: 'Аккаунт',
+      cancel: 'Отмена',
+      consent: account => `Один раз прочитать этот элемент от имени ${account}, чтобы проверить доступ. Hermes покажет только результат; содержимое не показывается и не сохраняется.`,
+      current: when => `последнее успешное чтение ${when}`,
+      draft: account => `Набросать ответ от имени ${account}`,
+      draftOnly: app => `Hermes не может отправлять из ${app} здесь, поэтому только набросает ответ; ничего не отправляется.`,
+      draftPrompt: (app, account, field, value) => `Используя мой аккаунт ${app} «${account}» (connector_alias ${account}), прочитай элемент, где ${field} равно ${value}, и набросай ответ. Покажи мне только черновик; ничего не отправляй.`,
+      draftUnsent: 'Черновик откроется в новом чате и не будет отправлен.',
+      expired: when => `последнее успешное чтение ${when}, уже не актуально. Проверьте снова.`,
+      field: 'Поле элемента (например, message_id)',
+      lastFailed: 'последняя проверка не удалась',
+      never: 'ещё не проверялся',
+      noCheck: app => `У Hermes нет проверки только на чтение для ${app}, поэтому это приложение не проверяется.`,
+      noSwitch: account => `Hermes не переключится на другой аккаунт. Переподключите ${account}, чтобы исправить.`,
+      pickAccount: 'выбранного аккаунта',
+      result: {
+        failed: () => `Чтение не удалось; аккаунт не подтверждён.`,
+        not_signed_in: account => `${account} нужно войти снова; ничего не прочитано.`,
+        ok: account => `${account} прочитал элемент.`,
+        refused: () => `Hermes отклонил эту проверку; ничего не прочитано.`,
+        wrong_account: (account, answeredBy) => `Ответил другой аккаунт (${answeredBy}), поэтому ${account} не подтверждён.`
+      },
+      reconnect: account => `Переподключить ${account}`,
+      run: 'Запустить проверку',
+      start: 'Проверить доступ…',
+      title: 'Проверить доступ',
+      tool: 'Читать с помощью',
+      value: 'ID элемента'
+    },
     failed: 'Не удалось загрузить инструменты',
     failedHint: 'Ваш вход не затронут. Повторите попытку чуть позже.',
     found: count => `Найдено ${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')}`,
@@ -1129,6 +1257,38 @@ export const ru: ConnectionsCopy = {
 
 export const ar: ConnectionsCopy = {
   access: {
+    notSignedIn: accounts => `لم يتم تسجيل الدخول: ${accounts}`,
+    stale: count => `تعذّر تحديث الأدوات؛ يُعرض ${count} مما وُجد سابقًا`,
+    check: {
+      account: 'الحساب',
+      cancel: 'إلغاء',
+      consent: account => `قراءة هذا العنصر مرة واحدة باسم ${account} لاختبار الوصول. يعرض Hermes فقط ما إذا نجح ذلك؛ لا يُعرض العنصر ولا يُحفظ.`,
+      current: when => `آخر قراءة ناجحة ${when}`,
+      draft: account => `صياغة رد باسم ${account}`,
+      draftOnly: app => `لا يستطيع Hermes الإرسال من ${app} هنا، لذا سيصوغ مسودة فقط؛ لن يُرسل شيء.`,
+      draftPrompt: (app, account, field, value) => `باستخدام حسابي في ${app} «${account}» (connector_alias ${account})، اقرأ العنصر الذي فيه ${field} يساوي ${value} واكتب مسودة رد عليه. اعرض لي المسودة فقط؛ لا ترسل أي شيء.`,
+      draftUnsent: 'تُفتح المسودة في محادثة جديدة دون إرسال.',
+      expired: when => `آخر قراءة ناجحة ${when}، ولم تعد سارية. اختبر مجددًا.`,
+      field: 'حقل العنصر (مثل message_id)',
+      lastFailed: 'فشل آخر اختبار',
+      never: 'لم يُختبر بعد',
+      noCheck: app => `لا يملك Hermes اختبارًا للقراءة فقط لـ ${app}، لذا لن يختبر هذا التطبيق.`,
+      noSwitch: account => `لن ينتقل Hermes إلى حساب آخر. أعد ربط ${account} لإصلاح ذلك.`,
+      pickAccount: 'الحساب الذي تختاره',
+      result: {
+        failed: () => `فشلت القراءة؛ هذا الحساب غير مؤكد.`,
+        not_signed_in: account => `يحتاج ${account} إلى تسجيل الدخول مجددًا؛ لم يُقرأ شيء.`,
+        ok: account => `قرأ ${account} العنصر.`,
+        refused: () => `رفض Hermes هذا الاختبار؛ لم يُقرأ شيء.`,
+        wrong_account: (account, answeredBy) => `أجاب حساب آخر (${answeredBy})، لذا ${account} غير مؤكد.`
+      },
+      reconnect: account => `إعادة ربط ${account}`,
+      run: 'تشغيل الاختبار',
+      start: 'اختبار الوصول…',
+      title: 'اختبار الوصول',
+      tool: 'القراءة باستخدام',
+      value: 'معرّف العنصر'
+    },
     failed: 'تعذّر تحميل الأدوات',
     failedHint: 'تسجيل دخولك لم يتأثر. حاول مرة أخرى بعد قليل.',
     found: count => `تم العثور على ${count} من الأدوات`,

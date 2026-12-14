@@ -2,6 +2,38 @@ import type { ConnectionsCopy } from './connections-copy'
 
 export const fr: ConnectionsCopy = {
   access: {
+    notSignedIn: accounts => `Non connecté : ${accounts}`,
+    stale: count => `Actualisation impossible ; ${count} outils trouvés plus tôt affichés`,
+    check: {
+      account: 'Compte',
+      cancel: 'Annuler',
+      consent: account => `Lire cet élément une fois en tant que ${account} pour tester l’accès. Hermes indique seulement si cela a fonctionné ; l’élément n’est ni affiché ni enregistré.`,
+      current: when => `dernière lecture réussie ${when}`,
+      draft: account => `Rédiger une réponse en tant que ${account}`,
+      draftOnly: app => `Hermes ne peut pas envoyer depuis ${app} ici : il rédige seulement, rien n’est envoyé.`,
+      draftPrompt: (app, account, field, value) => `Avec mon compte ${app} « ${account} » (connector_alias ${account}), lis l’élément où ${field} vaut ${value} et rédige une réponse. Montre-moi seulement le brouillon ; n’envoie rien.`,
+      draftUnsent: 'Le brouillon s’ouvre dans une nouvelle conversation, sans être envoyé.',
+      expired: when => `dernière lecture réussie ${when}, plus à jour. Testez à nouveau.`,
+      field: 'Champ de l’élément (par ex. message_id)',
+      lastFailed: 'dernier test échoué',
+      never: 'pas encore testé',
+      noCheck: app => `Hermes n’a pas de test en lecture seule pour ${app} ; cette app ne sera pas testée.`,
+      noSwitch: account => `Hermes ne passera pas à un autre compte. Reconnectez ${account} pour corriger.`,
+      pickAccount: 'le compte choisi',
+      result: {
+        failed: () => `La lecture a échoué ; ce compte n’est pas confirmé.`,
+        not_signed_in: account => `${account} doit se reconnecter ; rien n’a été lu.`,
+        ok: account => `${account} a lu l’élément.`,
+        refused: () => `Hermes a refusé ce test ; rien n’a été lu.`,
+        wrong_account: (account, answeredBy) => `Un autre compte (${answeredBy}) a répondu : ${account} n’est pas confirmé.`
+      },
+      reconnect: account => `Reconnecter ${account}`,
+      run: 'Lancer le test',
+      start: 'Tester l’accès…',
+      title: 'Tester l’accès',
+      tool: 'Lire avec',
+      value: 'ID de l’élément'
+    },
     failed: 'Impossible de charger les outils',
     failedHint: 'Votre connexion n’est pas affectée. Réessayez dans un instant.',
     found: count => `${count} ${count === 1 ? 'outil trouvé' : 'outils trouvés'}`,
@@ -278,6 +310,38 @@ export const fr: ConnectionsCopy = {
 
 export const de: ConnectionsCopy = {
   access: {
+    notSignedIn: accounts => `Nicht angemeldet: ${accounts}`,
+    stale: count => `Aktualisierung fehlgeschlagen; die ${count} zuvor gefundenen werden gezeigt`,
+    check: {
+      account: 'Konto',
+      cancel: 'Abbrechen',
+      consent: account => `Dieses eine Element einmal als ${account} lesen, um den Zugriff zu testen. Hermes zeigt nur, ob es geklappt hat; das Element wird weder angezeigt noch gespeichert.`,
+      current: when => `zuletzt erfolgreich gelesen ${when}`,
+      draft: account => `Antwort als ${account} entwerfen`,
+      draftOnly: app => `Hermes kann hier nicht über ${app} senden, daher nur ein Entwurf; nichts wird gesendet.`,
+      draftPrompt: (app, account, field, value) => `Lies mit meinem ${app}-Konto „${account}“ (connector_alias ${account}) das Element, bei dem ${field} gleich ${value} ist, und entwirf eine Antwort. Zeig mir nur den Entwurf; sende nichts.`,
+      draftUnsent: 'Der Entwurf öffnet sich ungesendet in einem neuen Chat.',
+      expired: when => `zuletzt erfolgreich gelesen ${when}, nicht mehr aktuell. Erneut testen.`,
+      field: 'Elementfeld (z. B. message_id)',
+      lastFailed: 'letzter Test fehlgeschlagen',
+      never: 'noch nicht getestet',
+      noCheck: app => `Hermes hat keinen schreibgeschützten Test für ${app} und testet diese App daher nicht.`,
+      noSwitch: account => `Hermes wechselt nicht zu einem anderen Konto. Verbinde ${account} erneut, um das zu beheben.`,
+      pickAccount: 'das gewählte Konto',
+      result: {
+        failed: () => `Das Lesen ist fehlgeschlagen; dieses Konto ist nicht bestätigt.`,
+        not_signed_in: account => `${account} muss sich neu anmelden; nichts wurde gelesen.`,
+        ok: account => `${account} hat das Element gelesen.`,
+        refused: () => `Hermes hat diesen Test abgelehnt; nichts wurde gelesen.`,
+        wrong_account: (account, answeredBy) => `Ein anderes Konto (${answeredBy}) hat geantwortet, daher ist ${account} nicht bestätigt.`
+      },
+      reconnect: account => `${account} neu verbinden`,
+      run: 'Test starten',
+      start: 'Zugriff testen…',
+      title: 'Zugriff testen',
+      tool: 'Lesen mit',
+      value: 'Element-ID'
+    },
     failed: 'Tools konnten nicht geladen werden',
     failedHint: 'Deine Anmeldung ist davon nicht betroffen. Versuche es gleich noch einmal.',
     found: count => `${count} ${count === 1 ? 'Tool' : 'Tools'} gefunden`,
@@ -556,6 +620,38 @@ export const de: ConnectionsCopy = {
 
 export const es: ConnectionsCopy = {
   access: {
+    notSignedIn: accounts => `Sin sesión: ${accounts}`,
+    stale: count => `No se pudieron actualizar; se muestran las ${count} encontradas antes`,
+    check: {
+      account: 'Cuenta',
+      cancel: 'Cancelar',
+      consent: account => `Leer este elemento una vez como ${account} para probar el acceso. Hermes solo muestra si funcionó; el elemento no se muestra ni se guarda.`,
+      current: when => `última lectura correcta ${when}`,
+      draft: account => `Redactar una respuesta como ${account}`,
+      draftOnly: app => `Hermes no puede enviar desde ${app} aquí, así que solo redacta; no se envía nada.`,
+      draftPrompt: (app, account, field, value) => `Con mi cuenta de ${app} «${account}» (connector_alias ${account}), lee el elemento donde ${field} es ${value} y redacta una respuesta. Muéstrame solo el borrador; no envíes nada.`,
+      draftUnsent: 'El borrador se abre en un chat nuevo, sin enviar.',
+      expired: when => `última lectura correcta ${when}, ya no vigente. Prueba de nuevo.`,
+      field: 'Campo del elemento (p. ej. message_id)',
+      lastFailed: 'la última prueba falló',
+      never: 'aún sin probar',
+      noCheck: app => `Hermes no tiene una prueba de solo lectura para ${app}, así que no probará esta app.`,
+      noSwitch: account => `Hermes no cambiará a otra cuenta. Vuelve a conectar ${account} para corregirlo.`,
+      pickAccount: 'la cuenta que elijas',
+      result: {
+        failed: () => `La lectura falló; esta cuenta no está confirmada.`,
+        not_signed_in: account => `${account} debe volver a iniciar sesión; no se leyó nada.`,
+        ok: account => `${account} leyó el elemento.`,
+        refused: () => `Hermes rechazó esta prueba; no se leyó nada.`,
+        wrong_account: (account, answeredBy) => `Respondió otra cuenta (${answeredBy}), así que ${account} no está confirmada.`
+      },
+      reconnect: account => `Volver a conectar ${account}`,
+      run: 'Ejecutar prueba',
+      start: 'Probar acceso…',
+      title: 'Probar acceso',
+      tool: 'Leer con',
+      value: 'ID del elemento'
+    },
     failed: 'No se pudieron cargar las herramientas',
     failedHint: 'Tu inicio de sesión no se ve afectado. Vuelve a intentarlo en un momento.',
     found: count => `${count} ${count === 1 ? 'herramienta encontrada' : 'herramientas encontradas'}`,

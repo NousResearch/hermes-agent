@@ -18,7 +18,8 @@ import { localServerName } from '../derive'
 import { type PendingRename, renameLinkTarget } from '../hosted-dialog'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
-import { AccessCard, toolsUnconfirmed } from './connection-access'
+import { AccessCard, toolsUnconfirmed, writeToolCount } from './connection-access'
+import { startDraftChat } from './connection-access-check'
 import {
   AccountSection,
   AvailabilitySection,
@@ -332,7 +333,7 @@ export function ConnectionSheet({
             connected={connected}
             menu={menu}
             onClose={onClose}
-            signedInOnly={toolsUnconfirmed(hostedConnected, tools)}
+            signedInOnly={hostedConnected && toolsUnconfirmed(accounts, tools)}
           />
 
           <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6" data-sheet-scroll="">
@@ -349,7 +350,23 @@ export function ConnectionSheet({
                 togglePending={togglePending}
               />
 
-              <AccessCard accounts={accounts} hostedConnected={hostedConnected} tools={tools} />
+              <AccessCard
+                accounts={accounts}
+                appName={card.name}
+                hostedConnected={hostedConnected}
+                onDraft={draft => {
+                  onClose()
+                  startDraftChat(
+                    profile,
+                    copy.access.check.draftPrompt(card.name, draft.account, draft.field, draft.value)
+                  )
+                }}
+                onReconnect={onReconnect}
+                profile={profile}
+                slug={card.slug}
+                tools={tools}
+                writeTools={writeToolCount(tools.tools, hostedWay?.disabledTools)}
+              />
 
               <AccountSection
                 accounts={accounts}

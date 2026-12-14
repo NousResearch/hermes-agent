@@ -72,12 +72,15 @@ def admission_fingerprint(*, canonical_target: str, payload: Any) -> str:
 
 
 def retry_input(payload: Any) -> Any:
-    """The part of a session input payload that is its exact-retry identity: the payload without the
-    owner's ``surface_v1.client`` stamp (and without ``surface_v1`` when nothing else is left in it).
-    The stamp names the connection that sent the request, and an app updated between a send and its
-    retry is still the same request. The stored payload keeps the stamp; a payload without one is
-    returned as is, so the digests of rows written before the stamp existed do not change."""
-    surface = payload.get("surface_v1") if isinstance(payload, dict) else None
+    """Exclude connection-specific stamps from the retry digest. The first submission keeps its
+    client label and operator grant even if the caller reconnects with different capabilities.
+    Keep the profile, session and principal binding and preserve pre-stamp digests."""
+    if not isinstance(payload, dict):
+        return payload
+    binding = payload.get("local_operator_v1")
+    if isinstance(binding, dict) and "capability" in binding:
+        payload = {**payload, "local_operator_v1": {k: v for k, v in binding.items() if k != "capability"}}
+    surface = payload.get("surface_v1")
     if not isinstance(surface, dict) or "client" not in surface:
         return payload
     rest = {key: value for key, value in surface.items() if key != "client"}

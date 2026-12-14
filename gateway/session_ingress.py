@@ -7,6 +7,7 @@ from dataclasses import replace
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
 from gateway.session_envelope import restore_native
+from gateway.session_operator import check_local_input, is_viewer_input
 from gateway.session_producer_lifecycle import (
     close_observed_turn, close_producer_turn, close_settled_turn, producer_turn)
 from hermes_cli.observability.shared_metrics_busy import (
@@ -22,6 +23,8 @@ admission_author = ContextVar('admission_author', default=None)
 executing_admission = ContextVar('executing_admission', default=False)
 # The live session while the executing turn is one its viewer submitted (``is_viewer_input``), else None.
 viewer_turn: ContextVar = ContextVar('viewer_turn', default=None)
+# Bind the exact event: another inbound in this context must earn its own authorization.
+operator_event: ContextVar[MessageEvent | None] = ContextVar('operator_event', default=None)
 # Set by a busy-path caller that must be released once its input is durably queued.
 busy_acceptance = ContextVar('busy_acceptance', default=None)
 # Set beside it by a caller that must also know when the row is durably committed (a busy burst's
@@ -364,14 +367,18 @@ async def execute_admission(authority, ref, row):
     from gateway.session_api_turn import api_execution, prepare_api_execution
     from gateway.session_results import execution_result
     is_api = live.source.platform == Platform.API_SERVER
+    viewer = is_viewer_input(row)
+    operator = False
     if not (event.internal or is_api or live.source.platform == Platform.LOCAL):
         # The claim on a chat route (native or a viewer's submit): a /new before the turn resolves
         # its session must not move it onto the fresh conversation (main's /new cancelled its task).
         event._claimed_owner = (ref.session_id, row['generation'])
+        if viewer and 'local_operator_v1' in row['payload']:
+            operator = check_local_input(authority, ref, row)
     author = event.metadata.get('turn_author')
     author_token = admission_author.set(author if author is not None else row_turn_author(local_policy, row))
-    from gateway.session_operator import is_viewer_input
-    viewer_token = viewer_turn.set(live if is_viewer_input(row) else None)
+    viewer_token = viewer_turn.set(live if viewer else None)
+    operator_token = operator_event.set(event if operator else None)
     api_token = api_execution.set(None)
     captured = {}
     result_token = execution_result.set(captured)
@@ -395,7 +402,7 @@ async def execute_admission(authority, ref, row):
                 response = await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
             if result is None:
-                # No TurnRunner result means the handler answered without executing the turn.
+                # A rejected event has no reply. A command can also succeed without one.
                 # A turn that never ran because it failed (agent initialization raised, history
                 # unreadable) recorded its own failure via ``record_unexecuted_failure`` on every
                 # surface; any other reply here is a deliberate notice. An API caller asked for
@@ -403,9 +410,9 @@ async def execute_admission(authority, ref, row):
                 # a finite (``chat -q`` / ``-z``) prompt, whose exit code is the only verdict a
                 # script reads, unless the prompt was a command and the reply is its answer.
                 result = {'final_response': response or '', 'messages': []}
-                if is_api or (row['payload'].get('finite') is True and not event.get_command()):
+                if event._admission_error or is_api or (row['payload'].get('finite') is True and not event.get_command()):
                     result = {'final_response': '', 'messages': [], 'failed': True, 'completed': False,
-                              'error': response or 'The admitted turn failed.'}
+                              'error': event._admission_error or response or 'The admitted turn failed.'}
             # The drain commits this under the stream lock so no viewer reads `terminal`
             # before the completion event exists in the replay ring.
             authority.pending_results[row['admission_id']] = {
@@ -437,6 +444,7 @@ async def execute_admission(authority, ref, row):
         execution_result.reset(result_token)
         api_execution.reset(api_token)
         admission_author.reset(author_token)
+        operator_event.reset(operator_token)
         viewer_turn.reset(viewer_token)
 
 

@@ -16,6 +16,7 @@ import threading
 from types import SimpleNamespace
 import uuid
 
+from gateway.config import Platform
 from gateway.session_contract import (
     CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle,
     SessionRef, Submission, SubscriptionSnapshot,
@@ -284,7 +285,6 @@ class SessionAuthority:
         from gateway.session_history_mount import is_history_mount, require_history_access
         if is_history_mount(self.sessions[ref.session_id]):
             require_history_access(self, actor, ref.session_id, capability)
-        from gateway.config import Platform
         source = self.sessions[ref.session_id].source
         from gateway.owner_identity import same_owner
         if (source is not None and source.platform == Platform.LOCAL
@@ -1038,6 +1038,10 @@ class SessionAuthority:
             payload['local_operator_v1'] = {
                 'profile_id': self.profile_id, 'session_id': request.ref.session_id,
                 'principal_id': actor.subject}
+            # A messaging viewer can hold session:submit alone. Only a verified operator
+            # may run a turn independently of the historical sender's allowlist.
+            if 'session:operator' in actor.capabilities and source.platform not in (Platform.LOCAL, Platform.API_SERVER):
+                payload['local_operator_v1']['capability'] = 'session:operator'
         def admit():
             try:
                 row, created = store.admissions.admit(
@@ -1478,7 +1482,6 @@ class SessionAuthority:
             from gateway.session_queue_hold import holds_head
             if holds_head(live, pending, first):
                 return 'held', first
-            from gateway.config import Platform
             if live.source.platform == Platform.LOCAL:
                 # A reasoning command or a model pick made while the previous turn ran lands here, at the
                 # turn boundary.

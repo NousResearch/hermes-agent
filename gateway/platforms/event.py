@@ -168,6 +168,8 @@ class MessageEvent:
     # A drained admission's admitting raw message, for its adapter's per-row reply scope
     # (``session_ingress._adapter_turn``); process-local, None for any row without one.
     _admission_raw: Any = field(default=None, init=False, repr=False, compare=False)
+    # A rejected admission and a command consumed without a reply both return None.
+    _admission_error: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     # Run-owned final presentation snapshot; never deserialized from ingress metadata.
     _notification_reply_muted: Optional[bool] = field(default=None, init=False, repr=False, compare=False)
     # The producer of this turn's input when Hermes produced it itself (``TURN_ORIGINS``), set by that

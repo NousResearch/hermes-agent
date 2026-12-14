@@ -9,9 +9,11 @@ source; a row the route no longer names (``/new``, a pruned entry) is rebuilt fr
 ``origin_json``, else its columns. Each fence has its own test: no key, a local/API/unknown source,
 a foreign profile, an origin that contradicts the row, a draining gateway.
 """
+import asyncio
 import json
 from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -133,6 +135,57 @@ async def test_a_routed_messaging_session_mounts_on_a_cold_authority(tmp_path):
     live = cold.authority.sessions[ref.session_id]
     assert (live.route, live.source.platform, live.source.chat_id) == (
         cold.store._generate_session_key(_source()), Platform.TELEGRAM, '4242')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('operator', [True, False], ids=['operator', 'submit-only'])
+async def test_cold_chat_checks_the_submitters_operator_grant(tmp_path, monkeypatch, operator):
+    """A submit grant alone does not make a viewer an operator, even on the same stored route."""
+    from gateway.config import GatewayConfig, Platform
+    from gateway.run import GatewayRunner
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_contract import SessionActor, Submission
+    from gateway.session_results import admission_result, execution_result
+
+    route = _seed(tmp_path, 'cold-chat', _source())
+    runner = GatewayRunner(GatewayConfig())
+    authority = await initialize_session_authority(runner, profile_id='fixture', instance_id='cold')
+    pairing = AsyncMock()
+    monkeypatch.setattr(runner, '_hm_offer_pairing_code', pairing)
+    turns = []
+
+    async def agent_turn(event, source, entry, key, *args):
+        turns.append((event.text, event.internal, source.platform, entry.session_id, key))
+        execution_result.get()['result'] = {'final_response': 'answered', 'messages': []}
+        return 'answered', None
+
+    monkeypatch.setattr(runner, '_hmwa_prepare_turn', agent_turn)
+    caps = frozenset({'session:read', 'session:submit'})
+    viewer = SessionActor('viewer', 'fixture', caps, 'socket')
+    owner = SessionActor('viewer', 'fixture', caps | {'session:operator'}, 'dashboard')
+    actor = owner if operator else viewer
+    ref = _ref('cold-chat')
+    await authority.attach(actor, ref)
+    frames = []
+    authority.sessions[ref.session_id].event_stream.observers.add(frames.append)
+    request = Submission('input', ref, {'text': 'continue'}, 'queue')
+    receipt = await authority.submit(actor, request)
+    await asyncio.wait_for(authority.sessions[ref.session_id].task, 10)
+    settled = await authority.receipt(actor, ref, receipt.admission_id)
+    result = admission_result(authority.persistence, receipt.admission_id)['result']
+    complete = [f['params']['payload'] for f in frames if f['params']['type'] == 'message.complete']
+    if operator:
+        assert turns == [('continue', False, Platform.TELEGRAM, ref.session_id, route)]
+        pairing.assert_not_awaited()
+        assert settled.outcome == 'completed' and result['final_response'] == 'answered'
+    else:
+        assert not turns
+        pairing.assert_awaited_once()
+        assert settled.outcome == 'failed' and result['failed'] and result['error']
+        assert complete[-1]['status'] == 'error'
+    # Reconnecting with a different grant cannot change or re-run the original request.
+    retry = await authority.submit(viewer if operator else owner, request)
+    assert (retry.admission_id, retry.outcome) == (receipt.admission_id, settled.outcome)
 
 
 @pytest.mark.asyncio

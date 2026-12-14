@@ -23,9 +23,7 @@ from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import (
     display_copy_order_sql, later_tool_copy_ids, not_a_later_tool_copy_sql,
 )
-from persistence.sqlite.conversation._store.replayed_user import (
-    _canonical_replayed_user_content, _exact_replayed_user_clone_key, _find_duplicate_replayed_user_message,
-)
+from persistence.sqlite.conversation._store.replayed_user import ReplayUserIndex
 from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY, _CONTENT_JSON_PREFIX, _CONVERSATION_ROW_COLUMNS
 from persistence.sqlite.conversation._store.identity import (
     _absorbed_uids_json, _restore_identity_columns, _stable_tool_key, _tool_call_uid_map, _tool_call_uid_or_none,
@@ -1546,28 +1544,6 @@ def conversation_revision(holder: StoreHolder, session_id: str, include_ancestor
     return (tuple(ids), int(row[0]), int(row[1]), int(row[2]))
 
 
-def _dedupe_replayed_user(holder: StoreHolder, messages, msg, exact_user_clones) -> tuple[bool, Any]:
-    """Ancestor-lineage dedupe of one decoded user *msg* -> ``(skip, exact_clone_key)``. Rotation
-    column-clones the concurrent tail into the child, so copies need not be adjacent: the exact
-    ``(timestamp, canonical content)`` clone index is checked first, then the adjacent heuristic. A
-    rotated child carrier wins over the ancestor copy."""
-    canonical_content = _canonical_replayed_user_content(msg)[0]
-    exact_clone_key = _exact_replayed_user_clone_key(msg.get("timestamp"), canonical_content)
-    previous_exact = exact_user_clones.get(exact_clone_key) if exact_clone_key is not None else None
-    duplicate = None
-    if previous_exact is not None:
-        previous_index = next((i for i, candidate in enumerate(messages) if candidate is previous_exact), None)
-        if previous_index is not None:
-            duplicate = (previous_index, True)
-    if duplicate is None:
-        duplicate = _find_duplicate_replayed_user_message(messages, msg)
-    if duplicate is None:
-        return False, exact_clone_key
-    duplicate_index, prefer_current = duplicate
-    if prefer_current:
-        messages.pop(duplicate_index)
-    return not prefer_current, exact_clone_key
-
 
 def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include_ancestors: bool, repair_alternation: bool,  # health: allow CC -- one pass decodes, dedupes and repairs
                           include_row_ids: bool = False,
@@ -1587,7 +1563,7 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
     # (a CAS-match rewrite of a resumed row would otherwise null token_count).
     stamp_snapshot = repair_alternation and not include_row_ids
     messages = []
-    exact_user_clones: dict[tuple[Any, str], dict[str, Any]] = {}
+    replay_index = ReplayUserIndex() if include_ancestors else None
     tool_uid_index: dict[str, str] = {}  # pairing-id variant -> uid, from the assistant rows indexed so far
     # Assistant rows since the last user row not yet indexed: only a result without a stored uid (an older
     # build's) needs the index, so rows this build wrote never pay for it. Indexed in order: same shadowing.
@@ -1646,12 +1622,8 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
             unindexed_tool_owners.clear()
             if tool_uid := resolve_tool_call_uid(tool_uid_index, row["tool_call_id"]):
                 msg[TOOL_CALL_UID] = tool_uid
-        if include_ancestors:
-            skip, exact_clone_key = _dedupe_replayed_user(holder, messages, msg, exact_user_clones)
-            if skip:
-                continue
-            if exact_clone_key is not None:
-                exact_user_clones[exact_clone_key] = msg
+        if replay_index is not None and replay_index.skip(messages, msg):
+            continue
         messages.append(msg)
     # Defense-in-depth: strip a background-review harness turn (older builds shared the parent's
     # session_id) plus its curator reply, and bare tool-call marker content ("[memory]") persisted as an answer.

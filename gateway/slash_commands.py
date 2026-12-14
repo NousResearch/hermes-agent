@@ -778,6 +778,7 @@ class GatewaySlashCommandsMixin(
         # active_turn_token that may still protect an undelivered reply handed off to delivery).
         idle_targets = [t for t in pre_idle_targets if t.session_key in {session_key, run_key}]
         scheduled_idle = self._schedule_stop_durable_targets(idle_targets)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        await self._interrupt_adapter_activity(session_key, source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         killed = await stop_chat_processes(processes)
         await self._await_stop_durable_targets(scheduled_idle)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if killed or interrupted or revoked:
@@ -786,7 +787,7 @@ class GatewaySlashCommandsMixin(
         # e.g. Slack's persistent assistant.threads.setStatus survives a gateway restart or a turn
         # that died without a final send.
         # Best-effort clear so /stop always dismisses a phantom "is thinking...". See #32295.
-        adapter = getattr(self, "adapters", {}).get(source.platform)
+        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         try:
             if adapter and hasattr(adapter, "_stop_typing_with_metadata"):
                 await adapter._stop_typing_with_metadata(source.chat_id, self._reply_metadata(event))

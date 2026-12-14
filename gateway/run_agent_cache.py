@@ -623,6 +623,17 @@ class GatewayAgentCacheMixin:
         self._retain_background_task(task)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return task
 
+    async def _interrupt_adapter_activity(self, session_key: str, source: SessionSource) -> None:
+        """Clear transport activity even when no foreground run remains."""
+        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        interrupt_session_activity = getattr(type(adapter), "interrupt_session_activity", None)
+        if adapter and callable(interrupt_session_activity):
+            metadata = self._thread_metadata_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if _accepts_keyword(interrupt_session_activity, "metadata"):
+                await adapter.interrupt_session_activity(session_key, source.chat_id, metadata=metadata)
+            else:
+                await adapter.interrupt_session_activity(session_key, source.chat_id)
+
     async def _interrupt_and_clear_session(
         self, session_key: str, source: SessionSource, *, interrupt_reason: str,
         invalidation_reason: str, release_running_state: bool = True,
@@ -681,13 +692,7 @@ class GatewayAgentCacheMixin:
         )
         adapter = self._delivery_adapter_for(source)
         try:
-            interrupt_session_activity = getattr(type(adapter), "interrupt_session_activity", None)
-            if adapter and callable(interrupt_session_activity):
-                metadata = self._thread_metadata_for_source(source)
-                if _accepts_keyword(interrupt_session_activity, "metadata"):
-                    await adapter.interrupt_session_activity(session_key, source.chat_id, metadata=metadata)
-                else:
-                    await adapter.interrupt_session_activity(session_key, source.chat_id)
+            await self._interrupt_adapter_activity(session_key, source)
             if adapter and hasattr(adapter, "get_pending_message"):
                 # Discard a stale human follow-up (the slot held only user text when /stop started doing
                 # this, 59575d6a917) — but an internal wake (async-delegation completion, notify+wake)

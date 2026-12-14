@@ -5,11 +5,13 @@ scripts/. `skills_list` returns name/description only; `skill_view` returns full
 linked files. Sibling modules (skills_tool_setup / _plugin / _dedup) re-export here."""
 
 import contextvars
+import copy
 import hashlib
 import json
 import logging
 import os
 import sys
+import threading
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -51,8 +53,11 @@ _SIGNATURE_MAX_DEPTH = 6
 
 def clear_skills_cache() -> None:
     """Drop the scanned catalog so the next listing re-scans (explicit reloads must not wait out the TTL)."""
+    global _PARSE_MEMO_GEN
     _SKILLS_CACHE.clear()
-    _PARSE_MEMO.clear()
+    with _PARSE_MEMO_LOCK:  # a parse already in flight must not republish after this purge
+        _PARSE_MEMO_GEN += 1
+        _PARSE_MEMO.clear()
 
 
 def _walk_dir_tree_signature(
@@ -294,6 +299,8 @@ def _get_category_from_path(skill_path: Path) -> Optional[str]:
 # functions in effect so a monkeypatched parser never sees another parser's cached output.
 _PARSE_MEMO: dict = {}
 _PARSE_MEMO_MAX = 4096
+_PARSE_MEMO_LOCK = threading.Lock()
+_PARSE_MEMO_GEN = 0
 
 
 def _parsers_in_effect() -> tuple:
@@ -310,10 +317,13 @@ def _memo_parse(kind: str, path: Path, text: str, compute):
     hit = _PARSE_MEMO.get(key)
     if hit is not None and hit[0] == digest and all(a is b for a, b in zip(hit[1], parsers)):
         return hit[2]
-    value = compute(text)
-    if len(_PARSE_MEMO) >= _PARSE_MEMO_MAX:
-        _PARSE_MEMO.clear()
-    _PARSE_MEMO[key] = (digest, parsers, value)
+    gen = _PARSE_MEMO_GEN
+    value = compute(text)  # outside the lock: parsing is the slow part
+    with _PARSE_MEMO_LOCK:
+        if gen == _PARSE_MEMO_GEN:
+            if len(_PARSE_MEMO) >= _PARSE_MEMO_MAX:
+                _PARSE_MEMO.clear()
+            _PARSE_MEMO[key] = (digest, parsers, value)
     return value
 
 
@@ -418,6 +428,8 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
                 try:
                     frontmatter, description = _memo_parse(
                         "row", skill_md, _read_skill_text(skill_md)[:4000], _catalog_row_fields)
+                    if not isinstance(description, str):  # memo-shared value: detach it
+                        description = copy.deepcopy(description)
                     rows.append((
                         skill_md, frontmatter,
                         frontmatter.get("name", skill_md.parent.name)[:MAX_NAME_LENGTH],

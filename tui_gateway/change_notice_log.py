@@ -340,6 +340,7 @@ def diff_profile_sessions(
         or window is None
         or window.left is None
         or before is None
+        or after is None
         # A window only sees what the journal names, so both sides need a trigger-kept revision; entering or
         # leaving the digest fallback (a missing trigger) cannot vouch for writes to older rows.
         or (window.truncated and (

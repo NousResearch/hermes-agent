@@ -487,7 +487,12 @@ class TestSetMessageButtons:
             result = asyncio.run(PlatformActions("p").set_message_buttons("telegram", "1", "2", self.BUTTONS))
         assert result["error"] == "action_failed"
 
-    def test_discord_is_unsupported(self):
+    def test_discord_is_unsupported(self, monkeypatch):
+        """An unrelated platform must not depend on Telegram being registered."""
+        from gateway import platform_registry as registry_module
+        from gateway.platform_registry import PlatformRegistry
+
+        monkeypatch.setattr(registry_module, "platform_registry", PlatformRegistry())
         with _grant(True), _runner_with({Platform.DISCORD: _discord_adapter()}):
             result = asyncio.run(PlatformActions("p").set_message_buttons("discord", "1", "2", self.BUTTONS))
         assert result["error"] == "unsupported_platform_action"

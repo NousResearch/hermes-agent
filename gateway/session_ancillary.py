@@ -310,13 +310,14 @@ async def read(connection, ref, params, *, kind):
             # The receipt and lineage reads touch state.db, so they run BEFORE the event lock (no storage
             # I/O under it: persistence.core.io_guard): ``approval.pending`` takes that lock on the loop.
             target = physical_target(authority, ref)
-            lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
-            stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
-            projected = locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
             if kind == 'tail':
                 # Transcript file I/O runs AFTER releasing live.event_stream.lock so streamed tokens never stall on disk.
-                return _read_tail_file(params['subagent_id'], projected)
-            return projected
+                path = locked_projection(
+                    authority, live, ref, partial(_project_tail_path, authority, ref, params['subagent_id'], target))
+                return _read_tail_file(params['subagent_id'], path)
+            lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
+            stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
+            return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
 
         return _while_live(authority, live, ref, run)
     return await asyncio.to_thread(project)
@@ -341,6 +342,12 @@ def locked_projection(authority, live, ref, project, *, lock=True):
         return _while_live(authority, live, ref, project)
 
 
+def _project_tail_path(authority, ref, subagent_id, target=None):
+    _require_current_route(authority, ref, target=target)
+    _, records = _owner_objects(authority, ref)
+    return _subagent_tail_path(records, subagent_id)
+
+
 def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, target=None):
     if kind == 'control':
         # Persisted per session id, never the route's live objects: readable after a messaging
@@ -351,7 +358,7 @@ def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, tar
     if kind == 'subagents':
         return {'subagents': [subagent_row(record) for record in records], 'delegations': []}
     if kind == 'tail':
-        return _subagent_tail_path(records, params['subagent_id'])
+        return subagent_tail(records, params['subagent_id'])
     return {'processes': process_snapshot(authority, ref, agent, records, lineage)}
 
 

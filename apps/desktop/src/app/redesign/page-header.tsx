@@ -182,10 +182,7 @@ export function PageStickyBar({
         {children ? <div className="portal-page-sticky-controls">{children}</div> : null}
       </div>
       {secondary !== undefined && (
-        <div
-          className="portal-page-sticky-row portal-page-sticky-row-secondary"
-          data-slot="page-sticky-row-secondary"
-        >
+        <div className="portal-page-sticky-row portal-page-sticky-row-secondary" data-slot="page-sticky-row-secondary">
           {secondary}
         </div>
       )}
@@ -319,7 +316,10 @@ function partitionVisibleTabs(
   }
 
   const budget = Math.max(0, availableWidth - MORE_RESERVE_PX)
-  const selectedIndex = Math.max(0, tabs.findIndex(tab => tab.id === selectedId))
+  const selectedIndex = Math.max(
+    0,
+    tabs.findIndex(tab => tab.id === selectedId)
+  )
   const chosen = new Set<number>([selectedIndex])
   let used = widths[selectedIndex] ?? 0
 
@@ -449,7 +449,9 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
     const nextTab = tabs[next]
     onChange(nextTab.id)
     const focusNext = () =>
-      listRef.current?.querySelector<HTMLButtonElement>(`[role="tab"][data-tab-id="${CSS.escape(nextTab.id)}"]`)?.focus()
+      listRef.current
+        ?.querySelector<HTMLButtonElement>(`[role="tab"][data-tab-id="${CSS.escape(nextTab.id)}"]`)
+        ?.focus()
 
     if (visible.some(tab => tab.id === nextTab.id)) {
       focusNext()
@@ -463,7 +465,8 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
       <div aria-label={label} className="portal-page-tabs-list" onKeyDown={onKeyDown} ref={listRef} role="tablist">
         {visible.map(tab => {
           const selected = tab.id === value
-          const countLabel = typeof tab.meta === 'number' || typeof tab.meta === 'string' ? `${tab.label}, ${tab.meta}` : undefined
+          const countLabel =
+            typeof tab.meta === 'number' || typeof tab.meta === 'string' ? `${tab.label}, ${tab.meta}` : undefined
 
           return (
             <button
@@ -496,7 +499,12 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
             aria-hidden
             className="portal-page-tabs-indicator"
             data-slot="page-tabs-indicator"
-            style={{ '--tab-indicator-left': `${indicator.left}px`, '--tab-indicator-width': `${indicator.width}px` } as CSSProperties}
+            style={
+              {
+                '--tab-indicator-left': `${indicator.left}px`,
+                '--tab-indicator-width': `${indicator.width}px`
+              } as CSSProperties
+            }
           />
         )}
       </div>
@@ -524,7 +532,9 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
                 }}
               >
                 <span>{tab.label}</span>
-                {tab.meta !== undefined && <span className="ms-auto portal-page-tab-count">{tabMetaContent(tab.meta)}</span>}
+                {tab.meta !== undefined && (
+                  <span className="ms-auto portal-page-tab-count">{tabMetaContent(tab.meta)}</span>
+                )}
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>

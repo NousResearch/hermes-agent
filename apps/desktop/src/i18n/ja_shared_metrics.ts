@@ -8,7 +8,8 @@ export const jaSharedMetrics = {
   collectedModels: 'モデル：使用したモデル、トークン合計',
   collectedNames: '機能：使用した組み込みツール、コマンド、アプリの領域、変更またはオフにした設定',
   collectedMilestones: 'セットアップ：完了したステップ、プロバイダーの接続、スキル・プラグイン・ジョブの数',
-  collectedReliability: 'アプリの状態：クラッシュ、起動と応答の速さ、アップデート、メッセージングの接続、種類ごとの接続先ゲートウェイの数、そのサインインと起動の方法、接続できたかどうか',
+  collectedReliability:
+    'アプリの状態：クラッシュ、起動と応答の速さ、アップデート、メッセージングの接続、種類ごとの接続先ゲートウェイの数、そのサインインと起動の方法、接続できたかどうか',
   collectedUsage: 'エージェントの品質：失敗した編集、壊れたツール呼び出し、抜け出せないループ、タスクごとのコスト',
   collectedMachine: 'マシン：OS、RAM の範囲、GPU の種類、Hermes のバージョン、ローカルモデルの使用',
   sending:

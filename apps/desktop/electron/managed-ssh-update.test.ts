@@ -1242,7 +1242,10 @@ test('a connection attached to the remote host gateway is a per-row skip: Deskto
   assert.match(blocker?.message || '', /gateway running on the remote \(default, work\)/)
   assert.match(blocker?.message || '', /Run `hermes update` on the remote/)
 
-  const row: any = managedSshUpdateAllRow({ connectionId: 'box' }, refusedManagedSshUpdate('box', CORRELATION, blocker!.message, blocker!.reason))
+  const row: any = managedSshUpdateAllRow(
+    { connectionId: 'box' },
+    refusedManagedSshUpdate('box', CORRELATION, blocker!.message, blocker!.reason)
+  )
   assert.equal(row.skipped, true)
   assert.equal(row.error, undefined)
 })
@@ -1317,7 +1320,8 @@ test('a local apply refuses, without spawning anything, while a managed operatio
 })
 
 test('a blocked gateway migration names its own fix, not a rerun of hermes update', async () => {
-  const reason = 'Two profiles share TELEGRAM_BOT_TOKEN. After fixing the above, run:  hermes gateway migrate --multiplex'
+  const reason =
+    'Two profiles share TELEGRAM_BOT_TOKEN. After fixing the above, run:  hermes gateway migrate --multiplex'
 
   const result = await runManagedSshUpdate({
     connectionId: 'home',

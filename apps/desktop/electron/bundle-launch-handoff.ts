@@ -574,7 +574,9 @@ export async function runSecondaryBundleHandoff(deps: SecondaryBundleHandoffDeps
       const userDataDir = deps.app.getPath('userData')
       const plan = resolveLinuxPayloadCopyPlan(deps.resourcesPath, deps.installStamp, homeDir, deps.log)
 
-      await guardLinuxAppImageLaunch(createLinuxGuardOptions(deps, { homeDir, userDataDir, plan, isSecondaryHandoff: true }))
+      await guardLinuxAppImageLaunch(
+        createLinuxGuardOptions(deps, { homeDir, userDataDir, plan, isSecondaryHandoff: true })
+      )
       deps.app.exit(0)
     }
   } catch (error) {
@@ -626,7 +628,12 @@ export function scheduleSourceShortcutRepair(
 ): Promise<unknown> | null {
   const sourceRoot = sourceMigrationResult?.sourceRoot
 
-  if (process.platform !== 'win32' || !sourceMigrationResult || !sourceRoot || !SHORTCUT_REPAIR_REASONS.has(sourceMigrationResult.reason)) {
+  if (
+    process.platform !== 'win32' ||
+    !sourceMigrationResult ||
+    !sourceRoot ||
+    !SHORTCUT_REPAIR_REASONS.has(sourceMigrationResult.reason)
+  ) {
     return null
   }
 
@@ -661,7 +668,8 @@ async function runSourceShortcutRepair(
       return target
     },
     readShortcutLink: shortcutPath => shortcuts.readShortcutLink(shortcutPath),
-    writeShortcutLink: (shortcutPath, operation, options) => shortcuts.writeShortcutLink(shortcutPath, operation, options),
+    writeShortcutLink: (shortcutPath, operation, options) =>
+      shortcuts.writeShortcutLink(shortcutPath, operation, options),
     resolveActivation: async (): Promise<PackageActivation> => {
       const { runChannelPowerShell } = await import('./updater/channel-native')
       const result = await runChannelPowerShell(
@@ -738,7 +746,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     process.platform === 'darwin'
       ? resolveMacAppBundle(process.execPath, 'darwin')
       : process.platform === 'linux'
-        ? ownAppImage(process.execPath, process.env) ?? process.execPath
+        ? (ownAppImage(process.execPath, process.env) ?? process.execPath)
         : process.execPath
 
   if (inspectPayload) {

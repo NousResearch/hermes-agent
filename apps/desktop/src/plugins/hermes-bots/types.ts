@@ -377,7 +377,16 @@ export interface GatewaySource {
 export type AvatarShape = 'circle' | 'cloud' | 'drop' | 'hexagon' | 'pill' | 'squircle' | 'triangle'
 
 export type BlobKind =
-  'boxy' | 'capsule' | 'cloud' | 'droplet' | 'hexagon' | 'nub' | 'organic' | 'round' | 'sun' | 'triangle'
+  | 'boxy'
+  | 'capsule'
+  | 'cloud'
+  | 'droplet'
+  | 'hexagon'
+  | 'nub'
+  | 'organic'
+  | 'round'
+  | 'sun'
+  | 'triangle'
 
 export type FaceMood = 'idle' | 'think' | 'work'
 

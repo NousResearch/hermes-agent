@@ -65,7 +65,10 @@ async function connected(own: Partial<VoiceLiveHandlers> = {}) {
 
   const delegates = (id: string) =>
     listeners.message({
-      data: JSON.stringify({ delegation: { id, target: 'client', type: 'delegation' }, type: 'session.delegation.created' })
+      data: JSON.stringify({
+        delegation: { id, target: 'client', type: 'delegation' },
+        type: 'session.delegation.created'
+      })
     })
 
   return { delegates, sent, session, userSays, voiceSays }
@@ -183,7 +186,11 @@ describe('GPT-Live corrections it keeps to itself', () => {
 
     expect(onDelegation).toHaveBeenCalledTimes(2)
     expect(onDelegation.mock.calls[1][0]).toBe('d1')
-    expect(onDelegation.mock.calls[1][2]).toEqual({ action: 'aside', request: 'Actually, swap Paris for Rome.', utterance: 2 })
+    expect(onDelegation.mock.calls[1][2]).toEqual({
+      action: 'aside',
+      request: 'Actually, swap Paris for Rome.',
+      utterance: 2
+    })
 
     userSays('And add Berlin.')
     delegates('d2')
@@ -217,7 +224,11 @@ describe('GPT-Live corrections it keeps to itself', () => {
     // Said once the delegation is out, it is its own utterance, an aside to the task.
     userSays('And add Berlin.')
     await vi.advanceTimersByTimeAsync(2_000)
-    expect(onDelegation.mock.calls[1]).toEqual(['d1', expect.any(Array), { action: 'aside', request: 'And add Berlin.', utterance: 2 }])
+    expect(onDelegation.mock.calls[1]).toEqual([
+      'd1',
+      expect.any(Array),
+      { action: 'aside', request: 'And add Berlin.', utterance: 2 }
+    ])
     vi.useRealTimers()
   })
 })
@@ -446,7 +457,9 @@ describe('GPT-Live results handed over while it is reading', () => {
     session.dropQueuedSpeech()
     await vi.advanceTimersByTimeAsync(3_000)
 
-    expect(sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)).toEqual(['First.'])
+    expect(sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)).toEqual([
+      'First.'
+    ])
   })
 
   it('nothing queued goes out after the call is closed', async () => {

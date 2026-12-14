@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { useVoiceLiveConversation } from '@/app/chat/composer/hooks/use-voice-live-conversation'
 
 import { progressInstruction, type VoiceLiveHandlers, VoiceLiveSession } from './voice-live'
 import { voiceFinishedNote, voiceProgressNote } from './voice-progress'
@@ -14,7 +17,7 @@ const handlers: VoiceLiveHandlers = {
   onError: () => undefined
 }
 
-async function connected(own: Partial<VoiceLiveHandlers> = {}) {
+function liveChannel() {
   const sent: Record<string, unknown>[] = []
   const listeners: Record<string, (event: { data: string }) => void> = {}
 
@@ -49,9 +52,6 @@ async function connected(own: Partial<VoiceLiveHandlers> = {}) {
     }
   })
 
-  const session = new VoiceLiveSession({ ...handlers, ...own })
-  await session.start([])
-
   // `start_ms`/`end_ms` are on the call's own clock (GPT-Live's session timeline).
   const userSays = (delta: string, startMs = 0, endMs = 1) =>
     listeners.message({
@@ -68,10 +68,19 @@ async function connected(own: Partial<VoiceLiveHandlers> = {}) {
       data: JSON.stringify({ delegation: { id, target: 'client', type: 'delegation' }, type: 'session.delegation.created' })
     })
 
-  return { delegates, sent, session, userSays, voiceSays }
+  return { delegates, sent, userSays, voiceSays }
+}
+
+async function connected(own: Partial<VoiceLiveHandlers> = {}) {
+  const channel = liveChannel()
+  const session = new VoiceLiveSession({ ...handlers, ...own })
+  await session.start([])
+
+  return { ...channel, session }
 }
 
 afterEach(() => {
+  cleanup()
   Reflect.deleteProperty(window, 'hermesDesktop')
   Reflect.deleteProperty(globalThis, 'RTCPeerConnection')
   Reflect.deleteProperty(window.navigator, 'mediaDevices')
@@ -417,6 +426,53 @@ describe('GPT-Live results handed over while it is reading', () => {
     await vi.advanceTimersByTimeAsync(3_000)
 
     expect(said()).toEqual(['Paris reaches 11 degrees.', 'Madrid reaches 12 degrees.'])
+  })
+
+  it('keeps a streaming reply queued until a refused aside replaces the busy turn', async () => {
+    vi.useFakeTimers()
+    const { delegates, sent, userSays, voiceSays } = liveChannel()
+    const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
+    const onSubmit = vi.fn()
+    const onAside = vi.fn(async () => {
+      await new Promise(resolve => window.setTimeout(resolve, 800))
+
+      return false
+    })
+    let text = ''
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: () => { text = '' },
+        enabled: true,
+        onAside,
+        onSubmit,
+        pendingResponse: () => text
+          ? { bubbles: [{ correction: 0, id: 'm1', text }], corrections: 0, id: 'm1', pending: true, text }
+          : null,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } })
+
+    await act(async () => { await hook.result.current.start() })
+    await act(async () => {
+      userSays('Compare Paris and Madrid for me.', 1, 400)
+      delegates('d1')
+      await vi.advanceTimersByTimeAsync(2_200)
+    })
+    hook.rerender({ busy: true })
+    await act(async () => {
+      text = 'First up is Paris. Paris'
+      await vi.advanceTimersByTimeAsync(1_200)
+      voiceSays('First up is Paris.', 2_200, 2_400)
+      text = 'First up is Paris. Paris reaches eleven degrees. Madrid'
+      await vi.advanceTimersByTimeAsync(250)
+      userSays('Actually, swap Paris for Rome.', 3_000, 3_500)
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+    expect(onAside).toHaveBeenCalledOnce()
+    expect(said()).toEqual(['First up is Paris.'])
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+    expect(said()).toEqual(['First up is Paris.'])
   })
 
   it('holds a queued reading through the last correction fragment and the aside decision', async () => {

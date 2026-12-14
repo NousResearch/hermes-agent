@@ -25,7 +25,7 @@ from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
-    redact_credential_store_lines,
+    may_have_assignment_key, redact_credential_store_lines,
 )
 from agent.redact_headers import (
     _COOKIE_HEADER_JSON_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE, _SECRET_HEADER_JSON_RE,
@@ -36,7 +36,7 @@ from agent.redact_partial_keys import _redact_partial_private_keys
 from agent.redact_hermes_home import _is_under_hermes_home
 from agent.redact_pattern_shape import _pattern_structure
 from agent.redact_secret_sources import redact_secret_source_values
-from agent.redact_spaced_cfg import may_have_assignment_key, redact_spaced_cfg_assignments
+from agent.redact_spaced_cfg import redact_spaced_cfg_assignments
 from agent.redact_zhipu import _ZHIPU_API_KEY_RE
 from agent.redact_vault_values import (  # re-exported: callers import these from agent.redact
     clear_vault_redaction_values,
@@ -1578,7 +1578,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     text = redact_labelled_fields(text, _mask_token_nonreusable if file_read else _mask_token,
                                   _key_has_secret_keyword, _has_password_keyword, _should_redact_assignment)
 
-    if force and "=" in text and ":" in text:
+    if force and "=" in text and ":" in text:  # _BASIC_PAIR_ASSIGN_RE needs a literal colon
         # ``NAME=user:pass`` under an innocuous name (#125664): shape-only, so force-only — every
         # force=True caller (persistence boundary, debug dumps, session export) is a safety boundary
         # that must not return raw secrets; ordinary flows keep today's pass-through.

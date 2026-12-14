@@ -13,6 +13,8 @@ import { atom, host, randomUuid } from '@hermes/plugin-sdk'
 
 import { $botMeta, $lastRoster, botRosterKey } from './data'
 import { durableGroupChatRoom } from './group-chat-record'
+import type { GatewayHosting } from './group-chat-scope'
+import { gatewayHosting, isForeignMirroredRoom, roomHostedOn } from './group-chat-scope'
 import type { GroupEngine } from './group-engine'
 import { gatewayGroupEngine, gatewayGroupIdentityConflicts, stickyGroupEngine } from './group-engine'
 import { groupMemberReferencesConnection, markOrphanedGroupMemberDescriptor } from './hygiene'
@@ -93,8 +95,9 @@ interface GroupChatSyncJob {
   deletedRooms?: string[]
 }
 // Fan-out scheduler state, keyed by gateway connectionId ('' = active/local).
-// Every connected gateway carries the full projection so a room survives any
-// single gateway being removed and surfaces on every remote backend.
+// Every connected gateway is visited; each carries only the rooms with a
+// member it hosts (group-chat-scope.ts), so a private room never lands on a
+// shared gateway.
 const groupChatSyncPendingByConnection = new Map<string, GroupChatSyncJob>()
 const groupChatSyncInFlightConnections = new Set<string>()
 const groupChatSyncRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -339,6 +342,13 @@ export function groupChatSyncSnapshot(
             ? {
                 source: String(entry.from.source).slice(0, 128)
               }
+            : {}),
+          // The speaker's install_id: the only author token other Desktops
+          // can resolve (a bare `default` otherwise reads as their own).
+          ...(entry?.from?.gateway
+            ? {
+                gateway: String(entry.from.gateway).slice(0, 128)
+              }
             : {})
         },
         text: compacted.text,
@@ -382,6 +392,13 @@ export function groupChatSyncSnapshot(
         ...(member?.connectionKind
           ? {
               connectionKind: String(member.connectionKind).slice(0, 64)
+            }
+          : {}),
+        // Hosting identity every Desktop agrees on: scopes the mirror to the
+        // gateways that host a member (group-chat-scope.ts).
+        ...(member?.installId
+          ? {
+              installId: String(member.installId).slice(0, 128)
             }
           : {}),
         ...(member?.connectionLabel
@@ -1017,19 +1034,39 @@ async function groupChatSyncRequest<T>(
   return host.request(method, params)
 }
 
-async function groupChatRemoteSnapshot(job: GroupChatSyncJob) {
+/** Keep only the rooms that belong on this gateway (one of their members
+ *  lives there). The rest are copies an older Desktop spread to every
+ *  gateway it reached: never adopted, and dropped by the next publish. */
+function scopeGroupChatSnapshot(snapshot: GroupChatSyncSnapshot | null, hosting: GatewayHosting) {
+  if (!snapshot) {
+    return snapshot
+  }
+
+  const norm = normalizeGroupChatSyncSnapshot(snapshot)
+  const rooms = Object.fromEntries(Object.entries(norm.rooms).filter(([, room]) => roomHostedOn(room, hosting)))
+
+  return Object.keys(rooms).length < Object.keys(norm.rooms).length ? { ...norm, rooms } : snapshot
+}
+
+async function groupChatRemoteSnapshot(job: Pick<GroupChatSyncJob, 'connectionId'>) {
   const readStarted = disbandVersion
 
-  const result = await groupChatSyncRequest<{ profiles?: RosterRow[] }>(job, 'profiles.list', {
+  const result = await groupChatSyncRequest<{ install_id?: string; profiles?: RosterRow[] }>(job, 'profiles.list', {
     include_sessions: false
   })
 
+  const hosting = gatewayHosting(result)
   const profile = (Array.isArray(result?.profiles) ? result.profiles : []).find(row => row?.name === 'default')
-  const snapshot = profile?.ui_meta?.[GROUP_CHAT_SYNC_META_KEY] as GroupChatSyncSnapshot | undefined
+  const stored = profile?.ui_meta?.[GROUP_CHAT_SYNC_META_KEY] as GroupChatSyncSnapshot | undefined
   const supportsCas = Boolean(profile && Object.prototype.hasOwnProperty.call(profile, 'ui_meta_revisions'))
+  const raw = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : null
 
   return {
-    snapshot: snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) ? snapshot : null,
+    // What this gateway's mirror may hold; `raw` is what it holds now, so a
+    // publish rewrites a mirror still carrying leaked rooms.
+    snapshot: scopeGroupChatSnapshot(raw, hosting),
+    raw,
+    hosting,
     revision: Math.max(0, Number(profile?.ui_meta_revisions?.[GROUP_CHAT_SYNC_META_KEY] || 0)),
     supportsCas,
     readStarted
@@ -1058,6 +1095,49 @@ export async function pullGroupChatServerState(connectionId: string = groupChatS
 
   $groupChats.set(merged)
   await persistGroupChatRooms(merged)
+
+  return true
+}
+
+/** Drop rooms this Desktop only ever received from a gateway mirror and
+ *  whose members live on none of the gateways it reaches: copies older
+ *  builds spread to shared gateways. Needs a roster from EVERY gateway (an
+ *  unanswered one might host a member), so partial evidence drops nothing.
+ *  No tombstone: the room is not ours to delete, only to stop holding. */
+export async function dropForeignGroupChats() {
+  let gateways: GatewayHosting[]
+
+  try {
+    const targets = await groupChatSyncTargetConnections()
+    gateways = await Promise.all(targets.map(async connectionId => (await groupChatRemoteSnapshot({ connectionId })).hosting))
+  } catch {
+    return false
+  }
+
+  if (!gateways.length || gateways.some(gateway => !gateway.profiles.size)) {
+    return false
+  }
+
+  const rooms = { ...$groupChats.get() }
+
+  const foreign = Object.keys(rooms).filter(
+    name => !rooms[name]?.running && !gatewayGroupEngine(rooms[name]).engine && isForeignMirroredRoom(rooms[name], gateways)
+  )
+
+  if (!foreign.length) {
+    return false
+  }
+
+  for (const name of foreign) {
+    delete rooms[name]
+  }
+
+  if (foreign.includes(String($groupChatWorkspace.get()))) {
+    $groupChatWorkspace.set(null)
+  }
+
+  $groupChats.set(rooms)
+  await persistGroupChatRooms(rooms)
 
   return true
 }
@@ -1092,10 +1172,10 @@ function groupChatSyncPayloadEqual(
 }
 
 /** Every default-profile gateway route this Desktop can currently reach.
- *  The projection fans out to ALL of them, so any single gateway can die or
- *  be removed without losing the shared room state, and gateway-only
- *  clients (Hermes Go, headless backends) see rooms regardless of which
- *  gateway a Desktop was foregrounding when the room was used. */
+ *  The publish visits ALL of them and writes each the rooms one of whose
+ *  members it hosts, so gateway-only clients (Hermes Go, headless backends)
+ *  see a room on every machine it runs on, whichever gateway a Desktop was
+ *  foregrounding, and nowhere else. */
 async function groupChatSyncTargetConnections() {
   const targets = new Set<string>()
   const active = groupChatSyncConnectionId()
@@ -1146,7 +1226,7 @@ async function flushGroupChatServerSync(connectionId?: string) {
     const remoteState = await groupChatRemoteSnapshot(job)
     // The local snapshot carries the durable disband memory, so every publish
     // re-tombstones a mirror whose original tombstone push was lost.
-    const local = groupChatSyncSnapshot($groupChats.get(), groupChatTombstones)
+    const local = scopeGroupChatSnapshot(groupChatSyncSnapshot($groupChats.get(), groupChatTombstones), remoteState.hosting)
     const writeRevision = remoteState.revision + 1
 
     const snapshot = mergeGroupChatSyncSnapshots(fenceGroupChatRead(remoteState.snapshot, remoteState.readStarted), local, {
@@ -1161,7 +1241,7 @@ async function flushGroupChatServerSync(connectionId?: string) {
     if (
       !(job.changedRooms || []).length &&
       !(job.deletedRooms || []).length &&
-      groupChatSyncPayloadEqual(snapshot, remoteState.snapshot)
+      groupChatSyncPayloadEqual(snapshot, remoteState.raw)
     ) {
       if (remoteState.snapshot) {
         const pending = groupChatSyncPendingByConnection.get(id)
@@ -1387,6 +1467,7 @@ export function handleSessionsGatewayTransition() {
   // client's stale cache hide a room written by another Desktop/mobile client.
   void pullGroupChatServerState()
     .catch(() => false)
+    .then(() => dropForeignGroupChats())
     .then(() => scheduleGroupChatServerSync($groupChats.get()))
 }
 

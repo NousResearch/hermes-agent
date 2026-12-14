@@ -34,7 +34,7 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
     Boolean(sessionId && map[sessionId]?.some(item => item.status === 'running' || item.status === 'queued'))
   )
   const active = busy || hasLiveSubagents
-  const stateRef = useRef({ failures: 0, gen: 0, pending: false })
+  const stateRef = useRef({ failures: 0, gen: 0, pending: false, queued: false })
 
   const refresh = useCallback(
     async (force = false) => {
@@ -45,7 +45,15 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
       const state = stateRef.current
       const recent = Date.now() - (fetchedAt.get(sessionId) ?? 0) < POLL_MS / 2
 
-      if (state.pending || state.failures >= 3 || (recent && !force)) {
+      if (state.failures >= 3 || (recent && !force)) {
+        return
+      }
+
+      if (state.pending) {
+        if (force) {
+          state.queued = true
+        }
+
         return
       }
 
@@ -80,12 +88,17 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
           state.failures++
         }
       } finally {
-        if (state.gen === gen) {
-          state.pending = false
-        }
-
         if (!existing && inFlight.get(sessionId) === promise) {
           inFlight.delete(sessionId)
+        }
+
+        if (state.gen === gen) {
+          state.pending = false
+
+          if (state.queued) {
+            state.queued = false
+            void refresh(true)
+          }
         }
       }
     },
@@ -97,6 +110,7 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
     state.gen += 1
     state.failures = 0
     state.pending = false
+    state.queued = false
 
     if (!sessionId || !paneVisible) {
       return
@@ -113,21 +127,17 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
 
     return () => {
       state.gen += 1
+      state.queued = false
       window.removeEventListener('focus', retry)
     }
   }, [sessionId, gatewayState, paneVisible, refresh])
 
   useEffect(() => {
-    if (!sessionId || !paneVisible) {
+    if (!sessionId || !paneVisible || !active) {
       return
     }
 
-    if (!active) {
-      void refresh()
-
-      return
-    }
-
+    const gen = stateRef.current.gen
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void refresh()
@@ -136,6 +146,12 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
 
     return () => {
       window.clearInterval(timer)
+
+      // When active work finishes while this pane stays visible for the same session,
+      // Effect 1 did not run so `gen` still matches; force a final read.
+      if (stateRef.current.gen === gen) {
+        void refresh(true)
+      }
     }
   }, [active, paneVisible, refresh, sessionId])
 }

@@ -19,13 +19,19 @@ function Harness({ sessionId }: { sessionId: string }) {
 }
 
 describe('F5: idle session.worktrees 10s polling', () => {
-  const request = vi.fn(async (_c: string, _p: string, method: string) => {
-    if (method === 'session.worktrees') {
-      return { worktrees: [] }
-    }
+  const request = vi.fn(
+    async (
+      _c: string,
+      _p: string,
+      method: string
+    ): Promise<{ worktrees?: Array<{ branch: string; path: string }> }> => {
+      if (method === 'session.worktrees') {
+        return { worktrees: [] }
+      }
 
-    return {}
-  })
+      return {}
+    }
+  )
 
   const worktreeCalls = () => request.mock.calls.filter(([, , method]) => method === 'session.worktrees').length
 
@@ -139,5 +145,109 @@ describe('F5: idle session.worktrees 10s polling', () => {
 
     expect($sessionWorktreesBySession.get()[SID]).toEqual([{ branch: 'feat/live-chip', path: '/repo' }])
     expect(worktreeCalls()).toBe(1)
+  })
+
+  it('refreshes immediately when work finishes within 5s of the last answer', async () => {
+    let branch = 'main'
+    request.mockImplementation(async (_c: string, _p: string, method: string) => {
+      if (method === 'session.worktrees') {
+        return { worktrees: [{ branch, path: '/repo' }] }
+      }
+
+      return {}
+    })
+
+    render(
+      <PaneVisibleContext.Provider value>
+        <Harness sessionId={SID} />
+      </PaneVisibleContext.Provider>
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(worktreeCalls()).toBe(1)
+    expect($sessionWorktreesBySession.get()[SID]).toEqual([{ branch: 'main', path: '/repo' }])
+
+    // Turn starts, switches checkout, and finishes 2s after the last answer (< 5s freshness window).
+    act(() => {
+      const current = $sessionStates.get()
+      $sessionStates.set({ ...current, [SID]: { ...current[SID]!, busy: true } })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+    branch = 'feat/quick-checkout'
+    act(() => {
+      const current = $sessionStates.get()
+      $sessionStates.set({ ...current, [SID]: { ...current[SID]!, busy: false } })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(worktreeCalls()).toBe(2)
+    expect($sessionWorktreesBySession.get()[SID]).toEqual([{ branch: 'feat/quick-checkout', path: '/repo' }])
+  })
+
+  it('queues one trailing read when work finishes while an earlier request is still pending', async () => {
+    let resolvePoll!: (value: { worktrees: Array<{ branch: string; path: string }> }) => void
+    let call = 0
+    request.mockImplementation((_c: string, _p: string, method: string) => {
+      if (method !== 'session.worktrees') {
+        return Promise.resolve({})
+      }
+
+      call += 1
+
+      if (call === 1) {
+        return Promise.resolve({ worktrees: [{ branch: 'main', path: '/repo' }] })
+      }
+
+      if (call === 2) {
+        return new Promise(resolve => {
+          resolvePoll = resolve as typeof resolvePoll
+        })
+      }
+
+      return Promise.resolve({ worktrees: [{ branch: 'feat/post-work', path: '/repo' }] })
+    })
+
+    render(
+      <PaneVisibleContext.Provider value>
+        <Harness sessionId={SID} />
+      </PaneVisibleContext.Provider>
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(worktreeCalls()).toBe(1)
+
+    // Session becomes busy and starts the 10s poll (call #2 stays pending).
+    act(() => {
+      const current = $sessionStates.get()
+      $sessionStates.set({ ...current, [SID]: { ...current[SID]!, busy: true } })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(worktreeCalls()).toBe(2)
+
+    // Work finishes AND window refocuses while call #2 is still in flight -> queue at most ONE trailing read.
+    act(() => {
+      const current = $sessionStates.get()
+      $sessionStates.set({ ...current, [SID]: { ...current[SID]!, busy: false } })
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(worktreeCalls()).toBe(2)
+
+    // When call #2 resolves with the stale branch, the single queued trailing read runs and applies the new branch.
+    await act(async () => {
+      resolvePoll({ worktrees: [{ branch: 'main', path: '/repo' }] })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(worktreeCalls()).toBe(3)
+    expect($sessionWorktreesBySession.get()[SID]).toEqual([{ branch: 'feat/post-work', path: '/repo' }])
   })
 })

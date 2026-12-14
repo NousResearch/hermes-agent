@@ -356,6 +356,7 @@ class AuthorityConnection:
         handlers.update(inbox_handlers(self))
         from gateway.session_worktrees import handlers as worktree_handlers
         handlers.update(worktree_handlers(self))
+        handlers['session.title'] = partial(session_title, self)
         return handlers
 
     async def dispatch(self, request):
@@ -1235,3 +1236,48 @@ class AuthorityConnection:
         getattr(self, 'staged_images', {}).clear()
         getattr(self, '_admitted_staged', {}).clear()
         self.authority.events.pop(self.actor.transport_id, None)
+
+
+async def session_title(connection, ref, params):
+    """``session.title``: read or set a live session's title on the canonical path.
+
+    Without ``title`` in params: read the persisted title (empty string when unset).
+    With ``title``: delegate to ``session.mutate operation=rename``, which applies the
+    rename through the fenced mutation path, publishes ``session.info``, and returns the
+    confirmed title. The sidecar (``tui_gateway/methods_session.py``) handles the same
+    verb for TUI sessions; this handler closes the gap for Desktop and other canonical
+    clients (Hermes HQ iOS, direct JSON-RPC callers) that follow the declared contract."""
+    if set(params) - {'session_id', 'title', 'voice_chat'}:
+        raise AuthorityRefusal('invalid_params')
+    await connection.authority.resolve(connection.actor, ref)
+    if 'title' not in params:
+        # Read: return the persisted title for the live session's key.
+        store = authority_persistence(connection.authority)
+        row = await asyncio.to_thread(store.sessions.get, ref.session_id)
+        title = (row.title if row is not None else None) or ''
+        from gateway.session_local_title import resolve_titled_session
+        # session_key: the canonical session key the sidecar also returns on reads.
+        live = connection.authority.sessions.get(ref.session_id)
+        session_key = getattr(live, 'route', ref.session_id) if live is not None else ref.session_id
+        return {'title': title, 'session_key': session_key}
+    # Write: build a rename mutation and delegate to the existing mutate path.
+    title = (params.get('title') or '').strip()
+    if not title:
+        raise AuthorityRefusal('invalid_params')
+    store = authority_persistence(connection.authority)
+    row = await asyncio.to_thread(store.sessions.get, ref.session_id)
+    if row is None:
+        raise AuthorityRefusal('not_found')
+    mutate_params = {
+        'session_id': ref.session_id,
+        'request_id': uuid.uuid4().hex,
+        'expected_revision': row.runtime_revision,
+        'expected_generation': row.runtime_generation,
+        'operation': 'rename',
+        'payload': {'title': title},
+    }
+    if params.get('voice_chat') is True:
+        mutate_params['payload']['voice_chat'] = True
+    result = await connection.mutate(ref, mutate_params)
+    confirmed = result.get('title') or title
+    return {'title': confirmed, 'pending': False}

@@ -1270,9 +1270,9 @@ describe('sync worker', () => {
       log: [{ at: 3, from: { kind: 'user', name: 'You' }, id: `${roomId}:1`, text: 'budget' }], watermarks: { [roomId]: 1 } })
 
     // Used here too, but a newer copy from another Desktop then replaced its
-    // seats: that Desktop's `mine` is not this Desktop's.
+    // seats: that Desktop's `team` is not this Desktop's.
     const imported = room.chat.mergeRemoteGroupChatSnapshotIntoRooms({ version: 3, rooms: { 'id:imp': {
-      name: 'Imported', roomId: 'imp', revision: 5, members: [{ name: 'default', connectionId: 'mine' }],
+      name: 'Imported', roomId: 'imp', revision: 5, members: [{ name: 'default', connectionId: 'team' }],
       log: [{ at: 4, from: { kind: 'user', name: 'You' }, id: 'imp:1', text: 'theirs' }] } } } as never,
     { Imported: driven('imp', [seat('default')]) } as unknown as Record<string, GroupChat>)
 
@@ -1287,6 +1287,13 @@ describe('sync worker', () => {
 
     expect(roomKeys(gateways.mine.meta)).toEqual(['id:mixed', 'id:p1', 'id:solo'])
     expect(roomKeys(gateways.team.meta)).toEqual(['id:team-room'])
+
+    // The laptop comes online after that publish read its own seats back:
+    // they are still this Desktop's, so the laptop gets its room.
+    gateways.laptop = { installId: 'i-laptop', profiles: ['default'], meta: {}, revision: 0 }
+    room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get())
+    await drain(() => gateways.laptop.revision < 1, 80)
+    expect(roomKeys(gateways.laptop.meta)).toEqual(['id:mixed'])
     // The mirror names the machine, so other Desktops can check the room.
     expect((gateways.mine.meta as any).rooms['id:solo'].members[0].installId).toBe('i-mine')
     // Reading the team mirror adopted its own room, never the leaked one.

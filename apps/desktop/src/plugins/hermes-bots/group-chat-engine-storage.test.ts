@@ -82,7 +82,7 @@ describe('the durable room record reaches plugin storage', () => {
     const { members, ...rest } = stored(room).Held
     const { members: heldMembers, ...heldRest } = HELD_GROUP_ROOM
     expect(rest).toEqual(heldRest)
-    expect(members).toEqual(heldMembers?.map(member => ({ ...member, remoteSource: true, mirrored: true })))
+    expect(members).toEqual(heldMembers?.map(member => ({ ...member, remoteSource: true })))
   })
 
   it('through the rewrite of the rooms a disband leaves', async () => {

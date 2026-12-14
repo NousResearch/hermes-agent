@@ -208,7 +208,7 @@ def test_multiplexed_with_no_scope_bound_the_readers_lend_no_source_or_managed_v
     assert get_env_value_prefer_dotenv("OWN") == "managed"  # not multiplexed: the whole snapshot
 
 
-def test_a_home_run_elsewhere_lends_no_cached_source_value(home, monkeypatch):
+def test_a_home_run_elsewhere_lends_no_source_value(home, monkeypatch):
     _sources(monkeypatch, home, {"VAULT": "vault"})
     monkeypatch.setattr("hermes_cli.profiles_run_elsewhere.home_runs_elsewhere", lambda _home: True)
 
@@ -224,7 +224,7 @@ def test_a_source_fills_a_name_the_dotenv_leaves_empty(home, monkeypatch):
     assert (snap.values["EMPTY"], snap.values["SET"]) == ("vault", "dotenv")
 
 
-def test_the_cached_snapshot_follows_what_its_templates_resolve_against(home, monkeypatch):
+def test_the_snapshot_follows_what_its_templates_resolve_against(home, monkeypatch):
     from hermes_cli import env_loader as loader
 
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -272,7 +272,7 @@ def test_a_source_value_holds_authority_only_where_both_records_agree(home, monk
     assert build_profile_secret_snapshot(home, process_home=False).values["K"] == "dotenv"
 
 
-def test_the_cache_follows_an_earlier_assignment_of_a_name_assigned_twice(home, monkeypatch):
+def test_the_readers_follow_an_earlier_assignment_of_a_name_assigned_twice(home, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
     (home / ".env").write_text("REF=old\nOPENAI_API_KEY=${REF}\nREF=final\n")
     assert current_profile_secret_snapshot().values["OPENAI_API_KEY"] == "old"
@@ -303,7 +303,7 @@ def test_the_reader_still_notes_the_profiles_redaction_policy(home, monkeypatch)
     assert noted == ["true"]
 
 
-def test_a_home_run_elsewhere_has_its_file_left_unread_by_the_cache(home, monkeypatch):
+def test_a_home_run_elsewhere_has_its_file_left_unread(home, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
     (home / ".env").write_text("K=v\n")
     (home.parent / "managed" / ".env").write_text("M=${HOME}\n")
@@ -354,7 +354,7 @@ def test_the_managed_env_sets_no_launch_only_name_for_the_readers(home, monkeypa
     assert get_env_value_prefer_dotenv("HERMES_HOME") == str(home)
 
 
-def test_a_file_changed_and_restored_during_a_build_is_not_cached(home, monkeypatch):
+def test_a_file_changed_and_restored_during_a_build_is_read_fresh_next(home, monkeypatch):
     import os
 
     import hermes_cli.secret_snapshot as snapshot_mod
@@ -378,3 +378,23 @@ def test_a_file_changed_and_restored_during_a_build_is_not_cached(home, monkeypa
     monkeypatch.setattr(snapshot_mod, "_walk", real_walk)
 
     assert current_profile_secret_snapshot().values["OPENAI_API_KEY"] == "old"
+
+
+def test_a_source_skipped_for_a_dotenv_value_never_refills_it_once_blanked(home, monkeypatch):
+    (home / ".env").write_text("REVIEW_API_KEY=\n")
+    _sources(monkeypatch, home, {"REVIEW_API_KEY": "old-dotenv"}, override=False)
+    monkeypatch.setitem(env_loader._SECRET_SOURCE_SKIPPED_BY_HOME, hermes_home_key(home), frozenset({"REVIEW_API_KEY"}))
+
+    assert build_profile_secret_snapshot(home, process_home=False).values["REVIEW_API_KEY"] == ""
+
+
+def test_a_foreign_home_override_expands_no_managed_process_global_into_its_file(home, monkeypatch):
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("TERMINAL_VERCEL_RUNTIME", "live")
+    (home / ".env").write_text("TERMINAL_VERCEL_RUNTIME=${HOME}\n")
+    (home.parent / "managed" / ".env").write_text("TERMINAL_VERCEL_RUNTIME=managed\n")
+    monkeypatch.setattr("hermes_cli.secret_snapshot._owns", lambda _home, _process_home: False)
+
+    assert get_env_value_prefer_dotenv("TERMINAL_VERCEL_RUNTIME") == "live"

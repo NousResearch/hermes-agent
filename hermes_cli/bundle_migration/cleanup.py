@@ -527,6 +527,7 @@ def migrate_from_source(
     source_root: Path | None = None,
     hermes_home: Path | None = None,
     delete_checkout: bool = True,
+    require_compatible: bool = False,
     force_stop: bool = False,
     re_register_service: bool = True,
     running_bundle_root: Path | None = None,
@@ -555,6 +556,7 @@ def migrate_from_source(
                 source_root=source_root,
                 hermes_home=lock_home,
                 delete_checkout=delete_checkout,
+                require_compatible=require_compatible,
                 force_stop=force_stop,
                 re_register_service=re_register_service,
                 running_bundle_root=running_bundle_root,
@@ -584,6 +586,7 @@ def _migrate_from_source_locked(
     source_root: Path | None,
     hermes_home: Path,
     delete_checkout: bool,
+    require_compatible: bool,
     force_stop: bool,
     re_register_service: bool,
     running_bundle_root: Path | None,
@@ -612,6 +615,18 @@ def _migrate_from_source_locked(
     )
     home = Path(inspection.hermes_home)
     warnings: list[str] = list(inspection.warnings)
+
+    # Desktop's earlier inspection was outside the lock. Confirming a stop is not consent to downgrade.
+    risk = inspection.downgrade_risk
+    if require_compatible and (risk.newer_than_bundle or risk.schema_newer):
+        return MigrationResult(
+            ok=False,
+            status="refused",
+            source_root=inspection.source_root,
+            deleted_checkout=False,
+            error=risk.warning or "The existing installation or data is newer than this version of Hermes.",
+            warnings=tuple(warnings),
+        )
 
     if not inspection.found:
         if source_root is not None:

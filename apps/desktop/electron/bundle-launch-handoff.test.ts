@@ -352,7 +352,9 @@ describe('isDurablePayloadForPlan and buildBundleMigrationCliArgs', () => {
   it('keeps the source folder both on the first switch and after confirming a force-stop', () => {
     const sourceRoot = '/home/u/.hermes/hermes-agent'
     const args = buildBundleMigrationCliArgs('migrate', { sourceRoot, forceStop: false })
-    expect(args).toEqual(['migrate', '--yes', '--json', '--source-root', sourceRoot, '--keep-checkout'])
+    const keep = ['migrate', '--yes', '--json', '--source-root', sourceRoot, '--keep-checkout']
+    expect(args).toEqual([...keep, '--require-compatible'])
+    expect(buildBundleMigrationCliArgs('migrate', { sourceRoot, allowDowngrade: true })).toEqual(keep)
     expect(buildBundleMigrationCliArgs('migrate', { sourceRoot, forceStop: true })).toEqual([...args, '--force-stop'])
   })
 

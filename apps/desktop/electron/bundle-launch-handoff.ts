@@ -507,6 +507,7 @@ export function buildBundleMigrationCliArgs(
     bundleCommit?: string | null
     bundleCommitDate?: number | null
     forceStop?: boolean
+    allowDowngrade?: boolean
     repairDanglingShims?: boolean
   }
 ): string[] {
@@ -534,9 +535,13 @@ export function buildBundleMigrationCliArgs(
     args.push('--bundle-commit-date', String(opts.bundleCommitDate))
   }
 
-  // The CLI defaults to deleting eligible checkouts. Desktop only asks to switch installations.
+  // The CLI defaults to deleting eligible checkouts. Desktop only switches installations.
   if (mode === 'migrate') {
     args.push('--keep-checkout')
+
+    if (!repair && !opts.allowDowngrade) {
+      args.push('--require-compatible')
+    }
   }
 
   if (mode === 'migrate' && opts.forceStop && !repair) {
@@ -607,7 +612,7 @@ export interface BundleLaunchGuardsDeps {
   log: (message: string) => void
 }
 
-/** Only an affirmative, successful migration of a source checkout on this launch authorizes shortcut changes. */
+/** Only a successful migration of a source checkout on this launch authorizes shortcut changes. */
 const SHORTCUT_REPAIR_REASONS = new Set<SourceMigrationGuardResult['reason']>([
   'migrated-switched-over',
   'migrated-deleted',
@@ -615,7 +620,7 @@ const SHORTCUT_REPAIR_REASONS = new Set<SourceMigrationGuardResult['reason']>([
 ])
 
 /**
- * Windows only: right after this launch's accepted source switch, hand off the installer-created
+ * Windows only: right after this launch's source switch, hand off the installer-created
  * `Hermes.lnk` for that checkout: remove the Start Menu one (the package has its own entry) and
  * point the Desktop one at the registered package. Never blocks startup.
  */
@@ -765,8 +770,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
 
         return shouldProvisionBundledCliLinks(inspectPayload.root, deps.log)
       },
-      // POSIX launcher repair replaces the CLI command, so it must honor suppressed provisioning
-      // (Linux downgrade "keep links"); Windows relies on the package alias instead.
+      // Migration and repair both remove old commands. Don't do either without a replacement.
       canRepairLaunchers: () => process.platform === 'win32' || !suppressCliProvision,
       launcherWorks: launcher => {
         if (process.platform === 'win32') {
@@ -804,6 +808,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
         bundleCommit,
         bundleCommitDate,
         forceStop,
+        allowDowngrade,
         repairDanglingShims
       }) => {
         // Always execute destructive migration & service re-registration from a durable payload copy
@@ -828,6 +833,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
           bundleCommit,
           bundleCommitDate,
           forceStop,
+          allowDowngrade,
           repairDanglingShims
         })
         const parsed = await runBundledSourceMigrationCli(durablePayload, args, {

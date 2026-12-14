@@ -27,6 +27,8 @@ def main(argv: list[str] | None = None) -> int:
     migrate_p = sub.add_parser("migrate", help="Migrate a source install to the running bundled Desktop app")
     _add_shared_args(migrate_p)
     migrate_p.add_argument("--keep-checkout", action="store_true", help="Switch gateway & CLI only; keep checkout folder")
+    # Desktop must not silently switch if compatibility changed since its initial inspection.
+    migrate_p.add_argument("--require-compatible", action="store_true", help=argparse.SUPPRESS)
     migrate_p.add_argument("--force-stop", action="store_true", help="Stop a source gateway even with active turns")
     migrate_p.add_argument(
         "--no-reregister-service",

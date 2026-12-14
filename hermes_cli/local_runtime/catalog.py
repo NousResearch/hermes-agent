@@ -132,8 +132,8 @@ class CatalogEntry:
     # MoE. With memory bandwidth this predicts decode speed — the physics half of the
     # recommendation.
     decode_fraction: float = 1.0
-    # False lists the entry for explicit choice only: it is never the automatic recommendation or
-    # quickstart's pick on any machine, so it needs no quality ordering.
+    # False lists the entry for explicit choice only: the derived rule never picks it, so it needs
+    # no quality ordering. A product default (_PRODUCT_DEFAULTS) may still name it for that product.
     recommend: bool = True
     # Reasoning-effort levels this model's chat template accepts; empty when it accepts every
     # level. Qwen3.8's template raises on any other level and llama-server answers HTTP 500, so
@@ -142,6 +142,10 @@ class CatalogEntry:
     # Level sent for a level the template lacks, where the nearest weaker one is the wrong
     # stand-in. Qwen4's template has no medium, and its card says low costs agent tasks retries.
     reasoning_effort_overrides: dict = field(default_factory=dict)
+    # Microbatch for a launch without MTP; zero takes the policy's. Inkling 2 Mini runs the
+    # vendor's 256: at its 201K vocab the policy's 2048 holds 1.6 GB of logits, which pushes a
+    # 16 GB card into spilling weights.
+    ubatch: int = 0
 
     @property
     def mtp_capable(self) -> bool:
@@ -162,11 +166,14 @@ class CatalogEntry:
             n_ctx_train=self.n_ctx_train, layers=layers, swa_window=self.swa_window, moe=self.moe,
             architecture=self.architecture, n_vocab=self.n_vocab,
             kv_scale=1.2 if self.mtp_capable else 1.0, lazy_bytes=variant.lazy_bytes,
-            measured_window_compute=self.window_compute_bytes)
+            measured_window_compute=self.window_compute_bytes, ubatch=self.ubatch)
 
     def as_measured(self, profile: ModelProfile) -> ModelProfile:
-        """``profile``, read from this entry's downloaded file, with what the entry measured. The
-        header gives the architecture and each layer's K and V, which is not all the engine keeps."""
+        """``profile``, read from this entry's downloaded file, with what the entry measured and
+        the microbatch it launches with. The header gives the architecture and each layer's K and
+        V, which is not all the engine keeps."""
+        if self.ubatch:
+            profile = replace(profile, ubatch=self.ubatch)
         if not self.window_compute_bytes:
             return profile
         layers = [(kind, self.per_layer_f16 if kind == LayerKind.FULL else cost)
@@ -253,13 +260,17 @@ _MEASURED_DECODE_TOK_S = {
 }
 
 
-# Defaults for a recognized product, in order of preference and keyed like the measured rates. The
-# first one that is eligible and runs resident wins; the derived rule decides when none does, and
-# every other entry that fits stays available. The RTX Spark gets Qwen4 35B-A3B, and the 27B where
-# Qwen4 does not fit or the installed engine cannot load it. Flash Next fits 128 GB, but Windows
+# Defaults for a recognized product, in order of preference and keyed like the measured rates. Each
+# is (entry id, largest unified pool in GiB it is the default for, None = any). The first one that
+# applies to this machine, is eligible and runs resident wins; the derived rule decides when none
+# does, and every other entry that fits stays available. A 32 GB RTX Spark gets Inkling 2 Mini, at
+# NVIDIA's request and from its 16 GB recipe: that unit's pool is under 32 GiB, while a 64 GB unit
+# at its shipped split measures 50.6. Larger units get Qwen4 35B-A3B, and every size gets the 27B
+# where neither fits or the installed engine cannot load them. Flash Next fits 128 GB, but Windows
 # backs GPU memory with commit outside the carve-out, so it loads only with the carve-out lowered.
 _PRODUCT_DEFAULTS = {
-    ("win32", "cuda", "NVIDIA RTX Spark N1X"): ("qwen4-35b-a3b", "qwen3.8-27b"),
+    ("win32", "cuda", "NVIDIA RTX Spark N1X"): (
+        ("inkling-2-mini", 32), ("qwen4-35b-a3b", None), ("qwen3.8-27b", None)),
 }
 
 
@@ -295,26 +306,25 @@ def recommended_entry(budget: HardwareBudget,
     """The catalog's default pick for THIS machine, with its reason key.
 
     Callers pass pre-filtered entries when some are ineligible for reasons the catalog can't know
-    (engine too old). Entries marked ``recommend: false`` are never picked. Reasons:
-    product-default (the first of this product's defaults that is eligible and runs resident);
-    best-quality-resident (quality won among resident entries clearing the pleasant floor);
-    speed-gated-quality (same, but the floor eliminated a HIGHER quality candidate).
+    (engine too old). Entries marked ``recommend: false`` are picked only as a product default.
+    Reasons: product-default (the first of this product's defaults that is eligible and runs
+    resident); best-quality-resident (quality won among resident entries clearing the pleasant
+    floor); speed-gated-quality (same, but the floor eliminated a HIGHER quality candidate).
     Returns None when no eligible entry runs resident at the pleasant floor; slower and spilled
     models remain available for explicit selection.
     """
-    pool = tuple(e for e in (CATALOG if entries is None else entries) if e.recommend)
-    fitting = [(e, c) for e in pool if (c := select_variant(e, budget)) is not None]
-    if not fitting:
-        return None
+    pool = CATALOG if entries is None else entries
+    resident = [(e, c) for e in pool if (c := select_variant(e, budget)) is not None and c.zero_spill]
+    resident_by_id = {entry.id: entry for entry, _ in resident}
+    for default, max_pool_gib in _PRODUCT_DEFAULTS.get(_hardware_key(budget, backend), ()):
+        applies = max_pool_gib is None or budget.total_device_bytes <= max_pool_gib << 30
+        if applies and default in resident_by_id:
+            return (resident_by_id[default], "product-default")
 
     def speed(t, spilled=False):
         return predicted_decode_tok_s(t[0], t[1].variant, budget, spilled=spilled, backend=backend)
 
-    resident = [(e, c) for e, c in fitting if c.zero_spill]
-    resident_by_id = {entry.id: entry for entry, _ in resident}
-    for default in _PRODUCT_DEFAULTS.get(_hardware_key(budget, backend), ()):
-        if default in resident_by_id:
-            return (resident_by_id[default], "product-default")
+    resident = [t for t in resident if t[0].recommend]
     pleasant = [t for t in resident if speed(t) >= PLEASANT_FLOOR_TOK_S]
     if pleasant:
         pick = max(pleasant, key=lambda t: (t[0].quality, -t[1].variant.size_bytes))[0]
@@ -361,6 +371,7 @@ _SCALAR_FIELDS = {
     "recommend": (bool, True), "draft_spec_type": (str, "draft-dspark"), "draft_depth": (int, 3),
     "draft_min_engine": (str, ""), "reasoning_efforts": (tuple, ()),
     "window_compute_bytes": (int, 0), "reasoning_effort_overrides": (dict, {}),
+    "ubatch": (int, 0),
 }
 
 

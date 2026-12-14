@@ -124,7 +124,7 @@ class LaunchPlan:
 def posture_profile(profile: ModelProfile, *, mtp_capable: bool, mtp_prefill: bool) -> ModelProfile:
     """``profile`` at one launch posture: window-scaled compute buffers grow with the microbatch
     launch_args passes, and MTP runs a second context beside the target."""
-    ubatch = PREFILL_UBATCH if mtp_prefill or not mtp_capable else DEFAULT_UBATCH
+    ubatch = (PREFILL_UBATCH if mtp_prefill else DEFAULT_UBATCH) if mtp_capable else _lean_ubatch(profile)
     contexts = 2 if mtp_capable else 1
     return replace(profile, window_compute_per_token=profile.window_compute_bytes * ubatch * contexts)
 
@@ -145,7 +145,7 @@ def plan_launch(profile: ModelProfile, budget: HardwareBudget, *, mtp_capable: b
     def candidate(stacked: bool) -> LaunchPlan:
         posture = posture_profile(profile, mtp_capable=mtp_capable, mtp_prefill=stacked)
         overhead = fixed_overhead + ub_logits_bytes(
-            profile.n_vocab, mtp_capable=mtp_capable, mtp_prefill=stacked)
+            profile.n_vocab, mtp_capable=mtp_capable, mtp_prefill=stacked, ubatch=profile.ubatch)
         decision = initial_window(posture, budget, overhead_bytes=overhead)
         initial[stacked] = decision
         if isinstance(decision, WindowDecision) and requested_window:
@@ -303,7 +303,8 @@ def launch_args(profile: ModelProfile, decision: WindowDecision, *, flash_attent
         if mtp_prefill:
             args += ["-b", "4096", "-ub", str(PREFILL_UBATCH)]
     else:
-        args += ["-b", str(PREFILL_UBATCH), "-ub", str(PREFILL_UBATCH)]
+        ubatch = _lean_ubatch(profile)
+        args += ["-b", str(max(ubatch, DEFAULT_UBATCH)), "-ub", str(ubatch)]
     if flash_attention:
         # q8_0 blocks are 32 elements and cannot serve head dims that 32 does not divide.
         kv_type = "q8_0" if profile.kv_q8_ok else "f16"
@@ -313,13 +314,19 @@ def launch_args(profile: ModelProfile, decision: WindowDecision, *, flash_attent
     return args
 
 
-def ub_logits_bytes(n_vocab: int, *, mtp_capable: bool, mtp_prefill: bool = False) -> int:
+def _lean_ubatch(profile: ModelProfile) -> int:
+    """Microbatch launch_args passes when the model runs without MTP."""
+    return profile.ubatch or PREFILL_UBATCH
+
+
+def ub_logits_bytes(n_vocab: int, *, mtp_capable: bool, mtp_prefill: bool = False,
+                    ubatch: int = 0) -> int:
     """GPU logits/compute-buffer cost of the microbatch posture chosen by launch_args, priced from
     the model's own vocab and calibrated against measured server RSS (Qwen3.8 Q4, both postures,
-    three windows)."""
+    three windows). ``ubatch`` is the profile's own microbatch for a launch without MTP."""
     v = max(0, int(n_vocab))
     if mtp_capable and mtp_prefill:
         return int(2048 * v * 4 * 1.5)
     if mtp_capable:
         return 512 * v * 4 * 2
-    return 2048 * v * 4
+    return (ubatch or PREFILL_UBATCH) * v * 4

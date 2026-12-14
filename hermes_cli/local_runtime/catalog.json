@@ -253,6 +253,49 @@
       "decode_fraction": 0.15
     },
     {
+      "id": "inkling-2-mini",
+      "display_name": "Inkling 2 Mini",
+      "description": "Thinking Machines' looped mixture-of-experts in a 3-bit build; sees images",
+      "repo": "unsloth/Inkling-2-Mini-GGUF",
+      "variants": [
+        {
+          "quant": "UD-IQ3_XXS",
+          "files": [
+            {
+              "path": "Inkling-2-Mini-UD-IQ3_XXS.gguf",
+              "size_bytes": 11663310784,
+              "revision": "8078d149286eec7193795413b9e0643da6d11fa1"
+            }
+          ]
+        }
+      ],
+      "n_ctx_train": 1048576,
+      "full_layers": 8,
+      "recurrent_layers": 0,
+      "swa_layers": 40,
+      "swa_window": 1024,
+      "per_layer_f16": 4096,
+      "moe": true,
+      "n_vocab": 201024,
+      "architecture": "inkling2_loop",
+      "mmproj": {
+        "repo": "ggml-org/Inkling-2-Mini-GGUF",
+        "path": "mmproj-Inkling-2-Mini-Q8_0.gguf",
+        "size_bytes": 345910944,
+        "revision": "0bdc580634ceac4c4d921f452777bf44228de9af"
+      },
+      "sampling": {
+        "temp": "1.0",
+        "top-p": "1.0",
+        "top-k": "0",
+        "min-p": "0.0"
+      },
+      "min_engine": "b12949",
+      "ubatch": 256,
+      "decode_fraction": 0.21,
+      "recommend": false
+    },
+    {
       "id": "deepseek-v4-flash",
       "display_name": "DeepSeek V4 Flash",
       "description": "Frontier-class model for machines with 128GB+ memory",

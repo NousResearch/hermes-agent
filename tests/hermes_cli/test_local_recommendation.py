@@ -21,6 +21,8 @@ resolves.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from hermes_cli.local_runtime.catalog import (
@@ -57,7 +59,7 @@ def _unified(size_gb: float) -> HardwareBudget:
 #   -----+-------------------------+------------------------
 #     8  | (no recommendation)      | (none fits)
 #    16  | (no recommendation)      | (none fits)
-#    24  | qwen3.8-27b             | (none fits)
+#    24  | qwen3.8-27b             | (no recommendation)
 #    32  | qwen4-35b-a3b           | qwen4-35b-a3b
 #    48  | qwen4-35b-a3b           | qwen4-35b-a3b
 #    96  | qwen3.8-flash-next      | qwen3.8-flash-next
@@ -299,8 +301,9 @@ def test_the_rtx_spark_defaults_to_qwen4_with_flash_next_still_fitting(identity)
 
 
 def test_the_rtx_spark_keeps_the_27b_where_qwen4_cannot_be_its_default():
-    """An engine too old to load Qwen4 (the caller drops the entry) and a pool Qwen4 does not fit
-    both get the next default. Without it the derived rule would hand a 128 GB unit Flash Next."""
+    """An engine too old to load Qwen4 or Inkling (the caller drops the entries) and a pool Qwen4
+    does not fit both get the next default. Without it the derived rule would hand a 128 GB unit
+    Flash Next."""
     from dataclasses import replace
 
     spark = replace(_unified(128), platform="win32", gpu_pci_id=_N1X_PCI_ID)
@@ -310,8 +313,42 @@ def test_the_rtx_spark_keeps_the_27b_where_qwen4_cannot_be_its_default():
     small = replace(_unified(30), platform="win32", gpu_pci_id=_N1X_PCI_ID)
     qwen4 = select_variant(next(e for e in CATALOG if e.id == "qwen4-35b-a3b"), small)
     assert qwen4 is None or not qwen4.zero_spill
-    picked = recommended_entry(small)
+    old_engine = tuple(e for e in CATALOG if e.id not in ("qwen4-35b-a3b", "inkling-2-mini"))
+    picked = recommended_entry(small, old_engine)
     assert (picked[0].id, picked[1]) == ("qwen3.8-27b", "product-default")
+
+
+@pytest.mark.parametrize("pool_gib", [24, 30, 32])
+def test_a_32gb_rtx_spark_defaults_to_inkling_even_where_qwen4_fits(pool_gib):
+    """NVIDIA's recipe for a 32 GB unit is Inkling 2 Mini at IQ3_XXS in 16 GB of GPU memory. It is
+    the default for every pool that unit can report, including one big enough for Qwen4."""
+    from dataclasses import replace
+
+    spark = replace(_unified(pool_gib), platform="win32", gpu_pci_id=_N1X_PCI_ID)
+    picked = recommended_entry(spark)
+    assert (picked[0].id, picked[1]) == ("inkling-2-mini", "product-default")
+    assert select_variant(picked[0], spark).zero_spill
+
+
+@pytest.mark.parametrize("pool_gib", [38, 50.6, 128])
+def test_larger_rtx_sparks_keep_qwen4(pool_gib):
+    from dataclasses import replace
+
+    spark = replace(_unified(pool_gib), platform="win32", gpu_pci_id=_N1X_PCI_ID)
+    assert recommended_entry(spark)[0].id == "qwen4-35b-a3b"
+
+
+@pytest.mark.parametrize("budget", [_discrete(16), _discrete(20), _unified(24),
+                                    dataclasses.replace(_unified(24), platform="darwin")],
+                         ids=["discrete-16", "discrete-20", "unified-24", "mac-24"])
+def test_inkling_is_never_the_derived_pick(budget):
+    """Outside the RTX Spark product default, Inkling is an explicit choice: it runs resident on
+    some of these machines where nothing else does, and still no machine gets it automatically."""
+    inkling = next(e for e in CATALOG if e.id == "inkling-2-mini")
+    assert not inkling.recommend
+    assert recommended_entry(budget, (inkling,)) is None
+    picked = recommended_entry(budget)
+    assert picked is None or picked[0].id != inkling.id
 
 
 def test_the_derived_rule_decides_on_other_platforms_backends_and_when_no_default_is_eligible():

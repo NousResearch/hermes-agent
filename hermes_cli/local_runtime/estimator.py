@@ -98,6 +98,10 @@ class ModelProfile:
     # elements; llama.cpp refuses dims like Kimi-Linear's head_dim_v=72) — launch_args must
     # fall back to f16 and the estimator prices the doubled KV.
     kv_q8_ok: bool = True
+    # Microbatch for a launch without MTP, from the catalog entry; zero takes the policy's prefill
+    # microbatch. The logits buffer is microbatch x vocab x 4 bytes, so a large-vocab model sized
+    # for a 16 GB card gives up some prefill speed to fit beside its window.
+    ubatch: int = 0
 
     @property
     def window_compute_bytes(self) -> int:
@@ -183,6 +187,7 @@ def profile_from_gguf(header: GGUFHeader) -> ModelProfile:
         per_token = round(heads * (layer_dk + layer_dv) * _F16_BYTES_PER_ELEM)
         layers.append((LayerKind.SWA if is_swa else LayerKind.FULL, per_token))
         n_attn_seen += 1
+    layers = [layers[block] for block in header.cache_slot_layers]
 
     kv_dims = (dk, dv, dk_swa, dv_swa)
     kv_q8_ok = all(d > 0 for d in kv_dims) and all(d % 32 == 0 for d in kv_dims)

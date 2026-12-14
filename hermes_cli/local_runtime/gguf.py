@@ -140,7 +140,24 @@ class GGUFHeader:
         "attention.value_length_swa",
         "Per-token value size for sliding-window layers when it differs from the global "
         "attention.value_length. 0 = not present.")
+    loop_start = _arch_int("loop.start")
+    loop_end = _arch_int("loop.end")
+    loop_count = _arch_int("loop.count")
     del _arch_int
+
+    @property
+    def cache_slot_layers(self) -> list[int]:
+        """The block each of the engine's cache slots belongs to, in slot order.
+
+        A looped transformer (inkling2_loop) runs blocks [loop.start, loop.end) loop.count times
+        with shared weights, and llama.cpp gives every extra pass its own KV and conv state: the
+        file's blocks first, then (count - 1) more copies of the loop core. Every other model has
+        one slot per block."""
+        blocks = list(range(self.n_layer))
+        start, end, count = self.loop_start, self.loop_end, self.loop_count
+        if count > 1 and 0 < start < end <= self.n_layer:
+            blocks += list(range(start, end)) * (count - 1)
+        return blocks
 
     @property
     def sliding_window_pattern(self) -> list[int] | None:

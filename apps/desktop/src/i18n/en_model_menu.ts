@@ -34,6 +34,7 @@ export const enModelMenu: Translations['shell']['modelMenu'] = {
   allowanceRemaining: (percent: string) => `${percent}% remaining`,
   modelShares: 'Share of usage by model',
   usageUnavailable: 'Usage temporarily unavailable',
+  usageLastKnown: (percent: number, ago: string) => `${percent}% left as of ${ago}`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `${percent}% left · resets ${time}` : `${percent}% left`,
   poolAccounts: (count: number) => `${count} ${count === 1 ? 'account' : 'accounts'}`,

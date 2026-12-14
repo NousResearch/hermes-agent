@@ -5015,8 +5015,11 @@ export const esOverrides = {
       },
       contextUsagePanel: {
         allowance: {
+          failed: when => `No se pudo actualizar el uso. Próximo intento ${when}.`,
           freshChat: 'Todos los chats de este plan la comparten. Un chat nuevo libera contexto, no cuota.',
+          lastRead: ago => `Última lectura ${ago}, no en vivo`,
           resetsIn: when => `se restablece en ${when}`,
+          throttled: when => `Las lecturas de uso están limitadas. Próximo intento ${when}.`,
           title: 'Cuota del plan',
           unavailable: 'El uso no está disponible ahora',
           used: percent => `${percent} usado`

@@ -5039,8 +5039,11 @@ export const frOverrides = {
       },
       contextUsagePanel: {
         allowance: {
+          failed: when => `L’usage n’a pas pu être actualisé. Prochain essai ${when}.`,
           freshChat: 'Tous les chats de ce forfait le partagent. Un nouveau chat libère du contexte, pas du quota.',
+          lastRead: ago => `Dernière lecture ${ago}, pas en direct`,
           resetsIn: when => `réinitialisé dans ${when}`,
+          throttled: when => `Les lectures d’usage sont limitées. Prochain essai ${when}.`,
           title: 'Quota du forfait',
           unavailable: 'Utilisation indisponible pour le moment',
           used: percent => `${percent} utilisé`

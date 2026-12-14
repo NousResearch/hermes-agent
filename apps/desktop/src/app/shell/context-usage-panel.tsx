@@ -6,6 +6,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { Loader2 } from '@/lib/icons'
 import { nextAllowanceResetMs, type RouteAllowance, routeAllowance } from '@/lib/route-allowance'
+import { relativeTime } from '@/lib/time'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
 import { cn } from '@/lib/utils'
 import type { ContextBreakdown, ContextUsageCategory, UsageStats } from '@/types/hermes'
@@ -161,7 +162,12 @@ function PlanAllowanceSection({ allowance }: { allowance: RouteAllowance }) {
               <li className="flex items-center justify-between gap-2" key={window.id}>
                 <span className="truncate text-muted-foreground">{gaugeTitle({ label: window.id, title: window.title }, words)}</span>
 
-                <span className="shrink-0 tabular-nums text-foreground">
+                <span
+                  className={cn(
+                    'shrink-0 tabular-nums text-foreground',
+                    allowance.state === 'stale' && 'text-muted-foreground'
+                  )}
+                >
                   {copy.used(formatPercentUsed(window.usedFraction))}
                   {resets && <span className="text-muted-foreground"> · {copy.resetsIn(resets)}</span>}
                 </span>
@@ -171,8 +177,25 @@ function PlanAllowanceSection({ allowance }: { allowance: RouteAllowance }) {
         </ul>
       )}
 
+      {allowance.state === 'stale' && <StaleAllowanceNote allowance={allowance} />}
+
       <p className="text-[0.6875rem] text-muted-foreground">{copy.freshChat}</p>
     </div>
+  )
+}
+
+/** Why the numbers above are a past reading: when they were read, and whether the usage endpoint
+ *  throttled the refresh or it failed, with the next allowed try. Not an exhausted plan. */
+function StaleAllowanceNote({ allowance }: { allowance: Extract<RouteAllowance, { state: 'stale' }> }) {
+  const { t } = useI18n()
+  const copy = t.shell.statusbar.contextUsagePanel.allowance
+  const now = Date.now()
+  const retry = relativeTime(Math.max(allowance.retryAtMs ?? now, now), now)
+
+  return (
+    <p className="text-[0.6875rem] text-muted-foreground" data-slot="context-allowance-stale">
+      {copy.lastRead(relativeTime(allowance.asOfMs, now))}. {(allowance.reason === 'throttled' ? copy.throttled : copy.failed)(retry)}
+    </p>
   )
 }
 

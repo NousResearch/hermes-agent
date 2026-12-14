@@ -157,6 +157,38 @@ describe('ContextUsagePanel', () => {
     }
   })
 
+  it('shows a throttled reading with its age and next try, not as a live or exhausted plan', () => {
+    const now = Date.now()
+
+    const catalog = {
+      provider: 'openai-codex',
+      providers: [
+        {
+          name: 'OpenAI Codex',
+          slug: 'openai-codex',
+          usage: {
+            last_known: {
+              as_of: new Date(now - 5 * 60_000).toISOString(),
+              reason: 'throttled',
+              retry_at: new Date(now + 9 * 60_000).toISOString(),
+              windows: [{ label: 'Session', resets_at: new Date(now + 3 * 3_600_000).toISOString(), used_percent: 20 }]
+            },
+            windows: []
+          }
+        }
+      ]
+    } as unknown as ModelOptionsResult
+
+    const { container } = render(
+      <ContextUsagePanel breakdown={breakdown} loading={false} routeCatalog={catalog} usage={usage} />
+    )
+
+    const section = container.querySelector('[data-slot="context-allowance"]')?.textContent ?? ''
+    expect(section).toContain('20% used')
+    expect(section).toContain('Last read 5 min. ago, not live')
+    expect(section).toContain('Usage reads are rate limited. Next try in 9 min.')
+  })
+
   it('draws no allowance section for a route without one', () => {
     const { container } = render(<ContextUsagePanel breakdown={breakdown} loading={false} usage={usage} />)
 

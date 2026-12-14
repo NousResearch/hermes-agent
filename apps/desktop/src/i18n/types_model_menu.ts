@@ -24,6 +24,7 @@ export interface ModelMenuTranslations {
   allowanceRemaining: (percent: string) => string
   modelShares: string
   usageUnavailable: string
+  usageLastKnown: (percent: number, ago: string) => string
   usageLeft: (percent: number, time: null | string) => string
   poolAccounts: (count: number) => string
   poolLimited: (limited: number, total: number) => string

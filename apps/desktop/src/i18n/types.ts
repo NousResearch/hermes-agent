@@ -3970,8 +3970,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       }
       contextUsagePanel: {
         allowance: {
+          failed: (when: string) => string
           freshChat: string
+          lastRead: (ago: string) => string
           resetsIn: (when: string) => string
+          throttled: (when: string) => string
           title: string
           unavailable: string
           used: (percent: string) => string

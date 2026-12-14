@@ -1,17 +1,19 @@
 import type { ModelOptionProvider } from '@hermes/shared'
 import type { ReactElement, ReactNode } from 'react'
 
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import type { ModelMenuTranslations } from '@/i18n/types_model_menu'
 import {
   accountResetMs,
   formatReset,
+  lastKnownUsage,
   type PoolAccountView,
   poolUsage,
   USAGE_NOTICE_PERCENT,
   USAGE_WARN_PERCENT,
   usageWindows
 } from '@/lib/provider-limit'
+import { relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 
 import { Badge } from './ui/badge'
@@ -108,6 +110,39 @@ function PoolUsageTip({ accounts, copy }: { accounts: PoolAccountView[]; copy: M
   )
 }
 
+/** A low last reading after the refresh failed: said with its age and the next try, muted, never
+ *  as a live gauge and never as an exhausted plan. */
+function lastKnownChipState(
+  provider: ModelOptionProvider,
+  copy: ModelMenuTranslations,
+  allowanceCopy: Translations['shell']['statusbar']['contextUsagePanel']['allowance'],
+  reset: (ms: null | number) => null | string
+): ChipState | null {
+  const last = lastKnownUsage(provider)
+  const tightest = last?.windows[0]
+
+  if (!last || !tightest || tightest.remaining > USAGE_NOTICE_PERCENT) {
+    return null
+  }
+
+  const now = Date.now()
+  const ago = relativeTime(last.asOfMs, now)
+  const retry = relativeTime(Math.max(last.retryAtMs ?? now, now), now)
+
+  const lines = [
+    copy.usageTip(provider.name),
+    ...last.windows.map(w => copy.usageWindow(w.label, w.remaining, reset(w.resetMs))),
+    `${allowanceCopy.lastRead(ago)}. ${(last.reason === 'throttled' ? allowanceCopy.throttled : allowanceCopy.failed)(retry)}`
+  ]
+
+  return {
+    label: copy.usageLastKnown(tightest.remaining, ago),
+    remaining: tightest.remaining,
+    tip: <span className="whitespace-pre-line">{lines.join('\n')}</span>,
+    warn: false
+  }
+}
+
 function useChipState(provider: ModelOptionProvider): ChipState | null {
   const { t } = useI18n()
   const copy = t.shell.modelMenu
@@ -132,12 +167,15 @@ function useChipState(provider: ModelOptionProvider): ChipState | null {
 
   const windows = usageWindows(provider)
   const tightest = windows?.[0]
+  const reset = (ms: null | number) => (ms === null ? null : formatReset(ms))
 
-  if (!windows || !tightest || tightest.remaining > USAGE_NOTICE_PERCENT) {
-    return null
+  if (!windows) {
+    return lastKnownChipState(provider, copy, t.shell.statusbar.contextUsagePanel.allowance, reset)
   }
 
-  const reset = (ms: null | number) => (ms === null ? null : formatReset(ms))
+  if (!tightest || tightest.remaining > USAGE_NOTICE_PERCENT) {
+    return null
+  }
 
   const lines = [
     copy.usageTip(provider.name),

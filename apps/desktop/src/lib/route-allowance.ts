@@ -12,6 +12,15 @@ export interface RouteAllowanceWindow {
 
 export type RouteAllowance =
   | { provider: string; state: 'live'; windows: RouteAllowanceWindow[] }
+  /** The last good reading after a refresh failed: dated, with why and when it may be read again. */
+  | {
+      asOfMs: number
+      provider: string
+      reason: 'failed' | 'throttled'
+      retryAtMs: null | number
+      state: 'stale'
+      windows: RouteAllowanceWindow[]
+    }
   | { provider: string; state: 'unavailable' }
 
 function finite(value: unknown): value is number {
@@ -42,23 +51,25 @@ function planWindows(row: ModelOptionProvider): RouteAllowanceWindow[] {
     }))
 }
 
-function providerWindows(row: ModelOptionProvider): RouteAllowanceWindow[] {
-  return (row.usage?.windows ?? [])
-    .filter(window => finite(window.used_percent))
-    .map(window => {
-      const reset = window.resets_at ? Date.parse(window.resets_at) : NaN
+function parsedMs(iso: null | string | undefined): null | number {
+  const ms = iso ? Date.parse(iso) : NaN
 
-      return {
-        id: window.label,
-        resetsAtMs: Number.isFinite(reset) ? reset : null,
-        usedFraction: clamp(window.used_percent / 100)
-      }
-    })
+  return Number.isFinite(ms) ? ms : null
+}
+
+function providerWindows(windows: NonNullable<ModelOptionProvider['usage']>['windows']): RouteAllowanceWindow[] {
+  return (windows ?? [])
+    .filter(window => finite(window.used_percent))
+    .map(window => ({
+      id: window.label,
+      resetsAtMs: parsedMs(window.resets_at),
+      usedFraction: clamp(window.used_percent / 100)
+    }))
 }
 
 /** When the earliest shown window resets (it drops out then), or null when none has a reset time. */
 export function nextAllowanceResetMs(allowance: RouteAllowance | undefined): null | number {
-  if (allowance?.state !== 'live') {
+  if (allowance?.state !== 'live' && allowance?.state !== 'stale') {
     return null
   }
 
@@ -72,7 +83,8 @@ export function nextAllowanceResetMs(allowance: RouteAllowance | undefined): nul
  * cached (never fetched here). Undefined when the route has none to show: an unmetered or local
  * route, a pay-as-you-go key, a multi-account pool (which login serves the next turn is not known
  * here, so any one account's numbers would be a guess), or an on-demand provider the picker has
- * not read. A window whose reset has passed is no longer current and is dropped.
+ * not read. A window whose reset has passed is no longer current and is dropped. After a failed
+ * or throttled refresh the backend's last good reading comes back as `stale`, dated, never live.
  */
 export function routeAllowance(
   options: ModelOptionsResult | null | undefined,
@@ -102,7 +114,25 @@ export function routeAllowance(
     return { provider, state: 'unavailable' }
   }
 
-  const windows = providerWindows(row).filter(window => window.resetsAtMs === null || window.resetsAtMs > nowMs)
+  const current = (window: RouteAllowanceWindow) => window.resetsAtMs === null || window.resetsAtMs > nowMs
+  const windows = providerWindows(usage.windows).filter(current)
 
-  return windows.length ? { provider, state: 'live', windows } : undefined
+  if (windows.length) {
+    return { provider, state: 'live', windows }
+  }
+
+  const last = usage.last_known
+  const lastWindows = providerWindows(last?.windows).filter(current)
+  const asOfMs = parsedMs(last?.as_of)
+
+  return last && lastWindows.length && asOfMs !== null
+    ? {
+        asOfMs,
+        provider,
+        reason: last.reason,
+        retryAtMs: parsedMs(last.retry_at),
+        state: 'stale',
+        windows: lastWindows
+      }
+    : undefined
 }

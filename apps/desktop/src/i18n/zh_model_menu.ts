@@ -31,6 +31,7 @@ export const zhModelMenu = {
   allowanceRemaining: (percent: string) => `${percent}% 剩余`,
   modelShares: '各模型用量占比',
   usageUnavailable: '暂时无法获取用量',
+  usageLastKnown: (percent: number, ago: string) => `剩余 ${percent}%（${ago}的数据）`,
   usageLeft: (percent: number, time: null | string) => (time ? `剩余 ${percent}% · ${time} 重置` : `剩余 ${percent}%`),
   poolAccounts: (count: number) => `${count} 个账户`,
   poolLimited: (limited: number, total: number) => `${limited}/${total} 个账户已限额`,

@@ -66,6 +66,25 @@ export function usageWindows(provider: ModelOptionProvider, nowMs = Date.now()):
   return windows.length > 0 ? windows : null
 }
 
+export interface LastKnownUsageView {
+  asOfMs: number
+  reason: 'failed' | 'throttled'
+  retryAtMs: null | number
+  windows: UsageWindowView[]
+}
+
+/** The provider's last good reading after a failed or throttled refresh (rolled-over windows
+ *  dropped), tightest first, or null. A dated reference only: never a live gauge. */
+export function lastKnownUsage(provider: ModelOptionProvider, nowMs = Date.now()): LastKnownUsageView | null {
+  const last = provider.usage?.accounts?.length ? null : provider.usage?.last_known
+  const asOfMs = parseMs(last?.as_of)
+  const windows = last ? liveUsageWindows(last.windows, nowMs) : []
+
+  return last && asOfMs !== null && windows.length
+    ? { asOfMs, reason: last.reason, retryAtMs: parseMs(last.retry_at), windows }
+    : null
+}
+
 function liveUsageWindows(windows: ProviderUsageWindow[], nowMs: number): UsageWindowView[] {
   return windows
     .filter(w => Number.isFinite(w.used_percent))

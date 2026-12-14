@@ -75,6 +75,27 @@ describe('routeAllowance', () => {
     }
   })
 
+  it('returns a throttled refresh as a dated last reading, never as live, and drops it once its windows reset', () => {
+    const lastKnown = {
+      as_of: '2026-12-13T11:52:00Z',
+      reason: 'throttled' as const,
+      retry_at: '2026-12-13T12:08:00Z',
+      windows: [{ label: 'Session', resets_at: '2026-12-13T14:00:00Z', used_percent: 20 }]
+    }
+
+    const options = catalog('openai-codex', [{ ...codex, usage: { last_known: lastKnown, windows: [] } }])
+
+    expect(routeAllowance(options, NOW)).toEqual({
+      asOfMs: Date.parse('2026-12-13T11:52:00Z'),
+      provider: 'OpenAI Codex',
+      reason: 'throttled',
+      retryAtMs: Date.parse('2026-12-13T12:08:00Z'),
+      state: 'stale',
+      windows: [{ id: 'Session', resetsAtMs: Date.parse('2026-12-13T14:00:00Z'), usedFraction: 0.2 }]
+    })
+    expect(routeAllowance(options, Date.parse('2026-12-13T14:00:01Z'))).toBeUndefined()
+  })
+
   it('says unavailable instead of drawing a gauge when the backend could not read usage', () => {
     expect(routeAllowance(catalog('openai-codex', [{ ...codex, usage: { unavailable: true } }]), NOW)).toEqual({
       provider: 'OpenAI Codex',

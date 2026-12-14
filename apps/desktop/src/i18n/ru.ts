@@ -3696,8 +3696,11 @@ export const ruOverrides = {
       compressions: count => `Сжатий: ${count}`,
       contextUsagePanel: {
         allowance: {
+          failed: when => `Не удалось обновить расход. Следующая попытка ${when}.`,
           freshChat: 'Общий для всех чатов этого тарифа. Новый чат освобождает контекст, а не лимит.',
+          lastRead: ago => `Последнее чтение ${ago}, не в реальном времени`,
           resetsIn: when => `сброс через ${when}`,
+          throttled: when => `Запросы расхода ограничены. Следующая попытка ${when}.`,
           title: 'Лимит тарифа',
           unavailable: 'Данные об использовании сейчас недоступны',
           used: percent => `использовано ${percent}`

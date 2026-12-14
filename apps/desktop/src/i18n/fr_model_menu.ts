@@ -32,6 +32,7 @@ export const frModelMenu = {
   allowanceRemaining: (percent: string) => `${percent} % restants`,
   modelShares: 'Part de consommation par modèle',
   usageUnavailable: 'Consommation temporairement indisponible',
+  usageLastKnown: (percent: number, ago: string) => `${percent}% restant, relevé ${ago}`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `${percent} % restant · réinit. ${time}` : `${percent} % restant`,
   poolAccounts: (count: number) => `${count} ${count === 1 ? 'compte' : 'comptes'}`,

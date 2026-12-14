@@ -399,6 +399,27 @@ future run. Pausing prevents automatic fires, not operator overrides: existing
 explicit **Run now** / force-run behavior remains available and can resume and run
 the job. It is not a security boundary against an operator who can run jobs.
 
+### Checking a run before Run now
+
+In the Desktop **Routines** page, **Run now** first shows what one real run will do,
+read from the same resolvers the scheduler uses and without starting anything: the
+agent (profile), where the output is sent (each `platform:chat` destination, or
+"Kept in Runs only" when there is none), which tools can change things (every toolset
+outside a short read-only list; every MCP server counts as able to change things),
+the script, working folder and model. **Cancel** runs nothing. A real run still sends
+to the real destinations; this is a check, not a sandbox.
+
+The check appears every time for a paused routine and for a run the scheduler would
+refuse (it shows the scheduler's own error instead). For an active routine it appears
+before the first manual run of a given setup, unless the last scheduled run already
+ran with exactly that setup. A paused routine runs once and **stays paused**
+(`POST /api/cron/jobs/{id}/trigger?keep_paused=true`); without that flag Run now
+resumes a paused job, as before.
+
+Every attempt, scheduled or manual, records a digest of the setup it actually ran
+with on its execution record, so the check can say whether a manual run matches the
+last scheduled one. The read-only endpoint is `GET /api/cron/jobs/{id}/run-preview`.
+
 ## Agent-managed scheduling (cron jobs that manage cron jobs)
 
 By default, agents launched *by* the scheduler cannot use the `cronjob_manage` tool —

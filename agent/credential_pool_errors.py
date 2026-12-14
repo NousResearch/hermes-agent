@@ -65,19 +65,20 @@ def _normalize_error_context(
             normalized[key] = redact_error_text(value.strip(), known_secrets)
     if error_context.get("account_window_open"):
         normalized["account_window_open"] = True
-    reset_at = (
-        error_context.get("reset_at")
-        or error_context.get("resets_at")
-        or error_context.get("retry_until")
-    )
-    parsed_reset_at = _parse_absolute_timestamp(reset_at)
-    message = error_context.get("message")
-    if parsed_reset_at is None and isinstance(message, str):
-        retry_delay_seconds = reset_delay_from_message(message)
-        if retry_delay_seconds is not None:
-            parsed_reset_at = time.time() + retry_delay_seconds
-    if parsed_reset_at is not None:
-        normalized["reset_at"] = parsed_reset_at
+    if not error_context.get("suppress_reset_at"):
+        reset_at = (
+            error_context.get("reset_at")
+            or error_context.get("resets_at")
+            or error_context.get("retry_until")
+        )
+        parsed_reset_at = _parse_absolute_timestamp(reset_at)
+        message = error_context.get("message")
+        if parsed_reset_at is None and isinstance(message, str):
+            retry_delay_seconds = reset_delay_from_message(message)
+            if retry_delay_seconds is not None:
+                parsed_reset_at = time.time() + retry_delay_seconds
+        if parsed_reset_at is not None:
+            normalized["reset_at"] = parsed_reset_at
     return normalized
 
 

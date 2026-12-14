@@ -29,6 +29,98 @@ def _fallback_chain_exhausted(agent, reason: FailoverReason | None) -> bool:
     return False
 
 
+def _valid_future_reset_at(raw, now: float | None = None) -> float | None:
+    """Parse *raw* as a finite future Unix epoch (seconds), else None."""
+    from agent.credential_pool import _parse_absolute_timestamp
+
+    if isinstance(raw, bool):
+        return None
+    parsed = _parse_absolute_timestamp(raw)
+    now = time.time() if now is None else now
+    if parsed is not None and math.isfinite(parsed) and parsed > now:
+        return parsed
+    return None
+
+
+def _classified_declines_reset_at(classified) -> bool:
+    """True when a provider hook explicitly sets ``reset_at: None`` to suppress generic
+    HTTP ``Retry-After`` or text-scraped reset timestamps (e.g. a monthly allowance 429
+    carrying a short retry-after header unrelated to the real reset window)."""
+    cls_ctx = getattr(classified, "error_context", None)
+    return isinstance(cls_ctx, dict) and "reset_at" in cls_ctx and cls_ctx["reset_at"] is None
+
+
+def classified_reset_at(classified) -> float | None:
+    """Parse a valid future ``classified.error_context["reset_at"]`` (both hooked and built-in
+    verdicts such as ``_status_429`` for ``exhausted_copy``), returning None when absent,
+    explicitly suppressed, invalid, non-finite, or already elapsed."""
+    if _classified_declines_reset_at(classified):
+        return None
+    cls_ctx = getattr(classified, "error_context", None)
+    raw = cls_ctx.get("reset_at") if isinstance(cls_ctx, dict) else None
+    return _valid_future_reset_at(raw)
+
+
+def fallback_reset_at(error_context, classified) -> float | None:
+    """Resolve a valid future ``reset_at`` Unix epoch (seconds) for fallback cooldowns
+    and limit-reset surfaces.
+
+    When a provider hook explicitly supplies ``classified.error_context["reset_at"]``
+    (``hook_sets_reset_at=True``), its value takes precedence over generic exception-extracted
+    ``error_context["reset_at"]`` (with explicit ``None`` suppressing fallback entirely).
+    Built-in verdicts without ``hook_sets_reset_at`` defer exclusively to ``error_context["reset_at"]``
+    so generic extraction precedence and error-extraction isolation stay unchanged.
+    """
+    if _classified_declines_reset_at(classified):
+        return None
+    cls_ctx = getattr(classified, "error_context", None)
+    err_raw = error_context.get("reset_at") if isinstance(error_context, dict) else None
+    now = time.time()
+    if isinstance(cls_ctx, dict) and cls_ctx.get("hook_sets_reset_at"):
+        if (hook_parsed := _valid_future_reset_at(cls_ctx.get("reset_at"), now)) is not None:
+            return hook_parsed
+    return _valid_future_reset_at(err_raw, now)
+
+
+def resolve_limit_reset_epoch(error_context, classified=None) -> float | None:
+    """Resolve limit-reset epoch seconds for UI/chat notices, honoring an authoritative hook
+    reset or explicit ``reset_at: None`` suppression and falling back to ``error_context["reset_at"]``."""
+    from agent.credential_pool import _parse_absolute_timestamp
+
+    if _classified_declines_reset_at(classified):
+        return None
+    if (resolved := fallback_reset_at(error_context, classified)) is not None:
+        return resolved
+    raw = error_context.get("reset_at") if isinstance(error_context, dict) else None
+    if isinstance(raw, bool):
+        return None
+    parsed = _parse_absolute_timestamp(raw)
+    return parsed if parsed is not None and math.isfinite(parsed) else None
+
+
+def merge_classified_reset_context(error_context, classified):
+    """Apply an authoritative provider hook's ``classified.error_context["reset_at"]`` to a
+    credential-pool error context: explicit ``reset_at: None`` strips raw reset fields and
+    stamps ``suppress_reset_at=True`` so pool normalization does not re-scrape reset delays
+    from message text; a valid future hook reset replaces raw reset fields. Built-in verdicts
+    pass ``error_context`` through unchanged."""
+    if _classified_declines_reset_at(classified):
+        base = (
+            {k: v for k, v in error_context.items() if k not in ("reset_at", "resets_at", "retry_until")}
+            if isinstance(error_context, dict) else {}
+        )
+        return {**base, "suppress_reset_at": True}
+    cls_ctx = getattr(classified, "error_context", None)
+    if isinstance(cls_ctx, dict) and cls_ctx.get("hook_sets_reset_at"):
+        if (hook_reset := _valid_future_reset_at(cls_ctx.get("reset_at"))) is not None:
+            base = (
+                {k: v for k, v in error_context.items() if k not in ("resets_at", "retry_until")}
+                if isinstance(error_context, dict) else {}
+            )
+            return {**base, "reset_at": hook_reset}
+    return error_context
+
+
 def _provider_reset_delay(reset_at) -> float | None:
     """Seconds until the provider-declared reset, or None when missing/invalid/expired."""
     from agent.credential_pool import _parse_absolute_timestamp
@@ -39,12 +131,14 @@ def _provider_reset_delay(reset_at) -> float | None:
     return None
 
 
-def switch_deferred_by_reset(agent, reason: FailoverReason | None, reset_at) -> bool:
+def switch_deferred_by_reset(
+    agent, reason: FailoverReason | None, reset_at, *, retryable: bool = True,
+) -> bool:
     """Opt-in ``fallback.min_switch_reset_seconds`` (default 0 = off, #117484): when the primary's
     rate limit reopens sooner than N seconds, switching model mid-task costs more than waiting, so
     the fallback walk is skipped and the retry loop's own backoff rides out the window. Only for
-    rate-limit failovers leaving the primary with a valid future ``reset_at``."""
-    if reason not in _RATE_LIMIT_FAILOVER_REASONS or getattr(agent, "_fallback_activated", False):
+    retryable rate-limit failovers leaving the primary with a valid future ``reset_at``."""
+    if not retryable or reason not in _RATE_LIMIT_FAILOVER_REASONS or getattr(agent, "_fallback_activated", False):
         return False
     try:
         from hermes_cli.config import load_config

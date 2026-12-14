@@ -952,10 +952,8 @@ def _profile_verdict(c: _Ctx) -> Optional[Verdict]:
     if not isinstance(reason, FailoverReason):
         return None
     hints = {k: bool(result[k]) for k in _HINT_FLAGS if k in result}
-    # turn_api_error walks the fallback chain only for non-retryable verdicts outside
-    # RETRYABLE_CLIENT_REASONS; the built-in terminal verdicts (billing, auth, model_not_found …) pin
-    # retryable=False, the rate-limit family stays retryable and reaches fallback after backoff. Give
-    # a hook that asks for fallback the built-in default for its reason, so it cascades like one.
+    # Non-retryable verdicts go straight to fallback/abort; built-in terminal reasons pin
+    # retryable=False while transient rate limits stay retryable (explicit retryable=False is kept).
     if hints.get("should_fallback") and "retryable" not in hints and reason not in RETRYABLE_CLIENT_REASONS:
         hints["retryable"] = False
     verdict = _v(reason, **hints)
@@ -973,8 +971,7 @@ CONTEXT_PRESSURE_REASONS = frozenset({
     FailoverReason.context_overflow, FailoverReason.payload_too_large, FailoverReason.long_context_tier,
 })
 CONTEXT_PRESSURE_REASON_VALUES = frozenset(r.value for r in CONTEXT_PRESSURE_REASONS)  # as stamped on results
-# Reasons the retry loop keeps retrying (with backoff) even though the verdict may also carry
-# ``should_fallback``: the cascade for these runs after the backoff budget, not immediately.
+# Reasons where a hook's ``should_fallback=True`` without ``retryable`` keeps ``retryable=True``.
 RETRYABLE_CLIENT_REASONS = CONTEXT_PRESSURE_REASONS | {
     FailoverReason.rate_limit, FailoverReason.upstream_rate_limit, FailoverReason.overloaded,
     FailoverReason.thinking_signature,
@@ -1274,6 +1271,10 @@ def _shape_context(c: _Ctx, verdict: Verdict, *, hooked: bool) -> dict[str, Any]
     if hooked:
         if verdict.get("should_rotate_credential") is False:
             extra["hook_declines_rotation"] = True
+        if reason is _R.rate_limit and verdict.get("retryable") is False and "quota_exhausted" not in (verdict.get("error_context") or {}):
+            extra["quota_exhausted"] = True
+        if isinstance(verdict.get("error_context"), dict) and "reset_at" in verdict["error_context"]:
+            extra["hook_sets_reset_at"] = True
         return {**extra, "hook_declines_fallback": True} if verdict.get("should_fallback") is False else extra
     # An upstream's quota behind a healthy aggregator key (OpenRouter's wrapper), or quota wording in a
     # policy refusal, benches nothing.
@@ -1706,7 +1707,8 @@ _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
 
 # ── Helpers ─────────────────────────────────────────────────────────────
 
-_RESET_FIELDS = ("resets_in_seconds", "resets_at", "reset_at", "retry_after")
+_EXPLICIT_RESET_FIELDS = ("resets_in_seconds", "resets_at", "reset_at")
+_RESET_FIELDS = (*_EXPLICIT_RESET_FIELDS, "retry_after")
 _RESET_HEADERS = ("retry-after", "Retry-After", "x-ratelimit-reset", "X-RateLimit-Reset")
 
 
@@ -1736,11 +1738,13 @@ def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_heade
 
 
 def _rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> Optional[float]:
-    """Seconds until a 429's window reopens, from the body's reset fields, ``Retry-After`` or the
-    message grammar (``retry after Ns`` / ``resets in 4hr``); None when the response names none."""
+    """Seconds until a 429's window reopens, from explicit body reset fields, HTTP ``Retry-After``,
+    body ``retry_after``, or the message grammar (``retry after Ns`` / ``resets in 4hr``); None
+    when the response names none. Mirrors ``extract_api_error_context``'s header-first precedence."""
     from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
-    for payload in (p for p in (body, _error_obj(body)) if isinstance(p, dict)):
-        for name in _RESET_FIELDS:
+    payloads = [p for p in (body, _error_obj(body)) if isinstance(p, dict)]
+    for payload in payloads:
+        for name in _EXPLICIT_RESET_FIELDS:
             value = payload.get(name)
             if value in (None, ""):
                 continue
@@ -1750,6 +1754,10 @@ def _rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> O
                 return seconds
     if (seconds := parse_retry_after_seconds(response_headers)) is not None:
         return seconds
+    for payload in payloads:
+        value = payload.get("retry_after")
+        if value not in (None, "") and (seconds := parse_retry_after_seconds(value)) is not None:
+            return seconds
     return reset_delay_from_message(error_msg)
 
 

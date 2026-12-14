@@ -326,9 +326,9 @@ def build_error_surface_from_exception(
         classified = classify_api_error(exc, provider=provider, model=model, api_key=api_key)
         synthetic = {"error": classified.message or message, "failure_reason": classified.reason.value}
         from agent.agent_runtime_helpers import extract_api_error_context
-        from agent.credential_pool import _parse_absolute_timestamp
+        from agent.fallback_cooldown import resolve_limit_reset_epoch
 
-        if (resets_at := _parse_absolute_timestamp(extract_api_error_context(exc).get("reset_at"))) is not None:
+        if (resets_at := resolve_limit_reset_epoch(extract_api_error_context(exc), classified)) is not None:
             synthetic["failure_resets_at"] = resets_at
         surface = build_error_surface_from_result(synthetic, provider=provider, model=model)
         if surface is not None:

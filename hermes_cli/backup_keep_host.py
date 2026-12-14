@@ -68,6 +68,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from hermes_cli.archive_safe import normalize_archive_parts
+from hermes_cli.dotenv_parser import parse_dotenv_text
 from hermes_cli.home_data_layout import HOME_ENV_FILES
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry
 from hermes_constants import clear_named_profile_deleted, named_profile_delete_incomplete, named_profile_is_deleted
@@ -142,10 +143,8 @@ def host_env_key(name: str) -> bool:
 
 
 def _env_name(line: str) -> str:
-    body = line.strip()
-    if not body or body.startswith("#") or "=" not in body:
-        return ""
-    return body.removeprefix("export ").split("=", 1)[0].strip()
+    assignments = parse_dotenv_text(line.removeprefix("\ufeff"))
+    return assignments[0][0] if assignments and assignments[0][1] is not None else ""
 
 
 def _host_lines(text: str) -> list[str]:
@@ -159,7 +158,8 @@ def merge_env(archive_text: str, host_text: str) -> str:
     The archive's text unchanged when both already agree on the host-owned lines (an undo)."""
     if _host_lines(archive_text) == _host_lines(host_text):
         return archive_text
-    host = {_env_name(line): line for line in host_text.splitlines() if host_env_key(_env_name(line))}
+    # Host lines may move into the middle of the file, where a BOM becomes part of the key.
+    host = {_env_name(line): line for line in _host_lines(host_text.removeprefix("\ufeff"))}
     out = []
     for line in archive_text.splitlines():
         name = _env_name(line)
@@ -226,9 +226,7 @@ def _env_on(text: str) -> set[str]:
     """Names ``text`` sets to a value (an ``*_ENABLED`` switch only when it is truthy)."""
     from utils import is_truthy_value
     on = set()
-    for line in text.splitlines():
-        name = _env_name(line)
-        value = line.split("=", 1)[1].strip().strip("'\"") if name else ""
+    for name, value in parse_dotenv_text(text.removeprefix("\ufeff")):
         if value and (not name.endswith("_ENABLED") or is_truthy_value(value)):
             on.add(name)
     return on

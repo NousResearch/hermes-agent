@@ -1104,6 +1104,43 @@ def test_legacy_null_extra_keeps_transferred_bots_off(homes, monkeypatch, discor
     assert bot.enabled and bot.token == "legacy"
 
 
+def test_host_assignments_follow_dotenv_spelling(homes, monkeypatch, capsys):
+    from hermes_cli.dotenv_parser import load_dotenv_dict
+
+    src, dst, tmp = homes
+    _write(src, ".env", "OTHER=kept\n'NOUS_API_KEY'=source\n")
+    _write(dst, ".env", "\ufeffexport\tNOUS_API_KEY=host\n")
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True)
+    assert load_dotenv_dict(dst / ".env", lookup_env={}) == {"OTHER": "kept", "NOUS_API_KEY": "host"}
+    assert ".env: NOUS_API_KEY" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("profile, key", [
+    (False, "\ufeffTELEGRAM_BOT_TOKEN"), (False, "'TELEGRAM_BOT_TOKEN'"),
+    (False, "export\tTELEGRAM_BOT_TOKEN"), (True, "\ufeffTELEGRAM_BOT_TOKEN"),
+])
+def test_transfer_dotenv_spelling_arrives_off(homes, monkeypatch, profile, key):
+    from gateway.config import Platform, load_gateway_config
+    from hermes_cli.dotenv_parser import load_dotenv_dict
+    from hermes_cli.web_server_messaging import _write_platform_enabled
+
+    src, dst, tmp = homes
+    for home in (src, dst):
+        (home / "config.yaml").unlink()
+        (home / ".env").unlink()
+    rel = "profiles/work" if profile else "."
+    _write(src / rel, ".env", f"{key}=telegram-token\n")
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
+    home = dst / rel
+    assert (home / ".env").read_bytes() == (src / rel / ".env").read_bytes()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", load_dotenv_dict(home / ".env", lookup_env={})["TELEGRAM_BOT_TOKEN"])
+    assert not load_gateway_config().platforms[Platform.TELEGRAM].enabled
+    _write_platform_enabled("telegram", True)
+    bot = load_gateway_config().platforms[Platform.TELEGRAM]
+    assert bot.enabled and bot.token == "telegram-token"
+
+
 def test_transfer_profile_plugin_bot_arrives_off(homes, monkeypatch):
     from gateway.config import Platform, load_gateway_config
     from hermes_cli.profile_channels import platform_ids

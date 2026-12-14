@@ -115,10 +115,10 @@ function shellPortalHost(anchor: HTMLElement): HTMLElement {
 function sameBox(left: DrawerBox | null, right: DrawerBox): boolean {
   return Boolean(
     left &&
-      left.left === right.left &&
-      left.maxHeight === right.maxHeight &&
-      left.top === right.top &&
-      left.width === right.width
+    left.left === right.left &&
+    left.maxHeight === right.maxHeight &&
+    left.top === right.top &&
+    left.width === right.width
   )
 }
 

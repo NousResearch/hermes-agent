@@ -342,7 +342,6 @@ export function TelegramQrSetup({
   return <TelegramQrSetupShell variant={variant}>{content}</TelegramQrSetupShell>
 }
 
-
 interface TelegramIntroPanelProps {
   configured: boolean
   connectedBot: null | string
@@ -421,9 +420,7 @@ function TelegramQrPanel({ deepLink, expiresIn, onCancel, phase, qrDataUrl }: Te
   return (
     <div className="flex flex-col items-center gap-2">
       <img alt="Telegram setup QR code" className="size-56 rounded-md bg-white p-2" src={qrDataUrl} />
-      <Badge variant={expiresIn ? 'outline' : 'destructive'}>
-        {expiresIn ? q.expiresIn(expiresIn) : q.expired}
-      </Badge>
+      <Badge variant={expiresIn ? 'outline' : 'destructive'}>{expiresIn ? q.expiresIn(expiresIn) : q.expired}</Badge>
       <div className="flex flex-wrap justify-center gap-2">
         <Button onClick={() => openExternalLink(deepLink)} size="sm" variant="secondary">
           <ExternalLink />
@@ -531,7 +528,13 @@ function TelegramReadyPanel({
   )
 }
 
-function TelegramQrSetupShell({ children, variant = 'classic' }: { children: ReactNode; variant?: 'classic' | 'sheet' }) {
+function TelegramQrSetupShell({
+  children,
+  variant = 'classic'
+}: {
+  children: ReactNode
+  variant?: 'classic' | 'sheet'
+}) {
   const portal = usePortalShell()
 
   if (variant === 'sheet') {

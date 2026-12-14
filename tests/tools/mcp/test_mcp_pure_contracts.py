@@ -270,3 +270,23 @@ def test_opaque_mcp_call_failure_names_recorded_http_rejection() -> None:
     # Without a recorded rejection, or for a non-opaque error, the text is unchanged.
     assert "HTTP 429" not in _mcp_call_failed_message(exc)
     assert "HTTP 429" not in _mcp_call_failed_message(RuntimeError("boom"), rejection)
+
+
+def test_http_rejection_recorder_masks_bearer_token_in_body() -> None:
+    import asyncio
+
+    from tools.mcp.errors import _make_http_rejection_recorder
+
+    request = httpx.Request(
+        "POST",
+        "https://mcp.example.com/mcp",
+        json={"jsonrpc": "2.0", "id": 7, "method": "tools/call"},
+    )
+    response = httpx.Response(
+        401, request=request, content=b'{"error": "Bearer secret-token-123"}'
+    )
+    sink: dict = {}
+    asyncio.run(_make_http_rejection_recorder(sink)(response))
+    assert sink["status"] == 401
+    assert "secret-token-123" not in sink["body"]
+    assert "[REDACTED]" in sink["body"]

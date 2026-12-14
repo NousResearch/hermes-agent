@@ -72,7 +72,8 @@ _LOCAL_RE = re.compile(r"(?<![\w.])file:" + _PATH_TAIL + r"|" + _ABS_PATH_RE.pat
 # A public URL: any-case http(s) scheme, or protocol-relative ``//host.tld``.
 _HOST = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?::\d+)?(?=[/?#\s)\]]|$)"
 _URL_START_RE = re.compile(r"(?<![\w.+-])https?://|(?<![\w:/\\])//(?=" + _HOST + r")", re.IGNORECASE)
-_PUBLIC_TARGET_RE = re.compile(r"(?:https?:)?//(?=" + _HOST + r")", re.IGNORECASE)
+_PUBLIC_TARGET_RE = re.compile(r"https?://|//(?=" + _HOST + r")", re.IGNORECASE)
+_IPV6_AUTHORITY_RE = re.compile(r"https?://(?:[^/\s?#@]+@)?\[[0-9a-f:._%]+\]", re.IGNORECASE)
 _LINK_OPEN_RE = re.compile(r"!?\[([^\[\]\n]*)\]\(")
 _LINK_CLOSE_RE = re.compile(r">?(?:[ \t]+\"[^\"\n]*\")?[ \t]*\)")
 _CITATION_AT_RE = re.compile(r"\[\d{1,4}\]")
@@ -83,6 +84,10 @@ def _span_end(text: str, start: int) -> int:
     """End of the URL or link target at ``start``: parentheses must balance,
     and a citation marker, an unmatched ``)`` or trailing punctuation ends it."""
     i, depth = start, 0
+    # A closing bracket in an IPv6 authority is part of the URL, not the end of a citation.
+    authority = _IPV6_AUTHORITY_RE.match(text, start)
+    if authority:
+        i = authority.end()
     while i < len(text):
         ch = text[i]
         if ch.isspace() or ch in _URL_STOP or (ch == "[" and _CITATION_AT_RE.match(text, i)):
@@ -289,7 +294,8 @@ def _link_at(text: str, m: re.Match[str]) -> tuple[int, str] | None:
     elif _LOCAL_RE.match(target) or target[:1] in "~/\\":
         return close.end(), label
     bang = m.group(0)[:-len(m.group(1)) - 3]
-    return close.end(), f"{bang}[{label}]({text[m.end():i]}{target}{text[j:close.end()]}"
+    suffix = redact_text(text[j:close.end()])  # Optional Markdown titles can contain private paths and URLs.
+    return close.end(), f"{bang}[{label}]({text[m.end():i]}{target}{suffix}"
 
 
 def redact_text(text: str) -> str:
@@ -338,8 +344,7 @@ def redact_url(url: str) -> str:
     query, fragment = _mask_pairs(parts.query), _mask_pairs(parts.fragment)
     if "@" not in parts.netloc and query is None and fragment is None:
         return url
-    host = parts.hostname or ""
-    netloc = host + (f":{parts.port}" if parts.port else "")
+    netloc = parts.netloc.rsplit("@", 1)[-1]  # Preserve brackets around IPv6 and explicit ports.
     return urlunsplit((
         parts.scheme, netloc, parts.path,
         parts.query if query is None else query,

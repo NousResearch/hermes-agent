@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
@@ -383,7 +384,7 @@ def build(pack, out_dir, force=False):
 
 
 def main(argv=None):
-    if hasattr(sys.stdout, "reconfigure"):
+    if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Brief, workbook and deck from one fact table.",
                                  epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

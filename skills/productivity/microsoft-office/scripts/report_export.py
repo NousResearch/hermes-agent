@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -279,7 +280,7 @@ def export(source, out_dir, formats, require_all=False):
 
 
 def main(argv=None):
-    if hasattr(sys.stdout, "reconfigure"):
+    if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Export a cited Markdown report to md/docx/pdf.",
                                  epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

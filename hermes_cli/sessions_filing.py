@@ -158,7 +158,7 @@ def preview(plan_path: Path) -> dict:
 def load_draft(plan_id: str) -> dict:
     path = _drafts_dir() / f"{plan_id}.json"
     try:
-        draft = json.loads(path.read_text(encoding="utf-8"))
+        draft = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise FilingError(f"no filing plan {plan_id!r}; run `hermes sessions file preview <plan.json>` first") from exc
     plain = [{k: c[k] for k in ("session_id", "revision", "before", "after", "project_names")}

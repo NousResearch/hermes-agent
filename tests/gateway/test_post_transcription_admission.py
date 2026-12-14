@@ -64,7 +64,7 @@ def _voice_event(text: str = "", path: str = "/tmp/voice.ogg"):
 def _patch_stt(transcript: str = "lights out"):
     """Patch the STT entry points the transcription mixin calls."""
     return patch(
-        "tools.transcription_tools.transcribe_audio",
+        "speech.transcription.transcriber.transcribe_audio",
         return_value={"success": True, "transcript": transcript, "provider": "test"},
     )
 
@@ -224,10 +224,10 @@ async def test_no_transcript_fires_no_hook():
     event = _voice_event(text="")
 
     with patch(
-        "tools.transcription_tools.transcribe_audio",
+        "speech.transcription.transcriber.transcribe_audio",
         return_value={"success": False, "error": "no provider"},
     ), patch(
-        "tools.transcription_tools.transcribe_audio_local_fallback",
+        "speech.transcription.transcriber.transcribe_audio_local_fallback",
         return_value={"success": False, "error": "no provider"},
     ):
         await runner._enrich_inbound_voice(event, event.source, "", ["/tmp/voice.ogg"], "wa:123")

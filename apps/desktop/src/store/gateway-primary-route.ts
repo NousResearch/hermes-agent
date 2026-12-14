@@ -44,8 +44,13 @@ function generationAtom() {
  *  the last recorded primary until a new primary socket replaces it. */
 export const $primaryGatewayRoute = routeAtom()
 
-/** Monotonic generation incremented whenever setPrimaryGateway swaps the primary socket or profile. */
+/** Monotonic generation incremented whenever setPrimaryGateway swaps the primary socket or profile,
+ *  or a primary gateway connection switch commits. */
 export const $primaryGatewayGeneration = generationAtom()
+
+export function bumpPrimaryGatewayGeneration(): void {
+  $primaryGatewayGeneration.set($primaryGatewayGeneration.get() + 1)
+}
 
 /** Reset route when the primary socket changes and bump generation on any socket/profile swap. */
 export function notePrimaryGatewaySwap(gatewayChanged: boolean, profileChanged: boolean): void {
@@ -54,6 +59,6 @@ export function notePrimaryGatewaySwap(gatewayChanged: boolean, profileChanged: 
   }
 
   if (gatewayChanged || profileChanged) {
-    $primaryGatewayGeneration.set($primaryGatewayGeneration.get() + 1)
+    bumpPrimaryGatewayGeneration()
   }
 }

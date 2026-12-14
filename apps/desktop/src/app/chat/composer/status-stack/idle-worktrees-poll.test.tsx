@@ -3,12 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import * as gateway from '@/store/gateway'
+import { $primaryGatewayGeneration } from '@/store/gateway-primary-route'
+import { beginGatewaySwitch, endGatewaySwitch } from '@/store/gateway-switch'
 import * as sessionStore from '@/store/session'
 import { $gatewayState, $sessions, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
 import { $runtimeSessionOwnersVersion, clearRuntimeSessionOwners } from '@/store/session-runtime-owners'
 import { $sessionStates, $sessionTiles, recordSessionEventScope } from '@/store/session-states'
-import { $sessionWorktreesBySession, setSessionWorktrees } from '@/store/session-worktrees'
+import { $sessionWorktreesBySession, readSessionWorktrees, setSessionWorktrees } from '@/store/session-worktrees'
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
 
 import { SessionBranchesChip } from './session-branches'
@@ -626,5 +628,33 @@ describe('F5: idle session.worktrees 10s polling', () => {
     expect($runtimeSessionOwnersVersion.get()).toBe(versionBefore + 1)
 
     view.unmount()
+  })
+
+  it('fences stamped bare-profile worktrees across a gateway switch reusing the same client and remote descriptor', () => {
+    const sid = 'sess-indistinguishable-remote-switch'
+    const sharedClient = { request: async () => ({}) } as never
+
+    try {
+      gateway.setPrimaryGateway(sharedClient, 'default')
+      gateway.setPrimaryGatewayConnection({ connectionId: undefined, mode: 'remote' }, 'default')
+      $sessions.set([{ id: sid, profile: 'default' } as never])
+
+      setSessionWorktrees(sid, [{ branch: 'host-a', path: '/a', repo: '/a' }])
+      expect(readSessionWorktrees(sid)).toEqual([{ branch: 'host-a', path: '/a', repo: '/a' }])
+
+      const genBefore = $primaryGatewayGeneration.get()
+      const token = beginGatewaySwitch()
+      endGatewaySwitch(token)
+
+      // Soft switch re-adopts the same client, profile, and registry-less remote descriptor.
+      gateway.setPrimaryGateway(sharedClient, 'default')
+      gateway.setPrimaryGatewayConnection({ connectionId: undefined, mode: 'remote' }, 'default')
+      $sessions.set([{ id: sid, profile: 'default' } as never])
+
+      expect($primaryGatewayGeneration.get()).toBe(genBefore + 1)
+      expect(readSessionWorktrees(sid)).toEqual([])
+    } finally {
+      gateway.setPrimaryGateway(null, 'default')
+    }
   })
 })

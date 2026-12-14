@@ -1184,13 +1184,9 @@ def create_task(
     # Idempotency check BEFORE the write txn (no lock held); a concurrent-create
     # race may insert twice, the next lookup stabilises on the newest.
     if idempotency_key:
-        row = conn.execute(
-            "SELECT id FROM tasks WHERE idempotency_key = ? "
-            "AND status != 'archived' "
-            "ORDER BY created_at DESC LIMIT 1", (idempotency_key,),
-        ).fetchone()
-        if row:
-            return row["id"]
+        existing_id = find_task_id_by_idempotency_key(conn, idempotency_key)
+        if existing_id:
+            return existing_id
 
     now = int(time.time())
 
@@ -4148,6 +4144,7 @@ from hermes_cli.kanban_db_workspace import (
     _is_managed_scratch_path,
     _managed_scratch_path_info,
     _scratch_workspace,
+    find_task_id_by_idempotency_key,
 )
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
 from hermes_cli.kanban_db_dispatch import (

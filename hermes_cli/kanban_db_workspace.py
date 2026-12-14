@@ -777,6 +777,19 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
     return requested, branch_name
 
 
+def find_task_id_by_idempotency_key(conn: sqlite3.Connection, idempotency_key: str) -> Optional[str]:
+    """Newest non-archived task id carrying ``idempotency_key``, or ``None``.
+
+    The lookup ``create_task`` uses to return an existing task instead of minting a duplicate.
+    """
+    row = conn.execute(
+        "SELECT id FROM tasks WHERE idempotency_key = ? "
+        "AND status != 'archived' "
+        "ORDER BY created_at DESC LIMIT 1", (idempotency_key,),
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def worktree_request_problem(
     conn: sqlite3.Connection, *, workspace_kind: Optional[str], workspace_path: Optional[str],
     project_id: Optional[str], board: Optional[str],

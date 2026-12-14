@@ -168,6 +168,42 @@ def test_create_worktree_task_checks_the_requested_boards_default_workdir(client
     assert r.status_code == 422, r.text
 
 
+def test_create_worktree_task_with_blank_path_inherits_board_default_workdir(client, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    kb.create_board("blank-default", default_workdir=str(repo))
+    r = client.post(
+        "/api/plugins/kanban/tasks?board=blank-default",
+        json={"title": "blank path", "workspace_kind": "worktree", "workspace_path": "   "},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["task"]["workspace_path"] == str(repo.resolve())
+
+
+def test_create_worktree_task_with_blank_path_and_no_default_is_422(client):
+    r = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "blank path", "workspace_kind": "worktree", "workspace_path": "   "},
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"][0]["loc"] == ["body", "workspace_path"]
+
+
+def test_idempotent_retry_returns_existing_task_after_board_default_removed(client, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    kb.create_board("idem", default_workdir=str(repo))
+    body = {"title": "once", "workspace_kind": "worktree", "idempotency_key": "key-1"}
+    first = client.post("/api/plugins/kanban/tasks?board=idem", json=body)
+    assert first.status_code == 200, first.text
+    kb.write_board_metadata("idem", default_workdir="")
+    retry = client.post("/api/plugins/kanban/tasks?board=idem", json=body)
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["task"]["id"] == first.json()["task"]["id"]
+
+
 def test_create_worktree_task_with_absolute_path_is_accepted(client, tmp_path):
     r = client.post(
         "/api/plugins/kanban/tasks",

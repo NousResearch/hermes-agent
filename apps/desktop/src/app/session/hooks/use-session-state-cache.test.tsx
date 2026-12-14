@@ -2,6 +2,7 @@ import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { type MutableRefObject, useLayoutEffect, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useLiveWorkRoster } from '@/app/contrib/hooks/use-live-work-roster'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import type { ChatMessage } from '@/lib/chat-messages'
@@ -11,7 +12,9 @@ import {
   $backgroundStatusBySession,
   reconcileBackgroundProcesses
 } from '@/store/composer-status'
+import { gatewayRouteState } from '@/store/gateway'
 import { $liveWorkRoster, setLiveWorkRosterRoutes, setLiveWorkRosterSource } from '@/store/live-work-roster'
+import { $portalProjectSessions, markPortalProjectSessionsStale, portalProjectCacheKey } from '@/store/portal-projects'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionStoredIdRotation,
@@ -31,6 +34,7 @@ import {
   setCurrentProvider,
   setCurrentReasoningEffort,
   setCurrentServiceTier,
+  setGatewayState,
   setMessages,
   setSelectedStoredSessionId,
   setSessions,
@@ -1693,7 +1697,7 @@ describe('useSessionStateCache — cold runtime eviction', () => {
     expect(counts).toEqual([0, 0, 0])
   })
 
-  it('drops a deferred runtime when an authoritative roster read covers it as idle', () => {
+  it('keeps a deferred runtime whose running row an idle roster read covers', () => {
     let cache!: Cache
     render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
 
@@ -1705,17 +1709,12 @@ describe('useSessionStateCache — cold runtime eviction', () => {
         settleInto(cache, `filler-${i}`, `filler-stored-${i}`)
       }
     })
-    expect($sessionStates.get()['quiet-runtime']).toBeDefined()
 
-    // A newer read that answers for the row and lists no work: the event-fed
-    // "running" row is a leftover (its pane stopped listening).
+    // A roster read cannot tell this runtime's work from another machine's
+    // under the same stored id, so only the row's own terminal event retires it.
     act(() => setLiveWorkRosterSource('local', [], Date.now() + 60_000, ['quiet-stored']))
-
-    expect($sessionStates.get()['quiet-runtime']).toBeUndefined()
-    // The leftover row is retired with the binding instead of lighting a
-    // bare-runtime-id summary nothing displays.
-    expect($subagentsBySession.get()['quiet-runtime']).toBeUndefined()
-    expect(Object.keys($sessionSubagentSummaryById.get())).toEqual([])
+    expect($sessionStates.get()['quiet-runtime']?.storedSessionId).toBe('quiet-stored')
+    expect($subagentsBySession.get()['quiet-runtime']?.[0]?.status).toBe('running')
     setLiveWorkRosterSource('local', null)
   })
 
@@ -1781,7 +1780,7 @@ describe('useSessionStateCache — cold runtime eviction', () => {
       expect($backgroundStatusBySession.get()['rr']?.[0]?.state).toBe('running')
     })
 
-    it('retires on a newer idle read that covers only a lineage alias of the stored id', () => {
+    it('keeps running rows on a newer idle read that covers a lineage alias of the stored id', () => {
       let cache!: Cache
       render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
       setSessions([{ _lineage_root_id: 'ss', id: 'tip' }] as never)
@@ -1790,9 +1789,72 @@ describe('useSessionStateCache — cold runtime eviction', () => {
 
       act(() => setLiveWorkRosterSource('a', [], Date.now() + 60_000, ['tip']))
 
-      expect($sessionStates.get()['rr']).toBeUndefined()
-      expect($subagentsBySession.get()['rr']).toBeUndefined()
-      expect($backgroundStatusBySession.get()['rr']).toBeUndefined()
+      expect($sessionStates.get()['rr']?.storedSessionId).toBe('ss')
+      expect($subagentsBySession.get()['rr']?.[0]?.status).toBe('running')
+      expect($backgroundStatusBySession.get()['rr']?.[0]?.state).toBe('running')
+    })
+
+    // Machine A lists the stored id in its recents, machine B (the runtime's
+    // own event route) in a hydrated project. A reads idle, B reads busy.
+    const twoMachines = (cache: Cache) => {
+      const owner = { connectionId: 'machine-B', profile: 'default' }
+      const Roster = () => {
+        useLiveWorkRoster()
+
+        return null
+      }
+
+      setGatewayState('open')
+      render(<Roster />)
+      setSessions([{ connection_id: 'machine-A', id: 'ss', profile: 'default' }] as never)
+      $portalProjectSessions.set({
+        [portalProjectCacheKey(owner, 'prj')]: {
+          sessions: [{ connection_id: 'machine-B', id: 'ss', profile: 'default' }]
+        }
+      } as never)
+      evictRunning(cache)
+      recordSessionEventScope({ connectionId: 'machine-B', profile: 'default', session_id: 'rr' })
+      const at = Date.now() + 60_000
+      act(() => {
+        setLiveWorkRosterSource(gatewayRouteState('machine-A', 'default').key, [], at, ['ss'])
+        setLiveWorkRosterSource(
+          gatewayRouteState('machine-B', 'default').key,
+          [{ background: 1, session_id: 'ss', subagents: 1 }],
+          at,
+          ['ss']
+        )
+      })
+
+      return owner
+    }
+
+    const expectRowsKept = () => {
+      expect($sessionStates.get()['rr']?.storedSessionId).toBe('ss')
+      expect($subagentsBySession.get()['rr']?.[0]?.status).toBe('running')
+      expect($backgroundStatusBySession.get()['rr']?.[0]?.state).toBe('running')
+    }
+
+    it('keeps running rows when the busy machine drops out of the route set', () => {
+      let cache!: Cache
+      render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
+      const owner = twoMachines(cache)
+      expectRowsKept()
+
+      // Only A's idle read remains visible; it says nothing about B's work.
+      act(() => markPortalProjectSessionsStale(owner, 'prj'))
+
+      expectRowsKept()
+    })
+
+    it('keeps running rows when the gateway goes idle while two machines claim the id', () => {
+      let cache!: Cache
+      render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
+      twoMachines(cache)
+
+      act(() => setGatewayState('idle'))
+
+      expectRowsKept()
+      setGatewayState('idle')
     })
 
     it('does not rescan deferred runtimes on unrelated session-state writes', () => {

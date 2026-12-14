@@ -7,14 +7,7 @@ import { preserveLocalAssistantErrors, reconcileLocalAssistantTimeline } from '@
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { migrateInFlightTurnJournal, persistInFlightTurnState } from '@/lib/inflight-turn-journal'
 import { setMutableRef } from '@/lib/mutable-ref'
-import { $backgroundStatusBySession, backgroundSnapshotWrittenAt } from '@/store/composer-status'
-import {
-  $liveWorkRoster,
-  $liveWorkRosterRoutes,
-  rosterSaysIdle,
-  sessionsWithHydratedProjects
-} from '@/store/live-work-roster'
-import { $portalProjectSessions } from '@/store/portal-projects'
+import { $backgroundStatusBySession } from '@/store/composer-status'
 import { adoptPendingRuntimeTabs, rekeyPreviewTabsSession } from '@/store/preview'
 import {
   $activeSessionId,
@@ -26,9 +19,7 @@ import {
   $currentReasoningEffortWire,
   $currentServiceTier,
   $messages,
-  $sessions,
   $yoloActive,
-  lineageAliases,
   setActiveSessionStoredIdRotation,
   setCurrentFastMode,
   setCurrentModelTransient,
@@ -65,31 +56,14 @@ import {
 } from './use-session-actions/transcript-provenance'
 import { chatMessageArraysEquivalent } from './use-session-actions/utils'
 
-/** Positive evidence that a runtime's own work ended: every subagent and
- *  process row it holds is terminal, or for each kind still running a fresh,
- *  single-owner roster read newer than that row's last event says idle (the
- *  same alias set and watermark the sidebar projections use). A projection
- *  merely withholding the row (ambiguous route, display policy) is not proof. */
-function runtimeWorkEnded(runtimeId: string, storedSessionId: null | string): boolean {
-  const subagents = $subagentsBySession.get()[runtimeId] ?? []
-  const background = $backgroundStatusBySession.get()[runtimeId] ?? []
-  const subagentsRun = activeSubagentCount(subagents) > 0
-  const backgroundRuns = background.some(item => item.state === 'running')
-
-  if (!subagentsRun && !backgroundRuns) {
-    return true
-  }
-
-  const roster = $liveWorkRoster.get()
-  const routes = $liveWorkRosterRoutes.get()
-  const lineageRows = sessionsWithHydratedProjects($sessions.get(), $portalProjectSessions.get())
-  const aliases = lineageAliases(storedSessionId ?? runtimeId, lineageRows)
-  const subagentsHeardAt = Math.max(...subagents.map(item => item.updatedAt || 0))
-  const backgroundHeardAt = backgroundSnapshotWrittenAt(background) ?? -Infinity
-
+/** A runtime's own work ended: none of the subagent or process rows bound
+ *  to it is still queued or running. Roster reads are never used here: a
+ *  read from another machine, or one left visible after the owner's route
+ *  dropped out, can say idle while this runtime's work still runs. */
+function runtimeWorkEnded(runtimeId: string): boolean {
   return (
-    (!subagentsRun || rosterSaysIdle(roster, 'subagents', aliases, subagentsHeardAt, routes)) &&
-    (!backgroundRuns || rosterSaysIdle(roster, 'background', aliases, backgroundHeardAt, routes))
+    activeSubagentCount($subagentsBySession.get()[runtimeId] ?? []) === 0 &&
+    !($backgroundStatusBySession.get()[runtimeId] ?? []).some(item => item.state === 'running')
   )
 }
 
@@ -305,7 +279,7 @@ export function useSessionStateCache({
         continue
       }
 
-      if (!runtimeWorkEnded(runtimeId, live.storedSessionId)) {
+      if (!runtimeWorkEnded(runtimeId)) {
         continue
       }
 
@@ -316,8 +290,8 @@ export function useSessionStateCache({
       }
 
       deferredEvictionsRef.current.delete(runtimeId)
-      // Rows an idle roster read proved finished would otherwise resurface
-      // keyed by the bare runtime id once the binding is gone.
+      // Its terminal rows would otherwise resurface keyed by the bare
+      // runtime id once the binding is gone.
       clearSessionSubagents(runtimeId)
 
       if (runtimeId in $backgroundStatusBySession.get()) {
@@ -329,22 +303,15 @@ export function useSessionStateCache({
     }
   }
 
-  // Work evidence (rows, roster, routes, lineage) can retire any deferred
-  // runtime; per-token state writes and presence changes only matter to the
-  // few whose work already ended, so they never rescan the whole set.
+  // Only the runtime's own rows settling can retire a deferred runtime;
+  // per-token state writes and presence changes only matter to the few
+  // whose work already ended, so they never rescan the whole set.
   useEffect(() => {
     const recheckAll = () => deferredEvictionsRef.current.size > 0 && retireDeferredEvictions()
     const recheckHeld = () => heldByStateRef.current.size > 0 && retireDeferredEvictions(heldByStateRef.current)
 
     const stops = [
-      ...[
-        $subagentsBySession,
-        $backgroundStatusBySession,
-        $liveWorkRoster,
-        $liveWorkRosterRoutes,
-        $sessions,
-        $portalProjectSessions
-      ].map(store => store.listen(recheckAll)),
+      ...[$subagentsBySession, $backgroundStatusBySession].map(store => store.listen(recheckAll)),
       ...[$sessionStates, $sessionTiles, $activeSessionId].map(store => store.listen(recheckHeld))
     ]
 

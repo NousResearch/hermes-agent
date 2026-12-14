@@ -43,20 +43,39 @@ def _compacted(content, media):
     return parts if changed else None
 
 
+# A settled admission keeps no inline audio: nothing replays it, and a clip can be tens of MiB.
+AUDIO_OMITTED = {'type': 'text', 'text': '[audio omitted: not kept after the request settled]'}
+
+
+def _without_audio(content):
+    """``content`` with every ``input_audio`` part replaced by :data:`AUDIO_OMITTED`, or ``None`` when it has none."""
+    if not isinstance(content, list) or not any(isinstance(p, dict) and p.get('type') == 'input_audio' for p in content):
+        return None
+    return [dict(AUDIO_OMITTED) if isinstance(p, dict) and p.get('type') == 'input_audio' else p for p in content]
+
+
 def compacted_api_payload(payload, request_id):
     """A TERMINAL API admission's stored payload without what it no longer needs, or ``None`` when
     nothing changes:
 
     - The redundant base64 copy of committed images in ``text``: the bytes stay in content-addressed
       ``native-inputs`` (held by ``api_turn_v1.media`` as history context).
+    - Inline ``input_audio`` clips in ``text`` and a kept ``history`` (:func:`_without_audio`).
     - The caller-supplied ``api_turn_v1.history`` (every turn carries the whole conversation, inline
       images included, so a session's ledger grew quadratically). Execution read it; a terminal row
       is read only by exact-retry projections. Responses rows keep it: their terminal replay rebuilds
       the ``previous_response_id`` snapshot from it."""
     data = payload['api_turn_v1']
     text = _compacted(payload.get('text'), data.get('media'))
-    drop = isinstance(data.get('history'), list) and not request_id.startswith('responses:')
-    if text is None and not drop:
+    text = _without_audio(payload.get('text') if text is None else text) or text
+    history = data.get('history')
+    drop = isinstance(history, list) and not request_id.startswith('responses:')
+    kept = None if drop or not isinstance(history, list) else [
+        {**m, 'content': stripped} if isinstance(m, dict) and (stripped := _without_audio(m.get('content'))) else m
+        for m in history]
+    if kept == history:
+        kept = None
+    if text is None and not drop and kept is None:
         return None
     return {**payload, 'text': payload.get('text') if text is None else text,
-            'api_turn_v1': {**data, 'history': None} if drop else data}
+            'api_turn_v1': {**data, 'history': None} if drop else {**data, 'history': kept} if kept is not None else data}

@@ -117,9 +117,10 @@ def test_parent_components_are_refused(skills_tree, tmp_path):
     staged = tmp_path / "staged.txt"
     staged.write_bytes(b"remote")
     mgr = _manager(mapping)
+    lookup = mgr._index_sync_back_mapping(mapping, set())
 
     applied = mgr._apply_staged_file(
-        str(staged), f"{REMOTE_SKILLS}/x/../../../outside/marker.txt", mapping, set(), frozenset({skills}))
+        str(staged), f"{REMOTE_SKILLS}/x/../../../outside/marker.txt", lookup, set())
 
     assert applied == 0
     assert list(outside.iterdir()) == []

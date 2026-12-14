@@ -1534,6 +1534,8 @@ agent:
 
 The evidence that feeds this guard (which test/lint/build commands ran, which files were edited since) lives in `~/.hermes/verification_evidence.db`. That ledger is only written or created while the guard is enabled; with `verify_on_stop: false` nothing is recorded and an existing file can be deleted freely.
 
+In a git workspace each recorded check also stores a content revision: the commit's tree plus the current bytes of every changed or untracked file (git-ignored files are not part of it). A passing check stays valid while that revision is unchanged, so rewriting a file with identical bytes, or editing and then reverting it, does not ask for a second run. Any change to those bytes makes the evidence stale, including changes the file tools never saw (`sed -i`, `git checkout`, another process). Editing a git-ignored file such as `.env` with a file tool still makes the evidence stale; changing one outside the file tools is not detected. Workspaces outside git, very large uncommitted changes (over 32 MiB), and git timeouts fall back to the edit-time rule: evidence older than the latest file-tool edit is stale.
+
 For a user/plugin policy gate at the same point — keep the agent going with your own checks — see the [`pre_verify` hook](./features/hooks.md#pre_verify).
 
 ## Standing Goals (`/goal`)

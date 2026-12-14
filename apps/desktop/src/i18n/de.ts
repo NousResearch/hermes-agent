@@ -515,7 +515,7 @@ export const deOverrides = {
       autoFallback: (engine, vendor, next) => `${engine} ist mit deinem ${vendor}-Konto nicht gestartet, daher nutzt Auto für diesen Anruf ${next}.`,
       authFallbackQuota: (engine, account, vendor) => `Dein ${account}-Sprachkontingent ist aufgebraucht, daher läuft dieser ${engine}-Anruf über deinen ${vendor}-API-Schlüssel (minutengenau abgerechnet).`,
       authFallbackRefused: (engine, account, vendor) => `Dein ${account}-Abo hat ${engine} abgelehnt, daher läuft dieser Anruf über deinen ${vendor}-API-Schlüssel (minutengenau abgerechnet).`,
-      authFallbackFromNous: (engine, account, vendor, onKey) => (onKey ? `Nous konnte diesen ${engine}-Anruf nicht übernehmen, daher läuft er über deinen ${vendor}-API-Schlüssel (minutengenau abgerechnet).` : `Nous konnte diesen ${engine}-Anruf nicht übernehmen, daher läuft er über dein ${account}-Abo.`),
+      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `Dein ${vendor}-API-Schlüssel konnte diesen ${engine}-Anruf nicht übernehmen, daher läuft er über deine Nous-Credits (sekundengenau abgerechnet).` : `Dein ${account}-Abo konnte diesen ${engine}-Anruf nicht übernehmen, daher läuft er über deine Nous-Credits (sekundengenau abgerechnet).`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} konnte mit deinem ${account}-Abo nicht starten: Das Sprachkontingent ist aufgebraucht oder Sprache ist nicht enthalten. Stelle ${engine} auf deinen ${vendor}-API-Schlüssel um, um weiterzusprechen.` : `${engine} konnte mit deinem ${account}-Abo nicht starten: Das Sprachkontingent ist aufgebraucht oder Sprache ist nicht enthalten. Füge einen ${vendor}-API-Schlüssel hinzu, um weiterzusprechen.`,
       useApiKey: vendor => `${vendor}-API-Schlüssel nutzen`,
       microphoneAccessDenied: 'Mikrofonzugriff verweigert.',
@@ -1532,7 +1532,7 @@ export const deOverrides = {
         conciseResponses: 'Bittet um wenige kurze, sprechbare Sätze (keine Tabellen oder Codeblöcke), wenn die Antwort vorgelesen wird. Ausschalten, um Diktat wie getippte Eingabe zu behandeln.',
         autoTts: 'Assistentenantworten automatisch vorlesen.',
         voiceChatMode:
-          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1.1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird. Bist du bei einem Nous-Konto mit bezahltem Zugang angemeldet, läuft gpt-live unter Auto zuerst über dein Nous-Guthaben (sekundengenau abgerechnet), danach über die Anmeldung oder den Schlüssel.',
+          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1.1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird. Unter Auto läuft gpt-live zuerst über die Anmeldung, dann über den Schlüssel und zuletzt über dein Nous-Guthaben (Nous-Konto mit bezahltem Zugang, sekundengenau abgerechnet), auch wenn die anderen den Anruf nicht übernehmen können.',
         gptLive: {
           voice: 'Stimme für den GPT-Live-Modus. Eigene Stimm-IDs werden akzeptiert.',
           instructions:
@@ -4111,7 +4111,7 @@ export const deOverrides = {
     voiceAccessDescription: 'Live-Stimmen laufen über dein Nous-Konto (GPT-Live), deine Abo-Anmeldung oder deinen eigenen API-Schlüssel. Bei Nous angemeldet, nutzt GPT-Live zuerst Nous; sonst kommt zuerst das Abo, und der API-Schlüssel übernimmt, wenn das Sprachkontingent des Abos aufgebraucht ist.',
     voiceAccessUse: engine => `${engine} läuft über`,
     voiceAccessAuto: 'Erst Abo, dann API-Schlüssel',
-    voiceAccessAutoNous: 'Erst Nous, dann Abo, dann API-Schlüssel',
+    voiceAccessAutoNous: 'Erst Abo, dann API-Schlüssel, dann Nous',
     voiceAccessSubscriptionOnly: 'Nur Abo',
     voiceAccessApiKeyOnly: vendor => `Nur ${vendor}-API-Schlüssel`,
     voiceAccessNousOnly: 'Nur Nous-Guthaben',

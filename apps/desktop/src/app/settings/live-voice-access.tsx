@@ -12,6 +12,7 @@ import {
   LIVE_ENGINE_MODES,
   LIVE_ENGINE_SIGN_IN,
   type LiveAuthMode,
+  type LiveCredentialKind,
   type LiveEngineMode,
   type VoiceLiveStatus
 } from '@/lib/voice-live'
@@ -32,16 +33,14 @@ interface HeldCredentials {
   subscription: boolean
 }
 
-type LiveCredentialKind = 'api_key' | 'nous' | 'subscription'
-
 /** Which credential the next call on an engine uses, from what the profile holds and the
  *  preference being edited (the saved status lags the draft by the autosave). Mirrors
- *  `speech/voice/live_auth.py` `_ORDER`: a signed-in Nous account first (like the Nous speech
- *  defaults), then the subscription sign-in, then the API key. */
+ *  `speech/voice/live_auth.py` `_ORDER`: the user's own credentials first (the subscription
+ *  sign-in, then the API key), a paid Nous account last. */
 export function nextLiveCredential(auth: LiveAuthMode, held: HeldCredentials): LiveCredentialKind | null {
   const order: Record<LiveAuthMode, readonly LiveCredentialKind[]> = {
     api_key: ['api_key'],
-    auto: ['nous', 'subscription', 'api_key'],
+    auto: ['subscription', 'api_key', 'nous'],
     nous: ['nous'],
     subscription: ['subscription']
   }
@@ -214,7 +213,7 @@ function nextCallLine(
   return held.apiKey || held.subscription || held.nous ? c.voiceAccessNextPinned : c.voiceAccessNextNone
 }
 
-/** The row's runs-on menu labels; Auto names Nous first on an engine the Nous gateway serves. */
+/** The row's runs-on menu labels; Auto names Nous last on an engine the Nous gateway serves. */
 function authModeLabels(c: Translations['composer'], vendor: string, nousRoute: boolean): Record<LiveAuthMode, string> {
   return {
     api_key: c.voiceAccessApiKeyOnly(vendor),

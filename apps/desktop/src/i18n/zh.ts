@@ -303,7 +303,7 @@ export const zhOverrides = {
       autoFallback: (engine, vendor, next) => `${engine} 无法使用你的 ${vendor} 账户启动，因此本次通话自动改用${next}。`,
       authFallbackQuota: (engine, account, vendor) => `你的 ${account} 语音额度已用完，因此本次 ${engine} 通话使用你的 ${vendor} API 密钥（按分钟计费）。`,
       authFallbackRefused: (engine, account, vendor) => `你的 ${account} 套餐拒绝了 ${engine}，因此本次通话使用你的 ${vendor} API 密钥（按分钟计费）。`,
-      authFallbackFromNous: (engine, account, vendor, onKey) => (onKey ? `Nous 无法接通这次 ${engine} 通话，因此改用你的 ${vendor} API 密钥（按分钟计费）。` : `Nous 无法接通这次 ${engine} 通话，因此改用你的 ${account} 套餐。`),
+      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `你的 ${vendor} API 密钥无法接通这次 ${engine} 通话，因此改用你的 Nous 额度（按秒计费）。` : `你的 ${account} 套餐无法接通这次 ${engine} 通话，因此改用你的 Nous 额度（按秒计费）。`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} 无法使用你的 ${account} 套餐启动：语音额度已用完或套餐不含语音。将 ${engine} 切换到你的 ${vendor} API 密钥即可继续。` : `${engine} 无法使用你的 ${account} 套餐启动：语音额度已用完或套餐不含语音。添加 ${vendor} API 密钥即可继续。`,
       useApiKey: vendor => `使用 ${vendor} API 密钥`,
       microphoneAccessDenied: '麦克风访问被拒绝。',
@@ -1255,7 +1255,7 @@ export const zhOverrides = {
         conciseResponses: '回复会被朗读时，要求用几句简短、适合口语的话作答（不用表格或代码块）。关闭后口述按键入处理。',
         autoTts: '自动朗读助手回复。',
         voiceChatMode:
-          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1.1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。可使用 ChatGPT 登录或 OpenAI API 密钥（使用密钥时语音层按每分钟 $0.05 计费）；由下方的账户设置决定使用哪一个。 登录有付费权限的 Nous 账户后，Auto 下 gpt-live 优先使用 Nous 额度（按秒计费），其次是登录或密钥。',
+          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1.1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。可使用 ChatGPT 登录或 OpenAI API 密钥（使用密钥时语音层按每分钟 $0.05 计费）；由下方的账户设置决定使用哪一个。 Auto 下 gpt-live 先使用登录，再使用密钥，最后使用 Nous 额度（有付费权限的 Nous 账户，按秒计费），其他方式无法接通时也会改用它。',
         gptLive: {
           voice: 'GPT-Live 模式使用的音色，可填写自定义音色 ID。',
           instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
@@ -3561,7 +3561,7 @@ export const zhOverrides = {
     voiceAccessDescription: '实时语音使用你的 Nous 账户（GPT-Live）、订阅登录或你自己的 API 密钥。登录 Nous 后，GPT-Live 优先使用 Nous；否则先用订阅，当套餐的语音额度用完时由 API 密钥接替。',
     voiceAccessUse: engine => `${engine} 使用`,
     voiceAccessAuto: '先订阅，再 API 密钥',
-    voiceAccessAutoNous: '先 Nous，再订阅，再 API 密钥',
+    voiceAccessAutoNous: '先订阅，再 API 密钥，最后 Nous',
     voiceAccessSubscriptionOnly: '仅订阅',
     voiceAccessApiKeyOnly: vendor => `仅 ${vendor} API 密钥`,
     voiceAccessNousOnly: '仅 Nous 额度',

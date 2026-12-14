@@ -41,7 +41,7 @@ export const arChat = {
     voiceAccessDescription: 'تعمل الأصوات المباشرة عبر حسابك في Nous (GPT-Live) أو تسجيل الدخول إلى اشتراكك أو مفتاح API الخاص بك. عند تسجيل الدخول إلى Nous يستخدمه GPT-Live أولاً؛ وإلا يُستخدم الاشتراك أولاً ثم يتولى مفتاح API عند نفاد حصة الصوت في الخطة.',
     voiceAccessUse: engine => `يعمل ${engine} عبر`,
     voiceAccessAuto: 'الاشتراك أولاً، ثم مفتاح API',
-    voiceAccessAutoNous: 'Nous أولاً، ثم الاشتراك، ثم مفتاح API',
+    voiceAccessAutoNous: 'الاشتراك أولاً، ثم مفتاح API، ثم Nous',
     voiceAccessSubscriptionOnly: 'الاشتراك فقط',
     voiceAccessApiKeyOnly: vendor => `مفتاح ${vendor} API فقط`,
     voiceAccessNousOnly: 'رصيد Nous فقط',

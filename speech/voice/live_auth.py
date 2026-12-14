@@ -3,15 +3,16 @@
 
 ``voice.<engine>.auth`` (``gpt_live`` and ``grok_live``; Gemini Live has no subscription path):
 
-* ``auto`` (default) — on an engine with a managed route (GPT-Live), a Nous account with paid
-  access first: signing in to Nous makes it the default, as it is for speech-to-text and
-  text-to-speech; then the subscription sign-in, then the API key when the plan refuses the call or
-  its voice allowance is used up. A Nous route that cannot take the call (refused login, no
-  credits, no paid access, live-call cap, route missing, server error, unreachable) also moves on
-  to the next credential;
+* ``auto`` (default) — the user's own credentials first: the subscription sign-in, then the API
+  key, then (on an engine with a managed route, GPT-Live) a Nous account with paid access last, so
+  a Nous sign-in alone still makes the engine ready while ChatGPT-plan and key users keep their own
+  billing. Any failure of a credential that has a next one (refused, quota, a bad key, a server
+  error, no answer) moves the call on to the next with a notice;
 * ``subscription`` — the sign-in only; a refusal says how to switch to the key instead;
 * ``api_key`` — the key only, the sign-in is never tried;
 * ``nous`` — the Nous credits only (engines with a managed route).
+
+An explicit pick lists one credential, so it never moves: its failure is the error.
 
 Every engine shares this order and this copy; each engine module only says how to read its two
 credentials and how to open a session with one (``open_with_fallback``'s ``attempt``).
@@ -46,13 +47,7 @@ NOUS_NO_CREDITS = 402
 NOUS_NOT_ENTITLED = 403
 NOUS_TOO_MANY = 429
 NOUS_LOGIN_REFUSED = 401
-NOUS_ROUTE_MISSING = 404
-# Under ``auto`` any of these, a 5xx or no answer at all moves the call off Nous to the next credential.
-NOUS_FALLBACK_STATUSES = frozenset({NOUS_LOGIN_REFUSED, NOUS_NO_CREDITS, NOUS_NOT_ENTITLED, NOUS_ROUTE_MISSING,
-                                    NOUS_TOO_MANY})
-# A plan answers a call it does not cover (expired or revoked sign-in, no voice on the plan) with
-# 400/401/403 (xAI says 400 "Incorrect API key provided" for a bad bearer), a spent allowance with 429.
-REFUSED_STATUSES = frozenset({400, 401, 403})
+# A plan answers a spent voice allowance with 429 (any other refusal reads as "refused").
 QUOTA_STATUSES = frozenset({429})
 # Where Desktop edits a vendor key; the env name in the message serves the CLI.
 KEYS_PAGE = "Settings → Providers → API keys"
@@ -62,7 +57,7 @@ _KEY_WORDS = re.compile(r"api[ _-]?key", re.IGNORECASE)
 _KEY_OR_SCOPE_WORDS = re.compile(r"api[ _-]?key|permission|scope", re.IGNORECASE)
 
 _ORDER = {
-    AUTH_AUTO: (KIND_NOUS, KIND_SUBSCRIPTION, KIND_API_KEY),
+    AUTH_AUTO: (KIND_SUBSCRIPTION, KIND_API_KEY, KIND_NOUS),
     AUTH_SUBSCRIPTION: (KIND_SUBSCRIPTION,),
     AUTH_API_KEY: (KIND_API_KEY,),
     AUTH_NOUS: (KIND_NOUS,),
@@ -239,23 +234,23 @@ T = TypeVar("T")
 def open_with_fallback(access: EngineAccess, preference: str, candidates: list[LiveCredential],
                        attempt: Callable[[LiveCredential], T], *,
                        api_key_exists: bool) -> tuple[T, Optional[dict[str, Any]]]:
-    """Run ``attempt`` with each credential in turn (``candidates`` is never empty): a subscription
-    the plan refuses or has spent, or Nous credits the gateway refuses (out of credits, no paid
-    access, too many live calls), moves on to the next credential ``auto`` lists; anything else, or
-    the last one, raises ``RuntimeError`` with ``refusal_message``. Returns the result and, when the
-    call moved on, ``{"reason": "quota" | "refused", "status", "detail", "from", "to"}`` (the
-    credential kinds the call moved from and to) for the user's notice. ``api_key_exists`` covers a
-    key ``preference`` left out, so the message can point at it."""
+    """Run ``attempt`` with each credential in turn (``candidates`` is never empty): under ``auto``
+    any failure moves on to the next credential (``_moves_on``); the last one's failure, or any
+    failure under an explicit pick, raises ``RuntimeError`` (``KeyRejected`` for a rejected key,
+    else ``refusal_message``). Returns the result and, when the call moved on, ``{"reason": "quota"
+    | "refused", "status", "detail", "from", "to"}`` (the credential kinds of the last move) for the
+    user's notice. ``api_key_exists`` covers a key ``preference`` left out, so the message can point
+    at it."""
     fallback: Optional[dict[str, Any]] = None
     *earlier, last = candidates
     for cred, following in zip(earlier, candidates[1:]):
         try:
             return attempt(cred), fallback
         except VendorRefusal as exc:
-            if not _moves_on(cred, exc):
+            if not _moves_on(preference):
                 raise _refused(access, preference, cred, exc, api_key_exists) from exc
             quota = exc.status == NOUS_NO_CREDITS if cred.kind == KIND_NOUS else exc.status in QUOTA_STATUSES
-            detail = vendor_reason(exc.detail) if cred.kind == KIND_NOUS else exc.detail
+            detail = exc.detail if cred.kind == KIND_SUBSCRIPTION else vendor_reason(exc.detail)
             fallback = {"reason": "quota" if quota else "refused", "status": exc.status or None,
                         "detail": detail, "from": cred.kind, "to": following.kind}
             logger.warning("%s: the %s answered %s; this call uses the %s",
@@ -266,15 +261,12 @@ def open_with_fallback(access: EngineAccess, preference: str, candidates: list[L
         raise _refused(access, preference, last, exc, api_key_exists) from exc
 
 
-def _moves_on(cred: LiveCredential, exc: VendorRefusal) -> bool:
-    """Whether ``auto`` tries the next credential after ``cred`` failed this way: a subscription the
-    plan refuses or has spent; a Nous route that cannot take the call (its refusals, a 5xx, or no
-    answer at all). Only ever asked about a credential that has a next one."""
-    if cred.kind == KIND_SUBSCRIPTION:
-        return exc.status in REFUSED_STATUSES | QUOTA_STATUSES
-    if cred.kind == KIND_NOUS:
-        return isinstance(exc, VendorUnreachable) or exc.status in NOUS_FALLBACK_STATUSES or exc.status >= 500
-    return False
+def _moves_on(preference: str) -> bool:
+    """Whether a failed credential hands the call to the next one: under ``auto`` every failure does
+    (a refusal, a spent allowance, a rejected key, a server error, no answer at all), since the user
+    asked for whichever credential can take the call; an explicit pick never does. Only ever asked
+    about a credential that has a next one."""
+    return preference == AUTH_AUTO
 
 
 def _refused(access: EngineAccess, preference: str, cred: LiveCredential, exc: VendorRefusal,

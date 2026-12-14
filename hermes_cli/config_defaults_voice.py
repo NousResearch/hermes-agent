@@ -23,9 +23,9 @@ VOICE_DEFAULTS = {
     "greeting": True,
     "gpt_live": {
         # Which credential GPT-Live runs on (speech/voice/live_auth.py):
-        #   auto         — your Nous account first when signed in with paid access (its credits,
-        #                  through the Nous tool gateway), then your ChatGPT sign-in, then the
-        #                  OpenAI API key when the plan refuses the call or its allowance is used up
+        #   auto         — your ChatGPT sign-in first, then the OpenAI API key, then your Nous
+        #                  account with paid access last (its credits, through the Nous tool
+        #                  gateway); a credential that cannot take the call moves it to the next
         #   subscription — the ChatGPT sign-in only (hermes auth add openai-codex)
         #   api_key      — the OpenAI API key only
         #   nous         — the Nous credits only (billed per second)

@@ -104,15 +104,24 @@ export interface LiveEngineStatus {
   nousLogin?: 'ready' | 'refresh'
 }
 
-/** A call that moved off the credential Auto tried first (`auth_fallback` on the session answer):
- *  the Nous credits or the subscription refused it, so it runs on the next one. */
+/** A credential a live engine runs on (`speech/voice/live_auth.py` `KIND_*`). */
+export type LiveCredentialKind = 'api_key' | 'nous' | 'subscription'
+
+const LIVE_CREDENTIAL_KINDS: readonly LiveCredentialKind[] = ['api_key', 'nous', 'subscription']
+
+/** A call that moved off a credential Auto tried earlier (`auth_fallback` on the session answer):
+ *  that credential could not take it, so it runs on the next one. */
 export interface LiveAuthFallback {
   reason: 'quota' | 'refused'
   detail: string
-  /** Which credential refused: the Nous credits or the subscription sign-in. */
-  from: 'nous' | 'subscription'
-  /** Where the call moved: the subscription sign-in or the user's API key. */
-  to: 'api_key' | 'subscription'
+  /** Which credential could not take the call. */
+  from: LiveCredentialKind
+  /** Where the call moved. */
+  to: LiveCredentialKind
+}
+
+function credentialKind(raw: unknown, otherwise: LiveCredentialKind): LiveCredentialKind {
+  return LIVE_CREDENTIAL_KINDS.find(kind => kind === raw) ?? otherwise
 }
 
 export function parseAuthFallback(raw: unknown): LiveAuthFallback | null {
@@ -124,9 +133,9 @@ export function parseAuthFallback(raw: unknown): LiveAuthFallback | null {
 
   return {
     detail: typeof record.detail === 'string' ? record.detail : '',
-    from: record.from === 'nous' ? 'nous' : 'subscription',
+    from: credentialKind(record.from, 'subscription'),
     reason: record.reason === 'quota' ? 'quota' : 'refused',
-    to: record.to === 'subscription' ? 'subscription' : 'api_key'
+    to: credentialKind(record.to, 'api_key')
   }
 }
 

@@ -17,9 +17,9 @@ Division of labour (the Live API has no tools of its own in client mode):
   ``session.*`` data-channel events), billed per second to the user's Nous credits; the gateway's
   opaque session id comes back as ``release_id`` and ``release_session`` closes that session on the
   gateway at hang-up (best effort: the gateway's 5-minute sweep settles a missed close). ``voice.gpt_live.auth`` picks among them
-  (``speech.voice.live_auth``): by default the Nous account first when signed in (like the Nous
-  speech-to-text and text-to-speech defaults), then the ChatGPT sign-in, then the key when the
-  plan refuses or its voice allowance is spent;
+  (``speech.voice.live_auth``): by default the user's own credentials first, the ChatGPT sign-in
+  then the key, and the Nous account last, which also takes the call when those fail (so a Nous
+  sign-in alone still makes GPT-Live ready);
 * the renderer turns each ``session.delegation.created`` into a normal ``prompt.submit`` on the
   active session (surface ``voice-live``) and streams the reply back as
   ``session.commentary.append`` — Hermes' answer is what the voice speaks.
@@ -147,9 +147,7 @@ class _NousLogin:
     refresh: bool = False
     # A signed-in account that cannot run live voice on Nous credits: why, in the user's words.
     refusal: str = ""
-    # The refusal is a failed check (lookup, refresh, entitlement), not a plan without paid access:
-    # a call that then runs on another credential moved billing off Nous and must say so.
-    unverified: bool = False
+
 
 def _nous_refusal(account: Any) -> str:
     """Why a signed-in Nous account cannot run GPT-Live on its credits, or "" when it is not signed in."""
@@ -188,8 +186,7 @@ def _nous_login(read_only: bool) -> _NousLogin:
     if entitled and origin and token:
         return _NousLogin(LiveCredential(token, f"{origin.rstrip('/')}/v1", live_auth.KIND_NOUS, SOURCE_NOUS), refresh)
     refusal = "" if entitled else _nous_refusal(account)
-    return _NousLogin(refusal=refusal,
-                      unverified=bool(refusal) and account is not None and account.paid_service_access is not False)
+    return _NousLogin(refusal=refusal)
 
 
 @dataclass(frozen=True)
@@ -357,11 +354,6 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dic
     result, fallback = live_auth.open_with_fallback(
         ACCESS, creds.preference, candidates, lambda cred: _open_and_track(cred, sdp_offer, history),
         api_key_exists=creds.key is not None)
-    if not fallback and creds.nous.unverified and candidates[0].kind != live_auth.KIND_NOUS:
-        # A signed-in Nous account whose check failed (lookup, refresh) is not "signed out": the
-        # call moved billing off Nous, and the user is told why.
-        fallback = {"reason": "refused", "status": None, "detail": creds.nous.refusal,
-                    "from": live_auth.KIND_NOUS, "to": candidates[0].kind}
     return {**result, **({"auth_fallback": fallback} if fallback else {})}
 
 

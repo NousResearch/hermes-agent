@@ -22,7 +22,7 @@ import {
   type LiveAuthFallback,
   type LiveEngineMode
 } from '@/lib/voice-live'
-import { engineShortName } from '@/lib/voice-live-copy'
+import { authFallbackNotice, engineShortName } from '@/lib/voice-live-copy'
 import { type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
@@ -490,34 +490,14 @@ export function useComposerVoice({
     return true
   }
 
-  /** The call is up, but not on the credential Auto tried first: the Nous credits or the plan
-   *  refused it (or ran out), so it runs on the plan or the API key. Say so once. */
+  /** The call is up, but not on the credential Auto tried first: the plan or the API key could
+   *  not take it, so it runs on the API key or the Nous credits. Say so once. */
   const noteAuthFallback = (fallback: LiveAuthFallback, mode: LiveEngineMode) => {
-    const signIn = LIVE_ENGINE_SIGN_IN[mode]
+    const message = authFallbackNotice(t, fallback, mode)
 
-    if (!signIn) {
-      return
+    if (message) {
+      notify({ detail: fallback.detail || undefined, id: 'voice-auth-fallback', kind: 'warning', message })
     }
-
-    const engine = engineShortName(t.composer, mode)
-
-    const copy =
-      fallback.reason === 'quota' ? t.notifications.voice.authFallbackQuota : t.notifications.voice.authFallbackRefused
-
-    notify({
-      detail: fallback.detail || undefined,
-      id: 'voice-auth-fallback',
-      kind: 'warning',
-      message:
-        fallback.from === 'nous'
-          ? t.notifications.voice.authFallbackFromNous(
-              engine,
-              signIn.plan,
-              LIVE_ENGINE_VENDOR[mode],
-              fallback.to === 'api_key'
-            )
-          : copy(engine, signIn.plan, LIVE_ENGINE_VENDOR[mode])
-    })
   }
 
   const liveConversation = useVoiceLiveConversation({

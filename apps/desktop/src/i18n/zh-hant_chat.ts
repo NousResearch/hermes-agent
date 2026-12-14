@@ -56,7 +56,7 @@ export const zhHantChat = {
     voiceAccessDescription: '即時語音使用你的 Nous 帳戶（GPT-Live）、訂閱登入或你自己的 API 金鑰。登入 Nous 後，GPT-Live 優先使用 Nous；否則先用訂閱，當方案的語音額度用完時由 API 金鑰接手。',
     voiceAccessUse: engine => `${engine} 使用`,
     voiceAccessAuto: '先訂閱，再 API 金鑰',
-    voiceAccessAutoNous: '先 Nous，再訂閱，再 API 金鑰',
+    voiceAccessAutoNous: '先訂閱，再 API 金鑰，最後 Nous',
     voiceAccessSubscriptionOnly: '僅訂閱',
     voiceAccessApiKeyOnly: vendor => `僅 ${vendor} API 金鑰`,
     voiceAccessNousOnly: '僅 Nous 額度',

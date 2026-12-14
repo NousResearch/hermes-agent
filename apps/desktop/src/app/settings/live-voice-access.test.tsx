@@ -311,17 +311,33 @@ describe('LiveVoiceAccess: GPT-Live on Nous credits', () => {
     expect(onAuthChange).toHaveBeenCalledWith('voice.gpt_live.auth', 'nous')
   })
 
-  it('puts Nous first under Auto, and keeps a pinned ChatGPT plan or key', async () => {
-    const signedIn: VoiceLiveStatus = {
+  it('puts the user\'s own sign-in and key before Nous under Auto, and keeps a pinned pick', async () => {
+    const withCredentials = (held: { apiKey: boolean; subscription: boolean }): VoiceLiveStatus => ({
       ...nousOnly,
       engines: {
         ...nousOnly.engines,
-        'gpt-live': { ...nousOnly.engines['gpt-live']!, credentials: { apiKey: true, nous: true, subscription: true } }
+        'gpt-live': { ...nousOnly.engines['gpt-live']!, credentials: { ...held, nous: true } }
       }
-    }
+    })
 
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue(withCredentials({ apiKey: false, subscription: true }))
+    renderPanel({})
+    expect((await row('gpt-live')).getByText('Next call: your ChatGPT plan')).toBeTruthy()
+    expect((await row('gpt-live')).getByText('Subscription first, then API key, then Nous')).toBeTruthy()
+    cleanup()
+
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue(withCredentials({ apiKey: true, subscription: false }))
+    renderPanel({})
+    expect((await row('gpt-live')).getByText('Next call: your OpenAI API key (billed per minute)')).toBeTruthy()
+    cleanup()
+
+    const signedIn = withCredentials({ apiKey: true, subscription: true })
     vi.mocked(fetchVoiceLiveStatus).mockResolvedValue(signedIn)
     renderPanel({})
+    expect((await row('gpt-live')).getByText('Next call: your ChatGPT plan, then your API key if it runs out')).toBeTruthy()
+    cleanup()
+
+    renderPanel({ 'voice.gpt_live.auth': 'nous' })
     expect((await row('gpt-live')).getByText('Next call: your Nous credits (billed per second)')).toBeTruthy()
     cleanup()
 

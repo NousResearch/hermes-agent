@@ -2,14 +2,16 @@
 happens to its work when it is retired.
 
 A tracked goal (``portfolio``) can link existing work by reference: chats (``session:<id>``,
-also a bare id), report files (``report:<path>``), board cards (``card:<task id>``) and scheduled
-jobs (``job:<id>``). Linking checks the item belongs to this agent and stores only the reference;
+also a bare id), report files (``report:<path>``), board cards (``card:<task id>``, kept with the
+board it is on: ``card:<board>/<task id>``) and scheduled jobs (``job:<id>``). Linking checks the item belongs to this agent and stores only the reference;
 every read asks the owning store again, so a report whose access was revoked shows as
 unavailable, never as remembered content, and a card shows the board's status, never a copy.
 
 A link is ``owned`` when the user says the item was created for the goal, otherwise merely
 ``linked``. Retiring can pause owned work that no other live goal links; everything else is left
-alone and reported, and each write's outcome (or failure) is kept on the link.
+alone and reported, and each write's outcome (or failure) is kept on the link. The ownership and
+sharing check and the write it allows run inside one write transaction on the goal store, so a
+link or restore from another process waits for it instead of landing between the two.
 
 Progress is not activity: done milestones and confirmed outcomes (keyed, so a replayed record
 counts once, and retractable) are counted apart from the turns linked ``/goal`` loops spent.
@@ -23,13 +25,13 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
 from hermes_cli.goals import portfolio
-from hermes_cli.goals.portfolio import PortfolioError, _db, _event, _row, portfolio_path
+from hermes_cli.goals.portfolio import PortfolioError, _db, _event, _row
 
 REF_KINDS = ("session", "report", "card", "job")
 KIND_NAMES = {"session": "chat", "report": "report", "card": "card", "job": "job"}
@@ -174,26 +176,46 @@ def _view_report(ref: GoalRef) -> RefView:
     return RefView(ref, True, "readable" + (", opened" if ref.opened_at else ", not opened yet"), stat.st_mtime)
 
 
-def _card(task_id: str):
-    from hermes_cli.kanban_db import get_task
+def _card_ref(value: str) -> str:
+    """``<board>/<task id>``: a bare task id is on the board current when it is linked."""
+    from hermes_cli.kanban_db import _normalize_board_slug, get_current_board
+
+    board, sep, task_id = value.rpartition("/")
+    try:
+        slug = _normalize_board_slug(board) if sep else get_current_board()
+    except ValueError as exc:
+        raise PortfolioError(str(exc)) from exc
+    if not task_id.strip():
+        raise PortfolioError("A card reference is card:<task id> or card:<board>/<task id>.")
+    return f"{slug}/{task_id.strip()}"
+
+
+def _card(ref: str):
+    """The card and the time of its latest event, read from the board it was linked on."""
+    from hermes_cli.kanban_db import board_exists, get_task, list_events
     from hermes_cli.kanban_db_connect import connect_closing
 
-    with connect_closing() as conn:
-        return get_task(conn, task_id)
+    board, _, task_id = ref.partition("/")
+    if not board_exists(board):
+        return None, None
+    with connect_closing(board=board) as conn:
+        task = get_task(conn, task_id)
+        events = list_events(conn, task_id) if task is not None else []
+    return task, max((e.created_at for e in events), default=None)
 
 
 def _check_card(ref: str) -> str:
-    task = _card(ref)
+    task, _ = _card(ref)
     if task is None:
-        raise PortfolioError(f"No card {ref!r} on this agent's current board.")
+        raise PortfolioError(f"No card {ref.partition('/')[2]!r} on board {ref.partition('/')[0]!r}.")
     return task.title
 
 
 def _view_card(ref: GoalRef) -> RefView:
-    task = _card(ref.ref)
+    task, changed = _card(ref.ref)
     if task is None:
-        return RefView(ref, False, "unavailable: card not on the board")
-    return RefView(ref, True, f"card {task.status}", task.completed_at or task.started_at or task.created_at)
+        return RefView(ref, False, f"unavailable: card not on board {ref.ref.partition('/')[0]}")
+    return RefView(ref, True, f"card {task.status}", changed or task.created_at)
 
 
 def _check_job(ref: str) -> str:
@@ -205,13 +227,26 @@ def _check_job(ref: str) -> str:
     return str(job.get("name") or "")
 
 
+def _job_changed_at(job: dict) -> Optional[float]:
+    """The latest of the times the job store keeps: created, paused, last run."""
+    from datetime import datetime
+
+    times = []
+    for field in ("created_at", "paused_at", "last_run_at"):
+        try:
+            times.append(datetime.fromisoformat(str(job.get(field))).timestamp())
+        except (TypeError, ValueError):
+            continue
+    return max(times, default=None)
+
+
 def _view_job(ref: GoalRef) -> RefView:
     from cron.jobs import effective_job_state, get_job
 
     job = get_job(ref.ref)
     if job is None:
         return RefView(ref, False, "unavailable: job removed")
-    return RefView(ref, True, f"job {effective_job_state(job)}")
+    return RefView(ref, True, f"job {effective_job_state(job)}", _job_changed_at(job))
 
 
 _STORES: dict[str, tuple[Callable[[str], str], Callable[[GoalRef], RefView]]] = {
@@ -236,18 +271,15 @@ def parse_ref(text: str) -> tuple[str, str]:
         raise PortfolioError("A reference is required (a chat id, report:<path>, card:<id> or job:<id>).")
     if kind == "report":
         value = os.path.realpath(Path(value).expanduser())  # one spelling per file: ``a/../b`` and links are ``b``
+    elif kind == "card":
+        value = _card_ref(value)
     return kind, value
 
 
 @contextmanager
 def _conn(write: bool) -> Iterator[sqlite3.Connection]:
-    """``portfolio``'s transaction, with this module's tables created first (``executescript``
-    commits, so it cannot run inside the transaction)."""
-    with _db(write=False):
-        pass
-    with closing(sqlite3.connect(portfolio_path(), timeout=10.0)) as conn:
-        conn.executescript(_SCHEMA)
-    with _db(write=write) as conn:
+    """``portfolio``'s connection and transaction, with this module's tables."""
+    with _db(write, _SCHEMA) as conn:
         yield conn
 
 
@@ -309,20 +341,24 @@ def inspect_all(goal_id: str) -> list[RefView]:
     return [inspect(r) for r in refs(goal_id)]
 
 
+def _shared_with(conn: sqlite3.Connection, ref: GoalRef) -> list[str]:
+    if ref.kind == "session":
+        rows = conn.execute("SELECT l.goal_id FROM goal_links l JOIN goals g ON g.id = l.goal_id"
+                            " WHERE l.session_id = ? AND l.goal_id != ? AND g.status != 'retired'",
+                            (ref.ref, ref.goal_id))
+    else:
+        rows = conn.execute("SELECT r.goal_id, r.ref FROM goal_refs r JOIN goals g ON g.id = r.goal_id"
+                            " WHERE r.kind = ? AND r.goal_id != ? AND g.status != 'retired'",
+                            (ref.kind, ref.goal_id)).fetchall()
+        same = os.path.realpath if ref.kind == "report" else str  # a path may reach the file another way now
+        rows = [r for r in rows if same(r[1]) == same(ref.ref)]
+    return sorted({r[0] for r in rows})
+
+
 def shared_with(ref: GoalRef) -> list[str]:
     """Other goals that are not retired and link the same item."""
     with _conn(write=False) as conn:
-        if ref.kind == "session":
-            rows = conn.execute("SELECT l.goal_id FROM goal_links l JOIN goals g ON g.id = l.goal_id"
-                                " WHERE l.session_id = ? AND l.goal_id != ? AND g.status != 'retired'",
-                                (ref.ref, ref.goal_id))
-        else:
-            rows = conn.execute("SELECT r.goal_id, r.ref FROM goal_refs r JOIN goals g ON g.id = r.goal_id"
-                                " WHERE r.kind = ? AND r.goal_id != ? AND g.status != 'retired'",
-                                (ref.kind, ref.goal_id)).fetchall()
-            same = os.path.realpath if ref.kind == "report" else str  # a path may reach the file another way now
-            rows = [r for r in rows if same(r[1]) == same(ref.ref)]
-        return sorted({r[0] for r in rows})
+        return _shared_with(conn, ref)
 
 
 def recent_updates(goal_id: str, limit: int = 8) -> list[tuple[float, str]]:
@@ -451,77 +487,107 @@ def open_briefing(goal_id: str, preferred: Optional[str] = None) -> tuple[GoalRe
 # --- retiring and the work a goal leaves behind -----------------------------------------
 
 
-def _stoppable(ref: GoalRef) -> None:
+def _stoppable(conn: sqlite3.Connection, ref: GoalRef) -> None:
     """Work is stopped from a goal only when it was created for it and no other live goal links
-    it, checked at the moment of the write."""
+    it, checked inside the write transaction that then records the outcome."""
     name = f"{KIND_NAMES[ref.kind]} {ref.label or ref.ref}"
     if not ref.owned:
         raise PortfolioError(f"The {name} is only linked to {ref.goal_id}, not created for it; detach it instead.")
-    others = shared_with(ref)
+    others = _shared_with(conn, ref)
     if others:
         raise PortfolioError(f"The {name} is also linked by {', '.join(others)}; detach it instead.")
 
 
 def _pause(ref: GoalRef) -> str:
-    if ref.kind != "job":
-        raise PortfolioError(f"Only scheduled jobs can be paused here; manage the {ref.kind} where it lives.")
-    _stoppable(ref)
     from cron.jobs import pause_job
 
     try:
         paused = pause_job(ref.ref, reason=f"goal {ref.goal_id} retired")
     except ValueError as exc:  # a finished job has nothing to pause
         raise WriteFailed(str(exc)) from exc
+    except OSError as exc:  # the job store could not be saved
+        raise WriteFailed(f"could not save the job store: {exc.strerror or exc}") from exc
     if paused is None:
         raise WriteFailed(f"job {ref.ref} no longer exists")
     return "paused"
 
 
 def _delete(ref: GoalRef) -> str:
-    if ref.kind not in ("job", "report"):
-        raise PortfolioError(f"A {ref.kind} is deleted where it lives, not from a goal; detach it instead.")
-    _stoppable(ref)
-    if ref.kind == "job":
-        from cron.jobs import remove_job
+    try:
+        if ref.kind == "job":
+            from cron.jobs import remove_job
 
-        if not remove_job(ref.ref):
-            raise WriteFailed(f"job {ref.ref} no longer exists")
-    else:
-        try:
+            if not remove_job(ref.ref):
+                raise WriteFailed(f"job {ref.ref} no longer exists")
+        else:
             Path(ref.ref).unlink()
-        except OSError as exc:
-            raise WriteFailed(f"could not delete {ref.ref}: {exc.strerror or exc}") from exc
+    except OSError as exc:
+        raise WriteFailed(f"could not delete {ref.ref}: {exc.strerror or exc}") from exc
     return "deleted"
+
+
+# action -> (its write, the kinds it applies to, the refusal for any other kind)
+_ACTIONS: dict[str, tuple[Callable[[GoalRef], str], tuple[str, ...], str]] = {
+    "pause": (_pause, ("job",), "Only scheduled jobs can be paused here; manage the {name} where it lives."),
+    "delete": (_delete, ("job", "report"), "A {name} is deleted where it lives, not from a goal; detach it instead."),
+}
+
+
+def _linked(conn: sqlite3.Connection, goal_id: str, kind: str, value: str) -> GoalRef:
+    goal = _row(conn, goal_id)
+    if kind == "session":
+        row = conn.execute("SELECT linked_at FROM goal_links WHERE goal_id = ? AND session_id = ?",
+                           (goal.id, value)).fetchone()
+        found = GoalRef(goal.id, kind, value, False, "", row[0]) if row else None
+    else:
+        row = conn.execute("SELECT * FROM goal_refs WHERE goal_id = ? AND kind = ? AND ref = ?",
+                           (goal.id, kind, value)).fetchone()
+        found = _ref_row(row) if row else None
+    if found is None:
+        raise PortfolioError(f"{kind}:{value} is not linked to {goal.id}.")
+    return found
 
 
 def resolve(goal_id: str, text: str, action: str) -> WorkOutcome:
     """Pause, detach or delete one linked item. A refused action raises and changes nothing; a
-    write that fails is kept on the link (``last_error``) until a later action succeeds."""
+    write that fails is kept on the link (``last_error``) until a later action succeeds.
+
+    Pause and delete hold the goal store's write transaction from the ownership check through the
+    write and its record, so a ``link`` or ``restore`` that would share the item waits for them."""
     kind, value = parse_ref(text)
-    ref = next((r for r in refs(goal_id) if (r.kind, r.ref) == (kind, value)), None)
-    if ref is None:
-        raise PortfolioError(f"{kind}:{value} is not linked to {goal_id}.")
     if action == "detach":
+        with _conn(write=False) as conn:
+            ref = _linked(conn, goal_id, kind, value)
         unlink(ref.goal_id, ref.text)
         return WorkOutcome(ref, "detached")
-    handler = {"pause": _pause, "delete": _delete}.get(action)
-    if handler is None:
+    if action not in _ACTIONS:
         raise PortfolioError("Action must be pause, detach or delete.")
-    try:
-        done = handler(ref)  # a refusal (PortfolioError) propagates and records nothing
-    except WriteFailed as exc:
-        _set_ref(ref.goal_id, ref, last_action=f"{action} failed", last_error=str(exc), last_action_at=time.time())
-        return WorkOutcome(ref, "failed", error=str(exc))
-    if done == "deleted":
-        unlink(ref.goal_id, ref.text)
-    else:
-        _set_ref(ref.goal_id, ref, last_action=done, last_error=None, last_action_at=time.time())
-    return WorkOutcome(ref, done)
+    handler, kinds, wrong_kind = _ACTIONS[action]
+    with _conn(write=True) as conn:
+        ref = _linked(conn, goal_id, kind, value)
+        if kind not in kinds:
+            raise PortfolioError(wrong_kind.format(name=KIND_NAMES[kind]))
+        _stoppable(conn, ref)  # a refusal raises, rolls back and records nothing
+        where = (ref.goal_id, ref.kind, ref.ref)
+        try:
+            done = handler(ref)
+        except WriteFailed as exc:
+            conn.execute("UPDATE goal_refs SET last_action = ?, last_error = ?, last_action_at = ?"
+                         " WHERE goal_id = ? AND kind = ? AND ref = ?", (f"{action} failed", str(exc), time.time(), *where))
+            return WorkOutcome(ref, "failed", error=str(exc))
+        if done == "deleted":
+            conn.execute("DELETE FROM goal_refs WHERE goal_id = ? AND kind = ? AND ref = ?", where)
+            _event(conn, ref.goal_id, "unlinked", f"{ref.kind} {ref.ref} (deleted)")
+        else:
+            conn.execute("UPDATE goal_refs SET last_action = ?, last_error = NULL, last_action_at = ?"
+                         " WHERE goal_id = ? AND kind = ? AND ref = ?", (done, time.time(), *where))
+        return WorkOutcome(ref, done)
 
 
 def retire(goal_id: str, reason: str = "", *, pause_owned: bool = False) -> list[WorkOutcome]:
     """Retire the goal, then (with ``pause_owned``) pause scheduled jobs created for it that no
-    other live goal links. Everything else is left as it is; every link is reported."""
+    other live goal links. Everything else is left as it is; every link is reported, and one
+    item's failed or refused write never stops the rest."""
     goal = portfolio.retire(goal_id, reason)
     outcomes = []
     for ref in refs(goal.id):
@@ -531,7 +597,10 @@ def retire(goal_id: str, reason: str = "", *, pause_owned: bool = False) -> list
         elif others:
             outcomes.append(WorkOutcome(ref, "left", f"also linked by {', '.join(others)}"))
         elif pause_owned and ref.kind == "job":
-            outcomes.append(resolve(goal.id, ref.text, "pause"))
+            try:
+                outcomes.append(resolve(goal.id, ref.text, "pause"))
+            except PortfolioError as exc:  # shared since the line above; the locked check refused it
+                outcomes.append(WorkOutcome(ref, "left", str(exc)))
         else:
             outcomes.append(WorkOutcome(ref, "left", "owned; pause, detach or delete it with `hermes goals resolve`"))
     return outcomes

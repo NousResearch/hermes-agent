@@ -112,12 +112,14 @@ def portfolio_path() -> Path:
 
 
 @contextmanager
-def _db(write: bool) -> Iterator[sqlite3.Connection]:
+def _db(write: bool, schema: str = "") -> Iterator[sqlite3.Connection]:
+    """The one connection and transaction owner of ``portfolio.db``; ``schema`` adds the tables of
+    a module that keeps its own rows here (the goal dossier), created before the transaction."""
     path = portfolio_path()
     mkdir_under_hermes_home(path.parent)
     with closing(sqlite3.connect(path, timeout=10.0, isolation_level=None)) as conn:
         conn.row_factory = sqlite3.Row
-        conn.executescript(_SCHEMA)
+        conn.executescript(_SCHEMA + schema)
         conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
             yield conn

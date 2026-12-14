@@ -23,6 +23,14 @@ def _when(ts: float | None) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(ts)) if ts else ""
 
 
+def _date_arg(text: str) -> float:
+    """``--date``: a real calendar day, checked when the command line is read."""
+    try:
+        return time.mktime(time.strptime(text, "%Y-%m-%d"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a date; use YYYY-MM-DD (e.g. 2026-03-01)") from None
+
+
 def _depth(goal, by_id: dict) -> int:
     depth, cursor = 0, goal.parent_id
     while cursor in by_id:
@@ -207,8 +215,7 @@ def _cmd_progress(args, portfolio) -> int:
 
     goal = portfolio.get(args.id)
     if args.add:
-        at = time.mktime(time.strptime(args.date, "%Y-%m-%d")) if args.date else None
-        entry, created = dossier.record_progress(goal.id, args.add, key=args.key, at=at)
+        entry, created = dossier.record_progress(goal.id, args.add, key=args.key, at=args.date)
         print(f"Recorded {entry.key} for {goal.id}." if created else f"{entry.key} was already recorded; unchanged.")
     for key, retracted in ((args.retract, True), (args.reinstate, False)):
         if key:
@@ -448,7 +455,7 @@ def _build_lifecycle(sub) -> None:
     _id(p)
     p.add_argument("--add", metavar="OUTCOME", help="Record a confirmed outcome or milestone reached")
     p.add_argument("--key", help="Stable key for the outcome; recording the same key again changes nothing")
-    p.add_argument("--date", help="When it happened (YYYY-MM-DD; default now)")
+    p.add_argument("--date", type=_date_arg, help="When it happened (YYYY-MM-DD; default now)")
     p.add_argument("--retract", metavar="KEY", help="Mark an outcome as not counting")
     p.add_argument("--reinstate", metavar="KEY", help="Count a retracted outcome again")
     p = sub.add_parser("brief", help="Open a goal's linked report (preferred one, else the next readable)")
@@ -475,7 +482,7 @@ def _build_order_links(sub) -> None:
                             ("unlink", "Remove a link")):
         p = sub.add_parser(name, help=help_text)
         _id(p)
-        p.add_argument("session", metavar="ref", help="A chat id, report:<path>, card:<task id> or job:<id>")
+        p.add_argument("session", metavar="ref", help="A chat id, report:<path>, card:<[board/]task id> or job:<id>")
         if name == "link":
             p.add_argument("--owned", action="store_true", help="The item was created for this goal")
 

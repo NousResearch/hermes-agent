@@ -10,7 +10,9 @@ records any write that failed.
 
 from __future__ import annotations
 
+import errno
 import os
+import sqlite3
 
 import pytest
 
@@ -139,6 +141,7 @@ def test_retiring_stops_only_owned_unshared_work_and_records_failed_writes(goals
     with connect_closing() as conn:
         card = create_task(conn, title="Build raised beds")
     dossier.link(garden.id, f"card:{card}", owned=True)
+    card = f"default/{card}"
 
     outcomes = {o.ref.ref: o for o in dossier.retire(garden.id, "moved flat", pause_owned=True)}
 
@@ -177,3 +180,74 @@ def test_one_item_actions_refuse_shared_or_merely_linked_work_however_the_path_i
     assert [(get_job(j) or {}).get("state") for j in (shared, linked)] == ["scheduled", "scheduled"]
     assert note.read_text(encoding="utf-8") == "shared plan"
     assert all(r.last_action is None for r in dossier.refs(garden.id))
+
+
+def test_a_card_stays_on_its_board_and_recent_updates_show_real_changes(goals):
+    portfolio, dossier = goals
+    from hermes_cli.kanban_db import block_task, create_task, set_current_board
+    from hermes_cli.kanban_db_boards import create_board
+    from hermes_cli.kanban_db_connect import connect_closing
+
+    goal = portfolio.track("Garden")
+    with connect_closing() as conn:
+        card = create_task(conn, title="Build raised beds")
+    job = _job("water")
+    dossier.link(goal.id, f"card:{card}")
+    dossier.link(goal.id, f"job:{job}")
+
+    create_board("allotment")
+    set_current_board("allotment")  # the link keeps the board it was made on
+    with connect_closing(board="default") as conn:
+        block_task(conn, card, reason="waiting for timber")
+    view = next(v for v in dossier.inspect_all(goal.id) if v.ref.kind == "card")
+    assert (view.available, view.state) == (True, "card blocked")
+
+    updates = [text for _, text in dossier.recent_updates(goal.id)]
+    assert any(text.startswith("card Build raised beds: card blocked") for text in updates)
+    assert any(text.startswith("job water: job scheduled") for text in updates)
+
+
+def test_a_locked_check_spans_the_write_and_one_failed_save_does_not_stop_the_rest(goals, monkeypatch):
+    portfolio, dossier = goals
+    from cron import jobs
+
+    garden = portfolio.track("Garden")
+    broken, water = _job("feed"), _job("water")
+    dossier.link(garden.id, f"job:{broken}", owned=True)
+    dossier.link(garden.id, f"job:{water}", owned=True)
+    real_pause, other_writer = jobs.pause_job, []
+
+    def pause_job(job_id, **kwargs):
+        try:  # another process trying to link or restore now must wait for this write
+            with sqlite3.connect(portfolio.portfolio_path(), timeout=0) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+            other_writer.append("got in")
+        except sqlite3.OperationalError:
+            other_writer.append("waited")
+        if job_id == broken:
+            raise OSError(errno.EFBIG, "File too large")
+        return real_pause(job_id, **kwargs)
+
+    monkeypatch.setattr(jobs, "pause_job", pause_job)
+    outcomes = {o.ref.ref: o for o in dossier.retire(garden.id, pause_owned=True)}
+
+    assert other_writer == ["waited", "waited"]
+    assert outcomes[broken].action == "failed" and "File too large" in outcomes[broken].error
+    assert outcomes[water].action == "paused" and jobs.get_job(water)["state"] == "paused"
+    assert jobs.get_job(broken)["state"] == "scheduled"
+    assert {r.ref: r.last_error for r in dossier.refs(garden.id)}[broken]
+
+
+def test_an_impossible_progress_date_is_refused_before_anything_is_recorded(goals, capsys):
+    portfolio, dossier = goals
+    import argparse
+
+    from hermes_cli.subcommands.goals import build_goals_parser
+
+    goal = portfolio.track("Learn to sail")
+    parser = argparse.ArgumentParser(prog="hermes")
+    build_goals_parser(parser.add_subparsers())
+    with pytest.raises(SystemExit) as exit_info:
+        parser.parse_args(["goals", "progress", goal.id, "--add", "done", "--date", "2026-02-30"])
+    assert exit_info.value.code == 2 and "not a date" in capsys.readouterr().err
+    assert dossier.progress_entries(goal.id) == []

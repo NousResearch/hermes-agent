@@ -7,7 +7,8 @@ path, message count and last role so a scenario can assert a turn reached the mo
 Tool-first replay: a user message containing ``[replay:tool-first]`` first gets a ``terminal``
 call running ``sleep 2``, then (once the tool result comes back) a streamed answer starting with
 ``REPLAY-ANSWER``. That answer's log line carries ``done_t``, when the stream finished, so a timing
-scenario can tell generation apart from what the window painted.
+scenario can tell generation apart from what the window painted. A message containing
+``[replay:long-code]`` gets a long fenced code block streamed over ~20 s (a busy workspace load).
 """
 
 import json
@@ -21,6 +22,10 @@ MODEL = "fake-model"
 REPLAY_MARKER = "[replay:tool-first]"
 REPLAY_COMMAND = "sleep 2"
 REPLAY_ANSWER = "REPLAY-ANSWER the tool-first replay finished and the result is ready."
+LONG_CODE_MARKER = "[replay:long-code]"
+LONG_CODE = "```python\n" + "".join(
+    f"def step_{i}(value: int) -> int:\n    return value * {i} + {i % 7}  # line {i}\n\n" for i in range(220)
+) + "```\nLONG-CODE-END"
 USAGE = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
 
 
@@ -34,7 +39,11 @@ def _text(msg: dict) -> str:
 def _replay_step(req: dict, msgs: list) -> str | None:
     """``tool`` for a replay's first main-turn request, ``answer`` once its tool result is back."""
     users = [m for m in msgs if m.get("role") == "user"]
-    if not (req.get("tools") and req.get("stream") and users and REPLAY_MARKER in _text(users[-1])):
+    if not (req.get("tools") and req.get("stream") and users):
+        return None
+    if LONG_CODE_MARKER in _text(users[-1]):
+        return "long-code"
+    if REPLAY_MARKER not in _text(users[-1]):
         return None
     return "answer" if msgs[-1].get("role") == "tool" else "tool"
 
@@ -49,6 +58,9 @@ def _replay_chunks(step: str) -> list[dict]:
         call = {"index": 0, "id": f"call_{int(time.time() * 1000)}", "type": "function",
                 "function": {"name": "terminal", "arguments": json.dumps({"command": REPLAY_COMMAND})}}
         return [_chunk({"role": "assistant", "tool_calls": [call]}), _chunk({}, "tool_calls", usage=USAGE)]
+    if step == "long-code":
+        pieces = [LONG_CODE[i:i + 24] for i in range(0, len(LONG_CODE), 24)]
+        return [_chunk({"role": "assistant", "content": p}) for p in pieces] + [_chunk({}, "stop", usage=USAGE)]
     words = REPLAY_ANSWER.split(" ")
     pieces = [w if i == 0 else f" {w}" for i, w in enumerate(words)]
     return [_chunk({"role": "assistant", "content": p}) for p in pieces] + [_chunk({}, "stop", usage=USAGE)]
@@ -85,7 +97,7 @@ class Handler(BaseHTTPRequestHandler):
         entry = {"t": time.time(), "path": self.path, "messages": len(msgs), "last_role": msgs[-1].get("role")}
         step = _replay_step(req, msgs)
         if step:
-            self._stream_slowly(_replay_chunks(step), 0.05)
+            self._stream_slowly(_replay_chunks(step), 0.03 if step == "long-code" else 0.05)
             entry.update(replay=step, done_t=time.time())
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(json.dumps(entry) + "\n")

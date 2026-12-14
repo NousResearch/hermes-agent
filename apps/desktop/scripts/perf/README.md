@@ -80,6 +80,7 @@ displays, so a platform-selection relaunch cannot contend for the CDP port.
 | `right-pane` | report | file tree + persistent xterm tabs under chat/terminal output and split dragging | (new) |
 | `cold-start` | cold | launch → CDP → driver → first paint (fresh spawn/run) | (new) |
 | `first-token` | backend | Enter → first assistant token painted (TTFT) | (new) |
+| `busy-workspace` | backend | type, switch chats twice, reopen the pending review: busy (code stream + background output) vs quiet in one run; fails if the draft, active chat or scroll pin is lost | (new) |
 | `first-progress` | backend | Enter → acknowledgement, first evidence of the work, complete answer, paint lag (tool-first replay) | (new) |
 | `submit` | backend | Enter → cleared → user msg painted, scroll jump | measure-submit, measure-jump |
 | `session-switch` | backend | route → first-paint → settle | profile-session-switch |
@@ -120,6 +121,25 @@ node scripts/perf/run.mjs first-progress --port <leg cdp> --dev-port <leg vite> 
 The messaging twin, through the real gateway and a fake platform, is
 `tests/e2e/core/delivery/_progress_timeline.py` (same definitions; typing and generic heartbeats
 are acknowledgement, a rate-limited final send is delivery stall).
+
+## Busy workspace
+
+`busy-workspace` runs one action sequence twice in the same run, `quiet` then `busy`: type a draft
+into chat A, switch to chat B and back, then reopen the pending review (⌘G's path, until the
+uncommitted file in `--review-cwd` is listed). In `busy`, chat A is streaming a long code block
+from the backend and two right-pane terminals receive output every 50 ms. Per mode it reports
+keystroke → paint latency, frame-interval p50/p95/p99 and frames over 50 ms, each action's time,
+and whether the exact draft, the active chat and A's scroll pin survived; losing any of those
+fails the run. Against a `just desktop-rig` leg (`[replay:long-code]` streams for ~20 s):
+
+```bash
+git init <scratch>/review-repo && ...   # commit src/pending-change.ts, then modify it
+node scripts/perf/run.mjs busy-workspace --port <leg cdp> --dev-port <leg vite> \
+  --review-cwd <scratch>/review-repo
+```
+
+Timing tails are report-only: on a shared host one run in five showed a 3x busy tail that the next
+runs did not reproduce. Repeat and compare quiet vs busy within each run before calling a regression.
 
 ## Adding a scenario
 

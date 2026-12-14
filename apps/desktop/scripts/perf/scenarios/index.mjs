@@ -1,6 +1,7 @@
 // Scenario registry. Add a scenario module here and it's automatically
 // available to the runner, the default suite (tier 'ci'), and the baseline gate.
 
+import busyWorkspace from './busy-workspace.mjs'
 import coldStart from './cold-start.mjs'
 import firstProgress from './first-progress.mjs'
 import firstToken from './first-token.mjs'
@@ -36,7 +37,8 @@ export const SCENARIOS = {
   [submit.name]: submit,
   [sessionLoad.name]: sessionLoad,
   [sessionSwitch.name]: sessionSwitch,
-  [profileSwitch.name]: profileSwitch
+  [profileSwitch.name]: profileSwitch,
+  [busyWorkspace.name]: busyWorkspace
 }
 
 /** Scenarios safe to run with no LLM credits / no live backend — the default suite. */

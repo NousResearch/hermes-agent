@@ -941,6 +941,10 @@ here.
 
 If a Desktop chat or agent stops responding while the connection still shows **Connected**, select that agent or machine, open the status bar's machine menu, and click **Reconnect machine**. Reconnect stays available for open, connecting, and disconnected transports. It redials the active route without restarting Desktop or deliberately closing other routes' sockets. In-flight requests on the selected socket can be interrupted; this is an explicit recovery action, not a backend or model restart.
 
+### Hermes can read the page but can't click or type
+
+You may see this `drive_preview` error: “The in-app browser only takes actions in the session the user is looking at.” As a temporary workaround, right-click the affected **chat** in the sidebar, not the browser pane, and choose **New window**. In the window that opens, ask Hermes to retry the action in that same chat.
+
 ### The app vanished after `hermes update`
 
 An earlier update that replaced the checkout without keeping `apps/desktop/release/` leaves no packaged app to launch. As long as `HERMES_HOME/desktop-build-stamp.json` (written only by a successful Desktop build) still exists, the next `hermes update` notices the missing app and rebuilds it. To rebuild by hand: `hermes desktop --build-only --force-build`. On Windows the ZIP fallback also keeps the built app, its renderer bundle and its Electron `node_modules` across the swap.

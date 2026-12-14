@@ -1780,16 +1780,7 @@ class TestCodexTransportXaiReasoningEffort:
 
 
 class TestCodexTransportXaiServiceTierStrip:
-    """xAI Responses API rejects ``service_tier`` (#28490).
-
-    ``resolve_fast_mode_overrides`` only returns ``service_tier`` for
-    OpenAI fast-eligible models, so on paper the field should never
-    reach a Grok request.  But ``self.service_tier`` lingers across
-    model switches and can also be set directly via ``agent.service_tier``
-    in config.yaml — both leak paths plumb through ``request_overrides``
-    and would 400 against xAI's ``/v1/responses``.
-    Strip defensively when targeting xAI.
-    """
+    """Keep priority on supported families only; stale overrides can leak across model switches (#28490)."""
 
     @pytest.fixture
     def transport(self):
@@ -1797,8 +1788,6 @@ class TestCodexTransportXaiServiceTierStrip:
         return ResponsesApiTransport()
 
     def test_xai_strips_service_tier_from_request_overrides(self, transport):
-        """Headline #28490 case: service_tier=priority leaks through
-        request_overrides, must not reach the xAI request body."""
         kw = transport.build_kwargs(
             model="grok-4.3",
             messages=[{"role": "user", "content": "hi"}],
@@ -1806,21 +1795,32 @@ class TestCodexTransportXaiServiceTierStrip:
             is_xai_responses=True,
             request_overrides={"service_tier": "priority"},
         )
-        assert "service_tier" not in kw, (
-            f"service_tier must be stripped on xAI requests, "
-            f"got {kw.get('service_tier')!r}"
-        )
+        assert "service_tier" not in kw
 
-    def test_grok_46_preserves_priority_service_tier(self, transport):
+    @pytest.mark.parametrize(("model", "effort", "expected"), [
+        ("grok-4.5", "xhigh", "high"),
+        ("x-ai/grok-4.6-latest", "xhigh", "xhigh"),
+        ("grok-4.7", "low", "low"),
+        ("x-ai/grok-4.7-latest", "medium", "medium"),
+        ("grok-4.7", "xhigh", "xhigh"),
+        ("grok-4.7", "max", "xhigh"),
+        ("grok-4.7", None, None),
+    ])
+    def test_grok_priority_and_effort(self, transport, model, effort, expected):
         kw = transport.build_kwargs(
-            model="x-ai/grok-4.6-latest",
+            model=model,
             messages=[{"role": "user", "content": "hi"}],
             tools=[],
             is_xai_responses=True,
+            reasoning_config={"effort": effort} if effort else None,
             request_overrides={"service_tier": "priority"},
         )
 
         assert kw.get("service_tier") == "priority"
+        if expected is None:
+            assert "reasoning" not in kw
+        else:
+            assert kw["reasoning"] == {"effort": expected}
 
     def test_grok_46_strips_non_priority_service_tier(self, transport):
         kw = transport.build_kwargs(

@@ -93,7 +93,7 @@ class TestPriorityProcessingModels(unittest.TestCase):
         for model in ["gpt-5-codex", "gpt-5.2-codex", "gpt-5.3-codex", "gpt-5.1-codex-max"]:
             assert not model_supports_fast_mode(model), f"{model} is codex — should not expose /fast"
 
-    def test_grok_46_supports_priority_processing(self):
+    def test_grok_priority_routes(self):
         from hermes_cli.models import (
             model_supports_fast_mode,
             resolve_fast_mode_overrides,
@@ -101,7 +101,14 @@ class TestPriorityProcessingModels(unittest.TestCase):
 
         assert model_supports_fast_mode("grok-4.6") is True
         assert model_supports_fast_mode("x-ai/grok-4.6-latest") is True
-        assert model_supports_fast_mode("grok-4.5") is False
+        assert model_supports_fast_mode("grok-4.3") is False
+        for model in ("grok-4.5", "grok-4.7", "x-ai/grok-4.7-latest"):
+            assert resolve_fast_mode_overrides(
+                model, provider="xai", base_url="https://api.x.ai/v1",
+            ) == {"service_tier": "priority"}
+            assert resolve_fast_mode_overrides(
+                model, provider="openrouter", base_url="https://openrouter.ai/api/v1",
+            ) is None
         assert resolve_fast_mode_overrides("grok-4.6") == {"service_tier": "priority"}
 
 class TestFastModeRouting(unittest.TestCase):

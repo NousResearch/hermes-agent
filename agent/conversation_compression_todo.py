@@ -23,8 +23,11 @@ def fold_todo_snapshot(
 ) -> None:
     """Fold an explicit snapshot in place, repairing exposed seams with the caller's replay policy."""
     from agent.conversation_compression import (
-        _is_real_user_message, _message_text, _pruned_skill_reload_notice,
-        _replace_message_content, _strip_stale_todo_snapshot, _todo_snapshot_is_only_content,
+        _is_real_user_message, _pruned_skill_reload_notice, _replace_message_content,
+    )
+    from agent.conversation_compression_scaffolding import (
+        _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
+        _todo_snapshot_is_only_content, close_todo_snapshot, strip_stale_todo_snapshot_from_merge_prefix,
     )
     if authoritative:
         for _todo_idx in range(len(compressed) - 1, -1, -1):
@@ -32,7 +35,7 @@ def fold_todo_snapshot(
             if not isinstance(_todo_message, dict) or _todo_message.get("role") != "user":
                 continue
             _todo_content = _todo_message.get("content")
-            _todo_stripped = _strip_stale_todo_snapshot(_todo_content)
+            _todo_stripped = _strip_stale_todo_snapshot_from_row(_todo_message)
             if _todo_stripped == _todo_content:
                 continue
             if _todo_message.get("_todo_snapshot_synthetic") and _todo_snapshot_is_only_content(
@@ -44,6 +47,7 @@ def fold_todo_snapshot(
                     # assistant rows, so use the normal replay repair to keep metadata consistent.
                     repair_sequence(compressed)
             else:
+                strip_stale_todo_snapshot_from_merge_prefix(_todo_message)
                 _replace_message_content(_todo_message, _todo_stripped)
                 # No longer todo-only scaffolding; other synthetic flags stay authoritative and
                 # _is_real_user_message() recomputes provenance from content + flags.
@@ -59,6 +63,8 @@ def fold_todo_snapshot(
         _reload_notice = _pruned_skill_reload_notice(compressed)
         if _reload_notice:
             todo_snapshot = f"{todo_snapshot}\n\n{_reload_notice}"
+        # Closes the block, so the next strip keeps a user turn merged after it (#137652).
+        todo_snapshot = close_todo_snapshot(todo_snapshot)
         # Fold the snapshot into a trailing REAL user msg (no synthetic user/user pair);
         # strip old snapshots first. Scaffolding tails must not absorb it (provenance).
         # Any snapshot merged at an earlier boundary is stripped first so repeated compactions refresh

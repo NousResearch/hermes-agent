@@ -271,7 +271,7 @@ class _NonStreamRequest:
 
     def run(self):
         agent, wd = self.agent, self.wd
-        if wd.codex:
+        if wd.codex and self.codex_watchdog_state is not None:
             # Reset before the worker starts so a marker left over from a previous
             # call on this agent can't be misread as the first event for this one.
             with self.codex_watchdog_state.lock:

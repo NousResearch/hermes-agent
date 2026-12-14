@@ -9,11 +9,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import run_agent
+from agent.conversation_compression_scaffolding import close_todo_snapshot
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionEntry, SessionSource, build_session_key
+from persistence.conversation.messages import NewMessage
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_messages, seed_session
 from tools.todo_tool import TODO_INJECTION_HEADER, TodoStore
-from hermes_state import SessionDB
 
 _TASK = "Review checklist:\n- [ ] tests. Run tests"
 _TODOS = [{"id": "t1", "content": _TASK, "status": "in_progress"}]
@@ -101,13 +105,17 @@ async def _manual_compress(history: list, tail=None, db=None, built=None, text="
     runner.session_store.get_reasoning_override.return_value = None
     runner.session_store.get_or_create_session.return_value = entry
     runner.session_store.load_transcript.return_value = history
-    runner._session_db = _async_db(db)
-    runner._persist_manual_compression = AsyncMock()
+    runner.session_store.persistence = db
+    runner._persist_manual_compression = AsyncMock(return_value=True)
+    runner._cached_agent_for = lambda *_a, **_k: None
+    runner._evict_cached_agent = lambda _key: None
+    runner._cleanup_agent_resources_off_loop = AsyncMock()
     built = [] if built is None else built
 
     with (
         patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}),
         patch("gateway.run._resolve_gateway_model", return_value="test/model"),
+        patch("gateway.slash_commands_session.publish_compacted_context", return_value=None),
         patch("run_agent.AIAgent", side_effect=_real_agent_factory(built, tail)),
         patch("agent.model_metadata.estimate_request_tokens_rough", side_effect=lambda m, **_k: 10 * len(m)),
     ):
@@ -123,7 +131,7 @@ async def _hygiene_compress(history, db=None, built=None):
     from gateway.run import GatewayRunner
 
     runner = object.__new__(GatewayRunner)
-    runner._session_db = _async_db(db)
+    runner.session_store = SimpleNamespace(persistence=db)
     built = [] if built is None else built
     results: list = []
     factory = _real_agent_factory(built)
@@ -165,20 +173,19 @@ async def _hygiene_compress(history, db=None, built=None):
     return results[0]
 
 
-def _async_db(db):
-    return None if db is None else SimpleNamespace(_db=db, get_session=AsyncMock(side_effect=db.get_session))
-
-
 @pytest.fixture
 def todo_db(tmp_path):
-    db = SessionDB(tmp_path / "state.db")
-    db.create_session("todo-parent", source="telegram")
+    db = open_persistence(profile_scope(home=tmp_path))
+    seed_session(db, "todo-parent", "telegram")
     pair = _todo_pair("todo-call", _TODOS, 3)
-    db.append_message("todo-parent", "assistant", "", tool_calls=pair[0]["tool_calls"])
-    db.append_message("todo-parent", "tool", pair[1]["content"], tool_call_id="todo-call", tool_name="todo")
-    db.archive_and_compact("todo-parent", [{"role": "user", "content": "Earlier work summarised"}])
-    db.end_session("todo-parent", "compression")
-    db.create_session("sess-todo", source="telegram", parent_session_id="todo-parent")
+    seed_messages(
+        db, "todo-parent",
+        {"role": "assistant", "content": "", "tool_calls": pair[0]["tool_calls"]},
+        {"role": "tool", "content": pair[1]["content"], "tool_call_id": "todo-call", "tool_name": "todo"},
+    )
+    db.messages.compact("todo-parent", [NewMessage.from_live({"role": "user", "content": "Earlier work summarised"})])
+    db.sessions.end("todo-parent", "compression")
+    seed_session(db, "sess-todo", "telegram", parent_session_id="todo-parent")
     yield db
     db.close()
 
@@ -194,15 +201,18 @@ async def test_detached_compaction_restores_summarised_tasks_exactly(todo_db, co
 
 
 @pytest.mark.asyncio
-async def test_older_result_cannot_override_newer_snapshot_even_when_summarised():
+@pytest.mark.parametrize("closed", [False, True], ids=["legacy-unclosed", "closed-with-followup"])
+async def test_older_result_cannot_override_newer_snapshot_even_when_summarised(closed):
     snapshot = TODO_INJECTION_HEADER + "\n- [>] t1. " + _TASK + " (in_progress)"
+    rendered = f"{close_todo_snapshot(snapshot)}\n\nfollow-up" if closed else snapshot
     history = [*_history()[:-1], *_todo_pair("old", _REV1, 1),
-               {"role": "user", "content": "keep going\n\n" + snapshot}]
+               {"role": "user", "content": "keep going\n\n" + rendered}]
     built = []
     compressed = await _manual_compress(history, built=built)
     assert built[0]._todo_store.read() == []  # rendered text is never parsed into items
-    assert compressed[-1]["content"] == "keep going\n\n" + snapshot
+    assert compressed[-1]["content"] == "keep going\n\n" + close_todo_snapshot(snapshot)
     assert "Step one" not in compressed[-1]["content"]
+    assert "follow-up" not in compressed[-1]["content"]
 
 
 @pytest.mark.asyncio
@@ -227,7 +237,7 @@ async def _canonical_compress(db, tmp_path, monkeypatch, payload=None, compresse
     tail[0]["_compressed_summary"] = True
     monkeypatch.setattr(ContextCompressor, "compress", lambda *a, **k: json.loads(json.dumps(tail)))
     runner = SimpleNamespace(_resolve_session_agent_runtime=lambda **_: ("test/model", {}))
-    authority = SimpleNamespace(db=db, runner=runner, profile_id=str(tmp_path))
+    authority = SimpleNamespace(persistence=db, runner=runner, profile_id=str(tmp_path))
     prepared = {"snapshot": {"target": "sess-todo", "receipt": {"policy": {}}}}
     return await prepare_compress(authority, SimpleNamespace(source=_source(), route="logical-session"),
                                   payload or {}, prepared), tail
@@ -236,14 +246,14 @@ async def _canonical_compress(db, tmp_path, monkeypatch, payload=None, compresse
 @pytest.mark.asyncio
 @pytest.mark.parametrize("partial", [False, True], ids=["full", "partial"])
 async def test_canonical_compress_restores_summarised_tasks(todo_db, tmp_path, monkeypatch, partial):
-    for msg in _history():
-        todo_db.append_message("sess-todo", msg["role"], msg["content"])
+    seed_messages(todo_db, "sess-todo", *_history())
     result, _ = await _canonical_compress(todo_db, tmp_path, monkeypatch,
                                          {"partial": True, "keep_last": 2} if partial else {})
     _assert_todo_carried(result["messages"])
     expected = TodoStore()
     expected.restore(_TODOS, revision=3)
-    assert any(msg["content"].endswith(expected.format_for_injection()) for msg in result["messages"])
+    closed = close_todo_snapshot(expected.format_for_injection())
+    assert any(msg["content"].endswith(closed) for msg in result["messages"])
 
 
 @pytest.mark.asyncio
@@ -254,9 +264,8 @@ async def test_compress_here_keeps_tail_verbatim_with_archived_todos(
 ):
     from hermes_cli.partial_compress import split_history_for_partial_compress
 
-    for msg in _history():
-        todo_db.append_message("sess-todo", msg["role"], msg["content"])
-    before = todo_db.get_messages_as_conversation("sess-todo")
+    seed_messages(todo_db, "sess-todo", *_history())
+    before = conversation(todo_db, "sess-todo")
     _, retained = split_history_for_partial_compress(before, 2)
     tail_bytes = json.dumps(retained, ensure_ascii=False).encode("utf-8")
     head = [{"role": "assistant", "content": "Summary", "_compressed_summary": True}]
@@ -273,14 +282,14 @@ async def test_compress_here_keeps_tail_verbatim_with_archived_todos(
     _assert_todo_carried(messages[:-len(retained)])
     expected = TodoStore()
     expected.restore(_TODOS, revision=3)
+    closed = close_todo_snapshot(expected.format_for_injection())
     assert messages[-len(retained) - 1] == {"role": "assistant", "content": ""}
     snapshot_row = messages[-len(retained) - 2]
     if head_role == "user":
-        assert snapshot_row["content"] == "Earlier work summarised\n\n" + expected.format_for_injection()
+        assert snapshot_row["content"] == "Earlier work summarised\n\n" + closed
     else:
-        assert snapshot_row == {"role": "user", "content": expected.format_for_injection(),
-                                "_todo_snapshot_synthetic": True}
-    assert todo_db.get_messages_as_conversation("sess-todo") == before
+        assert snapshot_row == {"role": "user", "content": closed, "_todo_snapshot_synthetic": True}
+    assert conversation(todo_db, "sess-todo") == before
 
 
 @pytest.mark.asyncio
@@ -300,13 +309,13 @@ async def test_slash_compress_here_keeps_tail_verbatim_with_archived_todos(todo_
 @pytest.mark.asyncio
 async def test_compaction_without_any_todo_state_leaves_transcript_unchanged(todo_db, tmp_path, monkeypatch):
     # Keep the target name fixed for the canonical path while supplying a genuinely empty database.
-    empty = SessionDB(tmp_path / "empty.db")
-    empty.create_session("sess-todo", source="cli")
-    for msg in _history():
-        empty.append_message("sess-todo", msg["role"], msg["content"])
+    empty_home = tmp_path / "empty"
+    empty = open_persistence(profile_scope(home=empty_home))
+    seed_session(empty, "sess-todo", "cli")
+    seed_messages(empty, "sess-todo", *_history())
     try:
         with monkeypatch.context() as scoped:
-            result, tail = await _canonical_compress(empty, tmp_path, scoped)
+            result, tail = await _canonical_compress(empty, empty_home, scoped)
         assert json.dumps(result["messages"]) == json.dumps(tail)
         for compact in (_manual_compress, _hygiene_compress):
             assert await compact(_history()) == _compressed_tail()
@@ -317,8 +326,7 @@ async def test_compaction_without_any_todo_state_leaves_transcript_unchanged(tod
 @pytest.mark.asyncio
 @pytest.mark.parametrize("partial", [False, True], ids=["full", "partial"])
 async def test_plugin_compress_restores_summarised_tasks(todo_db, tmp_path, monkeypatch, partial):
-    for msg in _history():
-        todo_db.append_message("sess-todo", msg["role"], msg["content"])
+    seed_messages(todo_db, "sess-todo", *_history())
     engine = SimpleNamespace(compress=lambda *a, **k: _compressed_tail())
     monkeypatch.setattr("gateway.session_mutation_compress._plugin_engine", lambda *a: engine)
     result, _ = await _canonical_compress(todo_db, tmp_path, monkeypatch,
@@ -338,12 +346,14 @@ async def test_canonical_compress_refuses_growth_after_todo_fold(todo_db, tmp_pa
 
     todos = [{"id": f"t{i}", "content": "archived task " * 250, "status": "pending"} for i in range(8)]
     pair = _todo_pair("large", todos, 4)
-    todo_db.append_message("sess-todo", "assistant", "", tool_calls=pair[0]["tool_calls"])
-    todo_db.append_message("sess-todo", "tool", pair[1]["content"], tool_call_id="large", tool_name="todo")
-    todo_db.archive_and_compact("sess-todo", [])
-    for msg in _history():
-        todo_db.append_message("sess-todo", msg["role"], msg["content"])
-    before = todo_db.get_messages_as_conversation("sess-todo")
+    seed_messages(
+        todo_db, "sess-todo",
+        {"role": "assistant", "content": "", "tool_calls": pair[0]["tool_calls"]},
+        {"role": "tool", "content": pair[1]["content"], "tool_call_id": "large", "tool_name": "todo"},
+    )
+    todo_db.messages.compact("sess-todo", [])
+    seed_messages(todo_db, "sess-todo", *_history())
+    before = conversation(todo_db, "sess-todo")
     candidate = _compressed_tail()
     assert estimate_messages_tokens_rough(candidate) < estimate_messages_tokens_rough(before)
     folded = fold_todos_for_compaction(before, candidate, todo_db, "sess-todo")
@@ -357,7 +367,7 @@ async def test_canonical_compress_refuses_growth_after_todo_fold(todo_db, tmp_pa
                                          {"partial": True, "keep_last": 2} if partial else {})
     assert result.get("status") == "noop"
     assert "messages" not in result
-    assert todo_db.get_messages_as_conversation("sess-todo") == before
+    assert conversation(todo_db, "sess-todo") == before
     if plugin:
         assert engine._last_compress_refused_would_grow is True
         assert len(ended) == 1
@@ -369,9 +379,8 @@ async def test_canonical_compress_refuses_growth_after_todo_fold(todo_db, tmp_pa
 async def test_plugin_todo_fold_preserves_noop_and_failure_cleanup(todo_db, tmp_path, monkeypatch, outcome):
     from gateway import compaction_todo_hydration as hydration
 
-    for msg in _history():
-        todo_db.append_message("sess-todo", msg["role"], msg["content"])
-    before = todo_db.get_messages_as_conversation("sess-todo")
+    seed_messages(todo_db, "sess-todo", *_history())
+    before = conversation(todo_db, "sess-todo")
     events = []
 
     def compress(messages, **kwargs):
@@ -395,4 +404,4 @@ async def test_plugin_todo_fold_preserves_noop_and_failure_cleanup(todo_db, tmp_
         with pytest.raises(RuntimeError, match="fold failed" if outcome == "fold_error" else "compress failed"):
             await _canonical_compress(todo_db, tmp_path, monkeypatch)
         assert events == (["compress", "fold", "end"] if outcome == "fold_error" else ["compress", "end"])
-    assert todo_db.get_messages_as_conversation("sess-todo") == before
+    assert conversation(todo_db, "sess-todo") == before

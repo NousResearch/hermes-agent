@@ -103,7 +103,7 @@ def test_eligible_interruption_resumes_previous_session(board, outcome):
     aged = 3600 if outcome == 'rate_limited' else 0
     with closing(connect(board=board_name)) as conn:
         first = _close_attempt(conn, task_id, outcome=outcome, age_seconds=aged)
-    decision, run = _decision(board_name, task_id)
+    decision, _run = _decision(board_name, task_id)
     assert decision.resume
     assert decision.session_id == f'local-attempt-{first}'
     assert decision.previous_run_id == first and decision.previous_outcome == outcome

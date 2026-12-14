@@ -76,7 +76,7 @@ def _write_profile(home: Path, name: str, *, cap: int | None = 1) -> None:
     """A live profile dir; ``cap`` sets ``kanban.max_in_progress_per_profile``."""
     prof = home / "profiles" / name
     prof.mkdir(parents=True, exist_ok=True)
-    body = "kanban:\n  max_in_progress_per_profile: %d\n" % cap if cap is not None else "{}\n"
+    body = f"kanban:\n  max_in_progress_per_profile: {cap}\n" if cap is not None else "{}\n"
     (prof / "config.yaml").write_text(body, encoding="utf-8")
 
 
@@ -99,7 +99,7 @@ def _running_count(board: str | None, assignee: str) -> int:
         ).fetchone()[0])
 
 
-def _tick(board: str | None, spawns: list, *, cap: int | None = 1) -> "tuple[kbd.DispatchResult, int]":
+def _tick(board: str | None, spawns: list, *, cap: int | None = 1) -> tuple[kbd.DispatchResult, int]:
     """One dispatch pass on ``board``; returns (result, spawned count).
 
     ``spawns`` accumulates the spawned task ids so the callers can assert
@@ -174,7 +174,7 @@ class _patch_count:
         with _PATCH_COUNT_GUARD:
             if _PATCH_COUNT_DEPTH == 0:
                 _PATCH_COUNT_SAVED = kbd.count_running_tasks_by_profile_other_boards
-                setattr(kbd, "count_running_tasks_by_profile_other_boards", self.fn)
+                kbd.count_running_tasks_by_profile_other_boards = self.fn
             _PATCH_COUNT_DEPTH += 1
         return self
 
@@ -183,7 +183,7 @@ class _patch_count:
         with _PATCH_COUNT_GUARD:
             _PATCH_COUNT_DEPTH -= 1
             if _PATCH_COUNT_DEPTH == 0:
-                setattr(kbd, "count_running_tasks_by_profile_other_boards", _PATCH_COUNT_SAVED)
+                kbd.count_running_tasks_by_profile_other_boards = _PATCH_COUNT_SAVED
         return False
 
 
@@ -381,7 +381,6 @@ def test_recount_inside_the_lock_sees_a_claim_it_waited_for(cap_home):
     kb.create_board("second")
     ready_id = _ready("second", "alpha-waiting-second", "alpha")
 
-    spawns: list = []
     seen: dict = {}
 
     real_lock = kbc._profile_cap_lock
@@ -456,7 +455,7 @@ def test_deferred_row_is_claimed_on_the_next_tick(cap_home):
     ready_id = _ready("second", "alpha-waiting-second", "alpha")
 
     spawns: list = []
-    res, spawned = _tick("second", spawns)
+    _res, spawned = _tick("second", spawns)
     # Existing cross-board usage (none yet) → claims on the first tick.
     assert spawned == 1 and spawns == [ready_id]
 
@@ -467,7 +466,7 @@ def test_deferred_row_is_claimed_on_the_next_tick(cap_home):
         with kb.write_txn(conn):
             conn.execute("UPDATE tasks SET status='done' WHERE id = ?", (ready_id,))
     _ready("second", "alpha-next", "alpha")
-    res2, spawned2 = _tick("second", spawns)
+    _res2, spawned2 = _tick("second", spawns)
     assert spawned2 == 1
 
 
@@ -614,7 +613,7 @@ def test_lock_file_is_per_profile_not_per_board(cap_home):
             seen_paths.append(str(self))
         return real_open(self, *args, **kwargs)
 
-    import unittest.mock as mock
+    from unittest import mock
     with mock.patch.object(Path, "open", recording_open):
         for board in ("second", "third", None, "second"):
             with kbc.connect_closing(board=board) as conn:
@@ -668,7 +667,7 @@ def test_lock_opens_under_the_shared_kanban_home(cap_home):
             seen.append(self)
         return real_open(self, *args, **kwargs)
 
-    import unittest.mock as mock
+    from unittest import mock
     with mock.patch.object(Path, "open", recording_open):
         with kbc._profile_cap_lock("alpha") as held:
             assert held

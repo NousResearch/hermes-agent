@@ -59,7 +59,7 @@ def _write_profile(home: Path, name: str, *, cap: int | None = None) -> None:
     """
     prof = home / "profiles" / name
     prof.mkdir(parents=True, exist_ok=True)
-    body = "kanban:\n  max_in_progress_per_profile: %d\n" % cap if cap is not None else "{}\n"
+    body = f"kanban:\n  max_in_progress_per_profile: {cap}\n" if cap is not None else "{}\n"
     (prof / "config.yaml").write_text(body, encoding="utf-8")
 
 
@@ -256,7 +256,7 @@ def test_own_config_cap_overrides_the_dispatcher_default(cap_home):
         alpha_ready = kb.create_task(conn, title="alpha-ready-here", assignee="alpha")
 
     # Dispatcher says 1, alpha says 2 → alpha's 2 wins: the row dispaches.
-    res, spawned = _dispatch(None, max_in_progress_per_profile=1)
+    _res, spawned = _dispatch(None, max_in_progress_per_profile=1)
     assert spawned == [alpha_ready]
 
 
@@ -337,7 +337,7 @@ def test_dispatch_fails_open_when_board_enumeration_breaks(cap_home, monkeypatch
         kb, "list_boards",
         lambda **k: (_ for _ in ()).throw(RuntimeError("boom")),
     )
-    res, spawned = _dispatch(None, max_in_progress_per_profile=1)
+    _res, spawned = _dispatch(None, max_in_progress_per_profile=1)
     # The other board's worker is invisible; the local count (0) allows it.
     assert len(spawned) == 1
 

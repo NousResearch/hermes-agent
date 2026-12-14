@@ -269,6 +269,8 @@ class CLIChatTurnMixin:
         if agent is None:
             return None
         self._sync_fallback_chain_with_config(agent)  # chain added after this chat opened reaches this turn
+        if hasattr(agent, "set_turn_attachments"):  # gateway-backed: uploads only what the user attached
+            agent.set_turn_attachments(images or ())
         message = self._chat_route_images(message, images)
 
         if isinstance(message, str) and not isinstance(message, TimelineNotification):

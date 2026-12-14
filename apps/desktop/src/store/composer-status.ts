@@ -38,6 +38,7 @@ import {
 import { $sessions, lineageAliases } from './session'
 import { ambientRequestFor, sessionRebindCount } from './session-gone-latch'
 import { $sessionStates, requestForOwnedSession } from './session-states'
+import { $storedIdByRuntime } from './stored-id-by-runtime'
 import { $subagentsBySession, type SubagentProgress } from './subagents'
 import { $todosBySession } from './todos'
 
@@ -146,46 +147,43 @@ $backgroundStatusBySession.listen((statusItems, previous) => {
 
 // A runtime disappearing or changing its stored binding is exactly the rebind
 // window holds exist for: capture its live rows before the mapping is gone.
-$sessionStates.listen((states, previous) => {
+$storedIdByRuntime.listen((bindings, previous) => {
   const background = $backgroundStatusBySession.get()
 
-  for (const [runtimeId, prev] of Object.entries(previous)) {
-    if (states[runtimeId] === prev) {
-      continue
-    }
+  for (const [runtimeId, prevStoredId] of Object.entries(previous)) {
+    const stillPresent = runtimeId in bindings
+    const nextStoredId = bindings[runtimeId]
 
-    const next = states[runtimeId]
-
-    if (!next) {
+    if (!stillPresent) {
       pruneBackgroundSettled(runtimeId)
     }
 
-    if (next && next.storedSessionId === prev?.storedSessionId) {
+    if (stillPresent && nextStoredId === prevStoredId) {
       continue
     }
 
     const running = runningBackgroundRows(background[runtimeId])
 
     if (running.length > 0) {
-      holdBackgroundRows(
-        prev?.storedSessionId ?? runtimeId,
-        running,
-        backgroundSnapshotWrittenAt(background[runtimeId]) ?? 0
-      )
+      holdBackgroundRows(prevStoredId ?? runtimeId, running, backgroundSnapshotWrittenAt(background[runtimeId]) ?? 0)
     }
   }
 
   // A hold captured under a runtime id migrates once the state names its
   // stored conversation.
-  for (const [runtimeId, next] of Object.entries(states)) {
-    if (previous[runtimeId] === next || !next.storedSessionId || runtimeId === next.storedSessionId) {
+  for (const [runtimeId, nextStoredId] of Object.entries(bindings)) {
+    if (
+      (runtimeId in previous && previous[runtimeId] === nextStoredId) ||
+      !nextStoredId ||
+      runtimeId === nextStoredId
+    ) {
       continue
     }
 
     const held = $heldBackgroundByStoredId.get()[runtimeId]
 
     if (held) {
-      holdBackgroundRows(next.storedSessionId, held.items, held.heardAt, held.touchedAt)
+      holdBackgroundRows(nextStoredId, held.items, held.heardAt, held.touchedAt)
       releaseBackgroundHold(runtimeId)
     }
   }
@@ -198,22 +196,19 @@ $sessionStates.listen((states, previous) => {
 //
 // $backgroundStatusBySession is keyed by RUNTIME session id (gateway events
 // and process.list both speak that); the sidebar row knows only the STORED id.
-// $sessionStates bridges the two: runtime id → state.storedSessionId, then
-// lineageAliases covers whichever tip of that conversation a surface holds.
-// Perf: recomputes on every $sessionStates change (message deltas, tens/sec),
-// but the background-running set rarely moves. `stableArray` keeps the prior
-// reference when unchanged so rows reading this don't re-render per token.
+// $storedIdByRuntime bridges the two without firing on streamed message deltas,
+// then lineageAliases covers whichever tip of that conversation a surface holds.
 let backgroundRunningIds: readonly string[] = []
 export const $backgroundRunningSessionIds = computed(
   [
     $backgroundStatusBySession,
-    $sessionStates,
+    $storedIdByRuntime,
     $sessions,
     $portalProjectSessions,
     $liveWorkRoster,
     $liveWorkRosterRoutes
   ],
-  (bg, states, sessions, projectSessions, roster, routes) => {
+  (bg, bindings, sessions, projectSessions, roster, routes) => {
     const ids = new Set<string>()
     const eventFedAt = new Map<string, number>()
     const lineageRows = sessionsWithHydratedProjects(sessions, projectSessions)
@@ -225,7 +220,7 @@ export const $backgroundRunningSessionIds = computed(
 
       // Same fresh-chat fallback as the working/attention projections: before a
       // conversation is persisted its runtime id is the id surfaces key on.
-      const aliases = lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, lineageRows)
+      const aliases = lineageAliases(bindings[runtimeId] ?? runtimeId, lineageRows)
 
       if (hasAmbiguousRosterRoute(aliases, routes)) {
         continue

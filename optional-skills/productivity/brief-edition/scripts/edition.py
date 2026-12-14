@@ -149,9 +149,15 @@ def load_template(path: str | None, edition: dict) -> tuple[dict, str]:
 
 # ── fetching and adapters ─────────────────────────────────────────────────
 
-def _last_line(text: str) -> str:
+def _last_line(text: str, *, first: bool = False) -> str:
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
-    return (lines[-1] if lines else "no error output")[:200]
+    return (lines[0 if first else -1] if lines else "no error output")[:200]
+
+
+def _failure(proc: subprocess.CompletedProcess) -> str:
+    # A traceback ends with the error; a tool's own message leads with it.
+    text = proc.stderr if proc.stderr.strip() else proc.stdout
+    return f"exit {proc.returncode}: {_last_line(text, first='Traceback' not in text)}"
 
 
 def _run_argv(argv: list[str]) -> subprocess.CompletedProcess:
@@ -168,7 +174,7 @@ def fetch(src: dict) -> dict:
         else:
             proc = _run_argv(src["run"])
             if proc.returncode != 0:
-                return {"ok": False, "error": f"exit {proc.returncode}: {_last_line(proc.stderr)}"}
+                return {"ok": False, "error": _failure(proc)}
             raw = proc.stdout
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {_last_line(str(exc))}"}
@@ -476,7 +482,11 @@ def _diff_lines(a: list[dict], b: list[dict]) -> list[str]:
     pos_b = {d["ref"]: i for i, d in enumerate(b, 1)}
     added = [d for d in b if d["ref"] not in pos_a]
     dropped = [d for d in a if d["ref"] not in pos_b]
-    moved = [d for d in b if d["ref"] in pos_a and pos_a[d["ref"]] != pos_b[d["ref"]]]
+    # Reranked = order changed among items both briefs show, so a drop alone moves nothing.
+    common_a = [d["ref"] for d in a if d["ref"] in pos_b]
+    common_b = [d["ref"] for d in b if d["ref"] in pos_a]
+    moved = [d for d in b if d["ref"] in pos_a
+             and common_a.index(d["ref"]) != common_b.index(d["ref"])]
     out = [f"Added ({len(added)})"] + [f"+ {_line(d)}" for d in added]
     out += [f"Dropped ({len(dropped)})"] + [f"- {_line(d)}" for d in dropped]
     out += [f"Reranked ({len(moved)})"]

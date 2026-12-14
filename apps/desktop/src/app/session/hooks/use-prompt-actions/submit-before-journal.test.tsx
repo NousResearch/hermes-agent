@@ -81,7 +81,8 @@ it('sends prompt.submit in the Enter task, before the journal write lands, and r
   const { result } = renderHook(() => useSubmitPrompt(deps as never))
 
   // Same task as the Enter: any await before the send hands React's queued render the floor first.
-  const sent = result.current('hello there')
+  // A typed composer send: its outbox entry holds the whole payload (see sendSurvivesUnjournaled).
+  const sent = result.current('hello there', { composerScope: 'stored-a' })
 
   const submitted = () => requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')
 
@@ -104,4 +105,99 @@ it('sends prompt.submit in the Enter task, before the journal write lands, and r
   expect(writes.map(([, value]) => value === null)).toEqual([false, true])
   expect(writes[0][0]).toBe(writes[1][0])
   expect(state.messages.filter(message => message.role === 'user')).toHaveLength(1)
+})
+
+// An existing chat whose journal native update is `update`.
+function existingChat(update: (key: string, value: null | string) => Promise<void>) {
+  bridge.hermesDesktop = { preparedSubmissions: { read: vi.fn(async () => '{}'), update: vi.fn(update) } }
+
+  const requestGateway = vi.fn(async (_method: string, params?: Record<string, unknown>) => ({
+    session_id: 'runtime-a',
+    status: 'started',
+    submission_id: params?.submission_id
+  })) as unknown as GatewayRequest & ReturnType<typeof vi.fn>
+
+  let state: ClientSessionState = createClientSessionState()
+
+  const deps = {
+    activeSessionIdRef: { current: 'runtime-a' as string | null },
+    selectedStoredSessionIdRef: { current: 'stored-a' as string | null },
+    busyRef: { current: false },
+    copy: en.desktop,
+    createBackendSessionForSend: vi.fn(async () => null),
+    getRoutedStoredSessionId: () => null,
+    getRuntimeIdForStoredSession: () => 'runtime-a',
+    getRouteToken: () => 'same-route',
+    requestGateway,
+    runtimeIdByStoredSessionIdRef: { current: new Map([['stored-a', 'runtime-a']]) },
+    resumeStoredSession: vi.fn(),
+    syncAttachmentsForSubmit: vi.fn((sessionId: string) => ({ sessionId, attachments: [] })),
+    updateSessionState: vi.fn((_sid: string, updater: (s: ClientSessionState) => ClientSessionState) => {
+      state = updater(state)
+
+      return state
+    })
+  }
+
+  const { result } = renderHook(() => useSubmitPrompt(deps as never))
+
+  return {
+    send: result.current,
+    submits: () => requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')
+  }
+}
+
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 30; i += 1) {
+      await Promise.resolve()
+    }
+  })
+
+// A send the composer's outbox cannot rebuild (here an agent note the transcript never shows) has
+// no other copy: its prepared entry is written before the send, as it always was, and a disk that
+// refuses that write refuses the send instead of letting it out unrecoverable.
+it('journals a payload the outbox cannot rebuild before sending it', async () => {
+  let land: () => void = () => undefined
+  const held = existingChat((_key, value) => (value === null ? Promise.resolve() : new Promise(resolve => (land = resolve))))
+
+  const sent = held.send('with a note', { submission_id: 'note-send', composerScope: 'stored-a', agentNote: 'ctx' })
+  await settle()
+
+  expect(held.submits()).toHaveLength(0)
+
+  await act(async () => {
+    land()
+    expect(await sent).toBe(true)
+  })
+
+  expect(held.submits()).toHaveLength(1)
+
+  const refused = existingChat(async () => {
+    throw new Error('ENOSPC')
+  })
+
+  await act(async () => {
+    expect(await refused.send('with a note', { composerScope: 'stored-a', agentNote: 'ctx' })).toBe(false)
+  })
+
+  expect(refused.submits()).toHaveLength(0)
+})
+
+// The plain send went out first and the owner accepted it; the disk failing afterwards loses only
+// the retry offer (the outbox still holds the words until the outcome). Reporting it as failed
+// would invite a second send of an admitted turn.
+it('keeps an accepted plain send accepted when the journal write fails after it', async () => {
+  const plain = existingChat(async () => {
+    throw new Error('ENOSPC')
+  })
+
+  let sent: Promise<boolean> = Promise.resolve(false)
+
+  await act(async () => {
+    sent = plain.send('plain words', { composerScope: 'stored-a' })
+    expect(await sent).toBe(true)
+  })
+
+  expect(plain.submits()).toHaveLength(1)
 })

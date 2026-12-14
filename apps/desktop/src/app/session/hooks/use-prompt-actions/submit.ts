@@ -177,6 +177,32 @@ export interface ResumedRuntimeBindingDeps {
 
 
 
+// Everything a plain typed send puts in prompt.submit.
+const PLAIN_SEND_PARAMS = new Set(['session_id', 'submission_id', 'text'])
+
+/** Whether this send may leave before its prepared-journal entry lands, because a crash in that
+ *  window loses nothing: a retried send's entry is already on disk, and a plain typed send is held
+ *  whole by the composer's outbox (written synchronously at Enter, retired only on an outcome; the
+ *  next load offers it again under the same id, or drops it when the owner already admitted it).
+ *  Anything richer (attachments, an agent note, a slash expansion, voice or hidden or HUD sends)
+ *  has no such copy, so its entry is written before the send, as it always was. */
+function sendSurvivesUnjournaled(
+  prepared: Pick<PreparedSubmission, 'params' | 'text'>,
+  rawText: string,
+  options: SubmitTextOptions | undefined,
+  retained: boolean
+): boolean {
+  if (retained) {
+    return true
+  }
+
+  return (
+    composerRestoresSend(options) &&
+    prepared.text === rawText &&
+    Object.keys(prepared.params).every(key => PLAIN_SEND_PARAMS.has(key))
+  )
+}
+
 /** A send the composer stashed and will reload on refusal: typed (not hidden machine text). */
 function composerRestoresSend(options: SubmitTextOptions | undefined): boolean {
   return Boolean(options && 'composerScope' in options && options.displayKind !== 'hidden')
@@ -1355,8 +1381,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           params: submitParams(liveSessionId)
         }
 
-        // The journal write rides beside the send instead of ahead of it (journalPreparedSubmission).
+        // The journal write rides beside the send instead of ahead of it (journalPreparedSubmission),
+        // only where a crash before it lands can lose nothing (sendSurvivesUnjournaled).
         const journaled = journalPreparedSubmission(retainedKey, retryKeyForTarget, prepared)
+        if (!sendSurvivesUnjournaled(prepared, rawText, options, Boolean(retained))) { await journaled }
 
         if (sessionDriftReason()) {
           return abortForSessionSwitch(liveSessionId)

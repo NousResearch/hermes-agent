@@ -113,12 +113,20 @@ describe('viewed marks follow the revision that was read', () => {
     await settle()
     await markViewed('old/name.ts')
 
-    delete repo['old/name.ts']
+    // `git mv` after staging lists as delete + add (the shape the live review list reports).
+    repo['old/name.ts'] = { blobs: '1111111..0000000', status: 'D' }
     repo['new/name.ts'] = { blobs: '0000000..aaaaaaa', status: 'A' }
     await settle()
 
     expect($reviewViewedRenames.get()).toEqual({ 'new/name.ts': 'old/name.ts' })
-    expect($reviewViewedPaths.get().has('new/name.ts')).toBe(false)
+    expect($reviewViewedPaths.get().size).toBe(0)
+
+    // The flag survives the next refresh (the mark is gone by then) until the file is marked.
+    await settle()
+    expect($reviewViewedRenames.get()).toEqual({ 'new/name.ts': 'old/name.ts' })
+    await markViewed('new/name.ts')
+    expect($reviewViewedRenames.get()).toEqual({})
+    expect($reviewViewedPaths.get().has('new/name.ts')).toBe(true)
   })
 
   it('keeps marks per profile: a profile delete drops only its own, a rename moves them', async () => {

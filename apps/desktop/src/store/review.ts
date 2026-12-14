@@ -401,9 +401,11 @@ export function nextUnviewedReviewFile(): HermesReviewFile | null {
 const NEW_FILE_STATUS = /^[AR?]/
 const REVISION_READS = 4
 
-// Re-read the revision of every marked file (and, when a marked file left
-// the list, of every new file it may have been renamed to), then drop marks
-// whose file changed and flag rename look-alikes. Bounded to the marked set.
+// Re-read the revision of every marked file, drop the marks whose file
+// changed or left the list, and, when a dropped mark's content now sits
+// under a new path (a move shows as delete + add, or a rename), flag that
+// path instead of carrying the mark over. Reads are bounded to the marked
+// set, plus new files only when a mark was dropped.
 async function syncReviewViewed(
   files: HermesReviewFile[],
   ctx: { cwd: string; review: ReviewBridge },
@@ -411,11 +413,7 @@ async function syncReviewViewed(
 ): Promise<void> {
   const key = viewedKeyFor(ctx.cwd)
   const marks = viewedMarksFor(key)
-  const listed = new Set(files.map(file => file.path))
-  const orphans = Object.entries(marks).filter(([path]) => !listed.has(path))
-  const queue = files.filter(file => file.path in marks || (orphans.length > 0 && NEW_FILE_STATUS.test(file.status)))
   const { scope, baseRef } = reviewReadParams()
-  const read: Record<string, string> = {}
 
   // Revisions read for another repo/scope/profile say nothing about this list.
   if ($reviewViewedKey.get() !== key) {
@@ -424,40 +422,60 @@ async function syncReviewViewed(
     $reviewViewedKey.set(key)
   }
 
-  const worker = async () => {
-    for (let file = queue.shift(); file; file = queue.shift()) {
-      const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged).catch(() => null)
+  const readRevisions = async (queue: HermesReviewFile[]) => {
+    const read: Record<string, string> = {}
 
-      if (diff !== null) {
-        read[file.path] = diffRevision(diff)
+    const worker = async () => {
+      for (let file = queue.shift(); file; file = queue.shift()) {
+        const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged).catch(() => null)
+
+        if (diff !== null) {
+          read[file.path] = diffRevision(diff)
+        }
       }
     }
+
+    await Promise.all(Array.from({ length: REVISION_READS }, worker))
+
+    return read
   }
 
-  await Promise.all(Array.from({ length: REVISION_READS }, worker))
+  const marked = await readRevisions(files.filter(file => file.path in marks))
+  const listed = new Set(files.map(file => file.path))
+
+  const dropped = Object.entries(marks).filter(
+    ([path, revision]) => !listed.has(path) || (path in marked && marked[path] !== revision)
+  )
+
+  const blobs = new Map(dropped.map(([path, revision]) => [revisionNewBlob(revision), path]))
+  blobs.delete(null)
+
+  const added =
+    blobs.size > 0
+      ? await readRevisions(files.filter(file => !(file.path in marks) && NEW_FILE_STATUS.test(file.status)))
+      : {}
 
   if (!owns()) {
     return
   }
 
-  $reviewRevisions.set({ ...$reviewRevisions.get(), ...read })
+  $reviewRevisions.set({ ...$reviewRevisions.get(), ...marked, ...added })
 
-  const renames: Record<string, string> = {}
+  // A flag stays while its path is still listed and unmarked.
+  const renames = Object.fromEntries(
+    Object.entries($reviewViewedRenames.get()).filter(([path]) => listed.has(path) && !(path in marks))
+  )
 
-  for (const [path, revision] of orphans) {
-    const blob = revisionNewBlob(revision)
-    const match = blob && Object.keys(read).find(p => !(p in marks) && revisionNewBlob(read[p]) === blob)
+  for (const [path, revision] of Object.entries(added)) {
+    const from = blobs.get(revisionNewBlob(revision))
 
-    if (match) {
-      renames[match] = path
+    if (from) {
+      renames[path] = from
     }
   }
 
   $reviewViewedRenames.set(renames)
-  pruneReviewViewed(key, {
-    ...Object.fromEntries(Object.entries(read).filter(([path]) => path in marks)),
-    ...Object.fromEntries(orphans.map(([path]) => [path, '']))
-  })
+  pruneReviewViewed(key, Object.fromEntries(dropped.map(([path]) => [path, marked[path] ?? ''])))
 }
 
 // Ship state: gh availability + this branch's PR, and a busy flag for the

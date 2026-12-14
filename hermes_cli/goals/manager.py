@@ -1221,6 +1221,18 @@ _JUDGE_CONFIG_HINT = (
 )
 
 
+def _base_continuation_prompt(s: GoalState) -> str:
+    # Contract first (it carries the verification surface); subgoals fold in as extra criteria.
+    if s.has_contract():
+        contract_block = s.contract.render_block()
+        if s.subgoals:
+            contract_block = f"{contract_block}\n{_render_extra_criteria(s.subgoals)}"
+        return CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE.format(goal=s.goal, contract_block=contract_block)
+    if s.subgoals:
+        return CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE.format(goal=s.goal, subgoals_block=s.render_subgoals_block())
+    return CONTINUATION_PROMPT_TEMPLATE.format(goal=s.goal)
+
+
 def _identity(state: GoalState) -> tuple:
     """What a slow judge's save must still match: the same goal, in the same round."""
     return (state.created_at, state.goal, state.round)
@@ -1906,9 +1918,10 @@ class GoalManager:
         if state.turns_used >= state.max_turns:
             return self._budget_pause(state, "continue", reason)
 
+        prompt = self.next_continuation_prompt()  # before the save: it records the plan revision shown
         self._save()
         return _decision(
-            "active", True, self.next_continuation_prompt(), "continue", reason,
+            "active", True, prompt, "continue", reason,
             f"↻ Continuing toward goal ({state.turns_used}/{state.max_turns}): {reason}",
         )
 
@@ -1916,28 +1929,15 @@ class GoalManager:
         s = self._state
         if not s or s.status != "active":
             return None
-        prompt = self._base_continuation_prompt(s)
+        prompt = _base_continuation_prompt(s)
         if s.plan is None:
             return prompt
         # Re-read the linked plan now: the prompt names its current revision (a new user turn, so the
-        # cached prefix is untouched) and remembers it, so the next check can say it changed.
+        # cached prefix is untouched). The revision shown is kept on the state; the judged turn's save
+        # persists it, so the next check can say the file changed.
         block, revision = plan_block(s.plan)
-        if revision and revision != s.plan.revision:
-            s.plan.revision = revision
-            self._save()
+        s.plan.revision = revision or s.plan.revision
         return f"{prompt}\n\n{block}"
-
-    @staticmethod
-    def _base_continuation_prompt(s: GoalState) -> str:
-        # Contract first (it carries the verification surface); subgoals fold in as extra criteria.
-        if s.has_contract():
-            contract_block = s.contract.render_block()
-            if s.subgoals:
-                contract_block = f"{contract_block}\n{_render_extra_criteria(s.subgoals)}"
-            return CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE.format(goal=s.goal, contract_block=contract_block)
-        if s.subgoals:
-            return CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE.format(goal=s.goal, subgoals_block=s.render_subgoals_block())
-        return CONTINUATION_PROMPT_TEMPLATE.format(goal=s.goal)
 
     def render_contract(self) -> str:
         """Public helper for the /goal show + /goal draft slash commands."""

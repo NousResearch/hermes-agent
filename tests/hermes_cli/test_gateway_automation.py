@@ -106,6 +106,18 @@ def test_the_watchdog_fires_a_heartbeat_another_viewer_resumed(cli, monkeypatch)
     assert [p for p in cli.cli._pending_input.queue if 'pulse' in p]
 
 
+def test_goal_planfile_links_on_the_gateway(cli, tmp_path):
+    from hermes_cli.gateway_automation import dispatch_goal_command
+    plan = tmp_path / 'plan.md'
+    plan.write_text('Tuesday: tempo\n', encoding='utf-8')
+    mgr = cli.cli._get_goal_manager()
+    mgr.set('follow the plan')
+    result = dispatch_goal_command(mgr, f'planfile {plan}', authorize_gate=lambda: None)
+    assert not result.error and str(plan) in result.output and ('goal', 'link_plan') in cli.conn.calls
+    assert json.loads(cli.db.state_meta.get('goal:sid-1'))['plan']['path'] == str(plan)
+    assert str(plan) in mgr.next_continuation_prompt()  # main's prompt builder on the mirrored state
+
+
 def test_goal_draft_drafts_on_the_gateway(cli, monkeypatch):
     from hermes_cli.goals import manager as goals
     from hermes_cli.gateway_automation import dispatch_goal_command

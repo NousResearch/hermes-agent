@@ -9,6 +9,7 @@ import json
 import os
 import threading
 
+from .git_probe import lower_thread_priority
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -479,7 +480,11 @@ def _finish_tree_build(key: tuple, slot: dict, future) -> None:
 # Tree RPCs run on their own workers: a request waiting for a shared build or a build slot must
 # never hold one of the shared RPC pool's workers (session.resume, session.list, ...).
 _TREE_RPC_METHODS = frozenset({"projects.tree", "projects.project_sessions"})
-_tree_pool = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="tui-tree")
+# Background priority on Linux (lower_thread_priority): tree scans yield the CPU to
+# message handling when the host is saturated.
+_tree_pool = concurrent.futures.ThreadPoolExecutor(
+    max_workers=8, thread_name_prefix="tui-tree", initializer=lower_thread_priority
+)
 atexit.register(lambda: _tree_pool.shutdown(wait=False, cancel_futures=True))
 _TREE_BUILD_LOCK = threading.Lock()
 _TREE_BUILDS: dict[tuple, dict] = {}

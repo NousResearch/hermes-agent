@@ -200,6 +200,9 @@ class CanonicalListParams(ProfileParams):
     # ``query`` and ``include_hidden``.
     query: str | None = None
     cursor: str | None = None
+    # Stored scope only: also list the machine-source rows (kanban/tool/oneshot, api_server) the
+    # human picker omits, so an activity surface can open them read-only via ``session.transcript``.
+    include_internal: bool = False
 
 
 class CanonicalSessionListRow(Result):

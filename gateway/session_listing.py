@@ -101,7 +101,7 @@ def legacy_readable(authority, actor, sid):
 
 
 def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, workspace=None, picker=False,
-                           query=None, cursor=None):
+                           query=None, cursor=None, include_internal=False):
     """Offer legacy local rows only to the same native transport that may resume them.
 
     Canonical sessions are already in the live feed. Old local rows have no policy
@@ -110,10 +110,13 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     fields, from the columns the listing already read (``gateway/session_picker_fields.py``).
     *query*: only titles or ids containing it (``list_sessions_rich(search_query=)``). *cursor*: continue after
     the page that returned it; ``next_cursor`` is None once the storage listing is exhausted.
+    *include_internal*: also list the machine-source rows the human picker omits
+    (``_excluded_sources()``: kanban/tool/oneshot, api_server) so an activity surface can open
+    them read-only via ``session.transcript``; nothing else about the listing changes.
     """
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
-    binding = (workspace, query, include_hidden)
+    binding = (workspace, query, include_hidden, include_internal)
     offset = _decode_cursor(cursor, binding) if cursor is not None else 0
     if not _native_reader(authority, actor):
         return {'sessions': [], 'scope': 'stored', 'next_cursor': None}
@@ -122,7 +125,9 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     store = authority_persistence(authority)
     own_profile = _own_profile(store)
     rule = owner_rule()
-    listing = SessionQuery(exclude_sources=_excluded_sources(), order=SessionOrder.LAST_ACTIVE,
+    machine = set(_excluded_sources()) if include_internal else set()
+    listing = SessionQuery(exclude_sources=() if include_internal else _excluded_sources(),
+                           order=SessionOrder.LAST_ACTIVE,
                            include_hidden=include_hidden, workspace_key=workspace, search_text=query)
     sessions, seen, sources, exhausted = [], set(), [], False  # sources: (first row, current segment, listed row)
     while len(sessions) < limit:
@@ -131,6 +136,20 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
         for entry in rows:
             offset += 1
             row = entry.session
+            if row.source in machine:
+                # Requested via include_internal: a machine run, listed read-only (no resume
+                # semantics, no mount check — its transcript door is ``session.transcript``).
+                sid = store.lineage.tip(row.session_id)
+                tip = store.sessions.get(sid)
+                root = entry.lineage_root_id or row.session_id
+                if tip is None or root in seen:
+                    continue
+                seen.add(root)
+                sessions.append(_picker_row(root, row, tip, sid))
+                sources.append((root, sid, entry))
+                if len(sessions) == limit:
+                    break
+                continue
             local = row.source in _LOCAL_SOURCES or client_history_row(legacy_row(row), rule)
             if not local and _messaging_platform(row.source) is None:
                 continue  # neither a local nor a messaging label (acp, unknown, ...): nothing this picker resumes

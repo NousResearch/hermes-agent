@@ -40,6 +40,17 @@ def _add_wrap_response(parser, *, allow_inherit: bool = False) -> None:
             help="Remove this job's override so it follows the global cron.wrap_response again.")
 
 
+def _add_worktree(parser, *, allow_off: bool = False) -> None:
+    parser.add_argument(
+        "--worktree", dest="worktree", action="store_const", const=True, default=None,
+        help="Run each agent run in its own disposable git worktree of --workdir's repository, "
+             "so runs never edit the shared checkout. A run that leaves changes is kept for "
+             "review (archived, branch kept); a clean run is removed.")
+    if allow_off:
+        parser.add_argument("--no-worktree", dest="worktree", action="store_const", const=False,
+                            help="Run in --workdir directly again.")
+
+
 def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     """Attach the ``cron`` subcommand (and its sub-actions) to ``subparsers``."""
     cron_parser = subparsers.add_parser(
@@ -68,6 +79,7 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_create.add_argument("--repeat", type=int, help="Optional repeat count")
     _add_catch_up(cron_create)
     _add_wrap_response(cron_create)
+    _add_worktree(cron_create)
     cron_create.add_argument("--skill", dest="skills", action="append",
         help="Attach a skill. Repeat to add multiple skills.")
     cron_create.add_argument("--script",
@@ -144,6 +156,7 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_edit.add_argument("--repeat", type=int, help="New repeat count")
     _add_catch_up(cron_edit)
     _add_wrap_response(cron_edit, allow_inherit=True)
+    _add_worktree(cron_edit, allow_off=True)
     cron_edit.add_argument("--skill", dest="skills", action="append",
         help="Replace the job's skills with this set. Repeat to attach multiple skills.")
     cron_edit.add_argument("--add-skill", dest="add_skills", action="append",

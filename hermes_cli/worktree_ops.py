@@ -993,8 +993,8 @@ def _worktree_lock_is_live(repo_root: str, worktree_path: str, timeout: int = 10
     return "dead" if pid is not None else "live"  # a session lock without its store: unverifiable
 
 
-# Trees Hermes names itself (``hermes -w`` sessions, subagent isolation) age on the base tier.
-_AUTO_TREE_PREFIXES = ("hermes-", "subagent-")
+# Trees Hermes names itself (``hermes -w`` sessions, subagent and cron-run isolation) age on the base tier.
+_AUTO_TREE_PREFIXES = ("hermes-", "subagent-", "cron-")
 
 
 def prune_tier_hours(name: str, max_age_hours: float) -> float:

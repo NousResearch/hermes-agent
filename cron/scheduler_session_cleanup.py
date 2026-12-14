@@ -52,6 +52,8 @@ def finish_cron_run(job, job_name, session_id, owner_execution, scope, session_d
             elif owner_execution is not None:
                 _end_suppressed_cron_session(owner_execution[0].persistence, job, job_id, job_name, session_id)
             if scope is not None:
+                # A worker still running owns its tree; the worktree sweep reaps it later.
+                scope.release_worktree()
                 if defer_agent_teardown is None:
                     _teardown_cron_agent(agent, job_id)
                 elif agent is not None:

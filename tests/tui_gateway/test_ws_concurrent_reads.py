@@ -174,3 +174,50 @@ async def test_a_slow_stored_read_never_holds_an_interrupt(rig, method):
         release.set()
     sock.inbound.put_nowait(None)
     await asyncio.wait_for(task, 30)
+
+
+# Desktop's post-create burst, in the order it sends it, right before the chat's first prompt.submit.
+DESKTOP_BURST = ("subagent.list", "process.list", "session.control.read", "config.get", "commands.catalog",
+                 "model.options", "complete.path", "session.active_list")
+
+
+@pytest.mark.asyncio
+async def test_a_slow_read_burst_never_delays_the_prompt_submit_behind_it(rig):
+    """Every read of the burst hangs (a loaded gateway: catalog and model list took ~3 s each);
+    the prompt the user sent after it still starts at once, and the reads all still answer."""
+    sock, gates, log = rig
+    release = asyncio.Event()
+    for method in DESKTOP_BURST:
+        gates[method] = release
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for n, method in enumerate(DESKTOP_BURST):
+        sock.inbound.put_nowait(rpc(f"r{n}", method))
+    sock.inbound.put_nowait(rpc("submit", "prompt.submit"))
+    try:
+        assert await settle(lambda: "done:submit" in log), log
+        assert not any(e.startswith("done:r") for e in log)
+    finally:
+        release.set()
+    assert await settle(lambda: sum(e.startswith("done:r") for e in log) == len(DESKTOP_BURST)), log
+    sock.inbound.put_nowait(None)
+    await asyncio.wait_for(task, 30)
+
+
+@pytest.mark.asyncio
+async def test_a_write_before_the_submit_keeps_its_place(rig):
+    """A setting the user changed before sending (a model pick) commits before the prompt starts,
+    and a read sent after that write never observes the state from before it."""
+    sock, gates, log = rig
+    gates["session.mutate"] = release = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("write", "session.mutate"), rpc("read", "commands.catalog"), rpc("submit", "prompt.submit")):
+        sock.inbound.put_nowait(frame)
+    try:
+        assert await settle(lambda: "start:write" in log)
+        assert not await settle(lambda: "start:submit" in log or "start:read" in log, timeout=0.5), log
+    finally:
+        release.set()
+    assert await settle(lambda: "done:submit" in log and "done:read" in log), log
+    assert log.index("done:write") < log.index("start:read") and log.index("done:write") < log.index("start:submit")
+    sock.inbound.put_nowait(None)
+    await asyncio.wait_for(task, 30)

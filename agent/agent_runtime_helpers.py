@@ -33,6 +33,7 @@ from agent.credential_pool import (
 )
 from agent.custom_entry_pool import pool_matches_runtime, snapshot_pool_matches
 from agent.error_classifier import FailoverReason
+from hermes_cli import anon_auth
 from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan_window
 from agent.provider_error_resets import (
     metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
@@ -1907,14 +1908,9 @@ def switch_model(
     compressor). Mirrors ``_try_activate_fallback()`` but also updates ``_primary_runtime`` so
     the change persists across turns. A failed swap/rebuild rolls back to the pre-switch
     snapshot and re-raises (callers catch)."""
-    old_model = agent.model
-    old_provider = agent.provider
-    # ── Reload credential pool for the new provider (issue #52727) ── Without this,
-    # ``recover_with_credential_pool`` sees a ``pool.provider != agent.provider`` mismatch and
-    # short-circuits, leaving the new provider with no rotation/recovery on 401/429 and burning the original
-    # pool's entries. Only reload when the provider actually changed (or the pool was missing) —
-    # re-selecting the same provider must not churn the pool reference. A reload failure is logged +
-    # swallowed: the switch itself must still complete.
+    old_model, old_provider = agent.model, agent.provider
+    was_guest = anon_auth.is_anonymous_agent(agent)
+    # Only reload the credential pool on a provider change or a missing pool (#52727).
     old_norm = (old_provider or "").strip().lower()
     new_norm = (new_provider or "").strip().lower()
     api_mode, base_url, destination_capabilities = _resolve_switch_destination(
@@ -1949,10 +1945,8 @@ def switch_model(
         )
     except Exception as _reasoning_err:
         logger.debug("switch_model: could not re-resolve reasoning_config: %s", _reasoning_err)
-    # Invalidate the cached system prompt so it rebuilds next turn.
     agent._cached_system_prompt = None
-    # Publish the destination capability map only after every runtime setup above has succeeded.
-    # Failed switches must leave the old map intact.
+    # Publish only after setup succeeds so failed switches retain the old capability map.
     agent.runtime_capabilities = destination_capabilities
     # Reset the cross-turn stale-call circuit breaker; otherwise the latched streak keeps
     # short-circuiting the freshly selected healthy provider.
@@ -1960,6 +1954,8 @@ def switch_model(
     _reset_stale_streak(agent)
     agent._primary_runtime = _build_primary_runtime_snapshot(agent, api_mode)
     _finish_switch(agent, new_provider, old_norm, new_norm)
+    if was_guest and (old_model != agent.model or not anon_auth.is_anonymous_agent(agent)):
+        anon_auth.clear_welcome_route()
     agent._reconcile_credits_after_switch()  # Nous credits lines leave with the Nous route
     logger.info("Model switched in-place: %s (%s) -> %s (%s)", old_model, old_provider, new_model, new_provider)
     _persist_switch_billing_route(agent)

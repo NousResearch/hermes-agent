@@ -12,6 +12,9 @@ from agent.auxiliary_call_outcome import is_cancellation
 from agent.error_classifier import (
     POLICY_REFUSAL_REASONS, TRANSIENT_REASONS, ClassifiedError, FailoverReason, classify_api_error,
 )
+from agent.auxiliary_unavailable import WelcomeExhausted
+from agent.nous_rate_guard import active_nous_cooldown
+from hermes_cli.anon_auth import is_anonymous_request, route_is_welcome_host
 
 _R = FailoverReason
 AUTH_ERROR, PAYMENT_ERROR, MODEL_INCOMPATIBLE = "auth error", "payment error", "model incompatible with route"
@@ -33,6 +36,12 @@ _PROVIDER_REFUSALS = TRANSIENT_REASONS | {_R.auth, _R.auth_permanent, _R.billing
                                           _R.provider_policy_blocked}
 
 
+def check_welcome_allowance(client: Any) -> None:
+    """Check the actual destination, including cached, pinned and fallback clients."""
+    if route_is_welcome_host(getattr(client, "base_url", None)) and active_nous_cooldown(anonymous=True):
+        raise WelcomeExhausted("Welcome allowance exhausted")
+
+
 class Failure(NamedTuple):
     """A failed request, its verdict, whether a parameter rung's detector names the rejected field, and the
     client that sent it (whose pool and key a credential verdict is about)."""
@@ -52,6 +61,9 @@ def classify_attempt(error: Exception, provider: Optional[str], client: Any = No
     if is_cancellation(error):  # a cancelled task: no retry, no other provider
         return ClassifiedError(_R.unknown, provider=slug, retryable=False, message=str(error),
                                error_context={"interrupted": True})
+    # An explicit endpoint + key is labelled "custom" even for the actual welcome route.
+    if slug in {"custom", "auto", "api-key", ""} and route_is_welcome_host(url) and is_anonymous_request("nous", key):
+        slug = "nous"
     return classify_api_error(
         error, provider="" if slug == "auto" else slug, model=model if isinstance(model, str) else "",
         base_url=str(url) if isinstance(url, (str, httpx.URL)) and str(url) else str(base_url or ""),

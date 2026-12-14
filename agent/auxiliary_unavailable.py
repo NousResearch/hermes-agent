@@ -26,6 +26,10 @@ class AuxiliaryClientUnavailable(RuntimeError):
     """No auxiliary client could be built for the task (missing credentials / provider)."""
 
 
+class WelcomeExhausted(AuxiliaryClientUnavailable):
+    """Skip this side task without retrying or rotating the welcome credential."""
+
+
 _lock = threading.Lock()
 _last_nous_detail: Optional[str] = None
 _logged_nous_details: set[tuple[str, int]] = set()

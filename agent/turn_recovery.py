@@ -22,6 +22,7 @@ from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
 from agent.native_compaction import is_native_compaction_rejection, native_compaction_enabled
+from agent.nous_rate_guard import record_welcome_exhaustion
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
 from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error
 from agent.error_surface import auth_kind
@@ -694,15 +695,14 @@ def recover_after_classification(
     status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
     api_messages: Any,
 ) -> tuple[bool, bool]:
-    """One-shot recovery chain that runs AFTER ``classify_api_error`` and before the
-    generic retry path. Order is load-bearing (each branch may ``return`` early):
-    welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → Nous paid-entitlement refresh →
-    Codex stale-reasoning strip on 401 ``token_expired`` → credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
-    strip → Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
-    format-recovery strips.
-    Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
+    """Ordered one-shot repairs after classification. Returns (retry_now, recovered_with_pool)."""
     from agent.conversation_loop import _is_nous_inference_route
 
+    # Re-enter the guard before pool rotation or eager fallback can hide the refusal.
+    # Keep this attempt's verdict even if the shared file could not be written.
+    if _retry.welcome_cooldown is None and (cooldown := record_welcome_exhaustion(api_error, classified)):
+        _retry.welcome_cooldown = cooldown
+        return True, False
     # The credit-limited 402 clamp runs before pool rotation, which would bench a credential
     # that still has credit. A ``reasoning.context`` 400 is classified reasoning_mandatory, whose rung
     # would drop the whole reasoning config; omit only the all_turns opt-in, ahead of it.

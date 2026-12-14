@@ -148,8 +148,7 @@ def test_other_org_paid_subscription_or_paid_model_keeps_account_limit(plan, org
 
 
 def test_auxiliary_anonymous_cooldown_does_not_outlive_signing_in(tmp_path, monkeypatch):
-    """An anonymous cooldown marks the provider unhealthy only briefly: a named sign-in
-    mid-cooldown must not inherit the anonymous allowance's wait."""
+    """A named sign-in must not inherit even a brief provider-wide health penalty."""
     import agent.auxiliary_client as aux
     from agent.nous_rate_guard import record_nous_rate_limit
 
@@ -164,7 +163,7 @@ def test_auxiliary_anonymous_cooldown_does_not_outlive_signing_in(tmp_path, monk
     monkeypatch.setattr(aux, "_create_openai_client", lambda **kw: client)
     monkeypatch.setattr(aux, "_aux_probe_active", lambda: True)
     assert aux._try_nous() == (None, None)
-    assert unhealthy and all(ttl <= 60 for ttl in unhealthy)
+    assert not unhealthy
     runtime[:] = [make_jwt(account_tier="free", client_id="hermes-cli"), NAMED]
     assert aux._try_nous()[0] is client
 

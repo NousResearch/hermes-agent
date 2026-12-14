@@ -18,6 +18,7 @@ from contextlib import suppress
 from typing import Any, Callable, Optional
 
 from agent.auxiliary_client import call_llm
+from agent.auxiliary_unavailable import WelcomeExhausted
 from agent.context_compressor import LEGACY_SUMMARY_PREFIX
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from session_rules.turns import flatten_message_text
@@ -697,6 +698,8 @@ def generate_title(
             logger.debug("Rejecting prompt-example echo title: %r", title)
             return None
         return title
+    except WelcomeExhausted:
+        return None  # Keep the derived title without reporting another provider failure.
     except Exception as e:
         # WARNING so it shows in agent.log without debug mode; stack at debug.
         logger.warning("Title generation failed: %s", e)

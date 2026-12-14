@@ -57,6 +57,10 @@ class NousCooldown:
     # The free tier's lifetime allowance is spent (``free_trial_used``): the copy says so, not "wait".
     trial_used: bool = False
 
+    @classmethod
+    def from_state(cls, state: dict[str, Any]) -> NousCooldown:
+        return cls(state["reset_at"], state.get("org_id"), state.get("billing_url"), state.get("trial_used") is True)
+
     def free_plan_fields(self, agent: Any) -> dict:
         if not self.org_id or _request_org(agent) != self.org_id or not _free_model(agent):
             return {}
@@ -133,7 +137,7 @@ def record_nous_rate_limit(
     default_cooldown: float = 300.0,
     anonymous: bool = False,
     free_plan: Optional[dict] = None,
-) -> None:
+) -> NousCooldown:
     """Record that Nous Portal is rate-limited in the shared state file.
 
     Reset time comes from ``error_context["reset_at"]`` (the 429 body's own wait), then headers, then
@@ -151,7 +155,7 @@ def record_nous_rate_limit(
     if reset_at is None:
         reset_at = now + default_cooldown
 
-    state = {"reset_at": reset_at, "recorded_at": now, "reset_seconds": reset_at - now, **(free_plan or {})}
+    state: dict[str, Any] = {"reset_at": reset_at, "recorded_at": now, "reset_seconds": reset_at - now, **(free_plan or {})}
     refusal = error_context.get("welcome_refusal") if isinstance(error_context, dict) else None
     if anonymous and isinstance(refusal, dict) and refusal.get("reason") == "free_trial_used":
         state["trial_used"] = True
@@ -160,6 +164,16 @@ def record_nous_rate_limit(
         logger.info("Nous rate limit recorded: resets in %.0fs (at %.0f)", reset_at - now, reset_at)
     except Exception as exc:
         logger.debug("Failed to write Nous rate limit state: %s", exc)
+    return NousCooldown.from_state(state)
+
+
+def record_welcome_exhaustion(error: Exception, classified: Any) -> NousCooldown | None:
+    """Only the classifier's anonymous verdict establishes exhaustion, never a model name or a bare 429."""
+    context = getattr(classified, "error_context", None)
+    if not is_long_welcome_rate_limit(context):
+        return None
+    headers = getattr(getattr(error, "response", None), "headers", None)
+    return record_nous_rate_limit(headers=headers, error_context=context, anonymous=True)
 
 
 def active_nous_cooldown(*, anonymous: bool = False) -> Optional[NousCooldown]:
@@ -172,8 +186,7 @@ def active_nous_cooldown(*, anonymous: bool = False) -> Optional[NousCooldown]:
             return None
         remaining = state.get("reset_at", 0) - time.time()
         if remaining > 0:
-            return NousCooldown(state["reset_at"], state.get("org_id"), state.get("billing_url"),
-                                state.get("trial_used") is True)
+            return NousCooldown.from_state(state)
         with contextlib.suppress(OSError):
             os.unlink(path)
         return None

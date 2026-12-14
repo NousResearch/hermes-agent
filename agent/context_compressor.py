@@ -28,6 +28,7 @@ from agent.auxiliary_client import (
     call_llm,
     extract_content_or_reasoning,
 )
+from agent.auxiliary_unavailable import WelcomeExhausted
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_prellm import PreLlmSkipMixin
@@ -3599,11 +3600,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             summary = self._ground_historical_task_snapshot(summary, turns_to_summarize)
             summary = self._augment_summary_lean(summary, turns_to_summarize)
             self._validate_summary_user_provenance(summary, has_user_turn)
-            # A detached stale attempt must not publish its late summary onto shared compressor state:
-            # the fallback already advanced _previous_summary and owns the cooldown/error fields. The
-            # candidate itself is discarded downstream by the working-attempt check; bail here so the
-            # attribute writes never land. Entry-generation claims (lock sit-outs) do not count; the
-            # working marker is the ownership boundary for summary state.
+            # A detached attempt must not overwrite the fallback's summary or cooldown.
             from agent.conversation_compression import _raise_if_stale_attempt
 
             _raise_if_stale_attempt(self)
@@ -3786,13 +3783,15 @@ Write only the summary body. Do not include any preamble or prefix."""
         self, e: Exception, turns_to_summarize: list[dict[str, Any]], focus_topic: Optional[str], memory_context: str,
     ) -> Optional[str]:
         """Classify a summary-call failure; retry once on the main model (returning its result) or arm a cooldown (None)."""
-        # A detached stale attempt must not arm a failure cooldown or stamp error state the fallback
-        # attempt owns; unwind as a cancellation so none of the shared-state writes below can land.
+        # A detached attempt must not overwrite the fallback's error state.
         from agent.conversation_compression import _raise_if_stale_attempt
 
         _raise_if_stale_attempt(self)
-        # Clear any prior server-error abort before recording this fresh attempt (cooldown bypasses this).
         self._last_summary_server_failure = False
+        if isinstance(e, WelcomeExhausted):
+            # Preserve the conversation. The welcome guard owns expiry, including early sign-in.
+            self._last_summary_auth_failure = True
+            return None
         # Only a genuine no-provider RuntimeError gets the long cooldown; empty/invalid-response
         # RuntimeErrors are transient and must get the main-model retry below first (#11978, #11914).
         if isinstance(e, RuntimeError) and "no llm provider configured" in str(e).lower():

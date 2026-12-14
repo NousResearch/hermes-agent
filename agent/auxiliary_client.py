@@ -27,6 +27,9 @@ from urllib.parse import urlparse, parse_qs, urlunparse
 from agent.local_prompt_progress import (
     PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
 from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors
+from agent.auxiliary.cache import clients as _client_cache, lock as _client_cache_lock
+from agent.nous_rate_guard import nous_rate_limit_remaining, record_welcome_exhaustion
+from hermes_cli.anon_auth import GUEST_MODEL, is_anonymous_request, route_is_welcome_host
 from agent.error_classifier import (
     FailoverReason,
     UNSUPPORTED_PARAM_MARKERS,
@@ -144,7 +147,7 @@ from agent.auxiliary_health import (
     _custom_health_base_url, _unhealthy_cache_key, fallback_candidate_quarantine_ttl,
 )
 from agent.auxiliary_unavailable import (
-    AuxiliaryClientUnavailable, clear_nous_credential_failure, missing_provider_credentials_message,
+    AuxiliaryClientUnavailable, WelcomeExhausted, clear_nous_credential_failure, missing_provider_credentials_message,
     nous_credential_failure_detail, record_nous_credential_failure)
 from hermes_constants import OPENROUTER_BASE_URL, hermes_home_key
 from utils import base_url_host_matches, base_url_hostname, base_url_origin, base_url_path, env_float, is_truthy_value, normalize_proxy_env_vars
@@ -339,8 +342,9 @@ def _notify_aux_progress() -> None:
     _tick_hook(_aux_progress, "progress")
 
 
-def _notify_aux_dispatch() -> None:
+def _notify_aux_dispatch(client: Any) -> None:
     """Record an actual provider dispatch without claiming response progress."""
+    aux_errors.check_welcome_allowance(client)
     _tick_hook(_aux_dispatch, "dispatch")
 
 
@@ -2311,26 +2315,16 @@ def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
         base_url = str(
             (nous or {}).get("inference_base_url") or _scoped_key_env("NOUS_INFERENCE_BASE_URL") or _NOUS_DEFAULT_BASE_URL
         ).rstrip("/")
-    with contextlib.suppress(Exception):
-        from agent.nous_rate_guard import nous_rate_limit_remaining
-        from hermes_cli.anon_auth import is_anonymous_request
-        anonymous = is_anonymous_request("nous", api_key)
+    anonymous = is_anonymous_request("nous", api_key)
+    # Discovery skips capped guests; selected text routes stop at dispatch, before any retry.
+    if not anonymous or vision or _aux_probe_active():
         remaining = nous_rate_limit_remaining(anonymous=anonymous)
         if remaining is not None and remaining > 0:
-            logger.debug("Auxiliary: skipping Nous Portal (rate-limited, resets in %.0fs)", remaining)
-            # The health marker is provider-wide, so a full-length anonymous cooldown would
-            # outlive signing in mid-cooldown; bound it instead of re-resolving credentials
-            # (auth store lock, pool read) on every auxiliary call for the cooldown's duration.
-            _mark_provider_unhealthy(
-                "nous", ttl=min(remaining, 60.0) if anonymous else remaining,
-                reason="Nous Portal rate-limited", level=logging.INFO)
+            if not anonymous:
+                _mark_provider_unhealthy("nous", ttl=remaining, reason="Nous Portal rate-limited", level=logging.INFO)
             return None, None
     lane = "vision" if vision else "text"
-    # The free tier's host serves exactly one model, for every lane: asking it for the Portal's
-    # recommended aux model is a guaranteed 429 ``model_not_free``. Pin the route's model instead.
-    # Vision rides the same id (the backing model is multimodal; a backing that is not answers
-    # the request with the upstream's own error, which the ladder handles like any other).
-    from hermes_cli.anon_auth import GUEST_MODEL, route_is_welcome_host
+    # The welcome host only serves one model, including for vision; any other gets model_not_free.
     if route_is_welcome_host(base_url):
         logger.debug("Auxiliary/%s: Nous free tier; using %s", lane, GUEST_MODEL)
         return _create_openai_client(api_key=api_key, base_url=base_url), GUEST_MODEL
@@ -2654,9 +2648,12 @@ def _relay_sync_stream(
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
     kwargs = prepare_chat_messages(client, kwargs)
-    # The bypass runs inside the provider callback, AFTER Relay has seen (and possibly
-    # rewritten) the real conversation; applying it to `kwargs` would hand Relay an empty one.
-    create = lambda request: client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))
+
+    def create(request):
+        aux_errors.check_welcome_allowance(client)
+        # Bypass only after Relay has seen (and possibly rewritten) the real conversation.
+        return client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))
+
     route = _relay_auxiliary_metadata(provider=provider, api_mode=api_mode)
     if route is None:
         return create(kwargs)
@@ -5480,8 +5477,6 @@ def auxiliary_max_tokens_param(value: int, *, model: Optional[str] = None) -> di
 # bounding growth to one entry per provider config (avoids fd accumulation in gateways).
 # This bounds cache growth to one entry per unique provider config rather than one per (config ×
 # event-loop), which previously caused unbounded fd accumulation in long-running gateway processes (#10200).
-_client_cache: dict[tuple, tuple] = {}
-_client_cache_lock = threading.Lock()
 _CLIENT_CACHE_MAX_SIZE = 64  # safety belt — evict oldest when exceeded
 
 
@@ -6838,7 +6833,7 @@ def _create_with_progress_once(
     error is surfaced to the normal recovery chains instead.
     """
     kwargs = bypass_chat_sdk_request_transform(kwargs, client)
-    _notify_aux_dispatch()
+    _notify_aux_dispatch(client)
     # Dispatch alone is not forward progress: a 401/retry/fallback dispatch must not
     # reset the compression inactivity fence, or a zero-output attempt runs to the
     # total ceiling instead of idling out (#114938). Progress ticks only for
@@ -6865,7 +6860,7 @@ def _create_with_progress_once(
                      task or "call", exc)
         chunks = _STREAM_REJECTED
     if chunks is _STREAM_REJECTED:
-        _notify_aux_dispatch()
+        _notify_aux_dispatch(client)
         response = client.chat.completions.create(**kwargs)
         _notify_aux_provider_response()
         return response
@@ -7067,7 +7062,7 @@ async def _acreate_with_progress(
     """Async :func:`_create_with_progress`: stream + re-aggregate (ticking the hook per substantive
     chunk) when a progress hook is active or the provider is stream-only; plain create otherwise."""
     kwargs = bypass_chat_sdk_request_transform(kwargs, client)
-    _notify_aux_dispatch()
+    _notify_aux_dispatch(client)
     # Same contract as the sync twin (#114938): dispatch alone is not progress.
     if (not _aux_progress_active() and not force_stream) or _async_client_streams_internally(client):
         response = await client.chat.completions.create(**kwargs)
@@ -7090,7 +7085,7 @@ async def _acreate_with_progress(
                      task or "call", exc)
         chunks = _STREAM_REJECTED
     if chunks is _STREAM_REJECTED:
-        _notify_aux_dispatch()
+        _notify_aux_dispatch(client)
         response = await client.chat.completions.create(**kwargs)
         _notify_aux_provider_response()
         return response
@@ -7296,8 +7291,12 @@ def _classify_failure(exc: Exception, provider: Optional[str], client: Any, mode
                       base_url: Optional[str] = None, main_runtime: Optional[dict[str, Any]] = None) -> aux_errors.Failure:
     if isinstance(exc, _ClassifiedAttempt):
         return exc.failure
+    if isinstance(exc, WelcomeExhausted):
+        raise exc
     provider = _classification_provider(client, provider or "", main_runtime)
     verdict = aux_errors.classify_attempt(exc, provider, client, model, base_url)
+    if record_welcome_exhaustion(exc, verdict):
+        raise WelcomeExhausted("Welcome allowance exhausted") from exc
     failure = aux_errors.Failure(exc, verdict, any(rung[0](exc) for rung in _parameter_rungs(client, 0)), client)
     _note_relay_auxiliary_error(exc, failure)
     return failure

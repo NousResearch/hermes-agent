@@ -4,6 +4,10 @@ Dependency-free so it imports without a cycle."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from agent.nous_rate_guard import NousCooldown
 
 
 @dataclass
@@ -23,6 +27,7 @@ class TurnRetryState:
     # refusal, and one route re-read after a wrong-host refusal (``anon_on_paid_host``).
     welcome_model_switch_attempted: bool = False
     welcome_route_heal_attempted: bool = False
+    welcome_cooldown: NousCooldown | None = None
     # Provider-profile runtime refresh (``refresh_runtime_credentials``): one 401 refresh, and a
     # separate one for a non-auth error the profile reads as a stale credential.
     provider_auth_refresh_attempted: bool = False

@@ -395,3 +395,30 @@ def test_parked_server_revival_overlapping_activation_stays_scoped(named_launch_
     finally:
         _forget("github", bot)
         _forget("github", worker_profile)
+
+
+def test_policy_commit_after_a_rekey_uses_the_live_key_and_scope(named_launch_profile, worker_profile):
+    """reconcile reads the server's key and scope, then commits; an activation re-key landing in between must not make
+    the commit drop a policy-excluded tool from the wrong (bare, process-global) slot and leave it runnable for the
+    launch profile."""
+    from tools.mcp import manager
+    from tools.mcp.handlers import _register_server_tools
+    from tools.mcp.runtime import _commit_view_policy_update
+    from tools.registry import registry
+    from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
+    bot = named_launch_profile
+    srv = _two_tool_server("github")
+    manager._adopt_server("github", srv)
+    srv._registered_tool_names = _register_server_tools("github", srv, srv._config)
+    assert sorted(srv._registered_tool_names) == ["mcp__github__t", "mcp__github__u"]
+    only_t = {**srv._config, "tools": {"include": ["t"]}}
+    try:
+        activate_multi_profile_hosting()  # lands after reconcile captured key="github", scope=None
+        _commit_view_policy_update("github", "github", srv, only_t, None)
+        launch = hermes_constants.hermes_home_key(bot)
+        assert registry.snapshot_registration("mcp__github__u", scope=launch) is None, "excluded tool still runnable"
+        assert registry.snapshot_registration("mcp__github__t", scope=launch) is not None
+        assert srv._registered_tool_names == ["mcp__github__t"]
+    finally:
+        _forget("github", bot)
+        _forget("github", worker_profile)

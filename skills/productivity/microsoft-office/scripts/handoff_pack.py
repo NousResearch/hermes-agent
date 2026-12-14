@@ -28,10 +28,16 @@ facts, plus a Sources slide), and handoff.manifest.json.
 
 build regenerates only the outputs whose inputs changed. An affected output
 edited by hand since the last build is a conflict: exit 2, nothing written
-(``--force`` overwrites). After building, check runs; any disagreement
-between the fact table and an output, a slide presenting a pilot-stage fact
-as production, or a Verified badge on a slide whose fact lacks a case ID
-makes it exit 1 with ``deliverable: false``.
+(``--force`` overwrites). Changed outputs are written to a staging folder
+first; a writer that fails (a missing slide image, say) exits 2 and leaves
+the delivered files and manifest as they were. After building, check runs;
+any disagreement between the fact table and an output, a slide presenting a
+pilot-stage fact as production, or a Verified badge on a slide whose fact
+lacks a case ID makes it exit 1 with ``deliverable: false``.
+
+The deck check finds each template slide by its PowerPoint slide ID (kept
+when slides are reordered), so it does not trust the editable speaker notes
+to say which facts a slide carries.
 """
 from __future__ import annotations
 
@@ -41,7 +47,9 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -50,6 +58,11 @@ EARLY_STAGES = {"pilot", "trial", "prototype", "experiment", "proposed", "prelim
 PRODUCTION_WORDS = re.compile(
     r"\b(in production|production|rolled out|deployed|at scale|company-wide|"
     r"generally available|enterprise-wide)\b", re.IGNORECASE)
+# A production phrase counts as a claim unless its clause negates or defers it:
+# "not in production", "pre-production", "before it is deployed".
+NEGATION = re.compile(r"\b(not|no|never|without|yet to|before|until|pre|ahead of|instead of)\b"
+                      r"|n't\b", re.IGNORECASE)
+CLAUSE_BREAK = re.compile(r"[.;:,()\[\]!?\n—–]")
 BADGE = "handoff-badge"
 OUTPUTS = {"workbook": "facts.xlsx", "brief": "brief.md", "deck": "deck.pptx"}
 MANIFEST = "handoff.manifest.json"
@@ -141,7 +154,11 @@ def output_inputs(pack):
         template = pack.get(name + "_text", "")
         rows = [facts[i] for i in ids]
         srcs = {s: sources[s] for s in sorted(_sources_for(pack, ids))}
-        out[name] = (ids, _digest(template, rows, srcs))
+        extra = {}
+        if name == "workbook":  # its Chart, Sources and About sheets read these too
+            extra = {"chart": chart_fact_ids(pack), "sources": sources,
+                     "version": pack.get("version", "")}
+        out[name] = (ids, _digest(template, rows, srcs, extra))
     return out
 
 
@@ -229,15 +246,21 @@ def shown_fact_ids(spec):
     return list(dict.fromkeys(TOKEN.findall(json.dumps(visible))))
 
 
+def evidence_lines(pack, fid):
+    """The speaker-note lines that carry one fact's case, claim, figure, source and caveat."""
+    f = pack["facts_by_id"][fid]
+    src = pack["sources"][str(f["source"])]
+    lines = [f"- {f.get('case') or 'NO CASE ID'} {fid}: {f.get('claim', '')}: "
+             f"{fact_text(f)}, source [{f['source']}] {src.get('title', '')} {src['url']}"]
+    if f.get("caveat"):
+        lines.append(f"  Do not overstate ({f.get('maturity', 'unstated')}): {f['caveat']}")
+    return lines
+
+
 def evidence_notes(pack, ids, version, shown=()):
     facts, lines = pack["facts_by_id"], [f"Evidence (fact table {version}):"]
     for fid in ids:
-        f = facts[fid]
-        src = pack["sources"][str(f["source"])]
-        lines.append(f"- {f.get('case') or 'NO CASE ID'} {fid}: {f.get('claim', '')}: "
-                     f"{fact_text(f)}, source [{f['source']}] {src.get('title', '')} {src['url']}")
-        if f.get("caveat"):
-            lines.append(f"  Do not overstate ({f.get('maturity', 'unstated')}): {f['caveat']}")
+        lines += evidence_lines(pack, fid)
     missing = [fid for fid in ids if not facts[fid].get("case")]
     lines.append(f"NOT VERIFIED: no case ID for {', '.join(missing)}" if missing
                  else "Verified: every claim has a case ID")
@@ -255,21 +278,38 @@ def _add_badge(slide, prs, cases):
     box.text_frame.paragraphs[0].runs[0].font.size = Pt(16)
 
 
+def _render_spec(value, facts):
+    """Substitute tokens inside the parsed template's strings only."""
+    if isinstance(value, str):
+        return _render(value, facts)
+    if isinstance(value, list):
+        return [_render_spec(v, facts) for v in value]
+    if isinstance(value, dict):
+        return {k: _render_spec(v, facts) for k, v in value.items()}
+    return value
+
+
+def deck_template_slides(spec):
+    """[(template position, fact ids, shown ids)] for slides that carry facts."""
+    return [(n, slide_fact_ids(raw), shown_fact_ids(raw))
+            for n, raw in enumerate(spec["slides"], start=1) if slide_fact_ids(raw)]
+
+
 def write_deck(pack, path):
-    from pptx import Presentation
-    from pptx.util import Inches
-    from pptx_create import build_slide
+    """Write the deck; return the slide map the check uses (template slide -> slide ID)."""
+    from pptx_create import build_slide, new_presentation
     spec, facts = deck_spec(pack), pack["facts_by_id"]
-    prs = Presentation()
-    prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
-    all_ids = []
-    for raw in spec["slides"]:
+    prs = new_presentation(spec)
+    all_ids, slide_map = [], []
+    for n, raw in enumerate(spec["slides"], start=1):
         ids = slide_fact_ids(raw)
-        rendered = json.loads(_render(json.dumps(raw), facts))
+        rendered = _render_spec(raw, facts)
         if ids:
             note = evidence_notes(pack, ids, pack.get("version", ""), shown_fact_ids(raw))
-            rendered["notes"] = (raw.get("notes", "") + "\n\n" + note).strip()
+            rendered["notes"] = (rendered.get("notes", "") + "\n\n" + note).strip()
         slide = build_slide(prs, rendered)
+        if ids:
+            slide_map.append({"template": n, "slide_id": slide.slide_id, "facts": ids})
         if ids and all(facts[i].get("case") for i in ids):
             _add_badge(slide, prs, list(dict.fromkeys(facts[i]["case"] for i in ids)))
         all_ids += ids
@@ -279,6 +319,7 @@ def write_deck(pack, path):
     if bullets:
         build_slide(prs, {"layout": "title_content", "title": "Sources", "bullets": bullets})
     prs.save(path)
+    return {"slides": slide_map}
 
 
 # ── check ────────────────────────────────────────────────────────────────────
@@ -302,88 +343,166 @@ def check_workbook(pack, path):
     return problems + _check_chart(pack, wb)
 
 
+def _ref_values(wb, ref):
+    """Cell values a chart reference such as 'Chart'!$B$2:$B$3 points at."""
+    from openpyxl.utils.cell import range_to_tuple
+    sheet, (c1, r1, c2, r2) = range_to_tuple(ref)
+    if sheet not in wb.sheetnames:
+        return []
+    cells = wb[sheet].iter_rows(min_row=r1, max_row=r2, min_col=c1, max_col=c2, values_only=True)
+    return [v for row in cells for v in row]
+
+
 def _check_chart(pack, wb):
+    """Read the chart's own series references and compare what it plots."""
     ids = chart_fact_ids(pack)
     if not ids:
         return []
-    if "Chart" not in wb.sheetnames or not wb["Chart"]._charts:
-        return ["workbook chart is missing"]
-    plotted = {r[0]: r[1] for r in wb["Chart"].iter_rows(min_row=2, values_only=True) if r[0]}
+    charts = wb["Chart"]._charts if "Chart" in wb.sheetnames else []
+    if len(charts) != 1 or len(charts[0].series) != 1:
+        return ["workbook chart is missing or does not plot exactly one series"]
+    series = charts[0].series[0]
+    cat_ref = series.cat and (series.cat.numRef or series.cat.strRef)
+    cats = _ref_values(wb, cat_ref.f) if cat_ref else []
+    values = _ref_values(wb, series.val.numRef.f) if series.val and series.val.numRef else []
     facts = pack["facts_by_id"]
-    return [f"chart value for {i} is {plotted.get(i)!r}, fact table says {facts[i]['value']!r}"
-            for i in ids if plotted.get(i) != facts[i]["value"]]
+    want = [facts[i]["value"] for i in ids]
+    if cats != ids or len(values) != len(ids):
+        return [f"chart series plots {list(zip(cats, values))} ({cat_ref.f if cat_ref else 'no categories'}), "
+                f"fact table says {list(zip(ids, want))}"]
+    return [f"chart value for {i} is {v!r}, fact table says {w!r}"
+            for i, v, w in zip(ids, values, want) if v != w]
 
 
 def check_brief(pack, path, ids):
+    """Every token occurrence in the template must appear rendered in the brief."""
     with open(path, encoding="utf-8") as fh:
         text = fh.read()
-    problems = [f"brief does not state {fid} as '{fact_text(pack['facts_by_id'][fid])}'"
-                for fid in ids if fact_text(pack["facts_by_id"][fid]) not in text]
+    problems = []
+    for fid in ids:
+        expected = fact_text(pack["facts_by_id"][fid])
+        want = len(re.findall(r"\{\{fact:" + re.escape(fid) + r"\}\}", pack["brief_text"]))
+        have = text.count(expected)
+        if have == 0:
+            problems.append(f"brief does not state {fid} as '{expected}'")
+        elif have < want:
+            problems.append(f"brief states {fid} {have} of {want} times as '{expected}'")
     for sid in _sources_for(pack, ids):
         if pack["sources"][sid]["url"] not in text:
             problems.append(f"brief Sources block lacks [{sid}]")
     return problems
 
 
-def _slide_text(slide):
-    parts = []
+def _slide_paragraphs(slide):
+    """Visible text: text boxes, table cells and chart titles (not the badge)."""
+    out = []
     for shape in slide.shapes:
-        if shape.name != BADGE and shape.has_text_frame:
-            parts.append(shape.text_frame.text)
-    return "\n".join(parts)
+        if shape.name == BADGE:
+            continue
+        if shape.has_text_frame:
+            out += [p.text for p in shape.text_frame.paragraphs]
+        if getattr(shape, "has_table", False):
+            out += [cell.text for row in shape.table.rows for cell in row.cells]
+        if getattr(shape, "has_chart", False) and shape.chart.has_title:
+            out.append(shape.chart.chart_title.text_frame.text)
+    return out
 
 
-def _notes_ids(notes, key):
-    line = next((ln for ln in notes.splitlines() if ln.startswith(key + ": ")), None)
-    if line is None:
-        return None
-    return [i.strip() for i in line[len(key) + 2:].split(",") if i.strip()]
+def _affirms_production(paragraph):
+    for m in PRODUCTION_WORDS.finditer(paragraph):
+        clause = CLAUSE_BREAK.split(paragraph[:m.start()])[-1]
+        if not NEGATION.search(clause):
+            return True
+    return False
 
 
-def _check_fact_on_slide(n, fid, f, notes, text, shown, badge):
-    problems = []
-    if fact_text(f) not in notes or (f.get("caveat") and f["caveat"] not in notes):
-        problems.append(f"slide {n} notes for {fid} disagree with the fact table")
-    if fid in shown and fact_text(f) not in text:
-        problems.append(f"slide {n} does not show {fid} as '{fact_text(f)}'")
-    if f.get("maturity", "").lower() in EARLY_STAGES and PRODUCTION_WORDS.search(text):
-        problems.append(f"slide {n} presents {f.get('maturity')} fact {fid} "
-                        f"({f.get('case') or 'no case ID'}) as production")
-    if badge and not f.get("case"):
-        problems.append(f"slide {n} carries a Verified badge but {fid} has no case ID")
-    return problems
+def promoted_facts(pack, ids, paragraphs):
+    """Early-stage facts an affirmative production phrase speaks for.
+
+    A phrase belongs to the facts printed in its own paragraph; a paragraph
+    printing no fact speaks for the whole slide only when every fact on it is
+    early-stage, so a pilot-versus-production comparison is not flagged.
+    """
+    facts = pack["facts_by_id"]
+    early = {i for i in ids if str(facts[i].get("maturity", "")).lower() in EARLY_STAGES}
+    hit = set()
+    for para in paragraphs:
+        if _affirms_production(para):
+            named = {i for i in ids if fact_text(facts[i]) in para}
+            hit |= (named & early) if named else (early if early == set(ids) else set())
+    return [i for i in ids if i in hit]
 
 
-def _check_slide(pack, n, slide):
-    notes = slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else ""
-    ids = _notes_ids(notes, "facts")
-    if ids is None:
+_NOTE_FIELDS = (("case ID", lambda f, s: f.get("case") or "NOT VERIFIED"),
+                ("claim", lambda f, s: f.get("claim", "")),
+                ("figure", lambda f, s: fact_text(f)),
+                ("source URL", lambda f, s: s["url"]),
+                ("maturity", lambda f, s: f.get("maturity", "") if f.get("caveat") else ""),
+                ("caveat", lambda f, s: f.get("caveat", "")))
+
+
+def _check_notes(pack, n, fid, notes):
+    if all(line in notes for line in evidence_lines(pack, fid)):
         return []
-    shown = _notes_ids(notes, "shown") or []
-    text = _slide_text(slide)
+    f = pack["facts_by_id"][fid]
+    src = pack["sources"][str(f["source"])]
+    lacking = [name for name, get in _NOTE_FIELDS if get(f, src) and get(f, src) not in notes]
+    detail = f"lack the {', '.join(lacking)}" if lacking else "disagree with the fact table"
+    return [f"slide {n} notes for {fid} {detail}"]
+
+
+def _check_slide(pack, n, slide, ids, shown):
+    notes = slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else ""
+    paragraphs = _slide_paragraphs(slide)
+    text, facts = "\n".join(paragraphs), pack["facts_by_id"]
     badge = any(s.name == BADGE for s in slide.shapes)
     problems = []
     for fid in ids:
-        f = pack["facts_by_id"].get(fid)
-        if f is None:
-            problems.append(f"slide {n} notes cite unknown fact {fid}")
-        else:
-            problems += _check_fact_on_slide(n, fid, f, notes, text, shown, badge)
+        f = facts[fid]
+        problems += _check_notes(pack, n, fid, notes)
+        if fid in shown and fact_text(f) not in text:
+            problems.append(f"slide {n} does not show {fid} as '{fact_text(f)}'")
+        if badge and not f.get("case"):
+            problems.append(f"slide {n} carries a Verified badge but {fid} has no case ID")
+    for fid in promoted_facts(pack, ids, paragraphs):
+        f = facts[fid]
+        problems.append(f"slide {n} presents {f.get('maturity')} fact {fid} "
+                        f"({f.get('case') or 'no case ID'}) as production")
     return problems
 
 
-def check_deck(pack, path):
+def check_deck(pack, path, slide_map):
+    """Check each template slide's facts on the slide built for it, wherever it now sits."""
     from pptx import Presentation
+    expected = deck_template_slides(deck_spec(pack))
+    if [(e["template"], e["facts"]) for e in slide_map] != [(t, ids) for t, ids, _ in expected]:
+        return ["deck.pptx was not built from the current deck template; rebuild it"]
+    by_id = {s.slide_id: (n, s) for n, s in enumerate(Presentation(path).slides, start=1)}
     problems = []
-    for n, slide in enumerate(Presentation(path).slides, start=1):
-        problems += _check_slide(pack, n, slide)
+    for (t, ids, shown), entry in zip(expected, slide_map):
+        if entry["slide_id"] not in by_id:
+            problems.append(f"deck has no slide for template slide {t} ({', '.join(ids)})")
+            continue
+        n, slide = by_id[entry["slide_id"]]
+        problems += _check_slide(pack, n, slide, ids, shown)
     return problems
 
 
-def check(pack, out_dir):
+def _read_manifest(out_dir):
+    path = os.path.join(out_dir, MANIFEST)
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def check(pack, out_dir, paths=None, manifest=None):
+    """Compare each output with the fact table. ``paths``/``manifest`` override the
+    delivered files, so a staged build is checked before it replaces them."""
     inputs, problems = output_inputs(pack), []
+    manifest = _read_manifest(out_dir) if manifest is None else manifest
     for name, (ids, _) in inputs.items():
-        path = os.path.join(out_dir, OUTPUTS[name])
+        path = (paths or {}).get(name) or os.path.join(out_dir, OUTPUTS[name])
         if not os.path.exists(path):
             problems.append(f"{OUTPUTS[name]} is missing")
         elif name == "workbook":
@@ -391,7 +510,9 @@ def check(pack, out_dir):
         elif name == "brief":
             problems += check_brief(pack, path, ids)
         else:
-            problems += check_deck(pack, path)
+            slide_map = manifest.get("outputs", {}).get("deck", {}).get("slides")
+            problems += (check_deck(pack, path, slide_map) if slide_map is not None
+                         else ["deck.pptx has no slide map in the build manifest; rebuild it"])
     return problems
 
 
@@ -417,32 +538,46 @@ def _plan(inputs, manifest, out_dir, force):
     return plan
 
 
+def _write_staged(pack, inputs, names, staging):
+    writers = {"workbook": lambda p, ids: write_workbook(pack, p),
+               "brief": lambda p, ids: write_brief(pack, p, ids),
+               "deck": lambda p, ids: write_deck(pack, p)}
+    staged = {}
+    for name in names:
+        path = os.path.join(staging, OUTPUTS[name])
+        extra = writers[name](path, inputs[name][0]) or {}
+        staged[name] = {"path": OUTPUTS[name], "inputs": inputs[name][1], "sha256": _sha(path),
+                        "facts": inputs[name][0], **extra}
+    return staged
+
+
 def build(pack, out_dir, force=False):
     inputs = output_inputs(pack)
-    manifest_path = os.path.join(out_dir, MANIFEST)
-    manifest = {}
-    if os.path.exists(manifest_path):
-        with open(manifest_path, encoding="utf-8") as fh:
-            manifest = json.load(fh)
+    manifest = _read_manifest(out_dir)
     plan = _plan(inputs, manifest, out_dir, force)
     if plan["conflicts"]:
         return {"ok": False, "deliverable": False, "conflicts": plan["conflicts"],
                 "would_rebuild": plan["rebuild"], "unchanged": plan["unchanged"],
                 "written": []}, 2
     os.makedirs(out_dir, exist_ok=True)
-    writers = {"workbook": lambda p, ids: write_workbook(pack, p),
-               "brief": lambda p, ids: write_brief(pack, p, ids),
-               "deck": lambda p, ids: write_deck(pack, p)}
-    outputs = manifest.get("outputs", {})
-    for name in plan["rebuild"]:
-        path = os.path.join(out_dir, OUTPUTS[name])
-        writers[name](path, inputs[name][0])
-        outputs[name] = {"path": OUTPUTS[name], "inputs": inputs[name][1], "sha256": _sha(path),
-                         "facts": inputs[name][0]}
-    problems = check(pack, out_dir)
-    manifest = {"version": pack.get("version", ""), "outputs": outputs, "deliverable": not problems}
-    with open(manifest_path, "w", encoding="utf-8") as fh:
-        json.dump(manifest, fh, indent=2)
+    staging = tempfile.mkdtemp(prefix=".handoff-staging-", dir=out_dir)
+    try:
+        try:
+            staged = _write_staged(pack, inputs, plan["rebuild"], staging)
+        except (OSError, ValueError, KeyError, PackError) as exc:
+            return {"ok": False, "deliverable": False, "error": f"build failed, nothing replaced: {exc}",
+                    "would_rebuild": plan["rebuild"], "written": []}, 2
+        outputs = {**manifest.get("outputs", {}), **staged}
+        manifest = {"version": pack.get("version", ""), "outputs": outputs}
+        problems = check(pack, out_dir, {n: os.path.join(staging, OUTPUTS[n]) for n in staged}, manifest)
+        manifest["deliverable"] = not problems
+        with open(os.path.join(staging, MANIFEST), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
+        for name in [*staged, None]:
+            target = OUTPUTS[name] if name else MANIFEST
+            os.replace(os.path.join(staging, target), os.path.join(out_dir, target))
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     result = {"ok": not problems, "deliverable": not problems, "version": pack.get("version", ""),
               **plan, "problems": problems}
     return result, 0 if not problems else 1

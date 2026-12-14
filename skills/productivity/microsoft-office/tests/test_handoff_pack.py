@@ -35,7 +35,7 @@ PACK: dict[str, Any] = {
 }
 BRIEF = ("# Brief\n\nThe pilot cut handling time by {{fact:handling_time}} at "
          "{{fact:cost}} per ticket. Fleet uptime held at {{fact:uptime}}.\n")
-DECK = {"slides": [
+DECK: dict[str, Any] = {"slides": [
     {"layout": "title_content", "title": "Pilot: handling time {{fact:handling_time}}",
      "bullets": ["One site, six weeks"]},
     {"layout": "title_content", "title": "Fleet uptime {{fact:uptime}}",
@@ -127,6 +127,74 @@ def test_changed_facts_rebuild_only_affected_outputs_and_agree(pack_dir):
     from openpyxl import load_workbook
     rows = {r[0]: r for r in load_workbook(out / "facts.xlsx")["Facts"].iter_rows(values_only=True)}
     assert rows["cost"][3] == 3.8 and rows["cost"][5] == "2026-12-01"
+
+
+def check(d):
+    return run("handoff_pack.py", "check", d / "pack.json", "--out-dir", d / "out")
+
+
+def test_deck_check_follows_slide_identity_not_editable_notes(pack_dir):
+    from pptx import Presentation
+    path = pack_dir / "out" / "deck.pptx"
+    prs = Presentation(str(path))
+    pilot = prs.slides[0]
+    pilot.shapes.title.text += " (not in production)"
+    prs.save(str(path))
+    code, result = check(pack_dir)
+    assert code == 0, result  # a negated production word is not a promotion
+
+    pilot.notes_slide.notes_text_frame.text = ""
+    pilot.shapes.title.text = "Now in production"
+    prs.save(str(path))
+    code, result = check(pack_dir)
+    problems = " | ".join(result["problems"])
+    assert code == 1 and "slide 1 notes for handling_time lack the case ID" in problems
+    assert "slide 1 presents pilot fact handling_time (C-101) as production" in problems
+
+    sld_ids = prs.slides._sldIdLst
+    sld_ids.remove(sld_ids[1])  # delete the uptime slide
+    prs.save(str(path))
+    code, result = check(pack_dir)
+    assert any("no slide for template slide 2 (uptime)" in p for p in result["problems"])
+
+
+def test_chart_series_selection_and_failed_writer_are_caught(pack_dir):
+    from openpyxl import load_workbook
+    out = pack_dir / "out"
+    wb_path = out / "facts.xlsx"
+    wb = load_workbook(wb_path)
+    wb["Chart"]._charts[0].series[0].val.numRef.f = "'Chart'!$B$3:$B$3"
+    wb.save(wb_path)
+    code, result = check(pack_dir)
+    assert code == 1 and any("chart series plots" in p for p in result["problems"]), result
+
+    pack = copy.deepcopy(PACK)
+    pack["chart"] = ["uptime"]
+    write_pack(pack_dir, pack=pack)
+    code, result = build(pack_dir, "--force")
+    assert code == 0 and "workbook" in result["rebuild"], result
+
+    pack["facts"][1]["value"] = 98.7
+    deck = copy.deepcopy(DECK)
+    deck["slides"][1]["images"] = [{"path": str(pack_dir / "missing.png")}]
+    write_pack(pack_dir, pack=pack, deck=deck)
+    before = {p.name: sha(p) for p in out.iterdir()}
+    code, result = build(pack_dir)
+    assert code == 2 and "missing.png" in result["error"]
+    assert {p.name: sha(p) for p in out.iterdir()} == before  # nothing replaced
+    write_pack(pack_dir, pack=pack)
+    code, result = build(pack_dir)
+    assert code == 0 and sorted(result["rebuild"]) == ["brief", "deck", "workbook"], result
+
+
+def test_each_repeated_brief_figure_must_agree(tmp_path):
+    write_pack(tmp_path, brief=BRIEF + "\nRecap: uptime {{fact:uptime}}.\n")
+    assert build(tmp_path)[0] == 0
+    brief = tmp_path / "out" / "brief.md"
+    text = brief.read_text(encoding="utf-8")
+    brief.write_text(text.replace("Recap: uptime 99.2%", "Recap: uptime 98.7%"), encoding="utf-8")
+    code, result = check(tmp_path)
+    assert code == 1 and any("states uptime 1 of 2 times" in p for p in result["problems"]), result
 
 
 def test_unbuilt_or_hand_edited_change_stops_delivery(pack_dir):

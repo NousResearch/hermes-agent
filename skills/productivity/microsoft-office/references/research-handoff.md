@@ -26,8 +26,12 @@ footnote definitions `[^n]: URL — title` work too).
   is still written. Say which format is missing and why. `--require-all`
   exits 3 with nothing written instead.
 - A `[n]` with no Sources entry exits 2 before writing: fix the report.
-- `outputs.<fmt>.verified` is the reopen check: every cited source and inline
-  link is a link target in that file. Report any `missing_link_targets`.
+- Evidence quotes under a source (`render --style evidence`) stay under that
+  source in Word and PDF.
+- `outputs.<fmt>.verified` is the reopen check: every Sources URL and every
+  `[text](url)` target in the raw Markdown is a link target in that file, and
+  each evidence quote is in the Word text. Report any `missing_link_targets`
+  or `missing_quotes`.
 
 ## One fact table, three outputs that agree: `handoff_pack.py`
 
@@ -52,15 +56,25 @@ from the same evidence.
    case ID, claim, value, date, source and the caveat of its own facts, so
    they travel with the slide when slides are reordered. A slide gets a
    "Verified: <case IDs>" badge only when every fact on it has a case ID.
+   The build manifest maps each template slide to its PowerPoint slide ID,
+   so `check` finds the slide wherever it moved and compares it with the
+   fact table, never with what its own notes claim.
 5. **Read the result.** `deliverable: false` means do not deliver. Problems
-   name the output and fact: a slide calling a pilot figure production, a
-   badge without a case ID, or an output that disagrees with the table.
+   name the output and fact: a deleted fact slide, notes missing a case ID,
+   claim, figure, source URL or caveat, a slide calling a pilot figure
+   production ("not in production" and "pre-production" are fine), a badge
+   without a case ID, a chart whose series points at the wrong cells, a
+   repeated figure in the brief that went stale, or an output that disagrees
+   with the table.
 6. **Export the brief** with `report_export.py out/brief.md` for Word/PDF.
 
 ### Changing a figure
 
-Edit `pack.json` (value, date, source) and run `build` again. Only outputs
-whose facts or template changed are rebuilt (`rebuild` vs `unchanged`).
+Edit `pack.json` (value, date, source, `chart` list) and run `build` again.
+Only outputs whose facts, template or (for the workbook) chart selection,
+sources or version changed are rebuilt (`rebuild` vs `unchanged`). They are
+written to a staging folder first: if one fails (a missing slide image),
+`build` exits 2 with `error` and the delivered files are untouched.
 If an affected output was edited by hand since the last build, `build`
 exits 2 with nothing written (`conflicts`): merge the edit into the
 template or table, or rerun with `--force` to discard it. `check` on its own

@@ -196,6 +196,16 @@ def build_slide(prs, spec):
     return slide
 
 
+def new_presentation(spec):
+    """An empty presentation sized by the spec's ``slide_size``."""
+    prs = Presentation()
+    if spec.get("slide_size", "16:9") == "16:9":
+        prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
+    else:
+        prs.slide_width, prs.slide_height = Inches(10), Inches(7.5)
+    return prs
+
+
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -209,12 +219,7 @@ def main(argv=None):
     with open(args.spec, encoding="utf-8") as fh:
         spec = json.load(fh)
 
-    prs = Presentation()
-    if spec.get("slide_size", "16:9") == "16:9":
-        prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
-    else:
-        prs.slide_width, prs.slide_height = Inches(10), Inches(7.5)
-
+    prs = new_presentation(spec)
     for slide_spec in spec.get("slides", []):
         build_slide(prs, slide_spec)
 

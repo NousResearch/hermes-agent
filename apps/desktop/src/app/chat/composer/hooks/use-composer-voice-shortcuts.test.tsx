@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./use-voice-recorder', () => ({
   useVoiceRecorder: () => ({
     dictate: mocks.dictate,
+    hasDictation: () => false,
     voiceActivityState: {
       elapsedSeconds: 0,
       levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },

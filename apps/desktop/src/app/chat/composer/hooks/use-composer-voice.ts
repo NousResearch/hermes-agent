@@ -172,6 +172,7 @@ export function useComposerVoice({
     cancel: discardTake,
     dictate,
     finishDictation,
+    hasDictation,
     stopAndSend,
     voiceActivityState,
     voiceStatus
@@ -585,13 +586,11 @@ export function useComposerVoice({
     []
   )
 
-  const dictatingRef = useRef(false)
-  dictatingRef.current = voiceStatus !== 'idle'
   const finishDictationRef = useRef(finishDictation)
   finishDictationRef.current = finishDictation
 
   const startCall = useCallback(() => {
-    if (!dictatingRef.current) {
+    if (!hasDictation()) {
       keepDraftRef.current = false
       activateConversation()
 
@@ -616,7 +615,7 @@ export function useComposerVoice({
         activateConversation()
       }
     })
-  }, [activateConversation])
+  }, [activateConversation, hasDictation])
 
   const toggleVoiceConversation = useCallback(() => {
     if (voiceConversationActive) {

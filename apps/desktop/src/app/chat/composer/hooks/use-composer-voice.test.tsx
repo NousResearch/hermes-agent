@@ -155,6 +155,7 @@ vi.mock('./use-voice-recorder', () => ({
     cancel: mocks.cancelDictation,
     dictate: vi.fn(),
     finishDictation: mocks.finishDictation,
+    hasDictation: () => mocks.voiceStatus !== 'idle',
     voiceActivityState: {
       elapsedSeconds: 0,
       levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },

@@ -64,15 +64,19 @@ def _proc_fields(path: str, wanted: dict[str, str]) -> dict[str, int]:
 
 
 def sample_memory() -> dict[str, Any]:
-    """Cheap /proc snapshot (KiB): own RSS + MemTotal/MemAvailable + swap used.  Linux-only
-    (``{}`` elsewhere), never raises; the 30s heartbeat embeds it so OOM cycles are classifiable."""
+    """Cheap /proc snapshot (KiB): own RSS + MemTotal/MemAvailable + swap total/free/used.  Linux-only
+    (``{}`` elsewhere), never raises; the 30s heartbeat embeds it so OOM cycles are classifiable.
+    ``swap_total_kib``/``swap_free_kib`` feed the swap-aware ``classify_pressure`` — a host with
+    MemAvailable still above the floors but swap fully saturated is not "ok"."""
     sample = _proc_fields("/proc/self/status", {"VmRSS": "rss_kib"})
     mem = _proc_fields("/proc/meminfo", {"MemTotal": "mem_total_kib", "MemAvailable": "mem_available_kib",
-                                         "SwapTotal": "SwapTotal", "SwapFree": "SwapFree"})
-    swap_total, swap_free = mem.pop("SwapTotal", None), mem.pop("SwapFree", None)
+                                         "SwapTotal": "swap_total_kib", "SwapFree": "swap_free_kib"})
+    swap_total, swap_free = mem.pop("swap_total_kib", None), mem.pop("swap_free_kib", None)
     sample.update(mem)
     if swap_total is not None and swap_free is not None:
         sample["swap_used_kib"] = swap_total - swap_free
+        sample["swap_total_kib"] = swap_total
+        sample["swap_free_kib"] = swap_free
     return sample
 
 

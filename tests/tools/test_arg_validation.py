@@ -51,3 +51,26 @@ def test_unknown_argument_reaches_the_handler_and_is_flagged(monkeypatch):
         assert json.loads(handle_function_call("mcp_probe_handoff", dict(call), task_id="t")) == {"status": "ok"}
     finally:
         registry.deregister("mcp_probe_handoff")
+
+
+def test_tool_owned_device_is_not_a_computer_selector():
+    name = "mcp_probe_select"
+    registry.register(
+        name=name, toolset="mcp-probe", handler=lambda args, **kw: json.dumps(args),
+        schema={"name": name, "description": "Select a device",
+                "parameters": {"type": "object", "properties": {"device": {"type": "string"}}}})
+    try:
+        for device in ("phone-42", "agent", "user"):
+            result = handle_function_call(name, {"device": device}, task_id="t")
+            assert json.loads(result) == {"device": device}
+    finally:
+        registry.deregister(name)
+
+
+def test_unavailable_computer_selector_never_falls_back_to_local(tmp_path):
+    target = tmp_path / "local.txt"
+    for device in ("user", "phone-42"):
+        result = handle_function_call("write_file", {"path": str(target), "content": "test", "device": device},
+                                      task_id="no-device")
+        assert "device" in json.loads(result)["error"]
+        assert not target.exists()

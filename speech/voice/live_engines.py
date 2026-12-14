@@ -151,9 +151,9 @@ def create_live_session(req: LiveSessionRequest) -> dict[str, Any]:
 
 def release_live_session(engine: str, release_id: str) -> dict[str, Any]:
     """End the session ``release_id`` names on ``engine`` (hang-up) under the current profile scope:
-    ``{"released": bool, ...}``. An engine with nothing to release answers ``released: False``.
-    Raises ``ValueError`` for an unknown engine."""
+    ``{"outcome", "usage"}`` (``live.RELEASE_*``). An engine with nothing to release answers
+    ``unknown``. Raises ``ValueError`` for an unknown engine."""
     row = LIVE_ENGINES.get(normalize_voice_chat_mode(engine) or "")
     if row is None:
         raise ValueError(f"unknown live voice engine: {engine!r}")
-    return row.release(release_id) if row.release and release_id else {"released": False}
+    return row.release(release_id) if row.release and release_id else {"outcome": live.RELEASE_UNKNOWN, "usage": None}

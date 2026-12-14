@@ -15,8 +15,8 @@ Division of labour (the Live API has no tools of its own in client mode):
   A Nous account with paid access runs the same API call through the Nous tool gateway
   (``openai-live`` route, ``POST {gateway}/v1/live/sessions`` with the Nous access token, the same
   ``session.*`` data-channel events), billed per second to the user's Nous credits; the gateway's
-  opaque session id comes back as ``release_id`` and ``release_session`` ends that session on the
-  gateway at hang-up, so billing stops exactly. ``voice.gpt_live.auth`` picks among them
+  opaque session id comes back as ``release_id`` and ``release_session`` closes that session on the
+  gateway at hang-up (best effort: the gateway's 5-minute sweep settles a missed close). ``voice.gpt_live.auth`` picks among them
   (``speech.voice.live_auth``): by default the Nous account first when signed in (like the Nous
   speech-to-text and text-to-speech defaults), then the ChatGPT sign-in, then the key when the
   plan refuses or its voice allowance is spent;
@@ -104,16 +104,14 @@ NO_CREDENTIAL_REASON = ("Sign in to a paid Nous account (hermes auth add nous), 
 ACCESS = live_auth.EngineAccess(engine="GPT-Live", account="ChatGPT", vendor="OpenAI",
                                 config_key="voice.gpt_live.auth", sign_in="hermes auth add openai-codex",
                                 nous=True)
-# Gateway session ids this process opened and has not released yet, newest last, each with the
-# profile home that opened it and the gateway base URL. Only these are ever closed, and only under
-# the same profile: the renderer cannot point the release at an arbitrary id or another profile's
-# session. Bounded: a renderer that never hangs up cannot grow it forever.
-_RELEASE_LIMIT = 64
-_releases: OrderedDict[str, tuple[str, str]] = OrderedDict()
-_releases_lock = threading.Lock()
-# Releases being sent right now: a second one for the same id waits for the first's outcome.
-_releasing: set[str] = set()
-# Close attempts per release, and the pauses between them (the gateway's close is idempotent).
+# Gateway sessions this process opened on Nous credits and has not closed yet, newest last: the
+# profile home that opened each and the credential it was opened with. Hang-up closes with that
+# credential, so a Nous account switch mid-call still closes the session the old account owns, and
+# never under another profile. One best-effort close each: a missed close is billed at most until
+# the gateway's 5-minute sweep settles it. Bounded for a renderer that never hangs up.
+_OPEN_LIMIT = 64
+_opened: OrderedDict[str, tuple[str, LiveCredential]] = OrderedDict()
+_opened_lock = threading.Lock()
 
 
 def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
@@ -321,16 +319,16 @@ def _open(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict
 
 
 def _open_and_track(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict[str, Any]:
-    """``_open``; a session on Nous credits is remembered (and its id handed back as
-    ``release_id``) so hang-up can end it on the gateway."""
+    """``_open``; a session on Nous credits is remembered with its credential (and its id handed
+    back as ``release_id``) so hang-up can end it on the gateway."""
     result = _open(cred, sdp_offer, history)
     release_id = str((result.get("session") or {}).get("id") or "")
     if cred.kind != live_auth.KIND_NOUS or not release_id:
         return result
-    with _releases_lock:
-        _releases[release_id] = (str(get_hermes_home()), cred.base_url)
-        while len(_releases) > _RELEASE_LIMIT:
-            dropped, _base = _releases.popitem(last=False)
+    with _opened_lock:
+        _opened[release_id] = (str(get_hermes_home()), cred)
+        while len(_opened) > _OPEN_LIMIT:
+            dropped, _held = _opened.popitem(last=False)
             logger.warning("GPT-Live: forgot Nous session %s unreleased (the gateway's sweep settles it)", dropped)
     return {**result, "release_id": release_id}
 
@@ -364,58 +362,44 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dic
     return {**result, **({"auth_fallback": fallback} if fallback else {})}
 
 
-def _close_on_gateway(base_url: str, release_id: str) -> dict[str, Any]:
-    """One ``POST {base}/live/sessions/{id}/close`` (idempotent on the gateway). ``released``: the
-    gateway confirmed the close; ``retry``: it could not be confirmed (network, 5xx, 429, no token)
-    and the session is still open. The caller (the Desktop's release loop) owns the retries, so a
-    release request answers within one gateway timeout and never outlives the caller's wait."""
-    url = f"{base_url}/live/sessions/{quote(release_id, safe='')}/close"
-    token = managed_tool_gateway.read_nous_access_token()
-    if not token:
-        logger.warning("GPT-Live: no Nous token to close session %s", release_id)
-        return {"released": False, "retry": True}
-    req = urllib.request.Request(url, data=b"{}", method="POST",
-                                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+# What the gateway's close answers: 200 confirmed (with usage), 202 handed off (the gateway keeps
+# closing and settles it itself), anything else (404: unknown id or another account's) unconfirmed.
+RELEASE_CONFIRMED = "confirmed"
+RELEASE_HANDED_OFF = "handed_off"
+RELEASE_UNCONFIRMED = "unconfirmed"
+RELEASE_UNKNOWN = "unknown"
+
+
+def _close_on_gateway(cred: LiveCredential, release_id: str) -> dict[str, Any]:
+    """One ``POST {base}/live/sessions/{id}/close`` with the credential that opened the session."""
+    req = urllib.request.Request(f"{cred.base_url}/live/sessions/{quote(release_id, safe='')}/close",
+                                 data=b"{}", method="POST",
+                                 headers={"Authorization": f"Bearer {cred.bearer}", "Content-Type": "application/json"})
     try:
         with open_credentialed_url(req, timeout=20) as resp:
+            status = resp.status
             raw = resp.read(65536).decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:  # the gateway no longer knows it: already settled
-            return {"released": False, "retry": False}
-        logger.warning("GPT-Live: the Nous gateway refused to close %s (%s)", release_id, exc.code)
-        return {"released": False, "retry": True}
-    except (urllib.error.URLError, OSError) as exc:
-        logger.warning("GPT-Live: the Nous gateway did not close %s (%s)", release_id, exc)
-        return {"released": False, "retry": True}
+    except (urllib.error.URLError, OSError) as exc:  # HTTPError included: 404 is unconfirmed, not settled
+        logger.warning("GPT-Live: the Nous gateway did not confirm closing %s (%s); its sweep settles it",
+                       release_id, getattr(exc, "code", exc))
+        return {"outcome": RELEASE_UNCONFIRMED, "usage": None}
+    if status == 202:
+        return {"outcome": RELEASE_HANDED_OFF, "usage": None}
     try:
         usage = json.loads(raw or "{}").get("usage")
     except (ValueError, AttributeError):
         usage = None
-    return {"released": True, "retry": False, "usage": usage if isinstance(usage, dict) else {}}
+    return {"outcome": RELEASE_CONFIRMED, "usage": usage if isinstance(usage, dict) else None}
 
 
 def release_session(release_id: str) -> dict[str, Any]:
-    """End a Nous-credits session on the gateway so billing stops exactly where the user hung up.
-
-    ``{"released": True, "retry": False, "usage": {...}}`` once the gateway confirmed the close;
-    ``{"released": False, "retry": True}`` while it could not be confirmed (this process keeps the
-    session, so the caller may ask again) or another release of it is in flight; ``{"released":
-    False, "retry": False}`` for an id this process did not open for this profile, one already
-    released, or one the gateway no longer knows."""
+    """End a Nous-credits session on the gateway at hang-up, once, best effort: ``{"outcome",
+    "usage"}`` (``RELEASE_*``). An id this process did not open under this profile, or already
+    released, is ``unknown`` and never reaches the gateway."""
     home = str(get_hermes_home())
-    with _releases_lock:
-        opened = _releases.get(release_id)
+    with _opened_lock:
+        opened = _opened.get(release_id)
         if not opened or opened[0] != home:
-            return {"released": False, "retry": False}
-        if release_id in _releasing:
-            return {"released": False, "retry": True}
-        _releasing.add(release_id)
-    outcome: dict[str, Any] = {"released": False, "retry": True}
-    try:
-        outcome = _close_on_gateway(opened[1], release_id)
-    finally:
-        with _releases_lock:
-            _releasing.discard(release_id)
-            if not outcome["retry"]:
-                _releases.pop(release_id, None)
-    return outcome
+            return {"outcome": RELEASE_UNKNOWN, "usage": None}
+        del _opened[release_id]
+    return _close_on_gateway(opened[1], release_id)

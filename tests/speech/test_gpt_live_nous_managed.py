@@ -29,8 +29,9 @@ _CODEX_BASE = "https://chatgpt.com/backend-api/codex"
 
 
 class _Resp:
-    def __init__(self, payload):
+    def __init__(self, payload, status=200):
         self._raw = json.dumps(payload).encode()
+        self.status = status
 
     def read(self, *_a):
         return self._raw
@@ -107,6 +108,8 @@ def gateway(monkeypatch):
             status = close_answers.pop(0) if close_answers else 200
             if status == 0:
                 raise urllib.error.URLError("gateway unreachable")
+            if status == 202:
+                return _Resp({"session": {"id": "olg_123"}, "usage": None}, status=202)
             if status != 200:
                 raise urllib.error.HTTPError(url, status, "Close failed", {}, io.BytesIO(b'{"error": {"message": "x"}}'))
             return _Resp({"usage": {"seconds": 35, "active_seconds": 35, "paused_seconds": 0}})
@@ -202,16 +205,15 @@ def test_hanging_up_closes_the_session_on_the_gateway_once(creds, gateway, monke
     closes = [r for r in gateway.seen if r["url"].endswith("/close")]
     assert [r["url"] for r in closes] == [f"{GATEWAY}/v1/live/sessions/olg_123/close"]
     assert closes[0]["headers"]["authorization"] == f"Bearer {NOUS_TOKEN}"
-    assert released == {"released": True, "retry": False,
-                        "usage": {"seconds": 35, "active_seconds": 35, "paused_seconds": 0}}
-    assert again == {"released": False, "retry": False}
+    assert released == {"outcome": "confirmed", "usage": {"seconds": 35, "active_seconds": 35, "paused_seconds": 0}}
+    assert again == {"outcome": "unknown", "usage": None}
 
 
 def test_release_never_reaches_the_gateway_for_a_session_it_did_not_open(creds, gateway):
     creds.nous = "paid"
 
-    assert release_live_session("gpt-live", "olg_someone_else") == {"released": False, "retry": False}
-    assert release_live_session("gpt-live", "../../admin") == {"released": False, "retry": False}
+    assert release_live_session("gpt-live", "olg_someone_else") == {"outcome": "unknown", "usage": None}
+    assert release_live_session("gpt-live", "../../admin") == {"outcome": "unknown", "usage": None}
     assert gateway.seen == []
 
 
@@ -222,9 +224,9 @@ def test_another_profile_cannot_release_the_session(creds, gateway, monkeypatch,
     release_id = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))["release_id"]
 
     monkeypatch.setattr(live, "get_hermes_home", lambda: tmp_path / "b")
-    assert release_live_session("gpt-live", release_id) == {"released": False, "retry": False}
+    assert release_live_session("gpt-live", release_id) == {"outcome": "unknown", "usage": None}
     monkeypatch.setattr(live, "get_hermes_home", lambda: tmp_path / "a")
-    assert release_live_session("gpt-live", release_id)["released"] is True
+    assert release_live_session("gpt-live", release_id)["outcome"] == "confirmed"
     assert [r["url"] for r in gateway.seen if r["url"].endswith("/close")] == [
         f"{GATEWAY}/v1/live/sessions/olg_123/close"]
 
@@ -320,52 +322,38 @@ def _open_nous_call(creds, monkeypatch):
     return create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))["release_id"]
 
 
-def test_one_release_request_is_one_close_attempt_and_the_caller_retries(creds, gateway, monkeypatch):
-    """The Desktop owns the retries: a release request makes one gateway attempt, so it answers
-    within one gateway timeout and a caller's retry never races an attempt still running."""
+def test_a_gateway_202_is_a_hand_off_not_a_confirmed_close(creds, gateway, monkeypatch):
+    """202: the gateway has not heard OpenAI confirm the stop yet and settles the session itself.
+    The client stops tracking it and reports no usage, and never calls it confirmed."""
     release_id = _open_nous_call(creds, monkeypatch)
-    gateway.close_answers.append(503)
+    gateway.close_answers.append(202)
 
-    first = release_live_session("gpt-live", release_id)
-    second = release_live_session("gpt-live", release_id)
-
-    assert first == {"released": False, "retry": True}
-    assert second["released"] is True
-    assert len(_closes(gateway)) == 2
-
-
-def test_a_close_the_gateway_never_confirmed_keeps_the_session_for_a_later_retry(creds, gateway, monkeypatch):
-    """Billing stops exactly only at a close the gateway confirmed: until then the backend keeps the
-    session, says the caller should retry, and a later release reaches the gateway again."""
-    release_id = _open_nous_call(creds, monkeypatch)
-    gateway.close_answers.extend([503, 429])
-
-    first = release_live_session("gpt-live", release_id)
-    second = release_live_session("gpt-live", release_id)
-    third = release_live_session("gpt-live", release_id)
-
-    assert first == second == {"released": False, "retry": True}
-    assert third["released"] is True
-    assert release_live_session("gpt-live", release_id) == {"released": False, "retry": False}
-
-
-def test_a_session_the_gateway_no_longer_knows_is_let_go(creds, gateway, monkeypatch):
-    release_id = _open_nous_call(creds, monkeypatch)
-    gateway.close_answers.append(404)
-
-    assert release_live_session("gpt-live", release_id) == {"released": False, "retry": False}
-    assert release_live_session("gpt-live", release_id) == {"released": False, "retry": False}
+    assert release_live_session("gpt-live", release_id) == {"outcome": "handed_off", "usage": None}
+    assert release_live_session("gpt-live", release_id) == {"outcome": "unknown", "usage": None}
     assert len(_closes(gateway)) == 1
 
 
-def test_a_release_already_in_flight_is_not_sent_twice(creds, gateway, monkeypatch):
+@pytest.mark.parametrize("answer", [404, 503, 0])
+def test_one_best_effort_close_a_miss_is_unconfirmed_and_never_retried(creds, gateway, monkeypatch, answer):
+    """One close at hang-up: a 404 (unknown id, or another account's) is unconfirmed, not settled,
+    and neither it nor a 5xx or a network failure is retried (the gateway's sweep settles it)."""
     release_id = _open_nous_call(creds, monkeypatch)
-    nested = []
-    gateway.on_close.append(lambda: nested.append(release_live_session("gpt-live", release_id)) if not nested else None)
+    gateway.close_answers.append(answer)
 
-    assert release_live_session("gpt-live", release_id)["released"] is True
-    assert nested == [{"released": False, "retry": True}]
+    assert release_live_session("gpt-live", release_id) == {"outcome": "unconfirmed", "usage": None}
+    assert release_live_session("gpt-live", release_id) == {"outcome": "unknown", "usage": None}
     assert len(_closes(gateway)) == 1
+
+
+def test_the_close_uses_the_nous_account_that_opened_the_call(creds, gateway, monkeypatch):
+    """Switching Nous accounts mid-call must not close with the new account's token (the gateway
+    answers 404 for another account's session): the close holds the opening account's token."""
+    release_id = _open_nous_call(creds, monkeypatch)
+    monkeypatch.setattr(managed_tool_gateway, "read_nous_access_token", lambda: "other-account-token")
+    monkeypatch.setattr(managed_tool_gateway, "peek_nous_access_token", lambda: "other-account-token")
+
+    assert release_live_session("gpt-live", release_id)["outcome"] == "confirmed"
+    assert _closes(gateway)[0]["headers"]["authorization"] == f"Bearer {NOUS_TOKEN}"
 
 
 def _expired_refreshable_login(monkeypatch, *, paid=True, refresh_token="rt-1"):

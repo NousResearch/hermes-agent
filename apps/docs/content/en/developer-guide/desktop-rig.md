@@ -25,7 +25,10 @@ Playwright suites in `apps/desktop` stay cheaper.
   (`HERMES_DESKTOP_DEV_SERVER`), and because one leg's update checks or chats must not leak into
   the other leg's evidence.
 - **Fake model**: a loopback OpenAI-compatible server every home is configured for; every turn
-  answers `done` and is logged to `<run>/requests.jsonl`. Nothing is billed.
+  answers `done` and is logged to `<run>/requests.jsonl`. Nothing is billed. A message containing
+  `rig:run <command>` gets one `terminal` tool call for that command instead, so the real gateway
+  raises a real approval card (`scenarios/approval_keyboard_a11y.py` answers one with the keyboard
+  only and records what a screen reader would hear).
 
 ## Commands
 

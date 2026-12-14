@@ -1,10 +1,6 @@
 import type { ProfileScope } from '@/hermes'
-import {
-  requestGatewayForAgent,
-  requestGatewayForProfile,
-  retainGatewayForSessionTurn,
-  retainGatewayForSessionTurnNow
-} from '@/store/gateway'
+import { requestGatewayForAgent, requestGatewayForProfile, retainGatewayForSessionTurn } from '@/store/gateway'
+import { retainGatewayForSessionTurnNow } from '@/store/gateway-turn-leases'
 
 import { resetBackgroundPollingGuardAfterRebind } from './session-gone-latch'
 

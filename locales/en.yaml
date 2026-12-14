@@ -480,7 +480,8 @@ gateway:
     cache_tier_pending: "Tier: 5m until the 5-minute cache first expires, then 1h."
     cache_learned: "Learned: {rule}."
     cache_miss_last: "Last cache miss at {at}: {cause} ({confidence})."
-    cache_miss_counts: "Misses: {expected} expected, {surprises} unexpected ({recached} tokens re-cached)."
+    cache_miss_counts: "Misses: {expected} expected, {surprises} unexpected ({written} tokens written, as reported; ~{recached} estimated re-cached)."
+    cache_miss_children: "Subagent misses: {expected} expected, {surprises} unexpected."
     cache_miss_none: "No cache miss yet."
     cache_miss_unreported: "Cache misses: unknown (this provider does not report cache reads)."
     cache_miss_cause:
@@ -493,7 +494,9 @@ gateway:
       effort_changed: "reasoning effort changed"
       thinking_changed: "thinking mode changed"
       expired: "cache had expired"
-      provider: "provider dropped it"
+      upstream_changed: "a different upstream served it"
+      scope_changed: "cache scope changed"
+      unexplained: "no change found on Hermes' side"
     cache_miss_confidence:
       expected: "expected"
       likely: "likely"

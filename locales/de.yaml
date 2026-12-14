@@ -476,7 +476,8 @@ gateway:
     cache_tier_pending: "Stufe: 5m, bis der 5-Minuten-Cache zum ersten Mal abläuft, dann 1h."
     cache_learned: "Gelernt: {rule}."
     cache_miss_last: "Letzter Cache-Fehltreffer um {at}: {cause} ({confidence})."
-    cache_miss_counts: "Fehltreffer: {expected} erwartet, {surprises} unerwartet ({recached} Tokens neu gecacht)."
+    cache_miss_counts: "Fehltreffer: {expected} erwartet, {surprises} unerwartet ({written} Tokens geschrieben laut Anbieter; ~{recached} geschätzt neu gecacht)."
+    cache_miss_children: "Fehltreffer von Subagenten: {expected} erwartet, {surprises} unerwartet."
     cache_miss_none: "Noch kein Cache-Fehltreffer."
     cache_miss_unreported: "Cache-Fehltreffer: unbekannt (dieser Anbieter meldet keine Cache-Lesevorgänge)."
     cache_miss_cause:
@@ -489,7 +490,9 @@ gateway:
       effort_changed: "Denkaufwand geändert"
       thinking_changed: "Denkmodus geändert"
       expired: "Cache war abgelaufen"
-      provider: "vom Anbieter verworfen"
+      upstream_changed: "ein anderer Upstream hat geantwortet"
+      scope_changed: "Cache-Bereich geändert"
+      unexplained: "keine Änderung auf Hermes' Seite gefunden"
     cache_miss_confidence:
       expected: "erwartet"
       likely: "wahrscheinlich"

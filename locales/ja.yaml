@@ -476,7 +476,8 @@ gateway:
     cache_tier_pending: "階層: 5分キャッシュが初めて期限切れになるまで5m、その後1h。"
     cache_learned: "学習済み: {rule}。"
     cache_miss_last: "直近のキャッシュミス（{at}）：{cause}（{confidence}）。"
-    cache_miss_counts: "ミス：想定内 {expected} 回、想定外 {surprises} 回（{recached} トークンを再キャッシュ）。"
+    cache_miss_counts: "ミス：想定内 {expected} 回、想定外 {surprises} 回（報告された書き込み {written} トークン、推定再キャッシュ約 {recached} トークン）。"
+    cache_miss_children: "サブエージェントのミス：想定内 {expected} 回、想定外 {surprises} 回。"
     cache_miss_none: "キャッシュミスはまだありません。"
     cache_miss_unreported: "キャッシュミス：不明（このプロバイダーはキャッシュ読み取りを報告しません）。"
     cache_miss_cause:
@@ -489,7 +490,9 @@ gateway:
       effort_changed: "推論の強度が変更された"
       thinking_changed: "思考モードが変更された"
       expired: "キャッシュの期限切れ"
-      provider: "プロバイダーが破棄"
+      upstream_changed: "別のアップストリームが応答"
+      scope_changed: "キャッシュのスコープが変更された"
+      unexplained: "Hermes 側の変更は見つかりません"
     cache_miss_confidence:
       expected: "想定内"
       likely: "可能性が高い"

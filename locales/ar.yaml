@@ -476,7 +476,8 @@ gateway:
     cache_tier_pending: "المستوى: 5m حتى تنتهي ذاكرة التخزين المؤقت لمدة 5 دقائق أول مرة، ثم 1h."
     cache_learned: "مُتعلَّم: {rule}."
     cache_miss_last: "آخر إخفاق في ذاكرة التخزين المؤقت عند {at}: {cause} ({confidence})."
-    cache_miss_counts: "الإخفاقات: {expected} متوقعة، {surprises} غير متوقعة (أُعيد تخزين {recached} رمزًا)."
+    cache_miss_counts: "الإخفاقات: {expected} متوقعة، {surprises} غير متوقعة ({written} رمزًا مكتوبًا كما أُبلغ؛ ~{recached} أُعيد تخزينها تقديرًا)."
+    cache_miss_children: "إخفاقات الوكلاء الفرعيين: {expected} متوقعة، {surprises} غير متوقعة."
     cache_miss_none: "لا يوجد إخفاق في ذاكرة التخزين المؤقت بعد."
     cache_miss_unreported: "إخفاقات ذاكرة التخزين المؤقت: غير معروفة (هذا المزوّد لا يبلّغ عن قراءات الذاكرة المؤقتة)."
     cache_miss_cause:
@@ -489,7 +490,9 @@ gateway:
       effort_changed: "تغيّر مستوى الاستدلال"
       thinking_changed: "تغيّر وضع التفكير"
       expired: "انتهت صلاحية الذاكرة المؤقتة"
-      provider: "أسقطها المزوّد"
+      upstream_changed: "خدمه مزوّد علوي آخر"
+      scope_changed: "تغيّر نطاق ذاكرة التخزين المؤقت"
+      unexplained: "لم يُعثر على تغيير من جهة Hermes"
     cache_miss_confidence:
       expected: "متوقع"
       likely: "مرجّح"

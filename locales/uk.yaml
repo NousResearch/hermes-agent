@@ -476,7 +476,8 @@ gateway:
     cache_tier_pending: "Рівень: 5m, доки 5-хвилинний кеш уперше не спливе, потім 1h."
     cache_learned: "Вивчено: {rule}."
     cache_miss_last: "Останній промах кешу о {at}: {cause} ({confidence})."
-    cache_miss_counts: "Промахи: очікуваних {expected}, неочікуваних {surprises} (повторно закешовано токенів: {recached})."
+    cache_miss_counts: "Промахи: очікуваних {expected}, неочікуваних {surprises} ({written} токенів записано за даними провайдера; ~{recached} перекешовано, оцінка)."
+    cache_miss_children: "Промахи субагентів: очікуваних {expected}, неочікуваних {surprises}."
     cache_miss_none: "Промахів кешу ще немає."
     cache_miss_unreported: "Промахи кешу: невідомо (цей провайдер не повідомляє про читання кешу)."
     cache_miss_cause:
@@ -489,7 +490,9 @@ gateway:
       effort_changed: "змінилася глибина міркувань"
       thinking_changed: "змінився режим міркувань"
       expired: "кеш сплив"
-      provider: "скинуто провайдером"
+      upstream_changed: "відповів інший вищий сервер"
+      scope_changed: "змінилася область кешу"
+      unexplained: "з боку Hermes змін не знайдено"
     cache_miss_confidence:
       expected: "очікувано"
       likely: "ймовірно"

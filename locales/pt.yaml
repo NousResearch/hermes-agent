@@ -476,7 +476,8 @@ gateway:
     cache_tier_pending: "Nível: 5m até o cache de 5 minutos expirar pela primeira vez, depois 1h."
     cache_learned: "Aprendido: {rule}."
     cache_miss_last: "Última falha de cache às {at}: {cause} ({confidence})."
-    cache_miss_counts: "Falhas: {expected} esperadas, {surprises} inesperadas ({recached} tokens recolocados em cache)."
+    cache_miss_counts: "Falhas: {expected} esperadas, {surprises} inesperadas ({written} tokens gravados, conforme informado; ~{recached} recacheados, estimativa)."
+    cache_miss_children: "Falhas de subagentes: {expected} esperadas, {surprises} inesperadas."
     cache_miss_none: "Ainda sem falhas de cache."
     cache_miss_unreported: "Falhas de cache: desconhecido (este provedor não informa leituras de cache)."
     cache_miss_cause:
@@ -489,7 +490,9 @@ gateway:
       effort_changed: "esforço de raciocínio mudou"
       thinking_changed: "modo de raciocínio mudou"
       expired: "o cache tinha expirado"
-      provider: "descartado pelo provedor"
+      upstream_changed: "outro upstream atendeu"
+      scope_changed: "escopo do cache mudou"
+      unexplained: "nenhuma alteração encontrada do lado do Hermes"
     cache_miss_confidence:
       expected: "esperado"
       likely: "provável"

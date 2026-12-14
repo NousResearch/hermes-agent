@@ -39,6 +39,13 @@ export const ruOverrides = {
     source: 'Источник',
     quoted: 'Цитата из списка источников'
   },
+  reportReader: {
+    outline: 'Структура',
+    evidence: 'Источники в этом разделе',
+    noEvidence: 'Этот раздел не ссылается на источники из списка.',
+    citedIn: 'Цитируется в',
+    goToParagraph: 'К абзацу'
+  },
   githubPrLink: {
     stateMerged: 'Слит',
     stateOpen: 'Открыт',

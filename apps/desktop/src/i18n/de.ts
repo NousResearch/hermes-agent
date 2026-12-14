@@ -49,6 +49,13 @@ export const deOverrides = {
     source: 'Quelle',
     quoted: 'Zitat aus der Quellenliste'
   },
+  reportReader: {
+    outline: 'Gliederung',
+    evidence: 'Hier zitierte Quellen',
+    noEvidence: 'Dieser Abschnitt zitiert keine gelistete Quelle.',
+    citedIn: 'Zitiert in',
+    goToParagraph: 'Zu Absatz'
+  },
   githubPrLink: {
     stateMerged: 'Gemergt',
     stateOpen: 'Offen',

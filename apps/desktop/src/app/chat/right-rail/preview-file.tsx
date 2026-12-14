@@ -63,6 +63,7 @@ import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
 import { ReportExportMenu } from './report-export-menu'
+import { ReportReader } from './report-reader'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
 const TEXT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
@@ -1513,7 +1514,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         />
         <div className="min-h-0 flex-1 overflow-auto">
           {mode === 'rendered' ? (
-            <MarkdownPreview filePath={filePath} text={state.text} />
+            <ReportReader text={state.text}>
+              <MarkdownPreview filePath={filePath} text={state.text} />
+            </ReportReader>
           ) : mode === 'diff' ? (
             <FileDiffPanel
               className="mx-0 mb-0 h-full max-h-none"

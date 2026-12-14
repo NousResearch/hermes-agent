@@ -21,6 +21,13 @@ export const zhHantOverrides = {
     source: '來源',
     quoted: '來源清單中的引文'
   },
+  reportReader: {
+    outline: '大綱',
+    evidence: '此處引用的來源',
+    noEvidence: '此部分未引用清單中的來源。',
+    citedIn: '引用於',
+    goToParagraph: '前往段落'
+  },
   githubPrLink: {
     stateMerged: '已合併',
     stateOpen: '開放',

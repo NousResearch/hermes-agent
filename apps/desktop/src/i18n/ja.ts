@@ -41,6 +41,13 @@ export const jaOverrides = {
     source: '出典',
     quoted: '出典リストの引用'
   },
+  reportReader: {
+    outline: 'アウトライン',
+    evidence: 'このセクションの出典',
+    noEvidence: 'このセクションはリストの出典を引用していません。',
+    citedIn: '引用箇所',
+    goToParagraph: '段落へ移動'
+  },
   githubPrLink: {
     stateMerged: 'マージ済み',
     stateOpen: 'オープン',

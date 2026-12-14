@@ -39,6 +39,7 @@ import { enPluginUpdateAll } from './en_plugin_update_all'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
 import { enReportExport } from './en_report_export'
+import { enReportReader } from './en_report_reader'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
@@ -53,6 +54,7 @@ export const en: Translations = {
   externalOpenFailed: enExternalOpenFailed,
   citationLink: enCitationLink,
   githubPrLink: enGithubPrLink,
+  reportReader: enReportReader,
   linearIssueLink: enLinearIssueLink,
   sharedMetrics: enSharedMetrics,
   sandbox: enSandbox,

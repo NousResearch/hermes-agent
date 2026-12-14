@@ -40,6 +40,13 @@ export const zhOverrides = {
     source: '来源',
     quoted: '来源列表中的引文'
   },
+  reportReader: {
+    outline: '大纲',
+    evidence: '此处引用的来源',
+    noEvidence: '此部分未引用列表中的来源。',
+    citedIn: '引用于',
+    goToParagraph: '转到段落'
+  },
   githubPrLink: {
     stateMerged: '已合并',
     stateOpen: '开放',

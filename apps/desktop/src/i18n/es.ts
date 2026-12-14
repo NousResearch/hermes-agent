@@ -49,6 +49,13 @@ export const esOverrides = {
     source: 'Fuente',
     quoted: 'Cita de la lista de fuentes'
   },
+  reportReader: {
+    outline: 'Esquema',
+    evidence: 'Fuentes citadas aquí',
+    noEvidence: 'Esta sección no cita ninguna fuente de la lista.',
+    citedIn: 'Citada en',
+    goToParagraph: 'Ir al párrafo'
+  },
   githubPrLink: {
     stateMerged: 'Fusionado',
     stateOpen: 'Abierto',

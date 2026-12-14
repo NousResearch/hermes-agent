@@ -895,13 +895,19 @@ def _codex_event_has_content(event: Any) -> bool:
 
 
 def _codex_wire_output_kind(event: Any) -> str | None:
-    """First-output kind of a progress event (``_codex_event_has_content``) that no delivery seam
-    surfaces: a function call (``tool``) or a refusal delta (``refusal``, collected as answer text,
-    never streamed). Text/reasoning/commentary are stamped where they are delivered."""
+    """First-output kind of an event no delivery seam surfaces: a function call starting (``tool``), or
+    a refusal (``refusal``: a non-empty refusal delta, or a done message item carrying a refusal part,
+    collected as answer text and never streamed). Text/reasoning/commentary stamp where delivered."""
     event_type = str(_event_field(event, "type") or "")
-    if "function_call" in event_type or event_type == "response.output_item.added":
+    if event_type == "response.refusal.delta":
+        return "refusal" if _event_field(event, "delta") else None
+    if event_type == "response.output_item.done":
+        parts = _event_field(_event_field(event, "item"), "content") or ()
+        return "refusal" if any(_event_field(p, "type") == "refusal" and _event_field(p, "refusal")
+                                for p in parts if p is not None) else None
+    if ("function_call" in event_type or event_type == "response.output_item.added") and _codex_event_has_content(event):
         return "tool"
-    return "refusal" if event_type == "response.refusal.delta" else None
+    return None
 
 
 def _raise_stream_error(event: Any) -> None:
@@ -1311,7 +1317,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             agent._last_api_first_chunk_at = now
         api_timing_mark(agent, "first_chunk")
         has_progress = _codex_event_has_content(event)
-        if has_progress and (kind := _codex_wire_output_kind(event)):  # text/reasoning stamp at delivery
+        if kind := _codex_wire_output_kind(event):  # text/reasoning/commentary stamp at delivery
             note_first_output(agent, kind)
         first_event = first_progress = False
         if watchdog_state is not None:

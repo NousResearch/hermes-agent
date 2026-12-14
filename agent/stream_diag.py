@@ -218,6 +218,23 @@ def bind_turn_trace(agent: Any) -> Optional[TurnTrace]:
     return trace if trace.owner() is agent else None
 
 
+# Stop/finish reasons meaning "the model declined": Anthropic ``refusal``, OpenAI-style ``content_filter``,
+# Bedrock ``content_filtered`` / ``guardrail_intervened``.
+_REFUSAL_STOPS = frozenset({"refusal", "content_filter", "content_filtered", "guardrail_intervened"})
+
+
+@_best_effort()
+def note_refusal(agent: Any, *, stop_reason: Any = None, response: Any = None) -> None:
+    """Record a refusal as the attempt's first output (kind ``refusal``) when a wire reports one by
+    stop reason, or by a normalized ``response`` whose first choice finished ``content_filter``; text
+    the refusal already streamed keeps its earlier stamp (first stamp wins)."""
+    if stop_reason is None and response is not None:
+        choices = getattr(response, "choices", None) or [None]
+        stop_reason = getattr(choices[0], "finish_reason", None)
+    if stop_reason in _REFUSAL_STOPS:
+        note_first_output(agent, "refusal")
+
+
 async def turn_trace_await(span: str, hop: str, awaitable: Any) -> Any:
     """Await ``awaitable`` as the ``span`` phase (``<span>_ms`` + ``rows`` when it returns a sized
     result), then stamp ``hop``. The result and any exception pass through untouched."""

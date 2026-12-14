@@ -1147,6 +1147,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if api is not None and isinstance(api.get('content'), list):
             return api['content']
         native_imgs = self._runner._consume_pending_native_image_paths(ctx.session_key)
+        from gateway.run_inbound_native_media import consume_native_media, native_media_run_content
+        if media := consume_native_media(self._runner, ctx.session_key or ""):  # audio files / videos
+            return native_media_run_content(self, ctx.message, native_imgs, media)
         if not native_imgs:
             return ctx.message
         try:

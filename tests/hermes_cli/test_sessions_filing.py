@@ -88,15 +88,16 @@ async def test_filing_moves_only_unchanged_chats_and_undo_keeps_later_edits(monk
             assert _row(db, "chat-a") == ("notes a", None, False)
             assert await asyncio.to_thread(run, "apply", draft["id"], "--yes") == 1
             out = capsys.readouterr().out
-            assert "chat-b  skipped: changed since preview" in out
+            assert "chat-b  skipped: changed or used since preview" in out
             assert _row(db, "chat-a") == ("Acme: chat-a", acme, False)
             assert _row(db, "chat-b") == ("renamed in another window", None, False)
             assert _row(db, "chat-c") == ("Acme: chat-c", acme, True)
 
-            await other_client_renames("chat-c", "edited after filing")
+            # The classic `hermes sessions rename` writes the row directly, without the owner's revision.
+            db.sessions.set_title("chat-c", "edited after filing")
             assert await asyncio.to_thread(run, "undo", draft["id"], "--yes") == 0
             out = capsys.readouterr().out
-            assert "chat-a  restored" in out and "chat-c  kept: changed after filing" in out
+            assert "chat-a  restored" in out and "chat-c  kept: changed or used after filing" in out
             assert _row(db, "chat-a") == ("notes a", None, False)
             assert _row(db, "chat-b") == ("renamed in another window", None, False)
             assert _row(db, "chat-c") == ("edited after filing", acme, True)

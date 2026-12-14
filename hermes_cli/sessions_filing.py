@@ -6,7 +6,8 @@ what this profile cannot change, and records each remaining chat's current value
 record is the draft; its id is the digest of the exact diff, so approving an id approves that diff and
 nothing else. ``apply <id>`` sends each change as one ``session.mutate sidebar`` to the gateway (the
 single writer every client goes through) fenced on the revision preview read: a chat someone changed
-since, from any window or client, answers ``revision_conflict`` and is skipped, never overwritten.
+since, from any window or client, answers ``revision_conflict`` and is skipped, never overwritten
+(a direct writer that does not move the revision is caught by comparing the fields first).
 ``undo <id>`` writes the recorded values back fenced on the revision apply produced, so an edit made
 after filing is kept. Apply and undo are idempotent per change (fixed request ids replay the owner's
 receipt), so an interrupted run is finished by running it again.
@@ -180,8 +181,19 @@ def _payload(values: dict) -> dict:
     return out
 
 
-async def _send(client, draft, *, undo: bool) -> None:
-    """One fenced ``sidebar`` mutation per change; each outcome is journaled into the draft."""
+def _current(store, session_id) -> dict:
+    record = store.sessions.get(session_id)
+    return {} if record is None else {
+        "title": record.title, "project_id": record.project_id, "archived": bool(record.archived)}
+
+
+async def _send(client, store, draft, *, undo: bool) -> None:
+    """One fenced ``sidebar`` mutation per change; each outcome is journaled into the draft.
+
+    The owner's revision fence catches every write that went through it (Desktop, TUI, another
+    `hermes` window). A writer that edits the row directly does not move that revision, so the fields
+    this change touches are also compared with what preview (or apply) left there before anything is
+    sent; the fence then covers the moment between that read and the write."""
     from hermes_cli.gateway_client import GatewayRPCError
     from utils.files import atomic_json_write
     path = _drafts_dir() / f"{draft['id']}.json"
@@ -189,12 +201,21 @@ async def _send(client, draft, *, undo: bool) -> None:
         if undo:
             if change.get("status") != "applied":
                 continue
-            values = {k: change["before"][k] for k in change["after"]}
+            values, expected = {k: change["before"][k] for k in change["after"]}, change["filed"]
             revision, request = change["applied_revision"], f"unfile-{draft['id']}-{index}"
         else:
             if change.get("status") in {"applied", "undone", "kept"}:
                 continue
-            values, revision, request = change["after"], change["revision"], f"file-{draft['id']}-{index}"
+            values, expected = change["after"], change["before"]
+            revision, request = change["revision"], f"file-{draft['id']}-{index}"
+        now = _current(store, change["session_id"])
+        # Already at the target: a run cut off after the owner committed, whose receipt the same
+        # request id replays (or someone made the same edit, which the fence answers as a conflict).
+        if (any(now.get(k) != expected[k] for k in change["after"])
+                and any(now.get(k) != values[k] for k in change["after"])):
+            change["status"] = "kept" if undo else "changed"
+            atomic_json_write(path, draft, mode=0o600)
+            continue
         try:
             result = await client.rpc("session.mutate", session_id=change["session_id"], request_id=request,
                                       expected_revision=revision, operation="sidebar", payload=_payload(values))
@@ -213,18 +234,22 @@ async def _send(client, draft, *, undo: bool) -> None:
             change["status"] = "undone" if undo else "applied"
             if not undo:
                 change["applied_revision"] = result["revision"]
+                change["filed"] = _current(store, change["session_id"])
         atomic_json_write(path, draft, mode=0o600)
 
 
 def run(plan_id: str, *, undo: bool) -> dict:
     import asyncio
     from hermes_cli.gateway_client import connect_gateway
+    from hermes_constants import get_hermes_home
+    from persistence_assembly import open_persistence_reader
     draft = load_draft(plan_id)
 
-    async def _run():
+    async def _run(store):
         async with connect_gateway() as client:
-            await _send(client, draft, undo=undo)
-    asyncio.run(_run())
+            await _send(client, store, draft, undo=undo)
+    with open_persistence_reader(get_hermes_home() / "state.db") as store:
+        asyncio.run(_run(store))
     return draft
 
 
@@ -267,9 +292,9 @@ def render_preview(draft) -> str:
 
 #: Per mode: status -> (line, counts as a change not made).
 _OUTCOME = {
-    False: {"applied": ("filed", False), "changed": ("skipped: changed since preview (left as it is now)", True),
+    False: {"applied": ("filed", False), "changed": ("skipped: changed or used since preview (left as it is now)", True),
             "refused": ("refused: {reason}", True)},
-    True: {"undone": ("restored", False), "kept": ("kept: changed after filing (left as it is now)", False),
+    True: {"undone": ("restored", False), "kept": ("kept: changed or used after filing (left as it is now)", False),
            "applied": ("not restored: {undo_error}", True)},
 }
 

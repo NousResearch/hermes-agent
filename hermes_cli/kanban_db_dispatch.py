@@ -1723,10 +1723,6 @@ def _kanban_config() -> dict:
     return section if isinstance(section, dict) else {}
 
 
-def configured_max_in_progress() -> Optional[int]:  # positive int, else None (derived default applies)
-    return _positive_int(_kanban_config().get("max_in_progress"), 0) or None
-
-
 def resolve_dispatch_caps(max_spawn: Optional[int] = None) -> dict:
     """Configured ``dispatch_once`` caps (``None`` = uncapped) for every manual entry point (#143222)."""
     cfg = _kanban_config()  # explicit max_spawn (--max / ?max=) replaces kanban.max_spawn only

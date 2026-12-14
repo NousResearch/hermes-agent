@@ -318,7 +318,10 @@ voice:
     model: eleven_realtime_v1_mini  # eleven_realtime_v1_mini (fastest) | eleven_realtime_v1_max (reasons first)
     voice: brian                # an ElevenLabs Realtime voice name
     instructions: ""
+    language: ""                # conversation language ("fr", "es", ...); blank = stt.language
 ```
+
+ElevenLabs Realtime transcribes, speaks and answers in one language fixed when the call starts, and uses English when none is given. `voice.elevenlabs_live.language` sets it; left blank, the call follows the profile's spoken language, `stt.language` (default `"en"`), so a profile with `stt.language: fr` talks French with no extra setting. With both blank, no language is sent and ElevenLabs uses English. An unsupported code makes the call fail to start with ElevenLabs' reason ("Language '...' is not supported by ..."). The other live engines have no such setting; use their `instructions` to steer the reply language.
 
 `auto` mounts the first engine whose key resolves **for the profile you are talking to**, in the order GPT-Live, Grok Voice, Gemini Live, and falls back to chained when none does. ElevenLabs Realtime is never picked by `auto` (many profiles hold an ElevenLabs key for speech alone); select it explicitly. New installs default to `auto`; an existing config that never picked an engine is pinned to `chained` on upgrade, so nothing starts billing a live voice model unasked. The composer's voice menu lists every engine with the one `auto` would pick, and greys out the ones without a key; Settings → Voice → *Voice Chat Mode* is the same switch. An engine selected explicitly without its key falls back to chained with a notice. A key being present is not proof the vendor accepts it: when `auto`'s engine refuses the session (a rejected key, an account without access, a vendor outage), that call moves on to the next engine with a key, then to chained, and one notice says which engine it used and why. An engine you chose explicitly is never swapped: its failure is reported with the vendor's reason.
 

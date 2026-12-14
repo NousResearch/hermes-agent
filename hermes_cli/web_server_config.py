@@ -202,6 +202,10 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         "type": "string",
         "description": "Extra persona instructions appended for ElevenLabs Realtime",
     },
+    "voice.elevenlabs_live.language": {
+        "type": "string",
+        "description": "ElevenLabs Realtime conversation language code (blank = stt.language)",
+    },
     "voice.gemini_live.turn_detection": _select(
         "Gemini Live end-of-speech turn detection sensitivity",
         "patient", "balanced", "snappy",

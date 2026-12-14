@@ -721,11 +721,11 @@ def mcp_reload_outcome() -> tuple[list[str], list[str]]:
     return sorted(registered - failed), sorted(failed)
 
 
-def mcp_reload_unconnected_note(ready: list[str], failed: list[str]) -> str:
+def mcp_reload_unconnected_note(any_ready: bool, failed: list[str]) -> str:
     """The line a finished reload adds for configured servers that did not connect: they are named
     beside what did reload, and only when none connected does it say so."""
     line = t("gateway.reload_mcp.not_connected", names=", ".join(failed))
-    return line if ready else f"{t('gateway.reload_mcp.none_connected')}\n{line}"
+    return line if any_ready else f"{t('gateway.reload_mcp.none_connected')}\n{line}"
 
 
 def mcp_servers_awaiting_connect() -> list[str]:

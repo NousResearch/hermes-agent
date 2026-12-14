@@ -18,7 +18,7 @@ import os
 import time
 from agent.i18n import t
 from agent.session_activity import format_iteration_progress
-from approval.slash_confirm import approval_input_words  # also imported from here by catalog plugins
+from approval.slash_confirm import approval_input_words  # catalog plugins import it from here (scripts/ci/catalog_core_imports)
 from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType

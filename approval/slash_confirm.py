@@ -133,6 +133,10 @@ Choice = Literal["once", "always", "cancel"]
 _CHOICES: tuple[Choice, ...] = ("once", "always", "cancel")
 
 
+def _answer(raw: Any) -> str:
+    return raw.strip().lower() if isinstance(raw, str) else ""
+
+
 def _word_choice(answer: str) -> Optional[Choice]:
     return next((c for c in _CHOICES if answer in approval_input_words(f"confirm_{c}")), None)
 
@@ -141,10 +145,10 @@ def typed_choice(raw: Any, allowed: Optional[Sequence[str]] = None) -> Optional[
     """The choice a typed answer names: a word of ``approval.inputs.confirm_<choice>``. With *allowed*
     (a numbered modal's choice ids, in row order), also a row number or an id itself, and only an allowed
     choice; a bare chat reply has no rows, so a digit there answers nothing."""
-    answer = raw.strip().lower() if isinstance(raw, str) else ""
+    answer = _answer(raw)
     if allowed is None:
         return _word_choice(answer)
-    if answer.isdigit() and 0 < int(answer) <= len(allowed):
+    if answer.isdecimal() and 0 < int(answer) <= len(allowed):
         return allowed[int(answer) - 1]
     choice = _word_choice(answer)
     if choice in allowed:
@@ -165,7 +169,7 @@ def persist_opt_out(key: str) -> bool:
     try:
         if save_config_value(f"approvals.{key}", False):
             return True
-        logger.warning("Could not persist approvals.%s=false; config.yaml is not writable", key)
+        logger.warning("approvals.%s=false was not saved (config.yaml unwritable or ignored); the prompt stays on", key)
     except Exception as exc:
         logger.warning("Failed to persist approvals.%s=false: %s", key, exc, exc_info=True)
     return False
@@ -186,8 +190,7 @@ def mcp_reload_choice(params: dict) -> Optional[Choice]:
         return "always"
     if params.get("confirm") is True:
         return "once"
-    answer = params.get("answer")
-    answer = answer.strip().lower() if isinstance(answer, str) else ""
+    answer = _answer(params.get("answer"))
     return "once" if answer == "now" else _word_choice(answer)
 
 
@@ -212,8 +215,13 @@ def mcp_reload_refusal(choice: Optional[Choice]) -> Optional[dict]:
     return {"status": "confirm_required", "message": MCP_RELOAD_CONFIRM_MESSAGE}
 
 
-def mcp_reload_opt_out(choice: Optional[Choice]) -> bool:
+def mcp_reload_opt_out(choice: Optional[Choice]) -> tuple[bool, str]:
     """Once a reload consented to with ``always`` has run (whether or not a server then connected):
-    persist ``approvals.mcp_reload_confirm: false`` in the active profile (caller-bound scope). True when
-    the opt-out landed."""
-    return choice == "always" and persist_opt_out(MCP_RELOAD_GATE)
+    persist ``approvals.mcp_reload_confirm: false`` in the active profile (caller-bound scope).
+    ``(saved, note)``: *note* is the reply line for an ``always`` that did not save (the prompt stays on),
+    else ``""``."""
+    if choice != "always":
+        return False, ""
+    if persist_opt_out(MCP_RELOAD_GATE):
+        return True, ""
+    return False, t("gateway.reload_mcp.always_save_failed")

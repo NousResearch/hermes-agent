@@ -448,10 +448,10 @@ async def reload_mcp(connection, ref, params):
     # no ``opted_out`` for the client to render, so it says the prompt is now off itself.
     def settle():
         from agent.i18n import t  # health: allow PLC0415 -- i18n catalogs load on first use
-        opted = mcp_reload_opt_out(consent)
-        return (opted, f'\n{t("gateway.reload_mcp.always_followup")}' if opted else '',
-                f'\n{discovery.mcp_reload_unconnected_note(ready, failed)}' if failed else '')
-    opted_out, followup, unavailable = await asyncio.to_thread(_in_profile_scope, home, settle)
+        opted, unsaved = mcp_reload_opt_out(consent)
+        notes = [discovery.mcp_reload_unconnected_note(bool(ready), failed)] if failed else []
+        return opted, t('gateway.reload_mcp.always_followup') if opted else unsaved, [*notes, *([unsaved] if unsaved else [])]
+    opted_out, prompt_note, notes = await asyncio.to_thread(_in_profile_scope, home, settle)
     # ``added`` is what reconcile attempted: only those now registered (live or lazy) changed anything.
     result = {**result, 'added': [name for name in result.get('added', []) if name not in failed]}
     from gateway.session_authorities import served_profile_name
@@ -466,14 +466,14 @@ async def reload_mcp(connection, ref, params):
     if (failed and session != 'applied' and not (result.get('removed') or result['added'])
             and params.get('rev') != held_rev):
         raise AuthorityRefusal('mcp_servers_unavailable', field='mcp_servers',
-                               detail=f'did not connect: {", ".join(failed)}{followup}')
+                               detail='\n'.join([f'did not connect: {", ".join(failed)}', *([prompt_note] if prompt_note else [])]))
     changed = ', '.join(f'{k}: {", ".join(v)}' for k, v in result.items() if v) or 'no server changes'
     note = {'applied': '; this chat\'s tools changed for its next turn',
             'busy': '; this chat is busy: its new tools apply once the turn finishes and reload runs again '
                     'or the chat is reopened'}.get(session or '', '')
     selected = {'session_servers': await asyncio.to_thread(_session_servers, connection.authority, ref.session_id,
                                                            ready)} if session else {}
-    return {'status': 'reloaded', 'message': f'MCP servers reconciled ({changed}){note}{unavailable}',
+    return {'status': 'reloaded', 'message': '\n'.join([f'MCP servers reconciled ({changed}){note}', *notes]),
             **({'opted_out': True} if opted_out else {}), **({'loaded_rev': held_rev} if held_rev else {}),
             **({'session': session} if session else {}), **({'unavailable': failed} if failed else {}), **selected}
 

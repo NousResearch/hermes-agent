@@ -86,16 +86,12 @@ function reloadMcp(arg: string, ctx: SlashRunCtx): void {
 
         if (r.status === 'reloaded') {
           // The owner's message carries what did not apply (a busy chat keeps its tools, servers that
-          // did not connect); a saved opt-out is noted beside it, never instead of it.
+          // did not connect, an opt-out that did not save); the reload itself is always confirmed after it.
           if (r.message) {
             ctx.transcript.sys(r.message)
           }
 
-          if (r.opted_out || !r.message) {
-            ctx.transcript.sys(
-              t(r.opted_out ? 'slashCmd.ops.reloadMcp.reloadedAlways' : 'slashCmd.ops.reloadMcp.reloaded')
-            )
-          }
+          ctx.transcript.sys(t(r.opted_out ? 'slashCmd.ops.reloadMcp.reloadedAlways' : 'slashCmd.ops.reloadMcp.reloaded'))
 
           return
         }

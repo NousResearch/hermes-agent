@@ -7,16 +7,16 @@ import { $freeTierStatus, refreshFreeTierStatus, setFreeTierRoute } from '@/stor
 import { $setupReadyTick } from '@/store/live-sync'
 import { $desktopOnboarding, isLocalRuntimeUnavailable, settleLocalRuntimeNotice } from '@/store/onboarding'
 import { $currentModel } from '@/store/session'
-import {
-  hasMessagingGatewayPlatform,
-  setMessagingGatewayPlatformsEnabled
-} from '@/store/sidebar-messaging'
+import { hasMessagingGatewayPlatform, setMessagingGatewayPlatformsEnabled } from '@/store/sidebar-messaging'
 import type { StatusResponse } from '@/types/hermes'
 
 // Statusbar health is ambient chrome, not live data — nothing the user acts on
 // within seconds. 60s + an actively-viewed check keeps traffic low; focus and
-// visibility listeners refresh immediately on return.
+// visibility listeners refresh on return unless the last read is still fresh.
 const REFRESH_MS = 60_000
+// A return (focus + visibilitychange fire together; alt-tab bursts repeat them)
+// within this long of a successful read reuses it instead of re-reading.
+const RETURN_FRESH_MS = 20_000
 
 // Re-check delays while the local model server stays down. Each check of an enabled server asks the
 // backend to boot it and waits up to ~8 s; a server that cannot boot (no staged model, crashing
@@ -49,6 +49,8 @@ export function useStatusSnapshot(
     // Consecutive "local model server down" verdicts, and when the next re-check is due.
     let localDownStreak = 0
     let localRecheckAt = 0
+    let statusReadAt = -Infinity
+    let statusReading = false
 
     const resetLocalBackoff = () => {
       localDownStreak = 0
@@ -158,6 +160,8 @@ export function useStatusSnapshot(
         return
       }
 
+      statusReading = true
+
       try {
         // Wait for every leg before scheduling the next refresh. setInterval
         // allowed a slow runtime check to overlap with later polls, which
@@ -176,6 +180,7 @@ export function useStatusSnapshot(
         // signed-out body, which omits most of the snapshot: keep the last one.
         if (statusResult.status === 'fulfilled' && !isSignedOutStatus(statusResult.value)) {
           const next = statusResult.value
+          statusReadAt = Date.now()
           // Preserve reference identity on a no-op: the 60s tick re-reads a
           // usually-unchanged snapshot, and a fresh object for the same content
           // re-renders every consumer for nothing.
@@ -183,18 +188,35 @@ export function useStatusSnapshot(
           setMessagingGatewayPlatformsEnabled(hasMessagingGatewayPlatform(next.gateway_platforms))
         }
       } finally {
+        statusReading = false
         scheduleRefresh()
       }
     }
 
     const onReturn = () => {
-      if (isViewed() && !cancelled) {
-        if (timer !== undefined) {
-          window.clearTimeout(timer)
+      if (!isViewed() || cancelled) {
+        return
+      }
+
+      // A read in flight already answers this return.
+      if (statusReading) {
+        return
+      }
+
+      if (Date.now() - statusReadAt < RETURN_FRESH_MS) {
+        // Fresh status: only a still-missing readiness verdict is worth a round.
+        if (readinessDue()) {
+          void refreshReadiness()
         }
 
-        void refresh({ readiness: true })
+        return
       }
+
+      if (timer !== undefined) {
+        window.clearTimeout(timer)
+      }
+
+      void refresh({ readiness: true })
     }
 
     // `setup.ready` (routed by the gateway-event lifecycle handler for the

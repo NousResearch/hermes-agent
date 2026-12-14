@@ -91,6 +91,43 @@ describe('useStatusSnapshot', () => {
     expect(requestGateway).toHaveBeenCalledTimes(3)
   })
 
+  it('collapses a burst of focus/visibility returns onto the last fresh refresh', async () => {
+    const requestGateway = vi.fn(
+      async (method: string) =>
+        (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true }) as never
+    ) as unknown as GatewayRequester
+
+    renderHook(() => useStatusSnapshot('open', requestGateway))
+    await flushAsync()
+    expect(getStatus).toHaveBeenCalledOnce()
+    expect(requestGateway).toHaveBeenCalledTimes(3)
+
+    const altTab = async () => {
+      // One return fires both events.
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('focus'))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000)
+      })
+    }
+
+    // Five alt-tabs inside the freshness window reuse the snapshot just read.
+    for (let i = 0; i < 5; i += 1) {
+      await altTab()
+    }
+
+    expect(getStatus).toHaveBeenCalledOnce()
+    expect(requestGateway).toHaveBeenCalledTimes(3)
+
+    // Once it has aged, a return refreshes status + readiness exactly once.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    await altTab()
+    expect(getStatus).toHaveBeenCalledTimes(2)
+    expect(requestGateway).toHaveBeenCalledTimes(6)
+  })
+
   it('keeps the last authoritative readiness through a transient RPC failure', async () => {
     let refresh = 0
 

@@ -42,6 +42,7 @@ import { $hudMode } from '@/store/hud'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { useReplyPaused } from '@/store/paused-replies'
 import { sessionBlockingPrompt } from '@/store/prompts'
+import { replyTargetFor } from '@/store/reply-target'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { useForcedTextDirection } from '@/store/text-direction'
@@ -108,6 +109,7 @@ import { PortalComposerHost } from './portal/portal-composer-host'
 import { PreparedImageRecovery } from './prepared-image-recovery'
 import { PromptSuggestionHint } from './prompt-suggestion-hint'
 import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
+import { ComposerReplyBar } from './reply-bar'
 import { RestoredDraftNotice } from './restored-draft-notice'
 import {
   beginComposerComposition,
@@ -409,9 +411,11 @@ function canEscapeHaltTurn(
   sessionLoading: boolean,
   awaitingInput: boolean,
   busy: boolean,
-  voiceStatus: 'idle' | 'recording' | 'transcribing'
+  voiceStatus: 'idle' | 'recording' | 'transcribing',
+  pendingReply: boolean
 ): boolean {
-  return !sessionLoading && escapeHaltsTurn(awaitingInput, busy, voiceStatus)
+  // A pending quote owns Esc: the reply bar's own layer cancels it (HADESK-838).
+  return !sessionLoading && !pendingReply && escapeHaltsTurn(awaitingInput, busy, voiceStatus)
 }
 
 function activeSwitchBusy(busy: boolean, sessionLoading: boolean): boolean {
@@ -495,6 +499,8 @@ export function ChatBar({
   const awaitingInput = useStore(scope.$awaitingInput)
   const blockingPrompt = useStore(useMemo(() => sessionBlockingPrompt(sessionId ?? null), [sessionId]))
   const activeQueueSessionKey = useComposerQueueScopeKey(queueSessionKey, sessionId, freshDraftKey)
+  // Same durable key the transcript's message actions file a pending reply under.
+  const replySessionKey = scope.sessionKey
   const guidedChat = useSetupChatView()
   const statusDrawer = useStatusDrawer(activeQueueSessionKey, { compact: compactSheet.enabled, setupChat: guidedChat })
   const { codingDrawerId, collapsed: statusDrawerCollapsed, statusDrawerId, toggle: toggleStatusDrawer } = statusDrawer
@@ -1392,7 +1398,7 @@ export function ChatBar({
       // Otherwise Esc interrupts the running turn (Stop-button parity) — unless
       // the turn is parked waiting on the user, where Esc must not discard the
       // pending prompt. An explicit halt, so it parks the queue too.
-      if (canEscapeHaltTurn(sessionLoading, awaitingInput, busy, voiceStatus)) {
+      if (canEscapeHaltTurn(sessionLoading, awaitingInput, busy, voiceStatus, Boolean(replyTargetFor(replySessionKey)))) {
         event.preventDefault()
         triggerHaptic('cancel')
         void Promise.resolve(haltRun())
@@ -1678,6 +1684,7 @@ export function ChatBar({
               sessionId={statusSessionId}
             />
           </SessionStatusDrawer>
+          <ComposerReplyBar sessionKey={replySessionKey} />
           <ComposerPrimitive.Root
             className={cn(
               'group/composer relative w-full overflow-visible rounded-2xl',

@@ -731,7 +731,8 @@ def _sync_agent_daybreak(agent) -> None:
                           and (_load_cfg().get("agent") or {}).get("daybreak") is True)
 
 
-def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images: list[str]):
+def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images: list[str],
+                        display_metadata: dict | None = None):
     """Bind scopes, sync the agent, snapshot history, build the run message; returns
     ``(prompt, run_message, cols, streamer)`` or None when @-expansion was refused.
     Scopes fill field by field so a failure midway still leaves every bound token for the
@@ -807,6 +808,8 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     if take_speech_interrupted():
         run_message = _prepend_note(run_message, SPEECH_INTERRUPTED_NOTE)
     run_message = _prepend_note(run_message, _pending_reaction_notes(session))
+    from agent.reply_quote import REPLY_METADATA_KEY, reply_context_note
+    run_message = _prepend_note(run_message, reply_context_note((display_metadata or {}).get(REPLY_METADATA_KEY)))
     # auxiliary.voice_chat route + the spoken-reply note (agent/voice_turn_route.py); a live-voice
     # delegation takes only the voice reasoning (it keeps the session's model and its own note)
     agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))
@@ -1278,7 +1281,7 @@ def _run_prompt_submit(
             notification_category=(display_metadata or {}).get("notification_category"))
         goal_followup = None
         try:
-            prepared = _prepare_turn_input(sid, session, st, text, images)
+            prepared = _prepare_turn_input(sid, session, st, text, images, display_metadata)
             if prepared is None:
                 if st.terminal_callback is not None and not st.receipt_attempted:
                     st.receipt_attempted = True

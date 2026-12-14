@@ -72,6 +72,11 @@ export const arAssistant = {
       moreActions: 'إجراءات إضافية',
       branchNewChat: 'تفريع إلى محادثة جديدة',
       react: 'تفاعل',
+      reply: 'رد',
+      replyingTo: author => `الرد على ${author}`,
+      replyTargetUser: 'أنت',
+      replyTargetAgent: 'Hermes',
+      cancelReply: 'إلغاء الرد',
       dismissError: 'تجاهل الخطأ',
       errorLayers: {
         auth: 'خطأ في المصادقة',

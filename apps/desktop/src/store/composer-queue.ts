@@ -9,6 +9,7 @@ import {
   revokeDiscardedAttachmentPreviews
 } from './composer'
 import { connectionWire } from './connection-wire'
+import type { ReplyTarget } from './reply-target'
 import { $connection } from './session'
 import { knownOwnerForSession } from './session-states'
 
@@ -69,6 +70,8 @@ export interface QueuedPromptEntry {
    *  whose ack was lost resends that exact batch, so an entry queued after it never changes it. */
   drainBatch?: string[]
   interruptTurn?: boolean
+  /** The message this queued prompt replies to; sent as `reply_to` when it drains. */
+  replyTo?: ReplyTarget
   attachments: ComposerAttachment[]
   queuedAt: number
 }
@@ -85,6 +88,8 @@ export interface EnqueueQueuedPromptPayload {
   attachments: ComposerAttachment[]
   displayText?: string
   displayKind?: 'hidden'
+  /** Quote-reply target captured when the draft was queued (HADESK-838). */
+  replyTo?: ReplyTarget
   /** Fenced `@terminal` transport. Runtime-only; never written to localStorage. */
   frozenTransport?: string
 }
@@ -180,11 +185,20 @@ const toPersistedEntry = (entry: QueuedPromptEntry): QueuedPromptEntry => {
 
 /** Whether a queued entry can ride a mid-turn redirect: text-only, non-empty,
  *  not a slash command — the same gate `steerDraft` applies to the live draft
- *  (attachments can't ride a redirect; slash commands execute, not steer). */
-export const isSteerableEntry = (entry: Pick<QueuedPromptEntry, 'attachments' | 'text' | 'serverStatus'>): boolean => {
+ *  (attachments can't ride a redirect; slash commands execute, not steer).
+ *  A quote reply can't either: the steer wire has no reply target. */
+export const isSteerableEntry = (
+  entry: Pick<QueuedPromptEntry, 'attachments' | 'replyTo' | 'text' | 'serverStatus'>
+): boolean => {
   const text = entry.text.trim()
 
-  return !entry.serverStatus && Boolean(text) && entry.attachments.length === 0 && !SLASH_COMMAND_RE.test(text)
+  return (
+    !entry.serverStatus &&
+    Boolean(text) &&
+    entry.attachments.length === 0 &&
+    !entry.replyTo &&
+    !SLASH_COMMAND_RE.test(text)
+  )
 }
 
 /** One queue pop: the entries it sends as ONE message, head first. */
@@ -197,9 +211,11 @@ export interface QueuedDrainBatch {
   transportText: string
 }
 
-// A command executes and a hidden note is a setup line: each is a turn of its own, never joined.
+// A command executes, a hidden note is a setup line and a quote reply carries one target:
+// each is a turn of its own, never joined into a batch.
 const drainsAlone = (entry: QueuedPromptEntry) =>
-  Boolean(entry.interruptTurn || entry.displayKind) || [entry.text, entry.displayText ?? ''].some(text => SLASH_COMMAND_RE.test(text.trimStart()))
+  Boolean(entry.interruptTurn || entry.displayKind || entry.replyTo) ||
+  [entry.text, entry.displayText ?? ''].some(text => SLASH_COMMAND_RE.test(text.trimStart()))
 
 // 53-bit string hash: names a batch by its members, so a retry of the same batch keeps its id.
 const hashIds = (ids: string[]) => {
@@ -514,6 +530,7 @@ export const enqueueQueuedPrompt = (
     text: payload.text,
     ...(payload.displayText ? { displayText: payload.displayText } : {}),
     ...(payload.displayKind ? { displayKind: payload.displayKind } : {}),
+    ...(payload.replyTo ? { replyTo: payload.replyTo } : {}),
     attachments: cloneAttachments(payload.attachments),
     queuedAt: Date.now()
   }

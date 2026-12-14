@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- HADESK-838: quote-reply wiring in the existing canonical turn path; the module's package split is tracked separately
 """Agent-turn execution for GatewayRunner: _handle_message_with_agent, _run_agent*, proxy path,
 MCP reload. Bound onto ``GatewayRunner`` via the MRO; ``gateway.run`` internals
 are imported lazily inside method bodies (import cycle) so ``patch("gateway.run.X")`` still works.
@@ -191,6 +192,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             # turn preparation gates have passed when the agent runner is entered.
             event._heartbeat_execution_started = True
             _turn_channel_prompt, _turn_source = channel
+            # Desktop quote-reply (HADESK-838): the quote travels as display metadata AND
+            # shapes the MODEL INPUT only. The persisted row keeps the typed text.
+            from agent.reply_quote import with_reply_context
+            _persist_display_metadata = {
+                "gateway_input_owner": prepared.persistence_owner, **persisted_user_metadata_for_event(event),
+                **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event)}
+            message_text = with_reply_context(message_text, persisted_user_metadata_for_event(event).get('reply_to'))
             agent_result = await self._run_agent(
                 message=message_text, context_prompt=prepared.context_prompt, history=history, source=_turn_source,
                 session_id=_run_start_session_id, session_key=session_key,
@@ -202,9 +210,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 persist_user_timestamp=prepared.persist_user_timestamp,
                 persist_user_display_kind=prepared.persist_user_display_kind,
                 reply_expected=event.reply_expected,
-                persist_user_display_metadata={
-                    "gateway_input_owner": prepared.persistence_owner, **persisted_user_metadata_for_event(event),
-                    **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event)},
+                persist_user_display_metadata=_persist_display_metadata,
                 message_type=event.message_type,
                 scheduled_heartbeat=bool(getattr(event, "_heartbeat_session_id", None)),
             )

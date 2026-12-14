@@ -2,6 +2,8 @@ import { ActionBarPrimitive, BranchPickerPrimitive, MessagePrimitive, useAuiStat
 import { useStore } from '@nanostores/react'
 import { type FC, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
+import { requestComposerFocus } from '@/app/chat/composer/focus'
+import { useComposerScope } from '@/app/chat/composer/scope'
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { DirectiveContent, isMediaAttachmentRef } from '@/components/assistant-ui/directive-content'
 import { isAttachmentRef } from '@/components/assistant-ui/reference-kinds'
@@ -24,13 +26,16 @@ import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
+import type { Translations } from '@/i18n/types'
 import { triggerHaptic } from '@/lib/haptics'
 import { StopFilled } from '@/lib/icons'
 import { LruCache } from '@/lib/lru-cache'
+import { jumpToReplyTarget } from '@/lib/reply-jump'
 import { $touchPointer, isTouchInteraction } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { $gateway } from '@/store/gateway'
 import { togglePromptPinned, usePromptPinActive } from '@/store/prompt-pin'
+import { replyExcerpt, type ReplyTarget, setReplyTarget } from '@/store/reply-target'
 import { usePortalShell } from '@/store/shell-variant'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
 import { isSecondaryWindow, isWatchWindow } from '@/store/windows'
@@ -45,11 +50,15 @@ export function hasTextSelection(): boolean {
 export function StickyHumanMessageContainer({
   attachments,
   children,
-  messageId
+  messageId,
+  replyRowId,
+  sessionKey
 }: {
   attachments?: ReactNode
   children: ReactNode
   messageId?: string
+  replyRowId?: number
+  sessionKey?: null | string
 }) {
   // Unpinned (store/prompt-pin.ts), the prompt stays in flow and scrolls away with its turn.
   const pinned = usePromptPinActive()
@@ -67,6 +76,10 @@ export function StickyHumanMessageContainer({
         )}
         data-message-id={messageId}
         data-prompt-unpinned={pinned ? undefined : ''}
+        data-reply-message-id={messageId}
+        data-reply-role="user"
+        data-reply-row-id={replyRowId}
+        data-reply-session-key={sessionKey ?? undefined}
         data-role="user"
         data-slot="aui_user-message-root"
       >
@@ -274,6 +287,7 @@ interface UserBubbleActionsProps {
   fullText: string
   messageId: string
   onCancel?: () => Promise<void> | void
+  onReply?: () => void
   onRequestRestoreConfirm?: (messageId: string, target: RestoreMessageTarget) => void
   runtimeUserOrdinal: RestoreMessageTarget['userOrdinal']
   showRestore: boolean
@@ -288,6 +302,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
   fullText,
   messageId,
   onCancel,
+  onReply,
   onRequestRestoreConfirm,
   runtimeUserOrdinal,
   showRestore,
@@ -296,7 +311,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
 }) => {
   const copy = useI18n().t.assistant.thread
 
-  if (touch && !showStop && !showRestore) {
+  if (touch && !showStop && !showRestore && !onReply) {
     return null
   }
 
@@ -310,7 +325,27 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
       )}
       data-slot="aui_user-bubble-tail"
     >
-      {!touch && <MessageHoverTime className={cn(!showStop && !showRestore && 'pr-0.5')} />}
+      {!touch && <MessageHoverTime className={cn(!showStop && !showRestore && !onReply && 'pr-0.5')} />}
+      {onReply ? (
+        <Tip label={copy.reply}>
+          <button
+            aria-label={copy.reply}
+            className={cn('pointer-events-auto', touch ? 'size-8' : 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
+            onClick={event => {
+              event.preventDefault()
+              event.stopPropagation()
+              onReply()
+            }}
+            onPointerDown={event => {
+              event.preventDefault()
+              event.stopPropagation()
+            }}
+            type="button"
+          >
+            <Codicon name="reply" size={USER_ACTION_ICON_SIZE} />
+          </button>
+        </Tip>
+      ) : null}
       {showStop ? (
         <button
           aria-label={copy.stop}
@@ -577,6 +612,59 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
   return { bodyClamped: pinned && bodyClamped, clampActive, clampInnerRef, expanded, setExpanded }
 }
 
+type ThreadCopy = Translations['assistant']['thread']
+
+/** Install a user message as the composer's pending reply. Extracted so the
+ *  message component's branch budget stays flat (HADESK-838). */
+function replyToUserMessage(
+  scopeKey: null | string | undefined,
+  messageId: string,
+  text: string,
+  rowId: number | undefined,
+  target: Parameters<typeof requestComposerFocus>[0],
+  readOnly: boolean
+): void {
+  if (readOnly || !scopeKey) {
+    return
+  }
+
+  triggerHaptic('selection')
+  setReplyTarget(scopeKey, {
+    messageId,
+    author: 'user',
+    excerpt: replyExcerpt(text),
+    ...(rowId !== undefined ? { rowId } : {})
+  })
+  requestComposerFocus(target)
+}
+
+const UserReplyHeader: FC<{ copy: ThreadCopy; reply?: ReplyTarget }> = ({ copy, reply }) => {
+  if (!reply) {
+    return null
+  }
+
+  const author = reply.author === 'user' ? copy.replyTargetUser : copy.replyTargetAgent
+
+  return (
+    <button
+      className="mb-1 flex max-w-full items-center gap-1.5 rounded-md border-s-2 border-(--ui-accent) bg-(--ui-control-hover-background)/40 px-2 py-0.5 text-left text-[0.6875rem] leading-5"
+      data-slot="aui_user-reply-header"
+      onClick={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        jumpToReplyTarget(reply)
+      }}
+      type="button"
+    >
+      <Codicon aria-hidden className="shrink-0 text-(--ui-text-tertiary)" name="reply" size="0.75rem" />
+      <span className="min-w-0 truncate">
+        <span className="text-(--ui-text-tertiary)">{copy.replyingTo(author)}: </span>
+        <span className="text-(--ui-text-secondary)">{reply.excerpt}</span>
+      </span>
+    </button>
+  )
+}
+
 export const UserMessage: FC<{
   onCancel?: () => Promise<void> | void
   onRequestRestoreConfirm?: (messageId: string, target: RestoreMessageTarget) => void
@@ -588,6 +676,9 @@ export const UserMessage: FC<{
   const content = useAuiState(s => s.message.content)
   const messageText = messageContentText(content)
   const threadRunning = useAuiState(s => s.thread.isRunning)
+  const scope = useComposerScope()
+  const replyTo = useAuiState(s => s.message.metadata?.custom?.replyTo as undefined | ReplyTarget)
+  const rootRowId = useAuiState(s => s.message.metadata?.custom?.rowId as number | undefined)
 
   const latestUserId = useAuiState(s => {
     for (let i = s.thread.messages.length - 1; i >= 0; i--) {
@@ -627,6 +718,12 @@ export const UserMessage: FC<{
   const { bodyClamped, clampActive, clampInnerRef, expanded, setExpanded } = useUserBubbleClamp(readOnly, touch)
   useClampLineDirection(clampInnerRef)
   const pinnable = usePromptPinOffered()
+
+  const startReply = useCallback(
+    () => replyToUserMessage(scope.sessionKey, messageId, messageText, rootRowId, scope.target, readOnly),
+    [messageId, messageText, readOnly, rootRowId, scope.sessionKey, scope.target]
+  )
+
 
   // Injected background-process notification, not a human prompt — render the
   // compact system-style notice (after all hooks above have run).
@@ -678,6 +775,7 @@ export const UserMessage: FC<{
     <div
       className={cn(clampActive && 'sticky-human-clamp')}
       data-clamped={clampActive && bodyClamped ? 'true' : undefined}
+      data-reply-content=""
     >
       {/* Match the edit composer's collapsed line box (min-h-[1.25rem]) so
           clicking to edit can't grow the bubble by a sub-pixel and reflow the
@@ -713,13 +811,17 @@ export const UserMessage: FC<{
           ) : null
         }
         messageId={messageId}
+        replyRowId={rootRowId}
+        sessionKey={scope.sessionKey}
       >
         <ActionBarPrimitive.Root className="relative w-full max-w-full" data-slot="aui_user-bubble-actions">
           <div className="human-message-with-todos-wrapper flex w-full flex-col gap-0">
             <ReactionPicker
               onOpenChange={setPickerOpen}
+              onReply={startReply}
               onSelect={pickEmoji}
               open={pickerOpen}
+              replyLabel={copy.reply}
               selected={shownReactions.find(reaction => reaction.author === 'user')?.emoji}
             >
               <div
@@ -746,6 +848,7 @@ export const UserMessage: FC<{
                       }
                 }
               >
+                <UserReplyHeader copy={copy} reply={replyTo} />
                 {touch ? (
                   <TouchUserBubble
                     className={bubbleClassName}
@@ -816,6 +919,7 @@ export const UserMessage: FC<{
                   fullText={messageText}
                   messageId={messageId}
                   onCancel={onCancel}
+                  onReply={startReply}
                   onRequestRestoreConfirm={onRequestRestoreConfirm}
                   runtimeUserOrdinal={runtimeUserOrdinal}
                   showRestore={showRestore}

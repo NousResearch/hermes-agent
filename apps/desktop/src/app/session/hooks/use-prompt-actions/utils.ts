@@ -10,6 +10,7 @@ import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { shellCopy } from '@/lib/shell-copy'
 import type { VoiceAside } from '@/lib/voice-aside'
 import type { ComposerAttachment } from '@/store/composer'
+import type { ReplyTarget } from '@/store/reply-target'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
@@ -905,6 +906,10 @@ export interface SubmitTextOptions {
   /** Said aloud to a voice chat as an aside's follow-up (lib/voice-aside.ts): the bubble is the
    *  words, flagged; the backend frames them for the model. */
   voiceAside?: VoiceAside
+  /** Quote-reply target (HADESK-838): the transcript shows the typed text alone; the
+   *  persisted row carries `display_metadata.reply_to` for the header, and the backend
+   *  frames the quoted excerpt for the model. Optional to every older backend. */
+  replyTo?: ReplyTarget
   fromQueue?: boolean
   interruptTurn?: boolean
   /** Called once with the EXACT session identity the backend accepted the

@@ -551,7 +551,8 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
           attachmentRefs: message.attachmentRefs ?? [],
           ...reactionMeta,
           ...timelineMeta,
-          ...submissionMeta(message)
+          ...submissionMeta(message),
+          ...(message.replyTo ? { replyTo: message.replyTo } : {})
         }
       }
     } as ThreadMessage

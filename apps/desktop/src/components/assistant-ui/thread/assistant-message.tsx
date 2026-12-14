@@ -20,6 +20,7 @@ import {
   requestComposerSubmit,
   requestModelMenuToggle
 } from '@/app/chat/composer/focus'
+import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { SETTINGS_ROUTE } from '@/app/routes'
@@ -102,6 +103,7 @@ import { startManualProviderOAuth } from '@/store/onboarding'
 import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { $activeGatewayProfile, normalizeProfileKey, requestFreshSession } from '@/store/profile'
 import { sessionCommandApprovalPending } from '@/store/prompts'
+import { replyExcerpt, setReplyTarget } from '@/store/reply-target'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
@@ -245,6 +247,8 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   onDismissError
 }) => {
   const messageId = useAuiState(s => s.message.id)
+  const scope = useComposerScope()
+  const replyRowId = useAuiState(s => s.message.metadata?.custom?.rowId as number | undefined)
   // Tool drawers retract when this message's agent moves on, and a message
   // mounted out of history rests with every drawer closed (HADESK-328).
   // Subscribed in a leaf so status/step flips never re-render this root.
@@ -334,6 +338,11 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
         collapsedNotice && 'pb-(--conversation-turn-gap)'
       )}
       data-approval-activity-only={approval && activityOnly ? '' : undefined}
+      data-message-id={messageId}
+      data-reply-message-id={messageId}
+      data-reply-role="assistant"
+      data-reply-row-id={replyRowId}
+      data-reply-session-key={scope.sessionKey ?? undefined}
       data-role="assistant"
       data-slot="aui_assistant-message-root"
       // Collapsed inter-agent rows never carried the tapback listener; keeping
@@ -347,6 +356,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
         <>
           <div
             className="wrap-anywhere min-w-0 max-w-full overflow-hidden text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground"
+            data-reply-content=""
             data-slot="aui_assistant-message-content"
           >
             {/* Todos render in the composer status stack now, not inline. */}
@@ -1483,8 +1493,25 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
 }) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
+  const scope = useComposerScope()
+  const replyRowId = useAuiState(state => state.message.metadata?.custom?.rowId as number | undefined)
   const { reload: reloadMessage, disabled: reloadDisabled } = useActionBarReload()
   const touch = useStore($touchPointer)
+
+  const startReply = () => {
+    if (!scope.sessionKey) {
+      return
+    }
+
+    triggerHaptic('selection')
+    setReplyTarget(scope.sessionKey, {
+      messageId,
+      author: 'assistant',
+      excerpt: replyExcerpt(getMessageText()),
+      ...(replyRowId !== undefined ? { rowId: replyRowId } : {})
+    })
+    requestComposerFocus(scope.target)
+  }
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const { enabled: reactionsEnabled, react, reactions: shownReactions } = useMessageReactions(messageId, 'assistant')
@@ -1557,6 +1584,9 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
         data-slot="aui_msg-actions"
       >
         <div className="aui-message-actions-desktop flex items-center justify-end gap-1.5">
+          <TooltipIconButton onClick={startReply} tooltip={copy.reply}>
+            <Codicon name="reply" size="0.875rem" />
+          </TooltipIconButton>
           <MessageHoverTime className="mr-1 px-0.5" />
           {branchInNewChat && (
             <TooltipIconButton onClick={branchInNewChat} tooltip={copy.branchNewChat}>
@@ -1581,6 +1611,7 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
               ariaLabel={copy.moreActions}
               items={kit => (
                 <>
+                  {renderActionItem(kit, { icon: 'reply', key: 'reply', label: copy.reply, onSelect: startReply })}
                   {branchInNewChat &&
                     renderActionItem(kit, {
                       icon: 'git-branch',

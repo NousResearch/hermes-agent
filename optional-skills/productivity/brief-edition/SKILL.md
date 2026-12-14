@@ -68,9 +68,13 @@ Edition source: `{"name", "kind", "run": [argv...] | "file": path, "check": [arg
 Kinds: `gmail`, `calendar` (google-workspace JSON), `kanban` (`hermes kanban list --json`),
 `items` (`[{"title", "url"?, "due"?, "urgent"?, "labels"?}]`), `lines` (one interest per line).
 Roles: `inbox`, `schedule`, `commitments`, `interests` (defaults per kind). `run` is an argv
-list, never a shell line; an argument starting with `~/` is expanded to the home directory. `check` is an access probe that must reach the service: Gmail and
-Calendar sources need one before a snapshot (`setup.py --check-live`; plain `--check` only
-reads the local token and misses a revoked grant). A rule value has a fixed type: lists of
+list, never a shell line; an argument starting with `~/` is expanded to the home directory.
+Relative paths in `file`, `run` and `check` resolve from the edition file's directory (commands
+run there), whatever the shell's directory; moving or copying the edition needs a new approval.
+`check` is an access probe that must ask the same service without fetching the brief: Gmail
+and Calendar sources need one before a snapshot. Gmail: `google_api.py gmail labels`;
+Calendar: `setup.py --check-live` (it calls Calendar only, so it is no proof of Gmail access;
+plain `--check` only reads the local token and misses a revoked grant). A rule value has a fixed type: lists of
 strings for `sources`/`roles`/`kinds`/`labels`/`keywords`/`from_contains`, a number for
 `due_within_hours`, a whole number for `min_priority`, `true`/`false` for `urgent`; anything
 else is refused and an already adopted template stays in place.
@@ -92,7 +96,8 @@ source by name instead of reading as an empty, quiet day.
    has no adapter for them and refuses unknown kinds. Gmail example source:
    `{"name": "mail", "kind": "gmail", "run": ["python3", "$GW/scripts/google_api.py", "gmail",
    "search", "is:unread newer_than:1d", "--max", "50"], "check": ["python3",
-   "$GW/scripts/setup.py", "--check-live"]}` (expand `$GW` to the real path in the file).
+   "$GW/scripts/google_api.py", "gmail", "labels"]}` (expand `$GW` to the real path in the
+   file).
    Run `approve`, read its list back to the user, and fix the file if they object.
 2. **Preview and read it back to the user as-is.** The first line names every source with
    its item count or `FAILED (reason)`. A failed source is information: say which one and

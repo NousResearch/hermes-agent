@@ -12,6 +12,10 @@ output contract live in code, not in the model's judgement:
 * The trust boundary is the user's approval of the exact source list. A kind
   only names a parser; the ``run`` argv and ``file`` path are what gets read,
   so ``approve`` prints them and records their digest outside the edition file.
+  Relative paths in ``file``, ``run`` and ``check`` resolve from the edition
+  file's directory (commands run there), never from the shell's, and that
+  directory is part of the approved digest: the same text elsewhere is a new
+  list that needs its own approval.
   ``preview`` and ``snapshot`` refuse to read anything until the current list
   is approved, and any edit to a source needs a new approval.
 * Source output is bounded while it is read (2 MB of output, 64 KB of error
@@ -50,8 +54,10 @@ MAX_ERROR_BYTES = 64 * 1024
 SOURCE_TIMEOUT = 60
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
 ROLES = ("inbox", "schedule", "commitments", "interests")
-# Kinds whose snapshot holds account data: a snapshot needs a remote access check.
-PROTECTED_KINDS = ("gmail", "calendar")
+# Kinds whose snapshot holds account data -> a check that asks that same service
+# (google-workspace scripts) without fetching the brief again.
+PROTECTED_KINDS = {"gmail": "google_api.py gmail labels",
+                   "calendar": "setup.py --check-live (it calls Calendar)"}
 DEFAULT_TEMPLATE = {
     "max_items": 5,
     "max_watch": 3,
@@ -137,6 +143,7 @@ def load_edition(path: str, *, min_sources: int = 1) -> dict:
         raise Refused(f"edition needs 1 to {MAX_SOURCES} sources")
     seen: set = set()
     return {"name": data["name"], "title": str(data.get("title") or f"{data['name']} edition"),
+            "base": str(Path(path).expanduser().resolve().parent),
             "sources": [_check_source(s, seen) for s in sources]}
 
 
@@ -236,12 +243,13 @@ def _pump(stream, limit: int, out: dict, key: str, proc=None) -> None:
     out[key] = bytes(data).decode("utf-8", errors="replace")
 
 
-def _run_argv(argv: list[str]) -> tuple[int, str, str]:
-    """Run argv with bounded output; raise TooLarge, OSError or TimeoutExpired.
-    A ``~/`` argument is expanded, so an edition file need not embed the home path."""
+def _run_argv(argv: list[str], cwd: str) -> tuple[int, str, str]:
+    """Run argv in ``cwd`` (the edition's directory) with bounded output; raise
+    TooLarge, OSError or TimeoutExpired. A ``~/`` argument is expanded, so an
+    edition file need not embed the home path."""
     argv = [os.path.expanduser(a) if a.startswith("~/") else a for a in argv]
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE)
+                            stderr=subprocess.PIPE, cwd=cwd)
     got: dict = {"stdout": "", "stderr": ""}
     pumps = [threading.Thread(target=_pump, daemon=True,
                               args=(proc.stdout, MAX_OUTPUT_BYTES, got, "stdout", proc)),
@@ -263,21 +271,26 @@ def _run_argv(argv: list[str]) -> tuple[int, str, str]:
     return returncode, got["stdout"], got["stderr"]
 
 
-def _read_file(path: str) -> str:
-    with Path(path).expanduser().open("rb") as fh:
+def _source_file(path: str, base: str) -> Path:
+    # A relative path belongs to the edition's directory, as approved.
+    return Path(base) / Path(path).expanduser()
+
+
+def _read_file(path: Path) -> str:
+    with path.open("rb") as fh:
         data = fh.read(MAX_OUTPUT_BYTES + 1)
     if len(data) > MAX_OUTPUT_BYTES:
         raise TooLarge
     return data.decode("utf-8")
 
 
-def fetch(src: dict) -> dict:
+def fetch(src: dict, base: str) -> dict:
     """Read one source; failures come back as data so the brief can name them."""
     try:
         if "file" in src:
-            raw = _read_file(src["file"])
+            raw = _read_file(_source_file(src["file"], base))
         else:
-            returncode, raw, err = _run_argv(src["run"])
+            returncode, raw, err = _run_argv(src["run"], base)
             if returncode != 0:
                 return {"ok": False, "error": _failure(returncode, raw, err)}
     except TooLarge:
@@ -513,8 +526,8 @@ def render(edition: dict, tpl: dict, result: dict, status: list[dict], now: dt.d
 
 # ── snapshots ─────────────────────────────────────────────────────────────
 
-def _digest(src: dict) -> str:
-    return hashlib.sha256(json.dumps(src, sort_keys=True).encode("utf-8")).hexdigest()
+def _digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _snapshot_path(edition: dict) -> Path:
@@ -538,15 +551,17 @@ def _wall_clock() -> dt.datetime:
 def take_snapshot(edition: dict, ttl_hours: float) -> dict:
     if not 0 < ttl_hours <= 72:
         raise Refused("--ttl-hours must be more than 0 and at most 72")
-    unchecked = [s["name"] for s in edition["sources"]
-                 if s["kind"] in PROTECTED_KINDS and "check" not in s]
+    unchecked = [s for s in edition["sources"] if s["kind"] in PROTECTED_KINDS and "check" not in s]
     if unchecked:
-        raise Refused(f"source {unchecked[0]!r} needs a 'check' command that calls the service "
-                      "(for Google: setup.py --check-live) before its data can be snapshotted")
+        src = unchecked[0]
+        raise Refused(f"source {src['name']!r} needs a 'check' command that asks the {src['kind']} "
+                      f"service (google-workspace: {PROTECTED_KINDS[src['kind']]}) before its "
+                      "data can be snapshotted")
     now = _wall_clock()
     snap = {"edition": edition["name"], "created_at": now.isoformat(),
             "expires_at": (now + dt.timedelta(hours=ttl_hours)).isoformat(),
-            "sources": {s["name"]: dict(fetch(s), digest=_digest(s)) for s in edition["sources"]}}
+            "sources": {s["name"]: dict(fetch(s, edition["base"]), digest=_digest([edition["base"], s]))
+                        for s in edition["sources"]}}
     _write_private(_snapshot_path(edition), json.dumps(snap))
     return snap
 
@@ -556,13 +571,13 @@ def _discard(path: Path, why: str):
     raise Refused(f"{why}; the snapshot was deleted. Run `snapshot` again to rehearse.")
 
 
-def _access_problem(src: dict) -> str | None:
-    if "file" in src and not os.access(Path(src["file"]).expanduser(), os.R_OK):
+def _access_problem(src: dict, base: str) -> str | None:
+    if "file" in src and not os.access(_source_file(src["file"], base), os.R_OK):
         return f"source {src['name']!r} file is gone or unreadable"
     if "check" not in src:
         return None
     try:
-        returncode, _, _ = _run_argv(src["check"])
+        returncode, _, _ = _run_argv(src["check"], base)
     except (OSError, subprocess.TimeoutExpired, TooLarge) as exc:
         return f"access to source {src['name']!r} could not be checked ({type(exc).__name__})"
     if returncode != 0:
@@ -580,10 +595,10 @@ def _snapshot_problem(edition: dict, snap: dict) -> str | None:
     if gone:
         return f"source {gone[0]!r} left the edition"
     for name, src in current.items():
-        if name not in stored or stored[name].get("digest") != _digest(src):
+        if name not in stored or stored[name].get("digest") != _digest([edition["base"], src]):
             return f"source {name!r} changed since the snapshot"
     for src in edition["sources"]:
-        problem = _access_problem(src)
+        problem = _access_problem(src, edition["base"])
         if problem:
             return problem
     return None
@@ -606,7 +621,7 @@ def load_snapshot(edition: dict) -> dict:
 # ── approval of the source list ───────────────────────────────────────────
 
 def _reads(edition: dict) -> list[str]:
-    out = []
+    out = [f"  (relative paths resolve from {_shown(Path(edition['base']))})"]
     for s in edition["sources"]:
         what = f"file {s['file']}" if "file" in s else "run " + " ".join(s["run"])
         out.append(f"  {s['name']} ({s['kind']}): {what}")
@@ -616,7 +631,7 @@ def _reads(edition: dict) -> list[str]:
 
 
 def _sources_digest(edition: dict) -> str:
-    return hashlib.sha256(json.dumps(edition["sources"], sort_keys=True).encode("utf-8")).hexdigest()
+    return _digest({"base": edition["base"], "sources": edition["sources"]})
 
 
 def require_approved(edition: dict) -> None:
@@ -636,7 +651,7 @@ def _fetched(edition: dict, args) -> dict:
     if getattr(args, "from_snapshot", False):
         return load_snapshot(edition)["sources"]
     require_approved(edition)
-    return {s["name"]: fetch(s) for s in edition["sources"]}
+    return {s["name"]: fetch(s, edition["base"]) for s in edition["sources"]}
 
 
 def cmd_approve(args, now: dt.datetime) -> int:

@@ -26,9 +26,9 @@ sys.exit(1 if pathlib.Path(sys.argv[1]).exists() else 0)
 """
 
 
-def _run(home, *args):
+def _run(home, *args, cwd=None):
     proc = subprocess.run([sys.executable, str(SCRIPT), *map(str, args), "--now", NOW],
-                          capture_output=True, text=True, encoding="utf-8", check=False,
+                          capture_output=True, text=True, encoding="utf-8", check=False, cwd=cwd,
                           env={"HERMES_HOME": str(home), "HOME": str(home.parent),
                                "PATH": "", "SYSTEMROOT": ""})
     return proc.returncode, proc.stdout, proc.stderr
@@ -276,3 +276,78 @@ def test_rehearsal_keys_items_by_source_and_snapshots_fail_closed(tmp_path):
                           capture_output=True, text=True, encoding="utf-8", check=False,
                           env={"HERMES_HOME": str(fx.home), "PATH": "", "SYSTEMROOT": ""})
     assert proc.returncode == 0 and not msnap.exists()
+
+
+def test_relative_sources_resolve_from_the_approved_edition_not_the_shell(tmp_path):
+    fx = Fixture(tmp_path)
+    here, elsewhere = tmp_path / "here", tmp_path / "elsewhere"
+    for folder, line in ((here, "Approved line"), (elsewhere, "Unapproved line")):
+        folder.mkdir()
+        (folder / "watch.txt").write_text(line + "\n", encoding="utf-8")
+    edition = here / "e.json"
+    edition.write_text(json.dumps({"name": "rel", "sources": [
+        {"name": "watch", "kind": "lines", "file": "watch.txt",
+         "check": [sys.executable, "-c", "import os,sys; sys.exit(0 if os.path.exists('watch.txt') else 1)"]},
+    ]}), encoding="utf-8")
+    assert _run(fx.home, "approve", "--edition", edition, cwd=elsewhere)[0] == 0
+    assert _run(fx.home, "snapshot", "--edition", edition, cwd=elsewhere)[0] == 0
+
+    for cwd in (elsewhere, here):                                    # the shell's directory is irrelevant
+        rc, out, err = _run(fx.home, "preview", "--edition", edition, cwd=cwd)
+        assert rc == 0 and "Approved line" in out and "Unapproved" not in out, (cwd, out, err)
+    rc, out, err = _run(fx.home, "preview", "--edition", edition, "--from-snapshot", cwd=tmp_path)
+    assert rc == 0 and "Approved line" in out, err                   # relative check ran from the edition
+
+    moved = elsewhere / "e.json"                                     # same text, other directory
+    moved.write_text(edition.read_text(encoding="utf-8"), encoding="utf-8")
+    rc, out, err = _run(fx.home, "preview", "--edition", moved, cwd=elsewhere)
+    assert rc == 2 and "approve" in err and not out                  # reads elsewhere/: needs approval
+    rc, _, err = _run(fx.home, "preview", "--edition", moved, "--from-snapshot", cwd=elsewhere)
+    assert rc == 2 and not (fx.home / "briefs" / "rel" / "snapshot.json").exists()
+
+
+# Stand-ins for the google-workspace scripts: each Google service answers only when the
+# grant file lists it, the way a partial OAuth grant behaves. setup.py --check-live, like the
+# real one, asks Calendar.
+FAKE_GOOGLE_API = """
+import json, sys, pathlib
+service, action = sys.argv[1:3]
+granted = pathlib.Path.home().joinpath("grant").read_text().split()
+if service not in granted:
+    sys.stderr.write("HttpError 403: Request had insufficient authentication scopes.\\n")
+    sys.exit(1)
+out = {("gmail", "labels"): [{"id": "INBOX", "name": "INBOX", "type": "system"}],
+       ("gmail", "search"): [{"id": "m1", "threadId": "t1", "from": "Ana <ana@example.com>",
+                              "subject": "Approve the venue deposit", "labels": ["IMPORTANT"]}]}
+print(json.dumps(out.get((service, action), [])))
+"""
+FAKE_SETUP = """
+import sys, pathlib
+sys.exit(0 if "calendar" in pathlib.Path.home().joinpath("grant").read_text().split() else 1)
+"""
+
+
+def test_shipped_gmail_source_checks_gmail_access_not_calendar(tmp_path):
+    fx = Fixture(tmp_path)
+    gw = tmp_path / ".hermes/skills/productivity/google-workspace/scripts"
+    gw.mkdir(parents=True)
+    (gw / "google_api.py").write_text(FAKE_GOOGLE_API, encoding="utf-8")
+    (gw / "setup.py").write_text(FAKE_SETUP, encoding="utf-8")
+    example = json.loads((SCRIPT.parents[1] / "templates/edition.example.json").read_text())
+    mail = next(s for s in example["sources"] if s["kind"] == "gmail")
+    for argv in (mail["run"], mail["check"]):
+        argv[0] = sys.executable                                     # the test env has no PATH
+    edition = fx.edition(mail, name="mail")
+    grant = tmp_path / "grant"
+    tpl = fx.template("t", {"decide": [{"labels": ["IMPORTANT"]}]})
+
+    grant.write_text("gmail", encoding="utf-8")                      # Gmail-only grant
+    assert _run(fx.home, "snapshot", "--edition", edition)[0] == 0
+    rc, out, err = _run(fx.home, "rehearse", "--edition", edition, "--template", tpl,
+                        "--template", tpl)
+    assert rc == 0 and "Approve the venue deposit" in out, err       # snapshot survives
+
+    grant.write_text("calendar", encoding="utf-8")                   # Gmail revoked, Calendar kept
+    rc, _, err = _run(fx.home, "preview", "--edition", edition, "--from-snapshot")
+    assert rc == 2 and "'mail'" in err
+    assert not (fx.home / "briefs" / "mail" / "snapshot.json").exists()

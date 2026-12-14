@@ -30,6 +30,7 @@ import { PROFILES_ROUTE } from '../routes'
 import { SettingsOwnerContext, settingsScopeLabel } from '../settings/profile-scope'
 import type { SettingsPageProps } from '../settings/types'
 
+import { AboutYouPage } from './about-you'
 import { agentPageHref, type AgentPageRoute, agentPluginSettingsHref, agentSettingsPage } from './agent-page-route'
 import { AgentCollectionPage } from './collection-page'
 import { useAgentSettingsCopy } from './copy'
@@ -335,6 +336,7 @@ function AgentSettingsContent({
                 <AgentInstructionsSettings owner={owner} />
               </section>
             )}
+            {route.kind === 'about-you' && <AboutYouPage owner={owner} />}
             {route.kind === 'collection' && <AgentCollectionPage collection={route.collection} owner={owner} />}
             {route.kind === 'legacy' && (
               <div className="agent-management-editor">
@@ -463,7 +465,11 @@ function subpageLabel(
   }
 
   if (route.kind === 'instructions') {
-    return { description: copy.instructionsPageDescription, label: copy.instructions }
+    return { description: copy.instructionsPageDescription, label: copy.howIRespond }
+  }
+
+  if (route.kind === 'about-you') {
+    return { description: copy.aboutYouPageDescription, label: copy.whatIKnow }
   }
 
   if (route.kind === 'collection') {

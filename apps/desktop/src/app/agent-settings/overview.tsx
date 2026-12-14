@@ -312,8 +312,15 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
             onClick: () => open('name'),
             value: agentName
           })}
-          {row(copy.instructions, {
+          {/* The pair the user reaches for together: how the agent responds (its own SOUL.md)
+              and what it knows about them (USER.md), each opening its own editor. */}
+          {row(copy.howIRespond, {
+            description: copy.howIRespondDescription,
             onClick: () => navigate(agentPageHref(owner, { kind: 'instructions' }))
+          })}
+          {row(copy.whatIKnow, {
+            description: copy.whatIKnowDescription,
+            onClick: () => navigate(agentPageHref(owner, { kind: 'about-you' }))
           })}
           {row(copy.conversationStyle, {
             onClick: () => open('style'),

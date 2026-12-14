@@ -1157,16 +1157,15 @@ class ShellFileOperations(FileOperations):
                         break
                     digest.update(chunk)
                     last_byte = chunk[-1:]
-                    if lineno > end_line:
-                        # Past the window: only the line count and trailing byte
-                        # are needed, so let memchr do it instead of per-line work.
-                        total_lines += chunk.count(b"\n")
-                        have_partial = chunk[-1:] != b"\n"
-                        continue
                     pos, n = 0, len(chunk)
                     while pos < n:
+                        if lineno > end_line:
+                            # Count the unread suffix in bulk, including the chunk
+                            # where the page ends. The digest still covers every byte.
+                            total_lines += chunk.count(b"\n", pos)
+                            break
                         nl = chunk.find(b"\n", pos)
-                        in_page = offset <= lineno <= end_line
+                        in_page = offset <= lineno
                         if nl < 0:
                             if in_page and len(kept) < clamp:
                                 kept += chunk[pos:pos + (clamp - len(kept))]

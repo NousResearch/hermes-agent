@@ -345,3 +345,27 @@ async def test_adapterless_platform_heals_once_its_adapter_appears(monkeypatch, 
         assert "Retrying" not in status["error_message"]
     finally:
         await runner.stop()
+
+
+
+@pytest.mark.asyncio
+async def test_disabled_platform_plugin_is_not_marked_adapter_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "hermes_cli.plugins_discovery._get_disabled_plugins",
+        lambda: {"zulip/zulip"},
+    )
+    runner = _runner(
+        monkeypatch, tmp_path,
+        {Platform("zulip"): PlatformConfig(enabled=True, token="***")},
+        lambda platform, platform_config: None,
+    )
+    try:
+        assert await runner.start() is True
+        state = read_runtime_status()
+        zulip = state["platforms"]["zulip"]
+        assert zulip["state"] == "disabled"
+        assert zulip.get("error_code") is None
+        assert zulip.get("needs_attention") is False
+        assert runner._failed_platforms == {}
+    finally:
+        await runner.stop()

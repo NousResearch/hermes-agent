@@ -121,3 +121,34 @@ def test_runtime_status_running_pid_validates_live_gateway_record(monkeypatch):
     assert status_mod.get_runtime_status_running_pid(runtime) == 12345
 
 
+
+
+
+def test_runtime_health_lines_skip_adapter_unavailable_for_disabled_plugin(monkeypatch):
+    monkeypatch.setattr(
+        "gateway.status.read_runtime_status",
+        lambda: {
+            "gateway_state": "stopped",
+            "platforms": {
+                "zulip": {
+                    "state": "fatal",
+                    "error_code": "adapter_unavailable",
+                    "error_message": "No adapter available for enabled zulip; check the plugin, dependencies, and credentials.",
+                },
+                "telegram": {
+                    "state": "fatal",
+                    "error_code": "token_in_use_elsewhere",
+                    "error_message": "another poller is active",
+                },
+            },
+        },
+    )
+    monkeypatch.setattr(
+        "hermes_cli.plugins_discovery._get_disabled_plugins",
+        lambda: {"zulip/zulip"},
+    )
+
+    lines = _runtime_health_lines()
+
+    assert not any("zulip" in ln for ln in lines), lines
+    assert "⚠ telegram: another poller is active" in lines

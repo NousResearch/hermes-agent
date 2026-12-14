@@ -611,6 +611,23 @@ class GatewayPlatformReconcileMixin:
             # secondary (authorization and prompt rendering run before the agent-turn scope).
             self._wire_adapter_handlers(adapter)
             return adapter
+        try:
+            from hermes_cli.plugins_discovery import is_platform_plugin_disabled
+            if is_platform_plugin_disabled(platform.value):
+                logger.info(
+                    "%s plugin is disabled in plugins.disabled; skipping adapter startup",
+                    platform.value,
+                )
+                self._update_platform_runtime_status(
+                    platform.value,
+                    platform_state="disabled",
+                    error_code=None,
+                    error_message=None,
+                    needs_attention=False,
+                )
+                return None
+        except Exception:
+            pass
         if platform.value in {m.value for m in Platform.__members__.values()}:
             logger.warning("No adapter available for %s", platform.value)
         else:

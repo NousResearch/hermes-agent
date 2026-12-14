@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 377
+   "undecided": 378
   },
   "rpc": {
    "authority": 125,
@@ -88,6 +88,7 @@
   {"current_path": "hermes_cli.web_routers.config_env:get_env_vars", "decision": "undecided", "handler": "GET /api/env", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:list_managed_files", "decision": "undecided", "handler": "GET /api/files", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:download_managed_file", "decision": "undecided", "handler": "GET /api/files/download", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.files:search_project_paths", "decision": "undecided", "handler": "GET /api/files/project-paths", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:read_managed_file", "decision": "undecided", "handler": "GET /api/files/read", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:stream_managed_file", "decision": "undecided", "handler": "GET /api/files/stream", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_default_cwd", "decision": "undecided", "handler": "GET /api/fs/default-cwd", "kind": "http", "ref": ""},

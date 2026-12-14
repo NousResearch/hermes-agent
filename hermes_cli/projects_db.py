@@ -570,6 +570,94 @@ def project_for_path(conn: sqlite3.Connection, path: str, *, include_archived: b
     return get_project(conn, max(owners, key=lambda r: len(r["folder"]))["pid"]) if owners else None
 
 
+@dataclass(frozen=True)
+class ProjectPathHit:
+    """One sidebar search answer: a project by name, or an entry under one of its folders."""
+
+    kind: str  # "project" | "directory" | "file"
+    project_id: str
+    project_name: str
+    display: str  # "Project A/docs/Notes.md": the project name, then the real entry names
+    path: Optional[str] = None  # absolute, on this host; None for a project
+
+    def to_dict(self) -> dict:
+        return {"kind": self.kind, "project_id": self.project_id, "project_name": self.project_name,
+                "display": self.display, "path": self.path}
+
+
+_PATH_SPLIT_RE = re.compile(r"[\\/]+")
+
+
+def _within(root: str, real: str) -> bool:
+    return real == root or real.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _visible_entries(directory: str, root: str, prefix: str, refused) -> list[tuple[os.DirEntry, str]]:
+    """``directory``'s entries named ``prefix``* (case-insensitive), each with its real path; never a
+    dotfile unless the prefix asks for one, an entry resolving outside ``root``, or a refused path."""
+    folded, out = prefix.casefold(), []
+    try:
+        with os.scandir(directory) as scan:
+            for entry in scan:
+                name = entry.name
+                if not name.casefold().startswith(folded) or (name.startswith(".") and not prefix.startswith(".")):
+                    continue
+                real = os.path.realpath(entry.path)
+                if _within(root, real) and not refused(Path(entry.path), real):
+                    out.append((entry, real))
+    except OSError:
+        return []
+    return out
+
+
+def _folder_hits(project: Project, folder: str, dirs: list[str], last: str, refused) -> list[ProjectPathHit]:
+    """Entries under one project folder: walk ``dirs`` one exact name at a time, then list ``last``*."""
+    root = os.path.realpath(folder)
+    if not os.path.isdir(root) or refused(Path(folder), root):
+        return []
+    current, shown = root, [project.name]
+    for segment in dirs:
+        match = next((real for entry, real in _visible_entries(current, root, segment, refused)
+                      if entry.name.casefold() == segment.casefold() and os.path.isdir(real)), None)
+        if match is None:
+            return []
+        current = match
+        shown.append(os.path.basename(match))
+    hits = []
+    for entry, real in _visible_entries(current, root, last, refused):
+        kind = "directory" if os.path.isdir(real) else "file"
+        hits.append(ProjectPathHit(kind, project.id, project.name, "/".join([*shown, entry.name]), entry.path))
+    return hits
+
+
+def find_project_paths(projects: Iterable[Project], query: str, *, limit: int = 20,
+                       refused=lambda path, real: False) -> list[ProjectPathHit]:
+    """Resolve a sidebar search against live ``projects``.
+
+    A bare query names projects (name or slug contains it). ``<project>/<path prefix>`` lists the
+    entries of that project's folders matching the prefix, reading only the directories the typed
+    segments name: nothing is indexed, a folder taken off the project stops answering, and ``..``,
+    dotfiles (unless typed) and links out of a folder never answer. ``refused(path, real)`` lets the
+    caller veto any path (credential stores, a locked files root).
+    """
+    text = str(query or "").strip()
+    head, sep, rest = text.partition(next((c for c in text if c in "/\\"), "/"))
+    live = [p for p in projects if not p.archived]
+    if not sep:
+        needle = head.casefold()
+        named = [p for p in live if needle and (needle in p.name.casefold() or needle in p.slug)]
+        return [ProjectPathHit("project", p.id, p.name, p.name) for p in sorted(named, key=lambda p: p.name.casefold())][:limit]
+    segments = _PATH_SPLIT_RE.split(rest)
+    dirs, last = [s for s in segments[:-1] if s], segments[-1]
+    if any(s in (".", "..") for s in [*dirs, last]):
+        return []
+    qualifier = head.strip().casefold()
+    hits = [hit for p in live if qualifier in (p.name.casefold(), p.slug)
+            for folder in p.folders for hit in _folder_hits(p, folder.path, dirs, last, refused)]
+    hits.sort(key=lambda h: (h.kind != "directory", h.display.casefold()))
+    return hits[:limit]
+
+
 def branch_name_for(project: Project, task_id: str, *, title: str = "") -> str:
     """Deterministic ``<project-slug>/<task-id>[-<title-slug>]`` branch name for a project-linked kanban
     task (stable and human-meaningful, replacing the random ``wt/<task-id>`` fallback)."""

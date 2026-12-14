@@ -48,7 +48,7 @@ from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
     _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
-    _resolve_managed_path, _session_workspace,
+    _path_is_under, _resolve_managed_path, _session_workspace,
 )
 from hermes_cli.web_models import (
     ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
@@ -1581,6 +1581,30 @@ def _fs_profile_home(profile: Optional[str]) -> Optional[Path]:
         return None
 
     return _cron_profile_home(profile)[1]
+
+
+@router.get("/api/files/project-paths")
+def search_project_paths(request: Request, q: str = "", limit: int = 20, profile: Optional[str] = None):
+    """Sidebar search over the profile's live projects: a bare query names projects, and
+    ``<project>/<path prefix>`` lists matching entries under that project's folders
+    (``projects_db.find_project_paths``). Credential stores and anything outside a locked files root
+    never answer; a profile without a ``projects.db`` has no answers and gets none created."""
+    from hermes_cli import projects_db as pdb
+
+    db_path = (_fs_profile_home(profile) or get_hermes_home()) / "projects.db"
+    if not str(q or "").strip() or not db_path.is_file():
+        return {"results": []}
+    locked_root = _managed_files_policy(request, create_root=False).locked_root
+    stores = _local_stores()
+
+    def refused(path: Path, real: str) -> bool:
+        outside = locked_root is not None and not _path_is_under(locked_root, Path(real))
+        return outside or _is_local_sensitive_path(path, stores, real)
+
+    with pdb.connect_closing(db_path) as conn:
+        projects = pdb.list_projects(conn)
+    hits = pdb.find_project_paths(projects, q, limit=max(1, min(int(limit or 20), 50)), refused=refused)
+    return {"results": [hit.to_dict() for hit in hits]}
 
 
 @router.get("/api/fs/read-data-url")

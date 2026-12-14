@@ -7,6 +7,8 @@ import { $touchPointer } from '@/lib/touch-interaction'
 
 import { assistantMessage, stubThreadEnvironment, stubThreadViewportSize, userMessage } from '../test-utils'
 
+import { USER_ACTION_ICON_BUTTON_CLASS } from './user-message'
+
 import { Thread } from '.'
 
 stubThreadEnvironment()
@@ -68,6 +70,31 @@ describe('user message copy action', () => {
     expect(writeText).not.toHaveBeenCalled()
     expect(container.querySelector('[data-slot="aui_edit-composer-root"]')).toBeNull()
     expect(screen.getByRole('button', { name: 'Edit message' })).toBeTruthy()
+  })
+
+  it("wears the bubble action buttons' shape and hover beside Restore", async () => {
+    const { container } = render(<Harness prompt="styled prompt" restorable />)
+
+    const userMessageRoot = await waitFor(() => {
+      const node = container.querySelector('[data-slot="aui_user-message-root"]')
+      expect(node).toBeTruthy()
+
+      return node as HTMLElement
+    })
+
+    const copyButton = within(userMessageRoot).getByRole('button', { name: 'Copy' })
+    const restoreButton = within(userMessageRoot).getByRole('button', { name: 'Restore checkpoint' })
+
+    // Both share the cluster's class; the ghost Button's own corner and hover
+    // fill must merge away so Copy does not read as a different control.
+    for (const token of USER_ACTION_ICON_BUTTON_CLASS.split(/\s+/)) {
+      expect(copyButton.classList).toContain(token)
+      expect(restoreButton.classList).toContain(token)
+    }
+
+    expect(copyButton.classList).toContain('size-6')
+    expect(copyButton.classList).not.toContain('rounded-[4px]')
+    expect(copyButton.classList).not.toContain('hover:bg-(--chrome-action-hover)')
   })
 
   it('leaves copying to the platform long-press on touch', async () => {

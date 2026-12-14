@@ -318,7 +318,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
         <CopyButton
           appearance="icon"
           buttonSize="icon-xs"
-          className="pointer-events-auto"
+          className={cn('pointer-events-auto', USER_ACTION_ICON_BUTTON_CLASS)}
           label={copy.copy}
           preventDefault
           stopPropagation

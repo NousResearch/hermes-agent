@@ -751,8 +751,9 @@ def _prepare_main_assignment(cfg: dict, provider: str, model: str, base_url: str
     else:
         provider, model = normalize_main_model_assignment(provider, model)
     provider_entry = _provider_entry(cfg, provider)
-    if not base_url and isinstance(provider_entry, dict) and provider_entry.get("base_url"):
-        base_url = str(provider_entry.get("base_url") or "").strip()
+    if not base_url and isinstance(provider_entry, dict):
+        from hermes_cli.providers import user_provider_base_url
+        base_url = str(user_provider_base_url(provider_entry)).strip()
     return base_url, _validated_main_model_selection(
         cfg, provider, model, base_url, api_key, explicit_endpoint=explicit_endpoint)
 

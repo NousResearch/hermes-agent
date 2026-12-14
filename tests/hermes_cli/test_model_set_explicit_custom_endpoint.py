@@ -150,3 +150,24 @@ def test_bare_custom_without_url_still_selects_the_providers_custom_entry(isolat
 
     model = _read(isolated_home)["model"]
     assert (model["base_url"], model.get("api_key", "")) == (COLLIDING_URL, "key-a")
+
+
+@pytest.mark.parametrize("url_key", ["api", "url", "base_url"])
+def test_picking_a_providers_local_model_accepts_every_endpoint_spelling(isolated_home, monkeypatch, url_key):
+    """#169928: the Desktop picker submits ``provider: local`` with the entry's own URL. A
+    ``providers.local`` block may spell that URL ``api`` / ``url`` / ``base_url``; it names the same
+    host either way, so it stays the selection instead of being dropped as another host's block."""
+    from hermes_cli import models_validate
+    from hermes_cli.web_server_config import _apply_model_assignment_sync
+
+    cfg = {"model": {"provider": "openrouter", "default": "model-a"},
+           "providers": {"local": {url_key: COLLIDING_URL, "transport": "chat_completions"}}}
+    (isolated_home / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+    monkeypatch.setattr(models_validate, "validate_requested_model",
+                        lambda *_a, **_kw: {"accepted": True, "persist": True, "recognized": True, "message": ""})
+
+    result = _apply_model_assignment_sync("main", "local", "model-b", "", COLLIDING_URL, "")
+
+    assert result["base_url"] == COLLIDING_URL
+    model = _read(isolated_home)["model"]
+    assert (model["provider"], model["default"], model["base_url"]) == ("local", "model-b", COLLIDING_URL)

@@ -99,7 +99,8 @@ def _same_endpoint(a: Any, b: Any) -> bool:
 def entry_points_elsewhere(entry: Any, base_url: str) -> bool:
     """A configured provider block that names a DIFFERENT host than the submitted endpoint. Its
     credentials belong to that host; a block for the same host (e.g. its ``key_env``) still applies."""
-    return isinstance(entry, dict) and not _same_endpoint(entry.get("base_url"), base_url)
+    from hermes_cli.providers import user_provider_base_url
+    return isinstance(entry, dict) and not _same_endpoint(user_provider_base_url(entry), base_url)
 
 
 def is_explicit_custom_endpoint(provider: str, base_url: str) -> bool:

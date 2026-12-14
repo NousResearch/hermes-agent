@@ -1,0 +1,32 @@
+name: listennotes-podcast-search
+title: Podcast Search by Listen Notes
+repo: https://github.com/PodcastAPI/skills
+sha: 351d9f26bb6fa44227555d38b76d15d476cf535e
+subdir: plugins/podcast-search-hermes
+description: >-
+  Podcast research, guest interviews, PR leads, media monitoring, episode
+  transcription, and current-cycle API billing through Listen Notes.
+  Portable Agent Plugins v1 package with one skill and a hosted Streamable
+  HTTP MCP server; no local executable code. Disclosure — tool arguments go
+  to mcp.listennotes.com, and returned data reaches the model provider used
+  in Hermes. Requires a Podcast API account or API team access. API calls
+  use the selected app's quota and billing; transcription can incur charges
+  and requires an estimate and explicit approval. The server is marked
+  untrusted for Hermes write approvals. OAuth requires the README's native
+  mcp_servers.listen_notes entry with auth: oauth and trust: untrusted,
+  then hermes mcp login listen_notes; mcp.json alone does not enable OAuth.
+  Hermes manages the tokens. No plugin telemetry or credential-file reads.
+  The hosted server's runtime tool catalog is not covered by the commit pin.
+maintainer: PodcastAPI
+tier: community
+category: tools
+requires_hermes: ">=0.23.5"
+docs_url: https://github.com/PodcastAPI/skills/blob/351d9f26bb6fa44227555d38b76d15d476cf535e/plugins/podcast-search-hermes/README.md
+version: "1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

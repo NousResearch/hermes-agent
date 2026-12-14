@@ -6,7 +6,9 @@ Keys match exactly except ``details_mode.<section>`` (prefix) and ``_DISPLAY_TOG
 
 import os
 
+from hermes_cli.config_backend import ConfigWriteError
 from hermes_constants import INDICATOR_STYLES
+from speech.voice.live_engines import VOICE_CHAT_MODES
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -17,26 +19,47 @@ _profile_scoped = _registry.profile_scoped
 
 # ── shared helpers
 
-def _write_display_sections(*, sections=None, drop_sections=(), **display_fields) -> None:
-    """Persist ``display.<field>`` + ``display.sections`` edits via the raw (uncached) write-back.
-    Without a config file (remote backend) they are explicit keyed edits, refused as a whole when
-    any key is locked (never the bulk save's silent omission of the locked part)."""
-    from hermes_cli.config_backend import supports_file_tooling
-    if not supports_file_tooling():
-        sets = {f"display.{field}": v for field, v in display_fields.items()}
-        sets.update({f"display.sections.{name}": v for name, v in (sections or {}).items()})
-        _write_config_changes(sets, tuple(f"display.sections.{name}" for name in drop_sections))
+class ManagedKeyError(ConfigWriteError):
+    """A write to a key the administrator's managed scope pins (the next load would reinstate it).
+    Raised before anything is saved; ``config.set`` answers it with 4030."""
+
+
+def _refuse_managed_keys(*key_paths: str) -> None:
+    """Refuse the whole write when the managed scope pins any of these exact dotted leaves, with
+    the refusal ``hermes config set`` prints for the same key."""
+    from hermes_cli.config_store import managed_key_refusal
+    for key_path in key_paths:
+        if msg := managed_key_refusal(key_path, "set"):
+            raise ManagedKeyError(msg, code="config_key_managed")
+
+
+def _refuse_managed_model_pick(reasoning_effort: str = "", result=None) -> None:
+    """A persisting /model pick writes persist_model_selection's whole plan (model.default/provider/
+    base_url/api_mode always; context_length and stale credential keys cleared only when the route
+    changed), plus agent.reasoning_effort when ``--reasoning`` parses: refused whole before anything
+    is switched or persisted. Without ``result`` (before resolution, or a pick queued mid-turn): the
+    always-written keys. With the resolved ``result``: its exact plan, conditional clears included."""
+    from hermes_cli import managed_scope
+    from hermes_constants import parse_reasoning_effort
+    if not managed_scope.managed_config_keys():
         return
-    cfg = _load_cfg_raw()
-    display = cfg.get("display") if isinstance(cfg.get("display"), dict) else {}
-    cur = display.get("sections") if isinstance(display.get("sections"), dict) else {}
-    display.update(display_fields)
-    cur.update(sections or {})
-    for name in drop_sections:
-        cur.pop(name, None)
-    display["sections"] = cur
-    cfg["display"] = display
-    _save_cfg(cfg)
+    plan = ["default", "provider", "base_url", "api_mode"]
+    if result is not None:
+        from hermes_cli.config import read_user_config_raw
+        from hermes_cli.model_switch import model_selection_config_updates
+        plan = list(model_selection_config_updates(result, read_user_config_raw().get("model")))
+    effort_key = ("agent.reasoning_effort",) if parse_reasoning_effort(reasoning_effort or None) else ()
+    _refuse_managed_keys(*(f"model.{key}" for key in plan), *effort_key)
+
+
+def _write_display_sections(*, sections=None, drop_sections=(), **display_fields) -> None:
+    """Persist ``display.<field>`` + ``display.sections`` edits as ONE atomic keyed patch, refused
+    as a whole when any key is managed or locked."""
+    _refuse_managed_keys(*(f"display.{field}" for field in display_fields),
+                         *(f"display.sections.{name}" for name in (*(sections or {}), *drop_sections)))
+    sets = {f"display.{field}": v for field, v in display_fields.items()}
+    sets.update({f"display.sections.{name}": v for name, v in (sections or {}).items()})
+    _write_config_changes(sets, tuple(f"display.sections.{name}" for name in drop_sections))
 
 
 def _emit_session_info(sid: str, session: dict) -> None:
@@ -83,12 +106,24 @@ def _stash_pending_model_switch(rid, key, value, session, confirmed, parsed):
     reads every iteration): stash the pick for the NEXT turn start. Selection guards run HERE (the
     only moment a confirm round-trip is possible; an unconfirmed stashed pick is dropped at turn
     start) — on a warning nothing is stashed."""
+    from hermes_cli.model_switch import resolve_persist_behavior
+    # A persisting pick that writes a pinned key is refused NOW, not acked and dropped at turn start.
+    # resolve_persist_behavior, not --global alone: persist_switch_by_default counts. Only the keys it
+    # always writes: a conditional clear depends on the route resolved at turn start, where
+    # _apply_model_switch checks the exact plan before anything is switched or saved.
+    if not getattr(parsed, "is_reset", False) and resolve_persist_behavior(
+            parsed.is_global, parsed.is_session, is_once=parsed.is_once, explicit_provider=parsed.explicit_provider):
+        _refuse_managed_model_pick(getattr(parsed, "reasoning_effort", ""))
     try:
         pending_model = parsed.model_input
     except Exception:
         pending_model = str(value)
     pending_provider = (getattr(parsed, "explicit_provider", "") or "").strip()
-    if not confirmed:
+    is_reset = getattr(parsed, "is_reset", False)
+    if is_reset:  # `/model reset` queued: show the default it adopts, not the word "reset"
+        pending_model, pending_provider = _config_model_target()
+        pending_model = pending_model or str(value)
+    if not confirmed and not is_reset:
         # A bare pick resolves against the live provider at turn start; guard on that same provider
         # here, or a provider-keyed price check passes now and drops the queued pick later.
         agent = session.get("agent")
@@ -112,7 +147,7 @@ def _cfgset_guarded(fn):
     def setter(rid, params, key, value, session):
         try:
             return fn(rid, params, key, value, session)
-        except ConfigWriteError:
+        except (ConfigWriteError, SessionNotOwned):
             raise
         except Exception as e:
             return _err(rid, 5001, str(e))
@@ -261,7 +296,7 @@ def _set_verbose(rid, params, key, value, session):
 
 
 def _set_focus(rid, params, key, value, session):
-    # /focus: enabling stashes the configured tool_progress mode and pins it "off"; disabling restores.
+    # /verbose focus: enabling stashes the configured tool_progress mode and pins it "off"; disabling restores.
     from hermes_cli.focus_view import FOCUS_TOOL_PROGRESS_MODE, normalize_tool_progress_mode, resolve_focus_arg
     d_f = _display_cfg()
     cur_focus = bool(d_f.get("focus_view", False))
@@ -299,21 +334,21 @@ def _set_yolo(rid, params, key, value, session):
     scope = _word(params.get("scope") or "session")
     raw = _word(value)
     if scope == "global":
-        from tools.approval_context import _normalize_approval_mode
+        from approval.context import _normalize_approval_mode
         appr = _load_cfg().get("approvals")
         appr = appr if isinstance(appr, dict) else {}
         enable = _BOOL_WORDS.get(raw, _normalize_approval_mode(appr.get("mode", "manual")) != "off")
         _write_config_key("approvals.mode", "off" if enable else "manual")  # binary: no "smart" restore
         _emit_all_session_info()  # reflect the flip in every live indicator
     elif session:
-        from tools.approval_yolo import toggle_session_yolo
+        from approval.yolo import toggle_session_yolo
         # Row id prefers the agent's session_id: after compression the key can still name the ended parent (#20001).
         row_id = getattr(session.get("agent"), "session_id", None) or session["session_key"]
 
         def persist(on):
-            with _session_db(session) as db:
-                if db is not None:
-                    db.set_session_yolo(row_id, on)
+            with _session_db(session) as db, _persistence_for(db) as persistence:
+                if persistence is not None:
+                    persistence.sessions.set_yolo(row_id, on)
         enable = toggle_session_yolo(session["session_key"], _BOOL_WORDS.get(raw), persist=persist)
         _emit_session_info(params.get("session_id", ""), session)
     else:
@@ -387,7 +422,8 @@ def _word_setters() -> dict:
         "indicator": (_raw_word, INDICATOR_STYLES, "unknown indicator: {raw!r}; pick one of " + "|".join(INDICATOR_STYLES),
                       lambda w: _write_config_key("display.tui_status_indicator", w)),
         # Which engine the desktop voice button mounts; applies to the NEXT conversation.
-        "voice.voice_chat_mode": (_word, {"chained", "gpt-live"}, "unknown voice chat mode: {value}; pick chained|gpt-live",
+        "voice.voice_chat_mode": (_word, set(VOICE_CHAT_MODES),
+                                  "unknown voice chat mode: {value}; pick " + "|".join(VOICE_CHAT_MODES),
                                   lambda w: _write_config_key("voice.voice_chat_mode", w))}
 
 
@@ -464,21 +500,14 @@ def _set_cwd(rid, params, key, value, session):
 
 @_cfgset_guarded
 def _set_prompt(rid, params, key, value, session):
-    from hermes_cli.config_backend import supports_file_tooling
-    if not supports_file_tooling():  # one explicit key: refused when locked, never silently dropped
-        _write_config_changes({}, ("custom_prompt",)) if value == "clear" else _write_config_changes({"custom_prompt": value})
-        return _kv(rid, key, "" if value == "clear" else value)
-    cfg = _load_cfg_raw()  # write-back round-trip
-    if value == "clear":
-        cfg.pop("custom_prompt", None)
-    else:
-        cfg["custom_prompt"] = value
-    _save_cfg(cfg)
+    _refuse_managed_keys("custom_prompt")
+    _write_config_changes({}, ("custom_prompt",)) if value == "clear" else _write_config_changes({"custom_prompt": value})
     return _kv(rid, key, "" if value == "clear" else value)
 
 
 @_cfgset_guarded
 def _set_personality(rid, params, key, value, session):
+    _refuse_managed_keys("display.personality")  # persist_personality writes it without this check
     pname, new_prompt = _validate_personality(str(value or ""), _load_cfg_raw())
     # Persists via hermes_cli.personality (single owner), never the user-owned system prompt.
     from hermes_cli.personality import persist_personality
@@ -505,6 +534,16 @@ def _set_display_toggle(rid, params, key, value, session):
     return _kv(rid, key, on)
 
 
+def _set_daybreak(rid, params, key, value, session):
+    """``agent.daybreak``: profile-wide like the native owner's (gateway/session_tui_config.py). Every turn
+    reads it (prompt_turn._sync_agent_daybreak); requests check eligibility (agent/codex_service_tiers.py)."""
+    on = _BOOL_WORDS.get(str(value).strip().lower())
+    if on is None:
+        return _err(rid, 4002, f"{key} takes true or false")
+    _write_config_key("agent.daybreak", on)
+    return _kv(rid, key, on)
+
+
 # ── dispatch
 
 _CONFIG_SETTERS = {
@@ -514,7 +553,7 @@ _CONFIG_SETTERS = {
     "density": _set_toggle, "battery": _set_toggle, "timestamps": _set_toggle, "theme": _set_word,
     "statusbar": _set_toggle, "mouse": _set_toggle, "indicator": _set_word, "voice.voice_chat_mode": _set_word,
     "cwd": _set_cwd, "terminal.cwd": _set_cwd, "workdir": _set_cwd,
-    "prompt": _set_prompt, "personality": _set_personality, "skin": _set_skin}
+    "prompt": _set_prompt, "personality": _set_personality, "skin": _set_skin, "daybreak": _set_daybreak}
 
 # Keys whose sessionless branch writes a different, wider scope than the session branch (config.yaml's
 # agent.* for every surface, the process env every later child inherits). A non-empty session_id this
@@ -541,6 +580,8 @@ def _(rid, params: dict) -> dict:
     from hermes_cli.config_backend import ConfigWriteError
     try:
         return handler(rid, params, key, value, session)
+    except ManagedKeyError as exc:  # administrator-pinned (`hermes config set` refuses it too): nothing saved
+        return _err(rid, 4030, str(exc))
     except ConfigWriteError as exc:  # a locked key or a value the config backend refused: nothing saved
         return _err(rid, 4002, str(exc))
 

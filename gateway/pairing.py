@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from gateway.whatsapp_identity import expand_whatsapp_aliases, normalize_whatsapp_identifier
-from hermes_constants import get_default_hermes_root, get_hermes_dir, get_hermes_home
+from hermes_constants import get_hermes_dir, get_hermes_home
 from utils import atomic_json_write, file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -275,6 +275,17 @@ def _load_json_file(path: Path) -> dict:
         return {}
 
 
+def _read_pending_strict(path: Path) -> tuple[dict, bool]:
+    """(pending, readable): readable is False when the file exists but can't be read as an object."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}, True
+    except (OSError, ValueError):
+        return {}, False
+    return (data, True) if isinstance(data, dict) else ({}, False)
+
+
 def _save_json_file(path: Path, data: dict) -> None:
     atomic_json_write(path, data, mode=0o600)
 
@@ -334,8 +345,9 @@ class PairingStore:
     def __init__(self, profile: Optional[str] = None):
         profile_home = None
         if profile:
-            root = get_default_hermes_root()
-            profile_home = root if profile == "default" else root / "profiles" / profile
+            # The name becomes a path component: resolve it through the validating helper.
+            from hermes_cli.profiles import get_profile_dir
+            profile_home = get_profile_dir(profile)
         self._dir = get_hermes_dir("platforms/pairing", "pairing", home=profile_home) if profile else _default_pairing_dir()
         self._dir.mkdir(parents=True, exist_ok=True)
         # Merge the alternate old/new layout so upgrades cannot split approvals.
@@ -441,13 +453,32 @@ class PairingStore:
         _sync_allowlist_add(platform, normalized_user_id)
 
     def revoke(self, platform: str, user_id: str) -> bool:
-        """Remove a user from the approved list. Returns True if found."""
+        """Remove a user and invalidate their pending codes. Returns True if found."""
         path = self._approved_path(platform)
         with self._locked():
             approved = self._load_json(path)
             matching_ids = _matching_ids(platform, approved, user_id)
             if not matching_ids:
                 return False
+            # An unexpired code issued before the revoke would otherwise re-grant access
+            # without a fresh request. Same lock as both approval paths, so an in-flight
+            # approval either lands before this (and is revoked) or finds no entry.
+            # Written before the approved record so a failed write leaves revoke retryable.
+            pending_path = self._pending_path(platform)
+            pending, readable = _read_pending_strict(pending_path)
+            stale = [
+                entry_id for entry_id, entry in pending.items()
+                if isinstance(entry, dict) and _user_ids_match(platform, entry.get("user_id", ""), user_id)
+            ]
+            for entry_id in stale:
+                del pending[entry_id]
+            if not readable:
+                # Can't tell which codes are this user's, and they would approve again once the
+                # file is readable. Every other writer already treats it as empty, so reset it.
+                logger.warning("Revoking %s on %s: %s is unreadable; discarding all pending codes",
+                               user_id, platform, pending_path)
+            if stale or not readable:
+                self._save_json(pending_path, pending)
             for approved_user_id in matching_ids:
                 del approved[approved_user_id]
             self._save_json(path, approved)

@@ -445,7 +445,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // Terminal fences live inside visibleText (frozen above / at enqueue).
         return (
           [contextRefs, visibleText].filter(Boolean).join('\n\n') ||
-          (present.some(a => a.kind === 'image') ? 'What do you see in this image?' : '')
+          (present.some(a => a.kind === 'audio' || a.kind === 'video')
+            ? "What's in this attachment?"
+            : present.some(a => a.kind === 'image')
+              ? 'What do you see in this image?'
+              : '')
         )
       }
 

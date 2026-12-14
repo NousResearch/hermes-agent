@@ -512,7 +512,7 @@ def test_save_room_settings_validates_the_resolved_record_and_the_lead(backend, 
         ({"purpose": 1}, "purpose, notes, routing and lead_member_id must be strings"),
         ({"purpose": "x" * 501}, "purpose must be at most 500 characters"),
         ({"notes": "x" * (4 * 1024 + 1)}, "notes must be at most 4096 bytes"),
-        ({"routing": "some"}, "routing must be 'everyone', 'lead' or 'auto'"),
+        ({"routing": "some"}, "routing must be one of: everyone, lead, auto, orchestrator"),
         ({"routing": "lead"}, "lead routing needs a lead_member_id"),
         ({"routing": "lead", "lead": "m9"}, "the lead must be a member of this Group Chat"),
     ):

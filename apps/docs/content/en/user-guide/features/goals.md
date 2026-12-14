@@ -86,7 +86,7 @@ Linked reports double as **briefings**. `hermes goals brief <id>` prints the rep
 hermes goals retire g-12fa505c --reason "moved flat" --pause-owned
 ```
 
-`--pause-owned` pauses only scheduled jobs owned by this goal that no other live goal links. Shared jobs, merely linked items, reports and chats are left as they are, and each one is listed with the reason. Use `resolve` for one item at a time: `--pause` a job, `--detach` anything (the item stays), or `--delete` a job or report created for this goal (refused while another goal links it). If a write fails (for example, the job was already removed), the command exits non-zero and `show` keeps listing the failure on that link until a later action succeeds.
+`--pause-owned` pauses only scheduled jobs owned by this goal that no other live goal links. Shared jobs, merely linked items, reports and chats are left as they are, and each one is listed with the reason. Use `resolve` for one item at a time: `--detach` anything (the item stays), `--pause` a job or `--delete` a job or report. Pausing and deleting apply only to work created for this goal, and are refused while another live goal links the same item (a report reached by another path, such as `notes/../plan.md` or a symlink, counts as the same file). If a write fails (for example, the job was already removed), the command exits non-zero and `show` keeps listing the failure on that link until a later action succeeds.
 
 ## Quick start
 

@@ -74,7 +74,7 @@ def _voice_live(base, monkeypatch):
     monkeypatch.setattr(voice_live, "_api_key",
                         lambda live: voice_live.LiveCredential("sk-secret", base, "api_key", voice_live.SOURCE_API_KEY))
     monkeypatch.setattr(voice_live, "_live_section", lambda voice=None: {})
-    voice_live.create_webrtc_session("v=0", chosen=True)
+    voice_live.create_webrtc_session("v=0")
 
 
 def _nous_billing(base, monkeypatch):

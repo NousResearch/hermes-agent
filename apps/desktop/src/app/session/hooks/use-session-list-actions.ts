@@ -92,7 +92,7 @@ import {
 // bury local chats — and they were never ended before #118216, which also
 // kept prune/archive away from them.
 function sidebarExcludedSources(): string[] {
-  return ['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool', ...allMessagingSessionSourceIds()]
+  return ['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool', 'a2a', ...allMessagingSessionSourceIds()]
 }
 
 // The messaging slice is the inverse: drop cron + every local source so only

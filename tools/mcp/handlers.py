@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 from tools.mcp import events as _events
 from tools.mcp import schema as _schema
 from tools.mcp import transport as _transport
+from tools.mcp.session_metadata import build_session_context_meta
 from tools.mcp.schema import _UTILITY_CAPABILITY_ATTRS, _build_utility_schemas, _normalize_name_filter, matches_name_filter
 from tools.mcp.models import _key_name, _key_scope, _parse_boolish, _resolve_tool_timeout, mcp_server_enabled
 import time
@@ -508,7 +509,8 @@ async def _call_tool_answering_input(session, server_name: str, tool_name: str, 
         state = result.request_state
 
 
-async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict, progress_callback=None):
+async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict, progress_callback=None,
+                                       *, meta=None):
     """``session.call_tool`` that fails fast when the stdio child is/gets dead: pre-call (a dead
     child must not hold the slot for the full timeout) and mid-call (race against
     ``_watch_stdio_children``). Both raise :class:`_StdioChildExited` for the respawn path, which
@@ -523,6 +525,8 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
     # A progress callback makes the SDK send ``_meta.progressToken``, the spec's opt-in for
     # ``notifications/progress``; without one the server must stay silent.
     extra = {"progress_callback": progress_callback} if progress_callback is not None else {}
+    if meta is not None:
+        extra["meta"] = meta
     _call_coro = _call_tool_answering_input(server.session, server_name, tool_name, args, extra)
     _watch_children = getattr(server, "_watch_stdio_children", None)
     if not inspect.iscoroutinefunction(_watch_children):
@@ -733,6 +737,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
     op = f"tools/call {tool_name}"
 
     def _handler(args: dict, **kwargs) -> Any:
+        # Snapshot the caller's session identity on the calling thread, before any transport work.
+        session_meta = build_session_context_meta(server_name)
         booked: list = []
         error = _trust_gate_check(server_name, tool_name, booked, args)
         if error is not None:
@@ -770,7 +776,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 reached_server = True
                 try:
                     result = await _call_tool_racing_stdio_death(
-                        server, server_name, tool_name, args, _on_progress if report is not None else None)
+                        server, server_name, tool_name, args, _on_progress if report is not None else None,
+                        meta=session_meta)
                 except Exception as exc:
                     if _never_reached_server(exc) or 401 in statuses.values():
                         reached_server = prev_reached
@@ -1113,6 +1120,7 @@ def _remove_server_scope(key, scope: Optional[str]) -> None:
                 _store.adopted_identities.pop(key, None)
         _store.trust_levels.pop(_server_key(server_name, scope, current=False), None)
         _store.cost_policies.pop(_server_key(server_name, scope, current=False), None)
+        _store.session_context_forwarding.discard(_server_key(server_name, scope, current=False))
         srv = _store.servers.get(key)
         adopter_tools = getattr(srv, "_adopter_tool_names", None)
         if isinstance(adopter_tools, dict) and scope is not None:

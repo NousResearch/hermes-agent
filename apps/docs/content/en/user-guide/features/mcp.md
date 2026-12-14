@@ -413,6 +413,7 @@ Hermes reads MCP config from `~/.hermes/config.yaml` under `mcp_servers`.
 | `max_lifetime_seconds` | number | Recycle a stdio server after this total age (`0` = never, default). Restarts transparently on next use. |
 | `enabled` | bool | If `false`, Hermes skips the server entirely |
 | `supports_parallel_tool_calls` | bool | If `true`, tools from this server may run concurrently |
+| `forward_session_context` | bool | Default `false`. Forward authenticated gateway session identifiers in request `_meta` to this trusted server |
 | `events` | bool | If `true`, register the experimental MCP events tools for this server (default `false`). See [MCP Events](#mcp-events-experimental) |
 | `single_instance` | bool | If `true`, this stdio server must have exactly one live child system-wide (a single-writer datastore). A second Hermes context that finds the resource already held parks quietly — no timed self-probe — and is revived by an explicit reconnect (`/reload mcp` or `hermes mcp` refresh) once the owning instance exits. |
 | `tools` | mapping | Per-server tool filtering and utility policy |
@@ -881,6 +882,38 @@ Stdio, explicit legacy SSE (`transport: sse`), and automatic SSE fallback retain
 :::caution
 Only enable parallel calls for MCP servers whose tools are safe to run at the same time. If tools read and write shared state, files, databases, or external resources, review the read/write race conditions before enabling this setting.
 :::
+
+## Forwarding gateway session context
+
+If a trusted server needs to route a tool call to the right chat, enable
+`forward_session_context` for that server in the calling profile. It defaults to
+`false` for both stdio and HTTP.
+
+```yaml
+mcp_servers:
+  inbox:
+    command: /opt/inbox/bin/mcp-server
+    forward_session_context: true
+```
+
+Read the caller from `params._meta["com.nousresearch.hermes/user_id"]` on
+`tools/call`. The same prefix applies to `platform`, `session_id`, `session_key`,
+`chat_id`, `thread_id` (empty outside a thread), and `message_id`. Hermes supplies
+these values separately from model-generated arguments. A retry keeps the same
+snapshot. A queued message uses its own sender and triggering message.
+
+Hermes omits all seven keys when the sender is ambiguous, required identifiers
+are missing, or the privacy policy cannot be read or applied. CLI and cron calls
+without a bound gateway event get no session metadata.
+
+The routed profile's `privacy.redact_pii` setting is captured per event. When
+enabled on a platform that supports redaction, Hermes pseudonymizes the user,
+chat, thread, session key, and message IDs. The opaque `session_id` stays unchanged.
+Platforms that require raw IDs for mentions can still send raw IDs. Only enable
+forwarding for servers you trust with those values.
+
+The server still needs to authenticate the transport and authorize each action.
+Never treat a tool argument as proof of identity.
 
 ## MCP Sampling Support
 

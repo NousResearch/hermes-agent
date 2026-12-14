@@ -58,6 +58,7 @@ mcp_servers:
 | `connect_timeout` | number | both | Initial connection timeout in seconds (default: `60`) |
 | `protocol` | string | both | Protocol-era negotiation: `auto` (default — probes the 2026-07-28 `server/discover` stateless endpoint first and falls back to the legacy `initialize` handshake), `stateless` (aliases `modern`, `2026-07-28` — same `server/discover`-first probe with legacy fallback), or `legacy` (alias `handshake` — `initialize` handshake only, no `server/discover` probe) |
 | `supports_parallel_tool_calls` | bool | both | Allow tools from this server to run concurrently |
+| `forward_session_context` | bool | both | Forward authenticated gateway session identifiers in request `_meta` (default `false`; trusted servers only) |
 | `single_instance` | bool | stdio | Only one live child may exist system-wide (single-writer datastore). A second context that finds the resource already held parks quietly (no timed self-probe) and revives on an explicit reconnect — see the MCP guide |
 | `skip_preflight` | bool | HTTP | Bypass the fail-fast content-type probe for valid Streamable HTTP endpoints whose HEAD/GET answers a non-MCP content type (default: `false`) |
 | `transport` | string | HTTP | Set to `sse` to use the SSE transport instead of Streamable HTTP |

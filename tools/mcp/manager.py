@@ -386,6 +386,7 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
             _store.connecting.add(keys[srv_name])
             _store.scope_keys[keys[srv_name]] = current_scope
             _store.connect_errors.pop(keys[srv_name], None)
+        _models.refresh_session_forwarding(servers, current_scope, full=False)
         for srv_name, srv_cfg in servers.items():
             own_key = _server_key(srv_name, current_scope, current=False)
             if _parse_boolish(srv_cfg.get("supports_parallel_tool_calls", False), default=False):
@@ -768,6 +769,7 @@ def _forget_lazy_server(key) -> None:
     otherwise stay callable and spawn the server on first use."""
     with _store.lock:
         _store.lazy_configs.pop(key, None)
+        _store.session_context_forwarding.discard(key)
         _store.lazy_fingerprints.pop(key, None)
         cached_names = _store.lazy_tool_names.pop(key, None) or []
     for tool_name in cached_names:

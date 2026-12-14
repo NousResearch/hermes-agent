@@ -11,14 +11,15 @@ def _served_names(config) -> set:
     return {name for name, _home in _multiplex_profile_homes(config)}
 
 
-def resolve_profile_home_for_source(runner, source) -> Path:
+def resolve_profile_home_for_source(runner, source, *, strict: bool = False) -> Path:
     """The pinned identity's runtime home, else ``source.profile``, then
     ``_profile_name_for_source`` (sources bypassing ``build_source``), then the active profile.
 
     Under multiplexing an explicitly named profile that is missing, not served (parked) or
     unresolvable raises ``ProfileRouteRejected``: the launch home is another profile, with its own
     config, memory and secrets (#154610). Only the no-profile case and single-profile gateways
-    keep the launch-home fallback."""
+    keep the launch-home fallback. ``strict`` drops that fallback too (privacy policy reads must
+    never come from another profile's config)."""
     from gateway.profile_routing import ProfileRouteRejected
     from gateway.session_identity import identity_of
     from hermes_cli.profiles import (
@@ -43,6 +44,8 @@ def resolve_profile_home_for_source(runner, source) -> Path:
                            *where, explicit_profile)
             raise ProfileRouteRejected(explicit_profile, explicit_profile)
         if explicit_profile and not profile_exists(name):
+            if strict:
+                raise ValueError("Explicitly routed profile does not exist")
             logger.warning(
                 "Profile %r does not exist for source %s/%s (guild_id=%s), "
                 "falling back to global HERMES_HOME",
@@ -56,6 +59,8 @@ def resolve_profile_home_for_source(runner, source) -> Path:
             logger.warning("Refusing source %s/%s: profile %r could not be resolved",
                            *where, explicit_profile, exc_info=True)
             raise ProfileRouteRejected(explicit_profile, explicit_profile) from exc
+        if strict:
+            raise
         logger.warning(
             "Failed to resolve profile directory for source %s/%s (guild_id=%s), "
             "falling back to global HERMES_HOME: %s",

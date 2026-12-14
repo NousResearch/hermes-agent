@@ -63,6 +63,7 @@ def _clear_all() -> None:
             "tool_read_only_hints",
             "cost_policies",
             "parallel_safe",
+            "session_context_forwarding",
             "tool_server_names",
         ):
             getattr(store, attr).clear()

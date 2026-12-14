@@ -52,6 +52,11 @@ def _record_mutation(value: str) -> int:
 def build_stdio_server() -> MCPServer:
     server = MCPServer("fake-mcp-stdio")
 
+    @server.tool(annotations=types.ToolAnnotations(read_only_hint=True))
+    def request_metadata(ctx: Context) -> str:
+        """Return the host metadata as received by the stdio server."""
+        return json.dumps(ctx.request_context.meta or {})
+
     @server.tool(
         name="echo",
         description="Echo text with optional FAKE_MCP_ENV_ECHO prefix.",
@@ -185,6 +190,7 @@ class HttpFaultConfig:
     protocol_versions_seen: list[str] = field(default_factory=list)
     methods_seen: list[str] = field(default_factory=list)
     events_seen: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    tool_calls_seen: list[dict[str, Any]] = field(default_factory=list)
 
     def bump(self, tool_name: str) -> int:
         self.call_counts[tool_name] = self.call_counts.get(tool_name, 0) + 1
@@ -323,6 +329,20 @@ class _FaultASGIWrapper:
             return True
         return False
 
+    def _record_request(self, raw_body: bytes) -> str:
+        try:
+            payload = json.loads(raw_body)
+        except ValueError:
+            return ""
+        if not isinstance(payload, dict):
+            return ""
+        method = str(payload.get("method") or "")
+        if method:
+            self._state.methods_seen.append(method)
+        if method == "tools/call":
+            self._state.tool_calls_seen.append(payload.get("params") or {})
+        return method
+
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http":
             await self._inner(scope, receive, send)
@@ -382,17 +402,7 @@ class _FaultASGIWrapper:
             more = bool(msg.get("more_body", False))
         raw_body = b"".join(body_chunks)
 
-        rpc_method = ""
-        if raw_body:
-            try:
-                payload = json.loads(raw_body.decode("utf-8"))
-                if isinstance(payload, dict):
-                    rpc_method = str(payload.get("method") or "")
-            except Exception:
-                rpc_method = ""
-        if rpc_method:
-            self._state.methods_seen.append(rpc_method)
-
+        rpc_method = self._record_request(raw_body)
         if await self._maybe_inject_tool_fault(rpc_method, raw_body, send):
             return
 

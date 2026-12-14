@@ -1947,6 +1947,7 @@ export function useGatewayBoot({
       clearReconnectTimer()
       clearBootRetryTimer()
       wakeRecovery.dispose()
+      reconnectGate.dispose()
       clearInterval(pruneTimer)
       offWorking()
       offAttention()

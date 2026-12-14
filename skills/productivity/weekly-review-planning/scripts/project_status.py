@@ -220,7 +220,7 @@ def reconcile(args) -> dict:
     if not path.is_file():
         raise InputError(f"workbook not found: {path}")
     try:
-        tasks = json.loads(Path(args.tasks).read_text(encoding="utf-8"))
+        tasks = json.loads(Path(args.tasks).read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
         raise InputError(f"cannot read tasks JSON: {exc}") from exc
     if not isinstance(tasks, list):

@@ -119,7 +119,9 @@ class CatalogEntry:
     # MTP head shipped as its own file (the model carries none): the engine loads it as the
     # draft for MTP spec decode. Downloads with the model.
     mtp_head: AssetFile | None = None
-    sampling: dict = field(default_factory=dict)  # INI long-form launch defaults
+    # INI long-form launch defaults, applied under Hermes' own policy keys: sampling, and any
+    # recipe control the policy leaves unset (Inkling's single slot and checkpoint, image cap).
+    sampling: dict = field(default_factory=dict)
     # Oldest llama.cpp release tag that can load this model (day-0 architectures need the release
     # where their support landed). Empty means any installed engine.
     min_engine: str = ""
@@ -345,7 +347,10 @@ def recommended_entry(budget: HardwareBudget,
 
 _CATALOG_URL = ("https://raw.githubusercontent.com/NousResearch/hermes-agent"
                 "/main/hermes_cli/local_runtime/catalog.json")
-_SCHEMA_VERSION = 3  # bump when an older app would read a newer catalog but launch its entries wrongly
+# Bump when an older app would read a newer catalog but launch its entries wrongly. 4: looped
+# models price a cache slot per pass and entries may set their microbatch (Inkling 2 Mini); an
+# older app would launch it at -ub 2048 and price half its full-attention KV.
+_SCHEMA_VERSION = 4
 _REFRESH_TTL_S = 6 * 3600
 _refresh_lock = threading.Lock()
 # None = never attempted: monotonic() counts from boot, so a 0.0 sentinel read as "refreshed at

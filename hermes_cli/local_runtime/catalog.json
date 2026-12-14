@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "models": [
     {
       "id": "qwen3.8-27b",
@@ -288,7 +288,11 @@
         "temp": "1.0",
         "top-p": "1.0",
         "top-k": "0",
-        "min-p": "0.0"
+        "min-p": "0.0",
+        "backend-sampling": "on",
+        "parallel": "1",
+        "ctx-checkpoints": "1",
+        "image-max-tokens": "256"
       },
       "min_engine": "b12949",
       "ubatch": 256,

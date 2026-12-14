@@ -1,9 +1,14 @@
-"""A catalog entry's microbatch is what the launch passes and what the plan prices.
+"""Inkling 2 Mini launches as NVIDIA's 32 GB RTX Spark recipe does.
+
+A catalog entry's microbatch is what the launch passes and what the plan prices.
 
 The logits buffer is microbatch x vocab x 4 bytes. Inkling 2 Mini's 201K vocab at the policy's
 2048 costs 1.6 GB, which is why NVIDIA's 16 GB recipe runs -ub 256. The launch flags and the
 memory plan must agree on the number, before download (the catalog's own profile) and after (the
-header read from disk, with the entry applied).
+header read from disk, with the entry applied). The recipe's other controls reach the preset
+llama-server reads: one slot and one context checkpoint (the server's defaults, four slots of 32
+checkpoints, each holding the 40 sliding-window layers' KV, are memory Hermes does not price), the
+256-token image cap, and backend sampling.
 """
 
 from __future__ import annotations
@@ -49,3 +54,27 @@ def test_inkling_launches_at_its_entry_microbatch_before_and_after_download():
     for profile in (from_catalog, from_disk):
         _, args = _plan(profile)
         assert _ubatch_flags(args) == (512, 256)
+
+
+def test_inkling_preset_carries_the_recipe_controls(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from hermes_cli.local_runtime import bootstrap, presets
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    entry = catalog_by_id()["inkling-2-mini"]
+    variant = entry.variants[0]
+    projector = bootstrap.assets_dir() / entry.mmproj.local_name
+    projector.parent.mkdir(parents=True, exist_ok=True)
+    projector.touch()
+    monkeypatch.setattr(presets, "read_gguf_header", lambda p: SimpleNamespace(sampling_defaults={}))
+    monkeypatch.setattr(presets, "profile_from_gguf",
+                        lambda h: replace(entry.profile(variant), ubatch=0))
+    spark = HardwareBudget(usable_vram_bytes=int(30 * _GIB * 0.8), total_device_bytes=30 * _GIB,
+                           ram_available_bytes=0, uma=True, platform="win32")
+    preset = presets.preset_for_model(tmp_path / f"{variant.model_id}.gguf", spark, set())
+    assert preset is not None and preset.refusal is None and not preset.spilled
+    keys = preset.keys
+    assert (keys["ubatch-size"], keys["parallel"], keys["ctx-checkpoints"]) == ("256", "1", "1")
+    assert (keys["image-max-tokens"], keys["backend-sampling"]) == ("256", "on")
+    assert keys["mmproj"] == str(projector)

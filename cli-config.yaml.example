@@ -44,9 +44,14 @@ database:
 # process (Linux/glibc only; child commands keep glibc's default). An explicit
 # MALLOC_ARENA_MAX (exported or in .env) wins. 0, false, or null = glibc default
 # (8 per CPU core). Default: 4.
+#
+# disk_reserve_mb is the size of the file Hermes keeps in its root directory and
+# deletes when the disk fills, so it can still start and clean up. 0, false, or
+# null = no reserve. Default: 16.
 runtime:
   nofile_soft_limit: 4096
   malloc_arena_max: 4
+  disk_reserve_mb: 16
 
 # =============================================================================
 # Attachments

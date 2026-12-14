@@ -20,6 +20,9 @@ _registry = HandlerRegistry()
 _ATTACHMENT_MAX_BYTES = 256 * 1024 * 1024
 _ATTACH_BYTES_MAX_BYTES = 25 * 1024 * 1024
 _PDF_ATTACH_MAX_BYTES = 50 * 1024 * 1024
+# Decoded audio/video bytes per media.attach_bytes: OpenAI's per-request decoded-audio cap. Its base64
+# (~86 MiB) fits the Desktop/web WebSocket frame cap (384 MiB, web_server_boundary.py).
+_MEDIA_ATTACH_BYTES_MAX_BYTES = 64 * 1024 * 1024
 _PDF_ATTACH_MAX_PAGES = 25
 
 
@@ -35,8 +38,8 @@ _IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF87a", ".gif"),
     (b"GIF89a", ".gif"), (b"BM", ".bmp"))
 
-# Context-ref values containing any of these must be quoted (desktop formatRefValue parity).
-_ATTACHMENT_REF_NEEDS_QUOTING_RE = _re.compile(r"""[\s()\[\]{}<>"'`]""")
+# Quote literal filenames that would otherwise lose punctuation or become a line range.
+_ATTACHMENT_REF_NEEDS_QUOTING_RE = _re.compile(r"""[\s()\[\]{}<>"'`]|:\d+(?:-\d+)?$|[,.;!?]$""")
 del _re  # bodies are rebound onto server globals: import inside functions only
 
 
@@ -148,11 +151,12 @@ def _profile_attachments_storage(profile_home) -> str:
         with _contextlib.suppress(Exception):
             from hermes_cli.config_backend import config_exists
             from hermes_cli.config_effective import load_user_config_effective
+            from hermes_cli.config_schema import AttachmentsSection
             cfg_path = home / "config.yaml"
             if config_exists(cfg_path):
                 attachments_cfg = load_user_config_effective(cfg_path).get("attachments")
                 if isinstance(attachments_cfg, dict):
-                    return str(attachments_cfg.get("storage") or "").strip().lower()
+                    return AttachmentsSection.parse(attachments_cfg).storage
     except ConfigBackendUnavailable as exc:
         logger.warning("attachments.storage for %s unavailable (%s); staging in the profile home", home, exc.code)
     return ""
@@ -170,6 +174,9 @@ def _session_attachments_workspace(session: dict) -> Path | None:
         return None
     with _contextlib.suppress(Exception):
         workspace = Path(_session_cwd(session)).resolve()
+        if own_home := session.get("attachment_own_home"):
+            from agent.context_references import _ensure_own_profile_path
+            _ensure_own_profile_path((workspace / ".hermes" / "attachments").resolve(), own_home)
         if workspace.is_dir():
             return workspace
     return None

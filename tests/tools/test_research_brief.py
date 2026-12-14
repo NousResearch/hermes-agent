@@ -143,7 +143,8 @@ def test_preferred_domains_rank_first_without_restricting(web):
     _research("set prefer postgresql.org")
     _research("approve")
 
-    web(domain_filter=True, hits=["https://blog.example.com/m", "https://www.example.net/z"])
+    provider = web(domain_filter=True, hits=["https://blog.example.com/m", "https://www.example.net/z"])
+    provider.search_within = lambda query, limit, domains: provider._result(provider.hits)  # a filter that leaks
     empty = _search()
     assert [h["source_group"] for h in empty["data"]["web"]] == ["general", "general"]
     meta = empty["research_brief"]

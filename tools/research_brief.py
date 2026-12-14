@@ -212,7 +212,10 @@ def hit_refusal(brief: ResearchBrief, url: str) -> Optional[str]:
     return blocked["message"] if blocked else None
 
 
-def _usable_hits(response: Optional[dict], brief: ResearchBrief, group: str, seen: set) -> list[dict]:
+def _usable_hits(response: Optional[dict], brief: ResearchBrief, group: str, seen: set,
+                 within: tuple[str, ...] = ()) -> list[dict]:
+    """Non-denied hits not seen yet; with *within*, only hosts on those domains (a provider's domain
+    filter is trusted for cost, never for the label)."""
     data = (response or {}).get("data") if (response or {}).get("success") else None
     hits = data.get("web") if isinstance(data, dict) else None
     usable = []
@@ -220,6 +223,8 @@ def _usable_hits(response: Optional[dict], brief: ResearchBrief, group: str, see
         url = hit.get("url") if isinstance(hit, dict) else None
         key = _canonical(url or "")
         if not url or key in seen or hit_refusal(brief, url):
+            continue
+        if within and not any(host_in_domain(url_host(url), d) for d in within):
             continue
         seen.add(key)
         usable.append({**hit, "source_group": group})
@@ -245,7 +250,7 @@ def merge_preferred(preferred: Optional[dict], general: dict, brief: ResearchBri
     by canonical URL and labelled ``source_group``. Preferred domains rank first but never limit; an
     empty preferred group is reported explicitly so the model cannot imply a restriction."""
     seen: set = set()
-    preferred_hits = _usable_hits(preferred, brief, "preferred", seen) if preferred is not None else []
+    preferred_hits = _usable_hits(preferred, brief, "preferred", seen, brief.prefer) if preferred is not None else []
     if preferred is None:  # backend has no domain filter: label general hits from preferred domains instead
         general_hits = _usable_hits(general, brief, "general", seen)
         for hit in general_hits:

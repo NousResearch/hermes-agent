@@ -296,3 +296,5 @@ def test_each_prepared_summary_outcome_names_its_cache_tier_pause_and_cost(marks
     crossing_used = [d for _m, d, _h, _t in marks if d["event"] == "used" and d["cache_tier"] == "none"]
     assert crossing_used[0]["wait_bucket"] != "none", "the crossing compaction waited on the running pass"
     assert [len(cc.calls) for cc in compressors] == [1, 1, 1, 1], "one summary call per pass, none for measuring"
+    before_fields = {k: v for k, v in completed[0].items() if k not in {"cache_tier", "ready_age_bucket", "summary_bucket"}}
+    assert contract.counter_dimensions_are_valid(contract.PREPARED_COMPACTION_METRIC, before_fields), "older rows drain"

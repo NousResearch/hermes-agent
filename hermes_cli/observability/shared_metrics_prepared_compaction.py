@@ -37,7 +37,6 @@ _WAIT_THRESHOLDS = ((1, "lt_1s"), (5, "1s_to_5s"), (30, "5s_to_30s"), (120, "30s
 PREPARED_COMPACTION_CACHE_TIERS = frozenset({"5m", "30m", "1h", "12h", "24h", "unknown", "none"})
 PREPARED_COMPACTION_READY_AGE_BUCKETS = frozenset({"none", "lt_1m", "1m_to_5m", "5m_to_1h", "1h_to_24h", "gte_24h"})
 _READY_AGE_THRESHOLDS = ((60, "lt_1m"), (300, "1m_to_5m"), (3600, "5m_to_1h"), (86_400, "1h_to_24h"))
-PREPARED_COMPACTION_OUTCOME_FIELDS = ("cache_tier", "ready_age_bucket", "summary_bucket")
 # failure_class (the compression vocabulary) is added by the contract, which owns that set.
 PREPARED_COMPACTION_DIMENSIONS = {
     "event": PREPARED_COMPACTION_EVENTS, "origin": PREPARED_COMPACTION_ORIGINS,
@@ -45,6 +44,8 @@ PREPARED_COMPACTION_DIMENSIONS = {
     "cache_tier": PREPARED_COMPACTION_CACHE_TIERS, "ready_age_bucket": PREPARED_COMPACTION_READY_AGE_BUCKETS,
     "summary_bucket": PREPARED_COMPACTION_WAIT_BUCKETS,
 }
+# Rows recorded before the three outcome fields drain as they were counted.
+PREPARED_COMPACTION_LEGACY_FIELDS = frozenset({"event", "failure_class", "origin", "reason", "wait_bucket"})
 PREPARED_COMPACTION_SNAPSHOT_DIMENSIONS = {"compression_prepare_ahead": frozenset({"off", "on"})}
 
 

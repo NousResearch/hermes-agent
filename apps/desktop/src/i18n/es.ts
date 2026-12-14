@@ -4296,6 +4296,11 @@ export const esOverrides = {
         label: 'Explica esto',
         description: 'Recorre cómo funciona el código seleccionado y enlaza los archivos clave.',
         text: 'Explica cómo funciona esto y señala los archivos clave.'
+      },
+      draftFirst: {
+        label: 'Primero un borrador, luego pregunta',
+        description: 'Indica dónde mirar, muestra una vista previa y se detiene antes de cambiar nada. El texto orienta a Hermes; no cambia tu configuración de permisos.',
+        text: 'Con [archivo, carpeta o página], redacta aquí [lo que necesitas] solo como vista previa. No edites, envíes ni borres nada. Pregúntame antes de hacer cualquier cambio.'
       }
     }
   },

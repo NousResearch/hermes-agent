@@ -4313,6 +4313,11 @@ export const frOverrides = {
         label: 'Expliquez ceci',
         description: 'Parcourez comment le code sélectionné fonctionne et liez les fichiers clés.',
         text: 'Veuillez expliquer comment cela fonctionne et pointez-moi vers les fichiers clés.'
+      },
+      draftFirst: {
+        label: 'D’abord un brouillon, puis demander',
+        description: 'Indique où regarder, montre un aperçu et s’arrête avant toute modification. Le texte guide Hermes ; il ne modifie pas vos paramètres d’autorisation.',
+        text: 'À partir de [fichier, dossier ou page], rédigez ici [ce dont j’ai besoin] uniquement comme aperçu. Ne modifiez, n’envoyez et ne supprimez rien. Demandez-moi avant toute modification.'
       }
     }
   },

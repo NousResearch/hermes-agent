@@ -1,7 +1,7 @@
 name: longstories
 title: LongStories
 repo: https://github.com/LongStories/hermes-plugin
-sha: 969ea9fb1ddeb260dc38a3bca0282cfcc79791dc
+sha: 63115d3568bd9db5af1565a52ce53230b3543c0c
 description: >-
   Create and edit AI videos up to 15 minutes long in LongStories. Turn ideas,
   scripts, narrations, or songs into videos, continue series with consistent
@@ -12,7 +12,7 @@ tier: community
 category: tools
 requires_hermes: ">=1.0.0"
 docs_url: https://longstories.ai/resources/guides/longstories-for-agents
-version: "1.0.2"
+version: "1.0.3"
 readme: true
 known_issues:
   - "Sign in once after installing: hermes mcp add longstories --url https://longstories.ai/api/mcp --auth oauth"

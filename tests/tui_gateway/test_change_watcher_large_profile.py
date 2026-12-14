@@ -133,6 +133,22 @@ def test_journal_gap_falls_back_to_full_refresh(large):
     assert payload is not None and payload["full_refresh"] is True
 
 
+def test_missing_revision_trigger_falls_back_to_full_refresh_until_reinstalled(large, tmp_path):
+    # An interrupted trigger replacement or an older build leaves the store unjournaled: deletes no longer bump.
+    large.write("DROP TRIGGER sessions_list_revision_delete")
+    large.write("DELETE FROM sessions WHERE id = 's2'")
+    full = {"profile": "default", "full_refresh": True, "tree_changed": True}
+    assert large.notice() == {**full, "seq": 1}
+    large.write("DELETE FROM sessions WHERE id = 's3'", _hot(large, 0))
+    assert large.notice() == {**full, "seq": 2}
+    with open_persistence(profile_scope(home=tmp_path), eager=True):  # a writable open reinstalls the trigger
+        pass
+    large.write("DELETE FROM sessions WHERE id = 's4'")
+    assert large.notice() == {**full, "seq": 3}
+    large.write(_hot(large, 1))
+    assert large.notice()["full_refresh"] is False
+
+
 def test_hot_appends_on_a_large_profile_never_full_refresh(large):
     payloads = []
     for n in range(60):

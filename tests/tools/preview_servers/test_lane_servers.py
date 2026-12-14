@@ -8,16 +8,20 @@ import sys
 import textwrap
 import urllib.request
 
+import psutil
 import pytest
 
+from terminal_backends.process_registry import process_registry
 from tests.waiting import wait_until
 from tools.preview_servers import discover_recipes, restart_server, snapshot, start_server, stop_servers
 from tools.preview_servers import servers as servers_mod
 from tools.preview_servers.servers import ApprovalRequired
 
-# Binds $PORT (default 4173, the same for every copy) after an optional delay and serves its folder name.
+# Binds $BIND_HOST:$PORT (default 127.0.0.1:4173, the same for every copy) after an optional delay and
+# serves its folder name. GET /close drops the listener while the process lives on. With $THIEF_PIDS
+# it also starts an unrelated program (outside its process tree) answering on 127.0.0.1 at its port.
 SERVER = textwrap.dedent("""
-    import http.server, os, pathlib, sys, time
+    import http.server, os, pathlib, subprocess, sys, threading, time
     print("compiling", flush=True)
     time.sleep(float(os.environ.get("BIND_DELAY", "0")))
     port = int(os.environ.get("PORT", "4173"))
@@ -25,9 +29,38 @@ SERVER = textwrap.dedent("""
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(200); self.end_headers(); self.wfile.write(name)
+            if self.path == "/close":
+                threading.Thread(target=lambda: (httpd.shutdown(), httpd.server_close()), daemon=True).start()
         def log_message(self, *a): pass
+    httpd = http.server.HTTPServer((os.environ.get("BIND_HOST", "127.0.0.1"), port), H)
     print("serving", port, flush=True)
-    http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+    if os.environ.get("THIEF_PIDS"):
+        subprocess.Popen([sys.executable, os.environ["THIEF"], str(port), os.environ["THIEF_PIDS"]])
+    httpd.serve_forever()
+    threading.Event().wait()
+""")
+
+# Launched as `thief.py PORT PIDFILE`: restarts itself detached and exits, so the server it becomes is
+# no descendant of whoever launched it, then answers "thief" on 127.0.0.1:PORT until PIDFILE.stop exists.
+THIEF = textwrap.dedent("""
+    import http.server, os, subprocess, sys, threading, time
+    port, pids = int(sys.argv[1]), sys.argv[2]
+    if len(sys.argv) == 3:
+        subprocess.Popen([sys.executable, __file__, *sys.argv[1:], str(os.getpid())], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        sys.exit(0)
+    while os.getppid() == int(sys.argv[3]):
+        time.sleep(0.02)
+    with open(pids, "a") as f:
+        f.write(f"{os.getpid()}\\n")
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200); self.end_headers(); self.wfile.write(b"thief")
+        def log_message(self, *a): pass
+    httpd = http.server.HTTPServer(("127.0.0.1", port), H)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    while not os.path.exists(pids + ".stop"):
+        time.sleep(0.1)
 """)
 
 
@@ -52,13 +85,19 @@ def stack(tmp_path):
     _procfile(main / "broken", f"{py} -c \"print('api: DATABASE_URL is not set'); raise SystemExit(3)\"")
     _procfile(main / "slow", f"BIND_DELAY=2 {py} serve.py")
     _procfile(main / "hang", f"BIND_DELAY=600 {py} serve.py")
+    (main / "split" / "thief.py").parent.mkdir()
+    (main / "split" / "thief.py").write_text(THIEF)
+    _procfile(main / "split", f"BIND_HOST=127.0.0.2 THIEF=thief.py THIEF_PIDS={tmp_path / 'thieves'} {py} serve.py")
     _git(main, "init", "-q", "-b", "main")
     _git(main, "add", "-A")
     _git(main, "commit", "-qm", "init")
     _git(main, "worktree", "add", "-q", str(tmp_path / "lane-b"), "-b", "lane-b")
     yield str(main), str(tmp_path / "lane-b")
-    for lane in (main, tmp_path / "lane-b"):
-        stop_servers(str(lane))
+    # Every profile's servers, whichever home the test left selected.
+    for owned in list(servers_mod._servers.values()):
+        for server in list(owned.values()):
+            process_registry.kill_process(server.process_id)
+    servers_mod._servers.clear()
 
 
 def _recipe(cwd, folder="."):
@@ -186,3 +225,57 @@ def test_approval_lives_in_the_hermes_home_and_a_repository_cannot_grant_it(stac
     approved = {r["id"]: r["approved"] for r in snapshot(lane_b)["recipes"]}
     assert approved[_recipe(lane_b).id] is True  # every lane of the repository shares the approval
     assert approved[_recipe(lane_b, "api").id] is False  # only the exact command that was approved
+
+
+@pytest.mark.platforms("linux")  # 127.0.0.2 is bindable on Linux's loopback only
+def test_ready_needs_our_listener_on_the_url_address_and_lapses_when_it_leaves(stack, tmp_path, monkeypatch):
+    main, _ = stack
+    monkeypatch.setattr(servers_mod, "READY_TIMEOUT_SECONDS", 8.0)
+    try:
+        # Our server listens on 127.0.0.2 at its port while an unrelated program answers the URL's
+        # 127.0.0.1 there: the page the URL shows is not ours, so it never becomes Ready.
+        split = _settled(main, start_server(main, _recipe(main, "split").id, approve=True)["id"])
+        assert split["state"] == "failed"
+
+        # A Ready server whose listener goes away, while its process lives on, is no longer Ready.
+        web = _settled(main, start_server(main, _recipe(main).id, approve=True)["id"])
+        assert web["state"] == "ready"
+        _get(web["url"] + "/close")
+        wait_until(lambda: snapshot(main)["servers"][-1]["state"] == "failed", timeout=10, interval=0.05)
+        lapsed = snapshot(main)["servers"][-1]
+        assert lapsed["id"] == web["id"] and lapsed["exit_code"] is None
+        assert lapsed["error"] == f"nothing it started listens on {web['url']} any more"
+
+        # Stop all ends our processes and never the unrelated program on our old port.
+        assert stop_servers(main) == 2
+        thieves = [int(p) for p in (tmp_path / "thieves").read_text().split()]
+        assert thieves and all(psutil.pid_exists(p) for p in thieves)
+    finally:
+        (tmp_path / "thieves.stop").touch()
+        if (tmp_path / "thieves").exists():
+            left = [int(p) for p in (tmp_path / "thieves").read_text().split()]
+            wait_until(lambda: not any(psutil.pid_exists(p) for p in left), timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_approving_a_failed_server_again_relaunches_that_server(stack, tmp_path, monkeypatch):
+    main, _ = stack
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(servers_mod, "READY_TIMEOUT_SECONDS", 2.0)
+    hung = _settled(main, start_server(main, _recipe(main, "hang").id, approve=True)["id"])
+    assert hung["state"] == "failed"
+
+    # Running a command whose server failed relaunches that server rather than adding a second one.
+    rerun = start_server(main, _recipe(main, "hang").id, approve=True)
+    assert rerun["id"] == hung["id"] and rerun["process_id"] != hung["process_id"]
+    rows = [s for s in snapshot(main)["servers"] if s["recipe_id"] == hung["recipe_id"]]
+    assert len(rows) == 1 and rows[0]["process_id"] == rerun["process_id"]
+
+    # Approval withdrawn, then given again from the restart card: one operation, the same server.
+    _settled(main, hung["id"])
+    (tmp_path / "home" / "preview" / "trusted_recipes.json").unlink()
+    with pytest.raises(ApprovalRequired):
+        restart_server(main, hung["id"])
+    again = restart_server(main, hung["id"], approve=True)
+    assert again["id"] == hung["id"] and again["process_id"] != rerun["process_id"]
+    assert [s["id"] for s in snapshot(main)["servers"]] == [hung["id"]]

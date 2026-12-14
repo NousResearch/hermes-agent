@@ -60,7 +60,8 @@ def _(rid, params: dict) -> dict:
 
     def restart() -> dict:
         try:
-            return {"server": restart_server(str(params.get("cwd") or ""), str(params.get("server_id") or ""))}
+            return {"server": restart_server(str(params.get("cwd") or ""), str(params.get("server_id") or ""),
+                                             approve=params.get("approve") is True)}
         except ApprovalRequired as needed:
             return _approval_shape(needed)
     return _preview_servers_call(rid, restart)

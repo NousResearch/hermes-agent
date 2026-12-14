@@ -2230,7 +2230,7 @@ export interface PreviewServersStartParams {
   approve?: boolean
   profile?: string | null
 }
-/** ``approval_required`` = the command was never approved here: show ``recipe`` and resend with ``approve: true``. Otherwise ``server`` is the started (or already running) server. */
+/** ``approval_required`` = the command was never approved here: show ``recipe`` and resend with ``approve: true``. Otherwise ``server`` is the started (or already running) server; a command whose server failed relaunches that server. */
 export interface PreviewServersStartResult {
   approval_required?: boolean
   recipe?: PreviewRecipe | null
@@ -2239,9 +2239,10 @@ export interface PreviewServersStartResult {
 export interface PreviewServersRestartParams {
   cwd: string
   server_id: string
+  approve?: boolean
   profile?: string | null
 }
-/** ``approval_required`` = the server's command is no longer approved in this profile: show ``recipe``; the server keeps running until the user approves and restarts it again. */
+/** ``approval_required`` = the server's command is no longer approved in this profile: show ``recipe``; the server keeps running until the user approves it, which resends with ``approve: true`` and relaunches this same server. */
 export interface PreviewServersRestartResult {
   approval_required?: boolean
   recipe?: PreviewRecipe | null

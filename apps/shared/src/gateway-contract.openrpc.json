@@ -32844,6 +32844,11 @@
             "title": "Server Id",
             "type": "string"
           },
+          "approve": {
+            "default": false,
+            "title": "Approve",
+            "type": "boolean"
+          },
           "profile": {
             "anyOf": [
               {
@@ -32866,7 +32871,7 @@
       },
       "PreviewServersRestartResult": {
         "additionalProperties": false,
-        "description": "``approval_required`` = the server's command is no longer approved in this profile: show\n``recipe``; the server keeps running until the user approves and restarts it again.",
+        "description": "``approval_required`` = the server's command is no longer approved in this profile: show\n``recipe``; the server keeps running until the user approves it, which resends with ``approve: true``\nand relaunches this same server.",
         "properties": {
           "approval_required": {
             "default": false,
@@ -32972,7 +32977,7 @@
       },
       "PreviewServersStartResult": {
         "additionalProperties": false,
-        "description": "``approval_required`` = the command was never approved here: show ``recipe`` and resend with\n``approve: true``. Otherwise ``server`` is the started (or already running) server.",
+        "description": "``approval_required`` = the command was never approved here: show ``recipe`` and resend with\n``approve: true``. Otherwise ``server`` is the started (or already running) server; a command whose\nserver failed relaunches that server.",
         "properties": {
           "approval_required": {
             "default": false,

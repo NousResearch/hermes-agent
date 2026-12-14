@@ -70,7 +70,8 @@ class PreviewServersStartParams(Params):
 
 class PreviewServersStartResult(Result):
     """``approval_required`` = the command was never approved here: show ``recipe`` and resend with
-    ``approve: true``. Otherwise ``server`` is the started (or already running) server."""
+    ``approve: true``. Otherwise ``server`` is the started (or already running) server; a command whose
+    server failed relaunches that server."""
 
     approval_required: bool = False
     recipe: PreviewRecipe | None = None
@@ -84,12 +85,14 @@ method("preview.servers.start", params=PreviewServersStartParams, result=Preview
 class PreviewServersRestartParams(Params):
     cwd: str
     server_id: str
+    approve: bool = False
     profile: str | None = None
 
 
 class PreviewServersRestartResult(Result):
     """``approval_required`` = the server's command is no longer approved in this profile: show
-    ``recipe``; the server keeps running until the user approves and restarts it again."""
+    ``recipe``; the server keeps running until the user approves it, which resends with ``approve: true``
+    and relaunches this same server."""
 
     approval_required: bool = False
     recipe: PreviewRecipe | None = None

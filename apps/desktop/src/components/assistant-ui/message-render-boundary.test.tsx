@@ -2,6 +2,8 @@ import { act, cleanup, render, screen } from '@testing-library/react'
 import { Component, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { ErrorBoundary } from '../error-boundary'
+
 import { MessageRenderBoundary } from './message-render-boundary'
 
 afterEach(() => {
@@ -82,20 +84,6 @@ describe('MessageRenderBoundary', () => {
     )
 
     expect(screen.getByText('recovered')).toBeTruthy()
-    spy.mockRestore()
-  })
-
-  it('re-throws unrelated errors so real bugs still surface', () => {
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-
-    expect(() =>
-      render(
-        <MessageRenderBoundary resetKey="a">
-          <Boom error={new Error('genuine render bug')} />
-        </MessageRenderBoundary>
-      )
-    ).toThrow('genuine render bug')
-
     spy.mockRestore()
   })
 
@@ -266,38 +254,48 @@ describe('MessageRenderBoundary', () => {
     ['Key "assistant-stream-1" not found'],
     ['someOtherHook: Key "assistant-stream-1" not found'],
     ['Cannot read properties of undefined (reading "message")']
-  ])('still re-throws the structural or non-store error %s', message => {
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-
-    expect(() =>
-      render(
-        <MessageRenderBoundary resetKey="a">
-          <Boom error={new Error(message)} />
-        </MessageRenderBoundary>
-      )
-    ).toThrow(message)
-
-    spy.mockRestore()
-  })
-
-  it('does not schedule a retry for non-transient errors', () => {
+  ])('contains the structural or non-store error %s inline without retrying', message => {
     vi.useFakeTimers()
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
 
     outerCaught.length = 0
 
     render(
       <RecordingBoundary>
         <MessageRenderBoundary resetKey="a">
-          <Boom error={new Error('boom')} />
+          <Boom error={new Error(message)} />
         </MessageRenderBoundary>
       </RecordingBoundary>
     )
 
-    // MessageRenderBoundary re-threw, the outer boundary caught it, and no
-    // retry timer was armed for a failure that cannot heal itself.
-    expect(outerCaught.map(error => error.message)).toContain('boom')
+    // Not swallowed silently (a visible fallback), not re-thrown to the pane,
+    // and no retry timer for a failure that cannot heal itself.
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+    expect(outerCaught).toHaveLength(0)
     expect(vi.getTimerCount()).toBe(0)
-    spy.mockRestore()
+  })
+
+  it('keeps sibling rows and the composer mounted when one message throws', () => {
+    // Production shape: the chat pane's ContribBoundary wraps every TurnRow
+    // (each in its own MessageRenderBoundary) plus the composer. One bad
+    // message must not unwind to the pane and blank the rest of the chat.
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    const { container } = render(
+      <ErrorBoundary fallback={() => <div data-pane-fallback="" />} label="contrib:workspace">
+        {['m1', 'm2', 'm3'].map(id => (
+          <MessageRenderBoundary key={id} resetKey="a">
+            <div data-row={id} />
+            <Boom error={id === 'm2' ? new Error('malformed tool card') : null} />
+          </MessageRenderBoundary>
+        ))}
+        <textarea data-composer="" />
+      </ErrorBoundary>
+    )
+
+    expect(container.querySelectorAll('[data-pane-fallback]')).toHaveLength(0)
+    expect(container.querySelectorAll('[data-row]')).toHaveLength(2)
+    expect(container.querySelectorAll('[data-composer]')).toHaveLength(1)
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
   })
 })

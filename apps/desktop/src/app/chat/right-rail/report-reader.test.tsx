@@ -51,6 +51,12 @@ describe('ReportReader', () => {
   it('jumps to the exact duplicated heading, shows what that section cites and returns to its paragraph', async () => {
     const { container } = renderReader(REPORT)
 
+    // jsdom lays out at width 0, so the outline starts folded the way a narrow pane shows it.
+    const toggle = container.querySelector<HTMLElement>('[data-slot="report-outline-toggle"]')!
+
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+
     const outline = await waitFor(() => {
       const nav = container.querySelector<HTMLElement>('[data-slot="report-outline"]')
       expect(nav && within(nav).getAllByRole('button', { name: 'Findings' })).toHaveLength(2)
@@ -73,7 +79,7 @@ describe('ReportReader', () => {
     expect(evidence.textContent).toContain('example.org')
     expect(evidence.textContent).toContain('liquid water is densest near four degrees')
 
-    fireEvent.click(within(evidence).getByRole('button', { name: 'Go to paragraph 1' }))
+    fireEvent.click(within(evidence).getByRole('button', { name: 'Go to paragraph 2' }))
 
     const paragraph = scrolled.at(-1) as HTMLElement
 

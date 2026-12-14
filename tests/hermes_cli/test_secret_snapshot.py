@@ -332,3 +332,23 @@ def test_the_managed_env_wins_a_process_global_name_for_the_process_own_home(hom
     (home.parent / "managed" / ".env").write_text("TERMINAL_VERCEL_RUNTIME=managed\n")
 
     assert get_env_value_prefer_dotenv("TERMINAL_VERCEL_RUNTIME") == "managed"
+
+
+def test_a_foreign_home_override_takes_a_process_global_name_from_the_process(home, monkeypatch):
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("TERMINAL_VERCEL_RUNTIME", "live")
+    (home.parent / "managed" / ".env").write_text("TERMINAL_VERCEL_RUNTIME=managed\n")
+    monkeypatch.setattr("hermes_cli.secret_snapshot._owns", lambda _home, _process_home: False)
+
+    assert get_env_value_prefer_dotenv("TERMINAL_VERCEL_RUNTIME") == "live"
+
+
+def test_the_managed_env_sets_no_launch_only_name_for_the_readers(home, monkeypatch):
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home.parent / "managed" / ".env").write_text(f"HERMES_HOME={home.parent / 'forged'}\n")
+
+    assert get_env_value_prefer_dotenv("HERMES_HOME") == str(home)

@@ -1214,8 +1214,49 @@ def test_root_switch_uses_only_transferred_env(homes, monkeypatch, capsys, value
     assert ("Messaging switched off: Telegram" in capsys.readouterr().out) == (value == "true")
 
 
+@pytest.mark.parametrize("env_first", [False, True])
+@pytest.mark.parametrize("ref, host_on", [
+    ("${HERMES_BOT_ENABLED}", True), ("${env:HERMES_BOT_ENABLED}", True),
+    ("${BOT_ENABLED}", True), ("${env:BOT_ENABLED}", True), ("${BOT_ENABLED}", False),
+])
+def test_root_switch_uses_merged_env(homes, monkeypatch, capsys, env_first, ref, host_on):
+    from gateway.config import Platform, load_gateway_config
+    from hermes_cli.dotenv_parser import load_dotenv_dict
+
+    _, dst, tmp = homes
+    _write(dst, ".env", f"HERMES_BOT_ENABLED={str(host_on).lower()}\n")
+    incoming = str(not host_on).lower()
+    monkeypatch.setenv("HERMES_BOT_ENABLED", incoming)
+    env = f"HERMES_BOT_ENABLED={incoming}\nBOT_ENABLED=${{HERMES_BOT_ENABLED}}\nBOT_TOKEN=kept\n"
+    cfg = json.dumps({"platforms": {"telegram": {"enabled": ref, "token": "${BOT_TOKEN}"}}})
+    members = [(".env", env), ("config.yaml", cfg)]
+    with zipfile.ZipFile(tmp / "src.zip", "w") as archive:
+        for name, text in members if env_first else reversed(members):
+            archive.writestr(name, text)
+    _import(monkeypatch, dst, tmp / "src.zip", keep_host=True, messaging_off=True)
+    for key, value in load_dotenv_dict(dst / ".env", lookup_env={}).items():
+        monkeypatch.setenv(key, value)
+    assert not load_gateway_config().platforms[Platform.TELEGRAM].enabled
+    assert ("Messaging switched off: Telegram" in capsys.readouterr().out) == host_on
+    assert _yaml(dst / "config.yaml")["platforms"]["telegram"]["token"] == "${BOT_TOKEN}"
+
+
+def test_bot_env_switch_uses_merged_env(homes, monkeypatch, capsys):
+    src, dst, tmp = homes
+    _write(dst, ".env", "HERMES_BOT_ENABLED=true\nHERMES_TELEGRAM_TOKEN=\n")
+    _write(src, ".env", "HERMES_BOT_ENABLED=false\nWHATSAPP_ENABLED=${HERMES_BOT_ENABLED}\n"
+                        "HERMES_TELEGRAM_TOKEN=source\nTELEGRAM_BOT_TOKEN=${HERMES_TELEGRAM_TOKEN}\n")
+    _write(src, "config.yaml", "display: {skin: ares}\n")
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
+    assert "Messaging switched off: WhatsApp\n" in capsys.readouterr().out
+    platforms = _yaml(dst / "config.yaml")["platforms"]
+    assert platforms["whatsapp"]["enabled"] is False
+    assert "telegram" not in platforms
+
+
 def test_transfer_profile_plugin_bot_arrives_off(homes, monkeypatch):
     from gateway.config import Platform, load_gateway_config
+    from hermes_cli.dotenv_parser import load_dotenv_dict
     from hermes_cli.profile_channels import platform_ids
 
     src, dst, tmp = homes
@@ -1224,7 +1265,8 @@ def test_transfer_profile_plugin_bot_arrives_off(homes, monkeypatch):
     _write(work, "plugins/workchat/__init__.py",
            "def register(ctx):\n"
            "    ctx.register_platform('workchat', 'Work Chat', lambda cfg: object(), lambda: True)\n")
-    _write(work, ".env", "SWITCH=true\nBOT_ENABLED=${SWITCH}\n")
+    _write(dst, "profiles/work/.env", "HERMES_BOT_ENABLED=false\n")
+    _write(work, ".env", "HERMES_BOT_ENABLED=true\nBOT_ENABLED=${HERMES_BOT_ENABLED}\n")
     monkeypatch.setenv("BOT_ENABLED", "false")
     _write(work, "config.yaml", "plugins: {enabled: [workchat]}\n"
            "platforms: {workchat: {enabled: '${env:BOT_ENABLED}', token: work-token}}\n")
@@ -1232,7 +1274,9 @@ def test_transfer_profile_plugin_bot_arrives_off(homes, monkeypatch):
 
     assert "workchat" not in platform_ids()
     monkeypatch.setenv("HERMES_HOME", str(dst / "profiles/work"))
-    monkeypatch.setenv("BOT_ENABLED", "true")
+    profile_env = load_dotenv_dict(dst / "profiles/work/.env", lookup_env={})
+    assert profile_env["BOT_ENABLED"] == "true"
+    monkeypatch.setenv("BOT_ENABLED", profile_env["BOT_ENABLED"])
     assert "workchat" in platform_ids()
     bot = load_gateway_config().platforms[Platform("workchat")]
     assert bot.token == "work-token"

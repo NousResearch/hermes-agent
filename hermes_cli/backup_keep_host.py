@@ -226,11 +226,11 @@ def _bot_platforms() -> dict[str, tuple[str, tuple[str, ...]]]:
     return bots
 
 
-def _env_on(assignments: list[tuple[str, str | None]]) -> set[str]:
+def _env_on(values: Mapping[str, str | None]) -> set[str]:
     """Names set to a value (an ``*_ENABLED`` switch only when it is truthy)."""
     from utils import is_truthy_value
     on = set()
-    for name, value in assignments:
+    for name, value in values.items():
         if value and (not name.endswith("_ENABLED") or is_truthy_value(value)):
             on.add(name)
     return on
@@ -297,7 +297,7 @@ def messaging_off(cfg: dict[str, Any], env_text: str,
     def enabled(flag: Any) -> bool:
         return is_truthy_value(_ENV_REF_RE.sub(expand_ref, flag) if isinstance(flag, str) else flag)
 
-    out, env, off = copy.deepcopy(cfg), _env_on(assignments), []
+    out, env, off = copy.deepcopy(cfg), _env_on(values), []
     extra = _declared_platforms(cfg, legacy) - bots.keys()
     for pid in [*bots, *sorted(extra)]:
         label, names = bots.get(pid, (pid, ()))
@@ -465,6 +465,7 @@ class KeepHostImport:
         self.root, self.source = root, source.resolve()
         # ``--messaging-off``: the bot names switched off, per home, in archive order.
         self.messaging_off = messaging_off
+        self.root_env_published = False
         self.legacy_flags: dict[str, dict[str, Any]] = {}
         self.switched_off: dict[str, list[str]] = {}
         # ``--routines-paused``: the job names paused, per home.
@@ -655,6 +656,8 @@ class KeepHostImport:
 
     def record_published(self, parts: tuple[str, ...]) -> None:
         from hermes_constants import _PROFILE_IDENTITY_MARKERS
+        if parts == (".env",):
+            self.root_env_published = True
         if len(parts) == 3 and parts[0] == "profiles" and parts[2] in _PROFILE_IDENTITY_MARKERS:
             self.published_identities.add(parts[1])
 
@@ -700,10 +703,10 @@ class KeepHostImport:
         _prune_prefixed_zips(self.root / "backups", _UNDO_PREFIX, _UNDO_KEEP, "pre-transfer backup")
         return []
 
-    def _root_env(self) -> str:
-        """The root .env as the restore leaves it: already published, or about to keep only the host's lines."""
+    def _root_env(self, incoming: str = "") -> str:
+        """Use the published .env or preview the same merge when config.yaml comes first."""
         live = _live(self.root / ".env").decode("utf-8", "replace")
-        return live if ".env" in self.rels else merge_env("", live)
+        return live if self.root_env_published else merge_env(incoming, live)
 
     def _profiles_without_config_bots_off(self) -> list[str]:
         """A profile the archive brings without a config.yaml runs the bots its .env has tokens for."""
@@ -828,7 +831,9 @@ def _publish_config(zf: zipfile.ZipFile, member: str, target: Path, mode: Option
                     policy: KeepHostImport) -> None:
     archive = _yaml_map(zf.read(member), "the backup's config.yaml")
     merged = merge_config(archive, _yaml_map(_live(target), "this agent's config.yaml"))
-    _write_config_member(zf, member, target, mode, archive, policy.bots_off("root", merged, _archive_env(zf, member)))
+    if policy.messaging_off:
+        merged = policy.bots_off("root", merged, policy._root_env(_archive_env(zf, member)))
+    _write_config_member(zf, member, target, mode, archive, merged)
 
 
 def _write_config_member(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int],

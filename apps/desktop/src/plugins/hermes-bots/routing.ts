@@ -9,7 +9,7 @@
 
 import { host } from '@hermes/plugin-sdk'
 
-import type { BotMeta, GroupMessageAuthor, ProfileRoute, RosterRow } from './types'
+import type { BotMeta, GroupMember, GroupMessageAuthor, ProfileRoute, RosterRow } from './types'
 
 export function botRouteKey(route: ProfileRoute): string {
   return `${route.connectionId}::${route.profile}`
@@ -510,9 +510,12 @@ function seatedSpeaker(from: GroupMessageAuthor, members: RosterRow[]): RosterRo
     return exact
   }
 
+  // Only a seat copied from another Desktop's mirror: a seat placed here
+  // that outlived this device's own same-name member proves nothing about
+  // who wrote an older line.
   const named = members.filter(bot => bot.name === from.name)
 
-  return named.length === 1 ? named[0] : undefined
+  return named.length === 1 && (named[0] as GroupMember).mirrored ? named[0] : undefined
 }
 
 /** The row a transcript line's speaker is named from. Seated members first; a

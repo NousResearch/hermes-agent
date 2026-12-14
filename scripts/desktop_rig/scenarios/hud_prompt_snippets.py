@@ -3,7 +3,7 @@
 Opens the HUD through the app's own `openHud` and attaches to that second renderer over the same CDP
 port. First on an empty composer: opens + -> Prompt snippets…, records the rows, closes the picker
 with Escape (the composer stays empty), then picks "Draft first, then ask" when the leg has it (the
-composer holds exactly the example), fills its first placeholder like a person would, and waits to
+composer holds exactly the example), swaps its named file for another like a person would, and waits to
 show nothing was sent. Then with a typed draft: Escape leaves the draft unchanged, and picking the
 example keeps the draft with the example appended on a new line:
 
@@ -25,10 +25,10 @@ from scripts.desktop_rig.cdp import Leg
 
 DRAFT = "Notes for Friday's planning call"
 LABEL = "Draft first, then ask"
-EXAMPLE = ("Using [file, folder or page], draft [what you need] here as a preview only. "
-           "Do not edit, send or delete anything. Ask me before making any change.")
-PLACEHOLDER = "[file, folder or page]"
-FILLED = "meeting-notes.md"
+EXAMPLE = ("Read meeting-notes.md and draft a three-bullet summary of its action items here as a preview "
+           "only. Do not edit, send or delete anything. Ask me before making any change.")
+PLACEHOLDER = "meeting-notes.md"  # the named source a person swaps for their own
+FILLED = "standup-2026-12-14.md"
 EDITOR = '[data-slot="composer-rich-input"]'
 VISIBLE_EDITOR = f"[...document.querySelectorAll('{EDITOR}')].find(e => e.getBoundingClientRect().width > 0)"
 PLUS = ("[...document.querySelectorAll('button[aria-haspopup=\"menu\"]')]"

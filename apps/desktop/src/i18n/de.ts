@@ -4308,8 +4308,8 @@ export const deOverrides = {
       },
       draftFirst: {
         label: 'Erst entwerfen, dann fragen',
-        description: 'Nennt die Quelle, zeigt eine Vorschau und hält vor jeder Änderung an. Der Text lenkt Hermes, ändert aber nicht deine Berechtigungseinstellungen.',
-        text: 'Entwirf anhand von [Datei, Ordner oder Seite] hier [was du brauchst] nur als Vorschau. Bearbeite, sende und lösche nichts. Frag mich, bevor du etwas änderst.'
+        description: 'Nennt eine Datei und die erwartete Vorschau und hält vor jeder Änderung an. Setze deine eigene Datei und Bitte ein. Der Text lenkt Hermes, ändert aber nicht deine Berechtigungseinstellungen.',
+        text: 'Lies meeting-notes.md und entwirf hier nur als Vorschau eine Zusammenfassung der Aufgaben daraus in drei Stichpunkten. Bearbeite, sende und lösche nichts. Frag mich, bevor du etwas änderst.'
       }
     }
   },

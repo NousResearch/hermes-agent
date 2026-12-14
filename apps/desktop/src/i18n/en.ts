@@ -3832,8 +3832,8 @@ export const en: Translations = {
       },
       draftFirst: {
         label: 'Draft first, then ask',
-        description: 'Names where to look, shows a preview, and stops before changing anything. The wording guides Hermes; it does not change your permission settings.',
-        text: 'Using [file, folder or page], draft [what you need] here as a preview only. Do not edit, send or delete anything. Ask me before making any change.'
+        description: 'Names a file and the preview to expect, and stops before changing anything. Swap in your own file and request. The wording guides Hermes; it does not change your permission settings.',
+        text: 'Read meeting-notes.md and draft a three-bullet summary of its action items here as a preview only. Do not edit, send or delete anything. Ask me before making any change.'
       }
     }
   },

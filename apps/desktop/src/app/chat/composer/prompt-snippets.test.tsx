@@ -34,8 +34,10 @@ it('offers a draft-first example that names a source, previews, and stops before
   fireEvent.click(row)
   const text: string = onInsertText.mock.calls[0][0]
 
-  expect(text).toMatch(/\[[^\]]+\]/) // a placeholder the person fills in: the named source
-  expect(text).toMatch(/preview/i)
+  // A concrete, editable example rather than blanks: a named source and the preview to expect.
+  expect(text).not.toMatch(/\[[^\]]+\]/)
+  expect(text).toMatch(/meeting-notes\.md/)
+  expect(text).toMatch(/three-bullet summary .* as a preview only/i)
   expect(text).toMatch(/ask me before/i)
   expect(text).not.toMatch(/full access|all (my )?files|everything on/i)
 })
@@ -49,5 +51,7 @@ it.each(BUNDLED_LOCALES.filter(locale => locale !== 'en'))('%s translates the dr
     expect(snippet[field]).not.toBe(english[field])
   }
 
-  expect(snippet.text).toMatch(/\[[^\]]+\]/)
+  // The same named source in every language, and no fill-in-the-blank brackets.
+  expect(snippet.text).toContain('meeting-notes.md')
+  expect(snippet.text).not.toMatch(/\[[^\]]+\]/)
 })

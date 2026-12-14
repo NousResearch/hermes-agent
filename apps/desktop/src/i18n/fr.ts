@@ -4316,8 +4316,8 @@ export const frOverrides = {
       },
       draftFirst: {
         label: 'D’abord un brouillon, puis demander',
-        description: 'Indique où regarder, montre un aperçu et s’arrête avant toute modification. Le texte guide Hermes ; il ne modifie pas vos paramètres d’autorisation.',
-        text: 'À partir de [fichier, dossier ou page], rédigez ici [ce dont j’ai besoin] uniquement comme aperçu. Ne modifiez, n’envoyez et ne supprimez rien. Demandez-moi avant toute modification.'
+        description: 'Indique un fichier et l’aperçu attendu, et s’arrête avant toute modification. Remplacez le fichier et la demande par les vôtres. Le texte guide Hermes ; il ne modifie pas vos paramètres d’autorisation.',
+        text: 'Lisez meeting-notes.md et rédigez ici, uniquement comme aperçu, un résumé en trois puces des actions à mener. Ne modifiez, n’envoyez et ne supprimez rien. Demandez-moi avant toute modification.'
       }
     }
   },

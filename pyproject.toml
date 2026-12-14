@@ -750,6 +750,8 @@ include = [
   "hermes_platform.*",
   "hermes_agent",
   "hermes_agent.*",
+  "hermes_secret_port",
+  "hermes_secret_port.*",
   "pm",
   "pm.*",
   "persistence",

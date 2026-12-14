@@ -1,0 +1,42 @@
+name: win-note
+repo: https://github.com/NicholasZCode/hermes-win-note-plugin
+sha: a302f5b742999d90bf45e6f460a810c111698a7d
+title: Win Note
+description: >-
+  OneNote-style rich notes workspace for Hermes Desktop: a full-page editor on the left rail plus a
+  dockable side pane beside chat, with notebooks, nested folders and pages, TipTap + Yjs rich text
+  (font sizes, text colours, multicolour highlights, tables, checklists, collapsible toggles, outline
+  folding, inline images), find & replace, page comments, Markdown/ZIP export, and seven win_note_*
+  agent tools for reading, searching, creating and rich-editing notes. Storage defaults to a private
+  local SQLite database under $HERMES_HOME/data/win-note/; an optional External Connection sends note
+  requests only to a server URL the user supplies (Bearer key, session login, HTTP Basic, or none).
+  Disclosure — credentials are resolved through Hermes's own route (agent.secret_scope.get_secret from
+  the declared optional_env WIN_NOTE_* names), never by reading .env, auth.json or another credential
+  store; a key typed into the in-app Storage Settings dialog is stored in the plugin's own
+  settings.json. Desktop side registers one full-page route (/win-note), one sidebar nav row, one pane
+  docked into the Explorer/files zone and one palette command, and injects a single <style> element
+  (hermes-win-note-styles, own CSS only, no external stylesheets or font URLs) that is removed on
+  disable/reload; UI preferences live in localStorage under win-note.* keys. No document.body
+  observers, no core overrides, no shell commands, no background processes, no telemetry, no
+  self-updater.
+maintainer: NicholasZCode
+tier: community
+category: desktop
+requires_hermes: ">=0.23.6"
+version: "0.1.2"
+docs_url: https://github.com/NicholasZCode/hermes-win-note-plugin#readme
+image: https://raw.githubusercontent.com/NicholasZCode/hermes-win-note-plugin/a302f5b742999d90bf45e6f460a810c111698a7d/assets/catalog-banner.jpg
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - win_note_tree
+    - win_note_search
+    - win_note_read
+    - win_note_create
+    - win_note_edit
+    - win_note_update_meta
+    - win_note_share
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

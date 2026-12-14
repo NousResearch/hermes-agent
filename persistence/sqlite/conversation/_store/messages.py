@@ -1600,6 +1600,11 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
     # build's) needs the index, so rows this build wrote never pay for it. Indexed in order: same shadowing.
     unindexed_tool_owners: list[dict[str, Any]] = []
     for row in rows:
+        # These SELECTs use unique, exact column names. sqlite3.Row scans from
+        # column zero on every named lookup. Index just this row, not the batch;
+        # dict(row) would itself repeat the name scans. Keep custom mappings.
+        if type(row) is sqlite3.Row:
+            row = dict(zip(row.keys(), row))
         role = row["role"]
         content = _loaded_view_content(role, _decode_content(row["content"]))
         # Underscore-prefixed like ``_row_id``: transports strip it before the wire; compression's

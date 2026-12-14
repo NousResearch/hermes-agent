@@ -9,8 +9,10 @@ description: Cairn memory provider — recalls your own saved notes before each 
   Disclosure — in hosted mode the current user message goes to the configured Cairn server
   (cairn.ink by default) as the recall query, once per non-trivial turn, with the conversation id;
   the save, recall and forget tools send their arguments; no transcripts are sent and nothing is
-  saved automatically. Primary CLI sessions only — gateway, subagent and cron contexts are refused.
-  The token is stored by Hermes in the profile .env.
+  saved automatically. This version works only on an installation with no messaging platform and no
+  other way in, in `hermes chat` sessions on your own account; setup refuses otherwise and lists what
+  to change, including the platform plugins Hermes installs by default. The token is stored by Hermes
+  in the profile .env.
 maintainer: Cairn-ink
 tier: community
 category: memory

@@ -20,13 +20,15 @@ import {
   $inboxItems,
   $inboxLoaded,
   $inboxLoadError,
-  type InboxItem,
+  type InboxRow,
   markInboxItemRead,
   refreshInbox
 } from '@/store/inbox'
 import { notifyError } from '@/store/notifications'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $profiles, profileLabel } from '@/store/profile'
 import { forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
+import { canOpenSessionOwner } from '@/store/session-owner-open'
+import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { usePortalShell } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -37,7 +39,10 @@ import { PageSearchShell } from '../page-search-shell'
 import { PageHeader } from '../redesign/page-header'
 import { CRON_ROUTE } from '../routes'
 
-type InboxRun = Pick<SessionInfo, 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'>
+type InboxRun = Pick<
+  SessionInfo,
+  'connection_id' | 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'
+>
 
 type InboxViewProps = React.ComponentProps<'section'>
 
@@ -45,12 +50,13 @@ type InboxViewProps = React.ComponentProps<'section'>
  *  (writable: the first reply continues it). A running item is open and NOT
  *  scheduler-owned, which `isResumableCronRun` reads as view-only: the server
  *  converts only a finished item, so a live composer would just fail on send. */
-export function inboxRun(item: InboxItem, profile: string): InboxRun {
+export function inboxRun(item: InboxRow): InboxRun {
   return {
+    connection_id: item.connectionId ?? undefined,
     ended_at: item.running ? null : item.delivered_at,
     id: item.session_id,
     last_active: item.delivered_at,
-    profile,
+    profile: item.profile,
     scheduler_owned: false,
     source: 'cron'
   }
@@ -75,7 +81,7 @@ export function InboxView(props: InboxViewProps) {
   const items = useStore($inboxItems)
   const loaded = useStore($inboxLoaded)
   const loadError = useStore($inboxLoadError)
-  const profile = useStore($activeGatewayProfile)
+  const labels = new Map(useStore($profiles).map(profile => [profile.name, profileLabel(profile)]))
   const now = useMinuteClock()
   const [refreshing, setRefreshing] = useState(false)
 
@@ -95,17 +101,30 @@ export function InboxView(props: InboxViewProps) {
     void refreshInbox()
   }, [])
 
-  // The sidebar's door for an untagged (active-profile) row: an explicit
-  // resume, then focus it wherever it already is or load it into main.
-  const open = (item: InboxItem) => {
-    openCronRun(inboxRun(item, profile), id => {
-      forgetSessionOwnerHintsForSession(id)
-      requestSessionResume(id)
-      openSession(id, navigate)
+  const open = (item: InboxRow) => {
+    if (!$inboxItems.get().includes(item)) {
+      return
+    }
+
+    const run = inboxRun(item)
+    const ownerRoute = sessionOwnerRouteFromRow(run)
+
+    // Reject an already-open twin before changing its write gate, resume hint or watermark.
+    if (!canOpenSessionOwner(run.id, ownerRoute)) {
+      return
+    }
+
+    openCronRun(run, id => {
+      if (!ownerRoute) {
+        forgetSessionOwnerHintsForSession(id)
+      }
+
+      requestSessionResume(id, ownerRoute)
+      openSession(id, navigate, 'in-place', { ownerRoute, workspaceMode: 'sessions' })
     })
 
     if (item.unread) {
-      markInboxItemRead(item.session_id).catch(error => notifyError(error, copy.markReadFailed))
+      markInboxItemRead(item).catch(error => notifyError(error, copy.markReadFailed))
     }
   }
 
@@ -154,7 +173,7 @@ export function InboxView(props: InboxViewProps) {
       <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
         <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">
           {items.map(item => (
-            <li key={item.session_id}>
+            <li key={item.key}>
               <RowButton
                 className="flex w-full items-start gap-2.5 rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card) px-4 py-3 text-left hover:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
                 onClick={() => open(item)}
@@ -176,6 +195,9 @@ export function InboxView(props: InboxViewProps) {
                       )}
                     >
                       {item.job_name}
+                    </span>
+                    <span className="max-w-1/3 truncate text-xs text-(--ui-text-tertiary)">
+                      {labels.get(item.profile) ?? profileLabel({ name: item.profile })}
                     </span>
                     {item.running && (
                       <Badge size="xs" variant="warn">

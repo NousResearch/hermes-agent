@@ -3,12 +3,23 @@ import { atom } from 'nanostores'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import type { HermesConnection } from '@/global'
 import { I18nProvider } from '@/i18n'
 import * as Gateway from '@/store/gateway'
-import { $inboxItems, $inboxLoaded } from '@/store/inbox'
+import { _resetInboxForTests } from '@/store/inbox'
+import { $profiles } from '@/store/profile'
+import {
+  $connection,
+  $sessionResumeRequest,
+  forgetSessionOwnerHintsForSession,
+  getSessionOwnerHint
+} from '@/store/session'
+import { requestForSessionProfile } from '@/store/session-request-router'
 import { providePortalPresentation } from '@/store/shell-presentation'
 import { $shellChoice } from '@/store/shell-variant'
+import type { ProfileInfo } from '@/types/hermes'
 
+import { InboxNavBadge } from '../chat/sidebar/inbox-nav-badge'
 import { CRON_ROUTE } from '../routes'
 
 import { InboxView } from './index'
@@ -16,20 +27,21 @@ import { InboxView } from './index'
 // The gateway answers `inbox.list` with nothing filed by default; individual tests may override.
 vi.mock('@/store/gateway', async importActual => ({
   ...(await importActual<typeof Gateway>()),
-  requestGatewayForAgent: vi.fn(async () => ({ items: [], unread_count: 0 }))
+  requestGatewayForAgent: vi.fn(async () => ({ items: [], unread_count: 0 })),
+  retainGatewayForSessionTurn: vi.fn(async () => () => {})
 }))
 
 afterEach(() => {
   cleanup()
   providePortalPresentation(atom(false))
   $shellChoice.set(null)
-  $inboxItems.set([])
-  $inboxLoaded.set(false)
+  _resetInboxForTests()
   vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue({ items: [], unread_count: 0 })
 })
 
 function Where() {
-  return <output aria-label="path">{useLocation().pathname}</output>
+  const { pathname, search } = useLocation()
+  return <output aria-label="path">{pathname + search}</output>
 }
 
 async function renderInbox(redesign: boolean) {
@@ -39,6 +51,7 @@ async function renderInbox(redesign: boolean) {
   render(
     <MemoryRouter initialEntries={['/inbox']}>
       <I18nProvider configClient={null} initialLocale="en">
+        <InboxNavBadge />
         <InboxView />
         <Where />
       </I18nProvider>
@@ -54,7 +67,7 @@ it('says which routine results land here and where to check the rest', async () 
   expect(screen.getByText('No results yet')).toBeTruthy()
   expect(
     screen.getByText(
-      "This Inbox shows results that this agent's routines send here. Check a routine's delivery settings and recent runs in Routines."
+      "This Inbox shows results that routines send here. Check a routine's delivery settings and recent runs in Routines."
     )
   ).toBeTruthy()
 
@@ -68,7 +81,7 @@ it('gives the classic shell the same correction in its own words', async () => {
   expect(screen.queryByRole('heading', { level: 1 })).toBeNull()
   expect(
     screen.getByText(
-      "This Inbox shows results that this profile's scheduled jobs send here. Check a job's delivery settings and recent runs in Scheduled jobs."
+      "This Inbox shows results that scheduled jobs send here. Check a job's delivery settings and recent runs in Scheduled jobs."
     )
   ).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Scheduled jobs' })).toBeTruthy()
@@ -112,4 +125,46 @@ it('renders each inbox item on the shared card surface with unread status and pr
   expect(screen.getByText('Morning Release Watch')).toBeTruthy()
   expect(screen.getByText('Checked release assets and open PRs.')).toBeTruthy()
   expect(screen.getByText('Running')).toBeTruthy()
+})
+
+it('opens a result on its own agent and pins that route for resume and replies', async () => {
+  const owner = { connectionId: 'lab', profile: 'work' }
+  const id = 'work-run'
+  $connection.set({ connectionId: 'lab', mode: 'remote' } as HermesConnection)
+  $profiles.set([{ name: 'default' }, { name: 'work', display_name: 'Research' }] as ProfileInfo[])
+  vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue({
+    items: [
+      {
+        delivered_at: 10,
+        job_id: 'job',
+        job_name: 'Digest',
+        session_id: id,
+        unread: true,
+        running: false,
+        preview: 'Done'
+      }
+    ],
+    unread_count: 1
+  })
+  try {
+    await renderInbox(true)
+    expect(screen.getByRole('status', { name: '2 unread' }).textContent).toBe('2')
+    fireEvent.click(screen.getByRole('button', { name: /Research/ }))
+    expect(screen.getByRole('status', { name: '1 unread' }).textContent).toBe('1')
+    expect($sessionResumeRequest.get()).toMatchObject({ ownerRoute: owner, sessionId: id })
+    expect(getSessionOwnerHint(id)).toEqual(owner)
+    expect(screen.getByLabelText('path').textContent).toBe('/work-run?connection=lab&profile=work')
+    expect(Gateway.requestGatewayForAgent).toHaveBeenCalledWith('lab', 'work', 'inbox.read', {
+      read: true,
+      session_id: id
+    })
+    const reply = { session_id: 'runtime', text: 'Continue' }
+    await requestForSessionProfile(getSessionOwnerHint(id), vi.fn(), 'prompt.submit', reply)
+    expect(Gateway.requestGatewayForAgent).toHaveBeenLastCalledWith('lab', 'work', 'prompt.submit', reply)
+  } finally {
+    forgetSessionOwnerHintsForSession(id)
+    $sessionResumeRequest.set(null)
+    $profiles.set([])
+    $connection.set(null)
+  }
 })

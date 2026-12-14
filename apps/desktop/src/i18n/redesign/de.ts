@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const deRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'Dieser Posteingang zeigt Ergebnisse, die die Routinen dieses Agenten hierher senden. Die Zustellungseinstellungen und letzten Läufe einer Routine finden Sie unter Routinen.',
+      'Dieser Posteingang zeigt Ergebnisse, die die Routinen hierher senden. Die Zustellungseinstellungen und letzten Läufe einer Routine finden Sie unter Routinen.',
     newResultsTitle: (count: number) => `${count} neue Routine-Ergebnisse`
   },
   sharedMetrics: {

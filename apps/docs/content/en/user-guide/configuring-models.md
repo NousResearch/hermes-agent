@@ -238,7 +238,7 @@ providers:
       openai_native_compaction: true
 ```
 
-**`anthropic_signed_thinking`** — set this capability to `true` on an `anthropic_messages` entry whose relay forwards Anthropic thinking blocks and their signatures byte-for-byte (a transparent proxy in front of Anthropic). Hermes then replays Claude's signed thinking through that relay as it does on the direct API, so Claude keeps its reasoning across tool steps and turns instead of re-planning each step. Off unless set — an undeclared relay gets no thinking back. It covers Claude models only (ids containing `claude`), and every entry sharing the same URL must agree: one `false` turns it off. On a relay that does not forward signatures unchanged, every tool step costs a rejected request and a retry, so remove the flag there:
+**`anthropic_signed_thinking`** — set this capability to `true` on an `anthropic_messages` entry whose relay forwards Anthropic thinking blocks and their signatures byte-for-byte (a transparent proxy or router in front of Anthropic or a Claude cloud platform). Hermes then replays Claude's signed thinking through that relay as it does on the direct API, so Claude keeps its reasoning across tool steps and turns instead of re-planning each step. Off unless set — an undeclared relay gets no thinking back. The entry-level flag covers the relay's Claude models only (ids containing `claude`), and every entry sharing the same URL must agree: one `false` turns it off. If a relay rejects a replayed signature anyway, Hermes stops replaying the rejected blocks for the rest of the session and retries, as on the direct API; remove the flag from a relay that rewrites thinking:
 
 ```yaml
 providers:
@@ -247,6 +247,18 @@ providers:
     transport: anthropic_messages
     capabilities:
       anthropic_signed_thinking: true
+```
+
+To declare one model rather than the whole relay — an alias whose id does not contain `claude`, or a router that also serves models from other vendors — set it per model instead. A per-model value overrides the entry-level flag in either direction. An alias does not name a Claude generation, so Hermes replays only the thinking of the current tool loop for it, not of earlier turns:
+
+```yaml
+providers:
+  my-router:
+    api: https://router.example.com
+    transport: anthropic_messages
+    models:
+      fable:
+        anthropic_signed_thinking: true
 ```
 
 For a gateway that resolves a bare model alias only after receiving the

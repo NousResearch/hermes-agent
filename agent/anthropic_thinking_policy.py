@@ -71,15 +71,25 @@ def _is_off_anthropic(base_url: Any) -> bool:
     return _is_third_party_anthropic_endpoint(base_url) and not _is_nous_portal_endpoint(base_url)
 
 
+_SIGNED_THINKING_CAPABILITY = "anthropic_signed_thinking"
+
+
 def _declared_signed_relay(base_url: Any, model: Any) -> bool:
-    """A providers.<name> entry vouches (capabilities: {anthropic_signed_thinking: true}) that this relay
-    forwards Anthropic-signed Claude thinking unchanged; every entry stating the flag must agree."""
-    if not isinstance(model, str) or "claude" not in model.lower():
+    """A ``providers`` entry vouches that this relay forwards Anthropic-signed thinking unchanged.
+
+    ``models.<id>.anthropic_signed_thinking`` names the exact runtime id (an alias such as ``fable``
+    included); the entry-level ``capabilities:`` flag covers the relay's Claude ids only, since a
+    gateway that also serves other vendors cannot vouch for blocks Anthropic never signed.
+    """
+    if not isinstance(base_url, str) or not isinstance(model, str) or not model:
         return False
-    from hermes_cli.config import _entries_for_route, load_config_readonly
-    flags = {(e.get("capabilities") or {}).get("anthropic_signed_thinking")
-             for e in _entries_for_route(base_url, None, load_config_readonly())} - {None}
-    return flags == {True}
+    from hermes_cli.config_providers import (
+        get_custom_provider_model_capability, get_custom_provider_route_capability)
+    per_model = get_custom_provider_model_capability(model, base_url, _SIGNED_THINKING_CAPABILITY)
+    if per_model is not None:
+        return per_model
+    return "claude" in model.lower() and (
+        get_custom_provider_route_capability(base_url, _SIGNED_THINKING_CAPABILITY) is True)
 
 
 # First match wins; an unmatched, undeclared relay host is ``third_party``. DeepSeek models never sign,
@@ -97,8 +107,8 @@ _ROUTE_RULES = (
 def anthropic_thinking_route(base_url: Any, model: Any) -> str:
     """Which thinking-replay contract an Anthropic Messages request follows: ``kimi`` (replay as-is),
     ``deepseek`` (unsigned only), ``native`` (Anthropic-signed blocks: the direct API, Nous Portal,
-    Bedrock, Vertex AI, Azure AI Foundry, and for Claude models a relay whose providers entry declares
-    ``capabilities.anthropic_signed_thinking``), ``minimax`` (its own signed blocks, returned unchanged
+    Bedrock, Vertex AI, Azure AI Foundry, and a relay whose providers entry declares
+    ``anthropic_signed_thinking`` for the model), ``minimax`` (its own signed blocks, returned unchanged
     on every turn as its docs require) or ``third_party`` (an undeclared relay that cannot verify
     Anthropic signatures: strip all). The converter, accounting and signature-rejection state share this."""
     return next((route for route, matches in _ROUTE_RULES if matches(base_url, model)), "third_party")

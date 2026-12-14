@@ -211,8 +211,9 @@ model:
   # capabilities: {anthropic_signed_thinking: true} on an anthropic_messages
   # entry says its relay forwards Anthropic thinking blocks and their
   # signatures byte-for-byte, so Claude models keep their thinking across tool
-  # steps and turns. Off unless set; Claude models only. Never set it for a
-  # relay that rewrites thinking.
+  # steps and turns. Off unless set; the entry-level flag covers Claude model
+  # ids only (models.<id>.anthropic_signed_thinking declares one model, an
+  # alias included). Never set it for a relay that rewrites thinking.
   #
   # providers:
   #   my-relay:

@@ -630,6 +630,36 @@ def get_custom_provider_model_capability(
     return None
 
 
+def get_custom_provider_route_capability(
+    base_url: str,
+    capability: str,
+    *,
+    model: str = "",
+    live_ids: frozenset[str] = frozenset(),
+    custom_providers: Optional[list[dict[str, Any]]] = None) -> Optional[bool]:
+    """Boolean *capability* a configured route declares for *model*, or ``None`` when it is silent.
+
+    The per-model ``models.<model>.<capability>`` key wins (exact runtime id, so aliases can declare
+    it); then the entry-level ``capabilities:`` block. Several entries may share one endpoint
+    (LiteLLM/vLLM router): only the live ``custom:<slug>`` entries in *live_ids* count; without one,
+    every sibling stating the flag must agree (one ``false`` keeps it off).
+    """
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.providers import custom_provider_slug
+    if model:
+        configured = get_custom_provider_model_capability(
+            model=model, base_url=base_url, capability=capability, custom_providers=custom_providers)
+        if configured is not None:
+            return configured
+    # Read-only path, as in get_custom_provider_model_capability: entries are never mutated.
+    config = load_config_readonly() if custom_providers is None else None
+    entries = list(_entries_for_route(base_url, custom_providers, config))
+    live = [e for e in entries if custom_provider_slug(e.get("name"), e.get("provider_key")) in live_ids]
+    flags = {v for e in live or entries
+             if isinstance(v := (e.get("capabilities") or {}).get(capability), bool)}
+    return flags == {True} if flags else None
+
+
 def is_provider_enabled(provider_cfg: Optional[dict[str, Any]]) -> bool:
     """Whether a ``providers.<name>`` block is enabled: default True; only an explicit
     ``enabled: false`` hides it from the picker, ``/models``, runtime resolver and doctor."""

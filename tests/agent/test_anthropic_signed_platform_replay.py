@@ -28,6 +28,7 @@ MINIMAX_CN = "https://api.minimaxi.com/anthropic"
 RELAY = "https://relay.example.com/anthropic"
 DECLARED = "https://cliproxy.example.test"
 REFUSED = "https://refused.example.test"
+ROUTER = "https://router.example.test"
 ALL, LOOP, NONE = ["sig_prior", "sig_loop1", "sig_loop2"], ["sig_loop1", "sig_loop2"], []
 
 _CASES = {
@@ -50,6 +51,11 @@ _CASES = {
     "declared_relay": (DECLARED, "claude-opus-4-8", ALL, True),
     "non_claude_on_declared_relay": (DECLARED, "gpt-5.6", NONE, False),
     "declared_false": (REFUSED, "claude-opus-4-8", NONE, False),
+    # Per model: the exact runtime id is declared (an alias included) and overrides the entry either way.
+    # An alias names no Claude generation, so only the in-flight tool loop's thinking replays.
+    "declared_alias": (ROUTER, "fable", LOOP, True),
+    "undeclared_model_on_router": (ROUTER, "glm-5.3", NONE, False),
+    "model_refused_on_declared_relay": (DECLARED, "claude-sonnet-4-5", NONE, False),
     "bedrock_lookalike_host": ("https://bedrock-runtime.us-east-1.amazonaws.com.evil.test", "claude-opus-4-8", NONE, False),
     "bedrock_lookalike_path": ("https://evil.test/bedrock-runtime.us-east-1.amazonaws.com", "claude-opus-4-8", NONE, False),
     "deepseek": ("https://api.deepseek.com/anthropic", "deepseek-v4-pro", NONE, False),
@@ -61,8 +67,11 @@ _CASES = {
 @pytest.fixture(autouse=True)
 def _relay_providers():
     entry = {"api_mode": "anthropic_messages", "api_key": "sk-test", "context_length": 200000}
-    providers = {"cliproxy": {**entry, "base_url": DECLARED, "capabilities": {"anthropic_signed_thinking": True}},
-                 "refused": {**entry, "base_url": REFUSED, "capabilities": {"anthropic_signed_thinking": False}}}
+    providers = {"cliproxy": {**entry, "base_url": DECLARED, "capabilities": {"anthropic_signed_thinking": True},
+                              "models": {"claude-sonnet-4-5": {"anthropic_signed_thinking": False}}},
+                 "refused": {**entry, "base_url": REFUSED, "capabilities": {"anthropic_signed_thinking": False}},
+                 "router": {**entry, "base_url": ROUTER,
+                            "models": {"fable": {"anthropic_signed_thinking": True}, "glm-5.3": {}}}}
     (hermes_constants.get_hermes_home() / "config.yaml").write_text(hermes_yaml.safe_dump({"providers": providers}))
 
 

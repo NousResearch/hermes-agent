@@ -1,4 +1,7 @@
-import { Component, type ReactNode } from 'react'
+import { Component, type ErrorInfo, type ReactNode } from 'react'
+
+import { Button } from '@/components/ui/button'
+import { useI18n } from '@/i18n'
 
 // `@assistant-ui/store`'s index-keyed child-scope lookup (`useClientLookup`)
 // throws — rather than returning undefined — when a subscriber reads an index
@@ -6,10 +9,12 @@ import { Component, type ReactNode } from 'react'
 // store replacement (session switch mid-stream, gateway reconnect replay): a
 // subscriber from the previous, longer list is still in React's notification
 // queue and reads one slot past the new, shorter array before it can unmount.
-// The throw is transient and self-heals on the next consistent snapshot, but
-// without a local boundary it unwinds to the root and blanks the whole app.
-// Keyed child scopes (Unstable_MessageById) report the same race as
-// `Key "<id>" not found`; `Element has no key` stays structural and re-throws.
+// The throw is transient and self-heals on the next consistent snapshot, so it
+// renders null and retries. Keyed child scopes (Unstable_MessageById) report
+// the same race as `Key "<id>" not found`. Anything else (`Element has no key`,
+// a malformed tool card) is a real bug: it is contained to an inline fallback
+// for THIS message and reported, never re-thrown, because re-throwing reaches
+// the chat pane's boundary and blanks every other message and the composer.
 // Upstream-tracked: assistant-ui/assistant-ui#4051, #3652.
 const isTransientLookupError = (error: unknown): boolean =>
   error instanceof Error &&
@@ -20,6 +25,24 @@ const isTransientLookupError = (error: unknown): boolean =>
 // consistent store snapshot, so one retry almost always recovers; the cap
 // only bounds a pathological loop where the lookup stays out of bounds.
 const MAX_TRANSIENT_RETRIES = 5
+
+function MessageRenderFallback({ error, onRetry }: { error: Error; onRetry: () => void }) {
+  const { t } = useI18n()
+
+  return (
+    <div
+      className="flex items-center gap-2 rounded-md border border-border/65 px-3 py-2 text-xs text-muted-foreground"
+      role="alert"
+    >
+      <span className="min-w-0 flex-1 truncate" title={error.message}>
+        {t.errors.genericFailure}
+      </span>
+      <Button onClick={onRetry} size="sm" variant="outline">
+        {t.common.retry}
+      </Button>
+    </div>
+  )
+}
 
 interface Props {
   // Changes whenever the message list mutates STRUCTURALLY (ids/roles/count);
@@ -44,13 +67,32 @@ export class MessageRenderBoundary extends Component<Props, { error: Error | nul
     return { error }
   }
 
-  componentDidCatch(error: Error) {
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    if (!isTransientLookupError(error)) {
+      // Contained here, so ErrorBoundary's desktop.log report never runs: keep
+      // the real bug visible in the same pipeline.
+      console.error('[message-render-boundary]', error, info.componentStack)
+
+      try {
+        window.hermesDesktop?.reportRendererError?.({
+          label: new URLSearchParams(window.location.search).get('win') ?? 'main',
+          boundary: 'message',
+          message: error.message,
+          componentStack: info.componentStack ?? ''
+        })
+      } catch {
+        // Logging must never take the boundary down with it.
+      }
+
+      return
+    }
+
     // The resetKey path below only recovers on a STRUCTURAL change, but this
     // race also fires mid-turn while ids/roles/count are stable: without a
     // self-retry the boundary renders null for the rest of the turn (or
     // until an unrelated message add/remove). Retry on a timer, not rAF —
     // a parked renderer never fires frames, and a timer always runs.
-    if (!isTransientLookupError(error) || this.transientRetries >= MAX_TRANSIENT_RETRIES) {
+    if (this.transientRetries >= MAX_TRANSIENT_RETRIES) {
       return
     }
 
@@ -91,14 +133,12 @@ export class MessageRenderBoundary extends Component<Props, { error: Error | nul
   }
 
   render() {
-    if (this.state.error) {
-      // Only swallow the transient store race; re-throw anything else so real
-      // bugs still reach the root error boundary.
-      if (!isTransientLookupError(this.state.error)) {
-        throw this.state.error
-      }
+    const { error } = this.state
 
-      return null
+    if (error) {
+      return isTransientLookupError(error) ? null : (
+        <MessageRenderFallback error={error} onRetry={() => this.setState({ error: null })} />
+      )
     }
 
     return this.props.children

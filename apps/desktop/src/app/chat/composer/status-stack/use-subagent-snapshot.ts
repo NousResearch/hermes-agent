@@ -42,23 +42,26 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
         subagents: SubagentPayload[]
       }>(sessionId, rejectUnownedSubagentRequest, 'subagent.list', { session_id: sessionId })
 
-      if (
-        state.gen === gen &&
-        owner === JSON.stringify(knownOwnerForSession(sessionId)) &&
-        before === $subagentsBySession.get()[sessionId] &&
-        Array.isArray(snapshot.subagents)
-      ) {
-        reconcileSubagentSnapshot(sessionId, snapshot.subagents, snapshot.delegations ?? [])
-      }
+      if (state.gen === gen) {
+        if (
+          owner === JSON.stringify(knownOwnerForSession(sessionId)) &&
+          before === $subagentsBySession.get()[sessionId] &&
+          Array.isArray(snapshot.subagents)
+        ) {
+          reconcileSubagentSnapshot(sessionId, snapshot.subagents, snapshot.delegations ?? [])
+        }
 
-      state.failures = 0
+        state.failures = 0
+      }
     } catch {
       // Older backends retain their event-fed frame; don't hot-loop a missing RPC.
       if (state.gen === gen) {
         state.failures++
       }
     } finally {
-      state.pending = false
+      if (state.gen === gen) {
+        state.pending = false
+      }
     }
   }, [sessionId])
 

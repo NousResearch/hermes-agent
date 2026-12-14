@@ -1,0 +1,425 @@
+"""``/execute`` — hand a reviewed ``/plan`` file to a named executor model, in the same chat.
+
+The chat's own model is the planner: it wrote the plan (``/plan``), and its route never changes here.
+``/execute <plan> --with <name>`` proposes a handoff to an executor preset from ``delegation.executors``
+and shows what would run; nothing starts until ``/execute accept``. ``/execute reject`` closes it with
+no executor. Accept re-reads the plan and refuses if it changed since the proposal, then spawns one
+background subagent on exactly the preset's route with fallback disabled, so a failing route ends the
+run and asks you what to do instead of quietly running on another model.
+
+The executor reports a claim per requirement (one list item of the plan). Each claim is bound to the
+digest of the requirement text it was made against: ``/execute status`` re-reads the plan, and a claim
+whose requirement was edited or removed since no longer counts. Cost is shown in two scopes, the
+executor run alone and this chat as a whole.
+
+Every surface (CLI, messaging gateway) calls :func:`run_execute_command`. Records are profile-scoped
+under ``<home>/plan_executions/<session id>.json``: one active handoff per chat.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional
+
+from hermes_constants import get_hermes_home
+
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(?P<text>\S.*?)\s*$")
+_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_PREVIEW_CAP = 20
+_LINE_TEXT_CAP = 90
+_ROUTE_KEYS = ("provider", "model", "base_url", "api_key", "api_mode")
+
+USAGE = (
+    "Usage: /execute [plan] --with <executor>  propose running a saved plan on an executor preset\n"
+    "       /execute accept | reject | status"
+)
+
+CLAIM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "requirements": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "status": {"type": "string", "enum": ["done", "not_done", "blocked"]},
+                    "evidence": {"type": "string"},
+                },
+                "required": ["id", "status"],
+            },
+        },
+        "summary": {"type": "string"},
+    },
+    "required": ["requirements"],
+}
+
+
+@dataclass(frozen=True)
+class Requirement:
+    id: str
+    text: str
+    digest: str
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(" ".join(text.split()).encode("utf-8")).hexdigest()[:12]
+
+
+def parse_requirements(plan_text: str) -> list[Requirement]:
+    """Every list item outside fenced code is one requirement; ids are positional (R1, R2, ...)."""
+    items: list[str] = []
+    in_fence = False
+    for line in plan_text.splitlines():
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if not in_fence and (match := _LIST_ITEM_RE.match(line)):
+            items.append(match.group("text"))
+    return [Requirement(f"R{i}", text, _digest(text)) for i, text in enumerate(items, 1)]
+
+
+@dataclass
+class ExecutionRecord:
+    plan_path: str
+    plan_digest: str
+    requirements: list[dict[str, str]]
+    executor: str
+    executor_route: dict[str, str]
+    planner_route: dict[str, str]
+    state: str = "proposed"  # proposed | rejected | running | finished | failed
+    delegation_id: str = ""
+    error: str = ""
+    claims: list[dict[str, str]] = field(default_factory=list)
+    executor_cost: dict[str, Any] = field(default_factory=dict)
+    created_at: float = 0.0
+
+
+def _store_path(session_id: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "default")
+    return get_hermes_home() / "plan_executions" / f"{safe}.json"
+
+
+def load_record(session_id: str) -> Optional[ExecutionRecord]:
+    path = _store_path(session_id)
+    try:
+        return ExecutionRecord(**json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def save_record(session_id: str, record: ExecutionRecord) -> None:
+    path = _store_path(session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(asdict(record), indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def find_plan(cwd: Path, arg: str) -> Path:
+    """A path (absolute or cwd-relative), part of a file name under ``.hermes/plans/``, or the newest plan."""
+    arg = arg.strip()
+    if arg:
+        direct = Path(arg).expanduser()
+        direct = direct if direct.is_absolute() else cwd / direct
+        if direct.is_file():
+            return direct
+    plans_dir = cwd / ".hermes" / "plans"
+    candidates = sorted(plans_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True) if plans_dir.is_dir() else []
+    if arg:
+        candidates = [p for p in candidates if arg.lower() in p.name.lower()]
+    if not candidates:
+        where = f"matching '{arg}' " if arg else ""
+        raise ValueError(f"No saved plan {where}under {plans_dir}. Write one with /plan <task> first.")
+    return candidates[0]
+
+
+def executor_presets(config: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    raw = ((config.get("delegation") or {}).get("executors") or {}) if isinstance(config, Mapping) else {}
+    presets: dict[str, dict[str, str]] = {}
+    for name, value in (raw.items() if isinstance(raw, Mapping) else ()):
+        if isinstance(value, Mapping):
+            route = {k: str(value.get(k) or "").strip() for k in _ROUTE_KEYS}
+            if route["provider"] or route["model"] or route["base_url"]:
+                presets[str(name)] = route
+    return presets
+
+
+def _route_label(route: Mapping[str, str]) -> str:
+    provider, model = route.get("provider") or "", route.get("model") or ""
+    return "/".join(p for p in (provider, model) if p) or route.get("base_url") or "(inherited)"
+
+
+def _parse_propose_args(arg: str) -> tuple[str, str]:
+    tokens = arg.split()
+    executor = ""
+    rest: list[str] = []
+    i = 0
+    while i < len(tokens):
+        if tokens[i] in ("--with", "--to") and i + 1 < len(tokens):
+            executor = tokens[i + 1]
+            i += 2
+            continue
+        rest.append(tokens[i])
+        i += 1
+    return " ".join(rest), executor
+
+
+def _propose(ctx: ExecuteContext, arg: str) -> str:
+    plan_arg, executor = _parse_propose_args(arg)
+    presets = executor_presets(ctx.config)
+    if not presets:
+        raise ValueError("No executor presets. Add one under delegation.executors in config.yaml, e.g.\n"
+                         "  delegation:\n    executors:\n      fast:\n        provider: openrouter\n"
+                         "        model: <model id>")
+    if not executor:
+        raise ValueError(f"Choose an executor: /execute {plan_arg or '[plan]'} --with <name>. "
+                         f"Configured: {', '.join(sorted(presets))}")
+    if executor not in presets:
+        raise ValueError(f"Unknown executor '{executor}'. Configured: {', '.join(sorted(presets))}")
+    plan = find_plan(ctx.cwd, plan_arg)
+    text = plan.read_text(encoding="utf-8")
+    requirements = parse_requirements(text)
+    if not requirements:
+        raise ValueError(f"{plan} has no list items to check off, so nothing could be verified. "
+                         "Write the steps as a list and try again.")
+    record = ExecutionRecord(
+        plan_path=str(plan), plan_digest=_digest(text), requirements=[asdict(r) for r in requirements],
+        executor=executor, executor_route={k: v for k, v in presets[executor].items() if k != "api_key"},
+        planner_route=dict(ctx.planner_route), created_at=time.time())
+    save_record(ctx.session_id, record)
+    lines = [
+        f"Proposed: run {plan.name} on executor '{executor}' ({_route_label(record.executor_route)}).",
+        f"This chat stays on {_route_label(record.planner_route)}.",
+        f"{len(requirements)} requirements:",
+    ]
+    lines += [f"  {r.id}  {_clip(r.text)}" for r in requirements[:_PREVIEW_CAP]]
+    if len(requirements) > _PREVIEW_CAP:
+        lines.append(f"  … {len(requirements) - _PREVIEW_CAP} more in the plan file")
+    lines.append("Nothing has started. /execute accept to run it, /execute reject to drop it.")
+    return "\n".join(lines)
+
+
+def _clip(text: str) -> str:
+    return text if len(text) <= _LINE_TEXT_CAP else text[: _LINE_TEXT_CAP - 1] + "…"
+
+
+def _require(ctx: ExecuteContext) -> ExecutionRecord:
+    record = load_record(ctx.session_id)
+    if record is None:
+        raise ValueError("No plan handoff in this chat. " + USAGE)
+    return record
+
+
+def _reject(ctx: ExecuteContext, _arg: str) -> str:
+    record = _require(ctx)
+    if record.state != "proposed":
+        raise ValueError(f"Nothing to reject: the handoff is {record.state}.")
+    record.state = "rejected"
+    save_record(ctx.session_id, record)
+    return f"Rejected. No executor was started for {Path(record.plan_path).name}."
+
+
+def build_executor_context(record: ExecutionRecord, plan_text: str) -> str:
+    """The accepted plan plus the minimum the executor needs: where it lives and what to report."""
+    rows = "\n".join(f"{r['id']}: {r['text']}" for r in record.requirements)
+    return (
+        "You are the executor for a plan the user reviewed and accepted. Implement it in the workspace that "
+        f"contains {record.plan_path}. Follow the plan; do not widen its scope. If a requirement cannot be met "
+        "as written, mark it not_done or blocked and say why rather than substituting something else.\n\n"
+        f"--- Accepted plan ({Path(record.plan_path).name}) ---\n{plan_text}\n--- End of plan ---\n\n"
+        f"Requirements to report on, by id:\n{rows}\n\n"
+        "Finish with one claim per requirement id: status done only when you verified it, with the evidence "
+        "(command and outcome, or file and symbol)."
+    )
+
+
+def _accept(ctx: ExecuteContext, _arg: str) -> str:
+    record = _require(ctx)
+    if record.state not in ("proposed", "failed"):
+        raise ValueError(f"Nothing to accept: the handoff is {record.state}.")
+    plan = Path(record.plan_path)
+    text = plan.read_text(encoding="utf-8")
+    if _digest(text) != record.plan_digest:
+        raise ValueError(f"{plan.name} changed after it was proposed. Review it and propose again with "
+                         f"/execute {plan.name} --with {record.executor}.")
+    route = executor_presets(ctx.config).get(record.executor)
+    if route is None:
+        raise ValueError(f"Executor '{record.executor}' is no longer configured. Propose again with another one.")
+    # fallback_providers=[]: the chosen route or nothing. A failure is reported, never re-run elsewhere.
+    credentials = {**route, "fallback_providers": []}
+    try:
+        result = ctx.spawn(goal=f"Execute plan {plan.name}", context=build_executor_context(record, text),
+                           output_schema=CLAIM_SCHEMA, credentials_cfg=credentials)
+    except Exception as exc:
+        return _mark_failed(ctx, record, str(exc))
+    if result.get("error"):
+        return _mark_failed(ctx, record, str(result["error"]))
+    record.state, record.error = "running", ""
+    record.delegation_id = str(result.get("delegation_id") or "")
+    record.claims, record.executor_cost = [], {}
+    if not record.delegation_id:  # a surface without async completions ran it inline
+        _absorb_result(record, result)
+    save_record(ctx.session_id, record)
+    if record.state != "running":
+        return _status(ctx, "")
+    return (f"Executor '{record.executor}' ({_route_label(record.executor_route)}) started on {plan.name}. "
+            "Its result returns to this chat; /execute status checks each requirement.")
+
+
+def _mark_failed(ctx: ExecuteContext, record: ExecutionRecord, error: str) -> str:
+    record.state, record.error = "failed", error
+    save_record(ctx.session_id, record)
+    return _failure_prompt(record)
+
+
+def _failure_prompt(record: ExecutionRecord) -> str:
+    others = "/execute <plan> --with <another executor>"
+    return (f"Executor '{record.executor}' ({_route_label(record.executor_route)}) failed: {record.error}\n"
+            "No other model was tried. Retry the same executor with /execute accept, pick another with "
+            f"{others}, or /execute reject.")
+
+
+def _absorb_result(record: ExecutionRecord, result: Mapping[str, Any]) -> None:
+    """Fold a finished delegate_task result into the record: per-requirement claims, cost, or the failure."""
+    entries = result.get("results") if isinstance(result.get("results"), list) else [result]
+    entry = next((e for e in entries if isinstance(e, Mapping)), {})
+    status = str(entry.get("status") or "")
+    tokens = entry.get("tokens") if isinstance(entry.get("tokens"), Mapping) else {}
+    record.executor_cost = {"cost_usd": entry.get("cost_usd"), "cost_status": entry.get("cost_status"),
+                            "input_tokens": tokens.get("input"), "output_tokens": tokens.get("output"),
+                            "model": entry.get("model")}
+    if status != "completed":
+        record.state = "failed"
+        record.error = str(entry.get("error") or result.get("error") or f"executor ended with status {status!r}")
+        return
+    by_id = {r["id"]: r for r in record.requirements}
+    claims = []
+    for claim in _claims_from_summary(entry.get("summary")):
+        requirement = by_id.get(str(claim.get("id") or ""))
+        if requirement is not None:
+            claims.append({"id": requirement["id"], "digest": requirement["digest"], "text": requirement["text"],
+                           "status": str(claim.get("status") or ""), "evidence": str(claim.get("evidence") or "")})
+    record.claims = claims
+    record.state = "finished"
+
+
+def _claims_from_summary(summary: Any) -> list[Mapping[str, Any]]:
+    if not isinstance(summary, str):
+        return []
+    text = summary.strip()
+    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
+    try:
+        data = json.loads(fenced.group(1) if fenced else text)
+    except ValueError:
+        return []
+    items = data.get("requirements") if isinstance(data, Mapping) else None
+    return [c for c in items if isinstance(c, Mapping)] if isinstance(items, list) else []
+
+
+def claim_report(record: ExecutionRecord, plan_text: Optional[str]) -> list[str]:
+    """One line per current requirement, judged against claims made on the accepted revision."""
+    current = parse_requirements(plan_text) if plan_text is not None else []
+    claims = {c["digest"]: c for c in record.claims}
+    current_digests = {r.digest for r in current}
+    lines = []
+    for req in current:
+        claim = claims.get(req.digest)
+        if claim is None:
+            lines.append(f"  {req.id}  not claimed       {_clip(req.text)}")
+        else:
+            lines.append(f"  {req.id}  {claim['status']:<16}  {_clip(req.text)}")
+    void = [c for c in record.claims if c["digest"] not in current_digests]
+    for claim in void:
+        lines.append(f"  {claim['id']}  void: edited after the run  {_clip(claim['text'])}")
+    if plan_text is None:
+        lines.append("  (plan file is gone: no claim can be checked)")
+    return lines
+
+
+def _cost_lines(record: ExecutionRecord, chat_cost: Optional[float]) -> list[str]:
+    cost = record.executor_cost or {}
+    parts = []
+    if isinstance(cost.get("cost_usd"), (int, float)) and cost.get("cost_status") not in (None, "", "unknown"):
+        parts.append(f"${cost['cost_usd']:.4f}")
+    if cost.get("input_tokens") is not None:
+        parts.append(f"{cost.get('input_tokens') or 0} in / {cost.get('output_tokens') or 0} out tokens")
+    executor = ", ".join(parts) or "not reported yet"
+    chat = f"${chat_cost:.4f}" if isinstance(chat_cost, (int, float)) else "unknown"
+    return [f"Cost: executor run {executor} · this chat so far {chat}"]
+
+
+def _status(ctx: ExecuteContext, _arg: str) -> str:
+    record = _require(ctx)
+    if record.state == "running" and record.delegation_id:
+        saved = ctx.lookup(record.delegation_id)
+        if saved and isinstance(saved.get("result"), Mapping):
+            _absorb_result(record, saved["result"])
+            save_record(ctx.session_id, record)
+    plan = Path(record.plan_path)
+    head = [f"Plan {plan.name} · executor '{record.executor}' ({_route_label(record.executor_route)}) · "
+            f"this chat on {_route_label(record.planner_route)}", f"State: {record.state}"]
+    if record.state == "failed":
+        return "\n".join(head + [_failure_prompt(record)] + _cost_lines(record, ctx.chat_cost))
+    if record.state in ("proposed", "rejected"):
+        return "\n".join(head)
+    try:
+        plan_text: Optional[str] = plan.read_text(encoding="utf-8")
+    except OSError:
+        plan_text = None
+    return "\n".join(head + ["Requirements:"] + claim_report(record, plan_text) + _cost_lines(record, ctx.chat_cost))
+
+
+@dataclass
+class ExecuteContext:
+    """What a surface hands the engine: the chat's identity and route, its workspace, and the spawn/lookup seams."""
+    session_id: str
+    cwd: Path
+    config: Mapping[str, Any]
+    planner_route: Mapping[str, str]
+    spawn: Callable[..., dict[str, Any]]
+    lookup: Callable[[str], Optional[dict[str, Any]]]
+    chat_cost: Optional[float] = None
+
+
+_VERBS: dict[str, Callable[[ExecuteContext, str], str]] = {
+    "accept": _accept, "reject": _reject, "status": _status,
+}
+
+
+def run_execute_command(ctx: ExecuteContext, arg: str) -> str:
+    """Dispatch ``/execute`` text. Errors a user can act on come back as text, not exceptions."""
+    arg = (arg or "").strip()
+    verb, _, rest = arg.partition(" ")
+    handler = _VERBS.get(verb.lower())
+    try:
+        if handler is not None:
+            return handler(ctx, rest)
+        if not arg:
+            return _status(ctx, "") if load_record(ctx.session_id) else USAGE
+        return _propose(ctx, arg)
+    except ValueError as exc:
+        return str(exc)
+
+
+def context_for_agent(agent: Any, cwd: Path, config: Mapping[str, Any]) -> ExecuteContext:
+    """The ExecuteContext for a live parent agent: spawns through delegate_task, reads the durable ledger."""
+    def spawn(**kwargs: Any) -> dict[str, Any]:
+        from agent.subagents.spawn import delegate_task
+        raw = delegate_task(background=True, parent_agent=agent, **kwargs)
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {"error": f"unexpected dispatch result: {raw!r}"}
+
+    def lookup(delegation_id: str) -> Optional[dict[str, Any]]:
+        from agent.subagents.background import get_durable_delegation
+        return get_durable_delegation(delegation_id)
+
+    return ExecuteContext(
+        session_id=str(getattr(agent, "session_id", "") or ""), cwd=cwd, config=config,
+        planner_route={"provider": str(getattr(agent, "provider", "") or ""), "model": str(getattr(agent, "model", "") or "")},
+        spawn=spawn, lookup=lookup, chat_cost=getattr(agent, "session_estimated_cost_usd", None))

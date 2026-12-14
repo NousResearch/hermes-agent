@@ -87,6 +87,8 @@ function renderProjectList(opts: {
   onNewSessionSplit?: NewSessionSplitHandler
   /** Render the project chats through the real row list, tag pills included. */
   sessionRows?: boolean
+  /** A text search or status filter: projects open on their matches (HADESK-792). */
+  searching?: boolean
   wrapper?: (props: { children: React.ReactNode }) => React.ReactElement
 }) {
   const owner = opts.owner ?? remoteOwner
@@ -160,7 +162,7 @@ function renderProjectList(opts: {
             </div>
           )
         }
-        searching={false}
+        searching={opts.searching ?? false}
         sessionsByProject={sessionsByProject}
       />
     </TooltipProvider>
@@ -363,6 +365,32 @@ describe('PortalAgentProjects (HADESK-230)', () => {
 
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'New chat' })).toBeTruthy()
+  })
+
+  it('lets a click collapse and reopen a project a search or filter opened, leaving its saved state alone (HADESK-792)', () => {
+    const localOwner = { connectionId: null, profile: 'default' }
+    const created = createPortalProject(localOwner, 'Local results')!
+    const match = makeSessionInfo({ id: 'hit-1', profile: 'default', title: 'Matching chat' })
+
+    renderProjectList({
+      agent: { ...remoteAgent, connectionId: null },
+      owner: localOwner,
+      searching: true,
+      sessionsByProject: new Map([[created.project.id, [match]]])
+    })
+
+    const row = screen.getByRole('button', { name: /^Local results/ })
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('Matching chat')).toBeTruthy()
+
+    fireEvent.click(row)
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('Matching chat')).toBeNull()
+    expect($portalProjectExpanded.get()[created.project.id]).toBeUndefined()
+
+    fireEvent.click(row)
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('Matching chat')).toBeTruthy()
   })
 
   it('shows persisted older-chat count on a collapsed local-only project after reload with zero fetches', () => {

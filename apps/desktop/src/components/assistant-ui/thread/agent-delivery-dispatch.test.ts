@@ -50,6 +50,12 @@ describe('dispatchedTo reads the message_agent result', () => {
     expect(dispatchedTo([call('bot_b, bot_a', { status: 'failed', fan_out: [] })], ['bot_a'])).toBe(false)
   })
 
+  it('matches a display name that holds a comma as one teammate', () => {
+    expect(
+      dispatchedTo([call('QA, Release', { status: 'queued', delivery_id: 'd1' })], ['scribe', 'QA, Release'])
+    ).toBe(true)
+  })
+
   it('still finds an earlier delivered dispatch past a refused one in the same exchange', () => {
     const earlier = [
       { role: 'user', content: 'ask bot_a twice' },

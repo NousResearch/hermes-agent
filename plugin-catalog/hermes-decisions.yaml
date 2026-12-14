@@ -1,6 +1,6 @@
 name: hermes-decisions
 repo: https://github.com/TangledDaunT/Hermes-decisions
-sha: 00f33ab8fef95bd8a7f2c81279d9ba39ec188092
+sha: 2e97ec3287b34e6e37deb3993572cda30ca7b200
 description: Fast, zero-output-token Gemini Decisions API tool for noul, choice, and score decisions over text, JSON, images, PDFs, audio, and video.
 maintainer: TangledDaunT
 tier: community

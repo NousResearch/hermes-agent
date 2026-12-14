@@ -221,6 +221,11 @@ def handle_api_error(
     if _ov.provider_overflow_recovery_pending:
         _provider_overflow_recovery_pending = True
     if _ov.action != "fallthrough":
+        if _ov.action == "continue":
+            # Bounded in-place payload repairs (413 image shrink, tool-image stripping) should not
+            # consume generic retry attempts or cause the retry loop to exit before sending the
+            # repaired payload.
+            retry_count = max(0, retry_count - 1)
         return _verdict(_ov.action, _ov.result)
 
     _ue = settle_unrecovered_error(

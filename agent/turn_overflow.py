@@ -235,11 +235,69 @@ class _Recovery(OverflowVerdict):
         return estimate_request_tokens_rough(self.api_messages, tools=self.agent.tools or None)
 
 
+# Progressive total inline-image payload budgets for HTTP 413 recovery:
+# (total base64 byte budget across all inline images, max long-edge pixels).
+_PAYLOAD_413_IMAGE_LADDER: tuple[tuple[int, int], ...] = (
+    (6 * 1024 * 1024, 2048),
+    (2 * 1024 * 1024, 1280),
+)
+
+
+def _try_shrink_413_images(st: _Recovery, _retry: TurnRetryState) -> Optional[OverflowVerdict]:
+    """Shrink multi-image inline payloads on HTTP 413 before running expensive history compaction.
+
+    A 413 when the user attached several full-resolution photos (e.g. 8 × 5 MB) cannot be fixed
+    by summarizing earlier turns — the active user message stays in the protected tail. Walk a
+    bounded two-step byte/dimension ladder on ``st.api_messages`` first and retry immediately."""
+    from agent.conversation_compression_image_shrink import count_inline_image_bytes
+
+    img_count, img_bytes = count_inline_image_bytes(st.api_messages)
+    if img_count == 0:
+        return None
+    while _retry.payload_image_shrink_step < len(_PAYLOAD_413_IMAGE_LADDER):
+        budget_bytes, max_dim = _PAYLOAD_413_IMAGE_LADDER[_retry.payload_image_shrink_step]
+        _retry.payload_image_shrink_step += 1
+        if img_bytes <= budget_bytes:
+            continue
+        if st.agent._try_shrink_image_parts_in_messages(
+            st.api_messages,
+            max_dimension=max_dim,
+            max_total_bytes=budget_bytes,
+            force_jpeg=True,
+        ):
+            _retry.payload_image_shrink_applied = True
+            _retry.payload_image_shrink_cap = (budget_bytes, max_dim)
+            st.agent._buffer_diagnostic_status(
+                f"📐 Request with {img_count} image(s) exceeded provider size limit — "
+                "resized images to fit and retrying..."
+            )
+            return st.done("continue")
+    return None
+
+
+def _images_dominated_413(st: _Recovery, _retry: TurnRetryState) -> tuple[bool, int]:
+    """True when inline images were actually resized for 413 or dominate the rejected request."""
+    from agent.conversation_compression_image_shrink import count_inline_image_bytes
+
+    img_count, img_bytes = count_inline_image_bytes(st.api_messages)
+    if img_count == 0:
+        return False, 0
+    if _retry.payload_image_shrink_applied:
+        return True, img_count
+    total_bytes = serialized_messages_bytes(st.api_messages)
+    min_budget = _PAYLOAD_413_IMAGE_LADDER[-1][0]
+    return img_bytes > min_budget and total_bytes > 0 and img_bytes * 2 >= total_bytes, img_count
+
+
 def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState) -> OverflowVerdict:
-    """413: compress and retry. A 413 is a BYTE-size error, so progress is scored in
-    payload bytes — never the token estimate, which is deliberately byte-blind to images
-    and wedged sessions on "no progress"."""
+    """413: shrink oversized inline image attachments first, then compress history and retry.
+    A 413 is a BYTE-size error, so progress is scored in payload bytes — never the token
+    estimate, which is deliberately byte-blind to images and wedged sessions on "no progress"."""
     from agent.model_metadata import estimate_messages_tokens_rough
+
+    shrunk = _try_shrink_413_images(st, _retry)
+    if shrunk is not None:
+        return shrunk
 
     agent = st.agent
     exhausted = st.count_attempt(payload_too_large=True)
@@ -286,6 +344,18 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState) -> Overflo
             "removed retained vision payloads and retrying..."
         )
         return st.done("continue")
+
+    image_cause, img_count = _images_dominated_413(st, _retry)
+    if image_cause:
+        return st.fail_turn(
+            site_copy("payload_too_large_images", model=agent.model),
+            notices=(
+                f"❌ Attached image(s) ({img_count}) still exceed provider request size limit after resizing.",
+                "   💡 Try sending fewer images at once (e.g. 2–4 per message) or smaller files.",
+            ),
+            log=("%s413 payload too large after image resize (%d image(s)).", agent.log_prefix, img_count),
+            compression_exhausted=False,
+        )
 
     return st.fail_turn(
         site_copy("payload_too_large", model=agent.model),

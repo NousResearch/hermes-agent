@@ -442,14 +442,21 @@ class SessionAuthority:
             self.authorize(actor, ref, 'session:read')  # re-check serving/permissions after awaits (in-memory)
             with live.event_stream.lock:
                 if live.event_stream.durable_watermark() == fence:
+                    rejoined = actor in live.subscribers.values()
                     snapshot = self._join_viewer(actor, ref, live, replay_from, *facts)
                     break
         else:
             raise AuthorityRefusal('storage_unavailable') from Overtaken()
-        from gateway.session_viewer_close import cancel_persisted_close
-        await authority_persistence(self).aio.call(cancel_persisted_close, self, ref.session_id)  # the viewer cancels it
         from gateway.session_deferred_pick import reask_on_attach
-        await reask_on_attach(self, ref, live)
+        from gateway.session_viewer_close import cancel_persisted_close
+        try:
+            await authority_persistence(self).aio.call(cancel_persisted_close, self, ref.session_id)  # the viewer cancels it
+            await reask_on_attach(self, ref, live)
+        except BaseException:
+            # The caller never learns this subscription, so no detach would ever name it.
+            if not rejoined and snapshot.subscription_id in live.subscribers:
+                self._drop_viewer(actor, ref.session_id, live, snapshot.subscription_id)
+            raise
         return snapshot
 
     def _read_attach(self, ref, live, history, prepared):
@@ -499,17 +506,21 @@ class SessionAuthority:
         from gateway.session_presence import detached
         detached(self, transport, session_id)
 
+    def _drop_viewer(self, actor, session_id, live, subscription_id):
+        """*actor* leaves *live*'s subscribers and event stream: in-memory state only, on the loop."""
+        del live.subscribers[subscription_id]
+        transport = self.events.get(actor.transport_id)
+        if transport is not None:
+            live.event_stream.fanout.detach(transport)
+            from gateway.session_presence import detached
+            detached(self, transport, session_id)
+
     async def detach(self, actor, subscription_id, *, end_reason=None, orphaned=False):
         for session_id, live in self.sessions.items():
             if subscription_id in live.subscribers:
                 if live.subscribers[subscription_id] != actor:
                     raise AuthorityRefusal('permission_denied')
-                del live.subscribers[subscription_id]
-                transport = self.events.get(actor.transport_id)
-                if transport is not None:
-                    live.event_stream.fanout.detach(transport)
-                    from gateway.session_presence import detached
-                    detached(self, transport, session_id)
+                self._drop_viewer(actor, session_id, live, subscription_id)
                 if not live.subscribers:
                     from gateway.session_local_mcp import release_editor_mcp
                     live.detaching += 1  # unwatched off the loop, its close not yet pending: not retirable

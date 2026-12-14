@@ -8,13 +8,14 @@ _mcp_store = _get_mcp_runtime_store()
 import asyncio
 import json
 from types import SimpleNamespace
-import uuid
 
 import pytest
 
 from gateway.session_policy import policy_scope
 from persistence.core.errors import AuthorityRefusal
+from persistence_assembly import close_stores_under
 from tests.acp_adapter.test_session_mcp_policy import owner, policy
+from tests.waiting import wait_until
 
 
 def _editor_servers():
@@ -124,29 +125,56 @@ def test_store_payload_carries_only_the_fingerprint(server_spec):
     parse_mutation('branch', branch)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize('committed', [False, True], ids=['before-commit', 'resume-failed'])
-async def test_a_create_that_fails_before_its_viewer_attaches_closes_its_editor_servers(
-        server_spec, tmp_path, committed):
-    """A creation keeps its editor servers open for the viewer the create attaches (#168213). A create
-    that fails first, before its commit or in the resume after it, never gets that viewer, so
-    nothing may stay running for it."""
-    from gateway.session_controls import AuthorityConnection
-    from persistence.authority.bindings import local_session_id
+def test_a_borrow_waits_for_a_held_server_that_is_reconnecting(server_spec, tmp_path):
+    """A held server can drop between the creation and the first turn. Registering a known server only
+    nudges its reconnect and returns at once, so the turn was refused with ``acp_mcp_discovery_failed``
+    while the server was on its way back."""
+    from gateway.session_local_mcp import release_editor_mcp
+    from tools.mcp.runtime import _signal_reconnect
+    from tools.registry import registry
     authority = owner()
-    authority.sessions = {}
-    actor = SimpleNamespace(subject='principal')
+    live = SimpleNamespace(subscribers={'editor': object()})
+    authority.sessions = {'dropped': live}
+    p = policy(authority, 'dropped', server_spec, tmp_path)
+    (server,) = _editor_servers().values()
+    discovered = server.session
+    _signal_reconnect(server)
+    wait_until(lambda: server.session is not discovered)
+    try:
+        with policy_scope(p, authority=authority):
+            (name,) = [n for n in registry.get_all_tool_names() if n.startswith('mcp__')]
+            assert 'PRIVATE_A' in registry.dispatch(name, {})
+    finally:
+        live.subscribers.clear()
+        release_editor_mcp(authority, ['dropped'])
 
-    async def bind_then_fail(params, title):
-        # As ``stage_local_session`` mints one: the cleanup must name this same session.
-        sid = local_session_id(authority.profile_id, actor.subject, params.get('request_id', uuid.uuid4().hex))
-        policy(authority, sid, server_spec, tmp_path)
-        assert _editor_servers(), 'the creation holds its servers for its viewer'
-        if committed:
-            authority.sessions[sid] = SimpleNamespace(subscribers={})  # published, never attached
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failing', ['session_local.commit_local_session', 'session_local_recovery.prepare_history',
+                                     'session_viewer_close.cancel_persisted_close'],
+                         ids=['before-commit', 'before-viewer-joins', 'after-viewer-joins'])
+async def test_a_failed_create_closes_the_editor_servers_it_held(server_spec, tmp_path, monkeypatch, failing):
+    """A creation keeps its editor servers open for the viewer the create attaches (#168213). The client
+    of a create that fails never learns the session, so nothing may stay running for it."""
+    from tests.gateway.test_local_create_env_refs import _owner
+    home = tmp_path / 'home'
+    home.mkdir()
+    (home / 'config.yaml').write_text(
+        'platform_toolsets: {acp: []}\nmodel: {provider: custom, default: m, base_url: http://default.invalid/v1}\n')
+    authority, connection = await _owner(home, monkeypatch)
+    held = []
+
+    def fail(*args, **kwargs):
+        held.append(_editor_servers())
         raise AuthorityRefusal('storage_unavailable')
 
-    connection = SimpleNamespace(authority=authority, actor=actor, _create=bind_then_fail)
-    with pytest.raises(AuthorityRefusal):
-        await AuthorityConnection.create(connection, None, {'source': 'acp'})
-    assert not _editor_servers()
+    monkeypatch.setattr(f'gateway.{failing}', fail)
+    try:
+        with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
+            await connection.create(None, {'source': 'acp', 'cwd': str(tmp_path), 'toolsets': [],
+                                           'editor': {'mcp_servers': [server_spec]}})
+        assert held and held[0], 'the creation holds its servers for its viewer'
+        assert not _editor_servers()
+    finally:
+        await connection.close()
+        close_stores_under(authority.persistence.scope.profile_dir)

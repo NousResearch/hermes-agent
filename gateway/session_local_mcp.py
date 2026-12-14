@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 PRIVATE_KEY = ('editor_mcp',)
 _HELD_LOCK = threading.Lock()
 _RELIST_TIMEOUT = 5  # seconds an admission start waits on a held server's tools/list
+_REVIVE_TIMEOUT = 5  # seconds a borrow waits on a held server that dropped and is reconnecting
 
 
 def _json(value):
@@ -186,6 +187,7 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False, hold=Fals
     or it ``hold``s it for one."""
     from tools.registry import registry, session_tool_scope
     from tools.mcp.manager import register_mcp_servers
+    from tools.mcp.runtime import wake_disconnected_mcp_servers
     held = _held(authority, scope)
     # The cwd too: stdio servers run in it, so a committed workspace move respawns them there.
     wanted = fingerprint([servers, cwd])
@@ -199,6 +201,9 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False, hold=Fals
                 _disconnect(held, scope)
             connected = _connected(scope, names)
             if len(connected) != len(names):
+                # A held server that dropped is still known: registering it only nudges its reconnect
+                # and returns at once, so wait for it here.
+                wake_disconnected_mcp_servers(timeout=_REVIVE_TIMEOUT)
                 register_mcp_servers(_configs(servers, names, cwd))
                 connected = _connected(scope, names)
             held.fingerprint = wanted

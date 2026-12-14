@@ -162,6 +162,27 @@ describe('a turn longer than the newest page settling over its live bubbles', ()
     expect(turn.at(-1)?.persistedTurn).toEqual(normal)
   })
 
+  it.each([50, 10])('keeps a bound steer after step %i with each tool on its own side', n => {
+    const reply = 'The build passed.'
+    const id = 2 * n + 2
+    const steer = { id, role: 'user', content: 'please continue', timestamp: at(id) } as SessionMessage
+    const stored = storedTurn()
+      .slice(0, -2)
+      .map((row, index) => (index < id - 1 ? row : { ...row, id: index + 2, timestamp: at(index + 2) }))
+    stored.splice(id - 1, 0, steer)
+    stored.push({ id: 183, role: 'assistant', content: reply, timestamp: at(183) } as SessionMessage)
+
+    const live = liveWindow({ ...receipt, user_row_ids: [1, id] }, reply)
+    // The steer seals the preceding tool before the next narration opens.
+    live[n].parts.push(...live[n + 1].parts.splice(0, 1))
+    live.splice(n + 1, 0, ...toChatMessages([steer]))
+
+    const settled = graftRefreshedTailOntoBackfill(newestPage(stored), live)
+    expectTurnOnce(settled, reply)
+    expect(textIndex(settled, 'please continue')).toBe(n + 1)
+    expect(toolRuns(settled.slice(0, n + 1))).toHaveLength(n)
+  })
+
   it('still draws it once when a later refresh brings the next turn', () => {
     const stored = storedTurn()
     const settled = graftRefreshedTailOntoBackfill(newestPage(stored), liveWindow())

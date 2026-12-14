@@ -286,7 +286,7 @@ export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], p
     }
 
     const turn = windowTurnIndices(window, end, bounds.first, bounds.last, bounds.receipt).map(index => window[index])
-    const live = turn.filter(row => row.role === 'assistant' && !transcriptRowIds(row).length)
+    const isLive = (row: ChatMessage) => row.role === 'assistant' && !transcriptRowIds(row).length
     const bound = new Set(turn.flatMap(transcriptRowIds))
     const turnTools = toolCallIds(turn)
 
@@ -304,17 +304,26 @@ export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], p
       )
     }
 
-    const at = swapped.page.findIndex(partial)
-
-    if (!live.length || at < 0) {
+    if (!turn.some(isLive) || !swapped.page.some(partial)) {
       return
     }
 
-    const moved = new Set(live)
+    // The stored-id merge already carries each run of unbound bubbles with
+    // the bound steer that follows it, even when that steer predates the page.
+    // Only the run after the last steer needs a slot in the refreshed page.
+    const lastUser = turn.findLastIndex(row => row.role === 'user' && row.rowId !== undefined)
+    const userId = turn[lastUser]?.rowId ?? bounds.first
+    const trailing = turn.slice(lastUser + 1).filter(isLive)
+    const moved = new Set<ChatMessage>()
 
-    const rest = swapped.page.flatMap((row, index) => {
+    const rest = swapped.page.flatMap(row => {
       if (partial(row)) {
-        const replacement = index === at ? live : []
+        if (transcriptRowIds(row).every(id => id < userId)) {
+          return []
+        }
+
+        const replacement = moved.size ? [] : trailing
+        replacement.forEach(bubble => moved.add(bubble))
 
         if (final !== undefined && transcriptRowIds(row).includes(final)) {
           moved.add(message)

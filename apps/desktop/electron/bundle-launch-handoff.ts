@@ -506,7 +506,6 @@ export function buildBundleMigrationCliArgs(
     bundleVersion?: string | null
     bundleCommit?: string | null
     bundleCommitDate?: number | null
-    keepCheckout?: boolean
     forceStop?: boolean
     repairDanglingShims?: boolean
   }
@@ -535,7 +534,8 @@ export function buildBundleMigrationCliArgs(
     args.push('--bundle-commit-date', String(opts.bundleCommitDate))
   }
 
-  if (mode === 'migrate' && (opts.keepCheckout || repair)) {
+  // The CLI defaults to deleting eligible checkouts. Desktop only asks to switch installations.
+  if (mode === 'migrate') {
     args.push('--keep-checkout')
   }
 
@@ -803,7 +803,6 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
         bundleVersion,
         bundleCommit,
         bundleCommitDate,
-        keepCheckout,
         forceStop,
         repairDanglingShims
       }) => {
@@ -828,7 +827,6 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
           bundleVersion,
           bundleCommit,
           bundleCommitDate,
-          keepCheckout,
           forceStop,
           repairDanglingShims
         })

@@ -188,7 +188,6 @@ export interface SourceMigrationGuardDeps {
     bundleVersion: string | null
     bundleCommit: string | null
     bundleCommitDate: number | null
-    keepCheckout: boolean
     forceStop: boolean
     /** Limited follow-up: only re-inspect and replace confirmed stale/dangling source launchers. */
     repairDanglingShims?: boolean
@@ -280,30 +279,6 @@ export function writeSourceMigrationPreference(userDataDir: string, preference: 
   }
 }
 
-// Give one reason, prioritizing work the user could lose over Git details.
-const KEEP_REASONS: Readonly<Record<string, string>> = {
-  uncommitted_changes: 'it contains local changes',
-  dirty_worktree: 'it contains local changes',
-  unpushed_commits: 'it contains changes you haven’t pushed',
-  stashed_changes: 'it contains changes you saved in Git',
-  ignored_local_files: 'it contains local files that Git ignores',
-  foreign_home_service: 'another Hermes installation still uses it',
-  has_linked_worktrees: 'other copies of Hermes depend on it',
-  git_worktree: 'it’s linked to another copy of Hermes',
-  worktree_checkout: 'it’s linked to another copy of Hermes',
-  symlinked_checkout: 'it links to another folder',
-  non_official_origin: 'it uses a custom repository',
-  non_official_remote: 'it uses a custom repository',
-  custom_path: 'it’s in a custom location',
-  custom_checkout_path: 'it’s in a custom location'
-}
-
-function keepReason(reasons: readonly string[]): string {
-  const match = Object.keys(KEEP_REASONS).find(code => reasons.includes(code))
-
-  return match ? KEEP_REASONS[match] : 'we couldn’t verify that it’s safe to delete'
-}
-
 function buildHandoffParts(report: SourceInspectionReport): string[] {
   const parts: string[] = []
 
@@ -359,12 +334,7 @@ function buildMigrationDetailLines(
 
   if (report.source_root) {
     const version = report.git?.version ? ` ${report.git.version}` : ''
-    lines.push(
-      `We found Hermes${version} in this source folder:\n${report.source_root}`,
-      report.can_delete_checkout
-        ? 'No local changes found. Deleting this folder also removes this installation’s support files.'
-        : `We’ll keep this folder because ${keepReason(report.git?.keep_reasons ?? [])}.`
-    )
+    lines.push(`We’ll keep your Hermes${version} source folder:\n${report.source_root}`)
   }
 
   return lines
@@ -374,36 +344,21 @@ function buildMigrationPromptOptions(
   appName: string,
   report: SourceInspectionReport,
   platform: NodeJS.Platform
-): {
-  options: MessageBoxOptions
-  deleteIndex: number | null
-  switchIndex: number
-  cancelIndex: number
-} {
+): MessageBoxOptions {
   const hasDowngradeRisk = report.downgrade_risk.newer_than_bundle || report.downgrade_risk.schema_newer
   const primaryLabel = report.source_root ? 'Switch now' : 'Clean up and switch'
-  const buttons = report.can_delete_checkout
-    ? ['Switch and delete folder', 'Switch and keep folder', 'Not now']
-    : [primaryLabel, 'Not now']
-  const switchIndex = report.can_delete_checkout ? 1 : 0
-  const cancelIndex = buttons.length - 1
 
   return {
-    options: {
-      type: hasDowngradeRisk ? 'warning' : 'question',
-      title: `Switch to ${appName}`,
-      message: `Switch to this app’s version of ${appName}?`,
-      detail: buildMigrationDetailLines(report, hasDowngradeRisk, platform).join('\n\n'),
-      buttons,
-      defaultId: hasDowngradeRisk ? cancelIndex : switchIndex,
-      cancelId: cancelIndex,
-      checkboxLabel: "Don't ask again",
-      checkboxChecked: false,
-      noLink: true
-    },
-    deleteIndex: report.can_delete_checkout ? 0 : null,
-    switchIndex,
-    cancelIndex
+    type: hasDowngradeRisk ? 'warning' : 'question',
+    title: `Switch to ${appName}`,
+    message: `Switch to this app’s version of ${appName}?`,
+    detail: buildMigrationDetailLines(report, hasDowngradeRisk, platform).join('\n\n'),
+    buttons: [primaryLabel, 'Not now'],
+    defaultId: hasDowngradeRisk ? 1 : 0,
+    cancelId: 1,
+    checkboxLabel: "Don't ask again",
+    checkboxChecked: false,
+    noLink: true
   }
 }
 
@@ -431,7 +386,6 @@ interface MigrationRunContext {
   bundleVersion: string | null
   bundleCommit: string | null
   bundleCommitDate: number | null
-  keepCheckout: boolean
 }
 
 function hasActionableSourceFindings(report: SourceInspectionReport | null): report is SourceInspectionReport {
@@ -498,7 +452,7 @@ async function repairStaleSourceLaunchers(
   deps: SourceMigrationGuardDeps,
   saved: SourceMigrationPreference,
   launchers: string[],
-  ctx: Omit<MigrationRunContext, 'sourceRoot' | 'keepCheckout'>
+  ctx: Omit<MigrationRunContext, 'sourceRoot'>
 ): Promise<SourceMigrationGuardResult> {
   deps.log(`[migration] accepted migration left source launcher(s) behind; repairing: ${launchers.join(', ')}`)
 
@@ -513,7 +467,6 @@ async function repairStaleSourceLaunchers(
       bundleVersion: ctx.bundleVersion,
       bundleCommit: ctx.bundleCommit,
       bundleCommitDate: ctx.bundleCommitDate,
-      keepCheckout: true,
       forceStop: false,
       repairDanglingShims: true
     })
@@ -591,16 +544,8 @@ async function runMigrationWithLiveWorkPrompt(
   deps: SourceMigrationGuardDeps,
   ctx: MigrationRunContext
 ): Promise<{ cancelled: true } | { cancelled: false; result: SourceMigrationExecutionResult }> {
-  const execResult = await deps.migrateSource({
-    sourceRoot: ctx.sourceRoot,
-    hermesHome: deps.hermesHome,
-    runningAppPath: ctx.runningAppPath,
-    bundleVersion: ctx.bundleVersion,
-    bundleCommit: ctx.bundleCommit,
-    bundleCommitDate: ctx.bundleCommitDate,
-    keepCheckout: ctx.keepCheckout,
-    forceStop: false
-  })
+  const request = { ...ctx, hermesHome: deps.hermesHome }
+  const execResult = await deps.migrateSource({ ...request, forceStop: false })
 
   if (execResult.status !== 'live_work_blocked') {
     return { cancelled: false, result: execResult }
@@ -625,16 +570,7 @@ async function runMigrationWithLiveWorkPrompt(
     return { cancelled: true }
   }
 
-  const forced = await deps.migrateSource({
-    sourceRoot: ctx.sourceRoot,
-    hermesHome: deps.hermesHome,
-    runningAppPath: ctx.runningAppPath,
-    bundleVersion: ctx.bundleVersion,
-    bundleCommit: ctx.bundleCommit,
-    bundleCommitDate: ctx.bundleCommitDate,
-    keepCheckout: ctx.keepCheckout,
-    forceStop: true
-  })
+  const forced = await deps.migrateSource({ ...request, forceStop: true })
 
   return { cancelled: false, result: forced }
 }
@@ -808,9 +744,9 @@ export async function guardSourceToBundleMigration(
     }
 
     const prompt = buildMigrationPromptOptions(deps.appName, report, deps.platform ?? process.platform)
-    const { response, checkboxChecked } = await deps.dialog.showMessageBox(prompt.options)
+    const { response, checkboxChecked } = await deps.dialog.showMessageBox(prompt)
 
-    if (response === prompt.cancelIndex || (response !== prompt.deleteIndex && response !== prompt.switchIndex)) {
+    if (response !== 0) {
       return recordDeclinedSourceMigration(deps, report, Boolean(checkboxChecked))
     }
 
@@ -819,8 +755,7 @@ export async function guardSourceToBundleMigration(
       runningAppPath,
       bundleVersion,
       bundleCommit,
-      bundleCommitDate,
-      keepCheckout: !(prompt.deleteIndex !== null && response === prompt.deleteIndex)
+      bundleCommitDate
     })
 
     if (outcome.cancelled) {

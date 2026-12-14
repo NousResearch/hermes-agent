@@ -1294,6 +1294,14 @@ describe('sync worker', () => {
     room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get())
     await drain(() => gateways.laptop.revision < 1, 80)
     expect(roomKeys(gateways.laptop.meta)).toEqual(['id:mixed'])
+
+    // Its last agent there leaves the room: the laptop's copy goes stale and
+    // is dropped, though that copy still lists the departed agent.
+    room.chat.updateGroupChat('Mixed', current => ({ ...current, members: [seat('default')] }), { sync: false })
+    room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get(), { changedRooms: ['Mixed'] })
+    await drain(() => gateways.laptop.revision < 2, 80)
+    expect(roomKeys(gateways.laptop.meta)).toEqual([])
+    expect(roomKeys(gateways.mine.meta)).toEqual(['id:mixed', 'id:p1', 'id:solo'])
     // The mirror names the machine, so other Desktops can check the room.
     expect((gateways.mine.meta as any).rooms['id:solo'].members[0].installId).toBe('i-mine')
     // Reading the team mirror adopted its own room, never the leaked one.
@@ -1325,7 +1333,17 @@ describe('sync worker', () => {
     expect(room.chat.$groupChats.get()).toBe(before)
 
     host.requestProfile = list
+    // Only the active machine known: never enough to judge a room foreign.
+    const routes = host.profileRoutes as () => Promise<unknown>
+    host.profileRoutes = async () => { throw new Error('inventory unavailable') }
+    expect(await room.chat.dropForeignGroupChats()).toBe(false)
+    expect(room.chat.$groupChats.get()).toBe(before)
+
+    host.profileRoutes = routes
     expect(await room.chat.dropForeignGroupChats()).toBe(true)
+    // The cleanup itself rewrites the shared machine's mirror without the leak.
+    await drain(() => gateways.team.revision < 2, 80)
+    expect(roomKeys(gateways.team.meta)).toEqual(['id:team-room', 'name:Support'])
     expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Mine', 'Support', 'Unprovable'])
     expect(Object.keys(durable(room)).sort()).toEqual(['Mine', 'Support', 'Unprovable'])
   })

@@ -50,6 +50,14 @@ export function drivenHere(room: Seated | null | undefined) {
   return [room?.sessions, room?.watermarks, room?.sessionOwners].some(map => Object.keys(map || {}).length > 0)
 }
 
+/** Driven here with every seat placed by this Desktop: its member list is
+ *  the room's current membership, not another Desktop's copy. */
+export function ownsMembership(room: Seated | null | undefined) {
+  const members = Array.isArray(room?.members) ? room.members : []
+
+  return drivenHere(room) && members.length > 0 && members.every(member => !member?.mirrored)
+}
+
 function servesName(gateway: GatewayHosting, name: string) {
   return Boolean(name) && name !== 'default' && gateway.profiles.has(name)
 }

@@ -14,7 +14,7 @@ import { atom, host, randomUuid } from '@hermes/plugin-sdk'
 import { $botMeta, $lastRoster, botRosterKey } from './data'
 import { durableGroupChatRoom } from './group-chat-record'
 import type { GatewayHosting } from './group-chat-scope'
-import { gatewayHosting, isForeignMirroredRoom, roomHostedOn, stampMemberHosts } from './group-chat-scope'
+import { gatewayHosting, isForeignMirroredRoom, ownsMembership, roomHostedOn, stampMemberHosts } from './group-chat-scope'
 import type { GroupEngine } from './group-engine'
 import { gatewayGroupEngine, gatewayGroupIdentityConflicts, stickyGroupEngine } from './group-engine'
 import { groupMemberReferencesConnection, markOrphanedGroupMemberDescriptor } from './hygiene'
@@ -1057,8 +1057,15 @@ function scopeGroupChatSnapshot(snapshot: GroupChatSyncSnapshot | null, hosting:
     return snapshot
   }
 
+  // A room whose membership this Desktop owns and that no longer has an
+  // agent here: the copy is stale (its last agent here left), whatever
+  // members the copy still lists.
+  const left = new Set(Object.entries($groupChats.get())
+    .filter(([, room]) => ownsMembership(room) && !roomHostedOn(room, hosting))
+    .map(([name, room]) => groupChatRoomKey(name, room)))
+
   const norm = normalizeGroupChatSyncSnapshot(snapshot)
-  const rooms = Object.fromEntries(Object.entries(norm.rooms).filter(([, room]) => roomHostedOn(room, hosting)))
+  const rooms = Object.fromEntries(Object.entries(norm.rooms).filter(([key, room]) => !left.has(key) && roomHostedOn(room, hosting)))
 
   return Object.keys(rooms).length < Object.keys(norm.rooms).length ? { ...norm, rooms } : snapshot
 }
@@ -1130,7 +1137,7 @@ export async function dropForeignGroupChats() {
   let gateways: GatewayHosting[]
 
   try {
-    const targets = await groupChatSyncTargetConnections()
+    const targets = await groupChatSyncTargetConnections(true)
     gateways = await Promise.all(targets.map(async connectionId => (await groupChatRemoteSnapshot({ connectionId })).hosting))
   } catch {
     return false
@@ -1160,6 +1167,9 @@ export async function dropForeignGroupChats() {
 
   $groupChats.set(rooms)
   await persistGroupChatRooms(rooms)
+  // Rewrite every mirror now, even with no room left here: the publish
+  // drops leaked rooms from each machine and keeps the ones it runs.
+  scheduleGroupChatServerSync(rooms, { allowEmpty: true })
 
   return true
 }
@@ -1198,10 +1208,16 @@ function groupChatSyncPayloadEqual(
  *  members it hosts, so gateway-only clients (Hermes Go, headless backends)
  *  see a room on every machine it runs on, whichever gateway a Desktop was
  *  foregrounding, and nowhere else. */
-async function groupChatSyncTargetConnections() {
+/** `complete`: throw unless the full route inventory was read (the leak
+ *  cleanup must not judge from the active gateway alone). */
+async function groupChatSyncTargetConnections(complete = false) {
   const targets = new Set<string>()
   const active = groupChatSyncConnectionId()
   targets.add(String(active || ''))
+
+  if (complete && (typeof host.profileRoutes !== 'function' || typeof host.requestProfile !== 'function')) {
+    throw new Error('Gateway route inventory unavailable')
+  }
 
   if (typeof host.profileRoutes === 'function' && typeof host.requestProfile === 'function') {
     try {
@@ -1215,8 +1231,11 @@ async function groupChatSyncTargetConnections() {
           targets.add(connectionId)
         }
       }
-    } catch {
+    } catch (error) {
       // Route inventory unavailable — the active gateway alone still syncs.
+      if (complete) {
+        throw error
+      }
     }
   }
 

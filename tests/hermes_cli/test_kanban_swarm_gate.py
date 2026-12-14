@@ -28,7 +28,7 @@ def conn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def _swarm(conn, *specs, repair_rounds=2):
     return create_swarm(
-        conn, goal="ship it", workers=[SwarmWorkerSpec(p, t, t, group=g) for p, t, g in specs],
+        conn, goal="ship it", workers=[SwarmWorkerSpec(p, t, t, review_group=g) for p, t, g in specs],
         verifier_assignee="checker", synthesizer_assignee="writer", created_by="owner",
         repair_rounds=repair_rounds,
     )
@@ -124,7 +124,7 @@ def test_groups_review_independently_and_synthesis_needs_every_group(conn):
     assert kb.block_task(conn, v2, reason="evidence insufficient", kind="needs_input")
     assert _status(conn, s.synthesizer_id) == "todo"  # a failed group holds synthesis too
 
-    with pytest.raises(ValueError, match="every worker names a group"):
+    with pytest.raises(ValueError, match="every worker names a review group"):
         _swarm(conn, ("a", "x", "g1"), ("b", "y", None))
 
 

@@ -1117,7 +1117,7 @@ hermes kanban complete <verifier-id> --summary "all evidence checked" --metadata
 
 #### Reviewing groups as they finish
 
-Name a group on every worker (`PROFILE@GROUP:TITLE`) to give each group its own verifier. A group's review starts as soon as that group's workers finish, while other groups are still running, and the synthesizer waits for every group's pass: a failed or unfinished group holds synthesis. Without groups the swarm keeps one verifier.
+Name a review group on every worker (`PROFILE@GROUP:TITLE` on the CLI, `review_group` on a `SwarmWorkerSpec`) to give each group its own verifier. A group's review starts as soon as that group's workers finish, while other groups are still running, and the synthesizer waits for every group's pass: a failed or unfinished group holds synthesis. Without groups the swarm keeps one verifier.
 
 ```bash
 hermes kanban swarm "Compare two vendors" \

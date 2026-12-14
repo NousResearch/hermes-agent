@@ -6,7 +6,7 @@ existing Kanban kernel:
     planning root (completed immediately)
         ├─ parallel specialist workers (ready)
         └─ verifier (todo until all workers done; one per worker group
-             │        when workers name a ``group``)
+             │        when workers name a ``review_group``)
              └─ synthesizer (todo until every verifier passed)
 
 Each verifier completes under a board-enforced contract
@@ -42,9 +42,9 @@ class SwarmWorkerSpec:
     skills: list[str] = field(default_factory=list)
     priority: int = 0
     max_runtime_seconds: Optional[int] = None
-    group: Optional[str] = None
-    """Verifier partition: workers sharing a group get their own verifier, which
-    starts as soon as that group finishes. All workers or none name a group."""
+    review_group: Optional[str] = None
+    """Verifier partition: workers sharing a review group get their own verifier,
+    which starts as soon as that group finishes. All workers or none name one."""
 
 
 @dataclass(frozen=True)
@@ -206,9 +206,9 @@ def _create_swarm_uncommitted(
     for i, spec in enumerate(worker_specs, start=1):
         _require_text(spec.profile, f"workers[{i}].profile")
         _require_text(spec.title, f"workers[{i}].title")
-    grouped = [bool((spec.group or "").strip()) for spec in worker_specs]
+    grouped = [bool((spec.review_group or "").strip()) for spec in worker_specs]
     if any(grouped) and not all(grouped):
-        raise ValueError("either every worker names a group or none does")
+        raise ValueError("either every worker names a review group or none does")
     if int(repair_rounds) < 0:
         raise ValueError("repair_rounds must be >= 0")
 
@@ -257,7 +257,7 @@ def _create_swarm_uncommitted(
     ]
     groups: dict[str, list[str]] = {}
     for spec, worker_id in zip(worker_specs, worker_ids):
-        groups.setdefault((spec.group or "").strip(), []).append(worker_id)
+        groups.setdefault((spec.review_group or "").strip(), []).append(worker_id)
     verifier_ids = [
         kb.create_task(
             conn,
@@ -294,7 +294,7 @@ def _create_swarm_uncommitted(
     created = SwarmCreated(root, worker_ids, verifier_ids[0], synthesizer, verifier_ids)
     topology = created.as_dict() | {"goal": goal}
     if any(groups):
-        topology["groups"] = {name: members for name, members in groups.items()}
+        topology["review_groups"] = {name: members for name, members in groups.items()}
     post_blackboard_update(conn, root, author=created_by, key="topology", value=topology)
     return created
 
@@ -340,4 +340,4 @@ def parse_worker_arg(raw: str) -> SwarmWorkerSpec:
     profile, _, group = parts[0].partition("@")
     skills = [s.strip() for s in parts[2].split(",") if s.strip()] if len(parts) == 3 and parts[2] else []
     return SwarmWorkerSpec(profile=profile.strip(), title=parts[1], body=parts[1], skills=skills,
-                           group=group.strip() or None)
+                           review_group=group.strip() or None)

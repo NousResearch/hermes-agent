@@ -1327,6 +1327,73 @@ def test_messaging_reads_sanitized_profile_without_rewriting(homes, monkeypatch,
     assert "Messaging switched off: Telegram" in capsys.readouterr().out
 
 
+def _interrupt_publication(monkeypatch, path, error=KeyboardInterrupt):
+    from hermes_cli.backup_keep_host import KeepHostImport
+
+    publish = KeepHostImport.publish
+
+    def inject(self, zf, member, parts, target, mode):
+        if target == path:
+            raise error("interrupted")
+        return publish(self, zf, member, parts, target, mode)
+
+    monkeypatch.setattr(KeepHostImport, "publish", inject)
+
+
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("stop", ["config.yaml", ".env"])
+def test_interrupted_profile_transfer_undo(homes, monkeypatch, retry, stop):
+    src, dst, tmp = homes
+    (dst / "state.db").unlink()  # SQLite backup changes the file header even with identical rows.
+    before = _tree(dst)
+    archive = _ordered_config_backup(monkeypatch, src, tmp, "profiles/new/.env",
+                                     b"TELEGRAM_BOT_TOKEN=dummy-token\n", "{}", False)
+    profile = dst / "profiles/new"
+    with monkeypatch.context() as m:
+        _interrupt_publication(m, profile / stop)
+        with pytest.raises(KeyboardInterrupt):
+            _run(m, dst, archive, keep_host=True, messaging_off=True)
+    undo = _undo_point(dst)
+    published = (profile / ".env").exists()
+    if retry:
+        _import(monkeypatch, dst, archive, keep_host=True, messaging_off=True)
+        assert _fresh_telegram(profile, tmp) == (False, "dummy-token")
+    _import(monkeypatch, dst, undo, keep_host=True)
+    assert _tree(dst) == before
+    assert not published
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, OSError, None])
+def test_gateway_restart_never_sees_unprotected_transfer(homes, monkeypatch, error):
+    from gateway import control_socket
+    from hermes_cli import backup_keep_host, profiles_remove, service_manager
+
+    src, dst, tmp = homes
+    archive = _ordered_config_backup(monkeypatch, src, tmp, ".env", b"TELEGRAM_BOT_TOKEN=dummy-token\n", "{}", False)
+    states = []
+
+    class Manager:
+        def _run_svc(self, *args):
+            pass
+
+        def start(self, slot):
+            bot = _fresh_telegram(dst, tmp) if b"dummy-token" in (dst / ".env").read_bytes() else None
+            states.append((slot, bot))
+
+    monkeypatch.setattr(backup_keep_host, "_s6_slot", lambda home: "gateway-default")
+    monkeypatch.setattr(service_manager, "S6ServiceManager", Manager)
+    monkeypatch.setattr(control_socket, "pause_gateway_for_update", lambda home, timeout: {"pausing": True})
+    monkeypatch.setattr(profiles_remove, "wait_profile_unowned", lambda home, timeout: True)
+    if error:
+        _interrupt_publication(monkeypatch, dst / "config.yaml", error)
+    if error is KeyboardInterrupt:
+        with pytest.raises(KeyboardInterrupt):
+            _run(monkeypatch, dst, archive, keep_host=True, messaging_off=True)
+    else:
+        assert _run(monkeypatch, dst, archive, keep_host=True, messaging_off=True) == (1 if error else None)
+    assert states == [("gateway-default", None if error else (False, "dummy-token"))]
+
+
 def test_bot_env_switch_uses_merged_env(homes, monkeypatch, capsys):
     src, dst, tmp = homes
     _write(dst, ".env", "HERMES_BOT_ENABLED=true\nHERMES_TELEGRAM_TOKEN=\n")

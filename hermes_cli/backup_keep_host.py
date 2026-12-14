@@ -60,8 +60,10 @@ import os
 import secrets
 import shutil
 import zipfile
+from collections import deque
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -456,6 +458,13 @@ def _merge_auth_store(target: Path, archive: dict[str, Any], publish_archive: Op
             _save_auth_store(merged, target_path=store)
 
 
+@dataclass(frozen=True)
+class _EnvWrite:
+    previous: bytes
+    data: bytes
+    merged: bool
+
+
 class KeepHostImport:
     """The keep-host policy ``_import_members_exclusive`` applies to each member it has checked,
     plus :meth:`begin` (before the first write) and :meth:`finish` (after the last), all under the
@@ -467,7 +476,10 @@ class KeepHostImport:
         self.root, self.source = root, source.resolve()
         # ``--messaging-off``: the bot names switched off, per home, in archive order.
         self.messaging_off = messaging_off
-        self.config_members: set[str] = set()
+        self.zf = zf
+        self.env_members: dict[Path, list[str]] = {}
+        self.env_writes: dict[Path, deque[_EnvWrite]] = {}
+        self.failed_configs: set[Path] = set()
         self.legacy_flags: dict[str, dict[str, Any]] = {}
         self.switched_off: dict[str, list[str]] = {}
         # ``--routines-paused``: the job names paused, per home.
@@ -491,8 +503,8 @@ class KeepHostImport:
             self.rels.add("/".join(parts))
             if len(parts) >= 3 and parts[0] == "profiles" and not parts[1].startswith(".") and not self.skips(tuple(parts)):
                 self.profiles.add(parts[1])
-            if messaging_off and _home_parts(tuple(parts)) == ("config.yaml",):
-                self.config_members.add(member)
+            if messaging_off and _home_parts(tuple(parts)) == (".env",):
+                self.env_members.setdefault(root.joinpath(*parts), []).append(member)
             if messaging_off and _home_parts(tuple(parts)) == ("gateway.json",):
                 label = f"profile {parts[1]}" if parts[0] == "profiles" else "root"
                 self.legacy_flags[label] = _legacy_flags(zf.read(member))
@@ -511,15 +523,17 @@ class KeepHostImport:
 
     def around(self, restore: Callable[..., tuple]) -> Callable[..., tuple]:
         """``restore`` with this policy: the undo point first, the replace after the last write."""
-        def run(zf, members, *args, **kwargs):
+        def run(*args, **kwargs):
             self.begin()
-            # Keep each config's single atomic publication and normal error path, but only
-            # after all writes to its .env (including aliases) have run in archive order.
-            if self.config_members:
-                members = sorted(members, key=self.config_members.__contains__)
-            result = restore(zf, members, *args, self, **kwargs)
-            self.errors = result[2]
-            self.errors.extend(self.finish(self.errors))
+            try:
+                result = restore(*args, self, **kwargs)
+                self.errors = result[2]
+                self.errors.extend(self.finish(self.errors))
+            except KeyboardInterrupt:
+                self._record_ownership(self.errors)
+                for problem in self.errors:
+                    print(problem)
+                raise
             return result
         return run
 
@@ -606,8 +620,8 @@ class KeepHostImport:
         elif self.routines_paused and _home_parts(parts) == ("cron", "jobs.json"):
             label = f"profile {parts[1]}" if parts[0] == "profiles" else "root"
             handler = partial(_publish_jobs, policy=self, label=label)
-        elif parts == (".env",):
-            handler = _publish_env
+        elif parts == (".env",) or target in self.env_members:
+            handler = self._publish_env
         elif _is_auth_store(parts):
             handler = _publish_auth
         else:
@@ -618,18 +632,54 @@ class KeepHostImport:
             raise OSError(str(exc)) from exc
         return True
 
+    def _dotenv_writes(self, target: Path) -> deque[_EnvWrite]:
+        """Plan once in restore order. Each root alias merges against the preceding write."""
+        if target not in self.env_writes:
+            root = target.parent == self.root
+            previous = _live(target) if root else b""
+            writes = deque()
+            for member in self.env_members[target]:
+                raw = self.zf.read(member)
+                write = _merged_env_write(raw, previous) if root else _EnvWrite(b"", raw, False)
+                writes.append(write)
+                previous = write.data
+            self.env_writes[target] = writes
+        return self.env_writes[target]
+
+    def _publish_env(self, zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int]) -> None:
+        from hermes_cli.backup_restore import _extract_member_atomically
+        from hermes_cli.config import _env_write_lock
+        from utils import atomic_write_bytes
+
+        if target.parent in self.failed_configs:
+            raise OSError("not restoring bot credentials after config.yaml failed")
+        root = target.parent == self.root
+        with _env_write_lock(target) if root else nullcontext():
+            if self.messaging_off:
+                writes = self._dotenv_writes(target)
+                # Keep the final write for a config that follows its dotenv.
+                write = writes.popleft() if len(writes) > 1 else writes[0]
+                if root and _live(target) != write.previous:
+                    raise OSError(".env changed during the transfer; retry the import")
+            else:
+                write = _merged_env_write(zf.read(member), _live(target))
+            if write.merged:
+                atomic_write_bytes(target, write.data, preserve_owner=True)
+            else:
+                _extract_member_atomically(zf, member, target, mode, content=write.data)
+
     def bots_off(self, home: Path, cfg: dict[str, Any]) -> dict[str, Any]:
-        """Use the final published dotenv, without running the gateway's on-disk rewrite."""
+        """Read the final planned bytes without changing publication order."""
         if not self.messaging_off:
             return cfg
         label = "root" if home == self.root else f"profile {home.name}"
         env = home / ".env"
         # An omitted .env has no publication. Ignore the stale destination copy that
         # success-only cleanup removes, except for the root's retained host assignments.
-        if env.relative_to(self.root).as_posix() in self.rels:
-            raw = _live(env)
+        if env in self.env_members:
+            raw = self._dotenv_writes(env)[-1].data
         elif home == self.root:
-            raw = merge_env("", _live(env).decode("utf-8", "replace")).encode("utf-8")
+            raw = _merged_env_write(b"", _live(env)).data
         else:
             raw = b""
         out, off = messaging_off(cfg, raw, legacy=self.legacy_flags.get(label))
@@ -768,7 +818,7 @@ class KeepHostImport:
         """A host file the archive does not carry keeps only its host-owned part."""
         from hermes_cli.config import _env_write_lock, atomic_config_replace
         from hermes_yaml import YAMLError
-        from utils import atomic_write_text
+        from utils import atomic_write_bytes
         config, env = self.root / "config.yaml", self.root / ".env"
         steps = [(f"profiles/{name}/auth.json", self.root / "profiles" / name / "auth.json")
                  for name in sorted(self.profiles)]
@@ -786,7 +836,7 @@ class KeepHostImport:
                         atomic_config_replace(config, merged)
                 elif target is env:
                     with _env_write_lock(env):
-                        atomic_write_text(env, merge_env("", _live(env).decode("utf-8")), preserve_mode=True)
+                        atomic_write_bytes(env, _merged_env_write(b"", _live(env)).data, preserve_owner=True)
                 else:
                     _merge_auth_store(target, {}, None)
             except (OSError, ValueError, RuntimeError, YAMLError) as exc:
@@ -943,17 +993,12 @@ def _publish_jobs(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional
         policy.paused[label] = names
 
 
-def _publish_env(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int]) -> None:
-    from hermes_cli.backup_restore import _extract_member_atomically
-    from hermes_cli.config import _env_write_lock
-    from utils import atomic_write_text
-    archive = zf.read(member).decode("utf-8")
-    with _env_write_lock(target):
-        merged = merge_env(archive, _live(target).decode("utf-8"))
-        if merged == archive:
-            _extract_member_atomically(zf, member, target, mode)
-        else:
-            atomic_write_text(target, merged, preserve_mode=True)
+def _merged_env_write(raw: bytes, previous: bytes) -> _EnvWrite:
+    archive = raw.decode("utf-8")
+    merged = merge_env(archive, previous.decode("utf-8"))
+    # Unchanged archives are binary copies. A merge used the native text writer.
+    data = raw if merged == archive else merged.replace("\n", os.linesep).encode("utf-8")
+    return _EnvWrite(previous, data, merged != archive)
 
 
 def _publish_auth(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int]) -> None:

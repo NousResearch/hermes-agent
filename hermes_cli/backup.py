@@ -956,6 +956,8 @@ def _import_members_exclusive(
                 os.chmod(target, 0o600)
             restored += 1
         except (OSError, *_ZIP_MEMBER_READ_ERRORS) as exc:
+            if keep_host is not None and keep_host.messaging_off and target.name == "config.yaml":
+                keep_host.failed_configs.add(target.parent)
             errors.append(f"  {rel}: {exc}")
 
         if restored % 500 == 0:

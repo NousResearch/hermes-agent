@@ -108,7 +108,20 @@ async function verifyPortalProjectRowContextMenu(page: Page) {
 
   const agentHeading = page.locator('[data-slot="agent-heading"]').first()
   await expect(agentHeading).toBeVisible({ timeout: 30_000 })
-  await agentHeading.click({ button: 'right' })
+  // In every sidebar style, the menu that creates the first project should be visible
+  // before a pointer hovers over the agent or the keyboard focuses one of its actions.
+  const agentMenu = agentHeading.getByRole('button', { name: /^Agent actions:/ })
+  for (const style of ['slim', 'rows', 'cards']) {
+    await page.locator('html').evaluate((root, value) => {
+      if (value === 'cards') {
+        root.removeAttribute('data-portal-sidebar')
+      } else {
+        root.setAttribute('data-portal-sidebar', value)
+      }
+    }, style)
+    await expect(agentMenu).toHaveCSS('opacity', '1')
+  }
+  await agentMenu.click()
   await page.getByRole('menuitem', { name: 'New project', exact: true }).click()
 
   const dialog = page.locator('[data-slot="portal-create-project-dialog"]')

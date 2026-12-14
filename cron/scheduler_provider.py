@@ -192,7 +192,7 @@ class CronScheduler(ABC):
 
     def fire_due(
         self, job_id: str, *, adapters: Any = None, loop: Any = None, force: bool = False,
-        manual: bool = False,
+        manual: bool = False, keep_paused: bool = False,
     ) -> bool:
         """Run one job NOW (inbound fire webhook entry). Store CAS claim (multi-machine
         at-most-once) then shared ``run_one_job``. True if THIS caller claimed and processed the
@@ -201,14 +201,16 @@ class CronScheduler(ABC):
         ``next_run_at`` as the occurrence, or that slot is skipped when it arrives. Webhook and
         misfire fires arriving at/after the due instant run that slot and keep the stamp; a fire
         arriving BEFORE the stored instant is off-tick like ``manual`` and stays occurrence-free
-        (it cannot be the tick that owns a future slot)."""
-        claimed_job = self.claim_fire(job_id, force=force, manual=manual)
+        (it cannot be the tick that owns a future slot). ``keep_paused`` with ``force``: one extra
+        run of a paused job that leaves it paused."""
+        claimed_job = self.claim_fire(job_id, force=force, manual=manual, keep_paused=keep_paused)
         if claimed_job is None:
             return False
         return self.fire_claimed(claimed_job, adapters=adapters, loop=loop)
 
     def claim_fire(
         self, job_id: str, *, force: bool = False, manual: bool = False, occurrence: str | None = None,
+        keep_paused: bool = False,
     ) -> dict | None:
         """Durably claim one fire + create its audit attempt. Transports call this synchronously
         before acknowledging, then pass the exact snapshot to ``fire_claimed`` off-thread. Nothing
@@ -229,6 +231,8 @@ class CronScheduler(ABC):
             claim_kwargs["force"] = True
         if manual:
             claim_kwargs["manual"] = True
+        if keep_paused:
+            claim_kwargs["keep_paused"] = True
         if occurrence:
             claim_kwargs["occurrence"] = occurrence
         try:

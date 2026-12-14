@@ -31,6 +31,7 @@ import {
   sameRoutine,
   selectRoutine
 } from './routines-store'
+import { RunReviewDialog } from './run-review-dialog'
 import { type HeldDelete, useHeldDelete } from './use-held-delete'
 import { type RoutineActions, useRoutineActions } from './use-routine-actions'
 import { useRoutinesLoadRetry } from './use-routines-load-retry'
@@ -106,6 +107,7 @@ export function RoutinesPage({ onClose, onOpenSession }: RoutinesPageProps) {
         />
       </div>
       <RoutineSheet onDelete={remove} source={source} />
+      <RunReviewDialog actions={actions} />
     </Panel>
   )
 }

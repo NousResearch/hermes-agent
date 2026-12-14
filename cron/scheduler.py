@@ -2411,9 +2411,7 @@ def run_job(
     cancel_event: Optional[_CancelEventLike] = None, execution_id: Optional[str] = None,
 ) -> tuple[bool, str, str, Optional[str]]:
     """Execute a single cron job. Returns (success, full_output_doc, final_response, error).
-    ``defer_agent_teardown``: if a list, the live agent is appended instead of torn down; the caller
-    MUST call ``_teardown_cron_agent(agent)`` AFTER delivery (a torn-down async client can't
-    deliver). ``extra_prompt``: per-fire context, never persisted.
+    The setup the agent gets is recorded on the attempt's ledger row (``cron/run_manifest.py``).
 
     ``defer_agent_teardown``: when a caller passes a list, ``run_job`` skips the agent's async-resource
     teardown (``agent.close()`` + ``cleanup_stale_async_clients()``) in its ``finally`` block and instead
@@ -2466,7 +2464,8 @@ def run_job(
         if setup.blocked is not None:
             return setup.blocked
         model = setup.model
-
+        _run_manifest.record_run(execution_id or job.get("execution_id"), job, jc, workdir=scope.workdir,
+                                 enabled=_resolve_cron_enabled_toolsets(job, _cfg), withheld=_resolve_cron_disabled_toolsets(_cfg))
         # Open state.db only after every early-return gate has passed.
         _session_db = _open_cron_session_db(job)
         agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
@@ -4237,6 +4236,7 @@ from cron.scheduler_preflight import (
     _empty_requested_mcp_toolsets, _is_transient_provider_resolve_error, _preflight_job_config,
     prepare_no_agent_delivery,
 )
+from cron import run_manifest as _run_manifest
 
 
 # `python -m cron.scheduler` entry: MUST stay below the split-module imports so the worker /

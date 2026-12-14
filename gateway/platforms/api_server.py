@@ -401,39 +401,10 @@ _IMAGE_PART_TYPES = frozenset({"image_url", "input_image"})
 _FILE_PART_TYPES = frozenset({"file", "input_file"})
 
 
-def _normalize_image_part(part: dict[str, Any]) -> dict[str, Any]:
-    """Validate one image part (Responses top-level ``image_url`` string or Chat Completions
-    ``{"url", "detail"}`` dict) into the canonical vision shape; raises ValueError."""
-    detail = part.get("detail")
-    image_ref = part.get("image_url")
-    if isinstance(image_ref, dict):
-        url_value = image_ref.get("url")
-        detail = image_ref.get("detail", detail)
-    else:
-        url_value = image_ref
-    if not isinstance(url_value, str) or not url_value.strip():
-        raise ValueError("invalid_image_url:Image parts must include a non-empty image URL.")
-    url_value = url_value.strip()
-    lowered = url_value.lower()
-    if lowered.startswith("data:"):
-        if not lowered.startswith("data:image/") or "," not in url_value:
-            raise ValueError(
-                "unsupported_content_type:Only image data URLs are supported. "
-                "Non-image data payloads are not supported.")
-    elif not (lowered.startswith("http://") or lowered.startswith("https://")):
-        raise ValueError(
-            "invalid_image_url:Image inputs must use http(s) URLs or data:image/... URLs.")
-    image_part: dict[str, Any] = {"type": "image_url", "image_url": {"url": url_value}}
-    if detail is not None:
-        if not isinstance(detail, str) or not detail.strip():
-            raise ValueError("invalid_content_part:Image detail must be a non-empty string when provided.")
-        image_part["image_url"]["detail"] = detail.strip()
-    return image_part
-
-
-def _normalize_multimodal_content(content: Any) -> Any:
+def _normalize_multimodal_content(content: Any, *, allow_audio: bool = False) -> Any:
     """Validate multimodal content: a plain string when text-only, else canonical ``text`` /
     ``image_url`` parts (native OpenAI vision shape; Anthropic conversion happens downstream).
+    ``allow_audio`` also keeps ``input_audio`` parts (core Chat shape; a native-audio model only).
 
     Raises ``ValueError("<code>:<message>")`` with codes ``unsupported_content_type`` (file
     parts, non-image data URLs, unknown types), ``invalid_image_url``, ``invalid_content_part``.
@@ -458,8 +429,9 @@ def _normalize_multimodal_content(content: Any) -> Any:
             text = part.get("text")
             if text is not None and str(text):
                 normalized_parts.append({"type": "text", "text": _cap_text(str(text))})
-        elif part_type in _IMAGE_PART_TYPES:
-            normalized_parts.append(_normalize_image_part(part))
+        elif part_type in _IMAGE_PART_TYPES or (allow_audio and part_type == "input_audio"):
+            from gateway.platforms.api_server_media_parts import normalize_audio_part, normalize_image_part
+            normalized_parts.append((normalize_image_part if part_type in _IMAGE_PART_TYPES else normalize_audio_part)(part))
         elif part_type in _FILE_PART_TYPES:
             raise ValueError(
                 "unsupported_content_type:Inline image inputs are supported, "
@@ -485,7 +457,7 @@ def _content_has_visible_payload(content: Any) -> bool:
         for part in content:
             if isinstance(part, dict):
                 ptype = str(part.get("type") or "").strip().lower()
-                if ptype in _IMAGE_PART_TYPES or (
+                if ptype in _IMAGE_PART_TYPES or ptype == "input_audio" or (
                         ptype in _TEXT_PART_TYPES and str(part.get("text") or "").strip()):
                     return True
     return False

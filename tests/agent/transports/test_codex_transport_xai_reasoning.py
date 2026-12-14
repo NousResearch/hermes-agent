@@ -25,3 +25,14 @@ def test_grok_omits_unsupported_disable(transport, model):
         is_xai_responses=True, reasoning_config={"enabled": False},
     )
     assert "reasoning" not in kw
+
+
+@pytest.mark.parametrize(("start", "target"), [("grok-4.3", "grok-4.7"), ("grok-4.7", "grok-4.3")])
+@pytest.mark.parametrize("config", [{"enabled": False}, {"effort": "none"}])
+def test_disable_follows_the_target_model(transport, start, target, config):
+    kw = transport.build_kwargs(
+        model=start, messages=[{"role": "user", "content": "hi"}], tools=[], is_xai_responses=True,
+        reasoning_config=config, request_overrides={"model": target},
+    )
+    assert kw["model"] == target
+    assert kw.get("reasoning") == ({"effort": "none"} if target == "grok-4.3" else None)

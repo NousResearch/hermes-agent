@@ -309,6 +309,11 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
         elif reasoning_config.get("effort"):
             reasoning_effort = reasoning_config["effort"]
 
+    # A model override may switch into or out of the only xAI family that accepts none.
+    if params.get("is_xai_responses") and (not reasoning_enabled or reasoning_effort == "none"):
+        model = (params.get("request_overrides") or {}).get("model", model)
+        reasoning_enabled = False
+
     # Wire vocabularies are declared in agent.reasoning_effort; the shared clamp policy (nearest weaker
     # supported level, never escalate, never invert the ladder) replaces the per-backend hand maps that
     # repeatedly leaked internal levels like "ultra" to the wire (#89503 class) or clamped one rung below a
@@ -316,12 +321,8 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
     if params.get("is_xai_responses", False):
         from agent.model_metadata import is_grok_46_family
 
-        # Only Grok 4.3 accepts an explicit disable. Match aliases, not e.g. grok-4.30.
-        name = (model or "").strip().lower().rsplit("/", 1)[-1]
-        if name == "grok-4.3" or name.startswith("grok-4.3-"):
-            supported = XAI_GROK43_EFFORTS
-        else:
-            supported = XAI_GROK46_EFFORTS if is_grok_46_family(model) else XAI_LEGACY_EFFORTS
+        # Grok 4.6 accepts xhigh; older Grok tops out at high.
+        supported = XAI_GROK46_EFFORTS if is_grok_46_family(model) else XAI_LEGACY_EFFORTS
     else:
         base_url = params.get("base_url")
         is_codex_backend = params.get("is_codex_backend") is True
@@ -336,6 +337,10 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
         if not supported:
             return None, False
     if not reasoning_enabled:
+        if params.get("is_xai_responses"):
+            name = (model or "").strip().lower().rsplit("/", 1)[-1]
+            if name == "grok-4.3" or name.startswith("grok-4.3-"):
+                supported = XAI_GROK43_EFFORTS
         has_none = any(str(level).strip().lower() == "none" for level in supported)
         if not has_none and model not in _UNPROJECTABLE_DISABLE_WARNED:
             # #75227: report the unsupported configuration instead of silently falling back.

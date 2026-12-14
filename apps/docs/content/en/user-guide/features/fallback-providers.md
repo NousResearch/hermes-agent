@@ -43,7 +43,7 @@ When a rate-limit response includes a valid future reset time, Hermes honors it 
 
 ```yaml
 fallback:
-  rate_limit_backoff_max_seconds: 1800  # Cap local backoff at 30 minutes
+  rate_limit_backoff_max_seconds: 420  # Cap local backoff at 7 minutes
   min_switch_reset_seconds: 120         # Optionally wait out a short provider reset
 ```
 

@@ -178,9 +178,9 @@ class TestRateLimitBackoffEscalation:
                 )
                 assert agent._rate_limit_backoff_count == n + 1
 
-    @pytest.mark.parametrize("setting", [1800, "${HERMES_FALLBACK_MAX_BACKOFF_SECONDS}"])
+    @pytest.mark.parametrize("setting", [420, "${HERMES_FALLBACK_MAX_BACKOFF_SECONDS}"])
     def test_configured_cap_applies_only_to_synthetic_backoff(self, hermes_home, monkeypatch, setting):
-        monkeypatch.setenv("HERMES_FALLBACK_MAX_BACKOFF_SECONDS", "1800" if isinstance(setting, str) else "10")
+        monkeypatch.setenv("HERMES_FALLBACK_MAX_BACKOFF_SECONDS", "420" if isinstance(setting, str) else "10")
         atomic_config_write(
             hermes_home / "config.yaml", {"fallback": {"rate_limit_backoff_max_seconds": setting}},
         )
@@ -192,8 +192,8 @@ class TestRateLimitBackoffEscalation:
             patch("agent.auxiliary_client.resolve_provider_client", return_value=(_mock_client(), "resolved")),
         ):
             for reset_at, seconds in [
-                (None, 60), (None, 120), (None, 240), (None, 480), (None, 960),
-                (None, 1800), ("invalid", 1800), (1_699_999_999, 1800), (1_700_003_600, 3600),
+                (None, 60), (None, 120), (None, 240),
+                (None, 420), ("invalid", 420), (1_699_999_999, 420), (1_700_003_600, 3600),
             ]:
                 self._back_on_primary(agent, snapshot)
                 assert agent._try_activate_fallback(reason=FailoverReason.rate_limit, reset_at=reset_at)

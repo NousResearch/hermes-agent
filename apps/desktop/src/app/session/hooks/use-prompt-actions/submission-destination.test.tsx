@@ -95,7 +95,9 @@ describe('submission intent destinations', () => {
     let connected = false
     vi.spyOn(HermesGateway.prototype, 'connect').mockImplementation(async () => { connected = true })
     vi.spyOn(HermesGateway.prototype, 'connectionState', 'get').mockImplementation(() => connected ? 'open' : 'closed')
-    const request = vi.spyOn(HermesGateway.prototype, 'request').mockResolvedValue({ status: 'complete' })
+    const request = vi.spyOn(HermesGateway.prototype, 'request').mockImplementation(async (method: string, params?: Record<string, unknown>) =>
+      (method === 'prompt.submit' ? { admission_id: params?.submission_id, status: 'started' } : { status: 'complete' }) as never
+    )
     $sessions.set([{ id: 'stored-a', connection_id: owner.connectionId, profile: owner.profile }] as never)
     $connectionsRegistry.set({
       connections: [{ id: 'owl', kind: 'cloud', label: 'Owl', cloudAccountId: 'acct', cloudMachineId: 'm1' }],
@@ -113,7 +115,7 @@ describe('submission intent destinations', () => {
       await expect(gateway.requestGatewayForAgent('owl', 'research', 'session.usage')).rejects.toThrow(/asleep/)
       expect(getConnectionFor).not.toHaveBeenCalled()
       await act(async () => {
-        await send.result.current('read', { attachments: [{ id: 'a', kind: 'file', label: 'a.txt', path: '/a.txt' }] })
+        expect(await send.result.current('read', { attachments: [{ id: 'a', kind: 'file', label: 'a.txt', path: '/a.txt' }] })).toBe(true)
       })
       expect(getConnectionFor).toHaveBeenCalledWith({ ...owner, wake: true })
       expect(request.mock.calls.map(([method]) => method)).toEqual(['file.attach', 'prompt.submit'])

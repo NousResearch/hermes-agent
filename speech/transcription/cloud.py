@@ -145,10 +145,13 @@ def _transcribe_groq(
         # Shared normalizer, not ``str(transcription)``: a Groq-compatible endpoint answering with a
         # structured error object must not have its repr logged and returned as the transcript (#78098).
         transcript_text = _extract_transcript_text(transcription)
-        logger.info("Transcribed %s via Groq API (%s, lang=%s, %d chars)",
-                     Path(file_path).name, model_name, language or "auto", len(transcript_text))
         return _ok_result(transcript_text, "groq")
-    return _with_openai_client(api_key, GROQ_BASE_URL, file_path, stt_provider_label("groq"), _run)
+    result = _with_openai_client(api_key, GROQ_BASE_URL, file_path, stt_provider_label("groq"), _run)
+    # Closing the SDK client can still turn a completed request into a failure.
+    if result["success"]:
+        logger.info("Transcribed %s via Groq API (%s, lang=%s, %d chars)",
+                    Path(file_path).name, model_name, language or "auto", len(result["transcript"]))
+    return result
 
 
 def _transcribe_openai(
@@ -212,10 +215,12 @@ def _transcribe_openai(
                             provider_label)
                 transcription = _create_transcription(converted_path)
         transcript_text = _extract_transcript_text(transcription)
-        logger.info("Transcribed %s via %s (%s, %d chars)",
-                    Path(file_path).name, provider_label, model_name, len(transcript_text))
         return _ok_result(transcript_text, provider_label)
-    return _with_openai_client(api_key, base_url, file_path, stt_provider_label(provider_label), _run)
+    result = _with_openai_client(api_key, base_url, file_path, stt_provider_label(provider_label), _run)
+    if result["success"]:
+        logger.info("Transcribed %s via %s (%s, %d chars)",
+                    Path(file_path).name, provider_label, model_name, len(result["transcript"]))
+    return result
 
 
 def _transcribe_mistral(

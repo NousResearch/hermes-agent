@@ -447,12 +447,12 @@ def _transcribe_local(
             segments, info = model.transcribe(file_path, **transcribe_kwargs)
             segments = list(segments)
         transcript = _join_confident_segments(segments, local_cfg)
-        logger.info("Transcribed %s via local whisper (%s, lang=%s, %.1fs audio)",
-                    Path(file_path).name, model_name, info.language, info.duration)
         _touch_transcription_time()
         idle_timeout = _get_idle_unload_seconds(local_cfg)
         if idle_timeout > 0:
             _start_idle_unload_watcher(idle_timeout)
+        logger.info("Transcribed %s via local whisper (%s, lang=%s, %.1fs audio)",
+                    Path(file_path).name, model_name, info.language, info.duration)
         return _ok_result(transcript, "local")
     except Exception as e:  # health: allow BLE001 -- STT failures may include private audio data in tracebacks
         logger.error("Local transcription failed (%s)", type(e).__name__)

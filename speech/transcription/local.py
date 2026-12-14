@@ -384,9 +384,10 @@ def _transcribe_local_command(
             if not txt_files:
                 return _error_result("Local STT command completed but did not produce a .txt transcript")
             transcript_text = txt_files[0].read_text(encoding="utf-8-sig").strip()
-            logger.info("Transcribed %s via local STT command (%s, %d chars)",
-                        Path(file_path).name, normalized_model, len(transcript_text))
-            return _ok_result(transcript_text, "local_command")
+        # Temporary-directory cleanup must succeed before a filename reaches the log.
+        logger.info("Transcribed %s via local STT command (%s, %d chars)",
+                    Path(file_path).name, normalized_model, len(transcript_text))
+        return _ok_result(transcript_text, "local_command")
     except KeyError as e:
         return _error_result(f"Invalid {LOCAL_STT_COMMAND_ENV} template, missing placeholder: {e}")
     except subprocess.CalledProcessError as e:

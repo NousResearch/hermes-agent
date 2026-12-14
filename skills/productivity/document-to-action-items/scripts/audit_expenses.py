@@ -36,7 +36,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-from _worksheet import fmt2, load_input, money, redact, write_csv, write_drafts, write_xlsx
+from _worksheet import fmt2, load_input, money, redact, require_openpyxl, write_csv, write_drafts, write_xlsx
 
 CLAIM_COLS = [
     "claim_id", "owner", "date", "category", "amount", "currency", "receipt_ref",
@@ -184,6 +184,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--date-window-days", type=int, default=3, help="allowed claim/receipt date gap (default 3)")
     ap.add_argument("--xlsx", action="store_true", help="also write exceptions.xlsx (needs openpyxl)")
     args = ap.parse_args(argv)
+    if args.xlsx:
+        require_openpyxl()
 
     opts = {"ocr_min": Decimal(args.ocr_min_confidence), "date_window": args.date_window_days}
     result = audit(load_input(args.input), opts)

@@ -217,13 +217,26 @@ def test_expense_double_claim_and_redacted_owner_drafts(tmp_path):
 
 
 @pytest.mark.parametrize("script", ["reconcile_invoices.py", "audit_expenses.py"])
-def test_xlsx_workbook_when_requested(tmp_path, script):
-    openpyxl = pytest.importorskip("openpyxl")
+def test_xlsx_workbook_or_nothing_written(tmp_path, script):
+    """--xlsx writes the workbook, or (without openpyxl) refuses before writing anything."""
     data = (
         {"purchase_orders": [PO], "invoices": [_invoice("INV-001", 4)]}
         if script == "reconcile_invoices.py"
         else {"policy": POLICY, "receipts": [], "claims": [{"claim_id": "C1", "owner": "dana", "date": "2026-11-08", "category": "supplies", "amount": "55.00", "currency": "USD"}]}
     )
+    try:
+        import openpyxl
+    except ImportError:
+        src = tmp_path / "input.json"
+        src.write_text(json.dumps(data), encoding="utf-8")
+        out = tmp_path / "out"
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / script), str(src), "--out-dir", str(out), "--xlsx"],
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        assert proc.returncode != 0 and "openpyxl" in proc.stderr
+        assert not out.exists()
+        return
     summary = _run(script, data, tmp_path, "--xlsx")
     book = openpyxl.load_workbook(summary["_out"] / "exceptions.xlsx")
     assert "Exceptions" in book.sheetnames and "Summary" in book.sheetnames

@@ -79,16 +79,21 @@ def write_csv(path: Path, columns: list[str], rows: list[dict]) -> None:
         writer.writerows(rows)
 
 
-def write_xlsx(path: Path, sheets: list[tuple[str, list[str], list[dict]]], summary: dict) -> None:
-    """One sheet per table plus a Summary sheet; needs openpyxl (documents env)."""
+def require_openpyxl():
+    """Fail before any output is written, so --xlsx never leaves a half-written folder."""
     try:
-        from openpyxl import Workbook
+        import openpyxl
     except ImportError:
         raise SystemExit(
             "--xlsx needs openpyxl: run with the documents environment "
-            "(see the pdf skill's Prerequisites block)"
+            "(see the pdf skill's Prerequisites block); nothing was written"
         ) from None
-    book = Workbook()
+    return openpyxl
+
+
+def write_xlsx(path: Path, sheets: list[tuple[str, list[str], list[dict]]], summary: dict) -> None:
+    """One sheet per table plus a Summary sheet; needs openpyxl (documents env)."""
+    book = require_openpyxl().Workbook()
     book.remove(book.active)
     for title, columns, rows in sheets:
         sheet = book.create_sheet(title)

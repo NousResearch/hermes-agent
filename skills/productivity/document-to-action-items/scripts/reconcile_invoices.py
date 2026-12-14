@@ -37,6 +37,7 @@ from _worksheet import (
     money,
     norm_id,
     norm_vendor,
+    require_openpyxl,
     write_csv,
     write_drafts,
     write_xlsx,
@@ -190,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--amount-tolerance", default="0.00", help="allowed absolute line/total rounding difference (default 0.00)")
     ap.add_argument("--xlsx", action="store_true", help="also write exceptions.xlsx (needs openpyxl)")
     args = ap.parse_args(argv)
+    if args.xlsx:
+        require_openpyxl()
 
     tol = {"price_pct": money(args.price_tolerance_pct, "--price-tolerance-pct"),
            "amount": money(args.amount_tolerance, "--amount-tolerance")}

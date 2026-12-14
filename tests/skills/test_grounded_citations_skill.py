@@ -587,9 +587,34 @@ def test_report_ledgers_and_worker_fragments_stay_isolated(sources_mod, tmp_path
     code, _ = _cli(sources_mod, capsys, "--report", c, "merge", "--rewrite", f"lane2={draft}")
     assert code == 0
     assert draft.read_text(encoding="utf-8") == "Lane two shared finding here.[2] Lane two extra point.[3]\n"
-    # A second merge must not remap already-rewritten ids again.
-    _cli(sources_mod, capsys, "--report", c, "merge", "--rewrite", f"lane2={draft}")
-    assert draft.read_text(encoding="utf-8") == "Lane two shared finding here.[2] Lane two extra point.[3]\n"
+    # A later merge must not remap already-rewritten ids again, even after the
+    # worker edits the draft ({1: 2, 2: 3} would turn [2] into [3]).
+    edited = "Lane two shared finding here.[2] Lane two extra point, now longer.[3]\n"
+    draft.write_text(edited, encoding="utf-8")
+    code, out = _cli(sources_mod, capsys, "--report", c, "merge", "--rewrite", f"lane2={draft}")
+    assert code == 0 and "already rewritten" in out
+    assert draft.read_text(encoding="utf-8") == edited
+
+    # A third report starting later leaves both earlier reports resolvable.
+    _cli(sources_mod, capsys, "--report", str(tmp_path / "d"), "add", "https://b.example/only")
+    for report, text in ((a, "Shared point here today.[1] A-only point here.[2]\n"),
+                         (b, "B-only point here today.[1] Shared point here.[2]\n")):
+        d = tmp_path / f"{Path(report).name}.md"
+        d.write_text(text, encoding="utf-8")
+        _cli(sources_mod, capsys, "--report", report, "render", "--replace-in", str(d))
+        code, out = _cli(sources_mod, capsys, "--report", report, "verify", str(d), "--strict")
+        assert code == 0, out
+
+    # Claims merge with their resolving account remapped alongside the accounts.
+    for url in ("https://p.example", "https://q.example"):
+        _cli(sources_mod, capsys, "--report", c, "--worker", "lane3", "add", url)
+    _cli(sources_mod, capsys, "--report", c, "--worker", "lane3", "claim", "Range is 300 km",
+         "--accounts", "1,2", "--reason", "two reviews disagree")
+    _cli(sources_mod, capsys, "--report", c, "--worker", "lane3", "resolve", "C1", "--by", "2",
+         "--reason", "newer measurement wins")
+    _cli(sources_mod, capsys, "--report", c, "merge")
+    claim = sources_mod.load_ledger(sources_mod.resolve_ledger_path(report=c))["claims"][0]
+    assert claim["resolved_by"] in claim["accounts"] and claim["resolved_by"] == max(claim["accounts"])
 
 
 def test_snippet_failed_fetch_and_truncation_are_never_full_reads(sources_mod, tmp_path: Path, capsys) -> None:
@@ -620,13 +645,26 @@ def test_syndicated_copies_are_one_origin_and_disputes_stay_open(sources_mod, tm
         _cli(sources_mod, capsys, "--ledger", ledger, "add", url, "--state", "retrieved")
     with pytest.raises(SystemExit):
         sources_mod.main(["--ledger", ledger, "classify", "1", "--class", "vendor", "--reason", "x"])
-    _cli(sources_mod, capsys, "--ledger", ledger, "classify", "1", "2", "3", "--class", "vendor", "--reason", "vendor's own release")
+    _cli(sources_mod, capsys, "--ledger", ledger, "classify", "1", "3", "--class", "vendor", "--reason", "vendor's own release")
+    # A reprint classed as news is still the vendor's one origin, not news evidence.
+    _cli(sources_mod, capsys, "--ledger", ledger, "classify", "2", "--class", "news", "--reason", "runs on a news site")
     _cli(sources_mod, capsys, "--ledger", ledger, "origin", "2", "3", "--same-as", "1", "--reason", "verbatim reprint")
     _cli(sources_mod, capsys, "--ledger", ledger, "claim", "Battery lasts 12 hours", "--accounts", "1,4", "--reason", "lab measured nine")
     _code, out = _cli(sources_mod, capsys, "--ledger", ledger, "limitations")
     assert "Independent origins: 2 across 4 source(s)." in out
-    assert "vendor 1 origin(s)" in out
+    assert "Evidence classes: vendor 1 origin(s)." in out and "news" not in out.split("Evidence classes:")[1].split("\n")[0]
+    assert "All classified evidence comes from vendors" in out
     assert "- C1 Battery lasts 12 hours: [1] (vendor) vs [4]." in out
+
+    # Published with prose citing only the vendor copy, the appendix's
+    # references to the origin [1] and the other account [4] still resolve.
+    draft = tmp_path / "d.md"
+    draft.write_text("A news story repeats the battery figure.[2]\n", encoding="utf-8")
+    shared = tmp_path / "shared.md"
+    code, _ = _cli(sources_mod, capsys, "--ledger", ledger, "publish", str(draft), "--out", str(shared), "--limitations")
+    text = shared.read_text(encoding="utf-8")
+    block = text.split("## Sources", 1)[1].split("## Source limitations", 1)[0]
+    assert code == 0 and all(f"[{i}] https://" in block for i in (1, 2, 4))
 
 
 def test_published_copy_names_only_authorized_inputs(sources_mod, tmp_path: Path, capsys) -> None:
@@ -636,15 +674,29 @@ def test_published_copy_names_only_authorized_inputs(sources_mod, tmp_path: Path
     deck.write_text("numbers\n", encoding="utf-8")
     listed = tmp_path / "secret-dir" / "unrelated.md"
     listed.write_text("other\n", encoding="utf-8")
-    _cli(sources_mod, capsys, "--report", report, "input", str(deck), "--alias", "Board deck", "--state", "retrieved")
+    _cli(sources_mod, capsys, "--report", report, "input", str(deck), "--alias", "Board deck /home/alice/q3.md", "--state", "retrieved")
     _cli(sources_mod, capsys, "--report", report, "input", str(listed), "--alias", "Unrelated", "--state", "discovered")
-    _cli(sources_mod, capsys, "--report", report, "add", "https://api.example/r?id=7&token=s3cret", "--state", "retrieved")
+    _cli(sources_mod, capsys, "--report", report, "add", "https://api.example/r?id=7&token=s3cret", "--state", "retrieved",
+         "--title", "Export C:/Users/bob/export.csv")
     draft = tmp_path / "d.md"
-    draft.write_text("Revenue grew per the board deck.[1] The public report agrees on it.[3]\n", encoding="utf-8")
+    draft.write_text(
+        "Revenue grew per the board deck.[1] The public report agrees on it.[3]\n"
+        "Notes came from /workspace/client/test.md and D:\\clients\\acme\\notes.txt today.[1]\n"
+        "See https://api.example/r?id=7&token=s3cret for the raw export.[3]\n",
+        encoding="utf-8",
+    )
     out = tmp_path / "shared.md"
+    out.write_text("previous shared copy\n", encoding="utf-8")
+    bad = tmp_path / "bad.md"
+    bad.write_text("This cites a source that was never registered.[9]\n", encoding="utf-8")
+    code, _ = _cli(sources_mod, capsys, "--report", report, "publish", str(bad), "--out", str(out), "--receipt")
+    assert code == 1 and out.read_text(encoding="utf-8") == "previous shared copy\n"
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".shared")) == []
+
     code, _ = _cli(sources_mod, capsys, "--report", report, "publish", str(draft), "--out", str(out), "--receipt")
     shared = out.read_text(encoding="utf-8")
-    assert code == 0 and "- [1] Board deck: read (cited)" in shared
+    assert code == 0 and "- [1] Board deck [local path]: read (cited)" in shared
     assert "Listed but not read: 1 private input(s)." in shared
-    for leak in (str(tmp_path), "secret-dir", "s3cret", "Unrelated"):
-        assert leak not in shared
+    for leak in (str(tmp_path), "secret-dir", "s3cret", "Unrelated", "/home/alice", "/workspace/client",
+                 "clients\\acme", "C:/Users/bob"):
+        assert leak not in shared, leak

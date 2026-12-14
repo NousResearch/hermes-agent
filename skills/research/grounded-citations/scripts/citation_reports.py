@@ -1,0 +1,230 @@
+"""Report scope for the grounded-citations ledger.
+
+A report keeps its ledger and a private manifest in ``DIR/.citations/``.
+Parallel writers get their own fragment ledgers there; ``merge_fragments``
+folds them into the report ledger by normalized source, ``rewrite_worker_draft``
+converts a worker draft to the merged ids exactly once, and ``publish`` writes
+one reader-safe document after verifying it privately.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+import citation_provenance as provenance
+from citation_ledger import (
+    CITE_RE,
+    add_sources,
+    cited_ids,
+    load_ledger,
+    match_key,
+    render_sources,
+    save_ledger,
+    strip_sources_block,
+    update_entries,
+    verify_text,
+    write_atomic,
+)
+
+_REPORT_DIR = ".citations"
+_WORKER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def report_store(report: str | Path) -> Path:
+    """The private per-report directory holding ledger, manifest and fragments."""
+    return Path(report).expanduser() / _REPORT_DIR
+
+
+def report_ledger_path(report: str | Path, worker: str | None = None) -> Path:
+    if worker is None:
+        return report_store(report) / "ledger.json"
+    if not _WORKER_RE.match(worker):
+        raise SystemExit("error: --worker takes letters, digits, '.', '_' or '-'")
+    return report_store(report) / "fragments" / f"{worker}.json"
+
+
+def _manifest_path(report: str | Path) -> Path:
+    return report_store(report) / "manifest.json"
+
+
+def ensure_report(report: str | Path) -> dict[str, Any]:
+    """Create the report's private store on first use; return its manifest."""
+    store = report_store(report)
+    (store / "fragments").mkdir(parents=True, exist_ok=True)
+    store.chmod(0o700)
+    path = _manifest_path(report)
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    manifest = {"version": 1, "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "merges": {}, "rewritten": {}}
+    save_ledger(path, manifest)
+    return manifest
+
+
+# ---------------------------------------------------------------------------
+# Merge
+# ---------------------------------------------------------------------------
+
+
+def _merge_list(target: dict[str, Any], key: str, items: list[dict[str, Any]], ident: Callable[[dict[str, Any]], Any]) -> None:
+    have = {ident(x) for x in target.get(key, [])}
+    for item in items:
+        if ident(item) not in have:
+            target.setdefault(key, []).append(item)
+            have.add(ident(item))
+
+
+def _merge_entry(target: dict[str, Any], src: dict[str, Any], local_map: dict[int, int]) -> None:
+    _merge_list(target, "reads", src.get("reads", []), lambda r: (r.get("state"), r.get("via"), r.get("note")))
+    _merge_list(target, "quotes", src.get("quotes", []), lambda q: match_key(q.get("text", "")))
+    for key in ("class", "kind", "alias", "path", "origin_reason"):
+        if key in src and key not in target:
+            target[key] = src[key]
+    origin = src.get("origin")
+    if origin is not None and "origin" not in target and origin in local_map:
+        target["origin"] = local_map[origin]
+
+
+def _merge_claims(data: dict[str, Any], claims: list[dict[str, Any]], local_map: dict[int, int]) -> None:
+    existing = data.setdefault("claims", [])
+    seen = {(c["text"], tuple(c["accounts"])) for c in existing}
+    for claim in claims:
+        accounts = sorted({local_map[a] for a in claim.get("accounts", []) if a in local_map})
+        if (claim.get("text"), tuple(accounts)) in seen:
+            continue
+        merged = {**claim, "id": f"C{len(existing) + 1}", "accounts": accounts}
+        if claim.get("resolved_by") is not None:
+            merged["resolved_by"] = local_map[claim["resolved_by"]]
+        existing.append(merged)
+        seen.add((claim.get("text"), tuple(accounts)))
+
+
+def merge_fragments(report: str | Path) -> dict[str, dict[int, int]]:
+    """Fold every worker fragment into the report ledger by normalized source.
+
+    Returns ``{worker: {local id: report id}}``.  Re-running is a no-op: the
+    same URL always lands on the same report id.
+    """
+    ensure_report(report)
+    canonical = report_ledger_path(report)
+    mapping: dict[str, dict[int, int]] = {}
+    for frag in sorted((report_store(report) / "fragments").glob("*.json")):
+        fdata = load_ledger(frag)
+        frag_sources = sorted(fdata["sources"], key=lambda s: s["id"])
+        local_map: dict[int, int] = {}
+        for s in frag_sources:
+            entry = add_sources(canonical, [s["url"]], title=s.get("title") or None, accessed=s.get("accessed"))[0]
+            local_map[s["id"]] = entry["id"]
+
+        def mutate(data: dict[str, Any], frag_sources=frag_sources, fdata=fdata, local_map=local_map) -> None:
+            by_id = {e["id"]: e for e in data["sources"]}
+            for s in frag_sources:
+                _merge_entry(by_id[local_map[s["id"]]], s, local_map)
+            _merge_claims(data, fdata.get("claims", []), local_map)
+
+        update_entries(canonical, mutate)
+        mapping[frag.stem] = local_map
+    manifest = ensure_report(report)
+    manifest["merges"] = {w: {str(k): v for k, v in m.items()} for w, m in mapping.items()}
+    save_ledger(_manifest_path(report), manifest)
+    return mapping
+
+
+def rewrite_citations(text: str, local_map: dict[int, int]) -> tuple[str, list[int]]:
+    """Map every ``[n]`` to its merged id in one pass (no chained remaps)."""
+    unknown: set[int] = set()
+
+    def sub(m: re.Match[str]) -> str:
+        local = int(m.group(1))
+        if local not in local_map:
+            unknown.add(local)
+            return m.group(0)
+        return f"[{local_map[local]}]"
+
+    return CITE_RE.sub(sub, text), sorted(unknown)
+
+
+def rewrite_worker_draft(report: str | Path, worker: str, draft: Path, local_map: dict[int, int]) -> str:
+    """Rewrite one worker draft in place, once per draft path.
+
+    The manifest records the draft itself, not its contents: after the first
+    conversion its ``[n]`` are report ids, and converting again (edited or
+    not) would remap them a second time onto other sources.
+    """
+    manifest = ensure_report(report)
+    key = str(draft.resolve())
+    done = manifest.get("rewritten", {}).get(key)
+    if done:
+        return f"{draft.name}: already rewritten to report ids ({done['worker']}, {done['at']}); left unchanged"
+    new_text, unknown = rewrite_citations(draft.read_text(encoding="utf-8"), local_map)
+    if unknown:
+        raise SystemExit(
+            f"error: {draft.name} cites ids that {worker}'s fragment never assigned: "
+            + ", ".join(f"[{i}]" for i in unknown)
+        )
+    write_atomic(draft, new_text)
+    manifest.setdefault("rewritten", {})[key] = {"worker": worker, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    save_ledger(_manifest_path(report), manifest)
+    return f"{draft.name}: citations rewritten to report ids"
+
+
+# ---------------------------------------------------------------------------
+# Publication
+# ---------------------------------------------------------------------------
+
+
+def _appendix_refs(data: dict[str, Any], cited: set[int]) -> set[int]:
+    """Ids the limitations appendix names beyond the prose: origins and open-claim accounts."""
+    by_id = {s["id"]: s for s in data["sources"]}
+    refs = {provenance.origin_root(by_id, i) for i in cited if i in by_id}
+    for claim in data.get("claims", []):
+        if claim.get("status") != "resolved":
+            refs.update(claim["accounts"])
+    return refs
+
+
+def _reader_safe(source: dict[str, Any]) -> dict[str, Any]:
+    safe = {**source, "url": provenance.redact_url(source["url"]), "title": provenance.redact_text(source.get("title") or "")}
+    if source.get("alias"):
+        safe["alias"] = provenance.redact_text(source["alias"])
+    safe["quotes"] = [{**q, "text": provenance.redact_text(q.get("text", ""))} for q in source.get("quotes", [])]
+    return safe
+
+
+def compose_publication(
+    data: dict[str, Any], draft_text: str, style: str, limitations: bool, receipt: bool, redact: bool = True
+) -> str:
+    """The shareable document; ``redact=False`` keeps ledger values for verification."""
+    cited = cited_ids(draft_text)
+    listed = cited | (_appendix_refs(data, cited) if limitations else set())
+    sources = sorted(data["sources"], key=lambda s: s["id"])
+    body = strip_sources_block(draft_text).rstrip("\n")
+    if redact:
+        sources = [_reader_safe(s) for s in sources]
+        body = provenance.redact_text(body)
+    parts = [body]
+    if block := render_sources(sources, style=style, only=listed):
+        parts.append(block)
+    if limitations and (appendix := provenance.render_limitations(data, only=cited)):
+        parts.append(appendix)
+    if receipt and (page := provenance.render_receipt(data, cited=cited)):
+        parts.append(page)
+    return "\n\n".join(parts) + "\n"
+
+
+def publish(
+    data: dict[str, Any], draft_text: str, out: Path, style: str, limitations: bool, receipt: bool
+) -> list[str]:
+    """Verify the document privately, then atomically replace ``out`` with its
+    reader-safe form.  Returns the verification errors; on any, ``out`` is untouched."""
+    sources = sorted(data["sources"], key=lambda s: s["id"])
+    private = compose_publication(data, draft_text, style, limitations, receipt, redact=False)
+    code, errors, _ = verify_text(private, sources)
+    if code:
+        return errors
+    write_atomic(out, compose_publication(data, draft_text, style, limitations, receipt))
+    return []
+

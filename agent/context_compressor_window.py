@@ -196,17 +196,32 @@ class CompactionWindowMixin:
     def _take_prepared_summary(
         self, messages: list[dict[str, Any]], compress_start: int, *, fresh: bool, provider_context: bool,
     ) -> Optional[PreparedSummary]:
-        """The summary prepared in the background for this window, which an automatic compaction splices at
-        ITS boundary; every newer message stays outside the summary, in the tail. ``fresh`` compactions
-        (manual, focus, overflow recovery, memory-provider context) summarize anew, and once a memory
-        provider supplies context no further summaries are prepared (each would be thrown away)."""
+        """The summary prepared in the background for this window, which an automatic compaction or a plain
+        manual ``/compress`` splices at ITS boundary; every newer message stays outside the summary, in the
+        tail. ``fresh`` compactions (a focus topic, ``/compress here N``, overflow recovery, memory-provider
+        context) summarize anew, and once a memory provider supplies context no further summaries are
+        prepared (each would be thrown away)."""
         if self.prepared_compaction is None:
             return None
+        self.prepared_compaction.restore(self)  # a summary the session's previous agent saved when it closed
         if provider_context:
             self.prepared_compaction.stop_for_provider_context()
         return self.prepared_compaction.take(
             messages, self._session_id, compress_start, eligible=not (fresh or provider_context),
         )
+
+    def _save_prepared_summary(self) -> None:
+        """The chat leaves this compressor (session end, rebind): keep its completed prepared summary on the
+        session row for the session's next agent."""
+        if self.prepared_compaction is not None:
+            self.prepared_compaction.save(self, "chat closed", "chat_closed")
+
+    def _forget_prepared_summary(self) -> None:
+        """``on_session_reset``: the summary in memory goes with the reset (``user_reset``). The saved copy is not
+        touched here: a /resume or /branch switch also resets, after saving the chat it leaves
+        (``prepared_compaction.save_for_agent``); /new and /reset delete it (``forget_for_agent``)."""
+        if self.prepared_compaction is not None:
+            self.prepared_compaction.discard("user reset", "user_reset")
 
     def _adopt_prepared_summary(self, prepared: PreparedSummary) -> str:
         """Adopt a prepared summary as an inline summary call would have left it; returns the handoff text."""

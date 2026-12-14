@@ -84,14 +84,7 @@ import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-sta
 import { $profiles } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
-import {
-  $reviewOpen,
-  $reviewScopeCwd,
-  $reviewScopeTarget,
-  closeReview,
-  openReview,
-  REVIEW_PANE_ID
-} from '@/store/review'
+import { $reviewOpen, closeReview, openReviewFor, REVIEW_PANE_ID } from '@/store/review'
 import {
   $cronSessions,
   $currentCwd,
@@ -677,7 +670,8 @@ bindPaneVisibility(
   'review',
   computed([$reviewOpen, $hasWorkspace], (open, workspace) => open && workspace),
   closeReview,
-  () => openReview($reviewScopeCwd.get(), $reviewScopeTarget.get())
+  // A pane already pinned to a tile keeps that tile; otherwise it opens for the focused chat.
+  () => openReviewFor(null)
 )
 // Overview is the pinned default view of the consolidated right side panel in Portal (hidden in classic).
 bindPaneVisibility(

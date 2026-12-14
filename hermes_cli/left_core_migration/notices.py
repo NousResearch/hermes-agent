@@ -16,10 +16,16 @@ def defer_startup_notice(message: str, *, log: bool = True, home: Path | None = 
     For boot-path work that runs before any agent exists. *log* False: the caller already logged it."""
     if log:
         logger.warning(message)
+    keep_startup_notice(message, home=home)
+
+
+def keep_startup_notice(message: str, *, home: Path | None = None) -> bool:
+    """:func:`defer_startup_notice` without the log line, answering whether *message* was kept (False:
+    unwritable home or lock timeout), for a caller that records what the user has been told."""
     if home is None:
         from hermes_constants import get_hermes_home
         home = Path(get_hermes_home())
-    _queue_notice(Path(home), message)
+    return _queue_notice(Path(home), message)
 
 
 def _notice_file(home: Path) -> Path:
@@ -39,7 +45,7 @@ def _notices_locked(home: Path):
         yield path
 
 
-def _queue_notice(home: Path, message: str) -> None:
+def _queue_notice(home: Path, message: str) -> bool:
     """Keep *message* for *home*'s next watched turn in ANY process (:func:`_claim_notices`): the process that
     produced it (a CLI resolving the provider, a gateway start) often runs no agent for that home itself.
     A line already kept is not kept again: every start with ``allow_lazy_installs`` off reports the same row."""
@@ -48,11 +54,13 @@ def _queue_notice(home: Path, message: str) -> None:
     try:
         with _notices_locked(home) as path:
             if path.exists() and line in path.read_text(encoding="utf-8-sig").splitlines():
-                return
+                return True
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
+        return True
     except OSError as exc:  # unwritable home or lock timeout: the outcome is still logged
         logger.debug("left-core notice not kept for %s: %s", home, exc)
+        return False
 
 
 def _claim_notices(home: Path) -> list[str]:

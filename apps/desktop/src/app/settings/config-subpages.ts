@@ -80,7 +80,7 @@ const CONFIG_SUBPAGE_DEFINITIONS: Record<string, ConfigSubpageDefinition[]> = {
         'voice.max_recording_seconds',
         'voice.client_direct'
       ],
-      prefixes: ['voice.gpt_live.', 'voice.grok_live.', 'voice.gemini_live.']
+      prefixes: ['voice.gpt_live.', 'voice.grok_live.', 'voice.gemini_live.', 'voice.elevenlabs_live.']
     },
     { id: 'transcription', labelKey: 'voiceTranscription', prefixes: ['stt.'] },
     { id: 'speech', labelKey: 'voiceSpeech', fields: ['voice.auto_tts'], prefixes: ['tts.'] }

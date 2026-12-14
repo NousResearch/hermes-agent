@@ -4039,13 +4039,13 @@ def _housekeeping_curator(idle_fence=None) -> None:
 
 
 def _housekeeping_plugin_update_check() -> None:
-    """Plugin update-check cadence (plugins_cadence): due-gated by
-    plugins.auto_update_check_hours, read-only, receipt-surfaced; the
-    opt-in auto-apply rides the manual update pipeline. A network error
-    costs one warning and a stamped marker — never an apply."""
+    """Plugin update-check cadence (plugins_cadence): due-gated, receipt-surfaced, auto-apply via the
+    manual update pipeline. Skipped (stays due) while the checkout moved under this gateway: an
+    applied update would hot-load new plugin code into the pre-update process (#168534)."""
+    from gateway.code_skew import detect_code_skew
     from hermes_cli.plugins_cadence import maybe_run_gateway_check
-
-    maybe_run_gateway_check(log=logger)
+    if detect_code_skew() is None:
+        maybe_run_gateway_check(log=logger)
 
 
 def _launch_sessions_dir(config) -> Optional[tuple[Path, Path]]:

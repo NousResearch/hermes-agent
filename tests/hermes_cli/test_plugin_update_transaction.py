@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 
 import pytest
 
@@ -61,6 +62,8 @@ def installed(admission_env, monkeypatch, request):
             name="transactional", repo=repo.as_uri(), sha=state["sha"], description="fixture", maintainer="fixture")
 
     monkeypatch.setattr(plugin_catalog, "fetch_live_catalog", lambda **kwargs: None)
+    # The shipped catalog is the newer one: its pin moves after the install, as `hermes update` moves it.
+    monkeypatch.setattr(plugin_catalog, "in_tree_catalog_time", lambda: time.time() + 60)
     monkeypatch.setattr(plugin_catalog, "load_catalog", lambda catalog_dir=None: [entry()])
     monkeypatch.setattr(plugin_catalog, "load_removed_list", lambda catalog_dir=None: [])
     monkeypatch.setattr(plugins_cmd, "_scan_on_install_enabled", lambda: False)

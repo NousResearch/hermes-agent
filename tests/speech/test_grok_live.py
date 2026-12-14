@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from speech.voice import grok_live
+from speech.voice import grok_live, live_policy
 
 OAUTH = "supergrok-oauth-bearer"
 API_KEY = "xai-paid-api-key"
@@ -62,7 +62,7 @@ def xai(tmp_path, monkeypatch):
         return _Resp({"value": f"secret-for-{bearer}", "expires_at": 1})
 
     monkeypatch.setattr(grok_live, "open_credentialed_url", mint)
-    monkeypatch.setattr(grok_live, "voice_section", dict)
+    monkeypatch.setattr(live_policy, "voice_section", dict)
     yield state
     invalidate_env_cache()
 

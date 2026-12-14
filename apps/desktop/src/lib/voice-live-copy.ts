@@ -9,6 +9,11 @@ export const ENGINE_COPY: Record<
   LiveEngineMode,
   (c: ComposerCopy) => { label: string; needsKey: string; short: string }
 > = {
+  'elevenlabs-live': c => ({
+    label: c.voiceEngineElevenLabsLive,
+    needsKey: c.voiceEngineElevenLabsLiveNeedsKey,
+    short: c.voiceEngineElevenLabsLiveShort
+  }),
   'gemini-live': c => ({
     label: c.voiceEngineGeminiLive,
     needsKey: c.voiceEngineGeminiLiveNeedsKey,

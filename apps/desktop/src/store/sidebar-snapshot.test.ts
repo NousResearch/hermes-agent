@@ -523,6 +523,33 @@ describe('sidebar snapshot write deduplication', () => {
     }
   })
 
+  it('keeps a scope that is in use but unchanged ahead of scopes used less recently', () => {
+    vi.useFakeTimers()
+
+    try {
+      const others = Array.from({ length: SIDEBAR_SNAPSHOT_MAX_SCOPES }, (_, index) =>
+        sidebarSnapshotScopeKey('local', `other-${index}`)
+      )
+      const rows = [row('a', { last_active: 2_000, title: 'Alpha' })]
+
+      vi.setSystemTime(1_000)
+      saveSidebarSnapshot(localScope, rows)
+
+      for (const [index, scope] of others.entries()) {
+        // The open scope refreshes with the same rows, then another scope is saved.
+        vi.setSystemTime(2_000 + index * 10)
+        saveSidebarSnapshot(localScope, rows)
+        vi.setSystemTime(2_005 + index * 10)
+        saveSidebarSnapshot(scope, [row(`x${index}`, { last_active: 1_000, title: `X${index}` })])
+      }
+
+      expect(readSidebarSnapshot(localScope)?.map(session => session.id)).toEqual(['a'])
+      expect(readSidebarSnapshot(others[0])).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('retries saving identical rows after a failed localStorage write', () => {
     const originalSetItem = window.localStorage.setItem
     let failOnce = true

@@ -37,8 +37,46 @@ permissions:
 concurrency:
   group: pages
   cancel-in-progress: false
+  # A catalog-only push must not displace a pending docs index update.
+  queue: max
 
 jobs:
+  publish-search:
+    if: github.repository == 'NousResearch/hermes-agent' && github.event_name == 'push'
+    permissions:
+      contents: read
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: main  # Rerunning an old push must not restore an old index.
+          fetch-depth: 0
+      - name: Check for article changes in this push
+        id: docs
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- apps/docs/content)
+          if [ -n "$changed" ]; then echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
+      - uses: ./.github/actions/setup-pm
+        if: steps.docs.outputs.changed == 'true'
+        with:
+          toolchain: node
+          node-package-manager: npm
+          node-cache-dependency-path: apps/docs/package-lock.json
+      - uses: ./.github/actions/retry
+        if: steps.docs.outputs.changed == 'true'
+        with:
+          command: just docs-install
+      - name: Publish the bilingual docs index
+        if: steps.docs.outputs.changed == 'true'
+        working-directory: apps/docs
+        env:
+          NEXT_PUBLIC_ALGOLIA_APP_ID: ${{ vars.NEXT_PUBLIC_ALGOLIA_APP_ID }}
+          ALGOLIA_WRITE_KEY: ${{ secrets.ALGOLIA_WRITE_KEY }}
+        run: npm run search:sync -- --publish
+
   deploy-vercel:
     # Triggered automatically on release publish (production cuts) and
     # manually via `gh workflow run deploy-site.yml` when an out-of-band
@@ -74,7 +112,6 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
       - name: Set up the locked site toolchain
-        id: pm
         uses: ./.github/actions/setup-pm
         with:
           toolchain: all
@@ -99,20 +136,22 @@ jobs:
           # docs deploys land close together.  Normal docs deploys therefore
           # reuse the latest healthy catalog: first the artifact from a
           # scheduled skills-index run, then the currently live index.  Only a
-          # manual force rebuild does a fresh crawl here.
+          # manual rebuild or failed reuse needs a fresh crawl.
           #
           # If we do crawl, the build remains fatal. build_skills_index.py runs
           # the health check BEFORE writing and exits non-zero on source
           # collapse, keeping the last good Pages deployment live instead of
           # publishing a degenerate catalog.
           set -euo pipefail
-          INDEX_PATH="apps/docs/public/api/skills-index.json"
-          mkdir -p "$(dirname "$INDEX_PATH")"
+          inputs=apps/docs/.cache/catalog-inputs
+          mkdir -p "$inputs"
+          INDEX_PATH="$inputs/skills-index.json"
 
           validate_index() {
             python3 - "$INDEX_PATH" <<'PY'
           import json
           import sys
+          from datetime import datetime, timedelta, timezone
           from pathlib import Path
 
           path = Path(sys.argv[1])
@@ -126,13 +165,27 @@ jobs:
               count = len(skills) if isinstance(skills, list) else "missing"
               print(f"skills index too small: {count}", file=sys.stderr)
               sys.exit(1)
+          # prepare-catalogs.mjs rejects an index older than 26 hours; crawl instead of failing there.
+          try:
+              age = datetime.now(timezone.utc) - datetime.fromisoformat(data.get("generated_at"))
+          except (TypeError, ValueError):
+              print("skills index has no valid generated_at", file=sys.stderr)
+              sys.exit(1)
+          if age > timedelta(hours=26):
+              print(f"skills index is stale: generated {data['generated_at']}", file=sys.stderr)
+              sys.exit(1)
           print(f"skills index ready: {len(skills)} skills")
           PY
           }
 
-          if [ "$REBUILD_SKILLS_INDEX" = "true" ]; then
+          crawl() {
             python3 scripts/build_skills_index.py
+            mv apps/docs/public/api/skills-index.json "$INDEX_PATH"
             validate_index
+          }
+
+          if [ "$REBUILD_SKILLS_INDEX" = "true" ]; then
+            crawl
             exit 0
           fi
 
@@ -142,7 +195,7 @@ jobs:
             if gh run download "$SKILLS_INDEX_RUN_ID" --name skills-index --dir "$tmpdir"; then
               candidate="$(find "$tmpdir" -name skills-index.json -type f | head -n 1 || true)"
               stars="$(find "$tmpdir" -name plugin-stars.json -type f | head -n 1 || true)"
-              [ -n "$stars" ] && cp "$stars" apps/docs/public/api/plugin-stars.json
+              [ -n "$stars" ] && cp "$stars" "$inputs/plugin-stars.json"
               if [ -n "$candidate" ]; then
                 cp "$candidate" "$INDEX_PATH"
                 if validate_index; then
@@ -162,39 +215,41 @@ jobs:
 
           echo "::warning::Live skills index unavailable or unhealthy; falling back to a fresh crawl"
           rm -f "$INDEX_PATH"
-          python3 scripts/build_skills_index.py
-          validate_index
+          crawl
 
-      # generate-skill-docs.py reads neither plugin output below, so it runs first with extract-skills.
-      - name: Extract skill metadata and regenerate per-skill docs pages + catalogs
-        run: just docs-generate
-
-      # Star counts drive the catalog ranking. Same rule as the skills index: GitHub is only
-      # probed by the scheduled skills-index run; deploys reuse its artifact (downloaded above
-      # into apps/docs/public/api/ when SKILLS_INDEX_RUN_ID is set) or the live site's copy.
-      # Never calls the GitHub API.
-      - name: Reuse plugin GitHub stars (no API calls)
-        run: python3 apps/docs/scripts/fetch-plugin-stars.py
-
-      - name: Extract plugin catalog for the Plugins page
-        run: python3 apps/docs/scripts/extract-plugins.py
+      - name: Reuse plugin stars from the scheduled artifact or live cache
+        run: python3 apps/docs/scripts/fetch-plugin-stars.py --output apps/docs/.cache/catalog-inputs/plugin-stars.json
 
       - name: Install dependencies
         uses: ./.github/actions/retry
         with:
           command: just docs-install
 
-      - name: Build docs app (Next static export, both locales)
-        run: npm run build
+      - name: Prepare and validate catalog feeds
         working-directory: apps/docs
-        env:
-          # The prebuild renders icons on a Hermes runtime interpreter; the ci-tools
-          # step above re-exports HERMES_PYTHON to a tools-only environment.
-          HERMES_PYTHON: ${{ steps.pm.outputs.python-path }}
+        run: node scripts/prepare-catalogs.mjs --input-dir .cache/catalog-inputs
 
-      - name: Validate exported docs before staging
-        run: node scripts/validate-output.mjs
-        working-directory: apps/docs
+      # Pages replaces the whole site. The HTML comes from the last static-export revision; the
+      # feeds and the OAuth client metadata come from this checkout, which released clients read.
+      - name: Build the pinned Pages site with current catalogs
+        run: |
+          renderer=8b243169ef6ab79c57bb0595bc439a330c071b11
+          pages="$RUNNER_TEMP/pages/apps/docs"
+          mkdir -p "$RUNNER_TEMP/pages"
+          git archive "$renderer" apps/docs | tar -x -C "$RUNNER_TEMP/pages"
+          cp apps/docs/.cache/catalogs/*.json "$pages/public/api/"
+          cp apps/docs/public/oauth/client-metadata.json "$pages/public/oauth/"
+          (
+            cd "$pages"
+            npm ci --no-audit --no-fund
+            python3 scripts/generate-llms-txt.py
+            npm --ignore-scripts run build
+            node scripts/validate-output.mjs
+          )
+          diff -qr apps/docs/.cache/catalogs "$pages/out/api"
+          diff -qr apps/docs/.cache/catalogs "$pages/out/zh-Hans/api"
+          cmp apps/docs/public/oauth/client-metadata.json "$pages/out/oauth/client-metadata.json"
+          cp -R "$pages/out" apps/docs/out
 
       - name: Stage deployment
         run: |

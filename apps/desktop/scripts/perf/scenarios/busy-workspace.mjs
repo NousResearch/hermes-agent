@@ -1,28 +1,41 @@
 // Fluency in a mixed, busy workspace, against a quiet baseline measured the same way on the same
 // host in the same run.
 //
-// Two real chats (A, B) on the connected backend. Each mode runs one action sequence:
-//   type a draft into A → switch to B → switch back to A → reopen the pending review (⌘G's path,
-//   until the uncommitted file in --review-cwd is listed).
-// `busy` runs it while A streams a long code block (a real backend stream) and two right-pane
-// terminals receive background output every 50 ms; `quiet` runs it with A finished and the
-// terminals silent. Recorded per mode: keystroke → paint latency, per-action time, frame-interval
-// distribution, and what survived: the exact draft text, the active chat, and whether A's
-// transcript was still pinned to the bottom when the user came back.
+// Two real chats (A, B) on the default agent plus a second agent (profile). Chat A holds a
+// tool-heavy turn: four terminal tool calls, then a long streamed code block. Each mode runs one
+// action sequence:
+//   type a draft into A → switch to chat B → back to A → switch to the other agent (profile)
+//   → back to A by its sidebar row → reopen the pending review (⌘G's path, until the
+//   uncommitted file in --review-cwd is listed).
+// `busy` runs it while A's code block is still streaming (proved per action against the model's
+// own completion time for that turn, matched by turn id in --provider-log) and two mounted
+// right-pane agent terminals receive output every 50 ms (proved by reading each terminal's own
+// buffer). `quiet` runs the same sequence on an identical, finished chat with silent terminals.
+// Recorded per mode: keystroke → paint latency, per-action time, frame-interval distribution, and
+// what survived: the exact draft text, the active chat, and A's scroll pin when the user came back.
 //
-// Spend-free against a desktop-rig leg, whose fake model streams `[replay:long-code]` for ~20 s:
+// Spend-free against a desktop-rig leg, whose fake model replays `[replay:tool-heavy]`, with a
+// second profile in the leg home (`<leg home>/.hermes/profiles/<name>/config.yaml`):
 //
 //   node scripts/perf/run.mjs busy-workspace --port <leg cdp> --dev-port <leg vite> \
-//     --review-cwd <git repo with an uncommitted change> [--pending-file pending-change.ts]
+//     --provider-log <rig run>/requests.jsonl --review-cwd <git repo with an uncommitted change> \
+//     --profile <second agent> [--pending-file pending-change.ts]
 //
-// Fails when the draft, the active chat or the scroll pin did not survive. Timing tails are
+// Fails when the draft, the active chat or the scroll pin did not survive, when there is no
+// transcript viewport to check the pin on, or when `busy` did not actually carry its load (the
+// stream ended before the actions, or a terminal never received output). Timing tails are
 // report-only: a busy tail far above the quiet tail is a finding to reproduce before any fix.
+// Nothing from the transcript leaves the page; checks are classified in-page.
+
+import { existsSync, readFileSync } from 'node:fs'
 
 import { SELECTORS, sleep } from '../lib/cdp.mjs'
 import { frameHistogram, percentile } from '../lib/stats.mjs'
 
 const DRAFT = 'keep this exact draft while the code streams: 42 apples, 7 pears.'
-const LONG_CODE_PROMPT = 'busy workspace stream [replay:long-code]'
+const TOOL_HEAVY_PROMPT = 'busy workspace stream [replay:tool-heavy]'
+const STREAM_END = 'LONG-CODE-END'
+const TOOL_COMMAND = 'echo tool-heavy step'
 
 const round1 = n => (n === null || n === undefined ? null : Math.round(n * 10) / 10)
 
@@ -85,19 +98,38 @@ async function waitFor(cdp, expr, timeoutMs, label) {
 
 const threadHas = text => `(document.querySelector(${JSON.stringify(SELECTORS.threadContent)})?.innerText || '').includes(${JSON.stringify(text)})`
 
-// Open chat A (with `prompt`) and chat B, return their routes.
-async function seedChats(cdp, token, prompt) {
+// The model's own completion time for this run's tool-heavy turn (epoch ms), matched by turn id.
+function streamDoneAt(providerLog, turnId) {
+  if (!providerLog || !existsSync(providerLog)) {
+    return null
+  }
+
+  const done = readFileSync(providerLog, 'utf8')
+    .split('\n')
+    .filter(line => line.trim())
+    .map(line => JSON.parse(line))
+    .find(entry => entry.turn === turnId && entry.replay === 'long-code')
+
+  return done ? done.done_t * 1000 : null
+}
+
+// Open chat B, then chat A with the tool-heavy turn; return their routes and titles.
+async function seedChats(cdp, token) {
+  // Rows and threads are found by these per-run needles, never by list position.
+  const titleB = `busy B ${token}`
+  const titleA = `turn:${token}`
   await newChat(cdp)
-  await send(cdp, `busy B ${token}`)
+  await send(cdp, titleB)
   await waitFor(cdp, threadHas('done'), 30000, 'chat B answered')
   const hashB = await cdp.eval('location.hash')
 
   await newChat(cdp)
-  await send(cdp, `${prompt} ${token}`)
+  const sentAt = Date.now()
+  await send(cdp, `[${titleA}] ${TOOL_HEAVY_PROMPT}`)
   await waitFor(cdp, `location.hash !== ${JSON.stringify(hashB)} && location.hash.length > 3`, 30000, 'chat A routed')
   const hashA = await cdp.eval('location.hash')
 
-  return { hashA, hashB }
+  return { hashA, hashB, titleA, titleB, sentAt }
 }
 
 const INSTALL_RECORDERS = `(() => {
@@ -123,38 +155,61 @@ const INSTALL_RECORDERS = `(() => {
   return true
 })()`
 
-// Background results: two agent terminals receiving output every 50 ms while the user works.
+// Background results: the right pane opens (so its terminals mount) and, when busy, every agent
+// terminal receives a line every 50 ms.
 const startBackground = (busy, reviewCwd) => `(() => {
-  const pane = window.__PERF_DRIVE__.rightPaneSetup({ cwd: ${JSON.stringify(reviewCwd)}, open: false, terminals: 3 })
-  if (!${busy}) return true
+  const pane = window.__PERF_DRIVE__.rightPaneSetup({ cwd: ${JSON.stringify(reviewCwd)}, open: true, terminals: 3 })
+  window.__BUSY__.pane = pane
+  if (!${busy}) return pane.procIds.length
   let n = 0
   window.__BUSY__.bg = setInterval(() => {
     n += 1
-    window.__PERF_DRIVE__.rightPaneWrite(pane.procId, 'background result ' + n + ' ' + 'x'.repeat(60) + '\\r\\n')
+    window.__BUSY__.bgWrites = n
+    for (const procId of pane.procIds) {
+      window.__PERF_DRIVE__.rightPaneWrite(procId, 'background result ' + n + ' ' + 'x'.repeat(60) + '\\r\\n')
+    }
   }, 50)
-  return true
+  return pane.procIds.length
 })()`
 
+// Lines each agent terminal's own xterm buffer holds (a mounted writer), counts only.
+const TERMINAL_LINES = `(async () => {
+  const pane = window.__BUSY__?.pane
+  if (!pane) return []
+  const buffer = await import('/src/app/right-sidebar/terminal/buffer.ts')
+  const counts = pane.terminalIds.slice(1).map(id => {
+    buffer.setActiveTerminalId(id)
+    const read = buffer.readActiveTerminal({ start: 0, count: 100000 })
+    return read ? (read.text.match(/background result/g) || []).length : -1
+  })
+  buffer.setActiveTerminalId(pane.terminalIds.at(-1))
+  return { written: window.__BUSY__.bgWrites ?? 0, lines: counts }
+})()`
+
+// Stops the background writer and the recorders; the pane stays up so its buffers can drain.
 const STOP_RECORDERS = `(() => {
   const rec = window.__BUSY__
+  if (!rec) return { frames: [], keys: [] }
   rec.running = false
   clearInterval(rec.bg)
   rec.keyObserver.disconnect()
-  try { window.__PERF_DRIVE__.rightPaneReset() } catch {}
   return { frames: rec.frames, keys: rec.keys }
 })()`
+
+const RESET_PANE = `(() => { try { window.__PERF_DRIVE__.rightPaneReset() } catch {} return true })()`
 
 const PINNED = `(() => {
   const v = document.querySelector(${JSON.stringify(SELECTORS.threadViewport)})
   return v ? v.scrollHeight - v.scrollTop - v.clientHeight < 48 : null
 })()`
 
-// Click the sidebar row whose title holds `title` (A's and B's titles both carry the run token).
+// Click the sidebar row whose title holds `title` and wait until that chat is shown.
 async function switchTo(cdp, title, hash) {
   const started = Date.now()
   const clicked = await cdp.eval(`(() => {
     const row = [...document.querySelectorAll(${JSON.stringify(SELECTORS.rowButton)})].find(e => e.innerText.includes(${JSON.stringify(title)}))
     if (!row) return false
+    row.scrollIntoView({ block: 'center' })
     row.click()
     return true
   })()`)
@@ -165,12 +220,40 @@ async function switchTo(cdp, title, hash) {
 
   await waitFor(cdp, `location.hash === ${JSON.stringify(hash)} && ${threadHas(title)}`, 15000, `switch to ${title}`)
 
-  return Date.now() - started
+  return { started, ended: Date.now() }
+}
+
+// Switch to another agent (profile) the way the sidebar does: its agent card's heading button.
+async function switchProfile(cdp, profile) {
+  const started = Date.now()
+  const clicked = await cdp.eval(`(() => {
+    const group = [...document.querySelectorAll('[data-slot="agent-group"]')]
+      .find(g => (g.querySelector('[data-slot="agent-heading"]')?.innerText || g.innerText).split('\\n')[0].trim() === ${JSON.stringify(profile)})
+    const button = group?.querySelector('button')
+    if (!button) return false
+    button.scrollIntoView({ block: 'center' })
+    button.click()
+    return true
+  })()`)
+
+  if (!clicked) {
+    throw new Error(`no agent card for profile ${profile} (add <leg home>/.hermes/profiles/${profile}/config.yaml)`)
+  }
+
+  await waitFor(
+    cdp,
+    `(async () => (await import('/src/store/focused-agent.ts')).$focusedAgentProfile.get() === ${JSON.stringify(profile)} && !!document.querySelector(${JSON.stringify(SELECTORS.composer)}))()`,
+    15000,
+    `switch to agent ${profile}`
+  )
+
+  return { started, ended: Date.now() }
 }
 
 // Reopen the pending review the way ⌘G does (openReviewFor(null)) for the chat's repo, and time
 // it until the pending file is listed again. The page polls per frame, so the time is paint-true.
 async function reopenReview(cdp, reviewCwd, pendingFile) {
+  const started = Date.now()
   const result = await cdp.eval(`(async () => {
     const review = await import('/src/store/review.ts')
     const session = await import('/src/store/session.ts')
@@ -191,23 +274,20 @@ async function reopenReview(cdp, reviewCwd, pendingFile) {
     throw new Error(`the reopened Review never listed ${pendingFile} (is --review-cwd a repo with that change?)`)
   }
 
-  return Math.round(result)
+  return { started, ended: Date.now(), ms: Math.round(result) }
 }
 
-async function runMode(cdp, mode, { cps, reviewCwd, pendingFile }) {
-  const busy = mode === 'busy'
-  const token = `${mode}${Date.now().toString(36)}`
-  const promptA = busy ? LONG_CODE_PROMPT : `${mode} chat A`
-  const { hashA, hashB } = await seedChats(cdp, token, promptA)
+const COUNT_TOOL_ROWS = `(() => (document.querySelector(${JSON.stringify(SELECTORS.threadContent)})?.innerText || '').split(${JSON.stringify(TOOL_COMMAND)}).length - 1)()`
 
-  if (busy) {
-    await waitFor(cdp, threadHas('def step_3'), 30000, 'code block streaming')
-  } else {
-    await waitFor(cdp, threadHas('done'), 30000, 'chat A answered')
-  }
+async function measure(cdp, mode, ctx) {
+  const { cps, reviewCwd, pendingFile, profile, seeded } = ctx
+  const busy = mode === 'busy'
+  const { hashA, hashB, titleA, titleB } = seeded
+  const spans = {}
 
   await cdp.eval(INSTALL_RECORDERS)
-  await cdp.eval(startBackground(busy, reviewCwd))
+  const terminals = await cdp.eval(startBackground(busy, reviewCwd))
+  await sleep(300)
   const pinnedBefore = await cdp.eval(PINNED)
 
   await focusComposerEnd(cdp)
@@ -224,18 +304,79 @@ async function runMode(cdp, mode, { cps, reviewCwd, pendingFile }) {
     }
   }
 
+  spans.typing = { started: typeStart, ended: Date.now() }
+  const terminalLinesWhileTyping = await cdp.eval(TERMINAL_LINES)
   await sleep(300)
-  const actions = {
-    switch_away_ms: await switchTo(cdp, `busy B ${token}`, hashB),
-    switch_back_ms: await switchTo(cdp, `${promptA} ${token}`, hashA)
-  }
+  const probe = {}
+  spans.switch_away = await switchTo(cdp, titleB, hashB)
+  probe.switch_away = await cdp.eval(TERMINAL_LINES)
+  spans.switch_back = await switchTo(cdp, titleA, hashA)
+  probe.switch_back = await cdp.eval(TERMINAL_LINES)
+  spans.profile_away = await switchProfile(cdp, profile)
+  probe.profile_away = await cdp.eval(TERMINAL_LINES)
+  spans.profile_back = await switchTo(cdp, titleA, hashA)
+  probe.profile_back = await cdp.eval(TERMINAL_LINES)
 
   await sleep(600)
   const pinnedAfter = await cdp.eval(PINNED)
   const draft = await cdp.eval(`(document.querySelector(${JSON.stringify(SELECTORS.composer)})?.innerText || '').replace(/\\n$/, '')`)
-  actions.review_reopen_ms = await reopenReview(cdp, reviewCwd, pendingFile)
-  const { frames, keys } = await cdp.eval(STOP_RECORDERS)
-  const streamedWhileAway = busy ? await cdp.eval(threadHas('LONG-CODE-END')) : null
+  const activeIsA = (await cdp.eval('location.hash')) === hashA
+  spans.review_reopen = await reopenReview(cdp, reviewCwd, pendingFile)
+  const terminalLinesAtEnd = await cdp.eval(TERMINAL_LINES)
+
+  return {
+    spans,
+    draft,
+    activeIsA,
+    pinnedBefore,
+    pinnedAfter,
+    terminals,
+    terminalLinesWhileTyping,
+    terminalLinesAtEnd,
+    probe,
+    toolRows: await cdp.eval(COUNT_TOOL_ROWS)
+  }
+}
+
+async function runMode(cdp, mode, opts) {
+  const busy = mode === 'busy'
+  const token = `${mode}${Date.now().toString(36)}`
+  const seeded = await seedChats(cdp, token)
+
+  if (busy) {
+    await waitFor(cdp, threadHas('def step_3'), 60000, 'code block streaming after the tool calls')
+  } else {
+    await waitFor(cdp, threadHas(STREAM_END), 90000, 'chat A finished')
+  }
+
+  let measured
+
+  try {
+    measured = await measure(cdp, mode, { ...opts, seeded })
+  } finally {
+    const { frames, keys } = await cdp.eval(STOP_RECORDERS)
+    // Background output still in flight when the writer stopped: what each terminal shows after
+    // a quiet 1.5 s says whether lines were late (lag) or never arrived (loss).
+    await sleep(1500)
+    const drained = await cdp.eval(TERMINAL_LINES)
+    await cdp.eval(RESET_PANE)
+    measured = measured && { ...measured, frames, keys, drained }
+  }
+
+  await waitFor(cdp, threadHas(STREAM_END), 90000, 'chat A stream finished')
+  // The provider logs the turn just after its last frame, which can trail the painted end.
+  let doneAt = streamDoneAt(opts.providerLog, token)
+
+  for (let i = 0; doneAt === null && i < 50; i++) {
+    await sleep(100)
+    doneAt = streamDoneAt(opts.providerLog, token)
+  }
+  // An action overlapped the stream when the model was still writing A's code block when it ended.
+  const overlap = Object.fromEntries(
+    Object.entries(measured.spans).map(([name, span]) => [name, doneAt === null ? null : span.ended < doneAt])
+  )
+
+  const { frames, keys, spans } = measured
 
   return {
     keystroke_p50_ms: round1(percentile(keys, 0.5)),
@@ -247,51 +388,93 @@ async function runMode(cdp, mode, { cps, reviewCwd, pendingFile }) {
     frame_p99_ms: round1(percentile(frames, 0.99)),
     frames_over_50ms: frames.filter(f => f > 50).length,
     frame_histogram: frameHistogram(frames),
-    ...actions,
-    draft_exact: draft === DRAFT,
-    dropped_edits: Math.max(0, DRAFT.length - draft.length),
-    active_chat_is_a: (await cdp.eval('location.hash')) === hashA,
-    pinned_before: pinnedBefore,
-    pinned_after: pinnedAfter,
-    stream_finished_meanwhile: streamedWhileAway
+    switch_away_ms: spans.switch_away.ended - spans.switch_away.started,
+    switch_back_ms: spans.switch_back.ended - spans.switch_back.started,
+    profile_away_ms: spans.profile_away.ended - spans.profile_away.started,
+    profile_back_ms: spans.profile_back.ended - spans.profile_back.started,
+    review_reopen_ms: spans.review_reopen.ms,
+    draft_exact: measured.draft === DRAFT,
+    dropped_edits: Math.max(0, DRAFT.length - measured.draft.length),
+    active_chat_is_a: measured.activeIsA,
+    pinned_before: measured.pinnedBefore,
+    pinned_after: measured.pinnedAfter,
+    tool_rows_in_a: measured.toolRows,
+    agent_terminals: measured.terminals,
+    terminal_lines_while_typing: measured.terminalLinesWhileTyping,
+    terminal_lines_at_end: measured.terminalLinesAtEnd,
+    terminal_lines_per_action: measured.probe,
+    terminal_lines_drained: measured.drained,
+    stream_done_ms_after_typing_start: doneAt === null ? null : Math.round(doneAt - spans.typing.started),
+    stream_overlapped: overlap
   }
+}
+
+function brokenState(mode, m) {
+  const out = []
+
+  if (!m.draft_exact) out.push(`${mode}: draft changed (${m.dropped_edits} chars lost)`)
+  if (!m.active_chat_is_a) out.push(`${mode}: came back to the wrong chat`)
+  if (m.pinned_before === null || m.pinned_after === null) out.push(`${mode}: no transcript viewport to check the scroll pin on`)
+  else if (m.pinned_after !== m.pinned_before) out.push(`${mode}: transcript scroll pin lost`)
+
+  return out
+}
+
+function missingLoad(m) {
+  const out = []
+  const live = read => read.lines.length >= 2 && read.lines.every(n => n > 0)
+
+  if (m.agent_terminals < 2) out.push(`busy: only ${m.agent_terminals} agent terminal(s) set up`)
+  if (!live(m.terminal_lines_while_typing) || !live(m.terminal_lines_at_end)) {
+    out.push(`busy: an agent terminal never received output (${JSON.stringify(m.terminal_lines_at_end.lines)})`)
+  }
+  if (m.terminal_lines_drained.lines.some(n => n !== m.terminal_lines_drained.written)) {
+    out.push(`busy: background output lost (${JSON.stringify(m.terminal_lines_drained)})`)
+  }
+  if (Object.values(m.stream_overlapped).some(v => v === null)) out.push('busy: no stream completion for this turn in --provider-log')
+  else if (!m.stream_overlapped.typing || !m.stream_overlapped.profile_back) {
+    out.push(`busy: the code block finished before the actions (${JSON.stringify(m.stream_overlapped)})`)
+  }
+  if (m.tool_rows_in_a < 1) out.push('busy: chat A shows no tool rows')
+
+  return out
 }
 
 export default {
   name: 'busy-workspace',
   tier: 'backend',
-  description: 'Type, switch chats twice, reopen Review: busy (streaming + background output) vs quiet.',
+  description: 'Type, switch chats and agents, reopen Review: busy (tool-heavy stream + terminal output) vs quiet.',
   async run(cdp, opts = {}) {
     const cps = Number(opts.cps ?? 15)
     const reviewCwd = opts['review-cwd']
     const pendingFile = String(opts['pending-file'] ?? 'pending-change.ts')
+    const profile = opts.profile
+    const providerLog = opts['provider-log']
 
-    if (!reviewCwd) {
-      throw new Error('--review-cwd <git repo with an uncommitted change to --pending-file> is required')
+    if (!reviewCwd || !profile || !providerLog) {
+      throw new Error('busy-workspace needs --review-cwd <repo with an uncommitted --pending-file>, --profile <second agent> and --provider-log <rig requests.jsonl>')
     }
 
     await cdp.send('Runtime.enable')
 
-    const quiet = await runMode(cdp, 'quiet', { cps, reviewCwd, pendingFile })
-    const busy = await runMode(cdp, 'busy', { cps, reviewCwd, pendingFile })
+    const ctx = { cps, reviewCwd, pendingFile, profile, providerLog }
+    const quiet = await runMode(cdp, 'quiet', ctx)
+    const busy = await runMode(cdp, 'busy', ctx)
     const metrics = {}
 
     for (const key of ['keystroke_p95_ms', 'keystroke_max_ms', 'frame_p95_ms', 'frame_p99_ms', 'frames_over_50ms',
-      'switch_away_ms', 'switch_back_ms', 'review_reopen_ms', 'dropped_edits']) {
+      'switch_away_ms', 'switch_back_ms', 'profile_away_ms', 'profile_back_ms', 'review_reopen_ms', 'dropped_edits']) {
       metrics[`quiet_${key}`] = quiet[key]
       metrics[`busy_${key}`] = busy[key]
     }
 
-    // What the user had must survive the load exactly; timing tails stay report-only because a
-    // shared host's load moves them (compare quiet vs busy within one run, and repeat).
-    const broken = Object.entries({ quiet, busy }).flatMap(([mode, m]) => [
-      ...(m.draft_exact ? [] : [`${mode}: draft changed (${m.dropped_edits} chars lost)`]),
-      ...(m.active_chat_is_a ? [] : [`${mode}: came back to the wrong chat`]),
-      ...(m.pinned_after === m.pinned_before ? [] : [`${mode}: transcript scroll pin lost`])
-    ])
+    // What the user had must survive the load exactly, and `busy` must really have been busy;
+    // timing tails stay report-only because a shared host's load moves them (compare quiet vs
+    // busy within one run, and repeat).
+    const broken = [...brokenState('quiet', quiet), ...brokenState('busy', busy), ...missingLoad(busy)]
 
     if (broken.length) {
-      throw new Error(`busy workspace lost user state: ${broken.join('; ')}`)
+      throw new Error(`busy workspace run invalid: ${broken.join('; ')}`)
     }
 
     return { metrics, detail: { quiet, busy } }

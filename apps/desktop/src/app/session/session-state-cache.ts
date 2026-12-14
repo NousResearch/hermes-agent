@@ -30,9 +30,14 @@ const MAX_WEIGH_DEPTH = 24
 // each string's length instead of copying its characters, so ids, part tags,
 // tool payloads, attachment metadata, and error text are all counted without
 // building a serialized copy of the transcript on the main thread.
+// Every array element and object key also costs a slot, and every string a
+// header, whatever its length: a result of 100k empty strings is not free.
+const SLOT_BYTES = 8
+const STRING_HEADER_BYTES = 2
+
 function valueBytes(value: unknown, depth: number): number {
   if (typeof value === 'string') {
-    return value.length * 2
+    return STRING_HEADER_BYTES + value.length * 2
   }
 
   if (typeof value !== 'object' || value === null) {
@@ -47,14 +52,14 @@ function valueBytes(value: unknown, depth: number): number {
 
   if (Array.isArray(value)) {
     for (const item of value) {
-      bytes += valueBytes(item, depth + 1)
+      bytes += SLOT_BYTES + valueBytes(item, depth + 1)
     }
 
     return bytes
   }
 
   for (const key in value) {
-    bytes += key.length * 2 + valueBytes((value as Record<string, unknown>)[key], depth + 1)
+    bytes += SLOT_BYTES + key.length * 2 + valueBytes((value as Record<string, unknown>)[key], depth + 1)
   }
 
   return bytes

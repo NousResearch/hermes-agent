@@ -152,6 +152,48 @@ describe('SessionStateCache', () => {
   })
 
   it.each([
+    ['empty strings', Array.from({ length: 100_000 }, () => '')],
+    ['short strings', Array.from({ length: 100_000 }, (_, index) => (index % 2 ? 'ok' : ''))],
+    ['short strings beside long text', [...Array.from({ length: 50_000 }, () => 'ok'), 'x'.repeat(200_000)]]
+  ])('weighs a tool result of %s within a factor of two of its serialized size', (_label, output) => {
+    const messages: ChatMessage[] = [
+      {
+        id: 'tool-assistant',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-call',
+            toolCallId: 'call-1',
+            toolName: 'terminal',
+            args: {},
+            argsText: '{}',
+            result: { output }
+          }
+        ]
+      }
+    ]
+
+    const serializedBytes = JSON.stringify(messages).length * 2
+
+    const evictionsAt = (maxBytes: number): number => {
+      let evictions = 0
+
+      const cache = new SessionStateCache(
+        { isReferenced: () => false, onEvict: () => (evictions += 1) },
+        { maxBytes, maxCount: 10 }
+      )
+
+      cache.set('tool-heavy', { ...settled('tool-heavy'), messages })
+      cache.prune()
+
+      return evictions
+    }
+
+    expect(evictionsAt(serializedBytes / 2)).toBe(1)
+    expect(evictionsAt(serializedBytes * 2)).toBe(0)
+  })
+
+  it.each([
     ['referenced (active/tiled)', (state: ClientSessionState) => state, true],
     ['busy', (state: ClientSessionState) => ({ ...state, busy: true }), false],
     ['awaiting', (state: ClientSessionState) => ({ ...state, awaitingResponse: true }), false],

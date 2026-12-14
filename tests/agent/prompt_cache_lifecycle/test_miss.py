@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from agent.prompt_cache_clock import PROVEN, CacheEvent, _display_route
 from agent.prompt_cache_lifecycle.miss import miss_payload, observe_request, observe_response, render_miss_line
+from agent.usage_pricing import normalize_usage
 
 SECRET = "the user's private prompt text"
 
@@ -16,17 +17,23 @@ def _agent():
                            _session_db=None, _delegate_depth=0)
 
 
-def _request(*, effort="medium", tools=("read_file",), turns=1):
+def _request(*, effort="medium", tools=("read_file",), turns=1, thinking=None, cache_key=None):
     messages = [{"role": "system", "content": SECRET}]
     for n in range(turns):
         messages += [{"role": "user", "content": f"{SECRET} {n}"}, {"role": "assistant", "content": "ok"}]
-    return {"model": "claude-test", "tools": [{"name": name} for name in tools], "messages": messages,
-            "output_config": {"effort": effort}}
+    request = {"model": "claude-test", "tools": [{"name": name} for name in tools], "messages": messages,
+               "output_config": {"effort": effort}}
+    if thinking:
+        request["thinking"] = {"type": thinking}
+    if cache_key:
+        request["prompt_cache_key"] = cache_key
+    return request
 
 
-def _turn(agent, request, *, read, write, prompt=10_000):
+def _turn(agent, request, *, read, write, prompt=10_000, upstream=None):
     observe_request(agent, request)
-    observe_response(agent, SimpleNamespace(cache_read_tokens=read, cache_write_tokens=write, prompt_tokens=prompt))
+    observe_response(agent, SimpleNamespace(cache_read_tokens=read, cache_write_tokens=write, prompt_tokens=prompt,
+                                            cache_reported=True), upstream=upstream)
     return miss_payload(agent)
 
 
@@ -52,18 +59,36 @@ def test_each_miss_names_the_change_that_caused_it_and_counts_expected_apart():
     state = _turn(agent, _request(effort="high", tools=("read_file", "web_search"), turns=4), read=0, write=10_000)
     assert (state["last"]["cause"], state["last"]["diverged_at"]) == ("tools_changed", "tools")
 
-    # An identical request read cold, with no clock proof: the provider dropped it, cause unknown; never expiry.
-    same = _request(effort="high", tools=("read_file", "web_search"), turns=5)
-    _turn(agent, same, read=10_000, write=0)
-    state = _turn(agent, same, read=0, write=10_000)
-    assert (state["last"]["cause"], state["last"]["confidence"]) == ("provider", "unknown")
+    # Only the thinking mode changed.
+    base = dict(effort="high", tools=("read_file", "web_search"))
+    state = _turn(agent, _request(**base, thinking="adaptive", turns=5), read=0, write=10_000)
+    assert (state["last"]["cause"], state["last"]["confidence"]) == ("thinking_changed", "likely")
+    base["thinking"] = "adaptive"
+    # Only the cache scope changed: the same agent now asks under another cache key.
+    state = _turn(agent, _request(**base, cache_key="k2", turns=6), read=0, write=10_000)
+    assert (state["last"]["cause"], state["last"]["diverged_at"]) == ("scope_changed", "none")
+    base["cache_key"] = "k2"
+    # Only the upstream that served the reply changed.
+    _turn(agent, _request(**base, turns=7), read=10_000, write=0, upstream="Anthropic")
+    state = _turn(agent, _request(**base, turns=8), read=0, write=10_000, upstream="Google")
+    assert (state["last"]["cause"], state["last"]["confidence"]) == ("upstream_changed", "likely")
+
+    # An identical request read cold, with no clock proof: nothing changed on Hermes' side, cause unknown;
+    # never blamed on expiry.
+    same = _request(**base, turns=9)
+    _turn(agent, same, read=10_000, write=0, upstream="Google")
+    state = _turn(agent, same, read=0, write=10_000, upstream="Google")
+    assert (state["last"]["cause"], state["last"]["confidence"]) == ("unexplained", "unknown")
     # The same cold read after the clock proved the entry ended: expiry, as a possibility.
     _turn(agent, same, read=10_000, write=0)
     _prove_expired(agent)
     state = _turn(agent, same, read=0, write=10_000)
     assert (state["last"]["cause"], state["last"]["confidence"]) == ("expired", "possible")
-    assert (state["surprises"], state["expected"]) == (4, 0)
-    assert state["recached_tokens"] == 40_000
+    assert (state["surprises"], state["expected"]) == (7, 0)
+    # The provider-reported writes are kept apart from Hermes' estimate of what was not read.
+    _turn(agent, same, read=10_000, write=0)
+    state = _turn(agent, same, read=1_000, write=8_000)
+    assert (state["written_tokens"], state["recached_tokens"]) == (78_000, 79_000)
 
     # A controlled compaction is expected and counted apart from the surprises.
     agent._prompt_cache_clock = None
@@ -71,7 +96,7 @@ def test_each_miss_names_the_change_that_caused_it_and_counts_expected_apart():
     agent.context_compressor.compression_count = 1
     state = _turn(agent, _request(turns=1), read=0, write=4_000, prompt=4_000)
     assert (state["last"]["kind"], state["last"]["cause"], state["expected"], state["surprises"]) == (
-        "expected", "compaction", 1, 4)
+        "expected", "compaction", 1, 8)
 
     # A later hit moves the observation on and keeps the last miss as it was.
     last = state["last"]
@@ -79,14 +104,27 @@ def test_each_miss_names_the_change_that_caused_it_and_counts_expected_apart():
     assert state["observed"] == "hit" and state["last"] == last
 
 
-def test_unreported_cache_is_unknown_and_nothing_stored_carries_the_prompt():
+def test_unreported_cache_is_unknown_explicit_zero_is_a_miss_and_nothing_stored_carries_the_prompt():
     agent = _agent()
-    _turn(agent, _request(), read=0, write=9_000)
-    state = _turn(agent, _request(turns=2), read=0, write=0)
+    reply = lambda usage: observe_response(agent, normalize_usage(usage, provider="openrouter"))
+    observe_request(agent, _request())
+    reply({"prompt_tokens": 9_000, "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 9_000}})
+    # No cache counter on the wire: a hit cannot be told from a miss, so nothing is counted.
+    observe_request(agent, _request(turns=2))
+    reply({"prompt_tokens": 9_500})
+    state = miss_payload(agent)
     assert (state["observed"], state["surprises"], state["expected"]) == ("unreported", 0, 0)
     assert "unknown" in (render_miss_line(state) or "")
-    _turn(agent, _request(turns=3), read=0, write=9_000)
+    # An explicit zero read is a reported cold read: a miss.
+    observe_request(agent, _request(turns=3))
+    reply({"prompt_tokens": 9_900, "prompt_tokens_details": {"cached_tokens": 0}})
+    assert miss_payload(agent)["observed"] == "miss"
     assert SECRET not in json.dumps(miss_payload(agent)) and SECRET not in repr(agent._prompt_cache_miss_ledger)
+
+    # A subagent keeps its own ledger and its misses reach the root chat's tally.
     child = _agent()
-    child._delegate_depth = 1
+    child._delegate_depth, child._delegate_parent_ref = 1, (lambda: agent)
     assert _turn(child, _request(), read=0, write=9_000)["scope"] == "child"
+    _turn(child, _request(turns=2), read=0, write=9_500)
+    children = miss_payload(agent)["children"]
+    assert (children["surprises"], children["written_tokens"], miss_payload(agent)["scope"]) == (1, 9_500, "main")

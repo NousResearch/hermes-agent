@@ -618,7 +618,7 @@ export interface PlanGauge {
   used_bp: number
   resets_at_ms?: number | null
 }
-/** ``agent/prompt_cache_lifecycle/miss.py::miss_payload``: this agent's local cache-miss ledger. ``observed`` is the latest reply's ``hit`` | ``miss`` | ``first`` | ``unreported``; ``scope`` is ``main`` or ``child`` (a subagent's own agent). */
+/** ``agent/prompt_cache_lifecycle/miss.py::miss_payload``: this agent's local cache-miss ledger. ``observed`` is the latest reply's ``hit`` | ``miss`` | ``first`` | ``unreported``; ``scope`` is ``main`` or ``child`` (a subagent's own agent). ``written_tokens`` is what the provider reported writing on unexpected misses, ``recached_tokens`` Hermes' estimate of what they did not read. */
 export interface PromptCacheMiss {
   scope: string
   observed: string
@@ -626,7 +626,9 @@ export interface PromptCacheMiss {
   expected: number
   surprises: number
   recached_tokens: number
+  written_tokens?: number
   last?: PromptCacheMissReport | null
+  children?: PromptCacheMissChildren | null
 }
 /** ``agent/prompt_cache_lifecycle/miss.py::MissReport``: the latest prompt-cache miss, content-free. ``kind`` is ``expected`` (Hermes rewrote the prefix) or ``surprise``; ``confidence`` is ``expected`` | ``likely`` | ``possible`` | ``unknown``; ``diverged_at`` names the first request piece that changed. */
 export interface PromptCacheMissReport {
@@ -638,6 +640,13 @@ export interface PromptCacheMissReport {
   write_tokens: number
   prompt_tokens: number
   diverged_at: string
+}
+/** ``agent/prompt_cache_lifecycle/miss.py::ChildTally``: subagents' misses folded into their root chat. */
+export interface PromptCacheMissChildren {
+  expected: number
+  surprises: number
+  written_tokens: number
+  last?: PromptCacheMissReport | null
 }
 export interface McpServerStatus {
   name?: string

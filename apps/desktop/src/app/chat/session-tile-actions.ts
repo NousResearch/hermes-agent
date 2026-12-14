@@ -236,7 +236,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
   // Tile-side attachment staging: same upload rules as the primary submit
   // (skip synced/pathless, byte-upload files+images), against the tile scope.
-  const stageAttachmentsForSubmit = useCallback(
+  const syncAttachmentsForSubmit = useCallback(
     async (
       sessionId: string,
       attachments: ComposerAttachment[],
@@ -300,13 +300,6 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       return { attachments: synced, sessionId: liveSessionId }
     },
     [bindRecoveredRuntime, readState, requestSessionGateway, scope.attachments]
-  )
-
-  // Nothing to stage answers in the caller's task, so the tile's prompt leaves before its render.
-  const syncAttachmentsForSubmit = useCallback(
-    (sessionId: string, attachments: ComposerAttachment[], options?: { updateComposerAttachments?: boolean }) =>
-      attachments.length ? stageAttachmentsForSubmit(sessionId, attachments, options) : { attachments, sessionId },
-    [stageAttachmentsForSubmit]
   )
 
   // The REAL submit pipeline with tile seams: session always exists, and the

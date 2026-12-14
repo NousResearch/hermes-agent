@@ -70,7 +70,7 @@ it('sends prompt.submit in the Enter task, before the journal write lands, and r
     requestGateway,
     runtimeIdByStoredSessionIdRef: { current: new Map([['stored-a', 'runtime-a']]) },
     resumeStoredSession: vi.fn(),
-    syncAttachmentsForSubmit: vi.fn((sessionId: string) => ({ sessionId, attachments: [] })),
+    syncAttachmentsForSubmit: vi.fn(async (sessionId: string) => ({ sessionId, attachments: [] })),
     updateSessionState: vi.fn((_sid: string, updater: (s: ClientSessionState) => ClientSessionState) => {
       state = updater(state)
 
@@ -131,7 +131,7 @@ function existingChat(update: (key: string, value: null | string) => Promise<voi
     requestGateway,
     runtimeIdByStoredSessionIdRef: { current: new Map([['stored-a', 'runtime-a']]) },
     resumeStoredSession: vi.fn(),
-    syncAttachmentsForSubmit: vi.fn((sessionId: string) => ({ sessionId, attachments: [] })),
+    syncAttachmentsForSubmit: vi.fn(async (sessionId: string) => ({ sessionId, attachments: [] })),
     updateSessionState: vi.fn((_sid: string, updater: (s: ClientSessionState) => ClientSessionState) => {
       state = updater(state)
 

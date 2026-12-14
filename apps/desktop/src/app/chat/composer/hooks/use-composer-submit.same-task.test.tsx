@@ -68,7 +68,7 @@ function composerOverRealSubmit(text: string, { gatewayAnswers = true, chat = 'a
     requestGateway,
     runtimeIdByStoredSessionIdRef: { current: new Map([[stored, runtime]]) },
     resumeStoredSession: vi.fn(),
-    syncAttachmentsForSubmit: vi.fn((sessionId: string) => ({ sessionId, attachments: [] })),
+    syncAttachmentsForSubmit: vi.fn(async (sessionId: string) => ({ sessionId, attachments: [] })),
     updateSessionState: vi.fn((_sid: string, updater: (s: ClientSessionState) => ClientSessionState) => {
       state = updater(state)
 

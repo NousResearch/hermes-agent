@@ -548,3 +548,103 @@ def test_stats_reports_provenance_total_matching_coverage(sources_mod, ledger: P
     stats = warnings[0]
     # 4 sentences, 3 with provenance (the both-marked sentence counts once).
     assert "4 prose sentence(s), 3 with declared provenance (75%)" in stats
+
+
+# ---------------------------------------------------------------------------
+# Report scope, read state, source limitations, input receipt
+# ---------------------------------------------------------------------------
+
+
+def _cli(sources_mod, capsys, *argv: str) -> tuple[int, str]:
+    code = sources_mod.main(list(argv))
+    return code, capsys.readouterr().out
+
+
+def test_report_ledgers_and_worker_fragments_stay_isolated(sources_mod, tmp_path: Path, monkeypatch, capsys) -> None:
+    """Concurrent reports never share ids, a profile reset cannot reach them,
+    and merged worker drafts resolve to the report's own ids."""
+    a, b, c = (str(tmp_path / n) for n in ("a", "b", "c"))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profile-a"))
+    _cli(sources_mod, capsys, "--report", a, "add", "https://shared.example/s")
+    _cli(sources_mod, capsys, "--report", a, "add", "https://a.example/only")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profile-b"))
+    _cli(sources_mod, capsys, "--report", b, "add", "https://b.example/only")
+    _cli(sources_mod, capsys, "--report", b, "add", "https://shared.example/s")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profile-a"))
+    _cli(sources_mod, capsys, "add", "https://third.example")
+    _cli(sources_mod, capsys, "reset")
+    for report, ids in ((a, ("https://shared.example/s", "https://a.example/only")),
+                        (b, ("https://b.example/only", "https://shared.example/s"))):
+        entries = sources_mod.load_ledger(sources_mod.resolve_ledger_path(report=report))["sources"]
+        assert [e["url"] for e in entries] == list(ids)
+
+    for worker, urls in (("lane1", ["https://x.example", "https://shared.example/s"]),
+                         ("lane2", ["https://shared.example/s", "https://y.example"])):
+        for url in urls:
+            _cli(sources_mod, capsys, "--report", c, "--worker", worker, "add", url)
+    draft = tmp_path / "lane2.md"
+    draft.write_text("Lane two shared finding here.[1] Lane two extra point.[2]\n", encoding="utf-8")
+    code, _ = _cli(sources_mod, capsys, "--report", c, "merge", "--rewrite", f"lane2={draft}")
+    assert code == 0
+    assert draft.read_text(encoding="utf-8") == "Lane two shared finding here.[2] Lane two extra point.[3]\n"
+    # A second merge must not remap already-rewritten ids again.
+    _cli(sources_mod, capsys, "--report", c, "merge", "--rewrite", f"lane2={draft}")
+    assert draft.read_text(encoding="utf-8") == "Lane two shared finding here.[2] Lane two extra point.[3]\n"
+
+
+def test_snippet_failed_fetch_and_truncation_are_never_full_reads(sources_mod, tmp_path: Path, capsys) -> None:
+    ledger = str(tmp_path / "l.json")
+    search = {"data": {"web": [{"url": "https://s.example", "title": "S", "description": "snippet"},
+                               {"url": "https://t.example", "title": "T", "description": "snippet"}]}}
+    extract = {"results": [
+        {"url": "https://s.example", "content": "", "error": "redirect target refused"},
+        {"url": "https://t.example", "content": "head\n[... middle omitted — see footer ...]\ntail\n[TRUNCATED]", "error": None},
+    ]}
+    for i, payload in enumerate((search, extract)):
+        p = tmp_path / f"{i}.json"
+        p.write_text(json.dumps(payload), encoding="utf-8")
+        _cli(sources_mod, capsys, "--ledger", ledger, "ingest", str(p))
+    draft = tmp_path / "d.md"
+    draft.write_text("The figure comes from the snippet page.[1] More detail is on the long page.[2]\n", encoding="utf-8")
+    _cli(sources_mod, capsys, "--ledger", ledger, "render", "--replace-in", str(draft))
+    by_id = {s["id"]: s for s in sources_mod.load_ledger(Path(ledger))["sources"]}
+    assert sources_mod.provenance.read_badge(by_id[1]) == "unavailable — search result only"
+    assert sources_mod.provenance.read_badge(by_id[2]) == "read in part"
+    code, out = _cli(sources_mod, capsys, "--ledger", ledger, "verify", str(draft), "--strict")
+    assert code == 1 and "cited but not read in full" in out
+
+
+def test_syndicated_copies_are_one_origin_and_disputes_stay_open(sources_mod, tmp_path: Path, capsys) -> None:
+    ledger = str(tmp_path / "l.json")
+    for url in ("https://vendor.example/pr", "https://n1.example/copy", "https://n2.example/copy", "https://lab.example/t"):
+        _cli(sources_mod, capsys, "--ledger", ledger, "add", url, "--state", "retrieved")
+    with pytest.raises(SystemExit):
+        sources_mod.main(["--ledger", ledger, "classify", "1", "--class", "vendor", "--reason", "x"])
+    _cli(sources_mod, capsys, "--ledger", ledger, "classify", "1", "2", "3", "--class", "vendor", "--reason", "vendor's own release")
+    _cli(sources_mod, capsys, "--ledger", ledger, "origin", "2", "3", "--same-as", "1", "--reason", "verbatim reprint")
+    _cli(sources_mod, capsys, "--ledger", ledger, "claim", "Battery lasts 12 hours", "--accounts", "1,4", "--reason", "lab measured nine")
+    _code, out = _cli(sources_mod, capsys, "--ledger", ledger, "limitations")
+    assert "Independent origins: 2 across 4 source(s)." in out
+    assert "vendor 1 origin(s)" in out
+    assert "- C1 Battery lasts 12 hours: [1] (vendor) vs [4]." in out
+
+
+def test_published_copy_names_only_authorized_inputs(sources_mod, tmp_path: Path, capsys) -> None:
+    report = str(tmp_path / "r")
+    deck = tmp_path / "secret-dir" / "board.md"
+    deck.parent.mkdir()
+    deck.write_text("numbers\n", encoding="utf-8")
+    listed = tmp_path / "secret-dir" / "unrelated.md"
+    listed.write_text("other\n", encoding="utf-8")
+    _cli(sources_mod, capsys, "--report", report, "input", str(deck), "--alias", "Board deck", "--state", "retrieved")
+    _cli(sources_mod, capsys, "--report", report, "input", str(listed), "--alias", "Unrelated", "--state", "discovered")
+    _cli(sources_mod, capsys, "--report", report, "add", "https://api.example/r?id=7&token=s3cret", "--state", "retrieved")
+    draft = tmp_path / "d.md"
+    draft.write_text("Revenue grew per the board deck.[1] The public report agrees on it.[3]\n", encoding="utf-8")
+    out = tmp_path / "shared.md"
+    code, _ = _cli(sources_mod, capsys, "--report", report, "publish", str(draft), "--out", str(out), "--receipt")
+    shared = out.read_text(encoding="utf-8")
+    assert code == 0 and "- [1] Board deck: read (cited)" in shared
+    assert "Listed but not read: 1 private input(s)." in shared
+    for leak in (str(tmp_path), "secret-dir", "s3cret", "Unrelated"):
+        assert leak not in shared

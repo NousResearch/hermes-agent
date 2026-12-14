@@ -793,8 +793,9 @@ def _unstage_refused_images(session) -> int:
     behind an image the composer may no longer show. The refusal names the removal, so the user re-attaches
     it knowingly instead of losing it silently."""
     with session["history_lock"]:
-        dropped = len(session.get("attached_images") or ())
+        dropped = len(session.get("attached_images") or ()) + len(session.get("attached_media") or ())
         session["attached_images"] = []
+        session["attached_media"] = []
     return dropped
 
 

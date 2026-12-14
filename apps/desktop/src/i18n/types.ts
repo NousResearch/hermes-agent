@@ -3186,6 +3186,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessNextSubscription: (account: string, fallsBack: boolean) => string
     voiceAccessNextApiKey: (vendor: string) => string
     voiceAccessNextNous: string
+    /** auto on a chosen GPT-Live with no API key: the plan first, then Nous credits. */
+    voiceAccessNextSubscriptionThenNous: (account: string) => string
     voiceAccessNextNone: string
     /** The profile holds the other credential, but the choice excludes it. */
     voiceAccessNextPinned: string

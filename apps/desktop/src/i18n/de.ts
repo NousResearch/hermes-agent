@@ -4122,6 +4122,7 @@ export const deOverrides = {
     voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `Nächster Anruf: dein ${account}-Abo, danach dein API-Schlüssel, wenn es aufgebraucht ist` : `Nächster Anruf: dein ${account}-Abo`),
     voiceAccessNextApiKey: vendor => `Nächster Anruf: dein ${vendor}-API-Schlüssel (minutengenau abgerechnet)`,
     voiceAccessNextNous: 'Nächster Anruf: dein Nous-Guthaben (sekundengenau abgerechnet)',
+    voiceAccessNextSubscriptionThenNous: account => `Nächster Anruf: dein ${account}-Abo, danach dein Nous-Guthaben, wenn es aufgebraucht ist (sekundengenau abgerechnet)`,
     voiceAccessNextNone: 'Nächster Anruf: noch nicht verfügbar.',
     voiceAccessNextPinned: 'Nächster Anruf: mit dieser Auswahl nicht verfügbar. Melde dich an oder wähle oben eine andere Option.',
     voiceEngineChangeFailed: 'Sprachchat-Engine konnte nicht geändert werden',

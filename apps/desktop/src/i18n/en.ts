@@ -3607,6 +3607,7 @@ export const en: Translations = {
     voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `Next call: your ${account} plan, then your API key if it runs out` : `Next call: your ${account} plan`),
     voiceAccessNextApiKey: vendor => `Next call: your ${vendor} API key (billed per minute)`,
     voiceAccessNextNous: 'Next call: your Nous credits (billed per second)',
+    voiceAccessNextSubscriptionThenNous: account => `Next call: your ${account} plan, then your Nous credits if it runs out (billed per second)`,
     voiceAccessNextNone: 'Next call: not available yet.',
     voiceAccessNextPinned: 'Next call: not available with this choice. Sign in, or pick another option above.',
     voiceEngineChangeFailed: 'Could not change the voice chat engine',

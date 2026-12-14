@@ -2923,6 +2923,7 @@ export const ruOverrides = {
     voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `Следующий звонок: план ${account}, затем API-ключ, если лимит закончится` : `Следующий звонок: план ${account}`),
     voiceAccessNextApiKey: vendor => `Следующий звонок: ваш API-ключ ${vendor} (поминутная оплата)`,
     voiceAccessNextNous: 'Следующий звонок: ваши кредиты Nous (посекундная оплата)',
+    voiceAccessNextSubscriptionThenNous: account => `Следующий звонок: ваш план ${account}, а когда он исчерпан, кредиты Nous (посекундная оплата)`,
     voiceAccessNextNone: 'Следующий звонок: пока недоступен.',
     voiceAccessNextPinned: 'Следующий звонок: недоступен при этом выборе. Войдите или выберите другой вариант выше.',
     voiceEngineGeminiLiveShort: 'Gemini Live',

@@ -429,6 +429,24 @@ def cached_nous_portal_account_info(*, any_age: bool = False) -> Optional[NousPo
         return None
 
 
+def local_nous_portal_account_info() -> Optional[NousPortalAccountInfo]:
+    """The account as this machine already knows it: the last cached snapshot (any age), else the
+    stored token's own claims while it is unexpired. Never refreshes the login, never fetches; None
+    when neither answers. For readiness reads (voice status) that must not touch the credential."""
+    if cached := cached_nous_portal_account_info(any_age=True):
+        return cached
+    try:
+        from hermes_cli.auth import get_provider_auth_state
+        from hermes_cli.anon_auth import guest_without_free_tier, held_connectors_token
+
+        state = get_provider_auth_state("nous") or {}
+        token = "" if guest_without_free_tier(state) else (held_connectors_token(state) or "")
+        return _info_from_valid_jwt(token, state, _portal_base_url(state), 0) if _nonblank(token) else None
+    except Exception:  # health: allow BLE001 -- a readiness read never raises; an unreadable store reads as "unknown"
+        logging.getLogger(__name__).debug("Local Nous account info unreadable", exc_info=True)
+        return None
+
+
 def _account_identity(access_token: str, portal_base_url: Optional[str]) -> str:
     """Portal + the token's user and org (stable across a refresh); an opaque token falls back to its hash."""
     from hermes_cli.auth_constants import _decode_jwt_claims

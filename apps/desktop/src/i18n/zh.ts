@@ -3571,6 +3571,7 @@ export const zhOverrides = {
     voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `下次通话：你的 ${account} 套餐，用完后改用 API 密钥` : `下次通话：你的 ${account} 套餐`),
     voiceAccessNextApiKey: vendor => `下次通话：你的 ${vendor} API 密钥（按分钟计费）`,
     voiceAccessNextNous: '下次通话：你的 Nous 额度（按秒计费）',
+    voiceAccessNextSubscriptionThenNous: account => `下次通话：你的 ${account} 套餐，用完后使用你的 Nous 额度（按秒计费）`,
     voiceAccessNextNone: '下次通话：暂不可用。',
     voiceAccessNextPinned: '下次通话：此选项下不可用。请登录，或在上方选择其他选项。',
     voiceEngineChangeFailed: '无法更改语音聊天引擎',

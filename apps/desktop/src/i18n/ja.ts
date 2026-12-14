@@ -2712,6 +2712,7 @@ export const jaOverrides = {
     voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `次の通話: ${account} プラン（使い切ったら API キー）` : `次の通話: ${account} プラン`),
     voiceAccessNextApiKey: vendor => `次の通話: ${vendor} API キー（分単位で課金）`,
     voiceAccessNextNous: '次の通話: Nous クレジット（秒単位で課金）',
+    voiceAccessNextSubscriptionThenNous: account => `次の通話: ${account} プラン、使い切った場合は Nous クレジット（秒単位で課金）`,
     voiceAccessNextNone: '次の通話: まだ利用できません。',
     voiceAccessNextPinned: '次の通話: この設定では利用できません。サインインするか、上で別の項目を選んでください。',
     voiceEngineGeminiLiveShort: 'Gemini Live',

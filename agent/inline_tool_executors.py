@@ -337,6 +337,11 @@ def _setup_mcp_shim(agent, args: dict, ctx: InlineToolContext) -> Any:
     }, ctx)
 
 
+def _serve_video_read(args: dict) -> Any:
+    from agent.transports.video_read import serve
+    return serve(args)
+
+
 # Order is the historical if/elif order of ``execute_tool_calls_sequential``.
 _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     "todo_list": _tool(
@@ -390,6 +395,8 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     "manage_catalog": _manage_catalog,
     "setup_mcp": _setup_mcp_shim,
     "delegate_task": lambda agent, args, ctx: agent._dispatch_delegate_task(args),
+    # Reserved: only GPT-6.3 Astra's client video_read items produce this call (agent/transports/video_read.py).
+    "video_read": lambda agent, args, ctx: _serve_video_read(args),
 }
 
 

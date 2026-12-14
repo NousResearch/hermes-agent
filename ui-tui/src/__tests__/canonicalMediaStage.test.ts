@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { expect, it } from 'vitest'
@@ -11,7 +12,7 @@ import { stageMediaPath } from '../lib/mediaAttachments.js'
 // (the owner builds frames + soundtrack from it), exactly like a staged image.
 
 it('stages a local clip into the profile image cache with its mime and keeps the caption', async () => {
-  const dir = await mkdtemp(join(process.env.TMPDIR ?? '.', 'media-stage-'))
+  const dir = await mkdtemp(join(tmpdir(), 'media-stage-'))
   const clip = join(dir, 'clip.mp4')
 
   await writeFile(clip, 'mp4 bytes')
@@ -40,7 +41,7 @@ it('a staged media chip rides prompt.submit attachments; a queued (mime-less) on
 })
 
 it("a remote owner's stream verdict wins: an audio-only .mp4 is staged as audio, not video", async () => {
-  const dir = await mkdtemp(join(process.env.TMPDIR ?? '.', 'media-stage-'))
+  const dir = await mkdtemp(join(tmpdir(), 'media-stage-'))
   const clip = join(dir, 'voice.mp4')
   const saved = { cwd: process.env.HERMES_CWD, url: process.env.HERMES_TUI_GATEWAY_URL }
 

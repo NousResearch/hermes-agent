@@ -78,12 +78,18 @@ def _open_prune_log(log_file: Path | None) -> logging.Logger:
 
 
 def _tree_bytes(path: Path) -> int:
-    """Apparent size of *path* and everything under it, symlinks not followed."""
+    """Apparent size of *path* and everything under it, symlinks and NTFS junctions not followed.
+
+    ``rmtree`` unlinks a junction without deleting its target, so the logged
+    byte count has to match what the prune actually frees (#156487).
+    """
+    from hermes_constants import is_ntfs_junction
+
     try:
         total = os.lstat(path).st_size
     except OSError:
         return 0
-    stack = [str(path)] if path.is_dir() and not path.is_symlink() else []
+    stack = [str(path)] if path.is_dir() and not path.is_symlink() and not is_ntfs_junction(path) else []
     while stack:
         try:
             with os.scandir(stack.pop()) as it:
@@ -92,7 +98,7 @@ def _tree_bytes(path: Path) -> int:
                         total += child.stat(follow_symlinks=False).st_size
                     except OSError:
                         continue
-                    if child.is_dir(follow_symlinks=False):
+                    if child.is_dir(follow_symlinks=False) and not is_ntfs_junction(Path(child.path)):
                         stack.append(child.path)
         except OSError:
             continue

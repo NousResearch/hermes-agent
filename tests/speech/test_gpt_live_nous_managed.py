@@ -118,29 +118,55 @@ def gateway(monkeypatch):
                                 "on_close": on_close})()
 
 
-@pytest.mark.parametrize("auth, signed_in, api_key, nous, source", [
-    # The user's own credentials come first; Nous credits only when neither exists.
-    (None, True, "sk-env", "paid", "ChatGPT subscription"),
-    (None, False, "sk-env", "paid", "OpenAI API key"),
-    (None, False, "", "paid", "Nous subscription"),
-    ("auto", False, "", "paid", "Nous subscription"),
-    # A pinned preference never borrows Nous credits, and ``nous`` uses nothing else.
-    ("api_key", True, "", "paid", None),
-    ("subscription", False, "sk-env", "paid", None),
-    ("nous", True, "sk-env", "paid", "Nous subscription"),
-    ("nous", True, "sk-env", None, None),
-    # The gateway serves paid accounts only: a free Nous account holds no GPT-Live credential.
-    (None, False, "", "free", None),
-])
-def test_nous_credits_come_after_the_users_own_credentials(creds, auth, signed_in, api_key, nous, source):
+# What the call button starts, per profile: (voice_chat_mode, gpt_live.auth, ChatGPT sign-in,
+# OpenAI key, Nous account) -> (mode, GPT-Live source). Signing in to Nous is the default the way
+# it is for speech-to-text/text-to-speech; an explicit pick always wins.
+_RESOLUTION = [
+    # Fresh profile, nothing signed in: Voice Chat.
+    (None, None, False, "", None, "chained", None),
+    # Nous only (paid): the call button goes live on Nous.
+    (None, None, False, "", "paid", "gpt-live", "Nous subscription"),
+    ("auto", "auto", False, "", "paid", "gpt-live", "Nous subscription"),
+    # Nous next to the user's own key or ChatGPT sign-in: Nous first under auto.
+    (None, None, False, "sk-env", "paid", "gpt-live", "Nous subscription"),
+    (None, None, True, "sk-env", "paid", "gpt-live", "Nous subscription"),
+    # The same profiles signed out of Nous keep today's order.
+    (None, None, True, "sk-env", None, "gpt-live", "ChatGPT subscription"),
+    (None, None, False, "sk-env", None, "gpt-live", "OpenAI API key"),
+    # A free Nous account is not served live voice: Voice Chat (Nous STT/TTS).
+    (None, None, False, "", "free", "chained", None),
+    # Explicit picks are kept: the credential, the engine, or chained.
+    (None, "api_key", True, "sk-env", "paid", "gpt-live", "OpenAI API key"),
+    (None, "subscription", True, "sk-env", "paid", "gpt-live", "ChatGPT subscription"),
+    (None, "subscription", False, "", "paid", "chained", None),
+    ("chained", None, False, "", "paid", "chained", "Nous subscription"),
+    ("gemini-live", None, False, "", "paid", "gemini-live", "Nous subscription"),
+]
+
+
+@pytest.mark.parametrize("mode, auth, signed_in, api_key, nous, expected_mode, source", _RESOLUTION)
+def test_signing_in_to_nous_makes_gpt_live_on_nous_the_default_unless_a_pick_was_made(
+        creds, monkeypatch, mode, auth, signed_in, api_key, nous, expected_mode, source):
     creds.signed_in, creds.api_key, creds.nous = signed_in, api_key, nous
-    status = live.gpt_live_status({"gpt_live": {"auth": auth} if auth else {}})
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    voice = {**({"voice_chat_mode": mode} if mode else {}), "gpt_live": {"auth": auth} if auth else {}}
+
+    status = resolve_voice_live_status(voice)
+
+    assert status["mode"] == expected_mode
+    assert status["engines"]["gpt-live"]["source"] == source
+    assert NOUS_TOKEN not in json.dumps(status)
+
+
+@pytest.mark.parametrize("auth, nous, source", [("nous", "paid", "Nous subscription"), ("nous", None, None)])
+def test_a_nous_pick_uses_nothing_else(creds, auth, nous, source):
+    creds.signed_in, creds.api_key, creds.nous = True, "sk-env", nous
+    status = live.gpt_live_status({"gpt_live": {"auth": auth}})
 
     assert (status["available"], status["source"]) == (source is not None, source)
-    assert status["credentials"] == {"subscription": signed_in, "api_key": bool(api_key), "nous": nous == "paid"}
+    assert status["credentials"] == {"subscription": True, "api_key": True, "nous": nous == "paid"}
     assert NOUS_TOKEN not in json.dumps(status)
-    if source is None:
-        assert status["reason"]
 
 
 def test_a_nous_only_call_goes_to_the_gateway_with_the_nous_token(creds, gateway, monkeypatch):
@@ -205,7 +231,7 @@ def test_another_profile_cannot_release_the_session(creds, gateway, monkeypatch,
 
 def test_a_call_on_the_users_own_key_has_nothing_to_release(creds, gateway, monkeypatch):
     creds.api_key, creds.nous = "sk-env", "paid"
-    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"auth": "api_key"}})
 
     result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
 
@@ -221,7 +247,7 @@ def test_a_call_on_the_users_own_key_has_nothing_to_release(creds, gateway, monk
 ])
 def test_gateway_refusals_say_why_in_the_users_words(creds, gateway, monkeypatch, status, body, says):
     creds.nous = "paid"
-    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"auth": "nous"}})
     gateway.refuse["/live/sessions"] = (status, body)
 
     with pytest.raises(RuntimeError) as err:
@@ -234,54 +260,19 @@ def test_gateway_refusals_say_why_in_the_users_words(creds, gateway, monkeypatch
     assert NOUS_TOKEN not in message
 
 
-def test_a_spent_chatgpt_plan_moves_to_nous_credits_under_auto(creds, gateway, monkeypatch):
-    creds.signed_in, creds.nous = True, "paid"
-    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
-    gateway.refuse["/realtime/calls"] = (429, '{"detail": "Voice is unavailable until usage resets."}')
+@pytest.mark.parametrize("status, reason", [(402, "quota"), (403, "refused"), (429, "refused")])
+def test_a_nous_refusal_under_auto_moves_the_call_to_the_users_key(creds, gateway, monkeypatch, status, reason):
+    creds.api_key, creds.nous = "sk-env", "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "auto"})
+    gateway.refuse["openai-live-gateway"] = (status, '{"error": {"message": "no"}}')
 
     result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
 
     assert [r["url"].split("?")[0] for r in gateway.seen] == [
-        f"{_CODEX_BASE}/realtime/calls", f"{GATEWAY}/v1/live/sessions"]
-    assert result["auth_fallback"]["reason"] == "quota"
-    assert result["auth_fallback"]["to"] == "nous"
-
-
-def test_auto_voice_mode_never_starts_billing_nous_credits_unasked(creds):
-    """Like ElevenLabs: Nous credits alone make GPT-Live available when chosen, but ``auto`` does
-    not mount it (and the renderer's auto fallback skips it too)."""
-    creds.nous = "paid"
-
-    auto = resolve_voice_live_status({"voice_chat_mode": "auto"})
-    chosen = resolve_voice_live_status({"voice_chat_mode": "gpt-live"})
-
-    assert auto["engines"]["gpt-live"]["available"] is True
-    assert auto["engines"]["gpt-live"]["picked_by_auto"] is False
-    assert auto["mode"] == "chained"
-    assert (chosen["mode"], chosen["available"], chosen["source"]) == ("gpt-live", True, "Nous subscription")
-
-
-def test_the_users_own_key_is_still_picked_by_auto(creds):
-    creds.api_key, creds.nous = "sk-env", "paid"
-
-    status = resolve_voice_live_status({"voice_chat_mode": "auto"})
-
-    assert status["engines"]["gpt-live"]["picked_by_auto"] is True
-    assert status["mode"] == "gpt-live"
-
-
-def test_auto_voice_mode_never_falls_through_to_nous_credits(creds, gateway, monkeypatch):
-    """``auto`` mounted GPT-Live on the ChatGPT sign-in; its spent plan must not start billing
-    Nous credits the user never chose (Auto moves on to the next engine instead)."""
-    creds.signed_in, creds.nous = True, "paid"
-    _use_config(monkeypatch, {"voice_chat_mode": "auto"})
-    gateway.refuse["/realtime/calls"] = (429, '{"detail": "Voice is unavailable until usage resets."}')
-
-    with pytest.raises(RuntimeError) as err:
-        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
-
-    assert [r["url"].split("?")[0] for r in gateway.seen] == [f"{_CODEX_BASE}/realtime/calls"]
-    assert "voice allowance is used up" in str(err.value)
+        f"{GATEWAY}/v1/live/sessions", "https://api.openai.com/v1/live/sessions"]
+    assert {k: result["auth_fallback"][k] for k in ("reason", "from", "to")} == {
+        "reason": reason, "from": "nous", "to": "api_key"}
+    assert "release_id" not in result
 
 
 def test_status_never_refreshes_the_nous_login(creds, monkeypatch):

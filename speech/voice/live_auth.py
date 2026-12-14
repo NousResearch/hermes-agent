@@ -3,9 +3,11 @@
 
 ``voice.<engine>.auth`` (``gpt_live`` and ``grok_live``; Gemini Live has no subscription path):
 
-* ``auto`` (default) — the subscription sign-in first, because the user already pays for it, then
-  the API key when the plan refuses the call or its voice allowance is used up, then (an engine
-  with a managed route, a paid Nous account) the Nous credits: the user's own accounts come first;
+* ``auto`` (default) — on an engine with a managed route (GPT-Live), a Nous account with paid
+  access first: signing in to Nous makes it the default, as it is for speech-to-text and
+  text-to-speech; then the subscription sign-in, then the API key when the plan refuses the call or
+  its voice allowance is used up. Nous out of credits, without paid access or at its live-call cap
+  also moves on to the next credential;
 * ``subscription`` — the sign-in only; a refusal says how to switch to the key instead;
 * ``api_key`` — the key only, the sign-in is never tried;
 * ``nous`` — the Nous credits only (engines with a managed route).
@@ -42,6 +44,7 @@ KIND_NOUS = "nous"
 NOUS_NO_CREDITS = 402
 NOUS_NOT_ENTITLED = 403
 NOUS_TOO_MANY = 429
+NOUS_FALLBACK_STATUSES = frozenset({NOUS_NO_CREDITS, NOUS_NOT_ENTITLED, NOUS_TOO_MANY})
 # A plan answers a call it does not cover (expired or revoked sign-in, no voice on the plan) with
 # 400/401/403 (xAI says 400 "Incorrect API key provided" for a bad bearer), a spent allowance with 429.
 REFUSED_STATUSES = frozenset({400, 401, 403})
@@ -54,7 +57,7 @@ _KEY_WORDS = re.compile(r"api[ _-]?key", re.IGNORECASE)
 _KEY_OR_SCOPE_WORDS = re.compile(r"api[ _-]?key|permission|scope", re.IGNORECASE)
 
 _ORDER = {
-    AUTH_AUTO: (KIND_SUBSCRIPTION, KIND_API_KEY, KIND_NOUS),
+    AUTH_AUTO: (KIND_NOUS, KIND_SUBSCRIPTION, KIND_API_KEY),
     AUTH_SUBSCRIPTION: (KIND_SUBSCRIPTION,),
     AUTH_API_KEY: (KIND_API_KEY,),
     AUTH_NOUS: (KIND_NOUS,),
@@ -224,21 +227,24 @@ def open_with_fallback(access: EngineAccess, preference: str, candidates: list[L
                        attempt: Callable[[LiveCredential], T], *,
                        api_key_exists: bool) -> tuple[T, Optional[dict[str, Any]]]:
     """Run ``attempt`` with each credential in turn (``candidates`` is never empty): a subscription
-    the plan refuses or has spent moves on to the API key (``auto`` lists both); anything else, or
+    the plan refuses or has spent, or Nous credits the gateway refuses (out of credits, no paid
+    access, too many live calls), moves on to the next credential ``auto`` lists; anything else, or
     the last one, raises ``RuntimeError`` with ``refusal_message``. Returns the result and, when the
-    call moved off the subscription, ``{"reason": "quota" | "refused", "status", "detail", "to"}``
-    (``to``: the credential kind the call moved to) for the user's notice. ``api_key_exists`` covers a key ``preference`` left out, so the message can
-    point at it."""
+    call moved on, ``{"reason": "quota" | "refused", "status", "detail", "from", "to"}`` (the
+    credential kinds the call moved from and to) for the user's notice. ``api_key_exists`` covers a
+    key ``preference`` left out, so the message can point at it."""
     fallback: Optional[dict[str, Any]] = None
     *earlier, last = candidates
+    moves_on = {KIND_SUBSCRIPTION: REFUSED_STATUSES | QUOTA_STATUSES, KIND_NOUS: NOUS_FALLBACK_STATUSES}
     for cred, following in zip(earlier, candidates[1:]):
         try:
             return attempt(cred), fallback
         except VendorRefusal as exc:
-            if cred.kind != KIND_SUBSCRIPTION or exc.status not in REFUSED_STATUSES | QUOTA_STATUSES:
+            if exc.status not in moves_on.get(cred.kind, ()):
                 raise _refused(access, preference, cred, exc, api_key_exists) from exc
-            fallback = {"reason": "quota" if exc.status in QUOTA_STATUSES else "refused",
-                        "status": exc.status, "detail": exc.detail, "to": following.kind}
+            quota = exc.status == NOUS_NO_CREDITS if cred.kind == KIND_NOUS else exc.status in QUOTA_STATUSES
+            fallback = {"reason": "quota" if quota else "refused", "status": exc.status, "detail": exc.detail,
+                        "from": cred.kind, "to": following.kind}
             logger.warning("%s: the %s answered %s; this call uses the %s",
                            access.engine, cred.source, exc.status, following.source)
     try:

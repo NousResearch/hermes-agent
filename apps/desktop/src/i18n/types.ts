@@ -512,8 +512,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** A live call moved off the subscription onto the API key. */
       authFallbackQuota: (engine: string, account: string, vendor: string) => string
       authFallbackRefused: (engine: string, account: string, vendor: string) => string
-      /** The plan refused or ran out and the call moved to the user's Nous credits. */
-      authFallbackNous: (engine: string, account: string) => string
+      /** Nous refused the call (no credits or paid access, too many live calls) and Auto moved it
+       *  to the plan (`onKey` false) or the API key (`onKey` true). */
+      authFallbackFromNous: (engine: string, account: string, vendor: string, onKey: boolean) => string
       /** A call on Nous credits ended without the gateway confirming it (persistent warning). */
       releaseUnconfirmed: (engine: string) => string
       /** A chosen engine's subscription call was refused and nothing took over. */
@@ -3175,6 +3176,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessDescription: string
     voiceAccessUse: (engine: string) => string
     voiceAccessAuto: string
+    /** Auto on an engine with a Nous route: the Nous account first, then the plan, then the key. */
+    voiceAccessAutoNous: string
     voiceAccessSubscriptionOnly: string
     voiceAccessApiKeyOnly: (vendor: string) => string
     /** GPT-Live on the user's paid Nous credits (the Nous tool gateway). */
@@ -3193,10 +3196,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessNextSubscription: (account: string, fallsBack: boolean) => string
     voiceAccessNextApiKey: (vendor: string) => string
     voiceAccessNextNous: string
-    /** The next call would be on Nous credits, but Auto (the current choice) never uses them. */
-    voiceAccessNextNousNotAuto: string
-    /** auto on a chosen GPT-Live with no API key: the plan first, then Nous credits. */
-    voiceAccessNextSubscriptionThenNous: (account: string) => string
     voiceAccessNextNone: string
     /** The profile holds the other credential, but the choice excludes it. */
     voiceAccessNextPinned: string

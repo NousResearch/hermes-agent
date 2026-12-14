@@ -12,12 +12,14 @@ Division of labour (the Live API has no tools of its own in client mode):
   step the API requires — exchanging the browser's SDP offer for an answer with the project key
   (``POST /v1/live/sessions``), or on a ChatGPT subscription with the ``openai-codex`` sign-in
   (``POST chatgpt.com/backend-api/codex/realtime/calls``), so the credential never reaches the client.
-  ``voice.gpt_live.auth`` picks between them (``speech.voice.live_auth``: the sign-in first by
-  default, the key when the plan refuses or its voice allowance is spent). With neither, a paid
-  Nous account runs the same API call through the Nous tool gateway (``openai-live`` route,
-  ``POST {gateway}/v1/live/sessions`` with the Nous access token), billed per second to the
-  user's Nous credits; the gateway's opaque session id comes back as ``release_id`` and
-  ``release_session`` ends that session on the gateway at hang-up, so billing stops exactly;
+  A Nous account with paid access runs the same API call through the Nous tool gateway
+  (``openai-live`` route, ``POST {gateway}/v1/live/sessions`` with the Nous access token, the same
+  ``session.*`` data-channel events), billed per second to the user's Nous credits; the gateway's
+  opaque session id comes back as ``release_id`` and ``release_session`` ends that session on the
+  gateway at hang-up, so billing stops exactly. ``voice.gpt_live.auth`` picks among them
+  (``speech.voice.live_auth``): by default the Nous account first when signed in (like the Nous
+  speech-to-text and text-to-speech defaults), then the ChatGPT sign-in, then the key when the
+  plan refuses or its voice allowance is spent;
 * the renderer turns each ``session.delegation.created`` into a normal ``prompt.submit`` on the
   active session (surface ``voice-live``) and streams the reply back as
   ``session.commentary.append`` — Hermes' answer is what the voice speaks.
@@ -97,9 +99,9 @@ SOURCE_CHATGPT = "ChatGPT subscription"
 SOURCE_NOUS = "Nous subscription"
 # The Nous tool gateway route for GPT-Live (``openai-live-gateway.<TOOL_GATEWAY_DOMAIN>``).
 NOUS_GATEWAY_VENDOR = "openai-live"
-NO_CREDENTIAL_REASON = ("Sign in with ChatGPT or add an OpenAI API key "
-                        "(hermes auth add openai-codex, OPENAI_API_KEY or voice.gpt_live.api_key), "
-                        "or choose GPT-Live with a paid Nous account")
+NO_CREDENTIAL_REASON = ("Sign in to a paid Nous account (hermes auth add nous), sign in with ChatGPT, "
+                        "or add an OpenAI API key (hermes auth add openai-codex, OPENAI_API_KEY or "
+                        "voice.gpt_live.api_key)")
 ACCESS = live_auth.EngineAccess(engine="GPT-Live", account="ChatGPT", vendor="OpenAI",
                                 config_key="voice.gpt_live.auth", sign_in="hermes auth add openai-codex",
                                 nous=True)
@@ -225,10 +227,7 @@ def live_instructions(live: Optional[dict[str, Any]] = None, voice: Optional[dic
 
 
 def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
-    """Non-secret readiness of the GPT-Live engine for this profile. Never returns a credential.
-
-    ``picked_by_auto`` is False when the call would run on Nous credits: ``voice_chat_mode: auto``
-    never starts billing them unasked (the user chooses ``gpt-live``)."""
+    """Non-secret readiness of the GPT-Live engine for this profile. Never returns a credential."""
     live = _live_section(voice)
     creds = _resolve_credentials(live, read_only=True)
     first = creds.candidates[0].kind if creds.candidates else None
@@ -236,7 +235,6 @@ def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
     return {
         **live_auth.access_status(ACCESS, creds.preference, creds.sign_in, creds.key, NO_CREDENTIAL_REASON,
                                   creds.nous.credential),
-        "picked_by_auto": first != live_auth.KIND_NOUS,
         # "refresh": an expired Nous login the next call refreshes; "ready": a verified one.
         "nous_login": ("refresh" if creds.nous.refresh else "ready") if creds.nous.credential else None,
         "model": CHATGPT_LIVE_MODEL if subscription else str(live.get("model") or DEFAULT_LIVE_MODEL),
@@ -335,22 +333,20 @@ def _open_and_track(cred: LiveCredential, sdp_offer: str, history: Optional[list
     return {**result, "release_id": release_id}
 
 
-def create_webrtc_session(sdp_offer: str, history: Optional[list] = None, *, chosen: bool) -> dict[str, Any]:
-    """Exchange the renderer's SDP offer for the Live session answer. ``chosen``: the user picked
-    GPT-Live (``voice_chat_mode: gpt-live``), not ``auto``; only then may the call run on Nous
-    credits, so ``auto`` never starts billing them, also when a ChatGPT plan refuses.
+def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dict[str, Any]:
+    """Exchange the renderer's SDP offer for the Live session answer.
 
     Returns the vendor response ``{"session": {"id": ...}, "transport": {"type": "webrtc",
     "sdp": ...}}`` (the ChatGPT call is reshaped to match), plus ``auth_fallback`` when the
-    ChatGPT plan refused or had spent its voice allowance and the call moved on, and
+    credential the call tried first refused it and the call moved on, and
     ``release_id`` for a session on Nous credits (``release_session`` at hang-up).
     Raises ``MissingLiveCredential`` for a missing credential and ``RuntimeError`` (with the
     vendor status/detail and the way out) for a rejected request.
     """
     creds = _resolve_credentials(_live_section())
-    candidates = [cred for cred in creds.candidates if chosen or cred.kind != live_auth.KIND_NOUS]
+    candidates = creds.candidates
     if not candidates:
-        if chosen and creds.nous.refusal:
+        if creds.nous.refusal and creds.preference in (live_auth.AUTH_AUTO, live_auth.AUTH_NOUS):
             raise RuntimeError(creds.nous.refusal)
         status = live_auth.access_status(ACCESS, creds.preference, creds.sign_in, creds.key, NO_CREDENTIAL_REASON,
                                          creds.nous.credential)

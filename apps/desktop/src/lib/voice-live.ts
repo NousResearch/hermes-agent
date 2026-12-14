@@ -92,18 +92,19 @@ export interface LiveEngineStatus {
   /** Which credentials the profile holds (never the credentials); `nous` from an engine with a
    *  Nous route (a paid Nous account can run it). */
   credentials?: { apiKey: boolean; nous?: boolean; subscription: boolean }
-  /** False when the next call would bill Nous credits: Auto never mounts it unasked. Absent: true. */
-  pickedByAuto?: boolean
   /** `refresh`: the Nous login has expired and the next call refreshes it (not verified yet). */
   nousLogin?: 'ready' | 'refresh'
 }
 
-/** A call that moved off the subscription onto the API key (`auth_fallback` on the session answer). */
+/** A call that moved off the credential Auto tried first (`auth_fallback` on the session answer):
+ *  the Nous credits or the subscription refused it, so it runs on the next one. */
 export interface LiveAuthFallback {
   reason: 'quota' | 'refused'
   detail: string
-  /** Where the call moved: the user's API key, or their Nous credits. */
-  to: 'api_key' | 'nous'
+  /** Which credential refused: the Nous credits or the subscription sign-in. */
+  from: 'nous' | 'subscription'
+  /** Where the call moved: the subscription sign-in or the user's API key. */
+  to: 'api_key' | 'subscription'
 }
 
 export function parseAuthFallback(raw: unknown): LiveAuthFallback | null {
@@ -115,8 +116,9 @@ export function parseAuthFallback(raw: unknown): LiveAuthFallback | null {
 
   return {
     detail: typeof record.detail === 'string' ? record.detail : '',
+    from: record.from === 'nous' ? 'nous' : 'subscription',
     reason: record.reason === 'quota' ? 'quota' : 'refused',
-    to: record.to === 'nous' ? 'nous' : 'api_key'
+    to: record.to === 'subscription' ? 'subscription' : 'api_key'
   }
 }
 
@@ -273,7 +275,6 @@ function parseEngineStatus(raw: unknown): LiveEngineStatus | undefined {
         subscription: held.subscription === true
       }
     }),
-    ...(record.picked_by_auto === false && { pickedByAuto: false }),
     ...((record.nous_login === 'ready' || record.nous_login === 'refresh') && { nousLogin: record.nous_login }),
     available: Boolean(record.available),
     model: typeof record.model === 'string' ? record.model : '',

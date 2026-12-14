@@ -546,7 +546,8 @@ def test_auto_moves_a_spent_or_refused_chatgpt_plan_to_the_api_key(openai_creds,
     assert result["transport"]["sdp"] == "answer"
     assert "protocol" not in result  # the API key's call speaks the Live API's own events
     assert result["auth_fallback"] == {"reason": reason, "status": chatgpt_status,
-                                       "detail": "Voice is unavailable until usage resets.", "to": "api_key"}
+                                       "detail": "Voice is unavailable until usage resets.", "from": "subscription",
+                                       "to": "api_key"}
 
 
 def test_a_spent_chatgpt_plan_pinned_to_the_subscription_points_at_the_api_key(openai_creds, monkeypatch):

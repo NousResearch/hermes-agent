@@ -102,19 +102,12 @@ export function selectedVoiceChatMode(
 }
 
 /** Where Auto goes when the engines in `refused` would not start: the next engine in Auto's order
- *  that has a credential, else chained; never one that would bill Nous credits unasked
- *  (`pickedByAuto: false`). Mirrors `speech/voice/live_engines.py::AUTO_ORDER`. */
+ *  that has a credential, else chained. Mirrors `speech/voice/live_engines.py::AUTO_ORDER`. */
 export function autoFallbackMode(
   status: null | VoiceLiveStatus,
   refused: readonly LiveEngineMode[]
 ): Exclude<VoiceChatMode, 'auto'> {
-  return (
-    LIVE_ENGINE_MODES.find(mode => {
-      const engine = status?.engines[mode]
-
-      return !refused.includes(mode) && engine?.available && engine.pickedByAuto !== false
-    }) ?? 'chained'
-  )
+  return LIVE_ENGINE_MODES.find(mode => !refused.includes(mode) && status?.engines[mode]?.available) ?? 'chained'
 }
 
 /** The live engine a conversation starts on now, or null for Voice Chat: the engine the backend

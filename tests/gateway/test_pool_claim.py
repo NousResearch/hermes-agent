@@ -17,7 +17,7 @@ from cron.scheduler_provider import InProcessCronScheduler
 from cron.scheduler_thread import SupervisedTickerThread
 from gateway import relay
 from gateway.config import GatewayConfig, Platform, PlatformConfig
-from gateway.pool_claim import apply_claim
+from gateway.pool_claim.apply import apply_claim
 from gateway.run_api import GatewayRuntimeAPI
 from gateway.run import GatewayRunner
 from gateway.webapp_listener import register_control_verbs
@@ -49,8 +49,8 @@ def client(monkeypatch):
     monkeypatch.setattr(runner, "_spawn_supervised", lambda *_: None)
     monkeypatch.setattr(runner, "_log_scale_to_zero_not_armed_reason", lambda: None)
     monkeypatch.setattr(runner, "_scale_to_zero_should_arm", lambda: False)
-    monkeypatch.setattr("gateway.pool_claim._connect_relay", AsyncMock())
-    monkeypatch.setattr("gateway.pool_claim._swap_cron_scheduler", AsyncMock())
+    monkeypatch.setattr("gateway.pool_claim.apply._connect_relay", AsyncMock())
+    monkeypatch.setattr("gateway.pool_claim.apply._swap_cron_scheduler", AsyncMock())
     return TestClient(GatewayRuntimeAPI(Response(status_code=401), runner, None), base_url=APP_URL)
 
 
@@ -68,18 +68,21 @@ def test_only_an_unclaimed_slots_own_secret_opens_the_route(client, monkeypatch)
 
 @pytest.mark.asyncio
 async def test_private_slot_probe_follows_the_running_listener(client, slot):
-    from gateway.control_socket import GatewayControlServer, identify_gateway, query_gateway_control
+    from gateway.control_socket import GatewayControlServer, query_gateway_control
 
     runner = client.app.runner
-    server = GatewayControlServer(slot, verb_handlers={"identify": lambda: runner.session_runtime_descriptor})
+    server = GatewayControlServer(slot)
     register_control_verbs(runner, slot, server)
     assert await server.start()
     try:
         async def status():
             return await asyncio.to_thread(query_gateway_control, slot, "webapp-status", params={"pool": True}, timeout=5)
 
-        identity = await asyncio.to_thread(identify_gateway, slot, timeout=5)
-        assert identity and identity["state"] == "ready"
+        for state, draining in [("starting", False), ("draining", False), ("ready", True)]:
+            runner.session_runtime_descriptor["state"], runner._draining = state, draining
+            assert await status() == {"state": "serving"}
+            assert client.post(ROUTE, headers=AUTH, json={}).status_code == 503
+        runner.session_runtime_descriptor["state"], runner._draining = "ready", False
         runner.webapp_status["state"] = "off"
         assert await status() == {"state": "off"}
         runner.webapp_status["state"] = "serving"
@@ -157,13 +160,20 @@ def test_a_claim_naming_a_locked_setting_is_refused_before_anything_is_written(
 
 
 @pytest.mark.asyncio
-async def test_a_failed_claim_stops_and_cannot_restart_or_be_reused(client, slot, monkeypatch):
+@pytest.mark.parametrize("body", [
+    {"env": {"HERMES_CONFIG_BACKEND": "missing_backend"}, "config": {"model": "test"}},
+    {"soul": "owner"},
+])
+async def test_a_failed_claim_stops_and_cannot_restart_or_be_reused(client, slot, monkeypatch, caplog, body):
     from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
     from gateway.run_bootstrap import start_gateway
 
     client.app.runner._shutdown_event = asyncio.Event()
-    monkeypatch.setattr("gateway.pool_claim._swap_cron_scheduler", AsyncMock(side_effect=TimeoutError))
-    assert client.post(ROUTE, headers=AUTH, json={"soul": "owner"}).status_code == 502
+    monkeypatch.setenv("HERMES_CONFIG_BACKEND", "file")
+    if "env" not in body:
+        monkeypatch.setattr("gateway.pool_claim.apply._swap_cron_scheduler", AsyncMock(side_effect=TimeoutError))
+    response = client.post(ROUTE, headers=AUTH, json=body)
+    assert response.status_code == 502 and "missing_backend" not in response.text + caplog.text
     assert client.app.runner._shutdown_event.is_set() and is_pool_unclaimed()
     assert client.post(ROUTE, headers=AUTH, json={}).status_code == 404
     with pytest.raises(SystemExit) as error:

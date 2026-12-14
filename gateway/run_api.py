@@ -513,6 +513,10 @@ async def _restart_wait_socket_ticket(runner, scope, receive) -> tuple[bool, Any
     return False, receive
 
 
+def runtime_ready(runner) -> bool:
+    return runner.session_runtime_descriptor['state'] == 'ready' and not runner._draining
+
+
 class GatewayRuntimeAPI:
     """Redeem private local tickets at the existing WS subprotocol boundary.
 
@@ -568,7 +572,7 @@ class GatewayRuntimeAPI:
         draining_socket = (descriptor['state'] in {'ready', 'draining'}
             and (self.runner._draining or descriptor['state'] == 'draining')
             and scope['type'] == 'websocket' and scope['path'] == '/api/ws')
-        if (descriptor['state'] != 'ready' or self.runner._draining) and not draining_socket:
+        if not runtime_ready(self.runner) and not draining_socket:
             admitted = _restart_wait_read(self.runner, scope)
             if not admitted:
                 admitted, receive = await _restart_wait_socket_ticket(self.runner, scope, receive)
@@ -582,7 +586,7 @@ class GatewayRuntimeAPI:
                 return
         if scope['type'] == 'http' and scope['path'] == '/api/pool/claim':
             # A slot has no user session yet. Authenticate only this exact path with its launch secret.
-            from gateway.pool_claim_http import claim_pool_instance
+            from gateway.pool_claim.http import claim_pool_instance
             response = await claim_pool_instance(self.runner, scope, receive)
             return await response(scope, receive, send)
         # Capture before Uvicorn's proxy middleware rewrites scope.client (native grants, both kinds).

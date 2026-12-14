@@ -7,9 +7,7 @@ from typing import Any
 
 
 async def _swap_cron_scheduler(runner: Any) -> None:
-    """A slot boots on the built-in ticker (an external scheduler needs a login). Hand its jobs to the
-    configured one now, whose fires are what wake a suspended agent. Housekeeping and shutdown read
-    the live scheduler and its thread off the runner, so they follow the swap."""
+    """The external scheduler needs a login, so slots boot on the built-in ticker."""
     from cron.scheduler_provider import effective_cron_scheduler
     from gateway.run import _await_thread_exit, _cron_tick_profile_homes
     from gateway.run_bootstrap import _start_cron_ticker

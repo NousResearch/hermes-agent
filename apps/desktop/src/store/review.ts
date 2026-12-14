@@ -7,28 +7,23 @@ import { desktopGit } from '@/lib/desktop-git'
 import { isExcludedPath } from '@/lib/excluded-paths'
 import { requestOneShot } from '@/lib/oneshot'
 import { Codecs, persistentAtom } from '@/lib/persisted'
-import {
-  anchorFor,
-  diffRevision,
-  reanchor,
-  type ReviewAnchor,
-  type ReviewSide,
-  revisionNewBlob,
-  selectionDiffRows
-} from '@/lib/review-comment-anchors'
+import { diffRevision } from '@/lib/review-comment-anchors'
 import { modeBound } from '@/store/interface-mode'
 
 import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
 import { $activeGatewayProfile } from './profile'
 import { stampSessionPrBranch } from './pull-requests'
+import { clearReviewComments, reconcileReviewComments, type ReviewCommentReader } from './review-comments'
+import { $reviewTurnBase } from './review-turn-base'
 import {
+  $reviewRevisions,
+  $reviewViewedKey,
   $reviewViewedMarks,
-  adoptReviewViewed,
-  pruneReviewViewed,
+  $reviewViewedRenames,
   reviewViewedScopeKey,
   setReviewViewed,
-  viewedMarksFor
+  syncReviewViewed
 } from './review-viewed'
 import { $busy, $currentCwd, $selectedStoredSessionId, $sessions, rememberedSessionProfile } from './session'
 import { $focusedStoredSessionId } from './session-focus'
@@ -93,48 +88,6 @@ export const $reviewScope = persistentAtom<HermesReviewScope>(SCOPE_KEY, 'uncomm
   encode: value => value
 })
 
-// HEAD sha per repo cwd, captured when the most recent turn started in that
-// repo — the baseRef for the 'lastTurn' scope. Keyed by cwd so a pinned tile
-// worktree or a background session gets its own baseline instead of inheriting
-// the foreground cwd's. Empty until a turn has been observed for a given cwd.
-//
-// Normalization contract: keys are written from `state.cwd.trim()` at capture
-// and read through `repoCwd()` (which trims too). Both sides ultimately carry
-// the same gateway-reported absolute path for a given repo, so they match
-// byte-for-byte; any other divergence (trailing slash, symlink, case) would
-// silently miss and degrade lastTurn to empty rather than mislead.
-//
-// Capture is best-effort and inherently racy: HEAD is resolved asynchronously
-// after `busy` flips, so a turn that commits immediately can beat the reply
-// and bake its own commits into the baseline (lastTurn then shows slightly
-// less than the turn changed). Accepted — the alternative is blocking turn
-// start on a git probe.
-export const $reviewTurnBase = atom<Record<string, string>>({})
-
-// Cap on tracked baselines. Bounded by repos-worked-in in practice, but a
-// long-lived session shouldn't hoard stale entries for abandoned worktrees:
-// beyond the cap, the least-recently-captured cwd is evicted.
-const MAX_TURN_BASES = 8
-
-function recordTurnBase(cwd: string, sha: string): void {
-  const prev = $reviewTurnBase.get()
-
-  if (prev[cwd] === sha) {
-    return
-  }
-
-  // Re-insert the cwd so object key order tracks recency (oldest first),
-  // then evict from the front beyond the cap.
-  const rest = Object.entries(prev).filter(([key]) => key !== cwd)
-
-  while (rest.length >= MAX_TURN_BASES) {
-    rest.shift()
-  }
-
-  rest.push([cwd, sha])
-  $reviewTurnBase.set(Object.fromEntries(rest))
-}
-
 export const $reviewFiles = atom<HermesReviewFile[]>([])
 export const $reviewLoading = atom(false)
 // False when the active session isn't in a local git repo (detached/fresh chat,
@@ -154,226 +107,8 @@ export const $reviewSelectedPath = persistentAtom<null | string>(SELECTED_KEY, n
 export const $reviewDiff = atom<null | string>(null)
 export const $reviewDiffLoading = atom(false)
 
-// Line comments on the selected file's diff. Anchored to a file + line
-// number (new-file side when the row survives, old-file side for removals)
-// plus the diff revision (git blob pair) and the surrounding rows it was
-// written against, with the row's text kept as a snippet. When the file's
-// diff is re-read (the agent edited it, a refresh, before sending) each note
-// is re-anchored to identical code or flagged `stale`; it is never moved onto
-// a line that now says something else. Pane-session state only: comments are
-// a review conversation sent to the agent, never posted anywhere.
-export interface ReviewComment {
-  /** Revision + context the note was written against; absent when the
-   *  file's diff was not loaded (such a note cannot be re-checked). */
-  anchor?: ReviewAnchor
-  body: string
-  /** Marked diff rows of a multi-line selection (shift-click). */
-  diffRows?: string[]
-  /** Last line of a multi-line selection, same side as `line`. */
-  endLine?: number
-  /** Kept back from the next send (stays in the list for a later one). */
-  held?: boolean
-  id: string
-  kind: 'add' | 'context' | 'remove'
-  line: number
-  path: string
-  side: ReviewSide
-  snippet: string
-  /** The code under the note changed after it was written. */
-  stale?: boolean
-}
-
-export const $reviewComments = atom<ReviewComment[]>([])
-
-let reviewCommentSeq = 0
-
-export function addReviewComment(comment: Omit<ReviewComment, 'id'>): void {
-  reviewCommentSeq += 1
-  $reviewComments.set([...$reviewComments.get(), { ...comment, id: `rc-${reviewCommentSeq}` }])
-  $reviewCommentDraft.set(null)
-}
-
-export function removeReviewComment(id: string): void {
-  $reviewComments.set($reviewComments.get().filter(comment => comment.id !== id))
-}
-
-/** Keep a note out of the next send, or put it back in. */
-export function toggleReviewCommentHeld(id: string): void {
-  $reviewComments.set(
-    $reviewComments.get().map(comment => (comment.id === id ? { ...comment, held: !comment.held } : comment))
-  )
-}
-
-/** The notes the next send carries: every one not held back. */
-export function reviewCommentBatch(): ReviewComment[] {
-  return $reviewComments.get().filter(comment => !comment.held)
-}
-
-/** After a hand-off, drop exactly the notes that went out. Held notes stay
- *  (with the open draft) for a later send. */
-export function removeSentReviewComments(ids: readonly string[]): void {
-  const sent = new Set(ids)
-  const rest = $reviewComments.get().filter(comment => !sent.has(comment.id))
-
-  if (rest.length === 0) {
-    clearReviewComments()
-
-    return
-  }
-
-  $reviewComments.set(rest)
-}
-
-/** Drop every pending comment AND the open draft: both are anchored to the
- *  checkout they were written against. */
-export function clearReviewComments(): void {
-  if ($reviewComments.get().length > 0) {
-    $reviewComments.set([])
-  }
-
-  $reviewCommentDraft.set(null)
-}
-
-const DIFF_MARKER: Record<ReviewComment['kind'], string> = { add: '+', context: ' ', remove: '-' }
-
-function commentLocation(comment: ReviewComment): string {
-  const range =
-    comment.endLine && comment.endLine !== comment.line ? `${comment.line}-${comment.endLine}` : comment.line
-  const what = comment.endLine && comment.endLine !== comment.line ? `${comment.side} lines` : `${comment.side} line`
-
-  return `${comment.path}:${range} (${what}${comment.stale ? ', outdated: this code changed after the comment was written' : ''})`
-}
-
-/** The prompt handed to the agent: every comment with its file/line anchor
- *  and the diff row(s) it was left on. Outdated notes say so, quoting the
- *  code they were written against. */
-export function formatReviewCommentsPrompt(comments: ReviewComment[]): string {
-  const lines = comments.map(comment => {
-    const diff = comment.diffRows?.length
-      ? comment.diffRows.map(row => `\n    ${row}`).join('')
-      : ` ${DIFF_MARKER[comment.kind]}${comment.snippet}`
-
-    return `- ${commentLocation(comment)}\n  diff:${diff}\n  comment: ${comment.body}`
-  })
-
-  return [
-    'Please address these review comments I left on the current diff:',
-    '',
-    ...lines,
-    '',
-    'Make the changes, then briefly summarize what you changed for each comment.'
-  ].join('\n')
-}
-
-// The line a comment is being composed on (set by clicking a diff row in
-// the review pane). Lives in the store so the diff panel and the comment
-// list under it share one draft.
-export type ReviewCommentDraft = Omit<ReviewComment, 'body' | 'id'>
-
-export const $reviewCommentDraft = atom<null | ReviewCommentDraft>(null)
-
-/** Open the draft on a diff row (or, with `endLine`, a run of rows on one
- *  side). The anchor is taken from the selected file's loaded diff. */
-export function startReviewComment(draft: ReviewCommentDraft): void {
-  const diff = $reviewSelectedPath.get() === draft.path ? $reviewDiff.get() : null
-  const endLine = draft.endLine ?? draft.line
-  const anchor = draft.anchor ?? (diff ? anchorFor(diff, draft.side, draft.line, endLine) : null)
-  const diffRows = diff && endLine > draft.line ? selectionDiffRows(diff, draft.side, draft.line, endLine) : undefined
-
-  $reviewCommentDraft.set({
-    ...draft,
-    ...(anchor ? { anchor } : {}),
-    ...(diffRows?.length ? { diffRows, endLine } : { diffRows: undefined, endLine: undefined })
-  })
-}
-
-export function cancelReviewCommentDraft(): void {
-  $reviewCommentDraft.set(null)
-}
-
-function reconcileComment<T extends ReviewCommentDraft>(comment: T, path: string, diff: string): T {
-  if (comment.path !== path || !comment.anchor) {
-    return comment
-  }
-
-  const next = reanchor(comment.anchor, diff)
-
-  // Keep the ORIGINAL anchor on a stale note: if the agent puts the code
-  // back, the note matches again.
-  if (!next) {
-    return comment.stale ? comment : { ...comment, stale: true }
-  }
-
-  if (next === comment.anchor && !comment.stale) {
-    return comment
-  }
-
-  return {
-    ...comment,
-    anchor: next,
-    endLine: comment.endLine == null ? undefined : next.endLine,
-    line: next.line,
-    stale: false
-  }
-}
-
-/** Re-check every note (and the open draft) on `path` against its current
- *  diff (`''` = the file no longer differs: every note on it is stale). */
-export function reconcileReviewComments(path: string, diff: string): void {
-  const comments = $reviewComments.get()
-  const next = comments.map(comment => reconcileComment(comment, path, diff))
-
-  if (next.some((comment, i) => comment !== comments[i])) {
-    $reviewComments.set(next)
-  }
-
-  const draft = $reviewCommentDraft.get()
-
-  if (draft) {
-    const reconciled = reconcileComment(draft, path, diff)
-
-    if (reconciled !== draft) {
-      $reviewCommentDraft.set(reconciled)
-    }
-  }
-}
-
-/** Re-read the diff of every file that carries a note and re-check the
- *  notes against it, so a send never quotes a line the agent has since
- *  rewritten without saying so. A file no longer in the list has no diff. */
-export async function verifyReviewComments(owns: () => boolean = () => true): Promise<void> {
-  const ctx = reviewCtx()
-
-  if (!ctx) {
-    return
-  }
-
-  const { scope, baseRef } = reviewReadParams()
-  const paths = [
-    ...new Set(
-      $reviewComments
-        .get()
-        .filter(comment => comment.anchor)
-        .map(comment => comment.path)
-    )
-  ]
-
-  await Promise.all(
-    paths.map(async path => {
-      const listed = $reviewFiles.get().find(file => file.path === path)
-
-      const diff = listed ? await ctx.review.diff(ctx.cwd, path, scope, baseRef, listed.staged).catch(() => null) : ''
-
-      if (diff !== null && repoCwd() === ctx.cwd && owns()) {
-        reconcileReviewComments(path, diff || '')
-      }
-    })
-  )
-}
-
-/** Which review a hand-off belongs to: the pane's chat, repo, checkout and
- *  diff scope. Anything else on screen when the re-check returns is another
- *  review's notes. */
+/** Which review a comment hand-off belongs to: the pane's chat, repo,
+ *  checkout and diff scope. */
 function reviewCommentOwner(): string {
   const cwd = repoCwd() ?? ''
   const branch = cwd ? (repoStatusForCwd(cwd).get()?.branch ?? '') : ''
@@ -381,50 +116,29 @@ function reviewCommentOwner(): string {
   return [$reviewScopeTarget.get(), cwd, branch, $reviewScope.get()].join('\0')
 }
 
-export interface ReviewCommentHandoff {
-  ids: string[]
-  prompt: string
-  target: string
-}
+/** How the comment store re-reads a noted file: from the pane's repo and
+ *  scope as they are now. A file no longer in the list has no diff (''). */
+export function reviewCommentReader(): ReviewCommentReader {
+  const ctx = reviewCtx()
+  const { scope, baseRef } = reviewReadParams()
 
-/** The checked notes, re-checked against their current diffs, as one prompt
- *  for the chat the pane belongs to. The owner and the checked note ids are
- *  taken at the click: null when the pane moved to another chat, repo,
- *  checkout or scope while the diffs were read, or when none of those notes
- *  is left, so a send never carries another review's notes or an empty
- *  wrapper. */
-export async function prepareReviewCommentHandoff(): Promise<null | ReviewCommentHandoff> {
-  const owner = reviewCommentOwner()
-  const target = $reviewScopeTarget.get()
-  const ids = new Set(reviewCommentBatch().map(comment => comment.id))
+  const read = async (path: string): Promise<null | string> => {
+    const listed = $reviewFiles.get().find(file => file.path === path)
 
-  if (ids.size === 0) {
-    return null
+    if (!ctx) {
+      return null
+    }
+
+    return listed ? ctx.review.diff(ctx.cwd, path, scope, baseRef, listed.staged).catch(() => null) : ''
   }
 
-  const owns = () => reviewCommentOwner() === owner
-
-  await verifyReviewComments(owns)
-
-  const batch = owns() ? $reviewComments.get().filter(comment => ids.has(comment.id)) : []
-
-  return batch.length > 0
-    ? { ids: batch.map(comment => comment.id), prompt: formatReviewCommentsPrompt(batch), target }
-    : null
+  return { owner: reviewCommentOwner, read, target: $reviewScopeTarget.get() }
 }
 
 // ── Viewed marks ────────────────────────────────────────────────────────────
-// Which changed files the reviewer has read, at which revision (see
-// review-viewed.ts). `$reviewRevisions` holds the current diff revision of
-// every file the pane has re-read for this list; a file counts as viewed only
-// while its mark equals that revision.
-
-export const $reviewRevisions = atom<Record<string, string>>({})
-// Scope key of the list the revisions/marks were last checked for.
-export const $reviewViewedKey = atom<null | string>(null)
-// Unmarked files whose content is identical to a marked file that left the
-// list (a rename/move): the mark is not carried over, the row says why.
-export const $reviewViewedRenames = atom<Record<string, string>>({})
+// Which changed files the reviewer has read, at which revision. Storage and
+// the revision sync live in review-viewed.ts; this side supplies the list,
+// the owning chat's keys and the diff reads.
 
 export const $reviewViewedPaths = computed(
   [$reviewViewedMarks, $reviewViewedKey, $reviewRevisions, $reviewFiles],
@@ -488,93 +202,23 @@ export function nextUnviewedReviewFile(): HermesReviewFile | null {
   return null
 }
 
-const NEW_FILE_STATUS = /^[AR?]/
-const REVISION_READS = 4
-
-// Re-read the revision of every marked file, drop the marks whose file
-// changed or left the list, and, when a dropped mark's content now sits
-// under a new path (a move shows as delete + add, or a rename), flag that
-// path instead of carrying the mark over. Reads are bounded to the marked
-// set, plus new files only when a mark was dropped.
-async function syncReviewViewed(
+function syncPaneViewed(
   files: HermesReviewFile[],
   ctx: { cwd: string; review: ReviewBridge },
   owns: () => boolean
 ): Promise<void> {
-  const { branchKey, key } = viewedKeysFor(ctx.cwd)
-
-  adoptReviewViewed(branchKey, key)
-  const marks = viewedMarksFor(key)
+  const keys = viewedKeysFor(ctx.cwd)
   const { scope, baseRef } = reviewReadParams()
 
-  // Revisions read for another repo/scope/profile say nothing about this list,
-  // except the diff on screen (its re-read follows): its toggle stays usable.
-  if ($reviewViewedKey.get() !== key) {
-    const selected = $reviewSelectedPath.get()
-    const diff = $reviewDiff.get()
-
-    $reviewRevisions.set(selected && diff ? { [selected]: diffRevision(diff) } : {})
-    $reviewViewedRenames.set({})
-    $reviewViewedKey.set(key)
-  }
-
-  const readRevisions = async (queue: HermesReviewFile[]) => {
-    const read: Record<string, string> = {}
-
-    const worker = async () => {
-      for (let file = queue.shift(); file; file = queue.shift()) {
-        const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged).catch(() => null)
-
-        if (diff !== null) {
-          read[file.path] = diffRevision(diff)
-        }
-      }
-    }
-
-    await Promise.all(Array.from({ length: REVISION_READS }, worker))
-
-    return read
-  }
-
-  const marked = await readRevisions(files.filter(file => file.path in marks))
-  const listed = new Set(files.map(file => file.path))
-
-  const dropped = Object.entries(marks).filter(
-    ([path, revision]) => !listed.has(path) || (path in marked && marked[path] !== revision)
-  )
-
-  const blobs = new Map(dropped.map(([path, revision]) => [revisionNewBlob(revision), path]))
-  blobs.delete(null)
-
-  // Branch and last-turn lists report every path as `M`, so any unmarked path
-  // there may be the new side of a move.
-  const mayBeNew = (file: HermesReviewFile) => scope !== 'uncommitted' || NEW_FILE_STATUS.test(file.status)
-
-  const added =
-    blobs.size > 0 ? await readRevisions(files.filter(file => !(file.path in marks) && mayBeNew(file))) : {}
-
-  // The pane moved to another chat, agent, branch or PR while reading.
-  if (!owns() || viewedKeysFor(ctx.cwd).key !== key) {
-    return
-  }
-
-  $reviewRevisions.set({ ...$reviewRevisions.get(), ...marked, ...added })
-
-  // A flag stays while its path is still listed and unmarked.
-  const renames = Object.fromEntries(
-    Object.entries($reviewViewedRenames.get()).filter(([path]) => listed.has(path) && !(path in marks))
-  )
-
-  for (const [path, revision] of Object.entries(added)) {
-    const from = blobs.get(revisionNewBlob(revision))
-
-    if (from) {
-      renames[path] = from
-    }
-  }
-
-  $reviewViewedRenames.set(renames)
-  pruneReviewViewed(key, Object.fromEntries(dropped.map(([path]) => [path, marked[path] ?? ''])))
+  return syncReviewViewed({
+    files,
+    keys,
+    onScreen: { diff: $reviewDiff.get(), path: $reviewSelectedPath.get() },
+    // The pane moved to another chat, agent, branch or PR while reading.
+    owns: () => owns() && viewedKeysFor(ctx.cwd).key === keys.key,
+    read: file => ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged).catch(() => null),
+    scope
+  })
 }
 
 // Ship state: gh availability + this branch's PR, and a busy flag for the
@@ -698,7 +342,7 @@ export async function refreshReview(): Promise<boolean> {
     const files = result.files.filter(file => !isExcludedPath(file.path))
 
     $reviewFiles.set(files)
-    void syncReviewViewed(files, ctx, ownsList)
+    void syncPaneViewed(files, ctx, ownsList)
 
     // Drop the selection if the file is gone (staged away, reverted) so the diff
     // pane doesn't strand on a ghost; otherwise lazily fetch its diff so a
@@ -836,7 +480,7 @@ export async function refreshShipInfo(): Promise<void> {
 
       // The PR is now known: viewed marks move to (and are read from) its key.
       if ($reviewOpen.get() && $reviewViewedKey.get() !== viewedKeysFor(ctx.cwd).key) {
-        void syncReviewViewed($reviewFiles.get(), ctx, () => repoCwd() === ctx.cwd)
+        void syncPaneViewed($reviewFiles.get(), ctx, () => repoCwd() === ctx.cwd)
       }
     }
   } catch {
@@ -1284,41 +928,6 @@ $busy.subscribe(busy => {
   }
 
   prevBusy = busy
-})
-
-// Last-turn baseline capture: HEAD per repo cwd at the moment a turn started in
-// that repo. Driven off $sessionStates (every session — tiles and background
-// sessions included) rather than $busy, which only mirrors the foreground: a
-// pinned tile worktree or a background turn would otherwise inherit the wrong
-// (or no) baseline. Best-effort — a non-repo / remote backend resolves null and
-// lastTurn simply shows empty for that cwd.
-let prevBusyByRuntime: Record<string, boolean> = Object.fromEntries(
-  Object.entries($sessionStates.get()).map(([runtimeId, state]) => [runtimeId, state.busy])
-)
-
-$sessionStates.subscribe(states => {
-  const nextBusy: Record<string, boolean> = {}
-
-  for (const [runtimeId, state] of Object.entries(states)) {
-    nextBusy[runtimeId] = state.busy
-    const wasBusy = prevBusyByRuntime[runtimeId] ?? false
-
-    if (state.busy && !wasBusy) {
-      const cwd = state.cwd?.trim()
-
-      if (cwd) {
-        void desktopGit()
-          ?.review?.revParse(cwd, 'HEAD')
-          .then(sha => {
-            if (sha) {
-              recordTurnBase(cwd, sha)
-            }
-          })
-      }
-    }
-  }
-
-  prevBusyByRuntime = nextBusy
 })
 
 // The pane's repo moved under it. For the classic (unscoped) pane that's the

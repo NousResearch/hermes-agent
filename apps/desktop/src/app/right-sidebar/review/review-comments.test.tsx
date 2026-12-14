@@ -5,15 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { requestComposerInsertAcked, requestComposerSubmit } from '@/app/chat/composer/focus'
 import type { HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
-import {
-  $reviewCommentDraft,
-  $reviewComments,
-  $reviewFiles,
-  $reviewScopeCwd,
-  $reviewScopeTarget,
-  openReview,
-  type ReviewComment
-} from '@/store/review'
+import { $reviewFiles, $reviewScopeCwd, $reviewScopeTarget, openReview } from '@/store/review'
+import { $reviewCommentDraft, $reviewComments, type ReviewComment } from '@/store/review-comments'
 import { $currentCwd } from '@/store/session'
 
 import { ReviewComments } from './review-comments'

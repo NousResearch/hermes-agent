@@ -7,13 +7,12 @@ import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import {
   $reviewFiles,
-  $reviewRevisions,
   $reviewViewedPaths,
-  $reviewViewedRenames,
   nextUnviewedReviewFile,
   selectReviewFile,
   toggleReviewViewed
 } from '@/store/review'
+import { $reviewRevisions, $reviewViewedRenames } from '@/store/review-viewed'
 
 const ACTION_BTN = 'size-5 rounded-md text-(--ui-text-tertiary) hover:text-foreground'
 

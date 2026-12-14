@@ -12,7 +12,6 @@ import {
   $reviewScopeTarget,
   $reviewSelectedPath,
   $reviewViewedPaths,
-  $reviewViewedRenames,
   closeReview,
   nextUnviewedReviewFile,
   openReview,
@@ -21,7 +20,12 @@ import {
   selectReviewFile,
   toggleReviewViewed
 } from './review'
-import { $reviewViewedMarks, dropReviewViewedForProfile, migrateReviewViewedForProfile } from './review-viewed'
+import {
+  $reviewViewedMarks,
+  $reviewViewedRenames,
+  dropReviewViewedForProfile,
+  migrateReviewViewedForProfile
+} from './review-viewed'
 import { $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 
 vi.mock('@/lib/oneshot', () => ({ requestOneShot: vi.fn() }))

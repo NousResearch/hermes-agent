@@ -14,6 +14,7 @@ import { isSubmitEnter } from '@/lib/ime'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
+import { $reviewDiff, reviewCommentReader } from '@/store/review'
 import {
   $reviewCommentDraft,
   $reviewComments,
@@ -26,7 +27,7 @@ import {
   type ReviewComment,
   startReviewComment,
   toggleReviewCommentHeld
-} from '@/store/review'
+} from '@/store/review-comments'
 
 const ICON = '0.85rem'
 
@@ -54,6 +55,7 @@ function lineKeys(side: string, line: number, endLine: number | undefined): stri
 export function useReviewCommentLines(selectedPath: null | string): InteractiveDiffLines | undefined {
   const comments = useStore($reviewComments)
   const draft = useStore($reviewCommentDraft)
+  const diff = useStore($reviewDiff)
 
   return useMemo(() => {
     if (!selectedPath) {
@@ -82,16 +84,16 @@ export function useReviewCommentLines(selectedPath: null | string): InteractiveD
         const start = Math.min(draft.line, no)
         const end = Math.max(draft.endLine ?? draft.line, no)
 
-        startReviewComment({ ...draft, anchor: undefined, endLine: end, line: start })
+        startReviewComment({ ...draft, anchor: undefined, endLine: end, line: start }, diff)
 
         return
       }
 
-      startReviewComment({ kind: line.kind, line: no, path: selectedPath, side, snippet: line.text })
+      startReviewComment({ kind: line.kind, line: no, path: selectedPath, side, snippet: line.text }, diff)
     }
 
     return { commented, onLineClick, selectedKeys }
-  }, [comments, draft, selectedPath])
+  }, [comments, diff, draft, selectedPath])
 }
 
 /** Line comments under the selected file's diff: the draft editor for the
@@ -135,7 +137,7 @@ export function ReviewComments() {
   // click go, to the chat the pane belonged to then; the held ones stay for
   // a later send. If the pane moved to another chat meanwhile, nothing goes.
   const sendToAgent = async () => {
-    const handoff = await prepareReviewCommentHandoff()
+    const handoff = await prepareReviewCommentHandoff(reviewCommentReader())
 
     if (!handoff) {
       return
@@ -153,7 +155,7 @@ export function ReviewComments() {
   // Same prompt, dropped into the owning chat's draft instead of sent, so the
   // user can add context before the agent sees it.
   const editInComposer = async () => {
-    const handoff = await prepareReviewCommentHandoff()
+    const handoff = await prepareReviewCommentHandoff(reviewCommentReader())
 
     if (!handoff) {
       return

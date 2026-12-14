@@ -5,21 +5,24 @@ import type { HermesReviewFile } from '@/global'
 import { anchorFor, reanchor } from '@/lib/review-comment-anchors'
 
 import {
-  $reviewCommentDraft,
-  $reviewComments,
   $reviewDiff,
   $reviewFiles,
   $reviewOpen,
   $reviewScope,
   $reviewScopeCwd,
   $reviewSelectedPath,
+  refreshReview,
+  reviewCommentReader,
+  selectReviewFile
+} from './review'
+import {
+  $reviewCommentDraft,
+  $reviewComments,
   addReviewComment,
   formatReviewCommentsPrompt,
-  refreshReview,
-  selectReviewFile,
   startReviewComment,
   verifyReviewComments
-} from './review'
+} from './review-comments'
 import { $currentCwd } from './session'
 
 vi.mock('@/lib/oneshot', () => ({ requestOneShot: vi.fn() }))
@@ -105,7 +108,7 @@ afterEach(() => {
 
 async function commentOn(path: string, side: 'new' | 'old', line: number, snippet: string, body: string) {
   await selectReviewFile(file(path))
-  startReviewComment({ kind: side === 'old' ? 'remove' : 'context', line, path, side, snippet })
+  startReviewComment({ kind: side === 'old' ? 'remove' : 'context', line, path, side, snippet }, $reviewDiff.get())
   addReviewComment({ ...$reviewCommentDraft.get()!, body })
 }
 
@@ -153,11 +156,11 @@ describe('review comments are bound to the diff revision they were written on', 
 
     // notes.md is rewritten while math.ts is the open file.
     diffs['notes.md'] = NOTES_V1.replace('bbbbbbb', 'ccccccc').replace(' keep me', '-keep me\n+kept')
-    await verifyReviewComments()
+    await verifyReviewComments(reviewCommentReader())
     expect($reviewComments.get()[0].stale).toBe(true)
 
     diffs['notes.md'] = NOTES_V1
-    await verifyReviewComments()
+    await verifyReviewComments(reviewCommentReader())
     expect($reviewComments.get()[0].stale).toBe(false)
   })
 
@@ -197,14 +200,10 @@ describe('review comments are bound to the diff revision they were written on', 
     stubDiffs({ 'math.ts': MATH_V1, 'notes.md': NOTES_V1 })
     await selectReviewFile(file('math.ts'))
 
-    startReviewComment({
-      endLine: 3,
-      kind: 'context',
-      line: 2,
-      path: 'math.ts',
-      side: 'new',
-      snippet: '  return a + b'
-    })
+    startReviewComment(
+      { endLine: 3, kind: 'context', line: 2, path: 'math.ts', side: 'new', snippet: '  return a + b' },
+      $reviewDiff.get()
+    )
     addReviewComment({ ...$reviewCommentDraft.get()!, body: 'inline this' })
 
     const prompt = formatReviewCommentsPrompt($reviewComments.get())

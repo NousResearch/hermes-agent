@@ -1,4 +1,8 @@
+import { atom } from 'nanostores'
+
+import type { HermesReviewFile, HermesReviewScope } from '@/global'
 import { Codecs, persistentAtom } from '@/lib/persisted'
+import { diffRevision, revisionNewBlob } from '@/lib/review-comment-anchors'
 
 // "Viewed" marks for the local review pane, bound to the exact revision the
 // reviewer read. A mark is the file's diff revision (git blob pair, see
@@ -130,4 +134,110 @@ export function migrateReviewViewedForProfile(from: string, to: string): void {
       )
     )
   )
+}
+
+// ── Pane sync ────────────────────────────────────────────────────────────────
+// `$reviewRevisions` holds the current diff revision of every file the pane
+// has re-read for this list; a file counts as viewed only while its mark
+// equals that revision.
+
+export const $reviewRevisions = atom<Record<string, string>>({})
+// Scope key of the list the revisions/marks were last checked for.
+export const $reviewViewedKey = atom<null | string>(null)
+// Unmarked files whose content is identical to a marked file that left the
+// list (a rename/move): the mark is not carried over, the row says why.
+export const $reviewViewedRenames = atom<Record<string, string>>({})
+
+/** What the review store hands a viewed-mark sync: the listed files, the
+ *  marks' keys for the review's owner, the diff on screen, and how to read a
+ *  file's diff. `owns` turns false once the list or the owner's key moved. */
+export interface ReviewViewedSync {
+  files: HermesReviewFile[]
+  keys: { branchKey: string; key: string }
+  onScreen: { diff: null | string; path: null | string }
+  owns: () => boolean
+  read: (file: HermesReviewFile) => Promise<null | string>
+  scope: HermesReviewScope
+}
+
+const NEW_FILE_STATUS = /^[AR?]/
+const REVISION_READS = 4
+
+// Re-read the revision of every marked file, drop the marks whose file
+// changed or left the list, and, when a dropped mark's content now sits
+// under a new path (a move shows as delete + add, or a rename), flag that
+// path instead of carrying the mark over. Reads are bounded to the marked
+// set, plus new files only when a mark was dropped.
+export async function syncReviewViewed({ files, keys, onScreen, owns, read, scope }: ReviewViewedSync): Promise<void> {
+  const { branchKey, key } = keys
+
+  adoptReviewViewed(branchKey, key)
+  const marks = viewedMarksFor(key)
+
+  // Revisions read for another repo/scope/profile say nothing about this list,
+  // except the diff on screen (its re-read follows): its toggle stays usable.
+  if ($reviewViewedKey.get() !== key) {
+    const { diff, path: selected } = onScreen
+
+    $reviewRevisions.set(selected && diff ? { [selected]: diffRevision(diff) } : {})
+    $reviewViewedRenames.set({})
+    $reviewViewedKey.set(key)
+  }
+
+  const readRevisions = async (queue: HermesReviewFile[]) => {
+    const revisions: Record<string, string> = {}
+
+    const worker = async () => {
+      for (let file = queue.shift(); file; file = queue.shift()) {
+        const diff = await read(file)
+
+        if (diff !== null) {
+          revisions[file.path] = diffRevision(diff)
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: REVISION_READS }, worker))
+
+    return revisions
+  }
+
+  const marked = await readRevisions(files.filter(file => file.path in marks))
+  const listed = new Set(files.map(file => file.path))
+
+  const dropped = Object.entries(marks).filter(
+    ([path, revision]) => !listed.has(path) || (path in marked && marked[path] !== revision)
+  )
+
+  const blobs = new Map(dropped.map(([path, revision]) => [revisionNewBlob(revision), path]))
+  blobs.delete(null)
+
+  // Branch and last-turn lists report every path as `M`, so any unmarked path
+  // there may be the new side of a move.
+  const mayBeNew = (file: HermesReviewFile) => scope !== 'uncommitted' || NEW_FILE_STATUS.test(file.status)
+
+  const added =
+    blobs.size > 0 ? await readRevisions(files.filter(file => !(file.path in marks) && mayBeNew(file))) : {}
+
+  if (!owns()) {
+    return
+  }
+
+  $reviewRevisions.set({ ...$reviewRevisions.get(), ...marked, ...added })
+
+  // A flag stays while its path is still listed and unmarked.
+  const renames = Object.fromEntries(
+    Object.entries($reviewViewedRenames.get()).filter(([path]) => listed.has(path) && !(path in marks))
+  )
+
+  for (const [path, revision] of Object.entries(added)) {
+    const from = blobs.get(revisionNewBlob(revision))
+
+    if (from) {
+      renames[path] = from
+    }
+  }
+
+  $reviewViewedRenames.set(renames)
+  pruneReviewViewed(key, Object.fromEntries(dropped.map(([path]) => [path, marked[path] ?? ''])))
 }

@@ -7,8 +7,6 @@ import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/s
 import type { HermesReviewFile, HermesReviewShipInfo } from '@/global'
 
 import {
-  $reviewCommentDraft,
-  $reviewComments,
   $reviewCommitDefault,
   $reviewCommitMsgBusy,
   $reviewDiff,
@@ -25,31 +23,35 @@ import {
   $reviewSelectedPath,
   $reviewShipBusy,
   $reviewShipInfo,
-  $reviewTurnBase,
-  addReviewComment,
-  clearReviewComments,
   clearReviewSelection,
   closeReview,
   commitChanges,
   confirmRevert,
   createOrOpenPr,
-  formatReviewCommentsPrompt,
   generateCommitMessage,
   openReview,
   openReviewForPath,
   refreshReview,
   refreshShipInfo,
-  removeReviewComment,
   requestRevert,
   revealReview,
   revertReviewFile,
   selectReviewFile,
   stageReviewFile,
-  startReviewComment,
   toggleFocusedReview,
   toggleReview,
   unstageReviewFile
 } from './review'
+import {
+  $reviewCommentDraft,
+  $reviewComments,
+  addReviewComment,
+  clearReviewComments,
+  formatReviewCommentsPrompt,
+  removeReviewComment,
+  startReviewComment
+} from './review-comments'
+import { $reviewTurnBase } from './review-turn-base'
 import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $sessionStates } from './session-states'
 
@@ -797,7 +799,7 @@ describe('review line comments', () => {
   })
 
   it('adds, removes and clears comments, and adding clears the draft', () => {
-    startReviewComment({ kind: 'add', line: 3, path: 'a.ts', side: 'new', snippet: 'const x = 1' })
+    startReviewComment({ kind: 'add', line: 3, path: 'a.ts', side: 'new', snippet: 'const x = 1' }, null)
     expect($reviewCommentDraft.get()).not.toBeNull()
 
     addReviewComment({ body: 'rename this', kind: 'add', line: 3, path: 'a.ts', side: 'new', snippet: 'const x = 1' })
@@ -818,7 +820,7 @@ describe('review line comments', () => {
     addReviewComment({ body: 'keep', kind: 'add', line: 1, path: 'a.ts', side: 'new', snippet: 'x' })
     revealReview('/repo-a', 'tile:a')
     expect($reviewComments.get()).toHaveLength(1)
-    startReviewComment({ kind: 'add', line: 2, path: 'a.ts', side: 'new', snippet: 'y' })
+    startReviewComment({ kind: 'add', line: 2, path: 'a.ts', side: 'new', snippet: 'y' }, null)
     revealReview('/repo-b', 'tile:b')
     expect($reviewComments.get()).toEqual([])
     expect($reviewCommentDraft.get()).toBeNull()

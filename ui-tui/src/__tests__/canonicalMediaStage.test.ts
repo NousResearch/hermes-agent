@@ -38,3 +38,27 @@ it('a staged media chip rides prompt.submit attachments; a queued (mime-less) on
   ])
   expect(imageAttachments('chip deleted', tokens)).toEqual([])
 })
+
+it("a remote owner's stream verdict wins: an audio-only .mp4 is staged as audio, not video", async () => {
+  const dir = await mkdtemp(join(process.env.TMPDIR ?? '.', 'media-stage-'))
+  const clip = join(dir, 'voice.mp4')
+  const saved = { cwd: process.env.HERMES_CWD, url: process.env.HERMES_TUI_GATEWAY_URL }
+
+  await writeFile(clip, 'audio-only mp4 bytes')
+  process.env.HERMES_TUI_GATEWAY_URL = 'ws://owner.invalid'
+  process.env.HERMES_CWD = dir
+
+  const gw = { request: async () => ({ attached: true, kind: 'audio', path: '/owner/media/voice.mp4' }) }
+
+  try {
+    const staged = await stageMediaPath(clip, gw as never, { sid: 's', profileHome: dir } as never)
+
+    expect(staged).toMatchObject({ kind: 'audio', mime: 'audio/mp4', path: '/owner/media/voice.mp4' })
+  } finally {
+    for (const [key, value] of [['HERMES_CWD', saved.cwd], ['HERMES_TUI_GATEWAY_URL', saved.url]] as const) {
+      value === undefined ? delete process.env[key] : (process.env[key] = value)
+    }
+
+    await rm(dir, { recursive: true, force: true })
+  }
+})

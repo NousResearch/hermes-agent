@@ -603,8 +603,7 @@ _FILING_STOPWORDS = frozenset({
 
 def _filing_words(text: str) -> set[str]:
     words = (unicodedata.normalize("NFKC", w).casefold() for w in _WORD_RE.findall(text or ""))
-    return {w[:-1] if len(w) > 4 and w.endswith("s") else w
-            for w in words if len(w) >= 3 and w not in _FILING_STOPWORDS}
+    return {w for w in words if len(w) >= 3 and w not in _FILING_STOPWORDS}
 
 
 def filing_suggestions(

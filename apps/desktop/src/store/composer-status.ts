@@ -345,12 +345,14 @@ const goalToItem = (goal: { detail?: string; status: GoalStatus; title: string }
 // levels: an unchanged session keeps its previous array (and item objects),
 // and a fully-unchanged map keeps its previous reference so `computed` skips
 // the notify entirely ("preserve reference identity on no-ops").
+// `output` is intentionally omitted: StatusItemRow never displays it, so
+// log-byte churn in `process.list` must not invalidate `$statusItemsBySession`
+// or `$durableStatusItemsByStoredSession` every 5s.
 export const sameStatusItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
   a.id === b.id &&
   a.type === b.type &&
   a.state === b.state &&
   a.title === b.title &&
-  a.output === b.output &&
   a.exitCode === b.exitCode &&
   a.currentTool === b.currentTool &&
   a.goalStatus === b.goalStatus &&

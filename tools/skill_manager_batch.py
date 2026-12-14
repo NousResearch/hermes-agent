@@ -145,10 +145,12 @@ def _snapshot_skills(names, snap_root, find_skill, create_targets):
     An EMPTY pre-existing dir there has no SKILL.md to snapshot, yet create adopts it (see
     ``_create_skill``): record that it pre-dated the batch so rollback never rmtree()s it."""
     snapshots = {}  # skill name -> (pre_dir | None, snapshot_dir | None, dir_pre_existed, external | None)
-    for nm in dict.fromkeys(names):  # ordered unique
+    for index, nm in enumerate(dict.fromkeys(names)):  # ordered unique
         pre = find_skill(nm)
         pre_dir = Path(pre["path"]) if pre else None
-        snap = snap_root / nm if pre_dir is not None and pre_dir.is_dir() else None
+        # Index, not the locator: "sample-topic/leaf" would create the parent dir that a later
+        # "sample-topic" snapshot then collides with, rejecting a valid batch.
+        snap = snap_root / str(index) if pre_dir is not None and pre_dir.is_dir() else None
         external = None
         if snap is not None and pre_dir is not None:
             try:

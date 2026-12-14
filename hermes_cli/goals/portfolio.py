@@ -4,7 +4,9 @@ A ``/goal`` is a session loop: setting one starts turns. A tracked goal is a rec
 keeps (title, intent, stable id, status, rank, milestones) with no model, no job and no turn
 behind it. It may LINK chats whose ``/goal`` loops serve it; linking reads those loops, it never
 starts, resumes or pauses them. Ideas are tentative records with an origin and evidence (from the
-user or an installed adapter); only an explicit ``promote`` turns one into a goal.
+user or an installed adapter); only an explicit ``promote`` turns one into a goal. An adapter passes
+the id of the thing it observed as ``source_id``: proposing the same source again returns the record
+already kept for it (idea, promoted goal or dismissed idea) instead of a second one.
 
 Storage is ``<HERMES_HOME>/goals/portfolio.db`` (SQLite, one write transaction per mutation), so
 every chat, terminal and process of the profile sees the same list. Writes that act on a view the
@@ -40,6 +42,7 @@ CREATE TABLE IF NOT EXISTS goals (
     revision INTEGER NOT NULL DEFAULT 1,
     origin TEXT NOT NULL DEFAULT 'user',
     evidence TEXT NOT NULL DEFAULT '',
+    source_id TEXT,
     status_before_retire TEXT,
     retired_reason TEXT,
     retired_at REAL,
@@ -53,6 +56,7 @@ CREATE TABLE IF NOT EXISTS goal_links (
     linked_at REAL NOT NULL,
     PRIMARY KEY (goal_id, session_id)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS goals_source_id ON goals (source_id) WHERE source_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS goal_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     goal_id TEXT NOT NULL,
@@ -87,6 +91,7 @@ class TrackedGoal:
     revision: int
     origin: str
     evidence: str
+    source_id: Optional[str]
     retired_reason: Optional[str]
     retired_at: Optional[float]
     promoted_at: Optional[float]
@@ -128,9 +133,12 @@ def _db(write: bool) -> Iterator[sqlite3.Connection]:
 
 
 def _row(conn: sqlite3.Connection, goal_id: str) -> TrackedGoal:
-    rows = conn.execute(f"SELECT {_COLUMNS} FROM goals WHERE id = ? OR id LIKE ?",
-                        (goal_id, f"{goal_id}%")).fetchall()
-    exact = [r for r in rows if r["id"] == goal_id]
+    key = str(goal_id or "").strip()
+    if not key:
+        raise PortfolioError("A goal or idea id is required.")
+    # A literal prefix: ``%`` or ``_`` in the argument match only themselves, never other ids.
+    rows = conn.execute(f"SELECT {_COLUMNS} FROM goals WHERE substr(id, 1, ?) = ?", (len(key), key)).fetchall()
+    exact = [r for r in rows if r["id"] == key]
     if exact or len(rows) == 1:
         return TrackedGoal(**dict((exact or rows)[0]))
     if not rows:
@@ -179,15 +187,16 @@ def _check_parent(conn: sqlite3.Connection, goal_id: Optional[str], parent_id: O
 
 
 def _insert(conn: sqlite3.Connection, *, kind: str, title: str, intent: str, parent_id: Optional[str],
-            origin: str, evidence: str) -> TrackedGoal:
+            origin: str, evidence: str, source_id: Optional[str] = None) -> TrackedGoal:
     goal_id = f"g-{secrets.token_hex(4)}"  # same id before and after promotion
     parent = _check_parent(conn, None, parent_id)
     rank = len(_siblings(conn, parent, kind))
     now = time.time()
     conn.execute(
-        "INSERT INTO goals (id, kind, title, intent, status, parent_id, rank, origin, evidence, created_at, updated_at)"
-        " VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)",
-        (goal_id, kind, _clean_title(title), str(intent or "").strip(), parent, rank, origin, evidence.strip(), now, now))
+        "INSERT INTO goals (id, kind, title, intent, status, parent_id, rank, origin, evidence, source_id,"
+        " created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)",
+        (goal_id, kind, _clean_title(title), str(intent or "").strip(), parent, rank, origin, evidence.strip(),
+         source_id, now, now))
     _event(conn, goal_id, "created", origin)
     return _row(conn, goal_id)
 
@@ -198,13 +207,21 @@ def track(title: str, *, intent: str = "", parent_id: Optional[str] = None) -> T
         return _insert(conn, kind="goal", title=title, intent=intent, parent_id=parent_id, origin="user", evidence="")
 
 
-def propose(title: str, *, origin: str, evidence: str = "", intent: str = "") -> TrackedGoal:
-    """Record a tentative idea with where it came from; it stays an idea until promoted."""
-    source = str(origin or "").strip()
-    if not source:
+def propose(title: str, *, origin: str, evidence: str = "", intent: str = "",
+            source_id: Optional[str] = None) -> tuple[TrackedGoal, bool]:
+    """Record a tentative idea with where it came from; it stays an idea until promoted. Returns the
+    record and whether it is new: a ``source_id`` already kept (as an idea, a promoted goal or a
+    dismissed idea) returns that record unchanged with ``False``."""
+    who = str(origin or "").strip()
+    if not who:
         raise PortfolioError("An idea needs an origin (who or what suggested it).")
+    source = str(source_id or "").strip() or None
     with _db(write=True) as conn:
-        return _insert(conn, kind="idea", title=title, intent=intent, parent_id=None, origin=source, evidence=evidence)
+        kept = conn.execute("SELECT id FROM goals WHERE source_id = ?", (source,)).fetchone() if source else None
+        if kept:
+            return _row(conn, kept["id"]), False
+        return _insert(conn, kind="idea", title=title, intent=intent, parent_id=None, origin=who,
+                       evidence=evidence, source_id=source), True
 
 
 def promote(goal_id: str) -> tuple[TrackedGoal, bool]:

@@ -821,6 +821,17 @@ def migrate_goal_to_session(old_session_id: str, new_session_id: str, *, reason:
         return False
 
 
+def current_session_id(session_id: str) -> str:
+    """The chat a session id (or unique prefix of one) names today: its full id followed to the
+    live compression tip, where :func:`migrate_goal_to_session` moved its /goal. The input when
+    the store is unavailable or knows no such session."""
+    store = _get_session_db()
+    if store is None or not session_id:
+        return session_id
+    full = store.sessions.resolve_id(session_id)
+    return store.lineage.tip(full) if full else session_id
+
+
 # ── Judge ─────────────────────────────────────────────────────────────
 
 def _truncate(text: str, limit: int) -> str:

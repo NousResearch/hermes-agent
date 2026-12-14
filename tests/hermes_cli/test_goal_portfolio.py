@@ -45,7 +45,7 @@ def test_tracking_and_retiring_never_touch_linked_loops(portfolio):
 
 
 def test_ideas_stay_tentative_until_one_promotion(portfolio):
-    idea = portfolio.propose("Trip to Lisbon", origin="radar", evidence="flight-search emails")
+    idea, _ = portfolio.propose("Trip to Lisbon", origin="radar", evidence="flight-search emails")
 
     assert portfolio.list_records(kind="goal") == []
     assert [i.id for i in portfolio.list_records(kind="idea")] == [idea.id]
@@ -58,6 +58,86 @@ def test_ideas_stay_tentative_until_one_promotion(portfolio):
     assert [g.id for g in goals] == [idea.id] and first.id == second.id
     assert (goals[0].origin, goals[0].evidence) == ("radar", "flight-search emails")
     assert portfolio.list_records(kind="idea") == []
+
+
+def test_adapter_source_is_kept_once_and_ids_match_only_literal_prefixes(portfolio):
+    import importlib
+
+    first, created = portfolio.propose("Trip to Lisbon", origin="radar task t-17", evidence="flight hold email",
+                                       source_id="radar:task:t-17")
+    portfolio = importlib.reload(portfolio)  # a new process reads the same store
+    again, created_again = portfolio.propose("Lisbon trip", origin="radar task t-17", source_id="radar:task:t-17")
+    goal, _ = portfolio.promote(first.id)
+    after_promote, created_late = portfolio.propose("Lisbon", origin="radar task t-17", source_id="radar:task:t-17")
+
+    assert (created, created_again, created_late) == (True, False, False)
+    assert again.id == after_promote.id == goal.id == first.id and after_promote.kind == "goal"
+    assert [(g.title, g.evidence) for g in portfolio.list_records()] == [("Trip to Lisbon", "flight hold email")]
+    assert portfolio.list_records(kind="idea") == []
+    for pattern in ("%", "_", "g%", "g-" + "_" * 8, "%" + first.id[-3:]):
+        with pytest.raises(portfolio.PortfolioError):
+            portfolio.get(pattern)
+
+
+def test_linked_chat_shows_the_loop_where_compression_moved_it(portfolio, capsys):
+    from hermes_cli.goals import GoalState, migrate_goal_to_session, save_goal
+    from hermes_cli.goals.manager import _get_session_db
+    from hermes_cli.subcommands.goals import cmd_goals
+    from persistence.conversation.sessions import NewSession
+
+    sessions = _get_session_db().sessions
+    sessions.create(NewSession(session_id="20261207_101500_ab12cd", source="cli"))
+    save_goal("20261207_101500_ab12cd", GoalState(goal="tidy the garage", status="paused"))
+    goal = portfolio.track("Clear the garage")
+    ns = __import__("argparse").Namespace
+    cmd_goals(ns(goals_action="link", id=goal.id, session="20261207_101500"))  # the short id a chat prints
+    sessions.end("20261207_101500_ab12cd", "compression")
+    sessions.create(NewSession(session_id="20261207_113000_ef34gh", source="cli",
+                               parent_session_id="20261207_101500_ab12cd"))
+    migrate_goal_to_session("20261207_101500_ab12cd", "20261207_113000_ef34gh", reason="compression")
+    capsys.readouterr()
+
+    cmd_goals(ns(goals_action="show", id=goal.id, json=False))
+
+    out = capsys.readouterr().out
+    assert portfolio.links(goal.id) == ["20261207_101500_ab12cd"]
+    assert "/goal loop paused: tidy the garage (continued in 20261207_113000_ef34gh)" in out
+
+
+def test_export_snapshots_goals_db_while_another_writer_holds_it(tmp_path, monkeypatch):
+    import sqlite3
+    import tarfile
+    from pathlib import Path
+
+    from hermes_cli.goals import portfolio
+    from hermes_cli.profiles import export_profile, import_profile
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    kept = portfolio.track("Learn Portuguese")
+    writer = sqlite3.connect(portfolio.portfolio_path(), isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")  # another terminal mid-write: its rollback journal is on disk
+    writer.execute("UPDATE goals SET title = 'half-written' WHERE id = ?", (kept.id,))
+    assert portfolio.portfolio_path().with_name("portfolio.db-journal").exists()
+    archive = tmp_path / "out" / "default.tar.gz"
+    archive.parent.mkdir()
+
+    try:
+        export_profile("default", str(archive))
+    finally:
+        writer.execute("ROLLBACK")
+        writer.close()
+    with tarfile.open(archive) as tar:
+        names = tar.getnames()
+    imported = import_profile(str(archive), name="copy")
+    monkeypatch.setenv("HERMES_HOME", str(imported))
+
+    assert "default/goals/portfolio.db" in names and not [n for n in names if n.endswith("-journal")]
+    db = sqlite3.connect(imported / "goals" / "portfolio.db")
+    assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert [g.title for g in portfolio.list_records()] == ["Learn Portuguese"]
 
 
 def test_retired_goal_keeps_its_active_descendants_listed(portfolio, capsys):
@@ -145,7 +225,7 @@ def test_default_profile_export_carries_goals_and_ideas(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home))
     goal = portfolio.track("Learn Portuguese", intent="Order dinner in Lisbon")
-    idea = portfolio.propose("Weekend in Porto", origin="chat on Dec 10")
+    idea, _ = portfolio.propose("Weekend in Porto", origin="chat on Dec 10")
     archive = tmp_path / "out" / "default.tar.gz"
     archive.parent.mkdir()
 

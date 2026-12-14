@@ -33,7 +33,8 @@ def _rollup_text(counts: dict[str, int]) -> str:
     if not counts:
         return ""
     parts = [f"{counts[s]} {s}" for s in ("active", "paused", "done", "retired") if counts.get(s)]
-    return f"{sum(counts.values())} milestones: {', '.join(parts)}"
+    total = sum(counts.values())
+    return f"{total} milestone{'' if total == 1 else 's'}: {', '.join(parts)}"
 
 
 def _print_records(records, portfolio) -> None:
@@ -64,10 +65,13 @@ def _cmd_list(args, portfolio) -> int:
 
 
 def _loop_status(session_id: str) -> str:
-    from hermes_cli.goals.manager import load_goal
+    """The linked chat's /goal loop, read where it lives now (compression moves it to the child)."""
+    from hermes_cli.goals.manager import current_session_id, load_goal
 
-    state = load_goal(session_id)
-    return f"/goal loop {state.status}: {state.goal}" if state else "no /goal loop"
+    current = current_session_id(session_id)
+    state = load_goal(current)
+    where = f" (continued in {current})" if current != session_id else ""
+    return (f"/goal loop {state.status}: {state.goal}" if state else "no /goal loop") + where
 
 
 def _cmd_show(args, portfolio) -> int:
@@ -103,8 +107,14 @@ def _cmd_add(args, portfolio) -> int:
 
 
 def _cmd_propose(args, portfolio) -> int:
-    idea = portfolio.propose(args.title, origin=args.origin, evidence=args.evidence or "", intent=args.intent or "")
-    print(f"Idea {idea.id} saved from {idea.origin}. It is not a goal until you run: hermes goals promote {idea.id}")
+    idea, created = portfolio.propose(args.title, origin=args.origin, evidence=args.evidence or "",
+                                      intent=args.intent or "", source_id=args.source_id)
+    if not created:
+        print(f"Already kept as {idea.kind} {idea.id} ({idea.status}): {idea.title}. Nothing was added.")
+    elif args.json:
+        print(json.dumps(idea.to_dict(), indent=2))
+    else:
+        print(f"Idea {idea.id} saved from {idea.origin}. It is not a goal until you run: hermes goals promote {idea.id}")
     return 0
 
 
@@ -254,8 +264,11 @@ def _cmd_rank(args, portfolio) -> int:
 
 
 def _cmd_link(args, portfolio) -> int:
-    goal = portfolio.link_session(args.id, args.session)
-    print(f"Linked chat {args.session} to {goal.id} ({_loop_status(args.session)}; not changed).")
+    from hermes_cli.goals.manager import current_session_id
+
+    session = current_session_id(args.session)  # a printed short id or an old pre-compression id
+    goal = portfolio.link_session(args.id, session)
+    print(f"Linked chat {session} to {goal.id} ({_loop_status(session)}; not changed).")
     return 0
 
 
@@ -315,6 +328,8 @@ def _build_create(sub) -> None:
     p.add_argument("--origin", required=True, help="Who or what suggested it (e.g. an installed plugin's name)")
     p.add_argument("--evidence", help="What it was inferred from")
     p.add_argument("--intent")
+    p.add_argument("--source-id", help="Stable id of what the adapter observed; proposing it again adds nothing")
+    add_json_flag(p, "Print the new idea as JSON")
     p = sub.add_parser("promote", help="Make an idea one of your goals (safe to repeat)")
     _id(p)
     p = sub.add_parser("edit", help="Change a goal's title or intent")

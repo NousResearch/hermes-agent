@@ -59,12 +59,12 @@ hermes goals show g-12fa505c                                          # intent, 
 | `nest <id> --under <id>` / `--top` | Move a goal under another goal, or back to the top level. Moving a goal under its own milestone is refused. |
 | `move <id> --to N \| --up \| --down \| --first \| --last [--expect-order a,b,c]` | Rank a goal among its siblings. With `--expect-order` (the order you last saw), a reorder someone else made first is refused (exit 3) and the current order is printed; title and status edits never conflict with a reorder. |
 | `rank [--parent <id>]` | Reorder with the keyboard: ↑/↓ select, Space picks a goal up and drops it, q leaves. Each move shows at once and is saved with the order on screen as its version; if another terminal changed the order meanwhile, the move is not saved and the screen reloads the stored order (with any new titles). |
-| `link <id> <session>` / `unlink` | Record that a chat works toward this goal. `show` reports each linked chat's `/goal` loop status; linking, pausing, retiring or restoring never starts, resumes or pauses that loop. Start one with `/goal` in the chat. |
-| `propose <title> --origin <who> [--evidence]` | Save a tentative idea with where it came from (you, or an installed plugin). Ideas are listed apart (`list --ideas`) and never mix into your goals. |
+| `link <id> <session>` / `unlink` | Record that a chat works toward this goal. The short id a chat prints is enough. `show` reports each linked chat's `/goal` loop status, following the chat to where context compression continued it; linking, pausing, retiring or restoring never starts, resumes or pauses that loop. Start one with `/goal` in the chat. |
+| `propose <title> --origin <who> [--evidence] [--source-id <id>] [--json]` | Save a tentative idea with where it came from (you, or an installed plugin). Ideas are listed apart (`list --ideas`) and never mix into your goals. A plugin passes the id of what it observed as `--source-id`: proposing the same source again, before or after you promote it, adds nothing and reports the record already kept. |
 | `promote <id>` | Make an idea one of your goals, keeping its id, origin and evidence. Running it again changes nothing. |
 | `list [--all] [--ideas] [--json]` | Goals in your order with milestones nested and counted by status; `--all` includes retired ones. |
 
-The list lives in `goals/portfolio.db` under the agent's home, so every chat, terminal and process of that agent sees the same goals, and other agents (profiles) keep their own.
+The list lives in `goals/portfolio.db` under the agent's home, so every chat, terminal and process of that agent sees the same goals, and other agents (profiles) keep their own. From inside a chat, `!hermes goals list` runs it as a shell command without a model turn. `hermes profile export` carries the list, snapshotted consistently even while another terminal is writing to it.
 
 ## Quick start
 

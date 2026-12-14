@@ -4,6 +4,7 @@ A transport owns one api_mode's data path (convert_messages -> convert_tools -> 
 or retries — those stay on AIAgent."""
 
 from abc import ABC, abstractmethod
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 from agent.transports.types import NormalizedResponse
@@ -43,6 +44,15 @@ class ProviderTransport(ABC):
     def validate_response(self, response: Any) -> bool:
         """Optional structural validity check; default accepts everything."""
         return True
+
+    def local_reply(self, text: str, model: str) -> Any:
+        """A finished, tool-free assistant reply carrying *text* in this transport's response shape,
+        for a call that middleware ended locally (``hermes_cli.middleware.LocalReply``). It passes
+        ``validate_response`` and normalizes to ``content=text, finish_reason="stop"``. The default is
+        the chat-completions shape; a transport with its own wire shape overrides it."""
+        message = SimpleNamespace(role="assistant", content=text, tool_calls=None)
+        return SimpleNamespace(id="local-reply", object="chat.completion", model=model, usage=None,
+                               choices=[SimpleNamespace(index=0, message=message, finish_reason="stop")])
 
     def extract_cache_stats(self, response: Any) -> Optional[dict[str, int]]:
         """Optional: ``{'cached_tokens', 'creation_tokens'}`` or None (default)."""

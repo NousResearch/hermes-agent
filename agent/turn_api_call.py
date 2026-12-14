@@ -143,6 +143,10 @@ def perform_api_call(
             provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
             api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
         )
+        from hermes_cli.middleware import LocalReply
+
+        if isinstance(response, LocalReply):  # middleware ended the call without the provider
+            response = agent._get_transport().local_reply(response.text, str(agent.model or ""))
     finally:
         with _bracket:
             if _model_request_active is not None:

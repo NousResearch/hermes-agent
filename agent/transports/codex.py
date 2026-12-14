@@ -978,6 +978,16 @@ class ResponsesApiTransport(ProviderTransport):
             provider_data=provider_data or None,
         )
 
+    def local_reply(self, text: str, model: str) -> Any:
+        """A completed Responses-shaped reply holding one assistant output_text message."""
+        from types import SimpleNamespace
+
+        message = SimpleNamespace(type="message", role="assistant", status="completed", phase="final_answer",
+                                  content=[SimpleNamespace(type="output_text", text=text)])
+        return SimpleNamespace(id="local-reply", object="response", model=model, status="completed",
+                               output=[message], output_text=text, incomplete_details=None, error=None,
+                               usage=None)
+
     def validate_response(self, response: Any) -> bool:
         """True if response.output is a non-empty list, or a terminal content_filter refusal.
 

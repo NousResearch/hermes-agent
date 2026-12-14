@@ -8,6 +8,11 @@ included — carrying the ``pre_api_request`` / ``post_api_request`` payload sha
 turn-scoped, so observability plugins keyed on turn identity never see auxiliary traffic unless
 they subscribe to these. Observer-only (returns ignored) and fail-open: a raising or hung
 callback is logged and the auxiliary call proceeds untouched.
+
+Each attempt run through :func:`run_with_aux_hooks` / :func:`arun_with_aux_hooks` first passes
+``auxiliary_execution`` middleware (``hermes_cli.middleware``), which may wrap the attempt or end it
+before it is sent (:class:`AuxiliaryCallHeld`). Plugin session forks are not wrapped here: their
+requests run through the main loop's ``llm_execution`` middleware.
 """
 
 from __future__ import annotations
@@ -22,6 +27,11 @@ logger = logging.getLogger(__name__)
 
 PRE_AUXILIARY_CALL = "pre_auxiliary_call"
 POST_AUXILIARY_CALL = "post_auxiliary_call"
+
+
+class AuxiliaryCallHeld(RuntimeError):
+    """An ``auxiliary_execution`` middleware ended this attempt locally (it returned a
+    ``LocalReply``): the provider was never called. The message is the middleware's text."""
 
 
 def _parent_turn_identity() -> dict[str, str]:
@@ -238,42 +248,73 @@ def finish_aux_call_hooks(
         logger.warning("post_auxiliary_call payload build failed; continuing", exc_info=True)
 
 
+def _through_middleware(attempt: Callable[[], Any], *, aux_task: str, metadata: dict[str, Any],
+                        kwargs: dict[str, Any], provider: str, model: str, api_mode: str,
+                        streaming: bool) -> Any:
+    """``attempt()`` wrapped in ``auxiliary_execution`` middleware; a ``LocalReply`` from it
+    raises :class:`AuxiliaryCallHeld` and nothing is sent."""
+    from hermes_cli.middleware import LocalReply, run_auxiliary_execution_middleware
+    from hermes_cli.plugins import has_middleware
+
+    if not has_middleware("auxiliary_execution"):
+        return attempt()
+    result = run_auxiliary_execution_middleware(
+        kwargs, lambda _request=None: attempt(), aux_task=aux_task, model=model, provider=provider,
+        api_mode=api_mode, streaming=streaming, api_request_id=str(metadata.get("api_request_id") or ""),
+        **_parent_turn_identity(),
+    )
+    if isinstance(result, LocalReply):
+        raise AuxiliaryCallHeld(result.text)
+    return result
+
+
 def run_with_aux_hooks(
     call: Callable[[], Any], *, aux_task: str, metadata: dict[str, Any], client: Any,
     kwargs: dict[str, Any], provider: str, model: str, api_mode: str, streaming: bool = False,
     normalized: Optional[Callable[[Any], Any]] = None,
 ) -> Any:
     """Run one synchronous provider attempt between ``pre_auxiliary_call`` and
-    ``post_auxiliary_call``; the exception (if any) is reported in ``post`` and re-raised.
-    ``normalized(response)``, when given, builds the hooks' normalized view only when a hook listens."""
-    hooks = start_aux_call_hooks(aux_task=aux_task, metadata=metadata, client=client, kwargs=kwargs,
-                           provider=provider, model=model, api_mode=api_mode, streaming=streaming)
-    try:
-        response = call()
-    except BaseException as exc:
-        finish_aux_call_hooks(hooks, error=exc)
-        raise
-    if hooks is not None and normalized is not None:
-        finish_aux_call_hooks(hooks, response, normalized=normalized(response))
-    else:
-        finish_aux_call_hooks(hooks, response=response)
-    return response
+    ``post_auxiliary_call``, inside ``auxiliary_execution`` middleware; the exception (if any) is
+    reported in ``post`` and re-raised. ``normalized(response)``, when given, builds the hooks'
+    normalized view only when a hook listens."""
+
+    def attempt() -> Any:
+        hooks = start_aux_call_hooks(aux_task=aux_task, metadata=metadata, client=client, kwargs=kwargs,
+                                     provider=provider, model=model, api_mode=api_mode, streaming=streaming)
+        try:
+            response = call()
+        except BaseException as exc:
+            finish_aux_call_hooks(hooks, error=exc)
+            raise
+        if hooks is not None and normalized is not None:
+            finish_aux_call_hooks(hooks, response, normalized=normalized(response))
+        else:
+            finish_aux_call_hooks(hooks, response=response)
+        return response
+
+    return _through_middleware(attempt, aux_task=aux_task, metadata=metadata, kwargs=kwargs, provider=provider,
+                               model=model, api_mode=api_mode, streaming=streaming)
 
 
 async def arun_with_aux_hooks(
     call: Callable[[], Awaitable[Any]], *, aux_task: str, metadata: dict[str, Any], client: Any,
     kwargs: dict[str, Any], provider: str, model: str, api_mode: str,
 ) -> Any:
-    """Async twin of :func:`run_with_aux_hooks`."""
-    hooks = start_aux_call_hooks(aux_task=aux_task, metadata=metadata, client=client, kwargs=kwargs,
-                           provider=provider, model=model, api_mode=api_mode, streaming=False)
-    try:
-        response = await call()
-    except BaseException as exc:
-        finish_aux_call_hooks(hooks, error=exc)
-        raise
-    finish_aux_call_hooks(hooks, response=response)
-    return response
+    """Async twin of :func:`run_with_aux_hooks`: middleware receives the attempt's awaitable."""
+
+    async def attempt() -> Any:
+        hooks = start_aux_call_hooks(aux_task=aux_task, metadata=metadata, client=client, kwargs=kwargs,
+                                     provider=provider, model=model, api_mode=api_mode, streaming=False)
+        try:
+            response = await call()
+        except BaseException as exc:
+            finish_aux_call_hooks(hooks, error=exc)
+            raise
+        finish_aux_call_hooks(hooks, response=response)
+        return response
+
+    return await _through_middleware(attempt, aux_task=aux_task, metadata=metadata, kwargs=kwargs,
+                                     provider=provider, model=model, api_mode=api_mode, streaming=False)
 
 
 # An agent whose whole turn loop is auxiliary work (a plugin session fork) sets

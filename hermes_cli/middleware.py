@@ -20,10 +20,23 @@ TOOL_REQUEST_MIDDLEWARE = "tool_request"
 TOOL_EXECUTION_MIDDLEWARE = "tool_execution"
 LLM_REQUEST_MIDDLEWARE = "llm_request"
 LLM_EXECUTION_MIDDLEWARE = "llm_execution"
+AUXILIARY_EXECUTION_MIDDLEWARE = "auxiliary_execution"
 
 VALID_MIDDLEWARE: set[str] = {
     TOOL_REQUEST_MIDDLEWARE, TOOL_EXECUTION_MIDDLEWARE, LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE,
+    AUXILIARY_EXECUTION_MIDDLEWARE,
 }
+
+
+@dataclass(frozen=True)
+class LocalReply:
+    """Returned by ``llm_execution`` or ``auxiliary_execution`` middleware INSTEAD of calling
+    ``next_call``: the provider is never contacted. A main-loop call ends with ``text`` as the
+    assistant's reply, built in the active transport's own reply shape, so no api_mode retries it
+    or falls back to another provider. An auxiliary call fails with ``AuxiliaryCallHeld(text)``."""
+
+    text: str
+    reason: str = ""
 
 
 @dataclass
@@ -139,6 +152,16 @@ def run_llm_execution_middleware(
     return _run_execution_chain(
         LLM_EXECUTION_MIDDLEWARE, next_call,
         request=request, original_request=context.pop("original_request", request), **context)
+
+
+def run_auxiliary_execution_middleware(
+    request: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any) -> Any:
+    """Run one physical auxiliary provider attempt through ``auxiliary_execution`` middleware.
+
+    ``request`` is read-only here: ``next_call()`` sends the attempt as built. It returns what the
+    provider call returns: a response, an unconsumed stream (``streaming=True``) or an awaitable
+    (async callers); a middleware hands back the same kind, or a :class:`LocalReply`."""
+    return _run_execution_chain(AUXILIARY_EXECUTION_MIDDLEWARE, next_call, request=request, **context)
 
 
 def run_tool_execution_middleware(

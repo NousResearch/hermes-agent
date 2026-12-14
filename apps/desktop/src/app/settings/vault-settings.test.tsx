@@ -41,6 +41,7 @@ const renderVault = (route = '/settings?tab=vault') =>
 
 const LOGIN_ITEM = {
   id: 'vault_abc123',
+  revision: 3,
   kind: 'login',
   label: 'GitHub work',
   origin: 'https://github.com',
@@ -205,6 +206,7 @@ describe('VaultSettings', () => {
     await waitFor(() =>
       expect(requestGateway).toHaveBeenCalledWith('vault.update', {
         id: 'vault_abc123',
+        expected_revision: LOGIN_ITEM.revision,
         label: 'GitHub personal',
         origin: 'https://github.com',
         secret: { identifier_type: 'email', identifier: 'me@example.com' }
@@ -232,6 +234,34 @@ describe('VaultSettings', () => {
         })
       )
     )
+  })
+
+  it('keeps the original revision on a refused edit and refreshes the list', async () => {
+    let lists = 0
+    requestGateway.mockImplementation(async (method: string) => {
+      if (method === 'vault.list') {
+        return { items: [{ ...LOGIN_ITEM, revision: LOGIN_ITEM.revision + lists++ }] }
+      }
+
+      if (method === 'vault.update') {
+        throw new JsonRpcGatewayError('Item changed', { code: 5195 })
+      }
+
+      return {}
+    })
+    renderVault()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit saved item' }))
+    fireEvent.change(await screen.findByLabelText('Label'), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    expect(await screen.findByText('This item changed. Close and reopen it to edit the latest version.')).toBeTruthy()
+    await waitFor(() => expect(lists).toBe(2))
+    expect((screen.getByLabelText('Label') as HTMLInputElement).value).toBe('Renamed')
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => {
+      const updates = requestGateway.mock.calls.filter(([method]) => method === 'vault.update')
+      expect(updates.map(([, params]) => params.expected_revision)).toEqual([LOGIN_ITEM.revision, LOGIN_ITEM.revision])
+    })
   })
 
   it('explains an older backend without vault.update and keeps the dialog and the item', async () => {

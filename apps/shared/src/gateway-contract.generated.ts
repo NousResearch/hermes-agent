@@ -2514,6 +2514,7 @@ export interface VaultItem {
   identifier_type?: string | null
   has_otp?: boolean | null
   allowed_origins?: string[] | null
+  revision?: number | null
   backend: string
 }
 export interface VaultSourcesResult {
@@ -2579,10 +2580,11 @@ export type VaultKind = 'login' | 'payment' | 'address'
 export interface VaultAddResult {
   id: string
 }
-/** A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the saved one (an empty ``password`` is rejected, a login needs one), and an empty optional field (``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result carries only the id. */
+/** A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the saved one (an empty ``password`` is rejected, a login needs one), and an empty optional field (``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result carries only the id. Pass ``revision`` from ``vault.list`` as ``expected_revision`` to reject outdated edits (5195). */
 export interface VaultUpdateParams {
   profile?: string | null
   id?: string | null
+  expected_revision?: number | null
   label?: string | null
   origin?: string | null
   secret?: Record<string, unknown> | null

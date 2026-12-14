@@ -6230,6 +6230,7 @@
     "settings.vault.editAction",
     "settings.vault.editConfirm",
     "settings.vault.editDescription",
+    "settings.vault.editOutdated",
     "settings.vault.editTitle",
     "settings.vault.editUnsupported",
     "settings.vault.empty",

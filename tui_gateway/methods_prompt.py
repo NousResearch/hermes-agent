@@ -1263,10 +1263,13 @@ def _(rid, params: dict) -> dict:
     raw = str(params.get("path", "") or "").strip()
     if not raw:
         return _err(rid, 4015, "path required")
+    # A deleted composer chip drops its file from whichever queue holds it: images or audio/video clips.
     before = len(images := session.setdefault("attached_images", []))
     session["attached_images"] = [path for path in images if path != raw]
+    clips = session.get("attached_media") or []
+    session["attached_media"] = [path for path in clips if path != raw]
     return _ok(rid, {
-        "detached": len(session["attached_images"]) != before,
+        "detached": len(session["attached_images"]) != before or len(session["attached_media"]) != len(clips),
         "count": len(session["attached_images"])})
 
 

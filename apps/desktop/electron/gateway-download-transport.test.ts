@@ -45,30 +45,40 @@ test('download transport never follows redirects or retries after the save phase
   }
 })
 
-test('the connect timeout is dropped once headers arrive so a slow body streams to completion', async () => {
+test('the connect deadline is disarmed once headers arrive, so the body phase has no connect deadline', async () => {
   // The transport hands the raw response stream to the finalizer instead of
-  // buffering it, so the socket must stay open for as long as the save takes.
-  // A body that trickles in slower than the connect timeout must still land
-  // in full; only the wait for headers is bounded.
+  // buffering it, so the socket must stay open for as long as the save takes:
+  // only the wait for headers is bounded. Read the disarm off the socket rather
+  // than racing a tiny deadline: a loaded runner can delay the loopback headers
+  // past any short deadline before the body phase even starts.
+  let releaseTail = () => {}
+
   const server = http.createServer((_req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/octet-stream' })
     res.write('head-')
-    setTimeout(() => res.end('tail'), 120)
+    releaseTail = () => { releaseTail = () => {}; res.end('tail') }
   })
 
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}/file`
 
   const finish = async (res: http.IncomingMessage) => {
+    const deadlineAtHeaders = res.socket.timeout
     const chunks: Buffer[] = []
 
-    for await (const chunk of res) { chunks.push(Buffer.from(chunk)) }
+    for await (const chunk of res) {
+      chunks.push(Buffer.from(chunk))
+      releaseTail()
+    }
 
-    return Buffer.concat(chunks).toString()
+    return { body: Buffer.concat(chunks).toString(), deadlineAtHeaders }
   }
 
   try {
-    await expect(downloadViaTokenToFile(url, 'remote-static', {}, finish, { timeoutMs: 30 })).resolves.toBe('head-tail')
+    await expect(downloadViaTokenToFile(url, 'remote-static', {}, finish, { timeoutMs: 5_000 })).resolves.toEqual({
+      body: 'head-tail',
+      deadlineAtHeaders: 0
+    })
   } finally {
     destroyKeepaliveAgents()
     await new Promise<void>(resolve => server.close(() => resolve()))

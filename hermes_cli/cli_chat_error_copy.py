@@ -89,8 +89,12 @@ def agent_init_failure_message(error: BaseException) -> str:
 
     A gateway that cannot be reached keeps its whole first line: its discovery detail is already
     bounded (``DiscoveryError.bounded_detail``) and ends in the repair command, which the summary
-    limit would cut mid-path."""
+    limit would cut mid-path. A full disk gets its own sentence: the gateway reports it as
+    ``storage_unavailable`` or fails to start at all, and neither names the cause."""
     from hermes_cli.gateway_client import GatewayUnavailableError
+    from storage_user_copy import disk_full_notice, out_of_space
 
+    if out_of_space(error):
+        return disk_full_notice("Your message was not sent.")
     limit = None if isinstance(error, GatewayUnavailableError) else _SUMMARY_LIMIT
     return t("cli.error.agent_init_failed", error=_short(refusal_text(error), limit) or type(error).__name__)

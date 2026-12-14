@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from cli import HermesCLI
-from tools.process_registry_notifications import format_process_notification
+from agent.completion_notices.rendering import format_process_notification
 from tui_gateway import server
 
 
@@ -24,9 +24,9 @@ def test_completion_display_keeps_payload_separate_across_surfaces(monkeypatch, 
         cli.session_id = event["session_key"]
         cli._pending_input = queue.Queue()
         registry = SimpleNamespace(drain_notifications=lambda **kw: [(event, payload)], completion_queue=queue.Queue())
-        monkeypatch.setattr("tools.process_registry.process_registry", registry)
-        monkeypatch.setattr("tools.async_delegation.claim_event_delivery", lambda *a: "claimed")
-        monkeypatch.setattr("tools.async_delegation.complete_event_delivery", lambda *a: None)
+        monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
+        monkeypatch.setattr("agent.subagents.background.claim_event_delivery", lambda *a: "claimed")
+        monkeypatch.setattr("agent.subagents.background.complete_event_delivery", lambda *a: None)
         cli._drain_process_notifications("cli-idle")
         cli._pending_resume_sessions = []
         cli._typed_voice_stop = lambda text: False
@@ -63,11 +63,14 @@ def test_completion_display_keeps_payload_separate_across_surfaces(monkeypatch, 
         plan = build_prompt_cache_plan([core_message], tools=None)
         assert strip_anthropic_cache_control(plan.messages)[0]["content"] == payload
         from hermes_cli.cli_agent_setup_mixin import _collect_resume_entries
-        from hermes_state import SessionDB
-        with SessionDB(tmp_path / f"{status}-{truncated}.db") as db:
-            db.create_session(cli.session_id, source="cli")
-            db.append_messages_batch(cli.session_id, cli.conversation_history)
-            restored = db.get_messages(cli.session_id)
+        from persistence.conversation.messages import NewMessage
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_read import transcript_rows
+        from tests.fixtures.storage_seed import seed_session
+        with open_persistence(profile_scope(home=tmp_path / f"{status}-{truncated}")) as db:
+            seed_session(db, cli.session_id, "cli")
+            db.messages.append_batch(cli.session_id, [NewMessage.from_live(m) for m in cli.conversation_history])
+            restored = transcript_rows(db, cli.session_id)
         assert restored[0]["content"] == payload
         entries, _, _ = _collect_resume_entries(restored, {}, lambda text: text)
         assert entries == [("event", expected)]
@@ -81,7 +84,7 @@ def test_completion_display_keeps_payload_separate_across_surfaces(monkeypatch, 
         assert server._async_delegation_display_metadata(event)["display_text"] == expected
         assert event == original
 
-    from tools.process_registry_notifications import async_delegation_display_text
+    from agent.completion_notices.rendering import async_delegation_display_text
     grouped = {"group": "Review", "goals": ["First", "Second"],
                "results": [{"task_index": 0, "status": "completed"}, {"task_index": 1, "status": "failed"}]}
     assert async_delegation_display_text(grouped) == "Subagent Tasks Finished with Issues: Review (2 tasks)"

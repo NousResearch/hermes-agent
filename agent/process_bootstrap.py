@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 _OPENAI_CLS_CACHE = None
+_OPENAI_INIT_LOCK = threading.Lock()
 
 # Process-wide pool of sync ``httpx.HTTPTransport`` objects shared by every
 # keepalive client with the same (verify, proxy, happy-eyeballs) identity.
@@ -131,10 +132,18 @@ def enable_happy_eyeballs_on_client(client) -> None:
 def _load_openai_cls() -> type:
     """Import and cache ``openai.OpenAI``."""
     global _OPENAI_CLS_CACHE
-    if _OPENAI_CLS_CACHE is None:
-        from openai import OpenAI as _OPENAI_CLS_CACHE
+    if (cls := _OPENAI_CLS_CACHE) is not None:
+        return cls
+    # First initialization is serialized: a concurrent caller waits until the resources are imported
+    # (else it builds a client mid-import), and the class is published only after they are, so a failed
+    # resource import is retried by the next call instead of being skipped for the process.
+    with _OPENAI_INIT_LOCK:
+        if _OPENAI_CLS_CACHE is None:
+            from openai import OpenAI as cls
 
-        prewarm_openai_resource_modules()
+            if not prewarm_openai_resource_modules():
+                return cls
+            _OPENAI_CLS_CACHE = cls
     return _OPENAI_CLS_CACHE
 
 
@@ -363,7 +372,7 @@ def _install_safe_stdio() -> None:
             setattr(sys, stream_name, _SafeWriter(stream))
 
 
-def prewarm_openai_resource_modules() -> None:
+def prewarm_openai_resource_modules() -> bool:
     """Import the OpenAI SDK's lazily-loaded resource packages on the calling thread.
 
     The SDK resolves ``client.chat`` and ``client.responses`` through
@@ -375,13 +384,15 @@ def prewarm_openai_resource_modules() -> None:
     single-threaded, up front turns every later access into a plain attribute
     read with no module lock in play. ``_load_openai_cls`` calls this right
     after the first ``openai`` import, before any client exists. Failure is
-    non-fatal: the lazy paths still work without the prewarm.
+    non-fatal (returns False): the lazy paths still work without the prewarm.
     """
     try:
         import openai.resources.chat
         import openai.resources.responses
     except (ImportError, RuntimeError):
         logger.debug("OpenAI resource prewarm failed; resources will import lazily", exc_info=True)
+        return False
+    return True
 
 
 def warm_openai_sdk() -> None:

@@ -1092,15 +1092,17 @@ class WebSocketRelayTransport:
         return True
 
     async def _reconnect_loop(self) -> None:
-        """Re-dial on the jittered backoff ladder until a dial succeeds (its reader
-        takes over) or disconnect(). Never raises out. After go_dormant() the first
-        re-dial keeps the dormant cadence, then joins the ladder; a successful dial
-        clears _dormant so any LATER unexpected drop uses the ladder from the start.
-        The ladder only resets after a connection stays healthy (RedialBackoff)."""
-        dormant_first = self._dormant
+        """Re-dial until a dial succeeds (its reader takes over) or disconnect().
+        Never raises out. An unexpected drop waits on the jittered ladder, which only
+        resets after a connection stays healthy (RedialBackoff). A wake after
+        go_dormant() keeps its own cadence (dormant interval, doubling on failure)
+        until a descriptor clears _dormant: a wake is per-agent, not a fleet-wide
+        drop, and the outbound waiting on it has only a few seconds."""
+        dormant_wait = self._dormant_redial_s if self._dormant else None
         while not self._closing:
-            if dormant_first:
-                delay, dormant_first = self._dormant_redial_s, False
+            if dormant_wait is not None and self._dormant:
+                delay = dormant_wait
+                dormant_wait = min(dormant_wait * 2, self._reconnect_max_backoff_s)
             else:
                 delay = self._redial.next_delay()
                 logger.info("relay ws re-dialing in %.1fs (attempt %d)", delay, self._redial.attempt)

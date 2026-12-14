@@ -286,12 +286,14 @@ one that stayed up 60 s after its descriptor puts the next drop back on the
 first window. So when the connector closes every socket at once (a restart),
 the fleet comes back spread over about 5 s rather than in one instant. A
 connector that wants a gentler return can close with **1013** (Try Again
-Later), which makes the gateway skip one rung (first window 10 s). **1001**
-(Going Away) and **1012** (Service Restart) are treated as a planned restart
-and get the normal first window. No other close code or reason changes the
-cadence. The two exceptions are the one immediate fresh-token re-dial after a
-post-handshake 4401 (above) and the first re-dial after a deliberate
-`go_dormant()` close (§3.2).
+Later), which makes the gateway skip one rung (first window 10 s after a
+healthy connection). **1001** (Going Away) and **1012** (Service Restart) are
+treated as a planned restart and use the normal ladder: the first window after
+a healthy connection, a higher rung after a short-lived one. No other close
+code or reason changes the cadence. The two exceptions are the one immediate
+fresh-token re-dial after a post-handshake 4401 (above) and the wake after a
+deliberate `go_dormant()` close (§3.2), which re-dials on its own short
+cadence until the connector answers.
 
 ### 3.2 Going-idle / buffered-flip primitive (§5.3)
 

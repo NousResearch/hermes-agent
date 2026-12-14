@@ -151,17 +151,27 @@ def test_planned_restart_close_uses_the_normal_first_window(code):
     assert b.window() == 5.0
 
 
-def test_a_stale_reader_ending_does_not_reset_or_clear_the_live_connection():
+@pytest.mark.parametrize("stale_code", [None, 1013])
+def test_a_stale_reader_ending_does_not_touch_the_live_connection(stale_code):
     clock = _Clock()
     b = _backoff(clock=clock)
     for _ in range(3):
         b.next_delay()
     b.connection_up("new")
     clock.now += 120.0
-    b.connection_down("old", None)
-    assert b.attempt == 3  # the old socket's end proves nothing about health
+    b.connection_down("old", stale_code)
+    assert b.attempt == 3  # the old socket's end proves nothing, its close code included
     b.connection_down("new", None)
     assert b.attempt == 0  # the live one was timed from its own handshake
+
+
+def test_try_again_later_before_any_handshake_still_counts():
+    """A dial the server refuses with 1013 before answering the hello is the
+    current connection, not a stale one: the hint applies."""
+    b = _backoff()
+    b.next_delay()
+    b.connection_down("never-answered", 1013)
+    assert b.attempt == 2
 
 
 # ── supervisor wiring ────────────────────────────────────────────────────────
@@ -291,3 +301,34 @@ def test_production_defaults_spread_the_first_redial():
     t = WebSocketRelayTransport("ws://127.0.0.1:1", "discord", "bot", reconnect=True)
     assert t._redial.window() == 5.0
     assert t._redial.max_window_s == 60.0
+
+
+@pytest.mark.asyncio
+async def test_failed_wake_redial_keeps_the_dormant_cadence_not_the_outage_ladder():
+    """A wake after go_dormant() whose first dial fails retries on the dormant
+    cadence (1 s, then 2 s), even when earlier short-lived connections left the
+    outage ladder at its cap: the outbound waiting on the wake has seconds."""
+    if not WEBSOCKETS_AVAILABLE:
+        pytest.skip("websockets not installed")
+    t = WebSocketRelayTransport("ws://127.0.0.1:1", "discord", "bot", reconnect=True)
+    t._redial = RedialBackoff(rng=random.Random(5), clock=_Clock())
+    t._redial.attempt = 5  # window already at the 60 s cap
+    t._dormant = True
+    t._dormant_redial_s = 1.0
+    waits: list[float] = []
+    dials = 0
+
+    async def recorded_sleep(delay: float) -> None:
+        waits.append(delay)
+
+    async def dial() -> None:
+        nonlocal dials
+        dials += 1
+        if dials == 1:
+            raise ConnectionError("transient wake dial failure")
+
+    t._redial_sleep = recorded_sleep
+    t._dial_and_start = dial
+    await asyncio.wait_for(t._reconnect_loop(), timeout=5)
+    assert waits == [1.0, 2.0]
+    assert dials == 2

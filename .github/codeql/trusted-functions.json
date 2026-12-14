@@ -1,0 +1,117 @@
+{
+  "about": "Functions and patterns the CodeQL queries under .github/codeql trust by name. scripts/ci/check_codeql_trusted_functions.py fails when the code of one changes; re-pin with --update after confirming `trusted_for` still holds.",
+  "trusted": [
+    {
+      "file": "hermes_cli/profiles.py",
+      "name": "get_profile_dir",
+      "trusted_for": "Returns a path only for `default` or a name matching PROFILE_ID_RE; raises otherwise. hermes/py/path-injection and the model pack treat its result as a safe path.",
+      "sha256": "41ffb4f1a899400cbf9fa00373742ef5ea8784298a329e5576d4843e3cdf7c4a"
+    },
+    {
+      "file": "hermes_cli/profiles.py",
+      "name": "normalize_profile_name",
+      "trusted_for": "Called by get_profile_dir before the pattern check; must not turn an invalid name into a valid-looking one.",
+      "sha256": "523057d47847d573eb3e458768b3f0ae9d813cac5572b823ade0e6c7e518da16"
+    },
+    {
+      "file": "hermes_constants.py",
+      "name": "PROFILE_ID_RE",
+      "trusted_for": "Anchored pattern with no path separator or dot; the check get_profile_dir relies on.",
+      "sha256": "d43a1bbd8d09b52912eb58badb916063d62e8d996ec011321fecf399ea51f067"
+    },
+    {
+      "file": "hermes_cli/profiles.py",
+      "name": "_PROFILE_ID_RE",
+      "trusted_for": "The alias get_profile_dir actually matches against; must stay bound to hermes_constants.PROFILE_ID_RE.",
+      "sha256": "bb4b4d17f3b883bb10b7a6a1ce8f741f60fadb1c1358536152cc1a007cc2d1d8"
+    },
+    {
+      "file": "hermes_cli/profiles.py",
+      "name": "_get_profiles_root",
+      "trusted_for": "The fixed root get_profile_dir joins a validated name onto; must not derive from caller input.",
+      "sha256": "ccf3124fdd40a178446ac200c1116fe41287b6e6465abf0a95ba5a9452942756"
+    },
+    {
+      "file": "hermes_cli/profiles.py",
+      "name": "_get_default_hermes_home",
+      "trusted_for": "Where _get_profiles_root anchors: the hermes root from the process environment, never from a profile name.",
+      "sha256": "01f89292bf5da4a6e43ed10608b90d88f41d2f93ac2cbba78d575c933942e408"
+    },
+    {
+      "file": "hermes_cli/kanban_db.py",
+      "name": "_normalize_board_slug",
+      "trusted_for": "Returns None or a value matching _BOARD_SLUG_RE; raises otherwise. hermes/py/path-injection treats its result as a safe path component.",
+      "sha256": "b040a29f5858353fb7ff33a094015714c7f01d30e25b1e4db73fa3f8482a1228"
+    },
+    {
+      "file": "hermes_cli/kanban_db.py",
+      "name": "_BOARD_SLUG_RE",
+      "trusted_for": "Anchored pattern with no path separator or dot; the check _normalize_board_slug relies on.",
+      "sha256": "059b55f07cee2088b9fae1191fd9e8034544224990f7104cc14b1f40bdb6e9bb"
+    },
+    {
+      "file": "hermes_cli/web_routers/files.py",
+      "name": "fs_write_text",
+      "trusted_for": "The spot-editor save route. hermes/py/path-injection does not report it, because writing a caller-chosen path is its purpose; its own authentication and write denylist are the control.",
+      "sha256": "54ce755acd4bf14dfec44ffbfdd1ab352ef0cadedc5a8039d38d74d7760643ea"
+    },
+    {
+      "file": "agent/redact.py",
+      "name": "mask_secret",
+      "trusted_by_name": true,
+      "trusted_for": "Always shortens the value to a few leading and trailing characters or a placeholder. The credential queries treat its result as safe to print, log or store.",
+      "sha256": "dc288c8ca4f0e00b6e2d1725bf9c0bb2fb4dbd1fe9adead222d0a052af392926"
+    },
+    {
+      "file": "agent/redact.py",
+      "name": "_mask_token",
+      "trusted_by_name": true,
+      "trusted_for": "Always masks through mask_secret. Trusted by the credential queries.",
+      "sha256": "52f2171fc9715d1e1e577bc551e5c2349ad16c12f7d49122c5c5252f2c2936d2"
+    },
+    {
+      "file": "agent/redact.py",
+      "name": "_DISPLAY_CONTROL_RE",
+      "trusted_for": "Used by mask_secret to strip control characters before masking.",
+      "sha256": "2ef4ce1f251b99fad0ed648595916f3810663f38255490b30c75940d3a697921"
+    },
+    {
+      "file": "agent/credential_persistence.py",
+      "name": "fingerprint_secret_value",
+      "trusted_by_name": true,
+      "trusted_for": "Returns a hash-derived fingerprint, never the value. Trusted by the credential queries.",
+      "sha256": "0a544d471ea1654acb6788de9a3dbcd75912469e2e54a733dd3c39020e0791f0"
+    },
+    {
+      "file": "gateway/platforms/base_log_safety.py",
+      "name": "safe_proxy_url_for_log",
+      "trusted_by_name": true,
+      "trusted_for": "Removes credentials from a proxy URL before it is logged. Trusted by the credential queries.",
+      "sha256": "f0f6bcbab0236530074d3e8d2a36142a8e38900c163029cfc9635b14e2fd49b1"
+    },
+    {
+      "file": "gateway/platforms/base_log_safety.py",
+      "name": "safe_url_for_log",
+      "trusted_for": "Does the stripping safe_proxy_url_for_log relies on: keeps only a parsed scheme://host[:port] and a media file name, else the placeholder. A host-less file: URL keeps its whole path here, which is why safe_proxy_url_for_log returns the placeholder for file: first.",
+      "sha256": "85094442511232c380a24aa534b34c6c6ac604713c450c569529ce5fa03e3943"
+    },
+    {
+      "file": "gateway/platforms/base_log_safety.py",
+      "name": "_authority_for_log",
+      "trusted_for": "Builds the host[:port] safe_url_for_log keeps; must drop userinfo and return None for an authority it cannot parse.",
+      "sha256": "03fb99b0ada2ad7463b276f4f4327fa481a210316b023ea4a81dfae7cac89dbe"
+    },
+    {
+      "file": "gateway/platforms/base_log_safety.py",
+      "name": "_PLAUSIBLE_HOST",
+      "trusted_for": "The host shape _authority_for_log accepts: a DNS name, IPv4 or IPv6 literal; no userinfo or path characters.",
+      "sha256": "4144d946c3f057505f97f9d30dc26f3d3f42c4b30840d84ecd0b7c5441eebae8"
+    },
+    {
+      "file": "gateway/platforms/base_log_safety.py",
+      "name": "_fit",
+      "trusted_for": "Only truncates the already-safe string safe_url_for_log and safe_proxy_url_for_log return.",
+      "sha256": "ce7614b6b9e9b99c576dcb7ca3f5b4c4ce3d051555c9737a84d19584527e32a5"
+    }
+  ]
+}

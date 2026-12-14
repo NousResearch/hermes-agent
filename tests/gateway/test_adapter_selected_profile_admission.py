@@ -22,7 +22,8 @@ from gateway.session import SessionSource
 from gateway.session_authorities import active_authority
 from gateway.session_ingress_context import (
     capture_provenance, native_callback, register_transport_home, restore_provenance)
-from hermes_state_runtime import RuntimeStoreError
+from persistence.core.errors import AuthorityRefusal
+from persistence_assembly import close_stores_under
 
 
 class _DeviceAdapter:
@@ -42,8 +43,6 @@ async def rig(tmp_path, monkeypatch):
     (work / 'config.yaml').write_text('{}')
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     monkeypatch.setenv('HERMES_HOME', str(root))
-    import hermes_state
-    monkeypatch.setattr(hermes_state, 'DEFAULT_DB_PATH', hermes_state._IMPORT_DEFAULT_DB_PATH)
     homes = (('default', root), ('work', work))
     config = GatewayConfig(multiplex_profiles=True)
     config._runtime_profile_homes = homes
@@ -64,7 +63,7 @@ async def rig(tmp_path, monkeypatch):
                               source=source, event=event)
     finally:
         for authority in list(getattr(runner, 'session_authorities', []) or []):
-            authority.db.close()
+            close_stores_under(authority.persistence.scope.profile_dir)
         for _, home in homes:
             process_ownership.release(home)
 
@@ -83,18 +82,19 @@ async def test_selected_profile_owns_its_durable_input_and_revalidates_replay(ri
                 receipt = await authority.admit_native(r.event)
                 provenances[name] = capture_provenance(r.runner, r.event)
             assert receipt.status == 'queued'
-            rows = authority.db._read_all('SELECT principal_id FROM session_admissions')
-            assert len(rows) == 1 and name in rows[0]['principal_id']
-            assert Path(authority.db.db_path).parent == home
+            row, = authority.persistence.admissions.list(
+                session_id=receipt.ref.session_id, pending_only=False)
+            assert name in row.principal_id
+            assert authority.persistence.scope.profile_dir == home
             assert provenances[name]['transport_home'] == str(r.root)
             assert restore_provenance(r.runner, r.source, provenances[name]) == home
     # A captured row is not a permanent grant. Current policy still decides on replay.
     r.adapter.trusted = False
-    with pytest.raises(RuntimeStoreError, match='profile_mismatch'):
+    with pytest.raises(AuthorityRefusal, match='profile_mismatch'):
         restore_provenance(r.runner, r.source, provenances['work'])
     r.adapter.trusted = True
     r.adapter.allowed = {'default'}
-    with pytest.raises(RuntimeStoreError, match='profile_mismatch'):
+    with pytest.raises(AuthorityRefusal, match='profile_mismatch'):
         restore_provenance(r.runner, r.source, provenances['work'])
 
 
@@ -118,14 +118,19 @@ async def test_selection_never_replaces_transport_policy_or_authority(rig, monke
             r.runner, 'adapters', {Platform.BLUEBUBBLES: _DeviceAdapter()}),
     }
     mutations[case]()
-    with native_callback(r.runner, r.event, r.root), pytest.raises(RuntimeStoreError):
+    with native_callback(r.runner, r.event, r.root), pytest.raises(AuthorityRefusal):
         capture_provenance(r.runner, r.event)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('transport', ['secondary', 'relay'])
-async def test_selection_is_only_for_the_primary_direct_transport(rig, transport):
+async def test_selection_is_only_for_the_primary_direct_transport(rig, transport, monkeypatch):
     r = rig
+
+    def unexpected_validation(*args):
+        pytest.fail('A relay or secondary adapter cannot select the runtime profile')
+
+    monkeypatch.setattr(_DeviceAdapter, 'validate_native_profile_route', unexpected_validation)
     profile, home = None, r.root
     if transport == 'secondary':
         profile, home = 'work', r.work
@@ -136,7 +141,7 @@ async def test_selection_is_only_for_the_primary_direct_transport(rig, transport
     else:
         r.source.delivered_via_upstream_relay = True
         r.runner.adapters = {Platform.RELAY: r.adapter}
-    with native_callback(r.runner, r.event, home, profile), pytest.raises(RuntimeStoreError):
+    with native_callback(r.runner, r.event, home, profile), pytest.raises(AuthorityRefusal):
         capture_provenance(r.runner, r.event)
 
 
@@ -147,5 +152,5 @@ async def test_profile_selection_cannot_mint_or_edit_callback_provenance(rig):
     with native_callback(r.runner, r.event, r.root):
         provenance = capture_provenance(r.runner, r.event)
     provenance['runtime_home'] = str(r.root)
-    with pytest.raises(RuntimeStoreError):
+    with pytest.raises(AuthorityRefusal):
         restore_provenance(r.runner, r.source, provenance)

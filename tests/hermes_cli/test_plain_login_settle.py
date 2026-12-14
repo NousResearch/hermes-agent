@@ -13,7 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_cli import anon_auth, auth_nous, guest_handoff
+from hermes_cli import anon_auth, auth_nous
+from tests.hermes_cli.test_guest_handoff import holds_auth_locks
 from tests.hermes_cli.test_anon_upgrade import (
     EMAIL, FREE_PICK, INFERENCE, PORTAL, REFRESH_TOKEN, WELCOME, _jwt, _model_config, _write_model_config,
     free_account, portal)
@@ -63,7 +64,7 @@ def test_the_sign_in_settles_the_config_once_after_its_locks_are_released(
     real_settle = anon_auth.settle_after_upgrade
 
     def _recording(state):
-        settles.append(guest_handoff._holds_auth_locks())
+        settles.append(holds_auth_locks())
         return real_settle(state)
     monkeypatch.setattr(anon_auth, "settle_after_upgrade", _recording)
 
@@ -86,7 +87,26 @@ def test_the_terminal_sign_in_prints_what_moved(portal, free_account, monkeypatc
     monkeypatch.setattr(auth_nous, "_nous_device_code_login", lambda **kw: _account())
 
     surface(monkeypatch)
-
     out = capsys.readouterr().out
-    assert f"Your apps moved to {EMAIL}: gmail." in out
-    assert f"Reconnect in {EMAIL}: slack." in out
+    assert f"Your apps moved to {EMAIL}: Gmail." in out
+    assert f"Reconnect in {EMAIL}: Slack." in out
+
+
+def test_auth_add_nous_forces_fresh_device_login_when_profile_already_signed_in(portal, monkeypatch):
+    """Running ``hermes auth add nous`` on a profile that already holds a Nous login must run a
+    fresh device-code login (for new consent such as ``cloud_agents:manage``) instead of offering
+    to re-import the existing shared credential."""
+    from hermes_cli import auth, auth_commands
+
+    existing = _account()
+    auth.persist_nous_credentials(existing)
+    asked = []
+    fresh_logins = []
+    monkeypatch.setattr(auth_commands, "_ask", lambda prompt: asked.append(prompt) or "y")
+    monkeypatch.setattr(auth, "_read_shared_nous_state", lambda: existing)
+    monkeypatch.setattr(auth, "_nous_device_code_login", lambda **kw: fresh_logins.append(kw) or _account())
+
+    auth_commands._add_nous_oauth_credential(SimpleNamespace(label=None, timeout=None, no_browser=True), "nous")
+
+    assert asked == []
+    assert len(fresh_logins) == 1

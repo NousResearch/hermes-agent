@@ -597,7 +597,11 @@ def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> 
     except VaultPromptUnavailable:
         return _prompt_unavailable("save-login", "run `hermes vault add` or use Desktop → Settings → "
                                                  f"Passwords & Logins for {origin}")
-    if not answer or not answer.get("password") or not answer.get("identifier"):
+    if (
+        not answer
+        or not str(answer.get("password") or "").strip()
+        or not str(answer.get("identifier") or "").strip()
+    ):
         return json.dumps({"success": False, "error_type": "save_declined",
                            "error": "The user chose not to save a login for this site. Do not ask again this turn."})
     identifier = str(answer["identifier"]).strip()
@@ -1195,7 +1199,11 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     try:
         if meta.kind == "login":
             secret = {"password": backend.resolve_password(handle)}
-            fills = select_password_fill(classified, secret["password"])
+            fills = (
+                select_password_fill(classified, secret["password"])
+                if str(secret["password"] or "").strip()
+                else []
+            )
             if with_identifier:
                 identifier_fill = _identifier_fill(classified, raw_controls, fills, str(meta.identifier or ""),
                                                    meta.identifier_type)

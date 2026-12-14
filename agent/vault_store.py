@@ -748,7 +748,8 @@ class VaultStore:
                     f"identifier_type must be one of {LOGIN_IDENTIFIER_TYPES}"
                 )
             identifier = str(secret.pop("identifier", "") or "").strip()
-            if not identifier or not secret.get("password"):
+            password = secret.get("password")
+            if not identifier or not isinstance(password, str) or not password.strip():
                 raise VaultError("login items require identifier and password")
             identifier_type = str(id_type)
             # Login secret payload is password (+ optional TOTP seed); identifier lives in

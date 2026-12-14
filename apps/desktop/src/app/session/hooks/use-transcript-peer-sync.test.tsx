@@ -338,9 +338,8 @@ describe('useTranscriptPeerSync (#65047)', () => {
 
     const { getLatestSessionMessages } = await import('@/hermes')
     vi.mocked(getLatestSessionMessages).mockClear()
-    const { _resetSessionOwnerHintsForTests, setConnection, setSessionOwnerHint, setSessions } = await import(
-      '@/store/session'
-    )
+    const { _resetSessionOwnerHintsForTests, setConnection, setSessionOwnerHint, setSessions } =
+      await import('@/store/session')
     const { clearAllSessionStates, recordSessionEventScope } = await import('@/store/session-states')
     setConnection({ connectionId: 'local', mode: 'remote', profile: 'default' } as never)
     setSessions([])

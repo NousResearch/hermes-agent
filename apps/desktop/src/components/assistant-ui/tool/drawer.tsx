@@ -76,14 +76,12 @@ function subscribeMotionInstant(listener: () => void): () => void {
   motionListeners.add(listener)
 
   if (motionListeners.size === 1 && typeof window !== 'undefined') {
-    motionObserver ??=
-      typeof MutationObserver === 'function'
-        ? new MutationObserver(notifyMotionInstant)
-        : null
+    motionObserver ??= typeof MutationObserver === 'function' ? new MutationObserver(notifyMotionInstant) : null
     motionObserver?.observe(document.documentElement, {
       attributeFilter: ['data-renderer-animations-paused']
     })
-    motionMedia ??= typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
+    motionMedia ??=
+      typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
     motionMedia?.addEventListener?.('change', notifyMotionInstant)
   }
 
@@ -348,15 +346,7 @@ export function ToolDrawerBody({ children, focusRef, open }: ToolDrawerBodyProps
  * the crossfade fades the old line, then the new one fades in. Under reduced
  * motion the swap is instant.
  */
-export function DrawerSummary({
-  className,
-  instant,
-  text
-}: {
-  className?: string
-  instant: boolean
-  text: string
-}) {
+export function DrawerSummary({ className, instant, text }: { className?: string; instant: boolean; text: string }) {
   const [shown, setShown] = useState(text)
   const [fading, setFading] = useState(false)
 

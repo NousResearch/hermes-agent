@@ -77,7 +77,8 @@ test('the boot wait reports the result of the run it last parked on, across line
 test('a completed update shows its own gateway migration blocker even on a later launch', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-report-'))
   const dir = path.join(home, 'logs', 'update_receipts')
-  const blocker = 'Profiles default and example share a Telegram bot token. Resolve the duplicate, then run hermes gateway migrate --multiplex.'
+  const blocker =
+    'Profiles default and example share a Telegram bot token. Resolve the duplicate, then run hermes gateway migrate --multiplex.'
   const finishedAt = Math.floor(Date.now() / 1000) - 3600
 
   fs.mkdirSync(dir, { recursive: true })
@@ -202,7 +203,9 @@ test('a failed run the receipt explains names its stop instead of the bare exit 
   assert.match(dialogs[0].detail, /Details: Update failed \(exit 1\)/, 'the raw message stays visible')
   assert.deepEqual(dialogs[0].buttons, ['Update settings', 'Open log', 'Close'], 'a refusal is not retried')
   assert.ok(
-    lines.some(line => line.includes('detached update FAILED (exit 1)') && line.includes('stop_class downgrade_refused')),
+    lines.some(
+      line => line.includes('detached update FAILED (exit 1)') && line.includes('stop_class downgrade_refused')
+    ),
     lines.join('\n')
   )
 })

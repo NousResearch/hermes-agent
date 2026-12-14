@@ -7,6 +7,8 @@ reachable port, so "started" is a socket that accepts and "stopped" is one that 
 import asyncio
 import os
 import socket
+import sys
+import threading
 import types
 from pathlib import Path
 
@@ -97,6 +99,51 @@ def test_a_platform_configured_by_the_launch_environment_survives_a_reconcile(tm
         assert _accepts(port), tail(mux)
     finally:
         stop(proc, expect=None)
+
+
+_SLOW_MCP_SERVER = """\
+import pathlib, sys, time
+here = pathlib.Path(sys.argv[1])
+(here / "discovering").touch()
+while not (here / "release").exists():
+    time.sleep(0.05)
+"""
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.spawns_gateway_lookalike
+def test_an_edit_while_the_gateway_boots_is_applied_once_it_runs(tmp_path):
+    """The start reads its config, then still discovers MCP tools (up to the servers' connect timeout)
+    before the runner starts. A ``.env`` edit in that window is in no adapter boot built: the watcher's
+    baseline has to be the files as that read saw them, or the edit reads as already applied."""
+    user, root, mcp = tmp_path / "user", tmp_path / "state", tmp_path / "mcp"
+    user.mkdir()
+    root.mkdir(mode=0o700)
+    mcp.mkdir()
+    (mcp / "server.py").write_text(_SLOW_MCP_SERVER, encoding="utf-8")
+    (root / "config.yaml").write_text(
+        "gateway:\n  multiplex_profiles: false\n"
+        f"mcp_servers:\n  slow:\n    command: {sys.executable}\n    args: [{str(mcp / 'server.py')!r}, {str(mcp)!r}]\n"
+        "    connect_timeout: 60\n", encoding="utf-8")
+    port = _free_port()
+    repo = Path(__file__).resolve().parents[2]
+    env = hermes_child_env(("PATH", "LANG", "TZ"))
+    env.update(HOME=str(user), HERMES_HOME=str(root), PYTHONPATH=str(repo), PYTHONUNBUFFERED="1")
+    mux = {"root": root, "env": env, "log": tmp_path / "gateway.log"}
+    booting = threading.Thread(target=lambda: mux.update(started=start_daemon(mux)), daemon=True)
+    booting.start()
+    try:
+        wait_until(lambda: (mcp / "discovering").exists(), timeout=60, interval=0.1, what="MCP discovery")
+        (root / ".env").write_text(f"WEBHOOK_ENABLED=true\nWEBHOOK_PORT={port}\n", encoding="utf-8")
+        (mcp / "release").touch()
+        booting.join(timeout=120)
+        assert "started" in mux, tail(mux)
+        wait_until(lambda: _accepts(port), timeout=20, interval=0.1, what="webhook listening")
+    finally:
+        (mcp / "release").touch()
+        booting.join(timeout=120)
+        if "started" in mux:
+            stop(mux["started"][0], expect=None)
 
 
 def _closed_port():

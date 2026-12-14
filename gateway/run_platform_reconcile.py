@@ -276,6 +276,24 @@ def _credential_print(home: Path) -> str:
         return ""
 
 
+@dataclass(frozen=True)
+class BootPlatformBaseline:
+    """The launch profile's files as the gateway start's config read saw them: what the platform watcher
+    compares against once the runner runs. Taken just before that read, so an edit landing anywhere in
+    the boot after it (the plugin-recovery head start, MCP discovery) reads as a change."""
+    home: Path
+    credential_print: str
+    dotenv: dict
+    signature: tuple
+
+
+def boot_platform_baseline(home: Path) -> BootPlatformBaseline:
+    """Blocking."""
+    from gateway.run_profile_reconcile import profile_serve_signature
+    home = Path(home)
+    return BootPlatformBaseline(home, _credential_print(home), _read_dotenv(home), profile_serve_signature(home))
+
+
 def _dependency_blocked(config: Any) -> dict:
     """Blocking. Configured plugin platforms (activation evidence present) the config sweep left out
     because their dependency probe fails in this process: ``{name: why}``. A dependency installed after
@@ -362,6 +380,7 @@ class GatewayPlatformReconcileMixin:
     """Per-profile platform adapter reconcile (primary and multiplexed secondaries)."""
 
     _primary_platform_signature: Optional[tuple] = None
+    _boot_platform_baseline: Optional[BootPlatformBaseline] = None  # the gateway start's, before its config read
     _primary_platform_plan: Optional[PlatformPlan] = None
     _primary_credential_print: Optional[str] = None
     _primary_dotenv: Optional[dict] = None  # the .env values the last read put into os.environ (standalone)
@@ -385,14 +404,18 @@ class GatewayPlatformReconcileMixin:
     # ── triggers ─────────────────────────────────────────────────────────────────────────────────
 
     async def _note_boot_platform_signature(self) -> None:
-        """Startup, before any adapter is built: the files the boot config was just read from are the
-        baseline, so an edit landing during a slow startup reads as a change at the watcher's start."""
-        from gateway.run_profile_reconcile import profile_serve_signature
+        """Startup, before any adapter is built: the files the boot config was read from are the baseline,
+        so an edit landing during a slow startup reads as a change at the watcher's start. The gateway
+        start took them just before its read; a runner started some other way reads them now."""
+        from hermes_constants import hermes_home_key
         home = self._primary_platform_home()
         with _log_suppressed(logging.DEBUG, "primary platform baseline failed", exc_info=True):
-            self._primary_credential_print = await asyncio.to_thread(_credential_print, home)
-            self._primary_dotenv = await asyncio.to_thread(_read_dotenv, home)
-            self._primary_platform_signature = await asyncio.to_thread(profile_serve_signature, home)
+            baseline = self._boot_platform_baseline
+            if baseline is None or hermes_home_key(baseline.home) != hermes_home_key(home):
+                baseline = await asyncio.to_thread(boot_platform_baseline, home)
+            self._primary_credential_print = baseline.credential_print
+            self._primary_dotenv = baseline.dotenv
+            self._primary_platform_signature = baseline.signature
 
     def _primary_config_is_file_backed(self) -> bool:
         """Only a config ``load_gateway_config()`` produced belongs to this home's config.yaml/.env.

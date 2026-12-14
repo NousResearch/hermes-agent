@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import time
+from pathlib import Path
+from unittest.mock import MagicMock
 from urllib.parse import urlencode
 
 import pytest
@@ -35,6 +38,37 @@ def stream_client(monkeypatch, _isolate_hermes_home):
 
 def _url(token: str | None = None) -> str:
     return f"/api/audio/speak-stream?{urlencode({'token': token or web_server._SESSION_TOKEN})}"
+
+
+@pytest.mark.parametrize("direct_key", [None, "personal"])
+def test_nous_speak_stream_uses_only_the_managed_route(stream_client, monkeypatch, direct_key):
+    from speech.synthesis import openai_compatible
+    from speech.voice.client_config import resolve_client_voice_config
+
+    monkeypatch.delenv("VOICE_TOOLS_OPENAI_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", direct_key or "")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://personal.example/v1")
+    Path(os.environ["HERMES_HOME"], "config.yaml").write_text(
+        "tts:\n  provider: nous\n  openai:\n    model: custom-voice\n", encoding="utf-8"
+    )
+    route = ("managed", "https://audio.example/v1", True)
+    monkeypatch.setattr(openai_compatible, "_managed_openai_audio_route", lambda: route)
+    assert resolve_client_voice_config()["tts"]["mode"] == "relay"
+    client = MagicMock()
+    monkeypatch.setattr("openai.OpenAI", client)
+    create = client.return_value.audio.speech.with_streaming_response.create
+    response = create.return_value.__enter__.return_value
+    response.headers = {}
+    response.iter_bytes.return_value = [b"\x01\x02"]
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_json({"text": "Hello there.", "done": True})
+        assert conn.receive_json()["type"] == "start"
+        assert conn.receive_bytes() == b"\x01\x02"
+        assert conn.receive_json() == {"type": "end"}
+
+    client.assert_called_once_with(api_key=route[0], base_url=route[1])
+    assert create.call_args.kwargs["model"] == openai_compatible.DEFAULT_OPENAI_MODEL
 
 
 class _FakeStreamer:

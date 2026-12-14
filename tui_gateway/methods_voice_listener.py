@@ -250,24 +250,39 @@ def _deliver_fd_transcript(text: str, owner: dict) -> None:
     _fd_emit(owner, "voice.transcript", {"stop_phrase": True, "text": text} if is_stop else {"text": text})
 
 
-def _speak_text_with_barge(text: str) -> None:
-    """speak_text registered in ``_fd_speak_pipelines`` so the listener can cut it / waits for it."""
+def _speak_text_with_barge(text: str, stop: threading.Event | None = None,
+                           done: threading.Event | None = None) -> None:
+    """speak_text registered in ``_fd_speak_pipelines`` so the listener can cut it / waits for it.
+    A caller that replies before this worker runs (the ``voice.tts`` RPC) allocates and registers
+    its pair up front and passes it in, so a stop landing in that window finds the events; the
+    pre-speak check below makes that stop win even if it landed before this thread ran."""
     from hermes_cli.voice import speak_text
-    stop, done = threading.Event(), threading.Event()
+    stop = stop if stop is not None else threading.Event()
+    done = done if done is not None else threading.Event()
     with _fd_listener_lock:
         _fd_speak_pipelines.add((stop, done))
 
     def _speak():
         try:
-            speak_text(text, stop)
-        except TypeError:  # older wrapper without the stop_event parameter
-            speak_text(text)
+            if not stop.is_set():
+                try:
+                    speak_text(text, stop)
+                except TypeError:  # older wrapper without the stop_event parameter
+                    speak_text(text)
         finally:
             done.set()
             with _fd_listener_lock:
                 _fd_speak_pipelines.discard((stop, done))
     from agent.memory_provider import spawn_context_thread
-    spawn_context_thread(_speak, name="voice-tts-speak").start()
+    try:
+        spawn_context_thread(_speak, name="voice-tts-speak").start()
+    except Exception:
+        # The inner thread never started, so its finally cannot deregister: a pre-registered
+        # pair left behind would keep _fd_tts_pending() true and the listener armed forever.
+        done.set()
+        with _fd_listener_lock:
+            _fd_speak_pipelines.discard((stop, done))
+        raise
     _arm_barge_listener_if_enabled(claim=False)  # playback never moves the mic off a running voice turn
 
 

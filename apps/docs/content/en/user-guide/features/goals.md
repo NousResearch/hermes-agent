@@ -47,11 +47,11 @@ If you want work on the board, put it there yourself (`hermes kanban create …`
 
 What you'll see:
 
-1. **Goal accepted** — `⊙ Goal set (20-turn budget): <your goal>`
+1. **Goal accepted** — `⊙ Goal set (250-turn budget): <your goal>`
 2. **Turn 1 runs** — Hermes starts working as if you'd sent the goal as a normal message.
 3. **Judge runs** — after the turn, the judge model decides `done`, `continue`, `needs_user`, or `blocked`.
 4. **Loop fires if needed** — if `continue`, you'll see `↻ Continuing toward goal (1/20): <judge's reason>` and Hermes takes the next step automatically.
-5. **Terminates** — eventually you see either `✓ Goal achieved: <reason>` or `⏸ Goal paused — N/20 turns used`.
+5. **Terminates** — eventually you see either `✓ Goal achieved: <reason>` or `⏸ Goal paused — N/250 turns used`.
 
 ## Commands
 
@@ -223,10 +223,10 @@ If the judge errors (network blip, malformed response, unavailable aux client), 
 
 ### Turn budget
 
-Default is 20 continuation turns (`goals.max_turns` in `config.yaml`). When the budget is hit, Hermes auto-pauses and tells you exactly how to proceed:
+Default is 250 continuation turns (`goals.max_turns` in `config.yaml`). When the budget is hit, Hermes auto-pauses and tells you exactly how to proceed:
 
 ```
-⏸ Goal paused — 20/20 turns used. Use /goal resume to keep going, or /goal clear to stop.
+⏸ Goal paused — 250/250 turns used. Use /goal resume to keep going, or /goal clear to stop.
 ```
 
 `/goal resume` resets the counter to zero, so you can keep going in measured chunks.
@@ -260,7 +260,7 @@ goals:
   # Max continuation turns before Hermes auto-pauses and asks you to
   # /goal resume. Default 20. Lower this if you want tighter loops;
   # raise it for long-running refactors.
-  max_turns: 20
+  max_turns: 250
 ```
 
 ### Choosing the judge model
@@ -281,7 +281,7 @@ The judge call is small (~200 output tokens) and runs once per turn, so a cheap 
 ```
 You: /goal Create four files ~/.hermes/cache/scratch/note_{1..4}.txt, one per turn, each containing its number as text
 
-  ⊙ Goal set (20-turn budget): Create four files ~/.hermes/cache/scratch/note_{1..4}.txt, one per turn, each containing its number as text
+  ⊙ Goal set (250-turn budget): Create four files ~/.hermes/cache/scratch/note_{1..4}.txt, one per turn, each containing its number as text
 
 Hermes: Creating ~/.hermes/cache/scratch/note_1.txt now.
   💻 echo "1" > ~/.hermes/cache/scratch/note_1.txt   (0.1s)

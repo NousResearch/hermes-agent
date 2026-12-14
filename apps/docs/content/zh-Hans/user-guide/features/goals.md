@@ -29,11 +29,11 @@ description: "设置一个持续目标，让 Hermes 跨轮次持续工作直到�
 
 你将看到：
 
-1. **目标已接受** — `⊙ Goal set (20-turn budget): <your goal>`
+1. **目标已接受** — `⊙ Goal set (250-turn budget): <your goal>`
 2. **第 1 轮运行** — Hermes 开始工作，就像你发送了一条普通消息一样。
 3. **裁判运行** — 轮次结束后，裁判模型判定 `done` 或 `continue`。
 4. **若需要则触发循环** — 若为 `continue`，你将看到 `↻ Continuing toward goal (1/20): <judge's reason>`，Hermes 自动执行下一步。
-5. **终止** — 最终你会看到 `✓ Goal achieved: <reason>` 或 `⏸ Goal paused — N/20 turns used`。
+5. **终止** — 最终你会看到 `✓ Goal achieved: <reason>` 或 `⏸ Goal paused — N/250 turns used`。
 
 ## 命令
 
@@ -80,10 +80,10 @@ description: "设置一个持续目标，让 Hermes 跨轮次持续工作直到�
 
 ### 轮次预算
 
-默认为 20 个续行轮次（`config.yaml` 中的 `goals.max_turns`）。预算耗尽时，Hermes 自动暂停并告知你如何继续：
+默认为 250 个续行轮次（`config.yaml` 中的 `goals.max_turns`）。预算耗尽时，Hermes 自动暂停并告知你如何继续：
 
 ```
-⏸ Goal paused — 20/20 turns used. Use /goal resume to keep going, or /goal clear to stop.
+⏸ Goal paused — 250/250 turns used. Use /goal resume to keep going, or /goal clear to stop.
 ```
 
 `/goal resume` 将计数器重置为零，你可以按可控的块继续推进。
@@ -113,7 +113,7 @@ goals:
   # Hermes 自动暂停并要求你执行 /goal resume 之前的最大续行轮次。
   # 默认 20。若想要更紧凑的循环可降低此值；
   # 长时间重构可适当提高。
-  max_turns: 20
+  max_turns: 250
 ```
 
 ### 选择裁判模型
@@ -134,7 +134,7 @@ auxiliary:
 ```
 You: /goal Create four files /tmp/note_{1..4}.txt, one per turn, each containing its number as text
 
-  ⊙ Goal set (20-turn budget): Create four files /tmp/note_{1..4}.txt, one per turn, each containing its number as text
+  ⊙ Goal set (250-turn budget): Create four files /tmp/note_{1..4}.txt, one per turn, each containing its number as text
 
 Hermes: Creating /tmp/note_1.txt now.
   💻 echo "1" > /tmp/note_1.txt   (0.1s)

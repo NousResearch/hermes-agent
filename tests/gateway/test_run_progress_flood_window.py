@@ -188,6 +188,9 @@ def _held_progress(edit_results):
     loop._ctx = SimpleNamespace(
         source=SimpleNamespace(chat_id="-1001"), _progress_metadata={}, _progress_reply_to=None, _cleanup_progress=False,
         _run_still_current=lambda: True, agent_holder=[SimpleNamespace(is_interrupted=False)],
+        # gateway/turn_context.py: every progress edit touches this slot
+        # (_touch_visible_text); a fake ctx without it dies on the first edit.
+        visible_text_at=[None],
         progress_queue=queue.Queue(), last_progress_msg=[None], repeat_count=[0])
     adapter = SimpleNamespace(
         name="fake", REQUIRES_EDIT_FINALIZE=False, edit_message=AsyncMock(side_effect=edit_results),

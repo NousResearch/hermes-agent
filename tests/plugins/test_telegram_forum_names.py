@@ -15,7 +15,7 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import MessageType
 from gateway.session import SessionStore
 from hermes_constants import get_hermes_home
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
 from plugins.platforms.telegram.adapter import TelegramAdapter
 
 
@@ -26,9 +26,9 @@ def adapter(*, token="123456:public-test-fixture", profile="default", topics=Non
     return result
 
 
-def message(*, created=None, edited=None, reply=None, thread=42, chat_type="supergroup", forum=True, chat_id=-100123, user=7):
+def message(*, created=None, edited=None, reply=None, thread=42, chat_type="supergroup", forum=True, chat_id=-100123, user=7, message_id=100):
     return Message(
-        message_id=100, date=datetime.now(UTC),
+        message_id=message_id, date=datetime.now(UTC),
         chat=Chat(chat_id, chat_type, title="Workshop", is_forum=forum),
         from_user=User(user, "Reader", False), message_thread_id=thread,
         is_topic_message=True, text=None if created or edited is not None else "hello",
@@ -96,8 +96,8 @@ async def test_registered_service_updates_and_restart():
     try:
         assert label(fresh) == "Delivery", "restart read must work before any learning write"
         assert fresh._dm_topics == {}
-        with SessionDB(get_hermes_home() / "state.db") as db:
-            tables = {r[0] for r in db._read_all("SELECT name FROM sqlite_master WHERE type='table'")}
+        with open_persistence(profile_scope(home=get_hermes_home()), eager=True) as store:
+            tables = {r[0] for r in store._bound_store().holder()._read_all("SELECT name FROM sqlite_master WHERE type='table'")}
             assert "telegram_dm_topic_mode" not in tables
     finally:
         await fresh.disconnect()
@@ -110,7 +110,7 @@ async def test_registered_private_topic_creation_preserves_dm_opener():
     try:
         assert await dispatch(registered_app(owner), message(
             created="Private topic", chat_type="private", forum=False, chat_id=321))
-        opener = message(thread=None, chat_type="private", forum=False, chat_id=321)
+        opener = message(thread=None, chat_type="private", forum=False, chat_id=321, message_id=101)
         event = owner._build_message_event(opener, MessageType.TEXT)
         assert event.source.thread_id == "42"
         assert owner._dm_topics == {}
@@ -242,13 +242,12 @@ async def test_config_precedence_directory_and_send_list(mapping, capsys, monkey
 @pytest.mark.asyncio
 async def test_shared_db_transport_bot_chat_thread_isolation(tmp_path):
     owners = [adapter(), adapter(profile="secondary"), adapter(token="654321:public-test-fixture")]
-    from hermes_state_registry import acquire, release
 
     for owner in owners:
         # All adapter homes deliberately point at the SAME DB.
         owner._update_receipt_dir = tmp_path
 
-    shared = acquire(tmp_path / "state.db")
+    shared = open_persistence(profile_scope(home=tmp_path), eager=True)
     try:
         await dispatch(registered_app(owners[0]), message(created="Private namespace"))
         assert label(owners[1]) is None
@@ -257,14 +256,14 @@ async def test_shared_db_transport_bot_chat_thread_isolation(tmp_path):
         assert label(owners[0], message(chat_id=-100999)) is None
         assert not (await owners[1].list_channels())
         assert not (await owners[2].list_channels())
-        assert owners[0]._get_telegram_group_topic_cache_db() is shared
+        assert owners[0]._get_telegram_group_topic_cache_db().serves_same_store(shared)
         await owners[0].disconnect()
-        shared.set_meta("still-open", "yes")
-        assert shared.get_meta("still-open") == "yes"
+        shared.state_meta.set("still-open", "yes")
+        assert shared.state_meta.get("still-open") == "yes"
     finally:
         for owner in owners:
             await owner.disconnect()
-        release(shared)
+        shared.close()
 
 
 @pytest.mark.asyncio
@@ -274,8 +273,8 @@ async def test_reused_origin_and_directory_refresh_without_new_session():
     initial = owner._build_observed_message_event(message(), MessageType.TEXT).source
     entry = store.get_or_create_session(initial)
     sid, key = entry.session_id, entry.session_key
-    db = store._db_for_key(key)
-    db.set_session_title(sid, "Human chosen title")
+    db = store._persistence_for_key(key)
+    db.sessions.set_title(sid, "Human chosen title")
     try:
         before = await build_channel_directory({Platform.TELEGRAM: owner})
         assert before["platforms"]["telegram"][0]["name"] == "Workshop / topic 42"
@@ -290,7 +289,7 @@ async def test_reused_origin_and_directory_refresh_without_new_session():
         assert reused.origin.chat_topic == "Release"
         assert reused.origin.chat_name == "Workshop renamed"
         assert reused.display_name == "Workshop renamed"
-        row = db.get_session(sid)
+        row = db.sessions.get(sid).as_session_row()
         assert json.loads(row["origin_json"])["chat_topic"] == "Release"
         assert row["display_name"] == "Workshop renamed"
         assert row["title"] == "Human chosen title"
@@ -299,8 +298,8 @@ async def test_reused_origin_and_directory_refresh_without_new_session():
         updated = store.get_or_create_session(owner._build_message_event(message(), MessageType.TEXT).source)
         assert updated.origin.chat_topic == "Shipped"
         assert updated.display_name == "Human chosen display label"
-        assert db.get_session(sid)["display_name"] == "Human chosen display label"
-        assert db.get_session(sid)["title"] == "Human chosen title"
+        assert db.sessions.get(sid).display_name == "Human chosen display label"
+        assert db.sessions.get(sid).title == "Human chosen title"
     finally:
         await owner.disconnect()
         store.close_all_db_handles()

@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from typing import Any
+
 from plugins.platforms.telegram.telegram_group_topic_cache import TelegramGroupTopicCacheMixin, optional_cache_action
 
 
@@ -34,30 +36,48 @@ def configured_group_topics(value):
                 yield str(chat_id), str(chat_name), clean
 
 
-def _session_origins(db, home, profile_name):
+def _session_origins(store, home, profile_name):
     """Current peer rows, with the same legacy JSON fallback as session discovery."""
-    rows = db.list_gateway_sessions(platform="telegram", active_only=False)
-    if not rows:
-        try:
-            data = json.loads((home / "sessions" / "sessions.json").read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            return
-        rows = [{**entry, "origin_json": json.dumps(entry["origin"])}
-                for entry in data.values() if isinstance(entry, dict) and isinstance(entry.get("origin"), dict)
-                and entry["origin"].get("platform") == "telegram"] if isinstance(data, dict) else []
-    for row in rows:
-        try:
-            origin = json.loads(row["origin_json"]) if row.get("origin_json") else {
-                "chat_id": row.get("chat_id"), "thread_id": row.get("thread_id"), "chat_name": row.get("display_name"),
-            }
-        except (TypeError, ValueError):
+    entries = store.sessions.list_gateway_sessions(platform="telegram", active_only=False)
+    if entries:
+        for entry in entries:
+            session = entry.session
+            if (session.transport_profile or session.profile_name or "default") != profile_name:
+                continue
+            if session.origin is not None:
+                origin: dict[str, Any] = dict(session.origin)
+            elif session.origin_json:
+                try:
+                    parsed = json.loads(session.origin_json)
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(parsed, dict):
+                    continue
+                origin = parsed
+            else:
+                origin = {"chat_id": session.chat_id, "thread_id": session.thread_id, "chat_name": session.display_name}
+            yield origin, session.chat_type or origin.get("chat_type") or "dm"
+        return
+    try:
+        data = json.loads((home / "sessions" / "sessions.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    for row in data.values():
+        if not isinstance(row, dict) or not isinstance(row.get("origin"), dict):
             continue
-        if isinstance(origin, dict) and (row.get("transport_profile") or row.get("profile_name") or "default") == profile_name:
+        origin = dict(row["origin"])
+        if origin.get("platform") != "telegram":
+            continue
+        if (row.get("transport_profile") or row.get("profile_name") or "default") == profile_name:
             yield origin, row.get("chat_type") or origin.get("chat_type") or "dm"
 
 
 class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
     """Persistent cache owned by the receiving adapter, never the routed runtime profile."""
+
+    config: Any
 
     def _group_topic_namespace(self) -> dict[str, str]:
         token = self.config.token or ""
@@ -88,13 +108,15 @@ class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
         if not self._sender_may_name_topics(message) or (allowed and self._chat_id_str(message) not in allowed):
             self._log_blocked_user(message, level=logging.DEBUG, what="forum topic name from")
             return
-        def learn(db):
+
+        def learn(store):
             key = dict(**self._group_topic_namespace(), chat_id=str(message.chat.id), thread_id=str(thread_id))
-            db.record_telegram_group_topic_observation(**key)
+            store.routing.record_telegram_group_topic_observation(**key)
             for source in ("forum_topic_created", "forum_topic_edited"):
                 name = getattr(getattr(message, source, None), "name", None)
                 if isinstance(name, str) and name.strip():
-                    db.set_telegram_group_topic_name(**key, name=name, source=source)
+                    store.routing.set_telegram_group_topic_name(**key, name=name, source=source)
+
         self._optional_group_topic_cache(learn)
         self._accept_update()
 
@@ -109,16 +131,16 @@ class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
         if self._is_group_forum(message):
             thread_id = self._effective_message_thread_id(message)
             if thread_id and self._sender_may_name_topics(message):
-                self._optional_group_topic_cache(lambda db: self._observe_group_topic_message(db, message, thread_id))
+                self._optional_group_topic_cache(lambda store: self._observe_group_topic_message(store, message, thread_id))
         return self._build_message_event(message, msg_type, update_id=update_id)
 
-    def _observe_group_topic_message(self, db, message, thread_id):
+    def _observe_group_topic_message(self, store, message, thread_id):
         key = dict(**self._group_topic_namespace(), chat_id=str(message.chat.id), thread_id=thread_id)
-        db.record_telegram_group_topic_observation(**key)
+        store.routing.record_telegram_group_topic_observation(**key)
         reply = getattr(message, "reply_to_message", None)
         created_name = getattr(getattr(reply, "forum_topic_created", None), "name", None)
         if isinstance(created_name, str) and created_name.strip():
-            db.set_telegram_group_topic_name(**key, name=created_name, source="creation_reply", only_if_unknown=True)
+            store.routing.set_telegram_group_topic_name(**key, name=created_name, source="creation_reply", only_if_unknown=True)
 
     def _resolve_group_topic_binding(self, message, thread_id: str) -> tuple:
         name = skill = None
@@ -128,9 +150,11 @@ class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
                 break
         if not self._is_group_forum(message):
             return name, skill
-        def resolve(db):
-            return name or db.get_telegram_group_topic_name(
+
+        def resolve(store):
+            return name or store.routing.get_telegram_group_topic_name(
                 **self._group_topic_namespace(), chat_id=str(message.chat.id), thread_id=thread_id)
+
         return self._optional_group_topic_cache(resolve, fallback=name), skill
 
     async def list_channels(self) -> list[dict]:
@@ -140,10 +164,12 @@ class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
 
     def _list_group_topic_channels(self) -> list[dict]:
         fallback = self._merge_group_topic_channels([], [])
-        def discover(db):
+
+        def discover(store):
             return self._merge_group_topic_channels(
-                _session_origins(db, self._update_receipt_dir, self._group_topic_namespace()["profile_name"]),
-                optional_cache_action(lambda: db.list_telegram_group_topic_names(**self._group_topic_namespace()), []))
+                _session_origins(store, self._update_receipt_dir, self._group_topic_namespace()["profile_name"]),
+                optional_cache_action(lambda: store.routing.list_telegram_group_topic_names(**self._group_topic_namespace()), []))
+
         return self._optional_group_topic_cache(discover, fallback=fallback)
 
     def _merge_group_topic_channels(self, sessions, topics) -> list[dict]:
@@ -151,7 +177,7 @@ class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
         configured = list(configured_group_topics(self.config.extra.get("group_topics")))
         owned = {(topic["chat_id"], topic["thread_id"]) for topic in topics}
         explicit = {(chat_id, str(topic["thread_id"])) for chat_id, _, topic in configured}
-        origins = {}
+        origins: dict[str, tuple[dict[str, Any], str]] = {}
         for origin, kind in sessions:
             if not _session_entry_id(origin):
                 continue

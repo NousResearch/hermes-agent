@@ -1,17 +1,24 @@
 """Managed operation leases and bounded failure isolation for optional forum metadata."""
 
+from __future__ import annotations
+
 from contextlib import contextmanager
 import logging
 import sqlite3
 import threading
+from typing import Any
 
-from hermes_state_errors import StateDbReplacedError, classify_persistence_error
+from persistence import STORE_FAILURES
+from storage_errors import classify_persistence_error
 
 logger = logging.getLogger(__name__)
 
 
 class GroupTopicCacheStopped(RuntimeError):
     """Disconnect fenced new cache work; only explicit connect may resume it."""
+
+
+_OPTIONAL_CACHE_ERRORS = (OSError, sqlite3.DatabaseError, *STORE_FAILURES, GroupTopicCacheStopped)
 
 
 def optional_cache_action(action, fallback=None):
@@ -21,15 +28,19 @@ def optional_cache_action(action, fallback=None):
     except (FileNotFoundError, sqlite3.ProgrammingError, sqlite3.IntegrityError):
         # Preserve named-profile guards, invalid SQL/bindings and violated data invariants.
         raise
-    except (OSError, sqlite3.DatabaseError, StateDbReplacedError, GroupTopicCacheStopped) as exc:
+    except _OPTIONAL_CACHE_ERRORS as exc:
+        if isinstance(exc.__cause__, (sqlite3.ProgrammingError, sqlite3.IntegrityError)):
+            raise
         logger.warning("Telegram forum topic cache unavailable (%s/%s)", type(exc).__name__, classify_persistence_error(exc))
         return fallback
 
 
 class TelegramGroupTopicCacheMixin:
+    _update_receipt_dir: Any
+
     def _init_group_topic_cache(self) -> None:
         self._group_topic_db_lock = threading.Lock()
-        self._telegram_group_topic_cache_db = None
+        self._telegram_group_topic_cache_db: Any = None
         self._group_topic_cache_epoch = 0
         self._group_topic_cache_stopped = False
 
@@ -45,53 +56,52 @@ class TelegramGroupTopicCacheMixin:
             return self._group_topic_cache_epoch
 
     def _get_telegram_group_topic_cache_db(self):
-        """Adapter-owned reference. Production DB use must ALSO hold an operation lease."""
-        from hermes_state_registry import acquire, release
+        """Adapter-owned handle. Production DB use must ALSO hold an operation lease."""
+        from persistence_assembly import open_persistence, profile_scope
         epoch = self._group_topic_cache_generation()
         with self._group_topic_db_lock:
             if self._telegram_group_topic_cache_db is not None:
                 return self._telegram_group_topic_cache_db
-        # Opening may block: never hold the lifecycle lock while waiting for SQLite/registry.
-        db = acquire(self._update_receipt_dir / "state.db")
+        # Opening may block: never hold the lifecycle lock while waiting for storage/registry.
+        store = open_persistence(profile_scope(home=self._update_receipt_dir), eager=True)
         with self._group_topic_db_lock:
             stale = self._group_topic_cache_stopped or epoch != self._group_topic_cache_epoch
             if not stale and self._telegram_group_topic_cache_db is None:
-                self._telegram_group_topic_cache_db = db
-                return db
+                self._telegram_group_topic_cache_db = store
+                return store
             existing = self._telegram_group_topic_cache_db
-        release(db)
+        store.close()
         if stale:
             raise GroupTopicCacheStopped()
         return existing
 
     @contextmanager
     def _group_topic_cache_operation(self):
-        from hermes_state_registry import acquire, release
+        from persistence_assembly import open_persistence, profile_scope
         epoch = self._group_topic_cache_generation()
         self._get_telegram_group_topic_cache_db()
-        db = acquire(self._update_receipt_dir / "state.db")
+        store = open_persistence(profile_scope(home=self._update_receipt_dir), eager=True)
         try:
             with self._group_topic_db_lock:
                 if self._group_topic_cache_stopped or epoch != self._group_topic_cache_epoch:
                     raise GroupTopicCacheStopped()
-            yield db
+            yield store
         finally:
-            release(db)
+            store.close()
 
     def _release_telegram_group_topic_cache_db(self) -> None:
-        from hermes_state_registry import release
         if not hasattr(self, "_group_topic_db_lock"):
             return
         with self._group_topic_db_lock:
             self._group_topic_cache_stopped = True
             self._group_topic_cache_epoch += 1
-            db, self._telegram_group_topic_cache_db = self._telegram_group_topic_cache_db, None
-        if db is not None:
-            release(db)
+            store, self._telegram_group_topic_cache_db = self._telegram_group_topic_cache_db, None
+        if store is not None:
+            store.close()
 
     def _optional_group_topic_cache(self, operation, fallback=None):
         """Metadata failures never discard user input; identity/programming guards still raise."""
         def run():
-            with self._group_topic_cache_operation() as db:
-                return operation(db)
+            with self._group_topic_cache_operation() as store:
+                return operation(store)
         return optional_cache_action(run, fallback)

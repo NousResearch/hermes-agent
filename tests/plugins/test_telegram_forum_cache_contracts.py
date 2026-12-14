@@ -8,13 +8,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+import persistence_assembly
 from gateway.channel_directory import build_channel_directory
 from gateway.config import GatewayConfig, Platform
 from gateway.platforms.base import MessageType
 from gateway.session import SessionSource, SessionStore
 from hermes_constants import get_hermes_home
-from hermes_state_errors import StateDbCorruptError, StateDbReplacedError
-from hermes_state_registry import acquire, release
+from persistence import StoreQuarantined, StoreReplaced
+from persistence_assembly import open_persistence, profile_scope
 from tests.plugins.test_telegram_forum_names import adapter, dispatch, label, message, registered_app
 
 
@@ -81,15 +82,17 @@ async def test_unowned_legacy_forum_fails_closed_but_config_and_dm_remain():
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_directory_operation_keeps_registry_lease_through_disconnect(monkeypatch, cancel):
     owner = adapter()
-    db = owner._get_telegram_group_topic_cache_db()
+    store = owner._get_telegram_group_topic_cache_db()
+    holder = store._bound_store().holder()
     entered, proceed, finished = threading.Event(), threading.Event(), threading.Event()
-    original = db.list_gateway_sessions
+    sessions_cls = type(store.sessions)
+    original = sessions_cls.list_gateway_sessions
     original_list = owner._list_group_topic_channels
 
-    def blocked(**kwargs):
+    def blocked(self, **kwargs):
         entered.set()
         assert proceed.wait(10), "directory barrier timed out"
-        return original(**kwargs)
+        return original(self, **kwargs)
 
     def run():
         try:
@@ -97,7 +100,7 @@ async def test_directory_operation_keeps_registry_lease_through_disconnect(monke
         finally:
             finished.set()
 
-    monkeypatch.setattr(db, "list_gateway_sessions", blocked)
+    monkeypatch.setattr(sessions_cls, "list_gateway_sessions", blocked)
     monkeypatch.setattr(owner, "_list_group_topic_channels", run)
     worker = asyncio.create_task(owner.list_channels())
     try:
@@ -107,17 +110,14 @@ async def test_directory_operation_keeps_registry_lease_through_disconnect(monke
             with pytest.raises(asyncio.CancelledError):
                 await worker
         await owner.disconnect()
-        assert db._conn is not None, "pending worker lost its last registry reference"
-        current = acquire(get_hermes_home() / "state.db")
-        try:
-            assert current is db
-        finally:
-            release(current)
+        assert holder._conn is not None, "pending worker lost its last registry reference"
+        with open_persistence(profile_scope(home=get_hermes_home()), eager=True) as current:
+            assert current._bound_store().holder() is holder
         proceed.set()
         if not cancel:
             await worker
         assert await asyncio.to_thread(finished.wait, 10)
-        assert db._conn is None, "finished disconnected worker leaked its reference"
+        assert holder._conn is None, "finished disconnected worker leaked its reference"
         assert owner._telegram_group_topic_cache_db is None
     finally:
         proceed.set()
@@ -140,9 +140,9 @@ async def test_optional_cache_failure_never_blocks_registered_text(monkeypatch, 
     if failure == "open":
         monkeypatch.setattr(owner, "_get_telegram_group_topic_cache_db", fail)
     else:
-        db = owner._get_telegram_group_topic_cache_db()
+        store = owner._get_telegram_group_topic_cache_db()
         method = "get_telegram_group_topic_name" if failure == "read" else "set_telegram_group_topic_name"
-        monkeypatch.setattr(db, method, fail)
+        monkeypatch.setattr(type(store.routing), method, fail)
     app = registered_app(owner)
     errors = []
 
@@ -165,8 +165,8 @@ async def test_optional_cache_failure_never_blocks_registered_text(monkeypatch, 
 @pytest.mark.asyncio
 async def test_real_cache_table_failure_and_service_failure_stay_non_agent():
     owner = adapter(topics={"-100123": [{"thread_id": 42, "name": "Pinned", "skill": "research"}]})
-    db = owner._get_telegram_group_topic_cache_db()
-    db._execute_write(lambda conn: conn.execute("DROP TABLE telegram_group_topic_cache"))
+    store = owner._get_telegram_group_topic_cache_db()
+    store._bound_store().holder()._execute_write(lambda conn: conn.execute("DROP TABLE telegram_group_topic_cache"))
     enqueued = text_ingress(owner)
     try:
         await dispatch(registered_app(owner), message(reply=message(created="Original")))
@@ -175,18 +175,20 @@ async def test_real_cache_table_failure_and_service_failure_stay_non_agent():
         await dispatch(registered_app(owner), message(created="Service"))
         assert len(enqueued) == 1
         owner.handle_message.assert_not_awaited()
-        db.set_meta("unrelated", "works")
-        assert db.get_meta("unrelated") == "works"
+        store.state_meta.set("unrelated", "works")
+        assert store.state_meta.get("unrelated") == "works"
     finally:
         await owner.disconnect()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error", [StateDbCorruptError("storage"), StateDbReplacedError("storage"), OSError("storage"), sqlite3.DatabaseError("storage")])
+@pytest.mark.parametrize("error", [StoreQuarantined("storage"), StoreReplaced("storage"), OSError("storage"), sqlite3.DatabaseError("storage")])
 async def test_known_storage_errors_are_optional(monkeypatch, error):
     owner = adapter()
+
     def fail():
         raise error
+
     monkeypatch.setattr(owner, "_get_telegram_group_topic_cache_db", fail)
     try:
         assert label(owner) is None
@@ -198,8 +200,10 @@ async def test_known_storage_errors_are_optional(monkeypatch, error):
 @pytest.mark.parametrize("error", [RuntimeError("live-system guard"), ValueError("programming"), sqlite3.ProgrammingError("programming"), sqlite3.IntegrityError("programming"), FileNotFoundError("profile guard")])
 async def test_identity_guards_and_programming_errors_are_not_swallowed(monkeypatch, error):
     owner = adapter()
+
     def fail():
         raise error
+
     monkeypatch.setattr(owner, "_get_telegram_group_topic_cache_db", fail)
     try:
         with pytest.raises(type(error)):
@@ -216,15 +220,16 @@ async def test_acquisition_racing_disconnect_cannot_publish_late_reference(monke
         owner._get_telegram_group_topic_cache_db()
     entered, proceed = threading.Event(), threading.Event()
     held = []
+    real_open = open_persistence
 
-    def blocked_acquire(path):
-        db = acquire(path)
-        held.append(db)
+    def blocked_open(scope, *, eager=False):
+        store = real_open(scope, eager=eager)
+        held.append(store._bound_store().holder())
         entered.set()
         assert proceed.wait(10), "acquisition barrier timed out"
-        return db
+        return store
 
-    monkeypatch.setattr("hermes_state_registry.acquire", blocked_acquire)
+    monkeypatch.setattr(persistence_assembly, "open_persistence", blocked_open)
     worker = asyncio.create_task(owner.list_channels())
     try:
         assert await asyncio.to_thread(entered.wait, 10)
@@ -235,12 +240,9 @@ async def test_acquisition_racing_disconnect_cannot_publish_late_reference(monke
         assert held[0]._conn is None
         with pytest.raises(RuntimeError):
             owner._get_telegram_group_topic_cache_db()
-        fresh = acquire(get_hermes_home() / "state.db")
-        try:
-            assert fresh is not held[0]
+        with real_open(profile_scope(home=get_hermes_home()), eager=True) as fresh:
+            assert fresh._bound_store().holder() is not held[0]
             assert held[0]._conn is None
-        finally:
-            release(fresh)
     finally:
         proceed.set()
         await asyncio.gather(worker, return_exceptions=True)
@@ -297,8 +299,8 @@ async def test_cache_table_failure_preserves_dm_nonforum_and_configured_director
             SessionSource(Platform.TELEGRAM, "-100123", chat_name="Unowned forum", chat_type="group", thread_id="99"),
         ):
             store.get_or_create_session(source)
-        db = owner._get_telegram_group_topic_cache_db()
-        db._execute_write(lambda conn: conn.execute("DROP TABLE telegram_group_topic_cache"))
+        cache_store = owner._get_telegram_group_topic_cache_db()
+        cache_store._bound_store().holder()._execute_write(lambda conn: conn.execute("DROP TABLE telegram_group_topic_cache"))
         channels = {row["id"]: row for row in await owner.list_channels()}
         assert set(channels) == {"321", "-100999", "-100123:42"}
         assert channels["321"]["name"] == "Reader"

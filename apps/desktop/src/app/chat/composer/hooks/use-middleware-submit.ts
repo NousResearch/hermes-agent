@@ -2,7 +2,7 @@ import { useCallback, useRef } from 'react'
 
 import { interceptsTypedVoiceStop } from '@/lib/voice-stop-word'
 
-import { runComposerMiddleware } from '../contrib'
+import { agentOnlyNote, runComposerMiddleware } from '../contrib'
 import type { ChatBarProps } from '../types'
 
 interface VoiceStopHandle {
@@ -41,6 +41,13 @@ export function useMiddlewareSubmit(onSubmitProp: ChatBarProps['onSubmit']) {
 
       if (!draft) {
         return false
+      }
+
+      // Agent-only context rides on the model's copy of the message; the chat keeps what was typed.
+      const agentNote = agentOnlyNote(draft)
+
+      if (agentNote) {
+        return onSubmitProp(draft.userText!, { ...options, attachments: draft.attachments, agentNote })
       }
 
       return onSubmitProp(draft.text, { ...options, attachments: draft.attachments })

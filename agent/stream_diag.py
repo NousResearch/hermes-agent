@@ -9,6 +9,7 @@ existing call sites and tests patching ``run_agent.<helper>`` keep working.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 import time
@@ -169,11 +170,16 @@ def turn_trace_begin(hop: str, *, session_id: str = "") -> None:
     trace.mark(hop)
 
 
-def claim_turn_trace(admission_id: Any, session_id: str) -> Any:
-    """Install the trace the admission parked (else one starting now) for the turn about to run;
-    returns the ContextVar token the caller resets when the turn ends."""
+@contextlib.contextmanager
+def claimed_turn_trace(admission_id: Any, session_id: str) -> Any:
+    """Scope of one claimed admission: its parked trace (else one starting now) is installed for the
+    whole row and restored on every exit (early returns, errors), never left in the drain task."""
     trace = _parked.pop(str(admission_id), None) or TurnTrace(session_id=session_id)
-    return TURN_TRACE.set(trace.mark("claimed"))
+    token = TURN_TRACE.set(trace.mark("claimed"))
+    try:
+        yield trace
+    finally:
+        TURN_TRACE.reset(token)
 
 
 @_best_effort()

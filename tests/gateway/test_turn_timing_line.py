@@ -14,7 +14,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from agent.stream_diag import TURN_TRACE, TurnTrace
+from types import SimpleNamespace
+
+from agent.stream_diag import TURN_TRACE, TurnTrace, park_turn_trace
 from gateway.config import Platform, StreamingConfig
 from gateway.session import SessionSource
 from gateway.session_local import LocalSessionAdapter
@@ -63,3 +65,19 @@ async def test_a_streamed_gateway_turn_logs_its_hops_in_order(monkeypatch, caplo
     assert stamps["first_delta"] - stamps["http_send"] >= 150  # the model held its first token 0.2 s
     assert re.search(r" agent_build_ms=\d+ agent=(cached|built)", lines[0]), lines[0]
     assert re.search(r" prompt_build_ms=\d+", lines[0]), lines[0]
+
+
+@pytest.mark.asyncio
+async def test_an_admission_ending_early_leaves_no_trace_in_the_drain_task(monkeypatch):
+    """The no-viewer completion note returns before the turn runs: the admission's trace is still
+    unwound, so the drain task's next row never inherits it."""
+    from gateway import session_completion_notes, session_ingress
+
+    async def noted(*_args):
+        return "noted"
+
+    monkeypatch.setattr(session_completion_notes, "note_if_unviewed", noted)
+    park_turn_trace("adm-early", TurnTrace(session_id="sid").mark("admitted"))
+    row = {"admission_id": "adm-early"}
+    assert await session_ingress.execute_admission(MagicMock(), SimpleNamespace(session_id="sid"), row) == "noted"
+    assert TURN_TRACE.get() is None

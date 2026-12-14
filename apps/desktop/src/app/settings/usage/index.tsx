@@ -19,6 +19,8 @@ import { SettingsContent } from '../primitives'
 import { SettingsCard, SettingsOverview, SettingsPageDescription } from '../settings-card'
 
 import { type AgentUsageScope, loadUsageAnalytics } from './load'
+import type { LabeledUsageScope } from './routine-load'
+import { RoutineUsageCard } from './routine-usage'
 
 const PERIODS: readonly UsagePeriod[] = [7, 30, 90]
 const ALL_AGENTS = 'all'
@@ -56,6 +58,26 @@ function uniqueScopes(agents: readonly SimplifiedAgent[]): AgentUsageScope[] {
     seen.add(key)
 
     return [scope]
+  })
+}
+
+/** The agents whose routines the Routines card reads: the picked one, or every agent on this machine
+ *  once each (the same de-duplication the totals use). */
+function labeledScopes(agentId: string, machineAgents: readonly SimplifiedAgent[]): LabeledUsageScope[] {
+  const picked = agentId === ALL_AGENTS ? machineAgents : machineAgents.filter(agent => agent.id === agentId)
+  const seen = new Set<string>()
+
+  return picked.flatMap(agent => {
+    const scope = agentScope(agent)
+    const key = scopeKey(scope)
+
+    if (seen.has(key)) {
+      return []
+    }
+
+    seen.add(key)
+
+    return [{ ...scope, label: agent.label }]
   })
 }
 
@@ -139,6 +161,7 @@ export function UsageSettings() {
   }, [agentId, machineAgents])
 
   const { error, loading, refresh, usage } = useAgentUsage(period, agentId, machineAgents)
+  const routineScopes = useMemo(() => labeledScopes(agentId, machineAgents), [agentId, machineAgents])
 
   return (
     <SettingsContent>
@@ -181,6 +204,7 @@ export function UsageSettings() {
             </Button>
           </div>
         </SettingsCard>
+        <RoutineUsageCard period={period} scopes={routineScopes} />
       </SettingsOverview>
     </SettingsContent>
   )

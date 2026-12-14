@@ -441,6 +441,11 @@
 .routines-runs-row + .routines-runs-reason td {
   background: var(--portal-surface-row-hover);
 }
+.routines-runs-retry {
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+}
+
 .routines-runs-muted {
   color: var(--ui-text-tertiary);
 }
@@ -659,6 +664,14 @@
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-regular);
   line-height: 1.4;
+}
+
+/* The schedule's cost under it: the next day's checks, what each check does, the recent pace. */
+.routines-cost-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: -0.5rem;
 }
 
 .routines-instruction-input {

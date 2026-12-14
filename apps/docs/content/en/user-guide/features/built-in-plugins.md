@@ -56,6 +56,7 @@ The repo ships these bundled plugins under `plugins/`. All are opt-in — enable
 | Plugin | Kind | Purpose |
 |---|---|---|
 | `disk-cleanup` | hooks + slash command | Auto-track ephemeral files and clean them on session end |
+| `spend-reserve` | llm_execution middleware + CLI command | Local spend allowance: books each model call's estimated cost before it runs, keeps money set aside for named scheduled jobs, limits one run with its subagents and retries |
 | `security-guidance` | hooks | Pattern-match dangerous code on `write_file`/`patch` and append a security warning (or block) — 25 rules (Apache-2.0 fork of Anthropic's `claude-plugins-official` patterns) |
 | `image_gen/openai` | image backend | OpenAI GPT Image 2 and 2.5 Flare/Sunburst generation and editing (API key) |
 | `image_gen/openai-codex` | image backend | OpenAI image generation via Codex OAuth |
@@ -135,6 +136,44 @@ The file is still written. The model reads the warning in the next turn's tool m
 **Disabling again:** `hermes plugins disable security-guidance`.
 
 **What it does not do (yet):** the upstream Anthropic plugin has two more layers — an LLM diff review on each agent turn that touched files, and an agentic commit-time review that traces data flow across files. Neither is ported. The agent can already run those reviews on demand via `delegate_task`.
+
+### spend-reserve
+
+A local spending allowance for one profile. Every main-loop model call books its estimated cost before the provider is called. When the call returns, the booking becomes the call's actual cost (from the usage the provider reports). When the call fails or is stopped, the booking is given back. A booking left by a process that died is given back after `hold_ttl_seconds`.
+
+The CLI, the gateway and cron on the same profile share one ledger (`$HERMES_HOME/plugin-data/spend-reserve/ledger.db`). The check and the booking happen in one database transaction, so two calls racing for the last of an allowance cannot both get it, even from different processes.
+
+**Amounts are estimates from the rates you configure.** They are not a provider bill. A reserve keeps part of *your local allowance* for a job; it does not reserve capacity at a provider. When the provider itself is out of quota, the job is held by the provider and the status says so.
+
+```yaml
+plugins:
+  enabled:
+    - spend-reserve
+  entries:
+    spend-reserve:
+      settings:
+        daily_usd: 5.00            # today's allowance (local calendar day)
+        reserves:                  # set aside for named cron jobs; ad hoc work cannot use it
+          morning brief: 1.00
+        per_task_usd: 2.00         # one top-level session or cron run, subagents and retries included
+        prices:                    # USD per million tokens; model name or the part after the last "/"
+          claude-sonnet-4.6: {input: 3.0, output: 15.0}
+        allow_unpriced: false      # a model with no rate is held for review
+        default_output_tokens: 4096  # output assumed when a request sets no max_tokens
+        hold_ttl_seconds: 900
+```
+
+Every limit is optional. With none set, the plugin only records spend.
+
+- **Reserves.** A call made for a reserved cron job (by name or id), or by a subagent that job started, draws on that job's reserve first. Any other call is held when it would eat into money still set aside for a reserved job.
+- **Per-run limit.** `per_task_usd` counts the whole delegation tree, parallel and background subagents included. A retry is a new booking against the same run, so retrying never resets the limit.
+- **Held calls.** A held call never reaches the provider. The agent gets a short reply instead that says why the call was held and shows the allowance, spent, in-flight and set-aside amounts. Subagents and cron jobs see that reply as their result.
+- **Unknown prices.** A model with no rate under `prices` is held for review while any limit is set, unless `allow_unpriced: true`.
+- **Auxiliary calls** (titles, compression, vision) are booked after they run. They cannot be held first, so they can take an allowance slightly past its limit.
+
+`hermes spend-reserve status` (add `--json` for the raw snapshot) shows today's allowance, spent, in-flight and set-aside amounts, what each reserved job has used and still has kept, and how many calls were held and why.
+
+**Enabling:** `hermes plugins enable spend-reserve`, then add `settings` as above.
 
 ### Langfuse (moved to the plugin catalog)
 

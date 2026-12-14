@@ -45,11 +45,13 @@ def _policy() -> _ledger.Policy:
     return _ledger.Policy.from_settings(raw)
 
 
-def _identity(session_id: str) -> tuple[str, str]:
-    """``(tree, job)``: the run or top-level session this call works for, and its job name."""
+def _identity(session_id: str, policy: _ledger.Policy) -> tuple[str, str]:
+    """``(tree, job)``: the run or top-level session this call works for, and the reserve it
+    draws on (the cron job's name or id as listed under ``reserves``, else ``""``)."""
     run = _CTX.initiating_cron_execution() if _CTX is not None else None
     if run is not None:
-        return f"cron:{run.execution_id}", str(run.job_name)
+        job = next((key for key in (str(run.job_name), str(run.job_id)) if key in policy.reserves), "")
+        return f"cron:{run.execution_id}", job
     root = _CTX.initiating_session_id() if _CTX is not None else ""
     return f"session:{root or session_id}", ""
 
@@ -106,10 +108,10 @@ def held_text(decision: _ledger.Decision, policy: _ledger.Policy, model: str) ->
                 f"call would add about {_money(decision.estimate)}.")
     lead = ("today's allowance is used up" if decision.reason == "daily"
             else "the rest of today's allowance is set aside for scheduled jobs")
-    return (f"Held by spend-reserve: {lead}. Allowance {_money(policy.daily_usd or 0)}; spent "
-            f"{_money(decision.spent)}; in flight {_money(decision.in_flight)}; set aside "
-            f"{_money(decision.set_aside)}; this call ~{_money(decision.estimate)}. These are local "
-            "estimates, not a provider bill.")
+    return (f"Held by spend-reserve: {lead}.\nAllowance {_money(policy.daily_usd or 0)} | spent "
+            f"{_money(decision.spent)} | in flight {_money(decision.in_flight)} | set aside "
+            f"{_money(decision.set_aside)} | this call ~{_money(decision.estimate)} "
+            "(local estimates, not a provider bill)")
 
 
 def _held_response(text: str, model: str) -> Any:
@@ -135,7 +137,7 @@ def reserve_call(*, request: dict, next_call, session_id: str = "", model: str =
     """``llm_execution`` middleware: book, call, settle; or hold without calling the provider."""
     policy = _policy()
     model = str(request.get("model") or model or "")
-    tree, job = _identity(session_id)
+    tree, job = _identity(session_id, policy)
     decision = LEDGER.admit(policy=policy, tree=tree, job=job, model=model,
                             estimate=_estimate(policy, request, model))
     if not decision.granted:
@@ -158,11 +160,11 @@ def record_auxiliary(*, model: str = "", usage: Any = None, error: Any = None, s
     tokens = _usage_tokens(usage) if error is None else None
     if not tokens:
         return
-    cost = _policy().cost(model, *tokens)
+    policy = _policy()
+    cost = policy.cost(model, *tokens)
     if cost:
-        tree, job = _identity(session_id)
-        LEDGER.record(tree=tree, job=job if job in _policy().reserves else "", kind="aux",
-                      model=model, amount=cost)
+        tree, job = _identity(session_id, policy)
+        LEDGER.record(tree=tree, job=job, kind="aux", model=model, amount=cost)
 
 
 _REFUSAL_LABELS = {
@@ -174,25 +176,28 @@ _REFUSAL_LABELS = {
 
 
 def render_status(snap: dict, policy: _ledger.Policy) -> str:
-    lines = ["Spend reserve: local estimates from your configured rates. A reserve keeps local "
-             "allowance for a job; it does not reserve provider capacity."]
-    allowance = "no daily allowance" if policy.daily_usd is None else f"allowance {_money(policy.daily_usd)}"
-    free = ""
-    if policy.daily_usd is not None:
-        free = f", free for ad hoc work {_money(max(0.0, policy.daily_usd - snap['spent'] - snap['in_flight'] - snap['set_aside']))}"
-    lines.append(f"{snap['period']}: {allowance}, spent {_money(snap['spent'])}, in flight "
-                 f"{_money(snap['in_flight'])}, set aside {_money(snap['set_aside'])}{free}")
+    lines = ["Spend reserve (local estimates from your configured rates; not a provider bill)"]
+    totals = [f"spent {_money(snap['spent'])}", f"in flight {_money(snap['in_flight'])}",
+              f"set aside {_money(snap['set_aside'])}"]
+    if policy.daily_usd is None:
+        totals.insert(0, "no daily allowance")
+    else:
+        free = max(0.0, policy.daily_usd - snap["spent"] - snap["in_flight"] - snap["set_aside"])
+        totals = [f"allowance {_money(policy.daily_usd)}", *totals, f"free for ad hoc work {_money(free)}"]
+    lines.append(f"{snap['period']}  " + " | ".join(totals))
     if policy.per_task_usd is not None:
-        lines.append(f"Per-run limit: {_money(policy.per_task_usd)} per top-level session or cron run, "
+        lines.append(f"Per-run limit {_money(policy.per_task_usd)}: one top-level session or cron run, "
                      "subagents and retries included")
+    if snap["jobs"]:
+        lines.append("Reserved jobs (a reserve keeps local allowance; it does not reserve provider capacity):")
     for name, job in snap["jobs"].items():
-        line = (f"  {name}: reserve {_money(job['reserve'])}, used {_money(job['used'])}, "
-                f"kept {_money(job['kept'])}")
-        last = job["last"] or {}
-        if last.get("reason") == "provider_exhausted":
-            line += (" | held: the provider is out of quota. The local reserve is kept, but "
-                     "provider capacity is not guaranteed")
-        lines.append(line)
+        lines.append(f"  {name}  reserve {_money(job['reserve'])} | used {_money(job['used'])} | "
+                     f"kept {_money(job['kept'])}")
+        if (job["last"] or {}).get("reason") == "provider_exhausted":
+            lines.append("    held by the provider: out of quota. Local reserve kept; "
+                         "provider capacity is not guaranteed.")
+    if snap["refusals"]:
+        lines.append("Held calls today:")
     for reason, count in sorted(snap["refusals"].items()):
         lines.append(f"  {count} x {_REFUSAL_LABELS.get(reason, reason)}")
     return "\n".join(lines)

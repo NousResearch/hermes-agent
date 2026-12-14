@@ -109,7 +109,7 @@ def test_a_reserved_job_keeps_its_share_while_ad_hoc_work_is_held(plugin):
         with pytest.raises(RuntimeError):
             call(exhausted, "cron-session")
         status = sr.render_status(sr.LEDGER.snapshot(sr._policy()), sr._policy())
-        assert "brief: reserve $0.40, used $0.00, kept $0.40" in status
+        assert "brief  reserve $0.40 | used $0.00 | kept $0.40" in status
         assert "provider capacity is not guaranteed" in status
         # Once the provider answers, the brief still gets its whole reserve.
         assert [call(provider, "cron-session") for _ in range(4)] == ["ran"] * 4

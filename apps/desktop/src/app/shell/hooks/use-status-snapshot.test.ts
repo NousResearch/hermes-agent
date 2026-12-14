@@ -556,6 +556,38 @@ describe('useStatusSnapshot', () => {
     expect(getStatus).not.toHaveBeenCalled()
   })
 
+  it('a setup.ready during a pending round re-reads after it instead of keeping its old answer', async () => {
+    const oldRound = deferred<unknown>()
+    let ready = false
+
+    const requestGatewayMock = vi.fn(async (method: string) => {
+      if (method !== 'setup.runtime_check') {
+        return { provider_configured: true } as never
+      }
+
+      return (ready ? { ok: true } : oldRound.promise) as never
+    })
+
+    const runtimeChecks = () => requestGatewayMock.mock.calls.filter(([m]) => m === 'setup.runtime_check').length
+    const { result } = renderHook(() => useStatusSnapshot('open', requestGatewayMock as unknown as GatewayRequester))
+    await flushAsync()
+    expect(runtimeChecks()).toBe(1)
+
+    // Boot settles the route while the first round is still in flight.
+    ready = true
+    await act(async () => {
+      notifySetupReady()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      oldRound.resolve({ error: 'No usable credentials found for nous.', ok: false })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(runtimeChecks()).toBe(2)
+    expect(result.current.inferenceStatus).toMatchObject({ ready: true })
+  })
+
   it('ignores setup.ready while the gateway is not open', async () => {
     const requestGatewayMock = vi.fn(async () => ({}) as never)
     const requestGateway = requestGatewayMock as unknown as GatewayRequester

@@ -6,6 +6,7 @@ import time
 import hermes_time
 
 from agent.error_classifier import FailoverReason
+from hermes_cli.config_schema import FallbackSection
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,17 @@ def _provider_reset_delay(reset_at) -> float | None:
     return None
 
 
+def _fallback_settings() -> FallbackSection:
+    from hermes_cli.config import load_config
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    try:
+        return FallbackSection.from_config(load_config())
+    except (ConfigBackendUnavailable, OSError, ValueError):
+        logger.warning("Could not load fallback settings; using the default cooldown policy")
+        return FallbackSection.parse({})
+
+
 def switch_deferred_by_reset(agent, reason: FailoverReason | None, reset_at) -> bool:
     """Opt-in ``fallback.min_switch_reset_seconds`` (default 0 = off, #117484): when the primary's
     rate limit reopens sooner than N seconds, switching model mid-task costs more than waiting, so
@@ -46,13 +58,7 @@ def switch_deferred_by_reset(agent, reason: FailoverReason | None, reset_at) -> 
     rate-limit failovers leaving the primary with a valid future ``reset_at``."""
     if reason not in _RATE_LIMIT_FAILOVER_REASONS or getattr(agent, "_fallback_activated", False):
         return False
-    try:
-        from hermes_cli.config import load_config
-        from hermes_cli.config_schema import FallbackSection
-
-        threshold = FallbackSection.from_config(load_config()).min_switch_reset_seconds
-    except Exception:
-        return False
+    threshold = _fallback_settings().min_switch_reset_seconds
     if threshold <= 0:
         return False
     delay = _provider_reset_delay(reset_at)
@@ -85,7 +91,7 @@ def _arm_rate_limit_cooldown(
 
     ``reset_at`` is an absolute wall-clock timestamp while ``_rate_limited_until`` uses the suspend-inclusive deadline clock;
     convert through a duration so wall-clock epoch values never enter the deadline comparison.
-    Missing, invalid, or expired provider resets retain the 60s → 2m → ... → 4h fallback.
+    Missing, invalid, or expired resets use capped exponential backoff (4h by default).
     Only arm when leaving the primary: chain-switching from an active fallback means the primary
     was not the failing source. Return the armed cooldown in seconds, or None when not armed.
     """
@@ -100,7 +106,9 @@ def _arm_rate_limit_cooldown(
         backoff_seconds = math.ceil(provider_delay)
         source = "provider reset"
     else:
-        backoff_seconds = min(60 * (2 ** backoff_count), 14400)
+        cap = _fallback_settings().rate_limit_backoff_max_seconds
+        # Once saturated, avoid constructing arbitrarily large powers of two.
+        backoff_seconds = min(60 * 2 ** min(backoff_count, cap.bit_length()), cap)
         source = "exponential fallback"
     agent._rate_limited_until = hermes_time.deadline_clock() + backoff_seconds
     logging.info(

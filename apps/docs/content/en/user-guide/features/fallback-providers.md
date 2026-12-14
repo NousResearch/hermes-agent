@@ -39,16 +39,20 @@ fallback_providers:
 
 Each entry requires both `provider` and `model`. Entries missing either field (and string entries such as `custom/my-model`) are ignored: Hermes logs one warning naming each ignored entry, and `hermes fallback list` / `hermes fallback check` list them by position (`fallback_providers[1]`) with the missing key; the entry's values are never printed.
 
-When a rate-limit response names its reset time, the primary is benched until exactly then (a provider that says nothing gets the exponential 60 s → 4 h backoff). Optionally, skip the switch when the primary reopens soon:
+When a rate-limit response includes a valid future reset time, Hermes honors it even if it exceeds the local cap. Without a usable reset time, the cooldown starts at 60 seconds and doubles on consecutive failures up to the configured maximum (4 hours by default). A successful primary restore resets the counter.
 
 ```yaml
 fallback:
-  min_switch_reset_seconds: 120   # 0 (default) = always switch
+  rate_limit_backoff_max_seconds: 1800  # Cap local backoff at 30 minutes
+  min_switch_reset_seconds: 120         # Optionally wait out a short provider reset
 ```
 
 | Key | Default | Effect |
 |-----|---------|--------|
+| `fallback.rate_limit_backoff_max_seconds` | `14400` | Maximum local backoff in whole seconds (0–2147483647). The cap applies even to the first delay. Zero disables only the synthetic delay, not provider resets or credential cooldowns. Invalid values use the default. |
 | `fallback.min_switch_reset_seconds` | `0` (off) | A rate-limited primary whose declared reset is sooner than this many seconds is not swapped for a fallback; the retry backoff waits out the window instead. |
+
+To supply the cap from the environment, set `rate_limit_backoff_max_seconds: "${HERMES_FALLBACK_MAX_BACKOFF_SECONDS}"` under `fallback` and set that variable before starting Hermes. This uses normal config expansion; the variable alone has no effect.
 
 Gemini fallback entries accept `gemini`, `google`, `google-gemini`, and
 `google-ai-studio`. On Google's native API endpoint, all use the native Gemini

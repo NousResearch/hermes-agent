@@ -16,6 +16,10 @@ Rate-limit / billing failures keep their own 60s cooldown and are unaffected.
 """
 
 from unittest.mock import MagicMock, patch
+
+import pytest
+
+from hermes_cli.config import atomic_config_write
 from run_agent import AIAgent
 from agent.error_classifier import FailoverReason
 from agent.fallback_cooldown import _FALLBACK_EXHAUSTED_COOLDOWN_S
@@ -137,7 +141,7 @@ class TestRateLimitBackoffEscalation:
 
     The first rate-limit keeps the historical 60s cooldown; each consecutive
     rate-limit within one degradation window doubles it (60 → 120 → 240 → ...)
-    capped at 4h (14400s).  A successful primary restore resets the counter.
+    capped at 4h (14400s) by default. A successful primary restore resets the counter.
     """
 
     @staticmethod
@@ -173,6 +177,27 @@ class TestRateLimitBackoffEscalation:
                     f"backoff #{n + 1}: expected {want}s cooldown"
                 )
                 assert agent._rate_limit_backoff_count == n + 1
+
+    @pytest.mark.parametrize("setting", [1800, "${HERMES_FALLBACK_MAX_BACKOFF_SECONDS}"])
+    def test_configured_cap_applies_only_to_synthetic_backoff(self, hermes_home, monkeypatch, setting):
+        monkeypatch.setenv("HERMES_FALLBACK_MAX_BACKOFF_SECONDS", "1800" if isinstance(setting, str) else "10")
+        atomic_config_write(
+            hermes_home / "config.yaml", {"fallback": {"rate_limit_backoff_max_seconds": setting}},
+        )
+        agent = _make_agent(fallback_model=[{"provider": "openai", "model": "gpt-4o"}])
+        snapshot = (agent.provider, agent.model, agent.base_url)
+        with (
+            patch("hermes_time.deadline_clock", return_value=1000),
+            patch("agent.fallback_cooldown.time.time", return_value=1_700_000_000),
+            patch("agent.auxiliary_client.resolve_provider_client", return_value=(_mock_client(), "resolved")),
+        ):
+            for reset_at, seconds in [
+                (None, 60), (None, 120), (None, 240), (None, 480), (None, 960),
+                (None, 1800), ("invalid", 1800), (1_699_999_999, 1800), (1_700_003_600, 3600),
+            ]:
+                self._back_on_primary(agent, snapshot)
+                assert agent._try_activate_fallback(reason=FailoverReason.rate_limit, reset_at=reset_at)
+                assert agent._rate_limited_until == 1000 + seconds
 
     def test_backoff_caps_at_four_hours(self):
         """Escalation is capped at 14400s (4h) no matter how many

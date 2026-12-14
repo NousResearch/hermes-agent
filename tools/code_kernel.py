@@ -540,12 +540,16 @@ class KernelRegistry:
         for kernel in doomed:
             self._teardown(kernel)
 
-    def discard(self, key: tuple, kernel: Any) -> None:
+    def discard(self, key: tuple, kernel: Any, *, lost: str = "") -> None:
         """Drop *kernel*'s registry entry (only if it is still the one registered under *key* —
-        never a replacement) and tear the kernel down."""
+        never a replacement) and tear the kernel down. With *lost*, the loss is recorded in the
+        same critical section as the drop: a concurrent acquire cannot spawn a replacement
+        between them without the report, and a kernel a shutdown already removed leaves none."""
         with self.lock:
             if self.kernels.get(key) is kernel:
                 self.kernels.pop(key, None)
+                if lost:
+                    self.mark_lost(key, lost)
         self._teardown(kernel)
 
 
@@ -1240,11 +1244,8 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
         except Exception as exc:  # pragma: no cover - defensive parity with per-call
             from tools.code_execution_tool import _error_result
             logger.error("session kernel failed: %s: %s", type(exc).__name__, exc, exc_info=True)
-            _REGISTRY.discard(key, kernel)
             # The error result carries no kernel report: leave it for this key's next call.
-            if lost_why or reused:
-                with _REGISTRY.lock:
-                    _REGISTRY.mark_lost(key, lost_why or "failed")
+            _REGISTRY.discard(key, kernel, lost=(lost_why or "failed") if (lost_why or reused) else "")
             return _error_result(str(exc), tool_calls_made=kernel.tool_call_counter[0],
                                  duration=round(time.monotonic() - exec_start, 2))
         finally:

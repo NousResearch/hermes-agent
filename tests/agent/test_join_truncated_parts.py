@@ -1,15 +1,19 @@
-"""Behaviour-contract tests for _join_truncated_parts (issue #169181).
+"""Behaviour-contract tests for _join_truncated_parts (issues #169181 and #78577).
 
 A ``finish_reason=length`` truncation can split the model response anywhere —
 including inside a JSON string value.  Joining the fragments with a literal
 newline corrupts such values and breaks JSON parsing before schema validation
 can even run.
 
-The fix: a newline separator is inserted only after a *stub* fragment
-(``is_partial_stub=True``, stream-interrupt path), where the model re-enters
-at a word boundary after the KMP overlap is removed.  For pure output-limit
-cuts (``is_partial_stub=False``) the model resumes exactly at the cut point,
-so no separator must be inserted.
+The flag on each fragment (``seam_loose``) distinguishes two cases:
+
+- ``seam_loose=False`` — exact output-limit cut: the model resumes exactly at
+  the cut point, so no separator is inserted.  Inserting one would corrupt
+  mid-token text such as a JSON string value (#169181).
+- ``seam_loose=True`` — loose seam: a stream-interrupt stub, or an Ollama GLM
+  ``stop`` re-read as ``length`` (#78577).  The model re-enters at a natural
+  word boundary after the KMP overlap is removed, so a newline separator is
+  still appropriate when both sides are non-whitespace.
 
 Regression for #169181.
 """
@@ -110,6 +114,16 @@ class TestStubFragmentKeepsSeparator:
         # Second seam: non-stub→non-stub ⇒ no newline
         result = _join([("hello", True), ("world", False), ("!", False)])
         assert result == "hello\nworld!"
+
+    def test_glm_misreported_stop_seam_separates_glued_text(self):
+        """#78577: an Ollama GLM stop re-read as length is marked as a loose seam
+        (seam_loose=True) and must keep the newline so two separate sentences
+        are not concatenated into one."""
+        result = _join([
+            ("Done, I edited index.html", True),
+            ("Review the 5 changes.", False),
+        ])
+        assert result == "Done, I edited index.html\nReview the 5 changes."
 
 
 # ---------------------------------------------------------------------------

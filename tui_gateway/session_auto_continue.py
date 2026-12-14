@@ -150,7 +150,7 @@ def _ac_inflight_original(session: dict) -> str:
     return str(turn.get("user") or "").strip() if isinstance(turn, dict) else ""
 
 
-def _has_reply_target(display_metadata: Any) -> bool:
+def _has_reply_target(display_metadata: object) -> bool:
     """Whether a submission's display metadata carries a quote target: text equality with the live
     turn no longer means the same message, so the self-duplicate filters must leave it in the queue."""
     from agent.reply_quote import REPLY_METADATA_KEY

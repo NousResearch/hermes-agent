@@ -27,7 +27,7 @@ export function replyTargetAttrs(
     ? {
         'data-reply-message-id': messageId,
         'data-reply-role': 'user',
-        'data-reply-row-id': rowId,
+        'data-reply-row-id': rowId !== undefined ? String(rowId) : undefined,
         'data-reply-session-key': sessionKey ?? undefined
       }
     : {}
@@ -128,7 +128,7 @@ export const UserReplyActionButton: FC<{ label: string; onReply: () => void; tou
   <Tip label={label}>
     <button
       aria-label={label}
-      className={cn(touch ? 'size-8' : 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
+      className={cn('pointer-events-auto', touch ? 'size-8' : 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
       onClick={event => {
         event.preventDefault()
         event.stopPropagation()

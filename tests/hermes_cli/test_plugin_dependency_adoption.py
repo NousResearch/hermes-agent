@@ -113,6 +113,15 @@ def test_restored_memory_provider_loads_after_desktop_stops_waiting(plugin_world
         "        return plugin_proof_other.__version__\n"
         "def register(ctx):\n"
         "    ctx.register_memory_provider(Provider())\n", encoding="utf-8")
+    # A sibling provider with a malformed declaration still loads: the dependency probe never refuses it.
+    odd = world.home / "plugins" / "odd"
+    odd.mkdir()
+    (odd / "pyproject.toml").write_text(
+        '[project]\nname="odd"\nversion="1"\noptional-dependencies=[]\n', encoding="utf-8")
+    (odd / "__init__.py").write_text(
+        "class Provider:\n    pass\ndef register(ctx):\n    ctx.register_memory_provider(Provider())\n",
+        encoding="utf-8")
+    assert load_memory_provider("odd", register_skills=False) is not None
     before = load_memory_provider("recall", register_skills=False)
     assert before is not None
     with pytest.raises(ModuleNotFoundError, match="plugin_proof_other"):
@@ -130,3 +139,22 @@ def test_restored_memory_provider_loads_after_desktop_stops_waiting(plugin_world
     else:
         assert after.recall() == "1.0"
         assert restart_needed(world.core) is None
+
+
+def test_a_second_adoption_refuses_a_change_to_what_the_boot_generation_loaded(plugin_world, boot):
+    """After one adoption, modules the boot generation loaded still run from it: a later generation that
+    changes one of them needs a restart, not a second in-place swap."""
+    from pm.environments_adopt import adopt_published, restart_needed
+
+    world = plugin_world
+    boot(publish_plugins(world, {"base": ["plugin-proof-dep==1.0"]}))
+    import plugin_proof_dep
+
+    publish_plugins(world, {"base": ["plugin-proof-dep==1.0"], "adds": ["plugin-proof-other"]})
+    assert adopt_published(world.core) is True
+    publish_plugins(world, {"next": ["plugin-proof-dep==2.0"], "adds": ["plugin-proof-other"]})
+    assert restart_needed(world.core)  # published, and it changes what the boot generation loaded
+
+    assert adopt_published(world.core) is False
+    assert restart_needed(world.core)
+    assert plugin_proof_dep.__version__ == "1.0"

@@ -378,23 +378,12 @@ def _load_provider_from_dir(provider_dir: Path, *, register_skills: bool = True,
     """Import a provider module; ``register(ctx)`` first, else a top-level subclass."""
     name = provider_dir.name
     from hermes_cli.plugin_isolation import user_plugin_host
-    bundled = _is_bundled(provider_dir)
-    host = None if bundled else (
+    host = None if _is_bundled(provider_dir) else (
         manager._plugin_host() if manager is not None else user_plugin_host())
     if host is not None:
         return _ProviderCollector(name, register_skills=register_skills, manager=manager).collect_in_host(
             host, provider_dir, _module_name(provider_dir, name))
-    if not bundled:
-        # Desktop can stop waiting before the installer publishes. Check even on a module
-        # cache hit: providers can defer importing their SDK until is_available() or recall.
-        from hermes_cli.plugins_loader import (
-            adopt_published_dependencies, installed_in_selected_environment, missing_dependencies_in,
-        )
-
-        missing = missing_dependencies_in(provider_dir)
-        if missing and installed_in_selected_environment(missing):
-            adopt_published_dependencies()  # PM refuses to replace a dependency already in use.
-    mod = _load_package(provider_dir, name)
+    mod = _load_package(provider_dir, name)  # adopts dependencies published since boot (load_plugin_module)
     if mod is None:
         return None
 

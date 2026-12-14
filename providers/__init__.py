@@ -759,6 +759,8 @@ def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *
 
 def _exec_plugin_module(plugin_dir: Path, source: str, module_name: str) -> None:
     global _current_source
+    from hermes_cli.plugins_loader import adopt_published_for
+    adopt_published_for(plugin_dir)
     if module_name in sys.modules:
         return  # already imported
 

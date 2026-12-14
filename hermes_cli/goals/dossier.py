@@ -24,7 +24,7 @@ import re
 import sqlite3
 import time
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
@@ -251,7 +251,8 @@ def _conn(write: bool) -> Iterator[sqlite3.Connection]:
 
 
 def _ref_row(row: sqlite3.Row) -> GoalRef:
-    return GoalRef(**{**dict(row), "owned": bool(row["owned"])})
+    return GoalRef(row["goal_id"], row["kind"], row["ref"], bool(row["owned"]), row["label"], row["linked_at"],
+                   row["opened_at"], row["last_action"], row["last_error"], row["last_action_at"])
 
 
 def link(goal_id: str, text: str, *, owned: bool = False) -> GoalRef:
@@ -430,7 +431,7 @@ def open_briefing(goal_id: str, preferred: Optional[str] = None) -> tuple[GoalRe
     skipped = []
     for ref in order:
         try:
-            text = Path(ref.ref).read_text(encoding="utf-8", errors="replace")
+            text = Path(ref.ref).read_text(encoding="utf-8-sig", errors="replace")
         except (FileNotFoundError, IsADirectoryError):
             skipped.append(ref.label or ref.ref)
             continue
@@ -438,7 +439,7 @@ def open_briefing(goal_id: str, preferred: Optional[str] = None) -> tuple[GoalRe
             raise BriefingError(f"Could not open {ref.ref}: {exc.strerror or exc}. Nothing was marked as read.") from exc
         now = time.time()
         _set_ref(ref.goal_id, ref, opened_at=now)
-        return GoalRef(**{**ref.__dict__, "opened_at": now}), text
+        return replace(ref, opened_at=now), text
     raise BriefingError(f"No linked report is readable (missing: {', '.join(skipped)}).")
 
 

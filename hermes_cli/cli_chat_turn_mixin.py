@@ -49,6 +49,8 @@ def _program_outcome(result):
 class CLIChatTurnMixin:
     """chat() and its per-turn phase helpers."""
 
+    session_id: str
+
     # Last completed turn's raw agent result. chat() returns only the rendered
     # response string, so one-shot callers that must map an outcome onto a
     # process exit code (see cli._run_single_query_mode) read this instead.

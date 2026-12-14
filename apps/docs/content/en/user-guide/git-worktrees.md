@@ -326,7 +326,7 @@ Trees in use are skipped: one whose session is still running, one a live process
 in (including the shell you run the command from), one a resumable subagent owns, and Kanban
 `t_<hex>` trees. A dependency directory that is a symlink into the main checkout is never
 followed. When the disk is completely full, Hermes first deletes its
-[emergency disk reserve](./configuration.md#emergency-disk-reserve) so this command has room to run.
+[emergency disk reserve](./configuration.mdx#emergency-disk-reserve) so this command has room to run.
 
 ## Putting It All Together
 

@@ -18,7 +18,8 @@ import {
 } from './session'
 import { isSessionOwnerRoute } from './session-request-router'
 import { $runtimeSessionOwnersVersion } from './session-runtime-owners'
-import { $sessionStates, $sessionTiles, knownOwnerForSession } from './session-states'
+import { $sessionTiles, knownOwnerForSession } from './session-states'
+import { $storedIdByRuntime } from './stored-id-by-runtime'
 
 /** One lane that worked in a checkout: a delegated child, or (`subagentId: null`) the chat itself. */
 export interface SessionLane {
@@ -50,7 +51,7 @@ export const SESSION_WORKTREE_OWNER_STORES = [
   $messagingSessions,
   $unlistedSessionOwnerRows,
   $sessionOwnerHintsVersion,
-  $sessionStates,
+  $storedIdByRuntime,
   $activeSessionId,
   $selectedStoredSessionId,
   $runtimeSessionOwnersVersion,

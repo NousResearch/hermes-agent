@@ -3,11 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import * as gateway from '@/store/gateway'
+import * as sessionStore from '@/store/session'
 import { $gatewayState, $sessions, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
-import { $sessionStates, $sessionTiles } from '@/store/session-states'
-import { $sessionWorktreesBySession } from '@/store/session-worktrees'
+import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
+import { $runtimeSessionOwnersVersion, clearRuntimeSessionOwners } from '@/store/session-runtime-owners'
+import { $sessionStates, $sessionTiles, recordSessionEventScope } from '@/store/session-states'
+import { $sessionWorktreesBySession, setSessionWorktrees } from '@/store/session-worktrees'
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
 
+import { SessionBranchesChip } from './session-branches'
 import { useSessionWorktrees } from './use-session-worktrees'
 
 const SID = 'sess-f5-idle-worktrees'
@@ -58,6 +62,7 @@ describe('F5: idle session.worktrees 10s polling', () => {
     $subagentsBySession.set({})
     $sessionWorktreesBySession.set({})
     _resetSessionOwnerHintsForTests()
+    clearRuntimeSessionOwners()
   })
 
   it('does not poll session.worktrees every 10s while idle, and polls while busy or subagents run', async () => {
@@ -563,6 +568,63 @@ describe('F5: idle session.worktrees 10s polling', () => {
 
     expect(empty).toBe(0)
     expect(reads).toBe(2)
+    view.unmount()
+  })
+
+  it('does not rerun ownerLookupSessionRows per streamed token or repeated scoped gateway event on a mounted chip', async () => {
+    const sid = 'sess-per-token-owner-scan'
+    const otherConnRuntime = 'runtime-conn-stream'
+    const otherProfileRuntime = 'runtime-profile-stream'
+
+    $sessions.set([{ connection_id: 'local', id: sid, profile: 'default' } as never])
+    $sessionStates.set({ [sid]: { busy: true, messages: [], storedSessionId: sid } as never })
+    setSessionWorktrees(sid, [
+      { branch: 'main', path: '/repo', repo: '/repo' },
+      { branch: 'feat/wt', path: '/repo-wt', repo: '/repo' }
+    ])
+
+    // Initial scope registration before streaming begins.
+    recordSessionEventScope({ connectionId: 'remote-a', profile: 'default', session_id: otherConnRuntime })
+    recordSessionEventScope(
+      stampSecondaryProfileOwner({ session_id: otherProfileRuntime, type: 'message.delta' } as never, 'work')
+    )
+
+    const view = render(
+      <PaneVisibleContext.Provider value>
+        <SessionBranchesChip folderBranch="main" folderPath="/repo" sessionId={sid} />
+      </PaneVisibleContext.Provider>
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    const ownerLookupSpy = vi.spyOn(sessionStore, 'ownerLookupSessionRows')
+    const versionBefore = $runtimeSessionOwnersVersion.get()
+
+    for (let i = 0; i < 20; i += 1) {
+      act(() => {
+        recordSessionEventScope({ connectionId: 'remote-a', profile: 'default', session_id: otherConnRuntime })
+        recordSessionEventScope(
+          stampSecondaryProfileOwner({ session_id: otherProfileRuntime, type: 'message.delta' } as never, 'work')
+        )
+        const current = $sessionStates.get()
+        $sessionStates.set({
+          ...current,
+          [sid]: {
+            ...current[sid]!,
+            messages: [{ content: `tok-${i}`, id: 'm1', role: 'assistant' }] as never
+          }
+        })
+      })
+    }
+
+    expect(ownerLookupSpy).toHaveBeenCalledTimes(0)
+    expect($runtimeSessionOwnersVersion.get()).toBe(versionBefore)
+
+    // Real owner change still bumps the version.
+    recordSessionEventScope({ connectionId: 'remote-b', profile: 'default', session_id: otherConnRuntime })
+    expect($runtimeSessionOwnersVersion.get()).toBe(versionBefore + 1)
+
     view.unmount()
   })
 })

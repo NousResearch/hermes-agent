@@ -150,9 +150,10 @@ export function recordSessionEventScope(event: { connectionId?: string; profile?
     return
   }
 
-  recordRuntimeSessionEventScope(event)
-  // An owner resolved after the focus moved must still re-home the rail.
-  syncPreviewScope()
+  if (recordRuntimeSessionEventScope(event)) {
+    // An owner resolved after the focus moved must still re-home the rail.
+    syncPreviewScope()
+  }
 }
 
 /** Composite scopes of registry-sourced sessions that are live (busy or

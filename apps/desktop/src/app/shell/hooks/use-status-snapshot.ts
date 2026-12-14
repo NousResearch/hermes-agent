@@ -55,6 +55,7 @@ export function useStatusSnapshot(
     // status (a status-only tick) says nothing about how old the verdict is.
     let readinessReadAt = -Infinity
     let readinessReading: Promise<void> | null = null
+    let readinessRerun = false
 
     const resetLocalBackoff = () => {
       localDownStreak = 0
@@ -123,14 +124,29 @@ export function useStatusSnapshot(
     // both change only at seams the backend announces (`setup.ready` at boot)
     // or that this window crosses (open, return from another app), so they
     // run once per seam instead of every 60s.
-    const refreshReadiness = (): Promise<void> => {
+    // Returns share a pending round. A change signal (`setup.ready`, OAuth
+    // success) may postdate that round's reads, so it queues one more after it.
+    const refreshReadiness = (change = false): Promise<void> => {
       if (gatewayState !== 'open') {
         return Promise.resolve()
       }
 
       readinessReadAt = Date.now()
-      readinessReading ??= readReadiness().finally(() => {
+
+      if (readinessReading) {
+        readinessRerun ||= change
+
+        return readinessReading
+      }
+
+      readinessReading = readReadiness().finally(() => {
         readinessReading = null
+
+        if (readinessRerun && !cancelled) {
+          readinessRerun = false
+
+          return refreshReadiness()
+        }
       })
 
       return readinessReading
@@ -182,7 +198,8 @@ export function useStatusSnapshot(
         // race newer healthy results.
         const [statusResult] = await Promise.allSettled([
           getStatus(),
-          readiness ? refreshReadiness() : Promise.resolve()
+          // Only the OAuth-success path forces; it is a change signal.
+          readiness ? refreshReadiness(force) : Promise.resolve()
         ])
 
         if (cancelled) {
@@ -234,7 +251,7 @@ export function useStatusSnapshot(
     // active source only) says the boot bootstrap just settled the route: one
     // readiness round now, so the chip/strip/onboarding move at once. Rides
     // outside the status tick so it neither resets nor waits on the timer.
-    const unsubscribeSetupReady = $setupReadyTick.listen(() => void refreshReadiness())
+    const unsubscribeSetupReady = $setupReadyTick.listen(() => void refreshReadiness(true))
     // Another model may not be local at all: the next tick asks again instead of waiting out the gap.
     const unsubscribeModel = $currentModel.listen(resetLocalBackoff)
 

@@ -1,0 +1,19 @@
+name: warden-mcp
+title: Warden
+repo: https://github.com/warden-protocol/warden-mcp
+sha: a2a8ad9e8ed04f2fb7f3663625927bab7b701268
+subdir: hermes-plugin
+version: "1.0.0"
+description: "Warden's official MCP server (Streamable HTTP at https://tokens.wardenprotocol.org/mcp): token search, trending lists, price charts and swap quotes on Base, BNB Chain, Robinhood Chain, Arc and Solana with no sign-in, plus the owner's Warden wallet once they connect it by OAuth with hermes mcp login warden. Bundles one skill that covers the tools. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to tokens.wardenprotocol.org. execute_swap sends real swaps from the owner's wallet, only after sign-in and only during a hands-free session the owner turned on in Warden; prepare_swap returns a swap for the owner to review and sign. The package marks the server untrusted, so Hermes asks before each tool runs and refuses a tool the owner has not allowed in unattended runs. The plugin holds no keys. The tool set is served by the remote server at runtime and is not covered by the pinned sha. Not related to the other catalog plugins with warden in their name."
+maintainer: Warden Protocol
+tier: community
+category: tools
+docs_url: https://wardenprotocol.org/mcp
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

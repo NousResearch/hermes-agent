@@ -1664,14 +1664,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Unattended apply, on by default (off: `hermes plugins auto-update off` / Desktop's Plugins
         # tab). Same scan/consent pipeline as the manual update; anything needing consent is skipped.
         "auto_apply": True,
-        # Where third-party Python plugins run. in_process: imported into Hermes (default).
-        # host: one plugin-host process per profile runs them and they reach Hermes only through
-        # ctx (a crashing or hanging plugin takes down its host, which restarts; Hermes keeps
-        # running). Bundled plugins stay in-process; `hermes plugins validate` says whether a
-        # plugin can run in the host.
+        # Third-party Python plugins run in-process by default. In host mode, a process per
+        # profile runs them and they reach Hermes only through ctx. A crashed or hung host
+        # restarts while Hermes keeps running. Bundled plugins stay in-process.
+        # `hermes plugins validate` checks whether a plugin can run in the host.
         "isolation": "in_process",
-        # An explicitly enabled local plugin and SHA-256 pin for this terminal's observer.
-        "terminal_viewer": None,
+        "terminal_viewer": None,  # explicitly enabled local plugin ID and source SHA-256
         "host": {
             # argv prefix the plugin host runs under, e.g. a sandbox runner. [] = plain subprocess.
             "launcher": [],

@@ -15,6 +15,7 @@ import threading
 from types import ModuleType
 import uuid
 
+from agent.memory_provider import spawn_context_thread
 from hermes_constants import get_hermes_home
 from hermes_cli.gateway_connection import ViewerEventFrame, usage_warm_until
 from hermes_cli.plugin_identity import plugin_listed
@@ -55,8 +56,9 @@ def _listener_source(config):
     from hermes_cli.plugins_cmd_catalog import installed_plugin_removal
     if installed_plugin_removal(plugin, entry.parent) is not None:
         return None
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    with os.fdopen(os.open(entry, flags), "rb") as source:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(entry, flags)
+    with os.fdopen(fd, "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             return None
         body = source.read(_SOURCE_LIMIT + 1)
@@ -90,7 +92,7 @@ class TerminalViewerObserver:
         self._admissions = OrderedDict()
         self._admission_lock = threading.Lock()
         self._unavailable = threading.Event()
-        threading.Thread(target=self._run, args=(source,), name="terminal-viewer-observer", daemon=True).start()
+        spawn_context_thread(self._run, args=(source,), name="terminal-viewer-observer").start()
 
     def _run(self, source):
         try:

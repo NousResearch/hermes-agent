@@ -87,7 +87,8 @@ def listener(tmp_path, monkeypatch):
                 f"    if {raise_on_accept!r} and event['kind'] == 'accepted':\n"
                 "        raise RuntimeError('listener failed')\n"
             )
-        entry.write_text(code, encoding="utf-8")
+        # A digest covers the original bytes, including CRLF line endings.
+        entry.write_bytes(code.replace("\n", "\r\n").encode("utf-8"))
         plugins = {"enabled": [name], "terminal_viewer": {
             "plugin": name, "sha256": hashlib.sha256(entry.read_bytes()).hexdigest(),
         }}
@@ -403,6 +404,30 @@ def test_session_adoption_reports_live_usage_or_normalized_snapshot(viewer, list
         assert readings[-1]["session_id"] == SID
 
 
+def test_listener_keeps_startup_profile_context(viewer, listener, monkeypatch, tmp_path):
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+
+    agent, _ = viewer()
+    observed = []
+    monkeypatch.setitem(
+        sys.modules, "disposable_viewer_profile",
+        SimpleNamespace(capture=lambda: observed.append(get_hermes_home())),
+    )
+    target = listener(code="from disposable_viewer_profile import capture\ncapture()\n"
+                           "def observe(event):\n    capture()\n")
+    session_home = target.entry.parents[2]
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "default-profile"))
+    token = set_hermes_home_override(session_home)
+    try:
+        bind(agent, target)
+    finally:
+        reset_hermes_home_override(token)
+
+    agent.report_viewer_usage(SID, {"input_tokens": 0})
+    wait_until(lambda: len(observed) == 2, what="listener import and callback profile")
+    assert observed == [session_home, session_home]
+
+
 @pytest.mark.parametrize("case", ["enabled", "default_off", "disabled", "not_enabled", "modified",
                                   "safe_mode", "hosted", "symlink", "load_error"])
 def test_normal_terminal_startup_loads_only_the_enabled_pinned_listener(viewer, listener, monkeypatch, case):
@@ -411,22 +436,23 @@ def test_normal_terminal_startup_loads_only_the_enabled_pinned_listener(viewer, 
 
     wire_agent, owner = viewer()
     target = listener(code="raise RuntimeError('listener import failed')\n" if case == "load_error" else None)
-    if case == "default_off":
-        target.plugins.pop("terminal_viewer")
-    elif case == "disabled":
-        target.plugins["disabled"] = target.plugins["enabled"]
-    elif case == "not_enabled":
-        target.plugins["enabled"] = []
-    elif case == "modified":
-        target.entry.write_text("raise AssertionError('unpinned source ran')\n", encoding="utf-8")
-    elif case == "safe_mode":
-        monkeypatch.setenv("HERMES_SAFE_MODE", "1")
-    elif case == "hosted":
-        target.plugins["isolation"] = "host"
-    elif case == "symlink":
+
+    def link_entry():
         original = target.entry.with_name("source.py")
         target.entry.rename(original)
         target.entry.symlink_to(original.name)
+
+    setup = {
+        "default_off": lambda: target.plugins.pop("terminal_viewer"),
+        "disabled": lambda: target.plugins.update(disabled=target.plugins["enabled"]),
+        "not_enabled": lambda: target.plugins.update(enabled=[]),
+        "modified": lambda: target.entry.write_text("raise AssertionError('unpinned source ran')\n", encoding="utf-8"),
+        "safe_mode": lambda: monkeypatch.setenv("HERMES_SAFE_MODE", "1"),
+        "hosted": lambda: target.plugins.update(isolation="host"),
+        "symlink": link_entry,
+    }.get(case)
+    if setup is not None:
+        setup()
 
     monkeypatch.setitem(cli_module.CLI_CONFIG, "plugins", target.plugins)
     cli = cli_module.HermesCLI(compact=True)

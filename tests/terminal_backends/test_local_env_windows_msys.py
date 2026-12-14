@@ -30,6 +30,7 @@ host ``_IS_WINDOWS`` is already False, so no patching is needed at all.
 """
 
 import os
+import pathlib
 from unittest.mock import patch
 
 import pytest
@@ -355,3 +356,93 @@ def test_git_bash_dirs_stay_first_when_hermes_tools_move_behind_the_users(monkey
     monkeypatch.setattr(local_mod, "_git_bash_bin_dirs", lambda: [bash_dir])
     path = os.pathsep.join([bash_dir, node_dir, system32])
     assert local_mod._user_tools_first(path).split(os.pathsep) == [bash_dir, system32, node_dir]
+
+
+# ---------------------------------------------------------------------------
+# _run_bash script transport on Windows, #152919
+#
+# MSYS rewrites the argv it is handed before bash ever reads it, so an inline
+# ``-c`` command reached bash already mangled: ``printf 'A\\B'`` printed ``A\B``
+# and still exited 0, and non-ASCII text came back double-encoded. On Windows the
+# command now travels as a staged UTF-8 file; the exit/stderr/stdin contract and
+# the POSIX inline form must not change with it.
+# ---------------------------------------------------------------------------
+
+class TestRunBashScriptTransport:
+    @pytest.fixture(autouse=True)
+    def _system_bash(self, monkeypatch):
+        """These tests spawn a real shell, and the home-io guard refuses to stat the
+        bundled bash under the real hermes home. Resolve Git Bash from its system
+        install instead, which is what a contributor's host actually has."""
+        roots = (os.environ.get("ProgramFiles", r"C:\Program Files"),
+                 os.environ.get("ProgramFiles(x86)", ""))
+        found = next((os.path.join(root, "Git", "bin", "bash.exe") for root in roots
+                      if root and os.path.isfile(os.path.join(root, "Git", "bin", "bash.exe"))), None)
+        if not found:
+            pytest.skip("no Git Bash outside the hermes home")
+        monkeypatch.setattr(local_mod, "_find_bash", lambda: found)
+        monkeypatch.setattr(local_mod, "_git_bash_bin_dirs",
+                            lambda: [os.path.join(os.path.dirname(os.path.dirname(found)), "usr", "bin")])
+
+    @pytest.mark.platforms("windows")
+    def test_backslashes_reach_bash_unchanged(self, tmp_path):
+        env = LocalEnvironment(cwd=str(tmp_path), timeout=10)
+        result = env.execute(r"""printf '%s' 'A\\B\\2026'""")
+        assert result["returncode"] == 0
+        assert result["output"] == "A\\\\B\\\\2026"
+
+    @pytest.mark.platforms("windows")
+    def test_non_ascii_text_survives_the_hop(self, tmp_path):
+        env = LocalEnvironment(cwd=str(tmp_path), timeout=10)
+        result = env.execute("printf '%s' 'ação Δοκιμή'")
+        assert result["returncode"] == 0
+        assert result["output"] == "ação Δοκιμή"
+
+    @pytest.mark.platforms("windows")
+    def test_exit_code_and_stderr_survive_the_hop(self, tmp_path):
+        env = LocalEnvironment(cwd=str(tmp_path), timeout=10)
+        result = env.execute("printf 'boom' >&2; exit 7")
+        assert result["returncode"] == 7
+        assert "boom" in result["output"]
+
+    @pytest.mark.platforms("windows")
+    def test_stdin_data_still_reaches_the_command(self, tmp_path):
+        env = LocalEnvironment(cwd=str(tmp_path), timeout=10)
+        result = env.execute("cat", stdin_data="payload\n")
+        assert result["output"].strip() == "payload"
+
+    @pytest.mark.platforms("windows")
+    def test_staged_file_does_not_outlive_the_command(self, tmp_path):
+        env = LocalEnvironment(cwd=str(tmp_path), timeout=10)
+        env.execute("true")
+        leftovers = list(pathlib.Path(env.get_temp_dir()).glob("hermes-command-*.sh"))
+        assert not leftovers, leftovers
+
+    @pytest.mark.platforms("windows")
+    def test_argv_carries_a_file_reference_not_the_command(self, tmp_path, monkeypatch):
+        seen = []
+        real_popen = local_mod.subprocess.Popen
+
+        def spy(args, *rest, **kwargs):
+            seen.append(list(args))
+            return real_popen(args, *rest, **kwargs)
+
+        monkeypatch.setattr(local_mod.subprocess, "Popen", spy)
+        LocalEnvironment(cwd=str(tmp_path), timeout=10).execute("echo UNIQUE_PAYLOAD_9f3a")
+        assert seen, "no command was spawned"
+        assert not any("UNIQUE_PAYLOAD_9f3a" in str(arg) for arg in seen[-1]), seen[-1]
+        assert any("hermes-command-" in str(arg) for arg in seen[-1]), seen[-1]
+
+    @pytest.mark.platforms("linux")
+    def test_posix_keeps_the_inline_c_form(self, tmp_path, monkeypatch):
+        seen = []
+        real_popen = local_mod.subprocess.Popen
+
+        def spy(args, *rest, **kwargs):
+            seen.append(list(args))
+            return real_popen(args, *rest, **kwargs)
+
+        monkeypatch.setattr(local_mod.subprocess, "Popen", spy)
+        LocalEnvironment(cwd=str(tmp_path), timeout=10).execute("echo UNIQUE_PAYLOAD_9f3a")
+        assert seen, "no command was spawned"
+        assert any("UNIQUE_PAYLOAD_9f3a" in str(arg) for arg in seen[-1]), seen[-1]

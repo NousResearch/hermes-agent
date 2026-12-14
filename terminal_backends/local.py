@@ -1622,9 +1622,14 @@ class LocalEnvironment(BaseEnvironment):
             cmd_string = _prepend_shell_init(cmd_string, _resolve_shell_init_files())
         command_file = None
         try:
-            # Git Bash can silently truncate -c at 8,186 Unicode code points.
-            # Leave some headroom and count the complete script, including login init.
-            if _IS_WINDOWS and len(cmd_string) > 8_000:
+            # Git Bash rewrites the argv it is handed before bash ever reads it: MSYS path
+            # conversion halves every backslash, so an inline `-c` command arrived mangled
+            # (`printf 'A\\B'` printed `A\B`) and still exited 0 (#152919). Non-ASCII text
+            # made the same trip through the Windows ANSI code page and came back
+            # double-encoded. A staged UTF-8 file never crosses that boundary, and it also
+            # keeps the 8,186-code-point `-c` truncation out of reach, so on Windows every
+            # command travels as a file; POSIX keeps the inline `-c` form.
+            if _IS_WINDOWS:
                 command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
             args = [bash, *(["-l"] if login else []), "-c", cmd_string]
             # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands

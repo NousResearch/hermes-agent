@@ -130,19 +130,24 @@ def approval_input_words(input_key: str) -> tuple[str, ...]:
 
 
 Choice = Literal["once", "always", "cancel"]
-_CHOICES: tuple[Choice, ...] = ("once", "always", "cancel")  # a confirm dialog's rows, numbered 1-3
+_CHOICES: tuple[Choice, ...] = ("once", "always", "cancel")
+
+
+def _word_choice(answer: str) -> Optional[Choice]:
+    return next((c for c in _CHOICES if answer in approval_input_words(f"confirm_{c}")), None)
 
 
 def typed_choice(raw: Any, allowed: Optional[Sequence[str]] = None) -> Optional[str]:
     """The choice a typed answer names: a word of ``approval.inputs.confirm_<choice>``. With *allowed*
-    (a numbered modal's choice ids), also a confirm row number or an id itself, and only an allowed
+    (a numbered modal's choice ids, in row order), also a row number or an id itself, and only an allowed
     choice; a bare chat reply has no rows, so a digit there answers nothing."""
     answer = raw.strip().lower() if isinstance(raw, str) else ""
-    if allowed is not None and answer in ("1", "2", "3"):
-        choice: Optional[str] = _CHOICES[int(answer) - 1]
-    else:
-        choice = next((c for c in _CHOICES if answer in approval_input_words(f"confirm_{c}")), None)
-    if allowed is None or choice in allowed:
+    if allowed is None:
+        return _word_choice(answer)
+    if answer.isdigit() and 0 < int(answer) <= len(allowed):
+        return allowed[int(answer) - 1]
+    choice = _word_choice(answer)
+    if choice in allowed:
         return choice
     return answer if answer in allowed else None
 
@@ -172,18 +177,21 @@ MCP_RELOAD_CONFIRM_MESSAGE = (
     "Reply `/reload mcp now` to proceed, or `/reload mcp always` to proceed and silence this prompt permanently.")
 
 
-def mcp_reload_choice(params: dict) -> Optional[str]:
+def mcp_reload_choice(params: dict) -> Optional[Choice]:
     """A ``reload.mcp`` call's consent, parsed once where the call enters: its ``always`` / ``confirm``
-    flags, else the word typed after ``/reload mcp`` (``answer``; ``now`` is that command's own once)."""
+    flags, else the word typed after ``/reload mcp`` (``answer``; ``now`` is that command's own once).
+    A typed word is read in the active profile's language, so the caller binds the session's profile
+    scope first."""
     if params.get("always") is True:
         return "always"
     if params.get("confirm") is True:
         return "once"
     answer = params.get("answer")
-    return "once" if isinstance(answer, str) and answer.strip().lower() == "now" else typed_choice(answer)
+    answer = answer.strip().lower() if isinstance(answer, str) else ""
+    return "once" if answer == "now" else _word_choice(answer)
 
 
-def mcp_reload_refusal(choice: Optional[str]) -> Optional[dict]:
+def mcp_reload_refusal(choice: Optional[Choice]) -> Optional[dict]:
     """The result that stops a ``reload.mcp`` call, from its :func:`mcp_reload_choice`: ``cancelled`` for
     a typed cancel, ``confirm_required`` for no consent while ``approvals.mcp_reload_confirm`` is on;
     None to go ahead. Reads the active profile's config, so the caller binds the session's profile scope
@@ -204,7 +212,8 @@ def mcp_reload_refusal(choice: Optional[str]) -> Optional[dict]:
     return {"status": "confirm_required", "message": MCP_RELOAD_CONFIRM_MESSAGE}
 
 
-def mcp_reload_opt_out(choice: Optional[str]) -> bool:
-    """For a reload consented to with ``always``: persist ``approvals.mcp_reload_confirm: false`` in the
-    active profile (caller-bound scope). True when the opt-out landed."""
+def mcp_reload_opt_out(choice: Optional[Choice]) -> bool:
+    """Once a reload consented to with ``always`` has run (whether or not a server then connected):
+    persist ``approvals.mcp_reload_confirm: false`` in the active profile (caller-bound scope). True when
+    the opt-out landed."""
     return choice == "always" and persist_opt_out(MCP_RELOAD_GATE)

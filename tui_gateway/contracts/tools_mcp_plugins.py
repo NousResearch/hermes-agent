@@ -114,8 +114,8 @@ method("reload.env", params=ReloadEnvParams, result=ReloadEnvResult,
 
 
 class ReloadMcpParams(Params):
-    """Without consent the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``).
-    Consent is ``confirm``, ``always`` (also persists the opt-out) or ``answer``, the word a user typed after
+    """Without consent the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``);
+    a typed cancel answers ``cancelled``. Consent is ``confirm``, ``always`` (also persists the opt-out) or ``answer``, the word a user typed after
     ``/reload mcp`` (``now``, ``always``, ...), which the gateway parses (``approval.slash_confirm``) so no
     client keeps its own word list. ``rev`` is the config revision the caller wants loaded (coalescing)."""
 
@@ -142,7 +142,9 @@ class ReloadMcpResult(Result):
     """``session``: what the calling local session's MCP servers did (a new policy generation, nothing to
     change, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect
     beside what did apply; ``session_servers``: the MCP servers that session's committed policy runs;
-    ``opted_out``: an ``always`` consent persisted ``approvals.mcp_reload_confirm: false``."""
+    ``opted_out``: an ``always`` consent persisted ``approvals.mcp_reload_confirm: false``; ``loaded_rev``:
+    the config revision the servers now hold, ``""`` when the config changed during every pass so none is
+    known loaded (absent: the revision asked for)."""
 
     status: ReloadMcpStatus
     message: str | None = None

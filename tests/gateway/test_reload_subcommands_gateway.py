@@ -34,6 +34,27 @@ async def test_chat_reload_mcp_asks_before_reloading():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [True, False])
+async def test_an_always_answer_says_whether_the_prompt_is_now_off(monkeypatch, saved):
+    """"Always" runs the reload, then promises silence only when the opt-out reached config.yaml."""
+    from agent.i18n import t
+
+    if not saved:
+        monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")  # --ignore-user-config refuses every config write
+    runner = _make_runner()
+    runner._read_user_config = dict
+    runner._execute_mcp_reload = AsyncMock(return_value="reloaded")
+    runner._request_slash_confirm = AsyncMock(return_value="asked")
+    await runner._handle_message(_make_event("/reload mcp"))
+
+    reply = await runner._request_slash_confirm.await_args.kwargs["handler"]("always")
+
+    runner._execute_mcp_reload.assert_awaited_once()
+    followup = t("gateway.reload_mcp.always_followup" if saved else "gateway.reload_mcp.always_save_failed")
+    assert reply == f"reloaded\n\n{followup}"
+
+
+@pytest.mark.asyncio
 async def test_bare_chat_reload_lists_its_subcommands():
     runner = _make_runner()
     result = await runner._handle_message(_make_event("/reload"))

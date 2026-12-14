@@ -25,7 +25,7 @@ from typing import Any, Callable, NamedTuple, Optional
 # Several of these look unused here but are resolved BARE by split-module bodies rebound onto this
 # namespace (method_ctx.bind_module) — deleting one breaks a handler at call time, not import time.
 from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
-from approval.slash_confirm import mcp_reload_opt_out
+from approval.slash_confirm import Choice, mcp_reload_opt_out
 from hermes_constants import (
     get_hermes_home, get_hermes_home_override, get_process_hermes_home, profile_name_for_home,
     reset_hermes_home_override, set_hermes_home_override)
@@ -1891,7 +1891,7 @@ def _compute_mcp_rev() -> str:
     return ""
 
 
-def _finish_reload(rid, consent: str | None, *, coalesced: bool) -> dict:
+def _finish_reload(rid, consent: Choice | None, *, coalesced: bool) -> dict:
     """Shared tail for both reload paths (inside the caller's profile scope): honor ``always`` (persist the
     confirm opt-out) and return the ok payload with what did not connect. Discovery logs a failed connect
     instead of raising, so the summary is the only place a reload that reached no server says so."""

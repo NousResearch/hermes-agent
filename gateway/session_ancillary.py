@@ -421,11 +421,13 @@ async def reload_mcp(connection, ref, params):
         raise AuthorityRefusal('permission_denied')
     from approval.slash_confirm import mcp_reload_choice, mcp_reload_opt_out, mcp_reload_refusal
     home = Path(connection.authority.profile_id)
-    consent = mcp_reload_choice(params)
-    if (refusal := await asyncio.to_thread(_in_profile_scope, home, mcp_reload_refusal, consent)) is not None:
+
+    def decide():
+        consent = mcp_reload_choice(params)
+        return consent, mcp_reload_refusal(consent)
+    consent, refusal = await asyncio.to_thread(_in_profile_scope, home, decide)
+    if refusal is not None:
         return refusal
-    # ``always`` is the user's answer to the prompt, kept whether or not a server then connects.
-    opted_out = await asyncio.to_thread(_in_profile_scope, home, mcp_reload_opt_out, consent)
     from tools.mcp.auth import suppress_interactive_oauth
     from tools.mcp import manager as discovery
 
@@ -441,6 +443,15 @@ async def reload_mcp(connection, ref, params):
                 wake_disconnected_mcp_servers()
             return reconciled, *discovery.mcp_reload_outcome()
     result, ready, failed = await asyncio.to_thread(reconcile)
+
+    # In the profile's scope: its config takes the opt-out, its language words the notes. A refusal carries
+    # no ``opted_out`` for the client to render, so it says the prompt is now off itself.
+    def settle():
+        from agent.i18n import t  # health: allow PLC0415 -- i18n catalogs load on first use
+        opted = mcp_reload_opt_out(consent)
+        return (opted, f'\n{t("gateway.reload_mcp.always_followup")}' if opted else '',
+                f'\n{discovery.mcp_reload_unconnected_note(ready, failed)}' if failed else '')
+    opted_out, followup, unavailable = await asyncio.to_thread(_in_profile_scope, home, settle)
     # ``added`` is what reconcile attempted: only those now registered (live or lazy) changed anything.
     result = {**result, 'added': [name for name in result.get('added', []) if name not in failed]}
     from gateway.session_authorities import served_profile_name
@@ -455,12 +466,11 @@ async def reload_mcp(connection, ref, params):
     if (failed and session != 'applied' and not (result.get('removed') or result['added'])
             and params.get('rev') != held_rev):
         raise AuthorityRefusal('mcp_servers_unavailable', field='mcp_servers',
-                               detail=f'did not connect: {", ".join(failed)}')
+                               detail=f'did not connect: {", ".join(failed)}{followup}')
     changed = ', '.join(f'{k}: {", ".join(v)}' for k, v in result.items() if v) or 'no server changes'
     note = {'applied': '; this chat\'s tools changed for its next turn',
             'busy': '; this chat is busy: its new tools apply once the turn finishes and reload runs again '
                     'or the chat is reopened'}.get(session or '', '')
-    unavailable = f'; did not connect: {", ".join(failed)}' if failed else ''
     selected = {'session_servers': await asyncio.to_thread(_session_servers, connection.authority, ref.session_id,
                                                            ready)} if session else {}
     return {'status': 'reloaded', 'message': f'MCP servers reconciled ({changed}){note}{unavailable}',

@@ -1,8 +1,7 @@
 """Typed confirm answers have one parser (``approval.slash_confirm.typed_choice``), and ``/reload mcp`` consent
 is decided there once: the word typed after the command, the ``approvals.mcp_reload_confirm`` gate and the
 ``always`` opt-out. The canonical gateway's ``reload.mcp``
-reads that gate from the authority's own profile like the TUI gateway does, instead of refusing every call
-that lacks ``confirm``."""
+reads that gate from the authority's own profile like the TUI gateway does."""
 
 from __future__ import annotations
 
@@ -32,7 +31,9 @@ def _confirm_gate(on: bool) -> None:
     ("2", None, None),  # a chat reply has no numbered rows
     ("2", ["once", "always", "cancel"], "always"),
     ("yes", ["cancel", "yes"], "yes"),  # a modal's own id wins over a word that names a choice it lacks
-    ("1", ["cancel", "yes"], None),
+    ("1", ["cancel", "yes"], "cancel"),  # a row number picks that modal's own row
+    ("2", ["once", "cancel"], "cancel"),
+    ("3", ["once", "cancel"], None),
     ("later", None, None),
 ])
 def test_one_parser_reads_every_typed_confirm_answer(raw, allowed, choice):

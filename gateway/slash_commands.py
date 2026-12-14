@@ -1285,7 +1285,7 @@ class GatewaySlashCommandsMixin(
         """Handle /reload mcp — reconnect MCP servers and rebuild the cached agent. Reloading
         invalidates the provider prompt cache (tool schemas live in the system prompt), so it routes
         through slash-confirm; "Always Approve" persists ``approvals.mcp_reload_confirm: false``."""
-        from approval.slash_confirm import MCP_RELOAD_GATE, gate_on, persist_opt_out
+        from approval.slash_confirm import MCP_RELOAD_GATE, gate_on, mcp_reload_opt_out
         session_key = self._session_key_for_source(event.source)
         # Read the gate fresh from disk so a prior "always" click takes effect on the next
         # invocation without restarting the gateway.
@@ -1297,13 +1297,14 @@ class GatewaySlashCommandsMixin(
         async def _on_confirm(choice: str) -> Optional[str]:
             if choice == "cancel":
                 return t("gateway.reload_mcp.cancelled")
-            if choice == "always" and persist_opt_out(MCP_RELOAD_GATE):
-                logger.info("User opted out of /reload mcp confirmation (session=%s)", session_key)
-            # once / always → run the reload
+            # once / always → run the reload; ``always`` then saves the opt-out, as on the RPC transports.
             result = await self._execute_mcp_reload(event)
-            if choice == "always":
+            if choice != "always":
+                return result
+            if mcp_reload_opt_out(choice):
+                logger.info("User opted out of /reload mcp confirmation (session=%s)", session_key)
                 return f"{result}\n\n" + t("gateway.reload_mcp.always_followup")
-            return result
+            return f"{result}\n\n" + t("gateway.reload_mcp.always_save_failed")
         return await self._request_slash_confirm(
             event=event, command="reload", title="/reload mcp",
             message=t("gateway.reload_mcp.confirm_prompt"), handler=_on_confirm)

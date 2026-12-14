@@ -130,6 +130,7 @@ import * as cloudPrimary from './cloud-primary'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
+import { createReconnectConfigGate } from './reconnect-config-gate'
 import { redialMovedProfile } from './redial-moved-profile'
 import { useConnectionsRegistry } from './use-connections-registry'
 import { useDefaultProfilePreference } from './use-default-profile-preference'
@@ -442,6 +443,7 @@ export function useGatewayBoot({
     // reconnect attempt); null while healthy. Drives the time-based
     // escalation below. Reset on a stable open or a manual/wake reconnect.
     let reconnectFailingSince: number | null = null
+    const configGate = createReconnectConfigGate()
     // After boot, a primary auth failure must not cover a healthy secondary.
     const primaryReauth = createPrimaryReauthState({
       isBootCompleted: () => bootCompleted,
@@ -528,6 +530,7 @@ export function useGatewayBoot({
       const dialedRow = cloudPrimary.cloudPrimaryRowId()
       const answeredRow = () => (wakeRecovery.isRouteCurrent(attempt) ? dialedRow : null)
       let refreshRevision: number | null = null
+      let needsConfig: ((timeoutMs: number) => Promise<boolean>) | null = null
 
       try {
         // Drop a stale REMOTE backend cache before re-dialing. After sleep/wake a
@@ -619,6 +622,7 @@ export function useGatewayBoot({
           return
         }
 
+        needsConfig = configGate.beginDial()
         await gateway.connect(wsUrl)
 
         if (cancelled) {
@@ -704,8 +708,13 @@ export function useGatewayBoot({
       if (refreshRevision !== null) {
         const shouldPublish = () => !cancelled && primaryRouteRevision === refreshRevision
 
+        // A blip to the same backend process keeps its config (./reconnect-config-gate).
+        const configStale = needsConfig?.(RECONNECT_ATTEMPT_TIMEOUT_MS) ?? Promise.resolve(true)
+
         await Promise.all([
-          callbacksRef.current.refreshHermesConfig(false, shouldPublish).catch(() => undefined),
+          configStale
+            .then(stale => (stale ? callbacksRef.current.refreshHermesConfig(false, shouldPublish) : undefined))
+            .catch(() => undefined),
           callbacksRef.current.refreshSessions().catch(() => undefined)
         ])
       }
@@ -1304,6 +1313,7 @@ export function useGatewayBoot({
           noteBackendDrop(ownCloseReason === 'timeout' ? 'timeout' : null)
         }
 
+        configGate.noteLost()
         ownCloseReason = null
         openedAt = null
 
@@ -1324,6 +1334,7 @@ export function useGatewayBoot({
     const offEvent = gateway.onEvent(event => {
       // The composer reads the wire per owner connection; the primary's own route names it.
       if (event.type === 'gateway.ready') {
+        configGate.noteReady((event.payload as { replay_epoch?: unknown } | undefined)?.replay_epoch)
         recordConnectionWire(primaryWireSource($primaryGatewayRoute.get(), $connection.get()), gateway.sessionWire)
       }
 
@@ -1720,29 +1731,18 @@ export function useGatewayBoot({
 
         recordPrimaryConnection(conn, primaryProfile)
 
-        // Config + session list are REST reads scoped by the profile atoms, not
-        // by the socket: start them now so they overlap the mint + WS handshake
-        // (TCP + TLS + upgrade + gateway.ready on a remote) instead of queueing
-        // behind it. Awaited below, so a config failure stays boot-fatal.
+        // Config + session list are REST reads scoped by the profile, not the
+        // socket: overlap them with the mint + handshake. Joined after the dial.
         const adopted = adoptPrimaryProfile(conn, profileLookup, selectionRevision, undefined, true)
 
         const restReads = adopted.then(() =>
           Promise.all([
             callbacksRef.current.refreshHermesConfig(),
-            // Session-list population is never boot-fatal: a failed sidebar
-            // fetch leaves the app usable with an empty sidebar (the
-            // reconnect/turn refreshes retry it), not behind the "Hermes
-            // couldn't start" overlay. Matches reconnect + softSwitch.
+            // Never boot-fatal: an empty sidebar beats the "couldn't start" overlay.
             callbacksRef.current
               .refreshSessions()
-              .catch(() => {
-                setSessionsLoading(false)
-              })
-              .finally(() => {
-                if (!cancelled) {
-                  markDesktopBootSessionsLoaded()
-                }
-              })
+              .catch(() => setSessionsLoading(false))
+              .finally(() => !cancelled && markDesktopBootSessionsLoaded())
           ])
         )
 
@@ -1819,9 +1819,7 @@ export function useGatewayBoot({
 
         void reportStartupLatency(desktop, (method, params) => gateway.request(method, params))
 
-        // Profile adoption lands before the cwd seed; config + sessions started
-        // before the dial and only need joining here.
-        await adopted
+        await adopted // before the cwd seed
 
         setDesktopBootStep({
           phase: 'renderer.config',

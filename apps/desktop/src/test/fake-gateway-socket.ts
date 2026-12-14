@@ -17,6 +17,8 @@ export class FakeWebSocket {
   static pingMode: 'pong' | 'silent' | 'method-not-found' = 'pong'
   // Handshake latency (a remote's TCP + TLS + upgrade + gateway.ready), in fake-timer ms.
   static openDelayMs = 0
+  // The next socket's gateway.ready payload (e.g. a `replay_epoch` naming the server process).
+  static readyPayload: Record<string, unknown> = {}
 
   readyState = 0
   private listeners: Record<string, Set<Listener>> = {}
@@ -24,6 +26,7 @@ export class FakeWebSocket {
   constructor(public url: string) {
     FakeWebSocket.instances.push(this)
     const willOpen = FakeWebSocket.mode === 'open'
+    const payload = FakeWebSocket.readyPayload
     // Resolve on the next microtask/macrotask so connect()'s promise wiring is
     // in place before open/error fires (matches real async socket handshake).
     setTimeout(() => {
@@ -32,7 +35,7 @@ export class FakeWebSocket {
         this.emit('open', {})
         // A real gateway's first frame after accept; empty = a legacy (non-authority) peer.
         this.emit('message', {
-          data: JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } })
+          data: JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload } })
         })
       } else {
         this.readyState = FakeWebSocket.CLOSED

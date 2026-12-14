@@ -124,7 +124,7 @@ def _stored_turn(leg, token: str) -> str:
     db = _home(leg) / "state.db"
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)  # health: allow HX015 -- read-only probe of a rig leg's db
         try:
             rows = con.execute("SELECT content FROM messages WHERE role='user' AND content LIKE ? ORDER BY id DESC LIMIT 1",
                                (f"%{token}%",)).fetchall()

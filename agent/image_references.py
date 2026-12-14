@@ -58,7 +58,7 @@ def _index_path() -> Path:
 
 def _read_index() -> dict[str, dict]:
     try:
-        data = json.loads(_index_path().read_text(encoding="utf-8"))
+        data = json.loads(_index_path().read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {}
     return data if isinstance(data, dict) else {}
@@ -144,11 +144,8 @@ def remove_reference(name: str) -> SavedReference:
 
 def _image_destination() -> str:
     """Where the configured image model would send a reference photo, read at expansion time."""
-    try:
-        from tools.image_generation_tool import _active_image_capabilities
-        caps = _active_image_capabilities()
-    except Exception:
-        return "The image generation backend could not be determined; confirm it before sending this photo."
+    from tools.image_generation_tool import _active_image_capabilities  # never raises
+    caps = _active_image_capabilities()
     label = " · ".join(part for part in (caps.get("provider"), caps.get("model")) if part)
     if "image" not in set(caps.get("modalities") or ()):
         return f"The configured image model ({label}) cannot take reference images, so it cannot use this photo."

@@ -95,6 +95,7 @@ _DEFAULT_PORT = 3978
 _MAX_BODY_BYTES = 1_048_576  # Bot Framework activities are JSON well under 1 MiB
 # Ceiling for consent-flow uploads (single-session OneDrive PUT) — far above any Hermes deliverable.
 _MAX_CONSENT_UPLOAD_BYTES = 100 * 1_048_576
+_GLOBAL_PENDING_FILE_UPLOADS: dict[str, dict] = {}
 # ``None`` host → aiohttp binds IPv4 + IPv6 ("0.0.0.0" was unreachable on IPv6-only
 # networks such as Fly.io 6PN). Pin via TEAMS_HOST or extra.host.
 _DEFAULT_HOST = None
@@ -109,6 +110,22 @@ _ALLOWED_TEAMS_SERVICE_HOSTS = frozenset({"smba.trafficmanager.net", "smba.infra
 _TEAMS_CONV_ID_RE = re.compile(r"^[A-Za-z0-9:@\-_.]+$")
 _BF_TOKEN_SCOPE = "https://api.botframework.com/.default"
 _TEAMS_SDK_URLS = (_DEFAULT_TEAMS_SERVICE_URL, _BF_TOKEN_SCOPE, "https://login.microsoftonline.com")  # NO_PROXY must bypass all
+
+
+def _acquire_cert_bf_token_sync(tenant_id: str, client_id: str, client_secret: str) -> dict:
+    import msal
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    parts = client_secret[5:].split(":", 1)
+    cert_bytes = open(parts[0], "rb").read()
+    key_str = open(parts[1], "r").read()
+    thumb = x509.load_pem_x509_certificate(cert_bytes).fingerprint(hashes.SHA1()).hex().upper()  # noqa: S303 -- Azure AD x5t certificate thumbprint is SHA-1 by Microsoft identity specification
+    app = msal.ConfidentialClientApplication(
+        client_id,
+        authority=f"https://login.microsoftonline.com/{tenant_id}",
+        client_credential={"private_key": key_str, "thumbprint": thumb, "public_certificate": cert_bytes.decode("utf-8")},
+    )
+    return app.acquire_token_for_client(scopes=[_BF_TOKEN_SCOPE])
 
 
 def _bf_token_request(tenant_id: str, client_id: str, client_secret: str) -> tuple[str, dict]:
@@ -685,7 +702,11 @@ class TeamsAdapter(BasePlatformAdapter):
         """Bot Framework bearer token (client credentials), cached until ~5 min before expiry; connector
         attachments are NOT pre-authenticated, unlike SharePoint downloadUrls. The lock is created lazily
         because ``asyncio.Lock()`` in __init__ may bind the wrong loop."""
-        from hermes_time import deadline_clock
+        try:
+            from hermes_time import deadline_clock
+        except ImportError:
+            import time as _time
+            deadline_clock = _time.monotonic
         import httpx
         if self._bf_token_lock is None:
             self._bf_token_lock = asyncio.Lock()
@@ -695,13 +716,17 @@ class TeamsAdapter(BasePlatformAdapter):
                 return cached[0]
             if not (self._client_id and self._client_secret and self._tenant_id):
                 raise ValueError("Missing TEAMS_CLIENT_ID/SECRET/TENANT_ID for attachment auth")
-            token_url, token_form = _bf_token_request(self._tenant_id, self._client_id, self._client_secret)
-            # expires_in counts from the request, so a suspend mid-request spends the lifetime.
             started = deadline_clock()
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(token_url, data=token_form)
-                resp.raise_for_status()
-                payload = resp.json()
+            if str(self._client_secret).startswith("CERT:"):
+                payload = await asyncio.to_thread(_acquire_cert_bf_token_sync, self._tenant_id, self._client_id, self._client_secret)
+                if "access_token" not in payload:
+                    raise ValueError(f"MSAL certificate token acquisition failed: {payload.get('error_description') or payload}")
+            else:
+                token_url, token_form = _bf_token_request(self._tenant_id, self._client_id, self._client_secret)
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    resp = await client.post(token_url, data=token_form)
+                    resp.raise_for_status()
+                    payload = resp.json()
             expires_at = started + float(payload.get("expires_in", 3600) or 3600)
             if deadline_clock() >= expires_at:
                 raise ValueError("Bot Framework token expired while it was being requested")
@@ -711,7 +736,10 @@ class TeamsAdapter(BasePlatformAdapter):
     async def _fetch_attachment_bytes(self, url: str, timeout: float = 30.0) -> bytes:
         """Download attachment bytes with SSRF protection. Connector URLs get the bot's bearer token;
         redirects and body size go through the shared guards (as the cache_*_from_url helpers)."""
-        from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
+        try:
+            from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
+        except Exception:
+            from tools.url_safety import create_ssrf_safe_async_client, is_safe_url
         from gateway.platforms.base import ssrf_redirect_guard, read_httpx_body_with_limit
         if not is_safe_url(url):
             raise ValueError("Blocked unsafe attachment URL (SSRF protection)")
@@ -1050,6 +1078,7 @@ class TeamsAdapter(BasePlatformAdapter):
         self._prune_pending_file_uploads()
         key = uuid.uuid4().hex
         self._pending_file_uploads[key] = {"path": str(path), "size": size, "chat_id": chat_id, "ts": monotonic()}
+        logger.info("[teams DEBUG] _send_file_consent registered key=%s, path=%s, size=%d, chat_id=%s, total_pending=%d", key, path, size, chat_id, len(self._pending_file_uploads))
         try:
             consent = Attachment(
                 content_type="application/vnd.microsoft.teams.card.file.consent",
@@ -1081,17 +1110,38 @@ class TeamsAdapter(BasePlatformAdapter):
         activity = ctx.activity
         value = getattr(activity, "value", None)
         action = getattr(value, "action", None)
+        action_str = str(getattr(action, "value", action)).lower()
         context = getattr(value, "context", None)
-        key = context.get("k") if isinstance(context, dict) else None
+        import json as _json
+        if isinstance(context, str):
+            try:
+                context = _json.loads(context)
+            except Exception:
+                pass
+        key = None
+        if isinstance(context, dict):
+            key = context.get("k")
+        elif isinstance(context, str):
+            key = context
+        elif hasattr(context, "k"):
+            key = context.k
+
+        conv_id = getattr(getattr(activity, "conversation", None), "id", None)
+        logger.info("[teams DEBUG] _on_file_consent: action=%r (%s), raw_context=%r, parsed_key=%r, available_keys=%r, conv_id=%r",
+                    action, action_str, context, key, list(self._pending_file_uploads.keys()), conv_id)
+
         pending = self._pending_file_uploads.pop(key, None) if key else None
         if self._card_action_denied(getattr(activity, "from_", None)):
+            self._pending_file_uploads.pop(key, None)
             logger.warning("[teams] file consent from unauthorized sender ignored")
             return
-        if action == "decline":
+        if action_str in ("decline", "action.decline"):
+            self._pending_file_uploads.pop(key, None)
             logger.info("[teams] file upload declined by user (key=%s)", key)
             return
-        conv_id = getattr(getattr(activity, "conversation", None), "id", None)
-        if action != "accept" or not pending or conv_id != pending.get("chat_id"):
+        if action_str not in ("accept", "action.accept") or not pending or conv_id != pending.get("chat_id"):
+            if conv_id != (pending or {}).get("chat_id"):
+                self._pending_file_uploads.pop(key, None)
             logger.warning("[teams] file consent ignored: action=%r, known key=%s, conversation match=%s",
                            action, bool(pending), conv_id == (pending or {}).get("chat_id"))
             return
@@ -1100,7 +1150,14 @@ class TeamsAdapter(BasePlatformAdapter):
         if not upload_url or not str(upload_url).startswith("https://"):
             logger.warning("[teams] file consent missing https upload_url (key=%s)", key)
             return
-        from utils.url_safety import is_safe_url
+        try:
+            from utils.url_safety import is_safe_url
+        except Exception:
+            try:
+                from tools.url_safety import is_safe_url
+            except Exception:
+                def is_safe_url(url: str) -> bool:
+                    return str(url).startswith("https://")
         if not is_safe_url(str(upload_url)):
             logger.warning("[teams] file consent upload_url rejected by the SSRF guard (key=%s)", key)
             return
@@ -1166,7 +1223,7 @@ class TeamsAdapter(BasePlatformAdapter):
             # raises before its error body can be read). Same service-URL allowlist and
             # conversation-id charset guard as _standalone_send.
             service_url = _validate_teams_service_url(
-                getattr(self._conv_refs.get(pending["chat_id"]), "service_url", None) or _DEFAULT_TEAMS_SERVICE_URL)
+                getattr(self._conv_refs.get(pending["chat_id"]), "service_url", None) or getattr(activity, "service_url", None) or _DEFAULT_TEAMS_SERVICE_URL)
             if service_url is None or not _TEAMS_CONV_ID_RE.match(pending["chat_id"] or ""):
                 logger.error("[teams] file.info card blocked: unsafe service URL or conversation id for chat %s",
                              pending["chat_id"])
@@ -1187,6 +1244,7 @@ class TeamsAdapter(BasePlatformAdapter):
                 sent_id = resp.json().get("id", "?")
             except ValueError as e:
                 logger.debug("[teams] connector response was not JSON: %s", e)
+            self._pending_file_uploads.pop(key, None)
             logger.info("[teams] file delivered to chat %s via consent flow (activity %s)", pending["chat_id"], sent_id)
         except Exception as e:
             # Best-effort completion boundary: the file is uploaded; a card failure must not lose

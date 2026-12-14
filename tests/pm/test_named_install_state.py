@@ -177,6 +177,32 @@ def test_a_journal_placed_in_the_named_folder_is_not_replayed_at_start(tmp_path,
     assert _entries(named) == ["publication.json"]
 
 
+@pytest.mark.parametrize("journal", ["damaged", "rollback"])
+def test_the_generation_collector_replays_no_journal_from_the_named_folder(tmp_path, monkeypatch, journal):
+    """The collector (Docker's boot, `hermes pm gc`) replays an unfinished publication before it reclaims
+    anything. From a process with a named folder it reclaims nothing and replays nothing placed there."""
+    from hermes_cli.runtime_state import collect_generations
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    config = home / "config.yaml"
+    config.write_bytes(b"model: kept\n")
+    named = tmp_path / "named"
+    named.mkdir()
+    row = "{" if journal == "damaged" else json.dumps({
+        "config": str(config), "previous": base64.b64encode(b"model: replaced\n").decode("ascii"),
+        "config_after": hashlib.sha256(config.read_bytes()).hexdigest(), "facts_before": None, "committed": False})
+    (named / "publication.json").write_text(row, encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(named))
+
+    assert collect_generations(root, min_age_seconds=0) == []
+    assert config.read_bytes() == b"model: kept\n"
+    assert _entries(named) == ["publication.json"]
+
+
 def test_a_sealed_install_with_a_named_state_folder_still_runs_on_the_environment_it_ships(tmp_path):
     """The environment a sealed install ships is part of its tree, named by the manifest beside it: no record of
     install state, and its own interpreter carries no packages without it. A named state folder leaves it

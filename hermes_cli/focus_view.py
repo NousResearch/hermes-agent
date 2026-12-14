@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-FOCUS_CONFIG_KEY = "display.focus_view"  # plain boolean under ``display``, like /battery /timestamps /footer
+FOCUS_CONFIG_KEY = "display.focus_view"  # plain boolean under ``display``, like /statusbar battery, /timestamps, /footer
 FOCUS_TOOL_PROGRESS_MODE = "off"  # the SAME value ``/verbose off`` uses so both features share one suppression path
 # Modes in which the CLI commits a per-tool scrollback line. Mirrors the gate in
 # ``HermesCLI._on_tool_progress`` so the hidden-line counter and the renderer never drift apart.
@@ -15,7 +15,7 @@ TOOL_PROGRESS_VISIBLE_MODES = frozenset({"new", "all", "verbose"})
 TOOL_PROGRESS_MODES = ("off", "new", "all", "verbose")  # ``log`` is a gateway-only extra step
 FOCUS_STATUSBAR_LABEL = "◉ focus"  # short on purpose — the bar is width-constrained
 
-# /focus argument words -> (action, target); bare /focus toggles like /footer, /battery, /timestamps.
+# /verbose focus argument words -> (action, target); a bare /verbose focus toggles like /footer, /timestamps.
 _FOCUS_WORDS = {
     **dict.fromkeys(("status", "show", "?"), ("status", None)),
     **dict.fromkeys(("on", "enable", "enabled", "true", "yes", "1"), ("set", True)),
@@ -35,7 +35,7 @@ def normalize_tool_progress_mode(mode: object, default: str = "all") -> str:
 
 
 def resolve_focus_arg(arg: str, current: bool) -> tuple[str, Optional[bool]]:
-    """Map a ``/focus`` argument onto ``(action, target)``: action is ``"set"``, ``"status"`` or ``"usage"``;
+    """Map a ``/verbose focus`` argument onto ``(action, target)``: action is ``"set"``, ``"status"`` or ``"usage"``;
     target is the requested enabled-state for ``"set"`` and ``None`` otherwise."""
     text = str(arg or "").strip().lower()
     if text in ("", "toggle"):
@@ -59,7 +59,7 @@ def format_hidden_line(count: int) -> Optional[str]:
         n = int(count)
     except (TypeError, ValueError):
         return None
-    return f"⋯ {n} {'tool line' if n == 1 else 'tool lines'} hidden · /focus off to show" if n > 0 else None
+    return f"⋯ {n} {'tool line' if n == 1 else 'tool lines'} hidden · /verbose focus off to show" if n > 0 else None
 
 
 def focus_statusbar_segment(enabled: bool) -> str:
@@ -68,10 +68,10 @@ def focus_statusbar_segment(enabled: bool) -> str:
 
 
 def format_focus_status(enabled: bool, configured_mode: object) -> str:
-    """Human-readable ``/focus status`` body (no ANSI — callers colour it)."""
+    """Human-readable ``/verbose focus status`` body (no ANSI — callers colour it)."""
     mode = normalize_tool_progress_mode(configured_mode).upper()
     if enabled:
-        return f"Focus view: ON — only your prompt and the final response.\n  /focus off restores tool progress: {mode}"
+        return f"Focus view: ON — only your prompt and the final response.\n  /verbose focus off restores tool progress: {mode}"
     return f"Focus view: OFF — tool progress: {mode}"
 
 

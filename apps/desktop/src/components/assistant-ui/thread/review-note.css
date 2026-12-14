@@ -1,0 +1,128 @@
+/* Self-improvement review row: one-shot entrance (HADESK-590).
+   Timing comes from REVIEW_ENTRANCE_TIMING in review-note.tsx as inline custom
+   properties; `--review-entrance-offset` (≤ 0) resumes a remount mid-flight.
+   At rest — and under reduced motion or a paused renderer — none of these
+   rules apply, so the settled row is exactly the shared legendary styling. */
+
+/* Sweep progress 0 → 1. Registered so the keyframes can interpolate it. */
+@property --review-entrance-sweep {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 1;
+}
+
+.review-entrance {
+  /* Sparkle palette: the title's own gradient stops plus a pale glint. */
+  --review-entrance-sparkle-gold: var(--tool-memory-legendary-from);
+  --review-entrance-sparkle-peach: color-mix(in srgb, var(--tool-memory-legendary-from) 45%, var(--ui-red, #f0a3b5));
+  --review-entrance-sparkle-rose: var(--tool-memory-legendary-mid);
+  --review-entrance-sparkle-lavender: var(--tool-memory-legendary-to);
+  --review-entrance-sparkle-glint: color-mix(in srgb, var(--tool-memory-legendary-from) 35%, white);
+}
+
+:root:not(.dark) .review-entrance {
+  /* A white glint vanishes on a light page; lean it toward the title ink. */
+  --review-entrance-sparkle-glint: color-mix(in srgb, var(--tool-memory-legendary-mid) 70%, var(--tool-memory-legendary-from));
+}
+
+@keyframes review-entrance-fade {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes review-entrance-sweep {
+  from {
+    --review-entrance-sweep: 0;
+  }
+
+  to {
+    --review-entrance-sweep: 1;
+  }
+}
+
+.review-entrance[data-review-entrance='playing'] .review-entrance-glyph {
+  animation: review-entrance-fade var(--review-entrance-icon-duration) ease-out
+    calc(var(--review-entrance-icon-delay) + var(--review-entrance-offset, 0ms)) both;
+}
+
+/* The live gradient title is uncovered by a mask: solid behind the band, a
+   fixed one-device-pixel dither (40px tile, sized by --review-entrance-grain) inside it (so letters arrive pixel by pixel), nothing
+   ahead of it. Layers composite bottom-up: band ∩ dither, then ∪ solid. */
+.review-entrance[data-review-entrance='playing'] .review-entrance-title {
+  --review-entrance-lead: calc(var(--review-entrance-sweep) * (100% + var(--review-entrance-sweep-band)));
+  --review-entrance-trail: calc(var(--review-entrance-lead) - var(--review-entrance-sweep-band));
+
+  -webkit-mask-image:
+    linear-gradient(90deg, #000 var(--review-entrance-trail), transparent var(--review-entrance-trail)),
+    url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAQAAAAm93DmAAAB4ElEQVR42n1WW47EMAizq97/yp6fJsGYzK4UdfIggB0DoO8fe0T5nufWiG9NewdeAAD3IYDQHs/fOc5vlK3t3+vjmHTj58Aydgyr7FkzRPMELVCV4PpMCfSsPs3QutND9oxxe0So+E0IeMqBGnb3mxY6uhlLEdCCSvQqzrok6Vt9LvfWm09YtL2IDHJCl5salQMySiXW5oTitgyppuGC77FZqTzTOn3qIFX2xn2e/srJyTe5j094cHLKIXgWeKqxxV1xSC4joz0R+cXDkO50hol4bAmfqQ2L0zOyMHJN0GzxcBVRcV2hRGyGNT7S4H0+NvxF22dH9jH8cWXsMOj2tC254VmHBe3UtiILebrCJVVxRQIYfinUe8pavWCfZasUM30rGxRU9/PhU09CrvfcttozS8NUfzWsIir633ehC8apj2VWAX2vLRNEc/kNKuCC7z2SyLvLQe8aFK/npuRbB17bqCBJCqxfO/E4kt1fRm9OcCkDxdzUrN3qjBsKdmR/laHeiuuoUm8EkMLJJr4ajX47n4KVV7RVFLo2T9Wk1MCnSYGacGpoPljqD62gmsMaule1kup9Bq38fvNv8cwbyjsfOULz7Xui+nKS9bG3qE0nTn+I8Ck3r9orC5/RuhD4AV2p8QJZutjTAAAAAElFTkSuQmCC'),
+    linear-gradient(
+      90deg,
+      #000 var(--review-entrance-trail),
+      rgb(0 0 0 / 0.7) calc((var(--review-entrance-trail) + var(--review-entrance-lead)) / 2),
+      transparent var(--review-entrance-lead)
+    );
+  -webkit-mask-size:
+    100% 100%,
+    var(--review-entrance-grain, 20px) var(--review-entrance-grain, 20px),
+    100% 100%;
+  -webkit-mask-repeat: no-repeat, repeat, no-repeat;
+  -webkit-mask-composite: source-over, source-in, source-over;
+  mask-image:
+    linear-gradient(90deg, #000 var(--review-entrance-trail), transparent var(--review-entrance-trail)),
+    url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAQAAAAm93DmAAAB4ElEQVR42n1WW47EMAizq97/yp6fJsGYzK4UdfIggB0DoO8fe0T5nufWiG9NewdeAAD3IYDQHs/fOc5vlK3t3+vjmHTj58Aydgyr7FkzRPMELVCV4PpMCfSsPs3QutND9oxxe0So+E0IeMqBGnb3mxY6uhlLEdCCSvQqzrok6Vt9LvfWm09YtL2IDHJCl5salQMySiXW5oTitgyppuGC77FZqTzTOn3qIFX2xn2e/srJyTe5j094cHLKIXgWeKqxxV1xSC4joz0R+cXDkO50hol4bAmfqQ2L0zOyMHJN0GzxcBVRcV2hRGyGNT7S4H0+NvxF22dH9jH8cWXsMOj2tC254VmHBe3UtiILebrCJVVxRQIYfinUe8pavWCfZasUM30rGxRU9/PhU09CrvfcttozS8NUfzWsIir633ehC8apj2VWAX2vLRNEc/kNKuCC7z2SyLvLQe8aFK/npuRbB17bqCBJCqxfO/E4kt1fRm9OcCkDxdzUrN3qjBsKdmR/laHeiuuoUm8EkMLJJr4ajX47n4KVV7RVFLo2T9Wk1MCnSYGacGpoPljqD62gmsMaule1kup9Bq38fvNv8cwbyjsfOULz7Xui+nKS9bG3qE0nTn+I8Ck3r9orC5/RuhD4AV2p8QJZutjTAAAAAElFTkSuQmCC'),
+    linear-gradient(
+      90deg,
+      #000 var(--review-entrance-trail),
+      rgb(0 0 0 / 0.7) calc((var(--review-entrance-trail) + var(--review-entrance-lead)) / 2),
+      transparent var(--review-entrance-lead)
+    );
+  mask-size:
+    100% 100%,
+    var(--review-entrance-grain, 20px) var(--review-entrance-grain, 20px),
+    100% 100%;
+  mask-repeat: no-repeat, repeat, no-repeat;
+  mask-composite: add, intersect, add;
+  animation: review-entrance-sweep var(--review-entrance-sweep-duration) var(--review-entrance-sweep-easing, linear)
+    calc(var(--review-entrance-sweep-delay) + var(--review-entrance-offset, 0ms)) both;
+}
+
+.review-entrance[data-review-entrance='playing'] .review-entrance-detail {
+  animation: review-entrance-fade var(--review-entrance-detail-duration) ease-in-out
+    calc(var(--review-entrance-detail-delay) + var(--review-entrance-offset, 0ms)) both;
+}
+
+.review-entrance-sparkles {
+  position: absolute;
+  pointer-events: none;
+}
+
+/* Reduced motion & renderer-animations-paused: the finished row, at once. JS
+   settles the row too; these rules make the CSS land before it does. */
+@media (prefers-reduced-motion: reduce) {
+  .review-entrance :is(.review-entrance-glyph, .review-entrance-title, .review-entrance-detail) {
+    animation: none !important;
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+
+  .review-entrance-sparkles {
+    display: none;
+  }
+}
+
+:root[data-renderer-animations-paused]
+  .review-entrance
+  :is(.review-entrance-glyph, .review-entrance-title, .review-entrance-detail) {
+  animation: none !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+
+:root[data-renderer-animations-paused] .review-entrance-sparkles {
+  display: none;
+}

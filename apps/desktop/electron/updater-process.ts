@@ -29,6 +29,7 @@ export function resolveVenvDir(updateRoot: string): string {
   return path.join(updateRoot, 'venv')
 }
 
+import { resolveProbeTimeoutMs } from './backend-probes'
 import { platformDefaultHermesHome } from './data-paths'
 import { hiddenWindowsChildOptions } from './windows-child-options'
 
@@ -38,38 +39,104 @@ export function resolveInstallationLauncher(
   isWindows: boolean = process.platform === 'win32',
   hermesHome: string = process.env.HERMES_HOME ?? ''
 ): string | null {
-  const names: string[] = isWindows ? ['hermes.exe', 'hermes.cmd'] : ['hermes']
+  return resolveInstallationLauncherIdentity(updateRoot, isWindows, hermesHome).launcher
+}
 
-  for (const name of names) {
-    const candidate: string = path.join(updateRoot, '.hermes', 'bin', name)
+export interface InstallationLauncherIdentity {
+  launcher: string | null
+  /** A historical launcher whose identity `--version` timed out: unknown, not absent (#79087). */
+  timedOut: string | null
+}
 
-    if (stagedFileExists(candidate)) {
+/** resolveInstallationLauncher, keeping "a candidate did not answer in time" visible. */
+export function resolveInstallationLauncherIdentity(
+  updateRoot: string,
+  isWindows: boolean = process.platform === 'win32',
+  hermesHome: string = process.env.HERMES_HOME ?? ''
+): InstallationLauncherIdentity {
+  const staged: string | null = stagedInstallationLauncher(updateRoot, isWindows)
+
+  if (staged) {
+    return { launcher: staged, timedOut: null }
+  }
+
+  const realRoot: string | null = realpathOrNull(updateRoot)
+  let timedOut: string | null = null
+
+  for (const candidate of realRoot ? historicalLauncherCandidates(updateRoot, isWindows, hermesHome) : []) {
+    const probe: LauncherDirectoryProbe = probeLauncherInstallDirectory(candidate, updateRoot)
+
+    if (probe.root === realRoot) {
+      return { launcher: candidate, timedOut: null }
+    }
+
+    timedOut ??= probe.timedOut ? candidate : null
+  }
+
+  return { launcher: legacyInstallationLauncher(updateRoot, isWindows), timedOut }
+}
+
+/**
+ * resolveInstallationLauncher for callers on Electron's main thread that run
+ * repeatedly (the About/version refresh): the historical user-bin rung proves
+ * identity with the launcher's own `--version`, which may take seconds, so it
+ * runs asynchronously here and never stalls the event loop.
+ */
+export async function resolveInstallationLauncherAsync(
+  updateRoot: string,
+  isWindows: boolean = process.platform === 'win32',
+  hermesHome: string = process.env.HERMES_HOME ?? ''
+): Promise<string | null> {
+  const staged: string | null = stagedInstallationLauncher(updateRoot, isWindows)
+
+  if (staged) {
+    return staged
+  }
+
+  const realRoot: string | null = realpathOrNull(updateRoot)
+
+  for (const candidate of realRoot ? historicalLauncherCandidates(updateRoot, isWindows, hermesHome) : []) {
+    if ((await launcherInstallDirectoryAsync(candidate, updateRoot)) === realRoot) {
       return candidate
     }
   }
 
-  // Earlier PM installers published only to user-bin. Trust that historical
-  // launcher only after its existing version surface proves exact source identity.
-  if (stagedFileExists(path.join(updateRoot, 'hermes_cli', '_launchers.py'))) {
-    const extraDirs: string[] = isWindows ? [path.join(path.dirname(updateRoot), 'bin')] : []
+  return legacyInstallationLauncher(updateRoot, isWindows)
+}
 
-    for (const candidate of userBinLaunchers(isWindows, hermesHome, extraDirs)) {
-      if (launcherTargetsInstallation(candidate, updateRoot)) {
-        return candidate
-      }
-    }
+function stagedInstallationLauncher(updateRoot: string, isWindows: boolean): string | null {
+  const names: string[] = isWindows ? ['hermes.exe', 'hermes.cmd'] : ['hermes']
+
+  return names.map(name => path.join(updateRoot, '.hermes', 'bin', name)).find(stagedFileExists) ?? null
+}
+
+// Earlier PM installers published only to user-bin. Trust that historical
+// launcher only after its existing version surface proves exact source identity.
+function historicalLauncherCandidates(updateRoot: string, isWindows: boolean, hermesHome: string): string[] {
+  if (!stagedFileExists(path.join(updateRoot, 'hermes_cli', '_launchers.py'))) {
+    return []
   }
 
-  // An old shim is a migration rung, never a damaged PM install fallback.
-  if (!existsSync(path.join(updateRoot, 'pm'))) {
-    const legacy: string = path.join(updateRoot, 'venv', isWindows ? 'Scripts' : 'bin', names[0])
+  return userBinLaunchers(isWindows, hermesHome, isWindows ? [path.join(path.dirname(updateRoot), 'bin')] : [])
+}
 
-    if (stagedFileExists(legacy)) {
-      return legacy
-    }
+// An old shim is a migration rung, never a damaged PM install fallback.
+function legacyInstallationLauncher(updateRoot: string, isWindows: boolean): string | null {
+  if (existsSync(path.join(updateRoot, 'pm'))) {
+    return null
   }
 
-  return null
+  const legacy: string = path.join(updateRoot, 'venv', isWindows ? 'Scripts' : 'bin', isWindows ? 'hermes.exe' : 'hermes')
+
+  return stagedFileExists(legacy) ? legacy : null
+}
+
+function realpathOrNull(target: string): string | null {
+  try {
+    return realpathSync(target)
+  } catch {
+    return null
+  }
 }
 
 // cmd.exe re-parses its command line, so a launcher path carrying any of
@@ -100,15 +167,33 @@ export function userLauncherInstallRoot(
   isWindows: boolean = process.platform === 'win32',
   hermesHome: string = process.env.HERMES_HOME ?? ''
 ): { launcher: string; root: string } | null {
-  for (const launcher of userBinLaunchers(isWindows, hermesHome)) {
-    const root: string | null = launcherInstallDirectory(launcher)
+  return discoverUserLauncherInstall(isWindows, hermesHome).found
+}
 
-    if (root && existsSync(path.join(root, 'hermes_cli', 'main.py'))) {
-      return { launcher, root }
+export interface UserLauncherDiscovery {
+  found: { launcher: string; root: string } | null
+  /** A published launcher whose `--version` timed out: its install is unknown, not absent (#79087). */
+  timedOut: string | null
+}
+
+/** userLauncherInstallRoot, keeping "a launcher exists but did not answer in time" visible. */
+export function discoverUserLauncherInstall(
+  isWindows: boolean = process.platform === 'win32',
+  hermesHome: string = process.env.HERMES_HOME ?? ''
+): UserLauncherDiscovery {
+  let timedOut: string | null = null
+
+  for (const launcher of userBinLaunchers(isWindows, hermesHome)) {
+    const probe: LauncherDirectoryProbe = probeLauncherInstallDirectory(launcher)
+
+    if (probe.root && existsSync(path.join(probe.root, 'hermes_cli', 'main.py'))) {
+      return { found: { launcher, root: probe.root }, timedOut: null }
     }
+
+    timedOut ??= probe.timedOut ? launcher : null
   }
 
-  return null
+  return { found: null, timedOut }
 }
 
 export function launcherTargetsInstallation(launcher: string, root: string): boolean {
@@ -145,6 +230,7 @@ export function launcherInstallRoot(launcher: string): Promise<string | undefine
   const cached = launcherInstallRoots.get(launcher)
 
   if (cached) {return cached}
+
   const flight = launcherInstallDirectoryAsync(launcher).then(root => {
     if (root === null) {
       launcherInstallRoots.delete(launcher)
@@ -181,7 +267,9 @@ function launcherVersionProbe(launcher: string, root?: string): LauncherVersionP
     args: viaCmd ? ['/d', '/s', '/c', `""${launcher}" --version"`] : ['--version'],
     options: {
       cwd: root,
-      timeout: 15000,
+      // Same knob as the usability probe: a stalled machine must not be able to
+      // time out ticket minting while the runtime probe still succeeds.
+      timeout: resolveProbeTimeoutMs(),
       windowsHide: true,
       windowsVerbatimArguments: viaCmd,
       env: root ? { ...process.env, HERMES_INSTALL_ROOT: root } : process.env
@@ -195,23 +283,33 @@ function reportedInstallDirectory(stdout: string): string | null {
   return reported ? realpathSync(reported) : null
 }
 
-/** The real install directory a launcher's `--version` reports, or null. */
-export function launcherInstallDirectory(launcher: string, root?: string): string | null {
+interface LauncherDirectoryProbe {
+  root: string | null
+  timedOut: boolean
+}
+
+function probeLauncherInstallDirectory(launcher: string, root?: string): LauncherDirectoryProbe {
   try {
     const probe: LauncherVersionProbe | null = launcherVersionProbe(launcher, root)
 
-    if (!probe) {return null}
+    if (!probe) {return { root: null, timedOut: false }}
     const result: SpawnSyncReturns<string> = spawnSync(probe.command, probe.args, { ...probe.options, encoding: 'utf8' })
+    const timedOut: boolean = (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'
 
-    return result.error || result.status !== 0 ? null : reportedInstallDirectory(result.stdout)
+    return { root: result.error || result.status !== 0 ? null : reportedInstallDirectory(result.stdout), timedOut }
   } catch {
-    return null
+    return { root: null, timedOut: false }
   }
 }
 
+/** The real install directory a launcher's `--version` reports, or null. */
+export function launcherInstallDirectory(launcher: string, root?: string): string | null {
+  return probeLauncherInstallDirectory(launcher, root).root
+}
+
 /** launcherInstallDirectory without blocking the caller's event loop. */
-function launcherInstallDirectoryAsync(launcher: string): Promise<string | null> {
-  const probe: LauncherVersionProbe | null = launcherVersionProbe(launcher)
+function launcherInstallDirectoryAsync(launcher: string, root?: string): Promise<string | null> {
+  const probe: LauncherVersionProbe | null = launcherVersionProbe(launcher, root)
 
   if (!probe) {return Promise.resolve(null)}
 
@@ -810,7 +908,7 @@ export function observeUpdaterHandoff(
 
     const timer = setTimeoutFn(() => finish({ ok: true }), settleMs)
 
-    observable.once('error', onError)
-    observable.once('exit', onExit)
+    observable.once?.('error', onError)
+    observable.once?.('exit', onExit)
   })
 }

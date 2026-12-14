@@ -4522,10 +4522,19 @@ def _runtime_health_lines() -> list[str]:
 
     gateway_state = state.get("gateway_state")
     exit_reason = state.get("exit_reason")
+    try:
+        from hermes_cli.plugins_discovery import is_platform_plugin_disabled
+    except Exception:
+        is_platform_plugin_disabled = lambda _name: False
+
     lines = [
         f"⚠ {platform}: {pdata.get('error_message') or 'unknown error'}"
         for platform, pdata in (state.get("platforms", {}) or {}).items()
         if pdata.get("state") == "fatal"
+        and not (
+            pdata.get("error_code") == "adapter_unavailable"
+            and is_platform_plugin_disabled(platform.split(":", 1)[-1])
+        )
     ]
 
     # A live-claiming snapshot can outlive an ungracefully killed gateway (taskkill /F, OOM). Past

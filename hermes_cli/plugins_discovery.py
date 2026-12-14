@@ -113,6 +113,21 @@ def _get_disabled_plugins() -> set:
         return set()
 
 
+def is_platform_plugin_disabled(platform_name: str) -> bool:
+    """True when *platform_name* (e.g. ``zulip``) is parked in ``plugins.disabled``."""
+    disabled = _get_disabled_plugins()
+    if not disabled or not platform_name:
+        return False
+    target = platform_name.strip().lower()
+    for entry in disabled:
+        if not isinstance(entry, str):
+            continue
+        norm = entry.strip().lower()
+        if norm == target or norm.endswith(f"/{target}"):
+            return True
+    return False
+
+
 def _get_enabled_plugins() -> Optional[set]:
     """Read the ``plugins.enabled`` allow-list (plugins are opt-in). ``None`` = key missing/malformed ("nothing
     enabled yet"; the first ``migrate_config`` run grandfathers installed user plugins); ``set()`` = explicitly

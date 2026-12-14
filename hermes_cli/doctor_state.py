@@ -251,12 +251,19 @@ def unpruned_cache_hogs(hermes_home: Path, min_bytes: int = _UNPRUNED_CACHE_WARN
 
     Finished campaign trees parked at the cache root sat for weeks (95 GB on one host)
     because only ``scratch/`` and ``terminal/`` are reaped; doctor is where that shows."""
-    from hermes_constants import scratch_dir_usage_bytes
+    from hermes_constants import is_ntfs_junction, scratch_dir_usage_bytes
 
     cache = hermes_home / "cache"
     hogs: list[tuple[str, int]] = []
     try:
-        entries = [e for e in cache.iterdir() if e.is_dir() and not e.is_symlink() and e.name not in _PRUNED_CACHE_DIRS]
+        # A cache-root junction (cache/pnpm -> another drive) is not this tree.
+        # is_symlink() is false for an NTFS junction, so without is_ntfs_junction()
+        # doctor walks the target and can hang (#156487).
+        entries = [
+            e for e in cache.iterdir()
+            if e.is_dir() and not e.is_symlink() and not is_ntfs_junction(e)
+            and e.name not in _PRUNED_CACHE_DIRS
+        ]
     except OSError:
         return hogs
     for entry in entries:

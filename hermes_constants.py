@@ -1367,11 +1367,46 @@ def _prune_scratch_dir_once(scratch: Path) -> None:
         _scratch_pruned_roots.add(root)
 
 
+def is_ntfs_junction(path: Path) -> bool:
+    """True for an NTFS mount-point junction. False on POSIX and for symlinks.
+
+    Stdlib twin of ``pm.filesystem.is_junction``. This module is imported from
+    everywhere and cannot import ``pm``. ``Path.is_junction`` is 3.12+ and
+    ``os.path.islink`` is false for a junction, including on the 3.11 venv
+    still seen in the field (#156487).
+    """
+    if os.name != "nt":
+        return False
+    try:
+        tag = os.lstat(path).st_reparse_tag
+    except (OSError, AttributeError):
+        return False
+    mount = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    return mount is not None and tag == mount
+
+
 def scratch_dir_usage_bytes(scratch: Path | None = None) -> int:
-    """Total bytes under the scratch dir (for ``hermes doctor``); 0 when unreadable."""
+    """Total bytes under the scratch dir (for ``hermes doctor``); 0 when unreadable.
+
+    NTFS junctions are not descended. ``os.walk`` follows them because
+    ``os.path.islink`` is false for a junction, so pnpm's project junction back
+    to the install was billed to ``cache/pnpm`` (#156487). A junction root is
+    outside this tree; its target is not counted.
+    """
     root = scratch if scratch is not None else get_scratch_dir(prune=False)
+    try:
+        if root.is_symlink() or is_ntfs_junction(root):
+            return 0
+    except OSError:
+        return 0
     total = 0
-    for dirpath, _dirnames, filenames in os.walk(root, onerror=lambda _e: None):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=lambda _e: None):
+        kept: list[str] = []
+        for name in dirnames:
+            if is_ntfs_junction(Path(dirpath, name)):
+                continue
+            kept.append(name)
+        dirnames[:] = kept
         for name in filenames:
             with contextlib.suppress(OSError):
                 total += os.lstat(os.path.join(dirpath, name)).st_size

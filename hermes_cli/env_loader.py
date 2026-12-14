@@ -67,8 +67,8 @@ _MANAGED_DOTENV_KEYS: set[str] = set()
 _SECRET_SOURCE_VALUES_BY_HOME: dict[str, dict[str, str]] = {}
 # Per home: the subset of the snapshot a dotenv reload may re-assert — see ``AppliedVar.authoritative`` (#74265).
 _SECRET_SOURCE_RESTORE_BY_HOME: dict[str, dict[str, str]] = {}
-# Per home: the names the process-global path recorded though the pre-existing value won (``skipped_existing``):
-# the snapshot holds that value, not the source's, so it never fills a name the .env later blanks.
+# Per home: the names the process-global path recorded though a value a dotenv file loaded won
+# (``skipped_existing``): the snapshot holds that file's old value, not the source's, so it never fills them.
 _SECRET_SOURCE_SKIPPED_BY_HOME: dict[str, frozenset[str]] = {}
 # Per home: what the process-global path WROTE into ``os.environ`` for an external source — name →
 # (source name, value written, value the name held before the first write or None). The frozen launch
@@ -252,13 +252,18 @@ def get_secret_source_overrides(hermes_home: str | Path, values: dict[str, str])
 
 
 def get_secret_source_skipped(hermes_home: str | Path) -> frozenset[str]:
-    """The names the home's last process-global pass recorded with the pre-existing value, not the source's."""
+    """The names the home's last process-global pass recorded with a dotenv file's value, not the source's."""
     return _SECRET_SOURCE_SKIPPED_BY_HOME.get(hermes_home_key(hermes_home), frozenset())
 
 
 def _applied_over_dotenv(report, values: dict[str, str]) -> dict[str, str]:
     """The recorded *values* a source applied over the ``.env`` (``AppliedVar.authoritative``)."""
     return {n: values[n] for n, a in report.provenance.items() if a.authoritative and n in values}
+
+
+def _skipped_for_dotenv(report, values: dict[str, str]) -> frozenset[str]:
+    """The recorded *values* a source supplied but a value a dotenv file loaded beat (not a shell value)."""
+    return frozenset(n for n in values if n not in report.provenance and n in _LOADED_DOTENV_KEYS)
 
 
 def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, str]:
@@ -1399,7 +1404,7 @@ def _apply_external_secret_sources(home_path: Path) -> None:
         _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
     _publish_live_source_values(home_key, home_path, values, report.sources)
     _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
-    _SECRET_SOURCE_SKIPPED_BY_HOME[home_key] = frozenset(n for n in values if n not in report.provenance)
+    _SECRET_SOURCE_SKIPPED_BY_HOME[home_key] = _skipped_for_dotenv(report, values)
 
     for src in report.sources:
         if src.applied:

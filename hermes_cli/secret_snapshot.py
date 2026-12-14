@@ -181,10 +181,9 @@ def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Ma
     return {
         Layer.LAUNCH_ENV: dict(launch_env or {}),
         Layer.ALLOW_ALL_BRIDGE: {"GATEWAY_ALLOW_ALL_USERS": bridged} if owned_grant else {},
-        # A skipped name holds the value that beat the source; one the .env still names was the .env's, so it
-        # never fills that name once the .env blanks it (a revoked key would come back).
-        Layer.SOURCE_FILL: {k: v for k, v in sources.items()
-                            if k not in overrides and not (k in skipped and k in dotenv)},
+        # A name skipped for a dotenv file's value holds that old value, not the source's: it fills nothing, or
+        # a key the .env revoked (blanked or deleted) would come back. One a shell value beat stays (#102041).
+        Layer.SOURCE_FILL: {k: v for k, v in sources.items() if k not in overrides and k not in skipped},
         Layer.PROFILE_DOTENV: dotenv,
         Layer.SECRET_SOURCES: {k: v for k, v in sources.items() if k in overrides},
         Layer.MANAGED_DOTENV: managed,

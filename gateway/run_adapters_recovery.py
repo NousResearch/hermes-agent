@@ -286,11 +286,26 @@ class GatewaySecondaryReconnectMixin:
         ``owner``'s teardown hold that outlived its profile's unserve."""
         held = getattr(self, "_secondary_held_claims", None) or {}
         entry = held.get((profile_name, platform))
+        released = []
         if entry is not None and entry[0] is owner:
             del held[(profile_name, platform)]
+            released.append((profile_name, platform))
         teardown = getattr(self, "_teardown_held_claims", None) or {}
         if (entry := teardown.get(id(owner))) is not None and entry[0] is owner:
             del teardown[id(owner)]
+            released.append(entry[1])
+        for key in released:  # a rescan skipped this removed bot's ownership while it was held
+            if key in self._disown_on_release:
+                self._disown_on_release.discard(key)
+                self._schedule_platform_reconcile(key[0], "claim-released")  # ty: ignore[missing-attribute]
+
+    @property
+    def _disown_on_release(self) -> set:
+        """``(profile, platform)`` of removed bots whose ownership waits for their claim's release."""
+        pending = getattr(self, "_disown_on_release_keys", None)
+        if pending is None:
+            pending = self._disown_on_release_keys = set()
+        return pending
 
     def _held_claim_owners(self, exclude: Optional[tuple] = None) -> dict[tuple, str]:
         """Claim -> profile for every held secondary claim, teardowns that outlived an unserve included, but

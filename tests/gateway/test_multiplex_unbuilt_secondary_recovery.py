@@ -455,6 +455,32 @@ class TestSecondaryAdapterUnavailableRecovery:
         assert (irc in runner._profile_bot_platforms["reviewer"]) is keeps
 
     @pytest.mark.asyncio
+    async def test_a_removed_bot_whose_teardown_held_its_claim_is_disowned_once_it_lets_go(self, monkeypatch):
+        """A bot removed while its fatal teardown still holds the claim keeps its record at that rescan (the
+        hold says it is still going down). The release must bring a rescan back: nothing else does, the
+        profile's files are already acknowledged."""
+        import hermes_cli.gateway as gateway_cli
+        monkeypatch.setattr(gateway_cli, "_get_restart_drain_timeout", lambda: 0.0)
+        runner, _create = _shared_token_runner(monkeypatch)
+        irc, home = Platform("irc"), Path("/profiles/reviewer")
+        tearing_down = object()  # _handle_profile_adapter_fatal_error holds with the adapter as owner
+        runner._profile_build_prints = {"reviewer": {}}
+        runner._profile_bot_platforms = {"reviewer": {irc}}
+        runner._profile_adapters = {"reviewer": {}}
+        runner._secondary_held_claims = {("reviewer", irc): (tearing_down, (("irc", "bot"), None))}
+        rescans = []
+        monkeypatch.setattr(runner, "_schedule_platform_reconcile", lambda *a: rescans.append(a), raising=False)
+        removed = GatewayConfig(multiplex_profiles=True, platforms={})
+
+        await runner._retire_stale_profile_platforms("reviewer", home, removed, {})
+        assert irc in runner._profile_bot_platforms["reviewer"] and rescans == []
+
+        runner._release_secondary_claims("reviewer", irc, tearing_down)  # the teardown finished
+        assert [name for name, _reason in rescans] == ["reviewer"]
+        await runner._retire_stale_profile_platforms("reviewer", home, removed, {})
+        assert irc not in runner._profile_bot_platforms["reviewer"]
+
+    @pytest.mark.asyncio
     async def test_concurrent_heals_and_retry_ticks_share_one_bot(self, monkeypatch):
         """A healing attempt holds its bot from the ownership check across the connect await: a second
         never-built profile with the same token is refused meanwhile, while the same task's next tick is not

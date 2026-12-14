@@ -99,6 +99,13 @@ class StatusReporter:
         self._stopped = False
         self._stopping = False
 
+    def retarget(self, target: ReportTarget) -> None:
+        """Report with *target*'s credential from the next beat, which is due now: a claimed warm-pool
+        slot takes the one that names its address. Where reports go stays the launch environment's to say."""
+        if target.url != self._target.url:
+            raise ValueError("a claim may change the status report credential, not its URL")
+        self._target, self._due_at = target, self._no_beat_before
+
     async def run(self, is_running: Callable[[], bool], *, tick: float = _TICK_S) -> None:
         """Poll until the gateway stops, then say that it is stopping. The sleep between polls
         only bounds how soon a due report is noticed; whether one is due is decided on the wall

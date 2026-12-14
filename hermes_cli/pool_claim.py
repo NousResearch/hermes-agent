@@ -5,7 +5,6 @@ creates ``.pool_claimed`` in its home; from then on it is an ordinary agent and 
 """
 from __future__ import annotations
 
-import hmac
 import os
 from pathlib import Path
 from typing import Optional
@@ -27,19 +26,3 @@ def claim_marker() -> Path:
 
 def is_pool_unclaimed() -> bool:
     return claim_secret() is not None and not claim_marker().exists()
-
-
-async def pool_claim_auth_middleware(request, call_next):
-    """Only an unclaimed slot's own secret opens the claim route: 404 anywhere else, 401 without it."""
-    from fastapi.responses import JSONResponse
-    from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
-    from hermes_cli.dashboard_auth.request_utils import client_ip, extract_bearer
-
-    if not is_pool_unclaimed():
-        return JSONResponse({"detail": "Not Found"}, status_code=404)
-    if hmac.compare_digest((extract_bearer(request) or "").encode(), (claim_secret() or "").encode()):
-        request.state.token_authenticated = True
-        return await call_next(request)
-    audit_log(AuditEvent.TOKEN_AUTH_FAILURE, reason="pool_claim_secret_rejected",
-              path=request.url.path, ip=client_ip(request))
-    return JSONResponse({"detail": "A valid pool claim secret is required."}, status_code=401)

@@ -7,22 +7,25 @@ import os
 import stat
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
-from fastapi.testclient import TestClient
+from starlette.responses import Response
+from starlette.testclient import TestClient
 
 from cron.scheduler_provider import InProcessCronScheduler
 from cron.scheduler_thread import SupervisedTickerThread
 from gateway import relay
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.pool_claim import apply_claim
-from gateway.run_api import GatewayDashboardMount
+from gateway.run_api import GatewayRuntimeAPI
 from gateway.run_platform_reconcile import GatewayPlatformReconcileMixin
 from gateway.run_shutdown import GatewayShutdownMixin
-from gateway.webapp_listener import WebappMount
+from gateway.webapp_listener import register_control_verbs
 from hermes_cli.config import load_config, load_env
 from hermes_cli.pool_claim import POOL_CLAIM_SECRET_ENV, claim_marker
 from hermes_constants import get_process_hermes_home
+from tests.gateway.status_report.support import Receiver, make_reporter, new_credential, stamped_url
 
 ROUTE = "/api/pool/claim"
 SECRET = "pool-claim-secret-" + "x" * 32
@@ -40,57 +43,79 @@ def slot(monkeypatch):
 
 @pytest.fixture
 def client(monkeypatch):
-    from hermes_cli import web_server
-
-    monkeypatch.setattr(web_server.app.state, "bound_host", "127.0.0.1", raising=False)
-    monkeypatch.setattr(web_server.app.state, "auth_required", False, raising=False)
-    return TestClient(web_server.app, base_url="http://127.0.0.1")
-
-
-@pytest.fixture
-def webapp_mount(slot, monkeypatch):
-    """The gateway's Webapp listener on one address of the host, behind sign-in, with no public URL yet."""
-    from hermes_cli import web_server
-
-    monkeypatch.setattr("hermes_cli.dashboard_auth.list_providers", lambda: [SimpleNamespace(name="password")])
-    for name, value in (("auth_required", True), ("listener_public_url", ""),
-                        ("trusted_public_hosts", frozenset()), ("trusted_public_origins", frozenset())):
-        monkeypatch.setattr(web_server.app.state, name, value, raising=False)
-    mount = GatewayDashboardMount(None, SimpleNamespace(bound_host="10.0.0.5", webapp=WebappMount(dist=slot, home=slot)))
-    mount.web = web_server
-    return mount
+    # No other HTTP routes or user session are present. Exercise the real gateway entry point.
+    runner = SimpleNamespace(session_runtime_descriptor={"state": "ready"}, _draining=False,
+                             webapp_status={"state": "serving"}, _status_reporter=make_reporter(Receiver()),
+                             _scale_to_zero_should_arm=lambda: False, _retain_background_task=lambda task: None)
+    monkeypatch.setattr("gateway.pool_claim._connect_relay", AsyncMock())
+    monkeypatch.setattr("gateway.pool_claim._swap_cron_scheduler", AsyncMock())
+    return TestClient(GatewayRuntimeAPI(Response(status_code=401), runner, None), base_url=APP_URL)
 
 
 def test_only_an_unclaimed_slots_own_secret_opens_the_route(client, monkeypatch):
-    from hermes_cli import web_server
-
     assert client.post(ROUTE, headers=AUTH, json={}).status_code == 404  # an ordinary instance
     monkeypatch.setenv(POOL_CLAIM_SECRET_ENV, "short")
     assert client.post(ROUTE, headers={"Authorization": "Bearer short"}, json={}).status_code == 404
 
     monkeypatch.setenv(POOL_CLAIM_SECRET_ENV, SECRET)
-    for bearer in ("", "wrong", web_server._SESSION_TOKEN):
+    for bearer in ("", "wrong", "x" * 64):
         assert client.post(ROUTE, headers={"Authorization": f"Bearer {bearer}"}, json={}).status_code == 401
     assert client.get("/api/env", headers=AUTH).status_code == 401  # and the secret opens nothing else
     assert not claim_marker().exists()
 
 
-def test_a_claim_writes_the_owner_and_closes_the_route(client, slot, monkeypatch):
+@pytest.mark.asyncio
+async def test_private_slot_probe_follows_the_running_listener(client, slot):
+    from gateway.control_socket import GatewayControlServer, identify_gateway, query_gateway_control
+
+    runner = client.app.runner
+    server = GatewayControlServer(slot, verb_handlers={"identify": lambda: runner.session_runtime_descriptor})
+    register_control_verbs(runner, slot, server)
+    assert await server.start()
+    try:
+        async def status():
+            return await asyncio.to_thread(query_gateway_control, slot, "webapp-status", params={"pool": True}, timeout=5)
+
+        identity = await asyncio.to_thread(identify_gateway, slot, timeout=5)
+        assert identity and identity["state"] == "ready"
+        runner.webapp_status["state"] = "off"
+        assert await status() == {"state": "off"}
+        runner.webapp_status["state"] = "serving"
+        assert await status() == {"state": "serving", "pool_claim": True}
+        claim_marker().touch()
+        assert await status() == {"state": "serving"}
+    finally:
+        await server.stop()
+
+
+def test_claim_requires_a_serving_slot_and_valid_body(client, slot):
+    runner = client.app.runner
+    runner.webapp_status["state"] = "off"
+    assert client.post(ROUTE, headers=AUTH, json={}).status_code == 404
+    runner.webapp_status["state"] = "serving"
+    assert client.get(ROUTE, headers=AUTH).status_code == 404
+    assert client.post(ROUTE, headers=AUTH, content=b"x" * 1048577).status_code == 413
+    invalid = client.post(ROUTE, headers=AUTH, json={"unknown": SECRET})
+    assert invalid.status_code == 422 and SECRET not in invalid.text
+    assert not claim_marker().exists()
+
+
+def test_a_claim_writes_the_owner_and_closes_the_route(client, slot):
     (slot / "config.yaml").write_text("max_concurrent_sessions: 4\n", encoding="utf-8")
     (slot / "SOUL.md").write_text("stock", encoding="utf-8")
     (slot / "auth.json").write_text("{}", encoding="utf-8")  # whatever the slot wrote for itself gives way
     assert load_config()["max_concurrent_sessions"] == 4  # the cached config the claim must show through
-    verbs = []
-    monkeypatch.setattr("gateway.control_socket.query_gateway_control",
-                        lambda home, verb, **_: verbs.append(verb) or {"applied": True})
+    agent_pass = new_credential()
     login = {"nous": {"access_token": "access", "refresh_token": "refresh"}}
 
     response = client.post(ROUTE, headers=AUTH, json={
         "auth_json": {"active_provider": "nous", "providers": login}, "env": {"POOL_USER_KEY": "value"},
         "config": {"webapp": {"public_url": APP_URL}, "gateway": {"relay_display_name": "Alice"}},
-        "soul": "claimed"})
+        "soul": "claimed", "status_report_url": stamped_url(agent_pass)})
 
-    assert (response.status_code, response.json(), verbs) == (200, {"ok": True}, ["apply-claim"])
+    assert (response.status_code, response.json()) == (200, {"ok": True})
+    assert client.app.runner._status_reporter._target.credential == agent_pass
+    assert not [path for path in slot.rglob("*") if path.is_file() and agent_pass.encode() in path.read_bytes()]
     assert json.loads((slot / "auth.json").read_text(encoding="utf-8"))["providers"] == login
     if os.name != "nt":
         assert stat.S_IMODE((slot / "auth.json").stat().st_mode) == 0o600
@@ -115,7 +140,6 @@ def test_a_claim_writes_the_owner_and_closes_the_route(client, slot, monkeypatch
 def test_a_claim_naming_a_locked_setting_is_refused_before_anything_is_written(
         client, slot, monkeypatch, lock, setting, locked):
     """The writers refuse a locked setting by returning: unasked, the claim would answer ok without it."""
-    monkeypatch.setattr("gateway.control_socket.query_gateway_control", lambda *_, **__: {"applied": True})
     pins = {"POOL_USER_KEY": "pinned", "webapp": {"public_url": "https://pinned.example.com"},
             "model": {"default": "pinned/model"}}
     monkeypatch.setattr(lock, lambda *_, **__: pins)
@@ -128,7 +152,7 @@ def test_a_claim_naming_a_locked_setting_is_refused_before_anything_is_written(
 
 
 def test_a_claim_the_gateway_does_not_apply_still_retires_the_slot(client, slot, monkeypatch):
-    monkeypatch.setattr("gateway.control_socket.query_gateway_control", lambda *_, **__: None)
+    monkeypatch.setattr("gateway.pool_claim.apply_claim", AsyncMock(side_effect=TimeoutError))
     assert client.post(ROUTE, headers=AUTH, json={}).status_code == 502
     assert client.post(ROUTE, headers=AUTH, json={}).status_code == 404
 
@@ -152,8 +176,7 @@ def test_an_unclaimed_slot_leaves_the_relay_alone_and_stays_awake(slot, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_apply_claim_brings_the_running_gateway_in_line(slot, webapp_mount, monkeypatch):
-    from hermes_cli import web_server
+async def test_apply_claim_brings_the_running_gateway_in_line(slot, monkeypatch):
     from plugins.cron_providers.chronos import ChronosCronScheduler
 
     (slot / "auth.json").write_text(json.dumps({"version": 1, "active_provider": "nous", "providers": {
@@ -162,7 +185,7 @@ async def test_apply_claim_brings_the_running_gateway_in_line(slot, webapp_mount
         "cron:\n  provider: chronos\n  chronos:\n    portal_url: https://portal.example.com\n"
         f"    callback_url: https://alice.agents.example.com/api/cron/fire\nwebapp:\n  public_url: {APP_URL}\n",
         encoding="utf-8")
-    # A setting the claim sent as an env var: saved by the dashboard's process, unseen by this one so far.
+    # A setting the claim just persisted.
     (slot / ".env").write_text("GATEWAY_RELAY_WAKE_URL=https://alice.agents.example.com\n", encoding="utf-8")
     monkeypatch.setenv("GATEWAY_RELAY_WAKE_URL", "")
     steps, tasks = [], []
@@ -176,34 +199,46 @@ async def test_apply_claim_brings_the_running_gateway_in_line(slot, webapp_mount
     ticker_stop = threading.Event()
     ticker = threading.Thread(target=ticker_stop.wait, daemon=True)
     ticker.start()
+    receiver, agent_pass = Receiver(), new_credential()
+    reporter = make_reporter(receiver)
+    await reporter.poll()  # the slot's own beat: the next is an interval away
     runner = SimpleNamespace(
-        config=GatewayConfig(), adapters={}, session_api=SimpleNamespace(app=webapp_mount),
+        config=GatewayConfig(), adapters={}, _status_reporter=reporter,
         _cron_provider=InProcessCronScheduler(), _cron_ticker_stop=ticker_stop, _cron_thread=ticker,
         _scale_to_zero_should_arm=lambda: bool(relay.relay_wake_url()), _scale_to_zero_watcher=None,
         _spawn_supervised=lambda _target, name: steps.append(name), _retain_background_task=tasks.append,
         _on_relay_provisioned=lambda: None, reconcile_profile_platforms=reconcile,
         _start_relay_provision_retry=lambda: steps.append("retry"))
 
-    assert await apply_claim(runner) == {"applied": True}
+    await apply_claim(runner, stamped_url(agent_pass))
     await asyncio.gather(*tasks)
+    await reporter.poll()
 
-    assert webapp_mount._state.webapp.public_url == web_server.app.state.listener_public_url == APP_URL
-    assert web_server._is_accepted_host("alice--app.agents.example.com", "10.0.0.5",
-                                        web_server.app.state.trusted_public_hosts)
+    sent_as = [seen.headers["Authorization"] for seen in receiver.requests]
+    assert len(sent_as) == 2 and sent_as[1] == f"Bearer {agent_pass}" != sent_as[0]  # the claim's credential, at once
+
     assert ticker_stop.is_set() and not ticker.is_alive()  # the built-in ticker is gone before the next starts
     assert runner._cron_provider.name == "chronos" and not runner._cron_ticker_stop.is_set()
     assert isinstance(runner._cron_thread, SupervisedTickerThread)  # the one housekeeping watches from now on
     assert steps == ["scale_to_zero_watcher", "provision", "register", "pool-claim", "retry"]
 
 
-def test_a_loopback_listener_refuses_a_public_address(webapp_mount, monkeypatch):
-    """Its server was built without the sign-in gate: only a restart can put a public address behind one."""
-    monkeypatch.setattr(webapp_mount.web.app.state, "auth_required", False)
-    webapp_mount._state.bound_host = "127.0.0.1"
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url, reports", [
+    ("https://elsewhere.example/v1/gateways/report?t=" + "x" * 32, True),  # only the launch env says where
+    ("not a report URL", True),
+    (stamped_url("x" * 32), False),  # nor does a claim turn reports on
+])
+async def test_a_claim_neither_moves_status_reports_nor_turns_them_on(slot, url, reports):
+    receiver = Receiver()
+    reporter = make_reporter(receiver) if reports else None
 
-    with pytest.raises(RuntimeError, match="restart"):
-        webapp_mount.refresh_public_url(APP_URL)
-    assert (webapp_mount._state.webapp.public_url, webapp_mount.web.app.state.trusted_public_hosts) == ("", frozenset())
+    with pytest.raises((RuntimeError, ValueError), match="status report"):  # before the gateway changes anything
+        await apply_claim(SimpleNamespace(_status_reporter=reporter), url)
+
+    if reporter:
+        await reporter.poll()
+        assert [seen.headers["Authorization"] for seen in receiver.requests] == [f"Bearer {reporter._target.credential}"]
 
 
 def test_housekeeping_restarts_the_scheduler_a_claim_swapped_in(monkeypatch):

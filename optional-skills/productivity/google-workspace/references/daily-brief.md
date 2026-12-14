@@ -27,7 +27,7 @@ Match by thread references, participant addresses, company/domain, event title, 
 Only when the user has said which other sources may explain who a sender is (their CRM's command-line export, Drive), add why an urgent sender matters now. Write those lookups to a sources file, one read-only command each, with `{sender}` where the sender's address goes, and run the helper on the message. The helper runs each command itself, so a lookup that has lost access shows up as lost:
 
 ```bash
-python $GAPI gmail get MESSAGE_ID > msg.json
+$GAPI gmail get MESSAGE_ID > msg.json
 python ${HERMES_HOME:-$HOME/.hermes}/skills/productivity/google-workspace/scripts/relationship_context.py \
   --message msg.json --sources sources.json
 ```
@@ -39,7 +39,7 @@ python ${HERMES_HOME:-$HOME/.hermes}/skills/productivity/google-workspace/script
 ]}
 ```
 
-Each command prints a JSON list of records (`account`, `emails`, `domains`, `kind`: deal / commitment / interaction, `title`, `status`, `date`, `url`); Drive search output is read as documents. The helper links a record only through the exact sender address, or through a company domain exactly one account claims; a domain two accounts share and a company named in the message never link. It prints the new message, then the linked prior commitment, open deal and last interaction, each with its source, date and link, then one line per source. A lookup that fails or has lost access contributes nothing and is named (`NO ACCESS (signed out or revoked) - context removed`). Quote that section as it is, under the email item, and say "email only" when nothing linked. Done when every context line in the brief names a source and a date.
+Each command prints a JSON list of records (`account`, `emails`, `domains`, `kind`: deal / commitment / interaction, `title`, `status`, `date`, `url`); Drive search output is read as documents. The helper links a record only when the record itself lists the sender's exact address. A company domain (shared or not), a display name and a company named in the message never link; accounts on the sender's domain are named under "Not linked" instead. A source marked `"keyed_by": "sender"` is a search for the address, so its hits are listed apart as unverified mentions, never as context. The helper prints the new message, then the linked prior commitment, open deal and last interaction (only a recorded interaction counts, never a document edit or a commitment's date), each with its source, date and link, then one line per source. A lookup that fails or has lost access contributes nothing, not even in its error line, and is named (`NO ACCESS (signed out or revoked) - context removed`). Quote that section as it is, under the email item, and say "email only" when nothing linked. Done when every context line in the brief names a source and a date.
 
 ### 5. Build the brief
 
@@ -66,7 +66,7 @@ Draft replies, create calendar holds, or add tasks only after presenting them â€
 - Treating tentative meetings as confirmed.
 - Associating an email to a meeting from one shared keyword alone.
 - Creating calendar events while the user only requested a brief.
-- Joining a sender to a client because of a company name or a shared domain; only the relationship helper's links count.
+- Joining a sender to a client because of a company name or domain; only the relationship helper's exact-address links count.
 - Mixing relationship context into the summary of the new message, or keeping context from a source that just failed.
 
 ## Verification

@@ -21,14 +21,15 @@ msg.json is the output of `google_api.py gmail get MESSAGE_ID`. sources.json:
 shell and must print a JSON list of records (or {"records": [...]}). Record
 fields: account, emails, domains, kind (deal | commitment | interaction | doc),
 title, status, date (ISO), url. Drive files (name, modifiedTime, webViewLink)
-are read as kind "doc". A source marked "keyed_by": "sender" was queried by the
-exact address, so each record it returns counts as linked by that address.
+are read as kind "doc". A source marked "keyed_by": "sender" is a search for
+the address: its records are listed as search hits that mention the address,
+never as verified context.
 
-Linking rules:
-  * exact address in a record's emails links it;
-  * a domain links only when it is not a free-mail domain and exactly one
-    account claims it; two accounts on one domain link neither;
-  * names (display name, company in the body or signature) never link.
+Linking rule: a record joins the sender only when its own emails list the
+sender's exact address. A shared or unique company domain, a display name, or a
+company named in the body never links; accounts on the sender's domain that do
+not list the address are named under "not linked". Only records of kind
+"interaction" set the last interaction date.
 """
 
 from __future__ import annotations
@@ -93,9 +94,10 @@ def run_lookup(source: dict, sender: str) -> tuple[dict, list[dict]]:
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"source": name, "status": "failed", "detail": type(exc).__name__}, []
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip().splitlines()[:1] or [""]
-        return {"source": name, "status": _failure_status(proc.returncode, proc.stderr + proc.stdout),
-                "detail": f"exit {proc.returncode}: {detail[0][:200]}"}, []
+        # stdout of a failed lookup may still carry records; neither they nor their text are shown.
+        reason = (proc.stderr or "").strip().splitlines()[:1]
+        return {"source": name, "status": _failure_status(proc.returncode, proc.stderr),
+                "detail": f"exit {proc.returncode}" + (f": {reason[0][:200]}" if reason else "")}, []
     try:
         payload = json.loads(proc.stdout or "[]")
     except json.JSONDecodeError:
@@ -105,34 +107,22 @@ def run_lookup(source: dict, sender: str) -> tuple[dict, list[dict]]:
     return {"source": name, "status": "ok", "detail": f"{len(records)} records"}, records
 
 
-def link(sender: str, domain: str, sourced: list[tuple[dict, list[dict]]]) -> tuple[list[dict], list[str]]:
-    """Link records to the sender by confirmed identity; report what was left unlinked and why."""
-    owners: dict[str, set[str]] = {}
-    for _, records in sourced:
-        for record in records:
-            for d in record["domains"]:
-                if record["account"]:
-                    owners.setdefault(d, set()).add(record["account"])
-    domain_owner = None
-    not_linked: list[str] = []
-    if domain and domain not in FREE_MAIL_DOMAINS:
-        claimants = sorted(owners.get(domain, ()))
-        if len(claimants) == 1:
-            domain_owner = claimants[0]
-        elif claimants:
-            not_linked.append(f"{domain} belongs to {len(claimants)} accounts ({', '.join(claimants)}); "
-                              "none linked without your confirmation")
-    linked = []
+def link(sender: str, domain: str, sourced: list[tuple[dict, list[dict]]]) -> tuple[list[dict], list[dict], list[str]]:
+    """Split records into verified context, address search hits, and named non-links."""
+    linked, mentions, others = [], [], set()
     for source, records in sourced:
         for record in records:
-            if source.get("keyed_by") == "sender" or sender in record["emails"]:
-                matched_by = "exact address"
-            elif domain_owner and record["account"] == domain_owner and domain in record["domains"]:
-                matched_by = f"only account on {domain}"
-            else:
-                continue
-            linked.append({**record, "source": source["name"], "matched_by": matched_by})
-    return linked, not_linked
+            if sender and sender in record["emails"]:
+                linked.append({**record, "source": source["name"], "matched_by": "exact address"})
+            elif source.get("keyed_by") == "sender" and not record["emails"]:
+                mentions.append({**record, "source": source["name"], "matched_by": "search for this address"})
+            elif record["account"] and domain in record["domains"]:
+                others.add(record["account"])
+    not_linked = []
+    if others and domain not in FREE_MAIL_DOMAINS:
+        not_linked.append(f"{domain} is used by {', '.join(sorted(others))}, but no record lists {sender}; "
+                          "none linked without your confirmation")
+    return linked, mentions, not_linked
 
 
 def build(message: dict, sources: list[dict]) -> dict:
@@ -142,15 +132,16 @@ def build(message: dict, sources: list[dict]) -> dict:
         row, records = run_lookup(source, sender)
         coverage.append(row)
         sourced.append(({"name": row["source"], "keyed_by": source.get("keyed_by")}, records))
-    context, not_linked = link(sender, domain, sourced)
-    dated = sorted((item for item in context if item["kind"] != "deal" and item["date"]),
+    context, mentions, not_linked = link(sender, domain, sourced)
+    talks = sorted((item for item in context if item["kind"] == "interaction" and item["date"]),
                    key=lambda item: item["date"], reverse=True)
-    last = {"date": dated[0]["date"], "source": dated[0]["source"], "url": dated[0]["url"]} if dated else None
+    last = {"date": talks[0]["date"], "source": talks[0]["source"], "url": talks[0]["url"]} if talks else None
     return {
         "message": {key: message.get(key, "") for key in ("id", "from", "subject", "date")},
         "mode": "with_context" if context else "email_only",
         "context": context,
         "last_interaction": last,
+        "mentions": mentions,
         "not_linked": not_linked,
         "coverage": coverage,
     }
@@ -173,6 +164,11 @@ def render(result: dict) -> str:
             lines.append(f"  Last interaction: {last['date']} ({last['source']})" + (f" - {last['url']}" if last["url"] else ""))
     else:
         lines.append("Relationship context: none linked - treat this as email only")
+    if result["mentions"]:
+        lines.append("Search hits that mention this address (not verified as this sender's records)")
+        for item in result["mentions"]:
+            lines.append(f"  {item['title']} - source {item['source']}, {item['date'] or 'undated'}"
+                         + (f" - {item['url']}" if item["url"] else ""))
     for note in result["not_linked"]:
         lines.append(f"  Not linked: {note}")
     lines += ["", "Sources"]

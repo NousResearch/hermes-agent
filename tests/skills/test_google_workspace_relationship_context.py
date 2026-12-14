@@ -20,6 +20,8 @@ CRM_RECORDS = [
      "url": "https://crm.example.test/deals/41"},
     {"account": "Acme Robotics", "emails": ["dana@acme-robotics.com"], "kind": "commitment",
      "title": "Send the revised SOW by Dec 12", "date": "2026-12-01", "url": "https://crm.example.test/notes/7"},
+    {"account": "Acme Robotics", "emails": ["dana@acme-robotics.com"], "kind": "interaction",
+     "title": "Call about renewal terms", "date": "2026-11-20", "url": "https://crm.example.test/calls/3"},
     {"account": "Acme Corp", "emails": ["lee@acmecorp.test"], "domains": ["acme.test"],
      "kind": "deal", "title": "Acme Corp pilot", "status": "open", "date": "2026-10-02",
      "url": "https://crm.example.test/deals/12"},
@@ -29,7 +31,7 @@ CRM_RECORDS = [
 ]
 
 
-def _source(tmp_path: Path, name: str, payload, *, exit_code: int = 0, stderr: str = "") -> dict:
+def _source(tmp_path: Path, name: str, payload, *, exit_code: int = 0, stderr: str = "", **extra) -> dict:
     script = tmp_path / f"{name}_lookup.py"
     script.write_text(
         "import json, sys\n"
@@ -38,7 +40,7 @@ def _source(tmp_path: Path, name: str, payload, *, exit_code: int = 0, stderr: s
         f"sys.exit({exit_code})\n",
         encoding="utf-8",
     )
-    return {"name": name, "argv": [sys.executable, str(script), "{sender}"]}
+    return {"name": name, "argv": [sys.executable, str(script), "{sender}"], **extra}
 
 
 def _run(tmp_path: Path, sender: str, sources: list[dict]) -> dict:
@@ -65,23 +67,34 @@ def test_only_a_confirmed_sender_joins_a_client(tmp_path):
     assert any("acme.test" in note and "Acme Corp" in note and "Acme Logistics" in note
                for note in ambiguous["not_linked"])
 
-    # The exact address on file links the account, its open deal and the prior commitment, each cited.
-    confirmed = _run(tmp_path, "Dana Reyes <dana@acme-robotics.com>", [crm])
+    # One of the two clients' source drops out: the domain still proves nothing about this sender.
+    one_left = _source(tmp_path, "crm_partial", [r for r in CRM_RECORDS if r["account"] != "Acme Logistics"])
+    assert _run(tmp_path, "Sam Ortiz <sam@acme.test>", [one_left])["context"] == []
+
+    # The exact address on file links the account's deal, commitment and call, each cited. A newer
+    # document found by searching the address is a search hit, not context or a last interaction.
+    drive = _source(tmp_path, "drive", [{"name": "Acme notes", "modifiedTime": "2026-12-02T10:00:00Z",
+                                          "webViewLink": "https://drive.example.test/d/1"}], keyed_by="sender")
+    confirmed = _run(tmp_path, "Dana Reyes <dana@acme-robotics.com>", [crm, drive])
     assert confirmed["mode"] == "with_context"
     assert {item["account"] for item in confirmed["context"]} == {"Acme Robotics"}
     deal = next(item for item in confirmed["context"] if item["kind"] == "deal")
     assert (deal["source"], deal["date"], deal["url"], deal["matched_by"]) == (
         "crm", "2026-11-20", "https://crm.example.test/deals/41", "exact address")
-    assert confirmed["last_interaction"] == {"date": "2026-12-01", "source": "crm",
-                                             "url": "https://crm.example.test/notes/7"}
+    assert confirmed["last_interaction"] == {"date": "2026-11-20", "source": "crm",
+                                             "url": "https://crm.example.test/calls/3"}
+    assert [m["title"] for m in confirmed["mentions"]] == ["Acme notes"]
+    assert all(item["source"] == "crm" for item in confirmed["context"])
     assert confirmed["message"]["from"] == "Dana Reyes <dana@acme-robotics.com>"
 
 
 def test_revoked_access_removes_that_sources_context(tmp_path):
-    revoked = _source(tmp_path, "crm", CRM_RECORDS, exit_code=1, stderr="HTTP 401: token revoked")
+    # Not signed in (exit 3) while still printing records: none of them reach the result.
+    revoked = _source(tmp_path, "crm", CRM_RECORDS, exit_code=3)
     result = _run(tmp_path, "Dana Reyes <dana@acme-robotics.com>", [revoked])
     assert result["context"] == []
     assert result["last_interaction"] is None
     assert result["mode"] == "email_only"
     [coverage] = result["coverage"]
     assert (coverage["source"], coverage["status"]) == ("crm", "access_revoked")
+    assert "renewal" not in json.dumps(result)

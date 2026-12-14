@@ -247,6 +247,8 @@ declare global {
       saveConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
       applyConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
       testConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionTestResult>
+      connectionDiagnostics?: () => Promise<DesktopConnectionDiagnostics>
+      resetConnectionsToDefault?: () => Promise<{ ok: boolean }>
       // Plugin SDK host.setProfileBackend / clearProfileBackend. Main confirms
       // natively; `confirm*` asks first and returns a one-time grant.
       setProfileBackend?: (payload: DesktopProfileBackendInput) => Promise<{ applied: boolean }>
@@ -603,6 +605,8 @@ declare global {
       gitRoot?: (path: string) => Promise<string | null>
       // Reveal a path in the OS file manager (Finder / Explorer).
       revealPath?: (path: string) => Promise<boolean>
+      /** Open with the OS default handler; launchable types are still revealed, not executed. */
+      openPath?: (path: string) => Promise<boolean>
       // Open a DIRECTORY (created if missing) in the OS file manager.
       openDir?: (path: string) => Promise<{ ok: boolean; error?: string }>
       // Local Desktop runtime-plugin root (<HERMES_HOME>/desktop-plugins),
@@ -1402,6 +1406,17 @@ export interface DesktopConnectionConfigInput {
   // For a URL-remote/cloud per-profile override: the profile name on the remote
   // host when it differs from this Desktop routing label.
   remoteProfile?: string
+}
+
+export interface DesktopConnectionDiagnostics {
+  /** Where the saved connections live (absolute path, shown so support can check the file). */
+  configPath: string
+  /** Set when this boot fell back off an unreachable primary. */
+  fallbackNotice: null | string
+  /** Which saved connection answered the probe at copy time. */
+  source: null | string
+  /** The block the "复制诊断信息" button puts on the clipboard. */
+  text: string
 }
 
 export interface DesktopConnectionTestResult {

@@ -449,5 +449,52 @@ describe('downloadGatewayMediaFile', () => {
         suggestedName: 'report.zip'
       })
     })
+
+    it('does not re-scope a local session onto a bare profile (#download 401)', async () => {
+      // A session on this window's own backend resolves to `{ profile: 'default' }`. Sending that
+      // made main resolve a profile backend instead of the window's connection, and the request
+      // reached the gateway with no session cookie (session_rejected / no_cookie → the card said
+      // "File not found"). Nothing changed, so nothing must be sent.
+      $connection.set({ mode: 'local' } as never)
+      setSessionOwnerResolver(() => ({ profile: 'default' }))
+
+      await downloadGatewayMediaFile('/Users/me/.hermes/cache/pack.exe', { sessionId: 'local-sess' })
+
+      expect(saveGatewayFile).toHaveBeenCalledWith({
+        path: '/Users/me/.hermes/cache/pack.exe',
+        sessionId: 'local-sess',
+        suggestedName: 'pack.exe'
+      })
+    })
+
+    it('still re-scopes when the session lives in another profile on this connection', async () => {
+      $connection.set({ mode: 'local', profile: 'docker-gw' } as never)
+      setSessionOwnerResolver(() => ({ profile: 'research' }))
+
+      await downloadGatewayMediaFile('/srv/out/report.zip', { sessionId: 'sess-other' })
+
+      expect(saveGatewayFile).toHaveBeenCalledWith({
+        path: '/srv/out/report.zip',
+        profile: 'research',
+        sessionId: 'sess-other',
+        suggestedName: 'report.zip'
+      })
+    })
+
+    it('still re-scopes on profile when the scope repeats the window connection (#download)', async () => {
+      // Same connection, different profile: the profile test must not be skipped just because
+      // the scope happens to carry a connection id the window also has.
+      setSessionOwnerResolver(() => ({ connectionId: 'work-ssh', profile: 'research' }))
+
+      await downloadGatewayMediaFile('/srv/out/report.zip', { sessionId: 'sess-same-conn' })
+
+      expect(saveGatewayFile).toHaveBeenCalledWith({
+        connectionId: 'work-ssh',
+        path: '/srv/out/report.zip',
+        profile: 'research',
+        sessionId: 'sess-same-conn',
+        suggestedName: 'report.zip'
+      })
+    })
   })
 })

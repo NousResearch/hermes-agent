@@ -1,9 +1,9 @@
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 
 import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
-import type { DownloadOptions, DownloadProgress } from './download-manager'
 
 import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop-profile'
+import type { DownloadOptions, DownloadProgress } from './download-manager'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
 import { customWindowControlsEnabled } from './window-controls'
@@ -296,6 +296,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   saveConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:save', payload),
   applyConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:apply', payload),
   testConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:test', payload),
+  // One plain-text block for support: probes the saved targets at copy time.
+  connectionDiagnostics: () => ipcRenderer.invoke('hermes:connection-diagnostics'),
+  resetConnectionsToDefault: () => ipcRenderer.invoke('hermes:connections:reset-bundled-default'),
   // Plugin SDK host.setProfileBackend / clearProfileBackend: main confirms
   // natively before a plugin's backend serves, or stops serving, a profile.
   setProfileBackend: payload => ipcRenderer.invoke('hermes:profile-backend:set', payload),
@@ -552,6 +555,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   readDir: dirPath => ipcRenderer.invoke('hermes:fs:readDir', dirPath),
   gitRoot: startPath => ipcRenderer.invoke('hermes:fs:gitRoot', startPath),
   revealPath: targetPath => ipcRenderer.invoke('hermes:fs:reveal', targetPath),
+  openPath: targetPath => ipcRenderer.invoke('hermes:fs:openPath', targetPath),
   openDir: dirPath => ipcRenderer.invoke('hermes:fs:openDir', dirPath),
   desktopPluginsRoot: () => ipcRenderer.invoke('hermes:fs:desktopPluginsRoot'),
   reconcileDesktopPlugins: async () => (await ipcRenderer.invoke('hermes:fs:reconcileDesktopPlugins')).published,

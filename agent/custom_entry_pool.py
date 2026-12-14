@@ -260,6 +260,25 @@ def custom_runtime_name(provider: Optional[str], requested_provider: Optional[st
     return _custom_identity(provider, requested_provider, base_url)[1]
 
 
+def billing_provider_id(provider: Optional[str], requested_provider: Optional[str] = None,
+                        base_url: Optional[str] = None) -> str:
+    """Billing identity of a live route: a named custom entry keeps its configured name as
+    ``custom:<name>``, so pricing can tell the vendor's own API from a relay wearing its name.
+    A bare ``custom`` route has only its URL and stays ``custom``; a built-in keeps its own id.
+    """
+    from agent.credential_pool import CUSTOM_POOL_PREFIX
+    runtime = str(provider or "")
+    if runtime != "custom" and not runtime.startswith(CUSTOM_POOL_PREFIX):
+        return runtime
+    name = custom_runtime_name(provider, requested_provider, base_url)
+    # `_custom_identity` echoes the identity it matched, which is already `custom:<name>` when the
+    # runtime arrived prefixed. Adding the prefix again produced `custom:custom:deepseek`: no
+    # pricing route recognised it, so every call was recorded as unknown and the cost read $0.
+    if name and name.startswith(CUSTOM_POOL_PREFIX):
+        name = name[len(CUSTOM_POOL_PREFIX):]
+    return f"{CUSTOM_POOL_PREFIX}{name}" if name else runtime
+
+
 def runtime_entry_owner(provider: Optional[str], requested_provider: Optional[str], base_url: Optional[str]) -> Optional[dict[str, Any]]:
     """Credential provenance of the entry that owns a custom runtime, for its ``_primary_runtime``
     snapshot: matched in the config the route runs on (the frozen scope, else the profile's), the way

@@ -19,6 +19,17 @@ test('hasValidBootstrapMarker rejects missing, wrong-schema, and too-short marke
   assert.equal(hasValidBootstrapMarker({ schemaVersion: 1, pinnedCommit: 'abc123' }, 1), false)
 })
 
+test('hasValidBootstrapMarker rejects non-hex or whitespace-padded commit ids', () => {
+  // A captured `git rev-parse` failure or a padded id used to pass the old length
+  // check and made a bogus bootstrap look like valid provenance.
+  for (const pinnedCommit of ['unknown', 'fatal: err', 'abcdef1\r\n', 'abcdefg', '  abcdef1']) {
+    assert.equal(hasValidBootstrapMarker({ schemaVersion: 1, pinnedCommit }, 1), false, pinnedCommit)
+  }
+  // Real ids: short and full-length hex both pass.
+  assert.equal(hasValidBootstrapMarker({ schemaVersion: 1, pinnedCommit: '5a98ebb' }, 1), true)
+  assert.equal(hasValidBootstrapMarker({ schemaVersion: 1, pinnedCommit: '5A98EBB198'.toLowerCase() }, 1), true)
+})
+
 test('classifyActiveRuntime uses a healthy active runtime even when the bootstrap marker is missing', () => {
   assert.deepEqual(classifyActiveRuntime(null, 1, true), {
     hasValidMarker: false,

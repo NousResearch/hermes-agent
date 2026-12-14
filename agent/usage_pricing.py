@@ -485,6 +485,18 @@ def resolve_billing_route(
         if snapshot_provider == "openai" and (not url or host("api.openai.com")):
             bare = strip_codex_context_variant_suffix(bare)
         return BillingRoute(provider=snapshot_provider, model=bare, base_url=url, billing_mode="official_docs_snapshot")
+    # A named custom endpoint (``custom:<entry>``) is recorded so a route can be told apart from
+    # every other custom one; it inherits that entry's own list price only when its base URL IS
+    # the vendor's API on HTTPS:443 — the same gate a first-party provider needs. A relay wearing
+    # the vendor's name stays unknown, exactly like a bare ``custom`` route.
+    if provider_name.startswith("custom:"):
+        named = provider_name.partition(":")[2].strip()
+        domain = _MODELS_DEV_DIRECT_HOSTS.get(named)
+        if domain and url:
+            scheme, origin_host, port = base_url_origin(url)
+            if (scheme, port) == ("https", 443) and (origin_host == domain or origin_host.endswith("." + domain)):
+                return resolve_billing_route(model_name, provider=named, base_url=base_url)
+        return BillingRoute(provider="custom", model=model, base_url=url, billing_mode="unknown")
     if provider_name in {"custom", "local"} or (base and base_url_hostname(base) in ("localhost", "127.0.0.1")):
         return BillingRoute(provider=provider_name or "custom", model=model, base_url=url, billing_mode="unknown")
     return BillingRoute(provider=provider_name or "unknown", model=bare if model else "", base_url=url, billing_mode="unknown")

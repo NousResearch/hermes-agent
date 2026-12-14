@@ -25,7 +25,10 @@ export function hasValidBootstrapMarker(
     return false
   }
 
-  if (typeof marker.pinnedCommit !== 'string' || marker.pinnedCommit.length < 7) {
+  // A pinned commit is a git object id: hex only, 7–64 chars. A bare length check
+  // let whitespace, "unknown" or a captured `fatal:` line through and then treated
+  // a bogus bootstrap as valid provenance.
+  if (typeof marker.pinnedCommit !== 'string' || !/^[0-9a-f]{7,64}$/i.test(marker.pinnedCommit)) {
     return false
   }
 

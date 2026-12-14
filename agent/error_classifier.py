@@ -269,6 +269,11 @@ _IMAGE_TOO_LARGE_PATTERNS = (
     "image exceeds", "image too large", "image_too_large", "image size exceeds", "image dimensions exceed",
     "dimensions exceed max allowed size", "max allowed size: 8000", "media exceeds", "media too large",
     "patches after processing", "make sure your payload is below", "streamreadconstraints.getmaxstringlength",
+    # DeepSeek: "The image is too large to process: its width and height must each be at most 8192 pixels."
+    # 老模式 "image too large" 匹配不到带 "is" 的写法，这类 400 会落到 format_error（不可重试）→
+    # 直接走 fallback 而不缩图重试。锚在「宽高上限」这句上，别用裸 "must each be at most"：
+    # 那样任何参数校验的 400（长度/条数）都会被误判成图太大。
+    "image is too large to process", "width and height must each be at most",
 )
 
 # Undecodable image bytes → strip-and-retry, never shrink. xAI wordings

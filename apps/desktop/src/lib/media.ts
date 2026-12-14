@@ -567,11 +567,26 @@ export async function downloadGatewayMediaFile(
   const conn = $connection.get()
   // A session id travels with the profile that owns the session: the gateway looks it up there.
   // A pinned owner or profile is the caller's answer; an unknown owner keeps the window's profile.
-  const session = origin.sessionId && !origin.owner && !origin.profile ? sessionFileOwnerScope(origin.sessionId) : null
+  const scope = origin.sessionId && !origin.owner && !origin.profile ? sessionFileOwnerScope(origin.sessionId) : null
+  // Only a session that lives SOMEWHERE ELSE re-scopes the save: another registered connection,
+  // or another profile on this one. A local session resolves to `{ profile: 'default' }`, which is
+  // not a scope change — sending it anyway made main resolve a profile backend instead of the
+  // window's own, and that request reached the gateway with no session cookie: /api/fs/download
+  // answered 401 (`session_rejected / no_cookie`) and the card showed it as "File not found".
+  const windowProfile = conn?.profile || 'default'
+  // `''` and 'default' name the same profile, so a session on the implicit default must compare
+  // equal to the window's default and stay unscoped.
+  const scopeProfile = scope?.profile || 'default'
+  // Two independent reasons to re-scope: a different registered connection, or a different
+  // profile on this one. Testing the connection first with `?:` swallowed the profile case
+  // whenever the scope carried a connection id (then the save went out under the window's
+  // profile and the gateway looked the session up in the wrong place).
+  const scopeIsElsewhere = scope != null && Boolean(scope.connectionId) && scope.connectionId !== conn?.connectionId
+  const session = scope && (scopeIsElsewhere || scopeProfile !== windowProfile) ? scope : null
 
   const owner = origin.owner ?? {
     connectionId: session?.connectionId || conn?.connectionId,
-    profile: session?.profile ?? origin.profile ?? conn?.profile
+    profile: session ? session.profile : (origin.profile ?? conn?.profile)
   }
 
   return window.hermesDesktop.saveGatewayFile({

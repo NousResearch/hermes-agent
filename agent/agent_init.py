@@ -835,6 +835,7 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
 def _apply_openai_header_policy(agent, client_kwargs: dict[str, Any]) -> None:
     """Mutate ``client_kwargs`` (== ``agent._client_kwargs``) with header/TLS policy, in order:
     OpenRouter Claude beta header → model.default_headers → custom-provider TLS/extra_headers."""
+    agent.billing_provider_id = str(getattr(agent, "provider", "") or "")
     # Fine-grained tool streaming for Claude on OpenRouter: without the beta header
     # Anthropic buffers the whole tool call and OpenRouter's proxy times out.
     from agent.anthropic_adapter import _TOOL_STREAMING_BETA
@@ -861,6 +862,19 @@ def _apply_openai_header_policy(agent, client_kwargs: dict[str, Any]) -> None:
             custom_runtime_name(agent.provider, agent.requested_provider, _cp_base_url)))
     except Exception:
         logger.debug("custom-provider TLS resolution skipped", exc_info=True)
+    # The entry's name turns a bare ``custom`` route into a billable identity (``custom:deepseek``).
+    # Resolved OUTSIDE the TLS block above: a TLS/extra-header failure there used to skip this
+    # assignment, leaving the bare ``custom`` id — which matches no pricing route, so the turn was
+    # recorded as unknown and the session cost read $0.
+    try:
+        from agent.custom_entry_pool import billing_provider_id
+        agent.billing_provider_id = billing_provider_id(
+            agent.provider,
+            agent.requested_provider,
+            str(client_kwargs.get("base_url") or agent.base_url or ""),
+        )
+    except Exception:
+        logger.debug("billing identity resolution skipped", exc_info=True)
 
 
 def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_timeout):

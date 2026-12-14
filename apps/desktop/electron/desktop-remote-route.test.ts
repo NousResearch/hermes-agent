@@ -4,7 +4,12 @@ import { test } from 'vitest'
 
 import { normalizeRegistry, REGISTRY_VERSION } from './connection-registry'
 import { backendScopeKey } from './connection-registry'
-import { registryPrimaryBootRoute, resolveDesktopRemoteRoute, v1SshTerminalPoolKey } from './desktop-remote-route'
+import {
+  preferReachablePrimary,
+  registryPrimaryBootRoute,
+  resolveDesktopRemoteRoute,
+  v1SshTerminalPoolKey
+} from './desktop-remote-route'
 
 const tokenA = { encoding: 'plain', value: 'token-a' }
 const tokenB = { encoding: 'plain', value: 'token-b' }
@@ -460,4 +465,105 @@ test('launchMode=last-used does not force the registry primary before a local sp
   )
 
   assert.equal(route, null)
+})
+
+test('boot falls back to the last-used gateway when the primary does not answer', async () => {
+  const reg = normalizeRegistry({
+    version: REGISTRY_VERSION,
+    primary: 'dead',
+    launchMode: 'primary',
+    lastUsed: 'alive',
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'dead', kind: 'remote', label: '旧网关', url: 'http://192.168.1.10:9119', authMode: 'token' },
+      { id: 'alive', kind: 'remote', label: '组网网关', url: 'http://100.64.0.2:9119', authMode: 'token' }
+    ]
+  })
+
+  const probed: string[] = []
+  const result = await preferReachablePrimary(reg, async url => {
+    probed.push(url)
+    return url.includes('100.64.0.2')
+  })
+
+  assert.deepEqual(probed, ['http://192.168.1.10:9119', 'http://100.64.0.2:9119'])
+  assert.equal(result.registry.primary, 'alive')
+  assert.deepEqual(result.fallbackFrom, { id: 'dead', label: '旧网关' })
+  // The stored registry is untouched: a fallback is a per-boot routing decision.
+  assert.equal(reg.primary, 'dead')
+})
+
+test('a reachable primary is kept and nothing else is probed', async () => {
+  const reg = normalizeRegistry({
+    version: REGISTRY_VERSION,
+    primary: 'alive',
+    launchMode: 'primary',
+    lastUsed: 'other',
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'alive', kind: 'remote', label: '主网关', url: 'http://192.168.1.10:9119', authMode: 'token' },
+      { id: 'other', kind: 'remote', label: '备用', url: 'http://100.64.0.2:9119', authMode: 'token' }
+    ]
+  })
+
+  const probed: string[] = []
+  const result = await preferReachablePrimary(reg, async url => {
+    probed.push(url)
+    return true
+  })
+
+  assert.deepEqual(probed, ['http://192.168.1.10:9119'])
+  assert.equal(result.registry.primary, 'alive')
+  assert.equal(result.fallbackFrom, undefined)
+})
+
+test('no fallback is attempted in last-used launch mode or when the fallback is also down', async () => {
+  const lastUsedMode = normalizeRegistry({
+    version: REGISTRY_VERSION,
+    primary: 'dead',
+    launchMode: 'last-used',
+    lastUsed: 'alive',
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'dead', kind: 'remote', label: '旧网关', url: 'http://192.168.1.10:9119', authMode: 'token' },
+      { id: 'alive', kind: 'remote', label: '组网网关', url: 'http://100.64.0.2:9119', authMode: 'token' }
+    ]
+  })
+
+  assert.deepEqual(await preferReachablePrimary(lastUsedMode, async () => false), { registry: lastUsedMode })
+
+  const bothDown = normalizeRegistry({
+    version: REGISTRY_VERSION,
+    primary: 'dead',
+    launchMode: 'primary',
+    lastUsed: 'alive',
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'dead', kind: 'remote', label: '旧网关', url: 'http://192.168.1.10:9119', authMode: 'token' },
+      { id: 'alive', kind: 'remote', label: '组网网关', url: 'http://100.64.0.2:9119', authMode: 'token' }
+    ]
+  })
+
+  const result = await preferReachablePrimary(bothDown, async () => false)
+
+  assert.equal(result.registry.primary, 'dead')
+  assert.equal(result.fallbackFrom, undefined)
+})
+
+test('a local primary still spawns locally — no probe, no fallback', async () => {
+  const reg = normalizeRegistry({
+    version: REGISTRY_VERSION,
+    primary: 'local',
+    launchMode: 'primary',
+    lastUsed: 'remote',
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'remote', kind: 'remote', label: '网关', url: 'http://192.168.1.10:9119', authMode: 'token' }
+    ]
+  })
+
+  let probes = 0
+
+  assert.deepEqual(await preferReachablePrimary(reg, async () => (probes += 1, true)), { registry: reg })
+  assert.equal(probes, 0)
 })

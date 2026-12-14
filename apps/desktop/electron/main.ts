@@ -118,6 +118,7 @@ import {
   readBundleSwapStamp,
   relaunchIntoSwappedBundle
 } from './bundle-swap'
+import { resetToBundledDefault } from './bundled-default'
 import { CHALLENGE_PARTITION } from './challenge-window'
 import { registerChallengeWindowIpc } from './challenge-window-ipc'
 import { provisionCliLinks, shouldProvisionBundledCliLinks } from './cli-provision'
@@ -138,6 +139,13 @@ import {
   sshInventoryAttemptedAt,
   sshRosterCache
 } from './connection-caches'
+import {
+  buildCandidateChain,
+  buildDiagnosticsText,
+  candidateSourceLabel,
+  type ConnectionCandidate,
+  resolveCandidateChain
+} from './connection-candidates'
 import {
   apiRequestRegistryConnectionId,
   authModeFromStatus,
@@ -228,7 +236,7 @@ import {
   resolveDesktopConnectionRequest,
   resolveDesktopWindowLaunch
 } from './desktop-profile'
-import { registryPrimaryBootRoute, resolveDesktopRemoteRoute, v1SshTerminalPoolKey } from './desktop-remote-route'
+import { preferReachablePrimary, registryPrimaryBootRoute, resolveDesktopRemoteRoute, v1SshTerminalPoolKey } from './desktop-remote-route'
 import { type DesktopSharedMetrics, registerDesktopSharedMetrics } from './desktop-shared-metrics'
 import { type DesktopSshBudgets, readDesktopSshBudgets } from './desktop-ssh-budgets'
 import {
@@ -802,6 +810,55 @@ const APP_ROOT = app.getAppPath()
 // Device-local preference: block F12 from opening DevTools.
 // Set dynamically via IPC from the renderer Settings → Advanced.
 let f12Blocked = false
+
+/** Why this boot is not on the registry primary, when it fell back (shown in diagnostics). */
+let bootFallbackNotice: null | string = null
+
+/**
+ * Is a gateway actually answering at `url`? A 401/403 counts: the point is whether the
+ * address routes to a live gateway, not whether this build holds a token for it.
+ * The detail string is what the connection page shows, so it names the hop that failed.
+ */
+async function probeGateway(url: string, timeoutMs = 3000): Promise<{ detail: string; ok: boolean }> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const startedAt = Date.now()
+
+  try {
+    const base = url.endsWith('/') ? url : `${url}/`
+    // Relative on purpose: a leading '/' resolves from the origin and drops any path prefix,
+    // so a gateway behind `https://host/hermes/` would be probed at `https://host/api/status`.
+    const response = await fetch(new URL('api/status', base), { signal: controller.signal })
+    const elapsed = Date.now() - startedAt
+
+    if (response.ok) {
+      return { detail: `HTTP ${response.status} +${elapsed}ms`, ok: true }
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      return { detail: `HTTP ${response.status}（需登录）+${elapsed}ms`, ok: true }
+    }
+
+    return { detail: `HTTP ${response.status} +${elapsed}ms`, ok: false }
+  } catch (error) {
+    const elapsed = Date.now() - startedAt
+    const err = error as { cause?: { code?: string }; code?: string; name?: string }
+
+    if (err?.name === 'AbortError') {
+      return { detail: `超时 ${timeoutMs}ms`, ok: false }
+    }
+
+    const code = err?.cause?.code || err?.code
+
+    return { detail: code ? `${code} +${elapsed}ms` : `连接失败 +${elapsed}ms`, ok: false }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function probeGatewayStatus(url: string): Promise<boolean> {
+  return (await probeGateway(url)).ok
+}
 
 // Preload must be plain JS — Electron's sandbox can't run .ts, and tsx's
 // ESM loader is broken on Electron 40's Node (ERR_INVALID_RETURN_PROPERTY_VALUE).
@@ -9498,7 +9555,19 @@ async function resolveRemoteBackend(
   }
 
   const config = readDesktopConnectionConfig()
-  const registry = readDesktopConnectionsRegistry()
+  // Boot on a reachable target: a stale primary used to hold the window on "connecting"
+  // even when the last working connection sat right next to it in the same registry.
+  const boot = await preferReachablePrimary(readDesktopConnectionsRegistry(), probeGatewayStatus)
+  const registry = boot.registry
+
+  if (boot.fallbackFrom) {
+    bootFallbackNotice = `${boot.fallbackFrom.label} 连不上，本次已回退到上次使用的连接`
+    console.warn(`[boot] ${bootFallbackNotice}`)
+  } else {
+    // Module-level state: a later successful resolve must not keep serving the previous
+    // boot's "已回退" line in the diagnostics panel.
+    bootFallbackNotice = null
+  }
 
   const route = options.forceRegistryPrimary
     ? registryPrimaryBootRoute(registry)
@@ -14058,6 +14127,57 @@ ipcMain.handle('hermes:secret-storage:set', async (_event: any, on: any) => appl
 // the registry lands separately; these handlers only manage the persisted
 // list, so they are safe to ship ahead of the switchover.
 ipcMain.handle('hermes:connections:list', async () => sanitizeConnectionsRegistry())
+// The connection page's "复制诊断信息": probe the saved targets right now and hand back one
+// plain-text block. Fixed key: value lines, host+path only — it is meant to be pasted into a
+// chat, so it must never carry a token or a URL password.
+ipcMain.handle('hermes:connection-diagnostics', async () => {
+  const registry = readDesktopConnectionsRegistry()
+  const entries = registry.connections || []
+
+  const candidateFor = (id: string, source: 'last-used' | 'primary') => {
+    const entry = entries.find((item: { id: string }) => item.id === id)
+
+    if (!entry || (entry.kind !== 'remote' && entry.kind !== 'cloud') || !entry.url) {
+      return null
+    }
+
+    try {
+      return { label: String(entry.label || entry.id), source, url: normalizeRemoteBaseUrl(String(entry.url)) }
+    } catch {
+      return null
+    }
+  }
+
+  const chain = buildCandidateChain(
+    candidateFor(registry.primary, 'primary'),
+    candidateFor(registry.lastUsed, 'last-used'),
+    null
+  )
+
+  const resolution = await resolveCandidateChain(chain, async (candidate: ConnectionCandidate) =>
+    probeGateway(candidate.url)
+  )
+  const text = buildDiagnosticsText({
+    build: app.getVersion(),
+    configPath: gatewayConnectionsStore.file,
+    resolution
+  })
+
+  return {
+    configPath: gatewayConnectionsStore.file,
+    fallbackNotice: bootFallbackNotice,
+    source: resolution.winner ? candidateSourceLabel(resolution.winner.source) : null,
+    text
+  }
+})
+ipcMain.handle('hermes:connections:reset-bundled-default', async () => {
+  // "恢复默认连接": put back exactly the row the installer ships with, keep everything the
+  // user added, and make it the primary so the next launch dials it.
+  const next = resetToBundledDefault(readDesktopConnectionsRegistry())
+  writeDesktopConnectionsRegistry(next)
+
+  return { ok: true, registry: sanitizeConnectionsRegistry(next) }
+})
 ipcMain.handle('hermes:connections:save', async (_event, payload) => {
   const saved = await saveRegistryConnection(payload)
 
@@ -16279,6 +16399,15 @@ registerChallengeWindowIpc({
   createWindow: options => new BrowserWindow(options),
   rememberLog
 })
+
+// `hermes:fs:openPath` — open a saved file with the OS default handler. The
+// preview card's 「打开文件」 used `hermes:openExternal` with a file:// URL, which
+// main routes to openExternalFile (= reveal in folder), so the click appeared to
+// open the directory instead of the file. openLocalFilesystemPath keeps the
+// launchable-type guard: installers/scripts are revealed, never executed.
+ipcMain.handle('hermes:fs:openPath', async (_event, targetPath) =>
+  openLocalFilesystemPath(String(targetPath || ''))
+)
 
 ipcMain.handle('hermes:openExternal', async (_event, url) => {
   const result = await openExternalUrl(url)

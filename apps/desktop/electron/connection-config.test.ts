@@ -27,6 +27,7 @@ import {
   gatewayTicketFailure,
   gatewayWsUrlIpcResult,
   isGatewayAuthRejection,
+  isTransientGatewayError,
   localProfileEntry,
   modeIsRemoteLike,
   normalizeRemoteBaseUrl,
@@ -1683,4 +1684,62 @@ test('FIX #95701: transport and server failures at the ticket mint stay retryabl
     assert.equal(wrapped.needsOauthLogin, undefined)
     assert.equal(wrapped.isReauthRequired, undefined)
   }
+})
+
+test('normalizeRemoteBaseUrl drops credentials embedded in the URL', () => {
+  // They are not how the gateway authenticates; keeping them wrote the password into
+  // connections.json and into anything that copied the URL (logs, bug reports).
+  assert.equal(
+    normalizeRemoteBaseUrl('https://alice:s3cret@gateway.example.com:9119/'),
+    'https://gateway.example.com:9119'
+  )
+  assert.equal(normalizeRemoteBaseUrl('http://user@10.0.0.5:9119'), 'http://10.0.0.5:9119')
+  // URLs without credentials are untouched.
+  assert.equal(normalizeRemoteBaseUrl('https://gateway.example.com/'), 'https://gateway.example.com')
+})
+
+test('normAuthMode reports an unknown mode instead of coercing silently', () => {
+  const warned: string[] = []
+  const warn = (message: string) => warned.push(message)
+
+  assert.equal(normAuthMode('oauth', warn), 'oauth')
+  assert.equal(normAuthMode('token', warn), 'token')
+  assert.equal(normAuthMode(undefined, warn), 'token')
+  assert.deepEqual(warned, [])
+
+  assert.equal(normAuthMode('oauth2', warn), 'token')
+  assert.equal(warned.length, 1)
+  assert.match(warned[0], /oauth2/)
+})
+
+test('isTransientGatewayError retries only blips, not client errors or bad hostnames', () => {
+  const status = (code: number) => Object.assign(new Error(`${code}: x`), { statusCode: code })
+  const code = (c: string) => Object.assign(new Error(c), { code: c })
+
+  for (const retryable of [status(502), status(503), status(429), code('ECONNREFUSED'), code('ECONNRESET'), code('EAI_AGAIN')]) {
+    assert.equal(isTransientGatewayError(retryable), true, retryable.message)
+  }
+
+  // A wrong config fails identically on attempt 3 — retrying only flickered the UI.
+  for (const fatal of [status(400), status(404), status(401), status(403), code('ENOTFOUND'), code('CERT_HAS_EXPIRED')]) {
+    assert.equal(isTransientGatewayError(fatal), false, fatal.message)
+  }
+})
+
+test('withTransientRetries makes exactly one attempt on a non-transient failure', async () => {
+  let attempts = 0
+
+  await assert.rejects(
+    () =>
+      withTransientRetries(
+        async () => {
+          attempts += 1
+          throw Object.assign(new Error('404: not found'), { statusCode: 404 })
+        },
+        { delaysMs: [10], sleep: async () => undefined }
+      ),
+    /404/
+  )
+
+  assert.equal(attempts, 1)
 })

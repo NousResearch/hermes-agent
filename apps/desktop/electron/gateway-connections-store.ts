@@ -42,6 +42,7 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { withBundledDefault } from './bundled-default'
 import { type CloudMachineLink, normalizeDisconnectedCloudMachines } from './cloud-machines-types'
 import { normalizeRemoteBaseUrl } from './connection-config'
 import {
@@ -97,6 +98,12 @@ export interface GatewayConnectionsStoreDeps {
   legacyRegistry: () => ConnectionRegistry
   /** decryptDesktopSecret: '' when the envelope cannot be opened. */
   decrypt: (secret: unknown) => string
+  /**
+   * Seed the installer's default connection when the user has none of their own.
+   * Opt-in on purpose: only the desktop main process wants it, and a store that silently
+   * invented a row would surprise every other caller (and every test).
+   */
+  seedBundledDefault?: boolean
   log?: (message: string) => void
 }
 
@@ -799,13 +806,14 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
 
       const current = doc ? normalizeRegistry(doc) : null
       const merged = current ? mergeRegistries(current, legacy) : normalizeRegistry(legacy)
+      const seeded = deps.seedBundledDefault ? withBundledDefault(merged) : merged
       const quarantinedOverflow = current ? quarantineOverflow(current, legacy) : []
 
       const tokens = withStoreLockSync(tokensFile, tokensOurs => {
         const read = readDoc<TokensDoc>(tokensFile)
         const next = emptyTokens(read.doc)
 
-        if (importLegacyTokens(legacyTokens, merged, next)) {
+        if (importLegacyTokens(legacyTokens, seeded, next)) {
           next.revision += 1
           replaceDoc(tokensFile, next, read.corrupt, tokensOurs)
         }
@@ -819,7 +827,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
         } sign-in(s) from ${userDataKey} into ${file}`
       )
 
-      return land(doc, corrupt, stillOurs, merged, {
+      return land(doc, corrupt, stillOurs, seeded, {
         importedFrom: { [userDataKey]: { at: Date.now() } },
         quarantinedOverflow
       })
@@ -1038,6 +1046,9 @@ export function createDesktopGatewayConnectionsStore(deps: {
     userData: deps.userData,
     legacyRegistry: () => readLegacyUserDataRegistry(deps.userData, deps.readV1Config(), deps.log),
     decrypt: deps.decrypt,
-    log: deps.log
+    log: deps.log,
+    // A client that has never been configured starts on the address the installer ships
+    // with instead of opening on "connecting" with nothing saved.
+    seedBundledDefault: true
   })
 }

@@ -186,6 +186,7 @@ class WSTransport:
         #: ``gateway.capabilities`` says so (``resumed_handshake``) instead of advertising a fold that
         #: would answer -32601.
         self.has_session_authority = False
+        self._relay_webui_sid: str | None = None
         #: Etag of the skin this socket's ``gateway.ready`` frame carried, so the folded handshake
         #: answers the SAME identity the client compared against (``gateway/session_hello.py``).
         self.skin_etag = ""
@@ -437,7 +438,37 @@ async def _dispatch_request(authority_connection: Any, req: Any, req_method: Any
     with serving_local_desktop(getattr(transport, "desktop_local", False)):
         if authority_connection is None:
             return await asyncio.to_thread(server.dispatch, req, transport)
+        # Hermes-Relay Android 1.19 uses the pre-1.0 webui dialect. Adapt only
+        # this socket's most recently confirmed webui session, not the contract.
+        params = req.get('params') if isinstance(req, dict) else None
+        legacy = (req_method in ('session.create', 'session.resume') and isinstance(params, dict)
+                  and params.get('source') == 'webui' and type(params.get('cols')) is int)
+        if legacy and req_method == 'session.create':
+            params = {**params, 'source': 'gui'}
+            del params['cols']
+            if 'reasoning_effort' in params and 'reasoning' not in params:
+                params['reasoning'] = params.pop('reasoning_effort')
+            if type(params.get('fast')) is bool and 'service_tier' not in params:
+                params['service_tier'] = 'priority' if params.pop('fast') else 'normal'
+            req = {**req, 'params': params}
+        elif (req_method == 'prompt.submit' and isinstance(params, dict)
+              and isinstance(params.get('session_id'), str) and params['session_id']
+              and params['session_id'] == getattr(transport, '_relay_webui_sid', None)
+              and set(params) <= {'session_id', 'text', 'queued'} and isinstance(params.get('text'), str)):
+            import uuid
+            req = {**req, 'params': {**params, 'submission_id': 'relay-' + uuid.uuid4().hex}}
         resp = await authority_connection.dispatch(req)
+        if req_method in ('session.create', 'session.resume') and isinstance(resp, dict):
+            result = resp.get('result')
+            if isinstance(result, dict) and 'session_id' in result:
+                transport._relay_webui_sid = result['session_id'] if legacy else None
+                # Relay waits for a deferred build on lazy=True. Canonical local
+                # sessions instead build on first submit. Adapt the wire copy only.
+                info = result.get('info')
+                if (legacy and isinstance(info, dict) and info.get('lazy') is True
+                        and 'authority_epoch' in result and info.get('desktop_protocol') == 'hermes-gateway-v1'):
+                    client_info = {k: v for k, v in info.items() if k != 'lazy'}
+                    resp = {**resp, 'result': {**result, 'info': client_info}}
         actor = authority_connection.actor
         if (_is_unknown_method(resp) and req_method in server._methods
                 and legacy_fallback_allowed(actor, req_method)):

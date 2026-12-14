@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "تبديل بيئة تشغيل codex app-server لنماذج OpenAI/Codex"
     status-egress: "عرض حالة وكيل الخروج الشبكي (proxy) في Docker"
     help-pages: "استعراض كل الأوامر والمهارات (مع تقسيم إلى صفحات)"
+    reload-mcp: "إعادة تحميل خوادم MCP من الإعدادات"
+    reload-skills: "إعادة فحص {home}/skills/ بحثًا عن مهارات جديدة أو محذوفة"
   rewind:
     description: "الإرجاع إلى موجّه سابق لتعديله وإعادة إرساله، أو التفريع من هناك (Esc Esc)"
   approve:

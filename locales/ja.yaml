@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "OpenAI/Codex モデル向けの codex app-server ランタイムを切り替え"
     status-egress: "Docker egress プロキシの状態を表示"
     help-pages: "すべてのコマンドとスキルを閲覧（ページ送り）"
+    reload-mcp: "設定から MCP サーバーを再読み込み"
+    reload-skills: "{home}/skills/ を再スキャンしてスキルの追加・削除を反映します"
   rewind:
     description: "以前のプロンプトまで巻き戻して編集・再送信、またはそこから分岐 (Esc Esc)"
   approve:

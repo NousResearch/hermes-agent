@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "Wissel die codex app-server-looptyd vir OpenAI/Codex-modelle"
     status-egress: "Wys Docker-uitgangsinstaanbediener-status"
     help-pages: "Blaai deur alle opdragte en vaardighede (bladsy vir bladsy)"
+    reload-mcp: "Herlaai MCP-bedieners vanaf konfigurasie"
+    reload-skills: "Deursoek {home}/skills/ weer vir nuwe of verwyderde vaardighede"
   rewind:
     description: "Spoel terug na 'n vroeëre opdrag om dit te wysig & weer te stuur, of vurk van daar af (Esc Esc)"
   approve:

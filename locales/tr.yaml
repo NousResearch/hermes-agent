@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "OpenAI/Codex modelleri için codex app-server çalışma zamanını aç/kapat"
     status-egress: "Docker çıkış proxy durumunu göster"
     help-pages: "Tüm komutlara ve skill'lere göz at (sayfalı)"
+    reload-mcp: "MCP sunucularını yapılandırmadan yeniden yükle"
+    reload-skills: "Yeni veya kaldırılmış skill'ler için {home}/skills/ dizinini yeniden tara"
   rewind:
     description: "Düzenleyip yeniden göndermek için önceki bir isteme geri sar veya oradan çatalla (Esc Esc)"
   approve:

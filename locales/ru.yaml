@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "Переключить среду codex app-server для моделей OpenAI/Codex"
     status-egress: "Показать состояние egress-прокси Docker"
     help-pages: "Просмотреть все команды и навыки (по страницам)"
+    reload-mcp: "Перезагрузить MCP-серверы из конфигурации"
+    reload-skills: "Пересканировать {home}/skills/ на новые или удалённые навыки"
   rewind:
     description: "Откатиться к более раннему запросу, чтобы изменить и отправить его заново, или ответвиться оттуда (Esc Esc)"
   approve:

@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "Attiva/disattiva il runtime app-server di codex per i modelli OpenAI/Codex"
     status-egress: "Mostra lo stato del proxy egress Docker"
     help-pages: "Sfoglia tutti i comandi e le skill (con paginazione)"
+    reload-mcp: "Ricarica i server MCP dalla configurazione"
+    reload-skills: "Riesamina {home}/skills/ per trovare skill nuove o rimosse"
   rewind:
     description: "Riavvolgi a un prompt precedente per modificarlo e reinviarlo, o dirama da lì (Esc Esc)"
   approve:

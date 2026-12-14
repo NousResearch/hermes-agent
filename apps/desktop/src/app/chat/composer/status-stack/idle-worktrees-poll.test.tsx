@@ -442,4 +442,127 @@ describe('F5: idle session.worktrees 10s polling', () => {
       gateway.setPrimaryGateway(null, 'default')
     }
   })
+
+  it('refreshes and suppresses stale worktrees when an untiled session row changes owner in $sessions', async () => {
+    const sid = 'sess-untiled-row-owner-change'
+    const setRow = (connectionId: string) =>
+      $sessions.set([{ connection_id: connectionId, id: sid, profile: 'default' } as never])
+
+    setRow('local')
+
+    let resolveB!: (value: { worktrees: Array<{ branch: string; path: string }> }) => void
+    const calls: string[] = []
+    const observedSlices: Array<Array<{ branch?: null | string; path: string }>> = []
+
+    function ObservingHarness({ sessionId }: { sessionId: string }) {
+      const rows = useSessionWorktrees(sessionId)
+      observedSlices.push(rows)
+
+      return null
+    }
+
+    request.mockImplementation((connectionId: string, _profile: string, method: string) => {
+      if (method !== 'session.worktrees') {
+        return Promise.resolve({})
+      }
+
+      calls.push(connectionId)
+
+      if (connectionId === 'machine-B') {
+        return new Promise(resolve => {
+          resolveB = resolve as typeof resolveB
+        })
+      }
+
+      return Promise.resolve({ worktrees: [{ branch: connectionId, path: '/repo' }] })
+    })
+
+    const view = render(
+      <PaneVisibleContext.Provider value>
+        <ObservingHarness sessionId={sid} />
+      </PaneVisibleContext.Provider>
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(calls).toEqual(['local'])
+    expect($sessionWorktreesBySession.get()[sid]).toEqual([{ branch: 'local', path: '/repo' }])
+    expect(observedSlices.at(-1)).toEqual([{ branch: 'local', path: '/repo' }])
+
+    // Switch the untiled row's owner in $sessions without touching $sessionTiles.
+    act(() => {
+      setRow('machine-B')
+    })
+
+    // Mismatched local slice must be suppressed at read time immediately and machine-B must be fetched.
+    expect(calls).toEqual(['local', 'machine-B'])
+    expect(observedSlices.at(-1)).toEqual([])
+    expect($sessionWorktreesBySession.get()[sid]).toBeUndefined()
+
+    await act(async () => {
+      resolveB({ worktrees: [{ branch: 'machine-B', path: '/repo' }] })
+      await Promise.resolve()
+    })
+
+    expect($sessionWorktreesBySession.get()[sid]).toEqual([{ branch: 'machine-B', path: '/repo' }])
+    expect(observedSlices.at(-1)).toEqual([{ branch: 'machine-B', path: '/repo' }])
+    view.unmount()
+  })
+
+  it('keeps the painted slice without flashing empty on same-owner tile republish and hide/reveal', async () => {
+    const sid = 'sess-same-owner-no-flash'
+    const bind = () =>
+      $sessionTiles.set([
+        {
+          ownerRoute: { connectionId: 'local', profile: 'default' },
+          runtimeId: sid,
+          storedSessionId: sid
+        } as never
+      ])
+
+    bind()
+    let reads = 0
+    request.mockImplementation(async (_c: string, _p: string, method: string) => {
+      if (method !== 'session.worktrees') {
+        return {}
+      }
+
+      reads += 1
+
+      return { worktrees: [{ branch: 'main', path: '/a' }] }
+    })
+
+    const tree = (visible: boolean) => (
+      <PaneVisibleContext.Provider value={visible}>
+        <Harness sessionId={sid} />
+      </PaneVisibleContext.Provider>
+    )
+
+    const view = render(tree(true))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    let empty = 0
+    const off = $sessionWorktreesBySession.listen(map => {
+      if (!map[sid]) {
+        empty += 1
+      }
+    })
+
+    await act(async () => {
+      bind()
+    })
+    view.rerender(tree(false))
+    view.rerender(tree(true))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    off()
+
+    expect(empty).toBe(0)
+    expect(reads).toBe(2)
+    view.unmount()
+  })
 })

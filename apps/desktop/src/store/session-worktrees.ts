@@ -7,8 +7,17 @@ import type { GitOwnerRoute } from '@/lib/desktop-git'
 
 import { $primaryGatewayGeneration, $primaryGatewayRoute } from './gateway-primary-route'
 import { branchPrKey, ownedRepoKey, pullRequestBucket } from './pull-requests'
+import {
+  $activeSessionId,
+  $cronSessions,
+  $messagingSessions,
+  $selectedStoredSessionId,
+  $sessionOwnerHintsVersion,
+  $sessions,
+  $unlistedSessionOwnerRows
+} from './session'
 import { isSessionOwnerRoute } from './session-request-router'
-import { knownOwnerForSession } from './session-states'
+import { $runtimeSessionOwnersVersion, $sessionStates, $sessionTiles, knownOwnerForSession } from './session-states'
 
 /** One lane that worked in a checkout: a delegated child, or (`subagentId: null`) the chat itself. */
 export interface SessionLane {
@@ -30,6 +39,23 @@ export const $sessionWorktreesBySession = atom<Record<string, SessionWorktree[]>
 
 const EMPTY_WORKTREES: SessionWorktree[] = []
 const worktreeSliceOwner = new WeakMap<readonly SessionWorktree[], string>()
+
+/** Authoritative stores read by `sessionWorktreeOwnerKey` (tiles, session rows, owner hints,
+ *  runtime bindings, and the primary gateway's generation/route for profile-only owners). */
+export const SESSION_WORKTREE_OWNER_STORES = [
+  $sessionTiles,
+  $sessions,
+  $cronSessions,
+  $messagingSessions,
+  $unlistedSessionOwnerRows,
+  $sessionOwnerHintsVersion,
+  $sessionStates,
+  $activeSessionId,
+  $selectedStoredSessionId,
+  $runtimeSessionOwnersVersion,
+  $primaryGatewayRoute,
+  $primaryGatewayGeneration
+] as const
 
 /** Canonical owner identity for worktree request sharing, acceptance, and display fencing.
  *  Profile-only owners resolve against the window primary (or its pool) so they include the

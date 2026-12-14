@@ -304,6 +304,8 @@ def record_response_usage(
     _cache_event = fold_reply(agent, lambda: record_cache_response(
         agent, aggregator_usage, model=agent.model, provider=agent.provider, base_url=agent.base_url,
         api_mode=agent.api_mode, upstream=response_upstream(response)))
+    from agent.prompt_cache_lifecycle.miss import observe_response as observe_cache_miss_response
+    observe_cache_miss_response(agent, aggregator_usage)
     cost_result = estimate_usage_cost(
         _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event), provider=_agg_cost_provider,
         base_url=_agg_cost_base_url, api_key=getattr(agent, "api_key", ""),

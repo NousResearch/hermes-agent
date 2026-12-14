@@ -335,6 +335,8 @@ class OpenAIStreamer(StreamingTTSProvider):
             # Runs on the first next(), before any audio is yielded, so consumers reading
             # ``sample_rate`` after the first chunk open their device at the endpoint's rate.
             rate = _sample_rate_from_headers(getattr(response, "headers", None))
+            if managed and rate is None:
+                self.sample_rate = type(self).sample_rate
             if rate is not None and rate != self.sample_rate:
                 logger.info("TTS endpoint reports %d Hz PCM (expected %d Hz); honoring it", rate, self.sample_rate)
                 self.sample_rate = rate

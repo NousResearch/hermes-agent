@@ -117,6 +117,14 @@ def test_nous_speak_stream_keeps_the_configured_speed(stream_client, monkeypatch
     assert create.call_args.kwargs.get("speed") == speed
 
 
+@pytest.mark.parametrize(("headers", "rate"), [({}, 24000), ({"x-audio-sample-rate": "32000"}, 32000)])
+def test_nous_speak_stream_ignores_a_custom_servers_sample_rate(stream_client, monkeypatch, headers, rate):
+    _, _, _, response = _managed_openai_stream(monkeypatch, "  openai:\n    pcm_sample_rate: 44100\n")
+    response.headers = headers
+
+    assert _speak(stream_client, "Hello there.")["sample_rate"] == rate
+
+
 class _FakeStreamer:
     sample_rate = 24000
     channels = 1

@@ -303,4 +303,96 @@ describe('reconcileBusyStatesOnReconnect', () => {
     expect($workingSessionIds.get()).not.toContain('sA')
     expect($unreadFinishedSessionIds.get()).toEqual(['sA'])
   })
+
+  // #159809: a registry-identified primary (local OR remote LAN/SSH host) tags
+  // every inbound event with its connectionId, so sessionScopeByRuntimeId holds
+  // `conn:<id>::<profile>`. Primary reconnect must retire those runtimes while
+  // still sparing other connections and any live secondary socket.
+  it('primary reconnect with a registry connectionId retires its own scoped runtimes without touching other connections (#159809)', () => {
+    const cache = new Map<string, ClientSessionState>()
+    const primaryBusy = state({
+      awaitingResponse: true,
+      busy: true,
+      storedSessionId: 'sHomelab',
+      turnLive: true,
+      turnStartedAt: 1_000
+    })
+    const otherBusy = state({
+      awaitingResponse: true,
+      busy: true,
+      storedSessionId: 'sOther',
+      turnLive: true,
+      turnStartedAt: 2_000
+    })
+
+    cache.set('rtHomelab', primaryBusy)
+    cache.set('rtOther', otherBusy)
+    $activeSessionId.set('rtFocused')
+    publishSessionState('rtHomelab', primaryBusy)
+    recordSessionEventScope({ connectionId: 'homelab', profile: 'default', session_id: 'rtHomelab' })
+    publishSessionState('rtOther', otherBusy)
+    recordSessionEventScope({ connectionId: 'other-host', profile: 'default', session_id: 'rtOther' })
+    setSessionTileDelegate(tileDelegate(cache))
+
+    reconcileBusyStatesOnReconnect({ connectionId: 'homelab', primary: true })
+
+    expect(cache.get('rtHomelab')?.busy).toBe(false)
+    expect(cache.get('rtHomelab')?.awaitingResponse).toBe(false)
+    expect($sessionStates.get()['rtHomelab']).toMatchObject({ busy: false, turnLive: false, turnStartedAt: null })
+    expect($workingSessionIds.get()).not.toContain('sHomelab')
+    // Other connection stays untouched.
+    expect(cache.get('rtOther')?.busy).toBe(true)
+    expect($workingSessionIds.get()).toContain('sOther')
+  })
+
+  // The focused chat's reconnect resume answers for its own turn: it re-attaches one still live
+  // and clears one that ended while detached (reconnect-resume-barrier.test.tsx, #159809).
+  // Retiring it here first orphaned a live turn's stream row beside its saved reply.
+  it('primary reconnect leaves the focused tagged runtime to its own resume', () => {
+    const cache = new Map<string, ClientSessionState>()
+    const focusedLive = state({
+      awaitingResponse: true,
+      busy: true,
+      storedSessionId: 'sFocused',
+      streamId: 'stream-1',
+      turnLive: true,
+      turnStartedAt: 1_000
+    })
+
+    cache.set('rtFocused', focusedLive)
+    $activeSessionId.set('rtFocused')
+    $turnStartedAt.set(1_000)
+    publishSessionState('rtFocused', focusedLive)
+    recordSessionEventScope({ connectionId: 'homelab', profile: 'default', session_id: 'rtFocused' })
+    setSessionTileDelegate(tileDelegate(cache))
+
+    reconcileBusyStatesOnReconnect({ connectionId: 'homelab', primary: true })
+
+    expect(cache.get('rtFocused')).toMatchObject({ busy: true, turnLive: true, streamId: 'stream-1' })
+    expect($sessionStates.get()['rtFocused']).toMatchObject({ busy: true, turnLive: true, turnStartedAt: 1_000 })
+    expect($turnStartedAt.get()).toBe(1_000)
+  })
+
+  it('primary reconnect spares a live secondary socket on the same connectionId (#159809)', () => {
+    const primaryBusy = state({ busy: true, storedSessionId: 'sDefault', turnLive: true, turnStartedAt: 1_000 })
+    const secondaryBusy = state({ busy: true, storedSessionId: 'sJody', turnLive: true, turnStartedAt: 2_000 })
+
+    publishSessionState('rtDefault', primaryBusy)
+    recordSessionEventScope({ connectionId: 'homelab', profile: 'default', session_id: 'rtDefault' })
+    publishSessionState('rtJody', secondaryBusy)
+    recordSessionEventScope({ connectionId: 'homelab', profile: 'jody', session_id: 'rtJody' })
+
+    const liveSecondaryScope = registryBackendScopeKey('homelab', 'jody')
+
+    reconcileBusyStatesOnReconnect({
+      connectionId: 'homelab',
+      liveSecondaryScopes: new Set([liveSecondaryScope]),
+      primary: true
+    })
+
+    expect($sessionStates.get()['rtDefault']?.busy).toBe(false)
+    expect($sessionStates.get()['rtJody']?.busy).toBe(true)
+    expect($workingSessionIds.get()).toContain('sJody')
+    expect($workingSessionIds.get()).not.toContain('sDefault')
+  })
 })

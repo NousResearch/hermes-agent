@@ -1,6 +1,8 @@
 """Contracts for Hermes' shared YAML reader and writer."""
 
+import gc
 import io
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -105,3 +107,81 @@ def test_parallel_calls_do_not_share_parser_or_emitter_state():
     with pytest.raises(yaml.YAMLError):
         yaml.safe_dump(object())
     assert yaml.safe_load(yaml.safe_dump({"healthy": True})) == {"healthy": True}
+
+
+@pytest.mark.parametrize("pure", [False, True])
+def test_the_loader_graph_does_not_outlive_the_parse(monkeypatch, pure):
+    """A gateway re-reads profile configs hundreds of times a minute (#159451). ruamel parks the loader on
+    ``yaml._scanner`` and makes it reference itself, so refcounting alone never frees it: the loader, the
+    document text and its libyaml buffers would survive until the next gen-2 cyclic collection. GC stays off
+    here, so a loader that is still alive after ``_load`` returns is exactly the leak."""
+    loaders = []
+
+    class _Recording(yaml.YAML):
+        def load(self, stream):
+            try:
+                return super().load(stream)
+            finally:
+                loaders.append(weakref.ref(self._scanner))
+
+    monkeypatch.setattr(yaml, "YAML", _Recording)
+    gc.collect()
+    gc.disable()
+    try:
+        for _ in range(10):
+            loaders.clear()
+            assert yaml._load("key: value\n", pure=pure) == {"key": "value"}
+            assert len(loaders) == 1 and loaders[0]() is None, "the loader still pins the document text"
+    finally:
+        gc.enable()
+
+
+@pytest.mark.parametrize("pure", [False, True])
+def test_a_released_instance_can_load_again(pure):
+    """The release deletes the loader attributes rather than nulling them, so the lazy properties rebuild and a
+    caller that keeps its YAML instance keeps working."""
+    instance = yaml.YAML(typ="safe", pure=pure)
+    instance.version = (1, 1)
+    assert instance.load("one: 1\n") == {"one": 1}
+    yaml._release_loader(instance)
+    assert instance.load("two: 2\n") == {"two": 2}
+
+
+@pytest.mark.parametrize("opening", [
+    "a:   # note\n",
+    "a:   # note\n  # more\n",
+    "a:\n  # describe the entries\n",
+    "a:\n\n",
+    "top:\n  a:   # note\n",
+], ids=["key-comment", "key-comment-and-line", "comment-line", "blank-line", "nested"])
+def test_roundtrip_dump_keeps_items_after_an_empty_mapping_apart(opening):
+    """Stock ruamel leaves ``no_newline`` set after an empty ``{}`` that opens a commented block
+    list, so a no-op save fused the next two items: ``[{}, False, 1]`` reloaded as
+    ``[{}, 'false - 1']`` with no error anywhere."""
+    indent = "    " if opening.startswith("top") else "  "
+    original = f"{opening}{indent}- {{}}\n{indent}- false\n{indent}- 1\nz: 2\n"
+    editor = yaml.roundtrip_yaml()
+    stream = io.StringIO()
+    editor.dump(editor.load(original), stream)
+    assert stream.getvalue() == original
+    assert yaml.safe_load(stream.getvalue()) == yaml.safe_load(original)
+
+
+@pytest.mark.parametrize("empty", [
+    lambda doc: doc["sec"].pop("only"),
+    lambda doc: doc.__setitem__("sec", {}),
+    lambda doc: doc.__setitem__("sec", []),
+], ids=["key-removed-in-place", "fresh-mapping", "fresh-list"])
+def test_comment_lines_above_an_emptied_value_stay_after_it(empty):
+    """#164823: every round-trip writer (config migrations, ``config set``/``unset``, the plugin
+    selection rewrite in ``pm``) dumped the lines above a section's first entry, then the emptied
+    section's ``{}`` at column 0, and the next start could not read config.yaml."""
+    above = "  # backend: x      # strategy\n                     # continued\n\n  #   more\n"
+    editor = yaml.roundtrip_yaml()
+    doc = editor.load(f"sec:\n{above}  only: 1          # own\n  # after: 2\n# banner\nz: 1\n")
+    empty(doc)
+    stream = io.StringIO()
+    editor.dump(doc, stream)
+    text = stream.getvalue()
+    assert yaml.safe_load(text)["z"] == 1 and not yaml.safe_load(text)["sec"]
+    assert text.startswith(("sec: {}\n" + above, "sec: []\n" + above))

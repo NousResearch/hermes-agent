@@ -11,11 +11,10 @@ from unittest.mock import patch
 
 import pytest
 
-import model_tools
 from agent import tool_decision
 from agent.inline_tool_executors import emit_terminal_post_tool_call
-from tools import approval, approval_prompt
-from tools import approval_context
+from approval import context as approval_context, gate as approval, prompt as approval_prompt
+from tools import calls as tool_calls
 
 SECRET = "sk-live-do-not-leak-4242"
 ARGS = {"path": f"/tmp/{SECRET}.txt", "nested": {"b": 2, "a": [1, SECRET]}}
@@ -59,6 +58,7 @@ def cli_prompt(monkeypatch):
     for module in (approval, approval_context):
         monkeypatch.setattr(module, "get_current_session_key", lambda default="default": "test-session")
         monkeypatch.setattr(module, "_is_gateway_approval_context", lambda: False)
+    monkeypatch.setattr(approval, "_approval_scope", lambda sk, pk: None)
     monkeypatch.setattr(approval, "is_approved", lambda sk, pk: False)
     monkeypatch.setattr(approval, "_yolo_active", lambda: False)
     monkeypatch.setattr(approval, "_is_interactive_cli", lambda: True)
@@ -69,8 +69,8 @@ def cli_prompt(monkeypatch):
 
 
 def _call(name="read_file", args=None, dispatch=None, ids=None):
-    with patch("model_tools.registry.dispatch", side_effect=dispatch or (lambda *a, **k: '{"ok": true}')) as mock:
-        result = model_tools.handle_function_call(name, dict(args or ARGS), **(ids or IDS))
+    with patch("tools.calls.registry.dispatch", side_effect=dispatch or (lambda *a, **k: '{"ok": true}')) as mock:
+        result = tool_calls.handle_function_call(name, dict(args or ARGS), **(ids or IDS))
     return result, mock
 
 
@@ -124,7 +124,7 @@ def test_auto_approved_call_emits_one_auto_approved_event(hooks, cli_prompt, mon
 
 def test_flagged_command_with_every_finding_approved_emits_one_allowlist_event(hooks, cli_prompt, monkeypatch):
     """check_all_command_guards: a flagged command whose findings are all session-approved runs unprompted."""
-    monkeypatch.setattr(approval, "is_approved", lambda sk, pk: True)
+    monkeypatch.setattr(approval, "_approval_scope", lambda sk, pk: "session")
 
     def terminal_handler(name, args, **kwargs):
         verdict = approval.check_all_command_guards(args["command"], "local")
@@ -187,7 +187,7 @@ def test_terminal_guard_refusal_in_a_suppressed_dispatch_reaches_the_executor_em
     """Sequential executor path: its single terminal emission reports the refusal noted on the worker."""
     monkeypatch.setattr(terminal, "locked_skill_block", lambda **k: _REFUSED)
     ids = dict(IDS, turn_id=tool_decision.DispatchTurn(IDS["turn_id"]))
-    with model_tools.suppress_post_tool_call_hook():
+    with tool_calls.suppress_post_tool_call_hook():
         result = _run_terminal(terminal, ids=ids)
     assert hooks.decisions == []
     emit_terminal_post_tool_call(_agent(), function_name="terminal", function_args={"command": "echo ok"},
@@ -221,7 +221,7 @@ def test_executor_owned_terminal_event_is_the_only_one(hooks, monkeypatch):
         return '{"error": "blocked"}'
 
     ids = dict(IDS, turn_id=tool_decision.DispatchTurn(IDS["turn_id"]))
-    with model_tools.suppress_post_tool_call_hook():
+    with tool_calls.suppress_post_tool_call_hook():
         _call("terminal", {"command": "rm notes.txt"}, dispatch=terminal_handler, ids=ids)
     assert hooks.decisions == []
     agent = SimpleNamespace(session_id=IDS["session_id"], _current_turn_id=IDS["turn_id"], _current_api_request_id="")
@@ -275,8 +275,8 @@ def test_dispatch_without_a_tool_call_id_fires_nothing(hooks, monkeypatch):
         approval.check_all_command_guards(args["command"], "local")
         return '{"error": "blocked"}'
 
-    with patch("model_tools.registry.dispatch", side_effect=terminal_handler):
-        model_tools.handle_function_call("terminal", {"command": "rm notes.txt"}, task_id="task-1")
+    with patch("tools.calls.registry.dispatch", side_effect=terminal_handler):
+        tool_calls.handle_function_call("terminal", {"command": "rm notes.txt"}, task_id="task-1")
     assert hooks.decisions == []
     assert tool_decision._pending == {}
 
@@ -286,7 +286,7 @@ def test_block_inside_a_suppressed_dispatch_reaches_the_outer_emission(hooks):
     single terminal emission, which carries no blocked status of its own."""
     ids = dict(IDS, turn_id=tool_decision.DispatchTurn(IDS["turn_id"]))
     with patch("acp_adapter.edit_approval.maybe_require_edit_approval", return_value='{"error": "rejected"}'), \
-            model_tools.suppress_post_tool_call_hook():
+            tool_calls.suppress_post_tool_call_hook():
         _, dispatch = _call("write_file", {"path": "a", "content": SECRET}, ids=ids)
     dispatch.assert_not_called()
     assert hooks.decisions == []
@@ -347,13 +347,13 @@ def test_a_refusal_outranks_an_earlier_approval_for_the_same_call():
 
 def test_reused_call_id_in_a_new_dispatch_turn_is_not_an_old_abandoned_call(hooks):
     ids = dict(IDS, tool_call_id="call_0", turn_id=tool_decision.DispatchTurn("turn-1"))  # ids recur after compaction
-    model_tools._emit_post_tool_call_hook(function_name="read_file", function_args={}, result="timeout",
+    tool_calls._emit_post_tool_call_hook(function_name="read_file", function_args={}, result="timeout",
                                          status="timeout", error_type="tool_timeout", **ids)
-    with patch.object(model_tools.registry, "dispatch", return_value="ok"):
-        model_tools.handle_function_call("read_file", {}, **dict(ids, turn_id="turn-2"))
+    with patch.object(tool_calls.registry, "dispatch", return_value="ok"):
+        tool_calls.handle_function_call("read_file", {}, **dict(ids, turn_id="turn-2"))
     assert [e["turn_id"] for e in hooks.decisions] == ["turn-1", "turn-2"]
     assert ("sess-1", "call_0", ids["turn_id"].dispatch_id) in tool_decision._abandoned
-    model_tools._emit_post_tool_call_hook(function_name="read_file", function_args={}, result="late", **ids)
+    tool_calls._emit_post_tool_call_hook(function_name="read_file", function_args={}, result="late", **ids)
     assert len(hooks.decisions) == 2
 
 
@@ -384,9 +384,9 @@ def test_timeout_and_late_concurrent_worker_keep_the_dispatch_turn(hooks, monkey
     monkeypatch.setattr(te, "_run_agent_tool_execution_middleware", execute_middleware)
     monkeypatch.setattr(te, "_commit_tool_result", lambda *args, **kwargs: None)
     monkeypatch.setitem(INLINE_TOOL_EXECUTORS, "todo_list", lambda *args: "ok")
-    with patch.object(model_tools.registry, "dispatch", return_value="ok"), \
+    with patch.object(tool_calls.registry, "dispatch", return_value="ok"), \
             patch.object(tool_decision, "emit_for_call", wraps=tool_decision.emit_for_call) as attempts, \
-            patch.object(model_tools, "_emit_post_tool_call_hook", wraps=model_tools._emit_post_tool_call_hook) as posts:
+            patch.object(tool_calls, "_emit_post_tool_call_hook", wraps=tool_calls._emit_post_tool_call_hook) as posts:
         batch.submit_all(executor, [0])
         batch.timed_out_indices = {0}
         te._append_batch_results(agent, [], "task-1", batch, None)
@@ -445,7 +445,7 @@ def test_unserializable_arguments_still_emit_a_digest(hooks, circular):
     args = {"value": SECRET} if circular else {1: SECRET, "value": 2}
     if circular:
         args["self"] = args
-    model_tools._emit_post_tool_call_hook(function_name="read_file", function_args=args, result="ok", **IDS)
+    tool_calls._emit_post_tool_call_hook(function_name="read_file", function_args=args, result="ok", **IDS)
     [event] = hooks.decisions
     assert event["args_sha256"] == hashlib.sha256(repr(args).encode("utf-8")).hexdigest()
 
@@ -458,8 +458,8 @@ def _dispatch_ref(turn_id="turn-1"):
 
 
 def _note_for_ref(ref, verdict="denied_by_user"):
-    ids = model_tools._CallIds(ref.task_id, "sess-1", ref.call_id, ref.dispatch_turn_id)
-    with model_tools._approval_observability(ids):
+    ids = tool_calls.CallIds(ref.task_id, "sess-1", ref.call_id, ref.dispatch_turn_id)
+    with tool_calls._approval_observability(ids):
         tool_decision.note(verdict, "approval_prompt")
 
 

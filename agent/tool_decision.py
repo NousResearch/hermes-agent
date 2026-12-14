@@ -3,7 +3,7 @@
 Gates that resolve *inside* a call (approval prompts, smart approval, allowlists, ``approvals.deny``,
 hardline floors) :func:`note` their verdict against the call's correlation ids (the approval
 observability context). The terminal ``post_tool_call`` funnel
-(``model_tools._emit_post_tool_call_hook``), which runs exactly once per call on every dispatch path,
+(``tools.calls._emit_post_tool_call_hook``), which runs exactly once per call on every dispatch path,
 calls :func:`emit_for_call` just before ``post_tool_call``: it folds that note with the call's own
 blocked status and fires ``tool_decision``. Core keeps no sink; arguments travel only as a sha256 digest.
 """
@@ -110,7 +110,7 @@ def notes_deferred() -> Iterator[None]:
 def _store(session_id: str, tool_call_id: str, decision: tuple[str, str], turn_id=None) -> None:
     if not tool_call_id or _deferred.get() or not _has_subscriber():
         return
-    from tools.approval_context import _approval_turn_id
+    from approval.context import _approval_turn_id
     turn_id = _approval_turn_id.get() if turn_id is None else turn_id
     key = (session_id or "", tool_call_id, getattr(turn_id, "dispatch_id", ""))
     with _lock:
@@ -123,7 +123,7 @@ def note(verdict: str, source: str) -> None:
     """Record a gate verdict for the tool call bound to the approval observability context.
     No-op without a ``tool_decision`` subscriber or outside a call that has a tool_call_id."""
     try:
-        from tools.approval_context import _approval_session_id, _approval_tool_call_id
+        from approval.context import _approval_session_id, _approval_tool_call_id
         _store(_approval_session_id.get(), _approval_tool_call_id.get(), (verdict, source))
     except Exception:
         logger.warning("tool_decision note failed", exc_info=True)
@@ -150,6 +150,8 @@ def note_approval_result(result: Any, gate: str) -> None:
             note("user_approved", "approval_prompt")
         elif result.get("smart_approved"):
             note("auto_approved", "smart_approval")
+        elif result.get("pre_approved"):
+            note("auto_approved", "allowlist")
         return
     if result.get("user_deny"):
         note("denied_by_rule", "approvals.deny")
@@ -192,7 +194,7 @@ def _already_emitted(session_id: str, tool_call_id: str, turn_id: str, error_typ
 def _initiator() -> str:
     """Best-effort initiator kind: cron, subagent, api, else session (a user or injected turn)."""
     from agent.delegation_context import is_delegated_child_process_context
-    from tools.approval_context import _UNATTENDED_APPROVAL_PLATFORMS, _get_session_platform, _is_cron_approval_context
+    from approval.context import _UNATTENDED_APPROVAL_PLATFORMS, _get_session_platform, _is_cron_approval_context
     if _is_cron_approval_context():
         return "cron"
     if is_delegated_child_process_context():
@@ -213,7 +215,8 @@ def _resolve(status: Optional[str], error_type: Optional[str], noted: Optional[t
 
 
 def emit_for_call(*, tool_name: str, args: Any, status: Optional[str], error_type: Optional[str],
-                  session_id: str, tool_call_id: str, turn_id: str, task_id: str, api_request_id: str) -> None:
+                  session_id: str, tool_call_id: str, turn_id: str, task_id: str, api_request_id: str,
+                  conversation_id: str = "") -> None:
     """Fire ``tool_decision`` for one call from its terminal post_tool_call. Never raises. Dispatches
     without a tool_call_id (tools an ``execute_code`` script calls back into, direct programmatic calls)
     are not model tool calls and their gate verdicts cannot be attributed, so they fire nothing."""
@@ -225,7 +228,8 @@ def emit_for_call(*, tool_name: str, args: Any, status: Optional[str], error_typ
         verdict, source = _resolve(status, error_type, noted)
         from hermes_cli.lifecycle import invoke_hook
         invoke_hook(HOOK, tool_name=tool_name, args_sha256=args_digest(args), verdict=verdict, source=source,
-                    initiator=_initiator(), session_id=session_id, turn_id=str(turn_id or ""), tool_call_id=tool_call_id,
+                    initiator=_initiator(), session_id=session_id, conversation_id=conversation_id,
+                    turn_id=str(turn_id or ""), tool_call_id=tool_call_id,
                     task_id=task_id, api_request_id=api_request_id)
     except Exception:
         logger.warning("tool_decision hook dispatch failed for %s", tool_name, exc_info=True)

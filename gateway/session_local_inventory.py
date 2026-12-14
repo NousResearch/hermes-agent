@@ -12,8 +12,17 @@ process. Every builder does I/O (skills tree walk, tool ``check_fn`` probes, git
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
+import copy
+import dataclasses
 import logging
+import os
+import sys
+import time
+from pathlib import Path
+
+from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +42,7 @@ def _start_update_prefetch():
 
 def _grouped(tools):
     """``{toolset: [tool names]}`` exactly as main's ``_session_info`` grouped ``agent.tools``."""
-    from model_tools import get_toolset_for_tool
+    from tools.schemas import get_toolset_for_tool
     grouped: dict[str, list[str]] = {}
     for tool in tools or []:
         name = tool["function"]["name"]
@@ -44,14 +53,14 @@ def _grouped(tools):
 def _policy_tools(policy, config):
     """The tool list the session's next agent build loads (``agent/agent_init.py`` tool snapshot):
     the policy's toolsets minus the configured, platform-gated and one-shot disabled ones."""
-    import model_tools
+    from tools import schemas as tool_schemas
     from agent.skill_utils import parse_config_string_list
-    from toolsets import session_disabled_toolsets, session_platform_tool_drops
+    from tools.toolsets import session_disabled_toolsets, session_platform_tool_drops
     enabled = list(policy.current_toolsets(config))
     disabled = session_disabled_toolsets(
         parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets")) or None, policy.platform,
         oneshot=policy.source == "oneshot")
-    tools = model_tools.get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=True)
+    tools = tool_schemas.get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=True)
     drops = set(session_platform_tool_drops(policy.platform))
     return enabled, [tool for tool in tools or [] if tool["function"]["name"] not in drops]
 
@@ -79,9 +88,9 @@ def _cli_startup_notices(enabled):
     with contextlib.suppress(Exception):
         from hermes_cli.tool_availability_notices import (
             current_terminal_backend, filter_to_enabled_toolsets, tool_availability_warning_lines)
-        from model_tools import check_tool_availability
+        from tools.schemas import check_tool_availability
         from tools.terminal_tool import terminal_backend_unavailable_reason
-        from toolsets import resolve_toolset
+        from tools.toolsets import resolve_toolset
         _, unavailable = check_tool_availability()
         unavailable = filter_to_enabled_toolsets(unavailable, enabled or [], resolve_toolset)
         notices["tool_availability_warnings"] = tool_availability_warning_lines(
@@ -131,14 +140,124 @@ def _session_provider(view, config=None):
                                      getattr(view, "base_url", None), getattr(view, "model", None), config=config)
 
 
+_INVENTORY_CACHE_MAX = 32
+_FRESH_INVENTORY_TTL_S = 30.0  # matches tools.registry._CHECK_FN_TTL_SECONDS for fresh opens / info polls
+_RECONNECT_INVENTORY_TTL_S = 300.0  # bounded reuse window for live same-epoch WS reconnects (#165070)
+
+
+def _policy_inventory_key(policy):
+    if policy is None:
+        return None
+    if dataclasses.is_dataclass(policy) and not isinstance(policy, type):
+        return (
+            policy.source, policy.platform, policy.cwd, policy.model, policy.toolsets,
+            policy.config_json, policy.request_json, policy.safe_mode, policy.ignore_user_config,
+            policy.coding_posture, policy.editor_mcp_json,
+        )
+    return (
+        id(policy), getattr(policy, 'source', None), getattr(policy, 'platform', None),
+        getattr(policy, 'cwd', None), getattr(policy, 'model', None),
+        tuple(getattr(policy, 'toolsets', None) or ()),
+    )
+
+
+def _agent_inventory_key(agent):
+    if agent is None:
+        return None
+    tools = getattr(agent, 'tools', None)
+    tool_names = tuple(
+        t['function']['name'] for t in tools
+        if isinstance(t, dict) and isinstance(t.get('function'), dict) and 'name' in t['function']
+    ) if isinstance(tools, (list, tuple)) else None
+    compressor = getattr(agent, 'context_compressor', None)
+    enabled = getattr(agent, 'enabled_toolsets', None)
+    return (
+        id(agent), tool_names, getattr(agent, '_cached_system_prompt', '') or '',
+        getattr(agent, 'provider', None), getattr(agent, 'requested_provider', None),
+        getattr(agent, 'base_url', None), getattr(agent, 'model', None),
+        getattr(compressor, 'context_length', None) if compressor is not None else None,
+        tuple(sorted(str(x) for x in enabled)) if isinstance(enabled, (list, tuple, set, frozenset)) else None,
+    )
+
+
+def _config_file_fingerprint(profile_id):
+    if not profile_id:
+        return None
+    try:
+        from hermes_cli.config_backend import config_cache_version
+        return config_cache_version(Path(str(profile_id)) / 'config.yaml')
+    except (FileNotFoundError, OSError, ImportError):
+        return None
+
+
+_EMPTY_MCP_RUNTIME_SIG = (frozenset(), frozenset(), frozenset(), frozenset())
+
+
+def _mcp_runtime_signature():
+    """Cheap in-memory signature of MCP server runtime state (never imports or probes MCP)."""
+    manager = sys.modules.get('tools.mcp.manager')
+    store = getattr(manager, '_store', None) if manager is not None else None
+    if store is None:
+        return _EMPTY_MCP_RUNTIME_SIG
+    with store.lock:
+        servers = frozenset(
+            (
+                key, server.session is not None,
+                str(server._park_reason) if getattr(server, '_park_reason', None) is not None else None,
+                getattr(server, '_auth_park', None) is not None,
+                len(getattr(server, '_registered_tool_names', ())),
+            )
+            for key, server in store.servers.items()
+        )
+        return (
+            servers,
+            frozenset(store.connecting),
+            frozenset((k, str(v)) for k, v in store.connect_errors.items()),
+            frozenset((k, len(v)) for k, v in store.lazy_tool_names.items() if k in store.lazy_configs),
+        )
+
+
+def _inventory_cache_key(authority, policy, agent, cwd):
+    from tools.registry import check_fn_cache_epoch, registry
+    return (
+        str(cwd or ''),
+        _policy_inventory_key(policy),
+        _agent_inventory_key(agent),
+        registry._generation,
+        check_fn_cache_epoch(),
+        _config_file_fingerprint(getattr(authority, 'profile_id', None)),
+        (os.environ.get('HERMES_KANBAN_TASK') or '') != '',
+        _mcp_runtime_signature(),
+    )
+
+
+def _consume_unobserved(done: asyncio.Task) -> None:
+    if not done.cancelled():
+        done.exception()
+
+
+def volatile_inventory(cwd) -> dict:
+    """The banner fields that move without any config/tool/agent change (git branch, project,
+    update notice): built fresh on every snapshot, cached inventory or not. Update fields degrade
+    to main's empty values on their own; two assignments, as on main, so a failing command lookup
+    still reports ``update_behind``."""
+    from tui_gateway import git_probe
+    fields: dict = {"branch": git_probe.branch(cwd) if cwd else "", "project": _project(cwd)}
+    with contextlib.suppress(Exception):
+        from hermes_cli.banner import get_update_result
+        from hermes_cli.config import recommended_update_command
+        _start_update_prefetch()
+        fields["update_behind"] = get_update_result(timeout=0.5)
+        fields["update_command"] = recommended_update_command()
+    return fields
+
+
 def session_inventory(authority, policy, agent, cwd):
     """Main's banner/status fields for one session. Each section degrades to main's empty value on
     its own, so one failing builder never blanks the others (main wrapped each in ``suppress``)."""
     from gateway.session_authorities import owner_scope
-    from tui_gateway import git_probe
     info: dict = {"tools": {}, "skills": {}, "mcp_servers": [], "version": "", "release_date": "",
-                  "update_behind": None, "update_command": "",
-                  "branch": git_probe.branch(cwd) if cwd else "", "project": _project(cwd)}
+                  "update_behind": None, "update_command": "", "branch": "", "project": None}
     with owner_scope(authority):
         config = policy.config(authority, secrets=False) if policy is not None else {}
         if agent is not None:
@@ -173,35 +292,105 @@ def session_inventory(authority, policy, agent, cwd):
                 from hermes_cli.banner import get_available_skills
                 info["skills"] = get_available_skills()
         with contextlib.suppress(Exception):
-            from tools.mcp_tool_discovery import get_mcp_status
+            from tools.mcp.manager import get_mcp_status
             info["mcp_servers"] = get_mcp_status()
     with contextlib.suppress(Exception):
         from hermes_cli import __release_date__
         from hermes_cli.version_info import get_version_info
         info.update(version=get_version_info().base_version, release_date=__release_date__)
-    with contextlib.suppress(Exception):
-        from hermes_cli.banner import get_update_result
-        from hermes_cli.config import recommended_update_command
-        _start_update_prefetch()
-        # Two assignments, as on main: a failing command lookup still reports update_behind.
-        info["update_behind"] = get_update_result(timeout=0.5)
-        info["update_command"] = recommended_update_command()
+    info.update(volatile_inventory(cwd))
     return info
 
 
-async def snapshot_info(authority, ref):
-    """``local_session_info`` plus main's inventory, the builders run off the owner loop."""
+async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s: float = _FRESH_INVENTORY_TTL_S,
+                                    serve_stale: bool = False) -> tuple[dict, bool]:
+    """Reuse banner/toolset inventory within *max_age_s* and coalesce concurrent builds (#165070).
+    *serve_stale*: an expired entry for the same key answers at once while the rebuild refreshes the
+    cache in the background (#166279).
+
+    Returns ``(inventory, from_cache)`` so callers can overlay cheap volatile fields on cache hits.
+    """
+    cache = getattr(authority, '_inventory_cache', None)
+    if cache is None:
+        cache = authority._inventory_cache = collections.OrderedDict()
+    inflight = getattr(authority, '_inventory_inflight', None)
+    if inflight is None:
+        inflight = authority._inventory_inflight = {}
+    key = _inventory_cache_key(authority, policy, agent, cwd)
+    now = time.monotonic()
+    entry = cache.get(key)
+    if entry is not None:
+        cached_at, cached_val = entry
+        if now - cached_at < max_age_s:
+            cache.move_to_end(key)
+            return copy.deepcopy(cached_val), True
+    loop = asyncio.get_running_loop()
+    task = inflight.get(key)
+    if task is not None and (task.get_loop() is not loop or task.done()):
+        inflight.pop(key, None)
+        task = None
+    if task is None:
+        schemas_loaded_before = 'tools.schemas' in sys.modules
+
+        async def _build():
+            try:
+                result = await asyncio.to_thread(session_inventory, authority, policy, agent, cwd)
+                post_key = _inventory_cache_key(authority, policy, agent, cwd)
+                if post_key == key or not schemas_loaded_before:
+                    cache[post_key] = (time.monotonic(), copy.deepcopy(result))
+                    cache.move_to_end(post_key)
+                    while len(cache) > _INVENTORY_CACHE_MAX:
+                        cache.popitem(last=False)
+                return result
+            finally:
+                if inflight.get(key) is task:
+                    inflight.pop(key, None)
+
+        task = loop.create_task(_build())
+        task.add_done_callback(_consume_unobserved)
+        inflight[key] = task
+    if entry is not None and serve_stale:
+        return copy.deepcopy(entry[1]), True
+    return copy.deepcopy(await asyncio.shield(task)), False
+
+
+async def snapshot_info(authority, ref, *, live_reconnect: bool = False, resume: bool = False):
+    """``local_session_info`` plus main's inventory, every read off the owner loop. The inventory is
+    cached and single-flight (:func:`_cached_session_inventory`); a cache hit still overlays fresh
+    :func:`volatile_inventory`. *live_reconnect*: a live same-epoch WS reconnect, which reuses the
+    inventory for the longer reconnect window (#165070). *resume*: never wait on a rebuild when an
+    expired inventory for the same key exists (#166279).
+
+    A delete or prune can retire *ref* between the caller's ``authorize`` and the off-loop read; that
+    answers ``not_found`` (a ``KeyError`` here would escape the RPC)."""
     from gateway.session_local import local_session_info
     from gateway.session_policy import policy_for_source
-    info = local_session_info(authority, ref)
-    policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
+    from gateway.session_usage import snapshot_usage
+    live = authority.sessions.get(ref.session_id)
+    if live is None:
+        raise AuthorityRefusal('not_found')
+    policy = policy_for_source(authority.runner, live.source)
     agent = authority.agent(ref)
-    inventory = await asyncio.to_thread(session_inventory, authority, policy, agent, info.get("cwd"))
+
+    def _read_local_and_usage():
+        try:
+            return local_session_info(authority, ref), snapshot_usage(authority, ref, agent)
+        except KeyError:
+            if ref.session_id not in authority.sessions:
+                raise AuthorityRefusal('not_found') from None
+            raise
+
+    info, usage = await asyncio.to_thread(_read_local_and_usage)
+    cwd = info.get("cwd")
+    max_age_s = _RECONNECT_INVENTORY_TTL_S if live_reconnect else _FRESH_INVENTORY_TTL_S
+    inventory, from_cache = await _cached_session_inventory(authority, policy, agent, cwd, max_age_s=max_age_s,
+                                                              serve_stale=resume)
+    if from_cache:
+        inventory.update(await asyncio.to_thread(volatile_inventory, cwd))
     if info.get('tool_count') is None:
         # A lazy session: the tools its first turn loads (the banner's own count).
         info['tool_count'] = sum(len(names) for names in (inventory.get('tools') or {}).values())
-    from gateway.session_usage import snapshot_usage
-    if (usage := await asyncio.to_thread(snapshot_usage, authority, ref, agent)) is not None:
+    if usage is not None:
         info['usage'] = usage
     return {**inventory, **info}
 

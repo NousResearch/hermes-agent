@@ -5,7 +5,28 @@ import { closeFocusedSessionTab, closeFocusedToolTab } from '@/components/pane-s
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { requestFreshSession } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
-import { closeSessionTile, nextSessionTileForWorkspace } from '@/store/session-states'
+import { type SessionOwnerRoute, sessionOwnerRouteFromScope } from '@/store/session-request-router'
+import {
+  $sessionTiles,
+  closeSessionTile,
+  nextSessionTileForWorkspace,
+  runtimeSessionOwner
+} from '@/store/session-states'
+
+export type LoadPromotedSession = (storedSessionId: string, ownerRoute?: SessionOwnerRoute) => void
+
+function promotedTileOwnerRoute(storedSessionId: string): SessionOwnerRoute | undefined {
+  const tile = $sessionTiles.get().find(item => item.storedSessionId === storedSessionId)
+
+  if (!tile) {
+    return undefined
+  }
+
+  return (
+    tile.ownerRoute ??
+    sessionOwnerRouteFromScope(tile.runtimeId ? runtimeSessionOwner(tile.runtimeId) : undefined)
+  )
+}
 
 /**
  * Close the MAIN tab. The workspace pane itself can't leave the tree, so
@@ -27,15 +48,21 @@ import { closeSessionTile, nextSessionTileForWorkspace } from '@/store/session-s
  * `loadSessionIntoWorkspace` carries the app's route-based "load this session
  * into main"; omitting it disables the promotion half.
  */
-export function closeWorkspaceTab(loadSessionIntoWorkspace?: (storedSessionId: string) => void): boolean {
+export function closeWorkspaceTab(loadSessionIntoWorkspace?: LoadPromotedSession): boolean {
   // Order matters — close the tile FIRST so the selection homes to the
   // workspace instead of re-fronting the tile.
   if (loadSessionIntoWorkspace) {
     const next = nextSessionTileForWorkspace()
 
     if (next) {
+      const ownerRoute = promotedTileOwnerRoute(next)
       closeSessionTile(next)
-      loadSessionIntoWorkspace(next)
+
+      if (ownerRoute) {
+        loadSessionIntoWorkspace(next, ownerRoute)
+      } else {
+        loadSessionIntoWorkspace(next)
+      }
 
       return true
     }
@@ -66,7 +93,7 @@ export function closeWorkspaceTab(loadSessionIntoWorkspace?: (storedSessionId: s
  * Steps 2-4 follow the same focused zone ⌘1…⌘9 indexes, so a second chat zone
  * with its own tab strip closes ITS tab instead of main's.
  */
-export function closeActiveTab(loadSessionIntoWorkspace?: (storedSessionId: string) => void): boolean {
+export function closeActiveTab(loadSessionIntoWorkspace?: LoadPromotedSession): boolean {
   // A remote bot screen borrows the terminal's keyboard ownership marker so bare keys reach it; ⌘W
   // there belongs to the remote desktop, never to a local terminal tab or the session tab behind it.
   if (isFocusWithin('[data-remote-screen]')) {

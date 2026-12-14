@@ -9,6 +9,7 @@ import threading
 from typing import Any, NamedTuple, Optional
 
 from agent.interrupt_compat import request_hard_interrupt
+from agent.runtimes import Fate, interrupt as interrupt_runtime_turn, send as send_into_turn
 from tools.context import request_yield as _request_yield
 from tools.context import set_interrupt as _set_interrupt
 
@@ -174,14 +175,6 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
         _set_steer_parts(agent, _steer_parts(agent) + parts)
 
 
-def _ic_codex_method(agent, name: str):
-    """Codex app-server owns its model/tool loop; return its ``name`` hook or None."""
-    if getattr(agent, "api_mode", None) != "codex_app_server":
-        return None
-    method = getattr(getattr(agent, "_codex_session", None), name, None)
-    return method if callable(method) else None
-
-
 def _ic_abort_active_request(agent, reason: str, failure_log: str) -> None:
     """Shut the registered in-flight request's sockets (cron turns register their client here)."""
     abort = getattr(agent, "_active_request_abort", None)
@@ -236,10 +229,89 @@ def _drop_pending_steers(agent) -> None:
         _set_steer_parts(agent, [])
 
 
+def _sent_into_turn(agent, text: str, **kw) -> bool:
+    """``agent.runtimes.send``, answered as ``steer()`` / ``redirect()`` answer: whether the turn's runtime took it."""
+    if send_into_turn(agent, text, **kw) is Fate.MISSED:
+        return False
+    # The turn no longer ran on its own (first-task-done detection reads this off the result).
+    agent._turn_user_intervened = True
+    return True
+
+
+def queue_steer(agent, text: str, *, ticket=None, voice: Optional[str] = None) -> bool:
+    """The Hermes loop's steer buffer: user text delivered as its own user row after the current tool batch
+    finishes (no interrupt); multiple calls concatenate with newlines. Returns False for empty text."""
+    if not text or not text.strip():
+        return False
+    cleaned = text.strip()
+    with _ic_lock(agent, "_pending_steer_lock"):
+        _set_steer_parts(agent, _steer_parts(agent) + [SteerPart(ticket, cleaned, voice)])
+    # The turn no longer ran on its own (first-task-done detection reads this off the result).
+    agent._turn_user_intervened = True
+    return True
+
+
+def redirect_model_request(agent, text: str, *, voice: Optional[str] = None) -> bool:
+    """The Hermes loop's redirect: during a model request only that request is cancelled (completed
+    messages kept, partial reasoning becomes assistant context, the correction is appended as a real user
+    message, the loop retries); during tool execution it degrades to ``queue_steer()``. False when no live
+    turn / empty text."""
+    if not text or not text.strip():
+        return False
+    cleaned = text.strip()
+
+    # Never kill a tool to deliver guidance; the steer drain puts it on the final tool result.
+    # A foreground terminal command would park that delivery until it exits (a 5-minute
+    # `sleep` poller, a build), so ask the tool workers to YIELD: terminal hands the live
+    # process to the background registry and returns; tools that don't yield are unaffected.
+    if getattr(agent, "_executing_tools", False):
+        accepted = queue_steer(agent, cleaned, voice=voice)
+        if accepted:
+            tracker = getattr(agent, "_tool_worker_threads", None)
+            tracker_lock = getattr(agent, "_tool_worker_threads_lock", None)
+            if tracker is not None and tracker_lock is not None:
+                with tracker_lock:
+                    worker_tids = list(tracker)
+                for tid in worker_tids:
+                    _request_yield(tid)
+        return accepted
+
+    _model_active = getattr(agent, "_model_request_active", None)
+    with _ic_lock(agent, "_pending_redirect_lock"):
+        if _model_active is None or not _model_active.is_set():
+            return False  # response completed before we got the lock: surface queues a new turn
+        existing = _ic_slot(agent, "_pending_redirect_lock", "_pending_redirect")
+        if agent._interrupt_requested and not existing:
+            return False
+        agent._pending_redirect = (
+            f"{existing}\n\n[Additional user correction]\n{cleaned}" if existing else cleaned
+        )
+        # How each joined correction was given (voice_turn_route.spoken_mode reads them at apply).
+        earlier = (vars(agent).get("_pending_redirect_voices") or []) if existing else []
+        agent._pending_redirect_voices = [*earlier, voice]
+        agent._interrupt_requested = True
+        agent._interrupt_message = None
+        agent._turn_user_intervened = True
+
+    # Interrupt only the model request — no fan-out to tool workers / child agents as interrupt() does.
+    _execution_thread_id = getattr(agent, "_execution_thread_id", None)
+    if _execution_thread_id is not None:
+        _set_interrupt(True, _execution_thread_id)
+        agent._interrupt_thread_signal_pending = False
+    else:
+        agent._interrupt_thread_signal_pending = True
+    _ic_abort_active_request(agent, "redirect_abort", "Failed to abort request for redirect")
+    return True
+
+
 class InterruptControlMixin:
     """interrupt()/hard_interrupt()/clear_interrupt()/steer()/redirect() (see module docstring)."""
 
     _tool_interrupt_reason: Optional[str]  # cleared by _reset_interrupt_flags; declared for the type checker
+    # Published by interrupt() and the module's steer/redirect functions; set in agent init, declared for the checker.
+    _interrupt_requested: bool
+    _interrupt_message: Optional[str]
+    _turn_user_intervened: bool
 
     def interrupt(
         self, message: Optional[str] = None, *, hard_cancel: bool = False,
@@ -315,13 +387,8 @@ class InterruptControlMixin:
             )
             self._pending_redirect = None
 
-        # Codex watches a private interrupt event rather than Hermes' per-thread flag.
-        _request_interrupt = _ic_codex_method(self, "request_interrupt")
-        if _request_interrupt is not None:
-            try:
-                _request_interrupt()
-            except Exception:
-                logger.debug("Failed to interrupt Codex app-server turn", exc_info=True)
+        # A runtime that owns its loop (Codex app-server) watches its own stop signal, not these flags.
+        interrupt_runtime_turn(self)
 
         # Cron turns request on the conversation thread (no nested interrupt-worker deadlock); their client
         # is registered here so this cross-thread interrupt can still shut the sockets.
@@ -394,84 +461,26 @@ class InterruptControlMixin:
         return TurnEndSettlement(leftover, user_stop)
 
     def steer(self, text: str, *, ticket=None, voice: Optional[str] = None) -> bool:
-        """Queue user text for delivery as its own user row after the current tool batch finishes (no
-        interrupt); multiple calls concatenate with newlines. Returns False for empty text. ``ticket``
-        names the submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry.
-        ``voice``: the surface heard it said aloud, in that mode (voice_turn_route.VOICE_ASIDE_MODES)."""
+        """Send user guidance into the running turn without stopping it, through the turn's runtime
+        (``agent.runtimes.send``). False for empty text or when nothing took it. ``ticket`` names the
+        submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry. ``voice``: the
+        surface heard it said aloud, in that mode (voice_turn_route.VOICE_ASIDE_MODES)."""
         if not text or not text.strip():
             return False
-        cleaned = text.strip()
-        with _ic_lock(self, "_pending_steer_lock"):
-            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice)])
-        # The turn no longer ran on its own (first-task-done detection reads this off the result).
-        self._turn_user_intervened = True
-        return True
+        return _sent_into_turn(self, text.strip(), ticket=ticket, voice=voice)
 
     def redirect(self, text: str, *, voice: Optional[str] = None) -> bool:
-        """Redirect the active turn without converting it into a new task: during a model request only that
-        request is cancelled (completed messages kept, partial reasoning becomes assistant context, the
-        correction is appended as a real user message, the loop retries); during tool execution it degrades
-        to ``steer()``; Codex app-server uses native ``turn/steer``. False when no live turn / empty text."""
+        """Redirect the active turn without converting it into a new task, through the turn's runtime
+        (``agent.runtimes.send``): on Hermes see ``redirect_model_request``; Codex app-server uses native
+        ``turn/steer``. False when no live turn / empty text."""
         if not text or not text.strip():
             return False
-        cleaned = text.strip()
+        return _sent_into_turn(self, text.strip(), redirect=True, voice=voice)
 
-        _native_steer = _ic_codex_method(self, "request_steer")
-        if _native_steer is not None:
-            with _ic_lock(self, "_pending_redirect_lock"):
-                if self._interrupt_requested:
-                    return False
-            try:
-                accepted = bool(_native_steer(cleaned))
-                if accepted:
-                    self._turn_user_intervened = True
-                return accepted
-            except Exception:
-                logger.debug("Codex app-server turn/steer failed", exc_info=True)
-                return False
-
-        # Never kill a tool to deliver guidance; the steer drain puts it on the final tool result.
-        # A foreground terminal command would park that delivery until it exits (a 5-minute
-        # `sleep` poller, a build), so ask the tool workers to YIELD: terminal hands the live
-        # process to the background registry and returns; tools that don't yield are unaffected.
-        if getattr(self, "_executing_tools", False):
-            accepted = self.steer(cleaned, voice=voice)
-            if accepted:
-                tracker = getattr(self, "_tool_worker_threads", None)
-                tracker_lock = getattr(self, "_tool_worker_threads_lock", None)
-                if tracker is not None and tracker_lock is not None:
-                    with tracker_lock:
-                        worker_tids = list(tracker)
-                    for tid in worker_tids:
-                        _request_yield(tid)
-            return accepted
-
-        _model_active = getattr(self, "_model_request_active", None)
+    def stop_requested(self) -> bool:
+        """The turn is being stopped (read under the lock ``interrupt()`` publishes with), so it takes no redirect."""
         with _ic_lock(self, "_pending_redirect_lock"):
-            if _model_active is None or not _model_active.is_set():
-                return False  # response completed before we got the lock: surface queues a new turn
-            existing = _ic_slot(self, "_pending_redirect_lock", "_pending_redirect")
-            if self._interrupt_requested and not existing:
-                return False
-            self._pending_redirect = (
-                f"{existing}\n\n[Additional user correction]\n{cleaned}" if existing else cleaned
-            )
-            # How each joined correction was given (voice_turn_route.spoken_mode reads them at apply).
-            earlier = (vars(self).get("_pending_redirect_voices") or []) if existing else []
-            self._pending_redirect_voices = [*earlier, voice]
-            self._interrupt_requested = True
-            self._interrupt_message = None
-            self._turn_user_intervened = True
-
-        # Interrupt only the model request — no fan-out to tool workers / child agents as interrupt() does.
-        _execution_thread_id = getattr(self, "_execution_thread_id", None)
-        if _execution_thread_id is not None:
-            _set_interrupt(True, _execution_thread_id)
-            self._interrupt_thread_signal_pending = False
-        else:
-            self._interrupt_thread_signal_pending = True
-        _ic_abort_active_request(self, "redirect_abort", "Failed to abort request for redirect")
-        return True
+            return bool(self._interrupt_requested)
 
     def _has_pending_redirect(self) -> bool:
         """Return whether an active-turn redirect is waiting to be applied."""

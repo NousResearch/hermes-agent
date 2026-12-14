@@ -596,7 +596,7 @@ async def test_codex_runtime_grant_runs_model_runtime_but_not_a_model_switch():
     runner = _gated(["codex-runtime"])
     runner._handle_codex_runtime_command = AsyncMock(return_value="runtime-ran")
     src = _make_source(user_id="999")
-    assert await runner._handle_message(_make_event("/model --runtime auto", src)) == "runtime-ran"
+    assert await runner._handle_message(_make_event("/model --runtime auto --global", src)) == "runtime-ran"
     assert "⛔" in await runner._handle_message(_make_event("/model gpt-5", src))
     runner._handle_codex_runtime_command.assert_awaited_once()
 
@@ -610,7 +610,7 @@ async def test_egress_grant_answers_status_with_the_egress_proxy_status_only(mon
     assert await runner._handle_message(_make_event("/status", src)) == "EGRESS-STATUS"
     # An admitted command, not an answer from the gate: the command hooks still see it.
     assert any(call.args[0] == "command:status" for call in runner.hooks.emit_collect.await_args_list)
-    assert "⛔" in await runner._handle_message(_make_event("/model --runtime auto", src))
+    assert "⛔" in await runner._handle_message(_make_event("/model --runtime auto --global", src))
 
 
 @pytest.mark.asyncio
@@ -638,7 +638,7 @@ async def test_help_shows_a_parent_grant_without_the_forms_folded_into_it():
     runner = _gated(["goal", "model"])
     help_text = await runner._handle_message(_make_event("/help", _make_source(user_id="999")))
     assert "`/goal [" in help_text and "`/model [" in help_text
-    for folded in ("/goal add", "add <criterion>", "subgoals", "--runtime"):
+    for folded in ("/goal add", "add <criterion>", "subgoals", "--runtime [auto|codex_app_server] --global"):
         assert folded not in help_text, folded
 
 

@@ -1,6 +1,6 @@
 """The folded command forms behave like the commands they fold in, on every surface that ran them.
 
-``/statusbar battery|indicator`` = /battery, /indicator; ``/model --runtime`` = /codex-runtime;
+``/statusbar battery|indicator`` = /battery, /indicator; ``/model --runtime ... --global`` = /codex-runtime;
 ``/pet hatch`` = /hatch; ``/goal add|remove|subgoals`` = /subgoal; ``/status`` carries /egress;
 ``/help <page>`` = /commands <page>.
 """
@@ -97,9 +97,11 @@ def test_model_runtime_flag_is_codex_runtime_on_cli_and_gateway(value, monkeypat
         lines.clear()
         run(command)
         return list(lines), load_config().get("model")
-    # The oracle is the handler /codex-runtime ran before it retired into /model --runtime.
+    # The oracle is the handler /codex-runtime ran before it retired into /model --runtime ... --global (a profile
+    # write is explicit; without --global the word picks this session's runtime).
+    toggle = f"--runtime {value} --global" if value else "--runtime"
     old = typed(cli._handle_codex_runtime, f"/codex-runtime {value}".strip())
-    new = typed(cli.process_command, f"/model --runtime {value}".strip())
+    new = typed(cli.process_command, f"/model {toggle}")
     assert new == old and new[0] and cli.model == "some-model"
 
     from gateway.run import GatewayRunner
@@ -110,7 +112,7 @@ def test_model_runtime_flag_is_codex_runtime_on_cli_and_gateway(value, monkeypat
     def reply(handler, args):
         _reset_runtime()
         return asyncio.run(handler(SimpleNamespace(get_command_args=lambda: args, source=None))), load_config()["model"]
-    via_flag = reply(runner._handle_model_command, f"--runtime {value}".strip())
+    via_flag = reply(runner._handle_model_command, toggle)
     assert via_flag == reply(runner._handle_codex_runtime_command, value)
 
 
@@ -168,8 +170,8 @@ async def test_folded_forms_keep_the_folded_commands_slash_access():
     runner._primary_profile_name, runner._profile_configs = "primary", {}
     source = SessionSource(platform=Platform.DISCORD, chat_id="c", user_id="u", user_name="u", chat_type="dm")
     _reset_runtime()
-    denied = await runner._handle_model_command(MessageEvent(text="/model --runtime codex_app_server", source=source))
-    assert "/model --runtime is admin-only" in denied and load_config()["model"]["openai_runtime"] == "auto"
+    denied = await runner._handle_model_command(MessageEvent(text="/model --runtime codex_app_server --global", source=source))
+    assert "/model --runtime … --global is admin-only" in denied and load_config()["model"]["openai_runtime"] == "auto"
     assert "/goal add|remove|subgoals is admin-only" in await runner._handle_goal_command(MessageEvent(text="/goal add tests pass", source=source))
     assert runner._status_egress_lines(source) == []
 

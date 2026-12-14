@@ -81,7 +81,7 @@ async def test_model_switch_keeps_config_backed_custom_endpoint(home, monkeypatc
         "777": ChannelOverride(model="pinned/lane-model", provider="custom")}
     seen = {}
 
-    async def _capture(ctx, raw_input, explicit_provider, source):
+    async def _capture(ctx, raw_input, explicit_provider, source, runtime=""):
         seen.update(provider=ctx.current_provider, base_url=ctx.current_base_url, model=ctx.current_model)
         return None, "stop"
     monkeypatch.setattr(runner, "_perform_model_switch", _capture)

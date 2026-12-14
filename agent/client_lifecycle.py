@@ -11,6 +11,7 @@ from contextlib import suppress
 from typing import Any, Optional
 
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
+from agent.runtimes import interrupt_all
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.timeouts import get_provider_request_timeout
@@ -341,13 +342,9 @@ class ClientLifecycleMixin:
                     abort(cached, reason=reason)
             except Exception:
                 logger.debug("Abandoned-worker drain: %s client abort failed", label, exc_info=True)
-        # Codex app-server session watches a private interrupt event.
-        try:
-            request_interrupt = getattr(getattr(self, "_codex_session", None), "request_interrupt", None)
-            if callable(request_interrupt):
-                request_interrupt()
-        except Exception:
-            logger.debug("Abandoned-worker drain: codex interrupt failed", exc_info=True)
+        # A runtime with its own session (Codex app-server) watches its own stop signal, whichever runtime the
+        # route names now.
+        interrupt_all(self)
         # Inline (cron-style) request abort hook, when registered.
         try:
             abort_active = getattr(self, "_active_request_abort", None)

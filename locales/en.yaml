@@ -55,6 +55,7 @@ gateway:
     error_prefix: "Error: {error}"
     switched: "Model switched to `{model}`"
     provider_label: "Provider: {provider}"
+    runtime_label: "Runtime: {runtime} (this session)"
     context_label: "Context: {tokens} tokens"
     max_output_label: "Max output: {tokens} tokens"
     cost_label: "Cost: {cost}"

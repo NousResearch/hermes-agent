@@ -52,6 +52,7 @@ gateway:
     error_prefix: "Hata: {error}"
     switched: "Model `{model}` olarak değiştirildi"
     provider_label: "Sağlayıcı: {provider}"
+    runtime_label: "Çalışma zamanı: {runtime} (bu oturum)"
     context_label: "Bağlam: {tokens} token"
     max_output_label: "Maks. çıktı: {tokens} token"
     cost_label: "Maliyet: {cost}"

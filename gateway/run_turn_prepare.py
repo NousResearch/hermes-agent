@@ -177,15 +177,18 @@ def _session_override_uses_managed_oauth(override: Optional[dict]) -> bool:
     return base_url in managed_hosts
 
 
-def resolve_override_runtime_kwargs(provider: str, model: Optional[str], base_url: Optional[str]) -> dict:
+def resolve_override_runtime_kwargs(provider: str, model: Optional[str], base_url: Optional[str],
+                                    runtime_choice: Optional[str] = None) -> dict:
     """Credentials for a saved /model override: the provider's ordinary route (its api_mode and key
     order) when it serves the saved endpoint; a bare ``custom`` override at another endpoint (a model
-    alias) is resolved for that endpoint, never handed the profile route's key (#161848)."""
+    alias) is resolved for that endpoint, never handed the profile route's key (#161848).
+    ``runtime_choice``: the session's explicit ``/model --runtime`` (None: the profile decides)."""
     from gateway.run import _resolve_runtime_agent_kwargs_for_provider as resolve
     from hermes_cli.runtime_provider_custom import _route_key
+    choice = {"runtime_choice": runtime_choice} if runtime_choice else {}
     pinnable = str(provider).strip().lower() == "custom" and bool(_route_key(base_url))
     try:
-        runtime = resolve(provider, target_model=model or None)
+        runtime = resolve(provider, target_model=model or None, **choice)
     except RuntimeError:
         if not pinnable:
             raise
@@ -202,11 +205,12 @@ def resolve_override_runtime_kwargs(provider: str, model: Optional[str], base_ur
         return runtime
     if _route_key(base_url) == _route_key(runtime.get("base_url")):
         return runtime
-    return resolve(provider, target_model=model or None, base_url=base_url)
+    return resolve(provider, target_model=model or None, base_url=base_url, **choice)
 
 
 def _resolve_session_override_runtime(override: dict, *, managed_oauth: bool) -> dict:
-    runtime = resolve_override_runtime_kwargs(override["provider"], override.get("model"), override.get("base_url"))
+    runtime = resolve_override_runtime_kwargs(override["provider"], override.get("model"), override.get("base_url"),
+                                              runtime_choice=override.get("runtime") or None)
     if managed_oauth:
         expected = {override["provider"], str(override["provider"]).strip().lower()}
         pconfig = _oauth_registry_row(override["provider"])

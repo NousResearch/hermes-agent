@@ -797,6 +797,65 @@ def _transform_codex_reply(agent, turn, turn_id: Any) -> dict[str, Any]:
             "pre_transform_response": public_pre_transform(agent, pre_transform)}
 
 
+# --- Entry points of the codex_app_server runtime (agent/runtimes/codex_app_server.py) ---------------
+
+
+def run_prepared_turn(agent, turn) -> Any:
+    """The app-server's result for a host-prepared turn (``agent.runtimes.PreparedTurn``), or a ``Handoff`` when its
+    failure activated a configured fallback and the same user turn continues on Hermes."""
+    from agent.runtimes import Handoff
+    from agent.turn_recovery import activate_codex_app_server_fallback
+    # The codex thread takes no api_content sidecar and keeps every input, so only the spoken-reply
+    # note rides it (the reply must be brief); per-turn pre_llm_call context would pile up there.
+    user_input = turn.user_message
+    if isinstance(user_input, str) and turn.spoken_reply_note:
+        user_input = f"{user_input}\n\n{turn.spoken_reply_note}"
+    result = run_codex_app_server_turn(
+        agent, user_message=user_input, original_user_message=turn.original_user_message,
+        messages=turn.messages, effective_task_id=turn.effective_task_id,
+        should_review_memory=turn.should_review_memory, turn_id=turn.turn_id,
+    )
+    if not activate_codex_app_server_fallback(agent, result):
+        return result
+    # Fallback activation rewrote provider/model/api_mode: the host retries this same user turn on Hermes,
+    # keeping codex's projected rows and its failed API call in the turn's accounting.
+    return Handoff(api_calls=int(result.get("api_calls") or 0))
+
+
+def steer_turn(agent, text: str) -> bool:
+    """``turn/steer`` into the running codex turn; False when no app-server runs one, the user already stopped
+    it, or codex refused."""
+    session = getattr(agent, "_codex_session", None)
+    if session is None or agent.stop_requested():
+        return False
+    try:
+        return bool(session.request_steer(text))
+    except Exception:
+        logger.debug("Codex app-server turn/steer failed", exc_info=True)
+        return False
+
+
+def release_thread(agent) -> None:
+    """The session's turns move to another runtime: close the app-server and drop the stored thread binding. That
+    thread would miss those turns, so the next codex turn starts a thread seeded from the transcript instead."""
+    if getattr(agent, "_codex_session", None) is not None:
+        _close_codex_session(agent)
+    if _stored_codex_thread_id(agent):
+        _store_codex_thread_id(agent, None)
+
+
+def interrupt_turn(agent) -> None:
+    """Signal the running codex turn to stop; codex watches a private interrupt event rather than Hermes'
+    per-thread flag."""
+    session = getattr(agent, "_codex_session", None)
+    if session is None:
+        return
+    try:
+        session.request_interrupt()
+    except Exception:
+        logger.debug("Failed to interrupt Codex app-server turn", exc_info=True)
+
+
 def run_codex_app_server_turn(agent, *, user_message: str, original_user_message: Any, messages: list[dict[str, Any]],
                               effective_task_id: str, should_review_memory: bool = False,
                               turn_id: Any = None) -> dict[str, Any]:
@@ -821,7 +880,8 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         _close_codex_session(agent)
         return _turn_result(
             _consume_user_interrupt(agent), messages, api_calls=0, completed=False, error=str(exc),
-            final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
+            final_response=(f"Codex app-server turn failed: {exc}. Fall back to the Hermes runtime with `/model --runtime hermes` "
+                            "(this session) or `/model --runtime auto --global` (the profile)."),
         )
     interrupt = _consume_user_interrupt(agent, turn.interrupted)
     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool

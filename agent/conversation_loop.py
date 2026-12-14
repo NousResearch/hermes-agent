@@ -13,7 +13,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field, fields
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
@@ -33,6 +33,7 @@ from agent.prompt_caching import (
 )
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
 from agent.runtime_cwd import resolve_agent_cwd
+from agent.runtimes import HERMES, Handoff, PreparedTurn, start_turn
 from agent.surface_switch import (
     identity_line_value, note_inert_pinned_tools, runtime_host_value, stage_surface_switch_note,
 )
@@ -1621,38 +1622,11 @@ def _finalize_from_state(agent: Any, s: _LoopState) -> dict[str, Any]:
     })
 
 
-def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optional[dict[str, Any]]:
-    """The turn's result when it never enters the generic loop, else None. A ``pre_llm_call``
-    veto finalizes with no inference request (the block message closes the transcript pair);
-    the opt-in codex app-server runtime runs the whole turn in its subprocess
-    (agent/transports/codex_app_server_session.py)."""
-    if block_message:
-        s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
-        return _finalize_from_state(agent, s)
-    return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
-
-
-def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
-    """The codex app-server's result for this turn, or None when its failure activated a fallback and the
-    generic loop retries the same user turn."""
-    # The codex thread takes no api_content sidecar and keeps every input, so only the spoken-reply
-    # note rides it (the reply must be brief); per-turn pre_llm_call context would pile up there.
-    user_input = s.user_message
-    if isinstance(user_input, str) and s._spoken_reply_note:
-        user_input = f"{user_input}\n\n{s._spoken_reply_note}"
-    codex_result = agent._run_codex_app_server_turn(
-        user_message=user_input, original_user_message=s.original_user_message,
-        messages=s.messages, effective_task_id=s.effective_task_id,
-        should_review_memory=s._should_review_memory, turn_id=s.turn_id,
-    )
-    from agent.turn_recovery import activate_codex_app_server_fallback
-    if not activate_codex_app_server_fallback(agent, codex_result):
-        return codex_result
-    # Fallback activation rewrote provider/model/api_mode: retry this same user turn on the generic
-    # loop below, keeping codex's projected rows and its failed API call in the turn's accounting.
-    s.api_call_count = int(codex_result.get("api_calls") or 0)
-    s.active_system_prompt = _sync_failover_system_message(agent, None, s.active_system_prompt)
-    return None
+def _blocked_turn(agent: Any, s: _LoopState, block_message: str) -> dict[str, Any]:
+    """A ``pre_llm_call`` veto finalizes with no inference request on any runtime (the block message
+    closes the transcript pair)."""
+    s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
+    return _finalize_from_state(agent, s)
 
 
 def _run_conversation_turn(
@@ -1754,10 +1728,33 @@ def _run_conversation_turn(
         max_compression_attempts=getattr(agent, "max_compression_attempts", 3),
         **{f.name: getattr(_ctx, f.name.lstrip("_")) for f in fields(_LoopState) if f.name in _CTX_FIELDS},
     )
-    if (early_result := _turn_without_loop(agent, s, _ctx.plugin_block_message)) is not None:
-        return early_result
+    if _ctx.plugin_block_message:
+        return _blocked_turn(agent, s, _ctx.plugin_block_message)
+    return _dispatch_turn(agent, s, prelude)
 
-    _prelude_action, _prelude_result = play_prelude(agent, s, prelude)
+
+def _dispatch_turn(agent: Any, s: _LoopState, prelude: Optional[Prelude]) -> dict[str, Any]:
+    """Hand the prepared turn to the agent's runtime (agent/runtimes/): Hermes and the Codex app-server take it
+    through the same entry point. A runtime whose failure activated a configured fallback hands the same user turn
+    back; it continues on Hermes, counting the calls already made."""
+    turn = PreparedTurn(
+        user_message=s.user_message, original_user_message=s.original_user_message, messages=s.messages,
+        effective_task_id=s.effective_task_id, turn_id=s.turn_id, should_review_memory=s._should_review_memory,
+        spoken_reply_note=s._spoken_reply_note or "", host_state=s, prelude=prelude,
+    )
+    outcome = start_turn(agent, turn)
+    if isinstance(outcome, Handoff):
+        s.api_call_count = outcome.api_calls
+        s.active_system_prompt = _sync_failover_system_message(agent, None, s.active_system_prompt)
+        outcome = start_turn(agent, turn, HERMES)
+    return cast(dict[str, Any], outcome)  # Hermes runs the handed-back turn itself: it never hands off
+
+
+def run_hermes_turn(agent: Any, turn: PreparedTurn) -> dict[str, Any]:
+    """The Hermes runtime's turn: the scripted prelude, the model/tool loop over the host's loop state, then
+    finalization."""
+    s: _LoopState = turn.host_state
+    _prelude_action, _prelude_result = play_prelude(agent, s, turn.prelude)
     if _prelude_action == "return":
         return _prelude_result
     while _prelude_action != "break" and allows_another_model_call(agent, s.api_call_count):
@@ -1804,7 +1801,7 @@ def _run_conversation_turn(
                 break
             if _v.action == "continue":
                 continue
-        except Exception as e:
+        except Exception as e:  # health: allow BLE001 -- the loop's outer error boundary, moved unchanged from _run_conversation_turn; handle_outer_loop_error logs it with logger.exception
             if _run_phase(handle_outer_loop_error, agent, s, e=e).action == "break":
                 break
 

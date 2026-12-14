@@ -71,7 +71,8 @@ def _reset_model_to_config_default(cli, silent: bool) -> None:
     else:
         _raw_default, _config_provider = (_model_config or ""), ""
     _config_model, _ = _split_model_config_default(_raw_default)
-    if not _config_model or _config_model == getattr(cli, "model", None):
+    # A runtime this session picked (/model --runtime) ends with it, like a session-only model.
+    if not _config_model or (_config_model == getattr(cli, "model", None) and not getattr(cli, "_explicit_runtime", "")):
         return
     try:
         from hermes_cli.model_switch import switch_model as _switch_model
@@ -96,6 +97,7 @@ def _reset_model_to_config_default(cli, silent: bool) -> None:
         cli.model = r.new_model
         cli.provider = r.target_provider
         cli.requested_provider = r.target_provider
+        cli._explicit_runtime = ""
         cli._explicit_api_key = r.api_key
         cli._explicit_base_url = r.base_url
         if r.api_key:

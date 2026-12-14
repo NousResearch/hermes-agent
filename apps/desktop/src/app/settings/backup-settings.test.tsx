@@ -132,6 +132,8 @@ describe('Transfer to Hermes Cloud', () => {
 
   it.each([
     ['https://AGENT-1.cloud.example:443/', true],
+    ['https://agent-1.cloud.example?x=1', true],
+    ['https://agent-1.cloud.example#f', true],
     ['http://agent-1.cloud.example', false],
     ['https://agent-1.cloud.example:8443', false]
   ] as const)('checks Retry and Undo before %s finishes connecting', async (dashboardUrl, busy) => {

@@ -43,6 +43,8 @@ export const $agentTransfers = map<Record<string, Operation>>()
 function reservationUrl(value?: string | null) {
   try {
     const url = new URL(value ?? '')
+    url.search = ''
+    url.hash = ''
     url.pathname = url.pathname.replace(/\/+$/, '')
     return url.href
   } catch {

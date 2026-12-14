@@ -1546,11 +1546,11 @@ def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
         changed.difference_update(_schema.mcp_prefixed_tool_name(name, tool.name)
                                   for tool in server._tools if allowed(tool.name))
         if changed:
-            restore_adopter_overlay_for_server(key, name, server, scope, utilities=utilities)
+            restore_adopter_overlay_for_server(key, name, server, scope, replace_view=True)
 
 
 def restore_adopter_overlay_for_server(
-    key: Any, name: str, server: Any, scope: str, *, utilities: set[str] | None = None,
+    key: Any, name: str, server: Any, scope: str, *, replace_view: bool = False,
 ) -> bool:
     """Re-read current adopter config under the scope lock, revalidate against the live session,
     and publish *name*'s overlay atomically on the MCP loop without touching other servers."""
@@ -1598,7 +1598,7 @@ def restore_adopter_overlay_for_server(
                 with _store.lock:
                     if _store.servers.get(key) is not server or scope not in _store.tool_scopes.get(key, ()):
                         return False
-                    if utilities is not None and (_resolve_server_key(name, scope, current=False) != key
+                    if replace_view and (_resolve_server_key(name, scope, current=False) != key
                                                   or _server_key(name, scope, current=False) in _store.connecting):
                         return False
                 if (
@@ -1613,7 +1613,7 @@ def restore_adopter_overlay_for_server(
                     name, resolved_candidates,
                     check_fn=_make_check_fn(name), scope=lambda: scope, lazy=False, key=key,
                     execution_timeout=config.get("timeout"))
-                if utilities is not None:
+                if replace_view:
                     previous = server._adopter_tool_names.get(scope, set())
                     for stale in previous - set(names):
                         if registry.get_toolset_for_tool(stale) == f"mcp-{name}":
@@ -1622,7 +1622,7 @@ def restore_adopter_overlay_for_server(
                 with _store.lock:
                     _store.adopted_identities.setdefault(key, {})[scope] = resolved_id
                     adopter_tools = getattr(server, "_adopter_tool_names", None)
-                    if (names or utilities is not None) and isinstance(adopter_tools, dict):
+                    if (names or replace_view) and isinstance(adopter_tools, dict):
                         adopter_tools[scope] = set(names)
                     if names:
                         server._registered_tool_names = sorted(

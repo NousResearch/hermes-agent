@@ -4,6 +4,7 @@
 
 Usage:
   report_export.py report.md --out-dir out/ [--formats md,docx,pdf] [--require-all]
+  report_export.py --preflight [--formats md,docx,pdf]   # what can be written, no output
 
 Every format is built from the same snapshot of report.md (its sha256 is in
 the manifest). Before anything is written the script checks which converters
@@ -45,18 +46,23 @@ def _has_module(name):
     return importlib.util.find_spec(name) is not None
 
 
-def preflight(formats):
-    """Return ({fmt: True}, {fmt: reason}) without writing anything."""
+_REASONS = {
+    "python_docx_missing": "python-docx is not importable in this interpreter",
+    "needs_word": "PDF is converted from the Word file, which needs python-docx",
+    "libreoffice_missing": "LibreOffice (soffice) is not installed",
+}
+
+
+def preflight_codes(formats):
+    """Return ({fmt: reason code} for unavailable formats, soffice path) without writing."""
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
-    reasons = {}
+    codes = {}
     if not _has_module("docx"):
-        reasons["docx"] = "python-docx is not importable in this interpreter"
-    if "docx" in reasons:
-        reasons["pdf"] = "PDF is converted from the Word file, which needs python-docx"
+        codes["docx"] = "python_docx_missing"
+        codes["pdf"] = "needs_word"
     elif not soffice:
-        reasons["pdf"] = "LibreOffice (soffice) is not installed"
-    ready = {f: True for f in formats if f not in reasons}
-    return ready, {f: reasons[f] for f in formats if f in reasons}, soffice
+        codes["pdf"] = "libreoffice_missing"
+    return {f: codes[f] for f in formats if f in codes}, soffice
 
 
 # ── Word ─────────────────────────────────────────────────────────────────────
@@ -285,8 +291,10 @@ def export(source, out_dir, formats, require_all=False):
     if missing:
         result.update(ok=False, error=f"citations without a Sources entry: {missing}")
         return result, 2
-    ready, unavailable, soffice = preflight(formats)
-    result["unavailable"] = unavailable
+    codes, soffice = preflight_codes(formats)
+    ready = [f for f in formats if f not in codes]
+    unavailable = {f: _REASONS[c] for f, c in codes.items()}
+    result.update(unavailable=unavailable, unavailable_codes=codes)
     if unavailable and require_all:
         result.update(ok=False, error="required format unavailable; nothing written")
         return result, 3
@@ -304,8 +312,10 @@ def main(argv=None):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Export a cited Markdown report to md/docx/pdf.",
                                  epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("report", help="approved Markdown report (the snapshot)")
-    ap.add_argument("--out-dir", required=True)
+    ap.add_argument("report", nargs="?", help="approved Markdown report (the snapshot)")
+    ap.add_argument("--out-dir")
+    ap.add_argument("--preflight", action="store_true",
+                    help="print which formats can be written here and why not, then exit")
     ap.add_argument("--formats", default="md,docx,pdf",
                     help="comma list from md,docx,pdf (md is always written)")
     ap.add_argument("--require-all", action="store_true",
@@ -315,6 +325,14 @@ def main(argv=None):
     bad = [f for f in formats if f not in FORMATS]
     if bad:
         ap.error(f"unknown format(s): {bad}")
+    if args.preflight:
+        codes, _ = preflight_codes(formats)
+        print(json.dumps({"ready": [f for f in formats if f not in codes],
+                          "unavailable": {f: _REASONS[c] for f, c in codes.items()},
+                          "unavailable_codes": codes}, indent=2))
+        return 0
+    if not (args.report and args.out_dir):
+        ap.error("report and --out-dir are required unless --preflight")
     result, code = export(args.report, args.out_dir, formats, args.require_all)
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return code

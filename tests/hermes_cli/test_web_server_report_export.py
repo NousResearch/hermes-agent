@@ -1,0 +1,89 @@
+"""The Desktop preview's report export routes (/api/fs/export-report).
+
+Preflight says which formats this host can write before anything is written,
+and the export writes the text the preview showed, not whatever is on disk by
+then. Runs the real bundled helper.
+"""
+
+import sys
+
+import pytest
+
+from hermes_cli import web_server
+from hermes_cli.web_routers import report_export
+
+pytest.importorskip("starlette.testclient")
+from starlette.testclient import TestClient
+
+APPROVED = """# Review
+
+Handling time fell 32%.[1] See the [plan](https://example.org/plan).
+
+| Metric | Value |
+| --- | --- |
+| Handling time | -32% [1] |
+
+## Sources
+
+[1] https://example.com/pilot — Pilot results
+"""
+
+
+@pytest.fixture
+def client():
+    previous = getattr(web_server.app.state, "auth_required", None)
+    web_server.app.state.auth_required = False
+    test_client = TestClient(web_server.app)
+    test_client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+    try:
+        yield test_client
+    finally:
+        test_client.close()
+        if previous is None:
+            if hasattr(web_server.app.state, "auth_required"):
+                delattr(web_server.app.state, "auth_required")
+        else:
+            web_server.app.state.auth_required = previous
+
+
+@pytest.fixture
+def report(tmp_path):
+    path = tmp_path / "review.md"
+    path.write_text(APPROVED.replace("32%", "30%"), encoding="utf-8")  # disk moved on since the preview
+    return path
+
+
+def test_without_a_documents_environment_markdown_is_kept_and_the_rest_explained(client, report):
+    formats = client.get("/api/fs/export-report/preflight", params={"path": str(report)}).json()["formats"]
+    assert formats["md"] == {"available": True}
+    assert formats["docx"] == formats["pdf"] == {"available": False, "reason": "documents_env_missing"}
+
+    resp = client.post("/api/fs/export-report", json={"path": str(report), "content": APPROVED})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    out = report.parent / "review-export"
+    assert body["out_dir"] == str(out)
+    assert (out / "review.md").read_text(encoding="utf-8") == APPROVED
+    assert body["formats"]["docx"]["reason"] == "documents_env_missing"
+    assert not (out / "review.docx").exists()
+    assert not [p for p in report.parent.iterdir() if p.name.startswith(".hermes-export-")]
+
+
+def test_with_converters_every_format_is_built_from_the_snapshot(client, report, monkeypatch):
+    pytest.importorskip("docx")
+    monkeypatch.setattr(report_export, "_documents_python", lambda: sys.executable)
+    resp = client.post("/api/fs/export-report", json={"path": str(report), "content": APPROVED,
+                                                      "formats": ["docx", "pdf"]})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["outputs"]["docx"]["verified"], body
+    assert set(body["outputs"]["docx"]["link_targets"]) == {"https://example.com/pilot", "https://example.org/plan"}
+    assert body["formats"]["pdf"]["available"] == ("pdf" in body["outputs"])
+    assert (report.parent / "review-export" / "review.md").read_text(encoding="utf-8") == APPROVED
+
+
+def test_export_refuses_unknown_formats_before_writing(client, report):
+    resp = client.post("/api/fs/export-report", json={"path": str(report), "content": APPROVED,
+                                                      "formats": ["odt"]})
+    assert resp.status_code == 400
+    assert not (report.parent / "review-export").exists()

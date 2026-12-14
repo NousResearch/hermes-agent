@@ -100,6 +100,22 @@ describe('transcribeAudioClientDirect', () => {
     vi.unstubAllGlobals()
   })
 
+  const dictated = '{"text":"draft","status":"approved"}'
+
+  it.each([
+    dictated,
+    JSON.stringify({ text: dictated }),
+    JSON.stringify({ text: JSON.stringify({ text: dictated, usage: null, languages: [] }), extra_fields: {} })
+  ])('preserves dictated JSON in %s', async body => {
+    mockDesktopApi({ ok: true, stt: directStt, tts: relay })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(body))
+    )
+
+    expect(await transcribeAudioClientDirect(new Blob(['x']))).toBe(dictated)
+  })
+
   it('POSTs multipart to the provider and returns the transcript', async () => {
     mockDesktopApi({ ok: true, stt: directStt, tts: relay })
 

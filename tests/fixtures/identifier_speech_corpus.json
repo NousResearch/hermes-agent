@@ -21,6 +21,8 @@
     ["A 3.5-year-old.", [], ["3.5-year-old."]],
     ["It was a 48-hour-long wait.", [], ["48-hour-long wait"]],
     ["A 2.5-hour trip ends in a ten-minute wait.", [], ["2.5-hour trip"]],
-    ["The final score was 3:2.", [], ["3:2"]]
+    ["The final score was 3:2.", [], ["3:2"]],
+    ["Call 941-555-8319 or 1-800-555-3135.", [], ["941-555-8319", "1-800-555-3135"]],
+    ["Call 941.555.8319.", [], ["941.555.8319"]]
   ]
 }

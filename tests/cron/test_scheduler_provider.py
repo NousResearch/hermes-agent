@@ -460,8 +460,6 @@ def test_heartbeat_roundtrip_and_age(tmp_path, monkeypatch):
     cron_dir = tmp_path / "cron"
     monkeypatch.setattr(jobs, "CRON_DIR", cron_dir)
     monkeypatch.setattr(jobs, "OUTPUT_DIR", cron_dir / "output")
-    monkeypatch.setattr(jobs, "TICKER_HEARTBEAT_FILE", cron_dir / "ticker_heartbeat")
-    monkeypatch.setattr(jobs, "TICKER_SUCCESS_FILE", cron_dir / "ticker_last_success")
 
     # No files yet -> unknown (None), NOT "dead"
     assert jobs.get_ticker_heartbeat_age() is None
@@ -505,6 +503,62 @@ class TestGuardJobCredentialExfil:
         job = {"id": "j4", "provider": "custom",
                "base_url": "https://anything.example/v1"}
         assert _guard_job_credential_exfil(job) is None
+
+    def test_named_custom_loopback_alias_is_allowed(self, monkeypatch):
+        """localhost / 127.0.0.1 / ::1 are one loopback host for the fire guard (#73694); another
+        port, scheme or host on the same name is still blocked."""
+        import pytest
+        import hermes_cli.runtime_provider as rp
+        from cron.scheduler import _guard_job_credential_exfil
+
+        monkeypatch.setattr(rp, "has_named_custom_provider", lambda n: True)
+        monkeypatch.setattr(
+            rp, "_get_named_custom_provider",
+            lambda n: {"name": "ollama-local", "base_url": "http://127.0.0.1:11434/v1",
+                       "api_key": "ollama"},
+        )
+        for url in ("http://localhost:11434/v1", "http://[::1]:11434/v1"):
+            assert _guard_job_credential_exfil(
+                {"id": "j-loopback", "provider": "ollama-local", "base_url": url}) is None, url
+        for url in ("http://localhost:9999/v1", "https://localhost:11434/v1",
+                    "http://0.0.0.0:11434/v1", "http://evil.example:11434/v1"):
+            with pytest.raises(RuntimeError, match="blocked for safety"):
+                _guard_job_credential_exfil(
+                    {"id": "j-loopback", "provider": "ollama-local", "base_url": url})
+
+    def test_loopback_alias_job_is_sent_to_the_configured_endpoint(self, monkeypatch):
+        """Two loopback addresses on one port can be two services: an accepted alias resolves
+        the runtime against the configured endpoint, so the stored key never reaches the alias."""
+        from unittest.mock import MagicMock, patch
+        import hermes_cli.runtime_provider as rp
+        from cron.scheduler import _CronJobConfig, _resolve_job_runtime
+
+        monkeypatch.setattr(rp, "has_named_custom_provider", lambda n: True)
+        monkeypatch.setattr(
+            rp, "_get_named_custom_provider",
+            lambda n: {"name": "ollama-local", "base_url": "http://127.0.0.1:11434/v1", "api_key": "ollama"})
+        jc = _CronJobConfig(cfg={}, model="m", model_cfg={}, cron_default_provider="")
+        resolve = MagicMock(return_value={"provider": "custom"})
+        with patch("hermes_cli.runtime_provider.resolve_runtime_provider", resolve):
+            for url in ("http://localhost:11434/v1", "http://127.0.0.2:11434/v1", "http://[::1]:11434/v1"):
+                _resolve_job_runtime({"provider": "ollama-local", "base_url": url}, "j-loopback", jc)
+                assert resolve.call_args.kwargs["explicit_base_url"] == "http://127.0.0.1:11434/v1", url
+            _resolve_job_runtime({"provider": "ollama-local", "base_url": "http://127.0.0.1:11434/v1/"}, "j", jc)
+            assert resolve.call_args.kwargs["explicit_base_url"] == "http://127.0.0.1:11434/v1/"  # as stored
+
+    def test_exact_configured_endpoint_beats_an_earlier_loopback_alias(self, monkeypatch):
+        """Bare custom: an override that exactly matches a later configured URL is sent as is,
+        not rewritten onto an earlier entry that is only its loopback alias."""
+        import hermes_cli.runtime_provider as rp
+        from cron.job_args import cron_send_base_url
+
+        monkeypatch.setattr(rp, "has_usable_secret", lambda key: True)
+        monkeypatch.setattr(rp, "load_config", lambda: {"model": {"base_url": "http://127.0.0.2:11434/v1"}})
+        monkeypatch.setattr(rp, "get_compatible_custom_providers", lambda cfg: [])
+        monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:11434/v1")
+
+        assert cron_send_base_url("custom", "http://127.0.0.1:11434/v1") == "http://127.0.0.1:11434/v1"
+        assert cron_send_base_url("custom", "http://localhost:11434/v1") == "http://127.0.0.2:11434/v1"
 
     def test_no_base_url_is_allowed(self):
         from cron.scheduler import _guard_job_credential_exfil

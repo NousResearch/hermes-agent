@@ -19,7 +19,8 @@ ROWS = """(() => [...document.querySelectorAll('.portal-session-row')]
   .filter(e => e.getBoundingClientRect().width > 0 && e.innerText.includes(%s))
   .map(e => ({ text: e.innerText, archived: e.getAttribute('data-archived'),
     tag: !!e.querySelector('[data-slot="session-archived-tag"]'),
-    opacity: getComputedStyle(e.querySelector('[data-slot="session-title"]')).opacity })))()"""
+    opacity: getComputedStyle(e.querySelector('[data-slot="session-title"]')).opacity,
+    color: getComputedStyle(e.querySelector('[data-slot="session-title"]')).color })))()"""
 
 
 def send(leg, text: str) -> None:

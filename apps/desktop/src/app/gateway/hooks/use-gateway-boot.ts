@@ -130,6 +130,7 @@ import * as cloudPrimary from './cloud-primary'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
+import { createReconnectGate } from './reconnect-gate'
 import { redialMovedProfile } from './redial-moved-profile'
 import { useConnectionsRegistry } from './use-connections-registry'
 import { useDefaultProfilePreference } from './use-default-profile-preference'
@@ -183,13 +184,6 @@ const BOOT_RETRY_MAX_ATTEMPTS = 5
 // Base delay for boot retries. Deliberately slower than the socket reconnect
 // loop's 300ms: each attempt may rebuild an SSH master + remote dashboard.
 const BOOT_RETRY_BASE_DELAY_MS = 2_000
-
-// While any of the RECONNECT_ATTEMPT_TIMEOUT_MS-bounded awaits below is
-// pending, `reconnecting` never clears, so scheduleReconnect()/
-// attemptReconnect() early-return permanently and the backoff loop is
-// latched — the UI stays "reconnecting" until the app is restarted even
-// though the gateway is reachable again. gateway.connect() already has its
-// own connect timeout.
 
 /** Registry identity whose runtimes died with the primary connection. */
 export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'connectionId' | 'mode'>): null | string {
@@ -442,6 +436,7 @@ export function useGatewayBoot({
     // reconnect attempt); null while healthy. Drives the time-based
     // escalation below. Reset on a stable open or a manual/wake reconnect.
     let reconnectFailingSince: number | null = null
+    const reconnectGate = createReconnectGate()
     // After boot, a primary auth failure must not cover a healthy secondary.
     const primaryReauth = createPrimaryReauthState({
       isBootCompleted: () => bootCompleted,
@@ -465,6 +460,7 @@ export function useGatewayBoot({
 
     // Bounded automatic boot retry for transient REMOTE failures (#82679).
     let bootRetryAttempt = 0
+    let bootAttemptSeq = 0 // bumped per boot attempt, its failure, a soft switch: stale reads stop publishing
     let bootAttemptStartedAt: number | null = null
     let bootRetryTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -528,6 +524,7 @@ export function useGatewayBoot({
       const dialedRow = cloudPrimary.cloudPrimaryRowId()
       const answeredRow = () => (wakeRecovery.isRouteCurrent(attempt) ? dialedRow : null)
       let refreshRevision: number | null = null
+      const refreshConfigIfStale = reconnectGate.beginDial()
 
       try {
         // Drop a stale REMOTE backend cache before re-dialing. After sleep/wake a
@@ -537,15 +534,17 @@ export function useGatewayBoot({
         // "Starting Hermes…". The probe is a no-op for a healthy or local backend.
         // Bounded like the two awaits below: a wedged revalidation (#93454) is
         // the specific hang this loop must survive, not just a rejection.
-        await withTimeout(
-          revalidateGatewayDescriptor(desktop.revalidateConnection, {
-            connectionId: primaryConnection?.connectionId ?? activeGatewayConnectionId(),
-            force: opts?.forceRevalidate,
-            primary: true
-          }),
-          RECONNECT_ATTEMPT_TIMEOUT_MS,
-          'Timed out revalidating the gateway connection'
-        ).catch(() => undefined)
+        await reconnectGate.reprobe(opts?.forceRevalidate, () =>
+          withTimeout(
+            revalidateGatewayDescriptor(desktop.revalidateConnection, {
+              connectionId: primaryConnection?.connectionId ?? activeGatewayConnectionId(),
+              force: opts?.forceRevalidate,
+              primary: true
+            }),
+            RECONNECT_ATTEMPT_TIMEOUT_MS,
+            'Timed out revalidating the gateway connection'
+          ).catch(() => undefined)
+        )
 
         // Reconnect the socket's own route, not main's mutable foreground route.
         // Profile-less resolution remains intentional for boot/connection apply.
@@ -558,11 +557,7 @@ export function useGatewayBoot({
         const fetchPrimaryConnection = () =>
           fetchPrimaryRouteConnection(desktop, primaryConnection, userWakeOpts(source))
 
-        let conn = await withTimeout(
-          fetchPrimaryConnection(),
-          budget(),
-          'Timed out reconnecting to Hermes backend'
-        )
+        let conn = await withTimeout(fetchPrimaryConnection(), budget(), 'Timed out reconnecting to Hermes backend')
 
         // A boot/connection apply that recorded a newer primary route during
         // the lookup owns the socket; recording, publishing or dialing the old
@@ -709,7 +704,9 @@ export function useGatewayBoot({
         const shouldPublish = () => !cancelled && primaryRouteRevision === refreshRevision
 
         await Promise.all([
-          callbacksRef.current.refreshHermesConfig(false, shouldPublish).catch(() => undefined),
+          refreshConfigIfStale(RECONNECT_ATTEMPT_TIMEOUT_MS, () =>
+            callbacksRef.current.refreshHermesConfig(false, shouldPublish)
+          ).catch(() => undefined),
           callbacksRef.current.refreshSessions().catch(() => undefined)
         ])
       }
@@ -973,6 +970,7 @@ export function useGatewayBoot({
         clearBootRetryTimer()
         wakeRecovery.noteRouteChange()
         bootRetryAttempt = 0
+        bootAttemptSeq += 1
         bootAttemptStartedAt = null
         resetReconnectBackoff()
         primaryReauth.clear()
@@ -1308,6 +1306,7 @@ export function useGatewayBoot({
           noteBackendDrop(ownCloseReason === 'timeout' ? 'timeout' : null)
         }
 
+        reconnectGate.noteLost(openedAt !== null && ownCloseReason === null ? gateway.lastSocketClose?.code : undefined)
         ownCloseReason = null
         openedAt = null
 
@@ -1328,6 +1327,7 @@ export function useGatewayBoot({
     const offEvent = gateway.onEvent(event => {
       // The composer reads the wire per owner connection; the primary's own route names it.
       if (event.type === 'gateway.ready') {
+        reconnectGate.noteReady((event.payload as { replay_epoch?: unknown } | undefined)?.replay_epoch)
         recordConnectionWire(primaryWireSource($primaryGatewayRoute.get(), $connection.get()), gateway.sessionWire)
       }
 
@@ -1449,7 +1449,10 @@ export function useGatewayBoot({
       }
 
       if (options?.source !== 'restart-followthrough') {
-        const manualTarget = { profile: normalizeProfileKey($activeGatewayProfile.get()), activationEpoch: gatewayActivationEpoch() }
+        const manualTarget = {
+          profile: normalizeProfileKey($activeGatewayProfile.get()),
+          activationEpoch: gatewayActivationEpoch()
+        }
         primaryReauth.clear()
         clearReconnectTimer()
         resetReconnectBackoff()
@@ -1664,6 +1667,8 @@ export function useGatewayBoot({
 
     async function boot() {
       const selectionRevision = currentProfileSelectionRevision()
+      const attemptId = ++bootAttemptSeq
+      const attemptLive = () => !cancelled && attemptId === bootAttemptSeq
       bootAttemptStartedAt ??= Date.now()
       let bootConnection: HermesConnection | null = null
       // Where this boot attempt got to — a historical fact, not a late read of
@@ -1720,6 +1725,22 @@ export function useGatewayBoot({
         }
 
         recordPrimaryConnection(conn, primaryProfile)
+
+        // Config + session list are REST reads scoped by the profile, not the socket: overlap them
+        // with the mint + handshake. Sessions are never boot-fatal; a failed dial drops both.
+        const adopted = adoptPrimaryProfile(conn, profileLookup, selectionRevision, undefined, true)
+
+        const restReads = adopted.then(() =>
+          Promise.all([
+            callbacksRef.current.refreshHermesConfig(false, attemptLive),
+            callbacksRef.current
+              .refreshSessions(attemptLive)
+              .catch(() => setSessionsLoading(false))
+              .finally(() => attemptLive() && markDesktopBootSessionsLoaded())
+          ])
+        )
+
+        restReads.catch(() => undefined)
 
         // Seed the workspace BEFORE the gateway opens: every session-restore
         // path is gated on gatewayState === 'open', so nothing can be active yet
@@ -1791,12 +1812,7 @@ export function useGatewayBoot({
 
         void reportStartupLatency(desktop, (method, params) => gateway.request(method, params))
 
-        // Profile adoption must land first: refreshSessions scopes its fetch by
-        // $profileScope ← $activeGatewayProfile. The remaining three fetches
-        // (cwd seed, config, sessions) are independent REST calls — running
-        // them serially added their sum to time-to-populated-sidebar when only
-        // the max is needed.
-        await adoptPrimaryProfile(conn, profileLookup, selectionRevision, undefined, true)
+        await adopted // before the cwd seed
 
         setDesktopBootStep({
           phase: 'renderer.config',
@@ -1809,23 +1825,7 @@ export function useGatewayBoot({
           // post-connect pass covers the remote backend default. Non-fatal: a
           // failed sync must not abort boot (the remembered cwd remains).
           seedDefaultCwd().catch(err => console.warn('Failed to sync default workspace cwd post-connect', err)),
-          callbacksRef.current.refreshHermesConfig(),
-          // Session-list population is never boot-fatal. The gateway WS is
-          // already open by this point — a failed sidebar fetch (transient
-          // blip, or an endpoint the fallback couldn't cover) must leave the
-          // app usable with an empty sidebar (the reconnect/turn refreshes
-          // retry it), not brick boot behind the "Hermes couldn't start"
-          // overlay. Matches the reconnect + softSwitch call sites.
-          callbacksRef.current
-            .refreshSessions()
-            .catch(() => {
-              setSessionsLoading(false)
-            })
-            .finally(() => {
-              if (!cancelled) {
-                markDesktopBootSessionsLoaded()
-              }
-            })
+          restReads
         ])
 
         if (cancelled) {
@@ -1840,6 +1840,7 @@ export function useGatewayBoot({
         // launch is the common path, so it must warn too, not only softSwitch.
         warnIfBackendNeedsAttention()
       } catch (err) {
+        bootAttemptSeq += 1 // this attempt's in-flight reads no longer publish
         // A Cloud primary (refused login, asleep, waking) parks: the normal shell, no boot retry or
         // recovery overlay, no automatic redial; the user's own open is the wake (./cloud-primary).
         if (!cancelled && cloudPrimary.parkCloudPrimaryBoot(err, error => primaryReauth.recordFailure(error))) {
@@ -1944,6 +1945,7 @@ export function useGatewayBoot({
       clearReconnectTimer()
       clearBootRetryTimer()
       wakeRecovery.dispose()
+      reconnectGate.dispose()
       clearInterval(pruneTimer)
       offWorking()
       offAttention()

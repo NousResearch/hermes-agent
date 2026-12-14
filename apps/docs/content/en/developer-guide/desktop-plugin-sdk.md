@@ -567,7 +567,8 @@ opt individual controls into hit testing with `pointerEvents: 'auto'`.
 - `width`, `height` and `composer: { left, top, width }` use CSS pixels from
   the layer's top left. The composer edge follows the visible status drawer
   and strips as they open or close.
-- `sessionId` is the runtime ID or `null` for a fresh draft. `busy`, `focused`,
+- `sessionId` is the runtime ID, or `null` for a fresh draft and while a chat
+  is still resuming; it can change without a remount. `busy`, `focused`,
   `landing` and `scrolledUp` describe this chat, not the whole window.
 - `onActivity(listener)` returns an unsubscribe function. The listener receives
   `{ type: 'pointer', x, y }`, `{ type: 'leave' }` or `{ type: 'input' }`,

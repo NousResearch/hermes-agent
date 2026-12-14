@@ -34,6 +34,7 @@ from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque
 from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and benches read it here
     _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, remember_message_tokens,
 )
+from agent.media_input import AUDIO_PART_TYPES, audio_context_tokens
 from session_rules.turns import _IMAGE_PART_TYPES
 
 logger = logging.getLogger(__name__)
@@ -2459,24 +2460,11 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
         elif k == "content" and sidecar_wins:
             continue
         elif k == "content" and isinstance(v, list):
-            shadow[k] = [
-                {"type": part.get("type"), "image": "[stripped]"}
-                if isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
-                else part
-                for part in v
-            ]
+            shadow[k] = _strip_media_payloads(v)
         elif k == "content" and isinstance(v, dict) and v.get("_multimodal"):
             shadow[k] = v.get("text_summary", "")
-        elif k == "output" and isinstance(v, list):
-            # Responses ``function_call_output`` output parts: strip the image
-            # payload like the ``content`` branch above so encoded bytes are
-            # priced by the flat per-image model, never as text.
-            shadow[k] = [
-                {"type": part.get("type"), "image": "[stripped]"}
-                if isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
-                else part
-                for part in v
-            ]
+        elif k == "output" and isinstance(v, list):  # Responses ``function_call_output`` parts, same as ``content``
+            shadow[k] = _strip_media_payloads(v)
         elif k == "codex_reasoning_items":
             shadow[k] = strip_opaque_replay_items(v)
         elif k == "encrypted_content":  # a Responses reasoning/compaction item passed as a row
@@ -2486,9 +2474,18 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
     return shadow
 
 
+def _strip_media_payloads(parts: list) -> list:
+    """Image/audio payloads become placeholders: encoded bytes are priced by the flat per-image model
+    and the clip's duration (``media_input.audio_context_tokens``), never as text."""
+    def strip(part: Any) -> Any:
+        ptype = part.get("type") if isinstance(part, dict) else None
+        return {"type": ptype, "image": "[stripped]"} if ptype in _IMAGE_PART_TYPES else {"type": ptype, "audio": "[stripped]"} if ptype in AUDIO_PART_TYPES else part
+    return [strip(part) for part in parts]
+
+
 def _estimate_message_tokens_without_images(msg: dict[str, Any]) -> int:
-    """Token estimate for a message shadow with image payloads stripped."""
-    return estimate_tokens_rough(str(_wire_message_shadow(msg) if isinstance(msg, dict) else msg))
+    """Token estimate for a message shadow with image payloads stripped; audio priced by duration."""
+    return estimate_tokens_rough(str(_wire_message_shadow(msg) if isinstance(msg, dict) else msg)) + audio_context_tokens(msg)
 
 
 def estimate_request_tokens_rough(

@@ -285,11 +285,9 @@ def _clears_loop_var(node: ast.AST, loop_var: str) -> bool:
 def retired_env_vars(source: Path | None = None) -> frozenset[str]:
     """Provider vars the tree's own migrations clear to empty.
 
-    Matches the loop form the 12 -> 13 migration uses
-    (``for dead in ("X", "Y"): save_env_value(dead, "")``) -- the only shape
-    that both names the keys and acts on them. A migration written another way
-    is simply not derived, which fails a leg loudly instead of silently
-    tolerating a real loss.
+    Matches both ``ClearEnv(names=(...))`` (#151791 Step 8) and the legacy loop form
+    (``for dead in ("X", "Y"): save_env_value(dead, "")``). Any other shape is not derived,
+    failing a leg loudly instead of silently tolerating a real loss.
     """
     path = MIGRATION_SOURCE if source is None else source
     try:
@@ -298,6 +296,13 @@ def retired_env_vars(source: Path | None = None) -> frozenset[str]:
         return frozenset()
     retired: set[str] = set()
     for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "ClearEnv":
+            names_arg = next((kw.value for kw in node.keywords if kw.arg == "names"),
+                             node.args[0] if node.args else None)
+            if names_arg is not None:
+                retired.update(
+                    el.value for el in ast.walk(names_arg)
+                    if isinstance(el, ast.Constant) and isinstance(el.value, str))
         if not isinstance(node, ast.For) or not isinstance(node.target, ast.Name):
             continue
         if not any(_clears_loop_var(call, node.target.id) for call in ast.walk(node)):

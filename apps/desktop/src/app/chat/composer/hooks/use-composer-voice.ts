@@ -22,7 +22,7 @@ import {
   type LiveAuthFallback,
   type LiveEngineMode
 } from '@/lib/voice-live'
-import { engineShortName } from '@/lib/voice-live-copy'
+import { authFallbackNotice, engineShortName } from '@/lib/voice-live-copy'
 import { type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
@@ -36,6 +36,7 @@ import {
   autoFallbackMode,
   configuredVoiceChatMode,
   engineStatusFor,
+  liveEngineToStart,
   refreshVoiceLiveStatus,
   selectedVoiceChatMode,
   setLiveEngineAuth,
@@ -281,7 +282,10 @@ export function useComposerVoice({
     const running = last?.parts.findLast(part => part.type === 'tool-call' && part.result === undefined)
 
     return running && running.type === 'tool-call'
-      ? { args: running.args as Record<string, unknown> | undefined, name: running.toolName }
+      ? {
+          args: running.args as Record<string, unknown> | undefined,
+          name: running.toolName
+        }
       : null
   }
 
@@ -342,15 +346,13 @@ export function useComposerVoice({
   const activateConversation = useCallback(() => {
     const status = $voiceLiveStatus.get()
     const mode = selectedVoiceChatMode(status)
-    let liveMode: null | LiveEngineMode = null
+    const liveMode = liveEngineToStart(status)
 
     if (isLiveEngineMode(mode)) {
       const provider = engineStatusFor(status, mode)
       const signIn = LIVE_ENGINE_SIGN_IN[mode]
 
-      if (provider?.available) {
-        liveMode = mode
-      } else {
+      if (!liveMode) {
         notify({
           id: 'voice-live-unavailable',
           kind: 'warning',
@@ -423,7 +425,10 @@ export function useComposerVoice({
     autoRefusedRef.current = [...autoRefusedRef.current, refused]
     const next = autoFallbackMode(status, autoRefusedRef.current)
     notify({
-      action: { label: t.notifications.actions.openKeys, onClick: () => requestRoute(engineKeyRoute(refused)) },
+      action: {
+        label: t.notifications.actions.openKeys,
+        onClick: () => requestRoute(engineKeyRoute(refused))
+      },
       detail: error instanceof Error ? error.message : undefined,
       id: 'voice-auto-fallback',
       kind: 'warning',
@@ -445,11 +450,12 @@ export function useComposerVoice({
     const engine = engineStatusFor($voiceLiveStatus.get(), refused)
     const signIn = LIVE_ENGINE_SIGN_IN[refused]
 
-    // auto with a key: the key was tried after the plan, so the failure is the key's (the hook's
-    // own toast carries the vendor detail); only a call that ended on the plan is the plan's.
+    // auto with a key or Nous credits: those were tried after the plan, so the failure is theirs (the
+    // hook's own toast carries the reason); only a call that ended on the plan is the plan's.
     const endedOnPlan =
       engine?.credentials?.subscription &&
-      (engine.auth === 'subscription' || (engine.auth === 'auto' && !engine.credentials.apiKey))
+      (engine.auth === 'subscription' ||
+        (engine.auth === 'auto' && !engine.credentials.apiKey && !engine.credentials.nous))
 
     if (!signIn || !endedOnPlan) {
       return false
@@ -465,7 +471,10 @@ export function useComposerVoice({
                 notifyError(err, t.composer.voiceEngineChangeFailed)
               )
           }
-        : { label: t.notifications.actions.openKeys, onClick: () => requestRoute(engineKeyRoute(refused)) },
+        : {
+            label: t.notifications.actions.openKeys,
+            onClick: () => requestRoute(engineKeyRoute(refused))
+          },
       detail: error instanceof Error ? error.message : undefined,
       id: 'voice-subscription-refused',
       kind: 'warning',
@@ -481,22 +490,14 @@ export function useComposerVoice({
     return true
   }
 
-  /** The call is up, but on the API key: the plan refused it or its allowance ran out. Say so once. */
+  /** The call is up, but not on the credential Auto tried first: the plan or the API key could
+   *  not take it, so it runs on the API key or the Nous credits. Say so once. */
   const noteAuthFallback = (fallback: LiveAuthFallback, mode: LiveEngineMode) => {
-    const signIn = LIVE_ENGINE_SIGN_IN[mode]
+    const message = authFallbackNotice(t, fallback, mode)
 
-    if (!signIn) {
-      return
+    if (message) {
+      notify({ detail: fallback.detail || undefined, id: 'voice-auth-fallback', kind: 'warning', message })
     }
-
-    const copy =
-      fallback.reason === 'quota' ? t.notifications.voice.authFallbackQuota : t.notifications.voice.authFallbackRefused
-    notify({
-      detail: fallback.detail || undefined,
-      id: 'voice-auth-fallback',
-      kind: 'warning',
-      message: copy(engineShortName(t.composer, mode), signIn.plan, LIVE_ENGINE_VENDOR[mode])
-    })
   }
 
   const liveConversation = useVoiceLiveConversation({

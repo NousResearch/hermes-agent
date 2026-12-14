@@ -2077,7 +2077,7 @@ wheels = [
 ]
 
 [[package]]
-name = "hermes-agent"
+name = "hermes-agent-axisrow"
 version = "0.0.0"
 source = { editable = "." }
 default-groups = []
@@ -2434,23 +2434,23 @@ requires-dist = [
     { name = "google-auth-httplib2", marker = "extra == 'google'", specifier = "==0.4.4" },
     { name = "google-auth-oauthlib", marker = "extra == 'google'", specifier = "==1.5.0" },
     { name = "google-cloud-pubsub", marker = "(platform_machine != 'ARM64' and extra == 'google-chat') or (sys_platform != 'win32' and extra == 'google-chat')", specifier = "==2.43.0" },
-    { name = "hermes-agent", extras = ["acp"], marker = "extra == 'all'" },
-    { name = "hermes-agent", extras = ["acp"], marker = "extra == 'termux'" },
-    { name = "hermes-agent", extras = ["cron"], marker = "extra == 'all'" },
-    { name = "hermes-agent", extras = ["cron"], marker = "extra == 'termux'" },
-    { name = "hermes-agent", extras = ["google"], marker = "extra == 'all'" },
-    { name = "hermes-agent", extras = ["google"], marker = "extra == 'termux-all'" },
-    { name = "hermes-agent", extras = ["mcp"], marker = "extra == 'all'" },
-    { name = "hermes-agent", extras = ["mcp"], marker = "extra == 'termux'" },
-    { name = "hermes-agent", extras = ["pty"], marker = "extra == 'all'" },
-    { name = "hermes-agent", extras = ["pty"], marker = "extra == 'termux-all'" },
-    { name = "hermes-agent", extras = ["sms"], marker = "extra == 'all'" },
-    { name = "hermes-agent", extras = ["sms"], marker = "extra == 'termux-all'" },
-    { name = "hermes-agent", extras = ["termux"], marker = "extra == 'termux-all'" },
-    { name = "hermes-agent", extras = ["uvloop"], marker = "extra == 'all'" },
-    { name = "hermes-agent", extras = ["web"], marker = "extra == 'all'" },
-    { name = "hermes-agent", extras = ["web"], marker = "extra == 'termux-all'" },
-    { name = "hermes-agent", extras = ["youtube"], marker = "extra == 'all'" },
+    { name = "hermes-agent-axisrow", extras = ["acp"], marker = "extra == 'all'" },
+    { name = "hermes-agent-axisrow", extras = ["acp"], marker = "extra == 'termux'" },
+    { name = "hermes-agent-axisrow", extras = ["cron"], marker = "extra == 'all'" },
+    { name = "hermes-agent-axisrow", extras = ["cron"], marker = "extra == 'termux'" },
+    { name = "hermes-agent-axisrow", extras = ["google"], marker = "extra == 'all'" },
+    { name = "hermes-agent-axisrow", extras = ["google"], marker = "extra == 'termux-all'" },
+    { name = "hermes-agent-axisrow", extras = ["mcp"], marker = "extra == 'all'" },
+    { name = "hermes-agent-axisrow", extras = ["mcp"], marker = "extra == 'termux'" },
+    { name = "hermes-agent-axisrow", extras = ["pty"], marker = "extra == 'all'" },
+    { name = "hermes-agent-axisrow", extras = ["pty"], marker = "extra == 'termux-all'" },
+    { name = "hermes-agent-axisrow", extras = ["sms"], marker = "extra == 'all'" },
+    { name = "hermes-agent-axisrow", extras = ["sms"], marker = "extra == 'termux-all'" },
+    { name = "hermes-agent-axisrow", extras = ["termux"], marker = "extra == 'termux-all'" },
+    { name = "hermes-agent-axisrow", extras = ["uvloop"], marker = "extra == 'all'" },
+    { name = "hermes-agent-axisrow", extras = ["web"], marker = "extra == 'all'" },
+    { name = "hermes-agent-axisrow", extras = ["web"], marker = "extra == 'termux-all'" },
+    { name = "hermes-agent-axisrow", extras = ["youtube"], marker = "extra == 'all'" },
     { name = "httplib2", marker = "extra == 'google'", specifier = "==0.32.0" },
     { name = "httptools", marker = "python_full_version >= '3.14'", specifier = ">=0.6.3,<0.9" },
     { name = "httpx", extras = ["socks"], marker = "python_full_version >= '3.14'", specifier = "==0.28.1" },

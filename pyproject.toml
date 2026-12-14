@@ -3,7 +3,7 @@
 
 
 [project]
-name = "hermes-agent"
+name = "hermes-agent-axisrow"
 version = "0.0.0"
 description = "The self-improving AI agent — creates skills from experience, improves them during use, and runs anywhere"
 readme = "README.md"
@@ -494,20 +494,20 @@ azure-identity = ["azure-identity==1.26.0"]
 termux = [
   # Baseline Android / Termux path for reliable fresh installs.
   "python-telegram-bot[webhooks]==22.8",
-  "hermes-agent[cron]",
-  "hermes-agent[mcp]",
-  "hermes-agent[acp]",
+  "hermes-agent-axisrow[cron]",
+  "hermes-agent-axisrow[mcp]",
+  "hermes-agent-axisrow[acp]",
 ]
 termux-all = [
   # Best-effort "install all" profile for Termux. Same policy as [all]:
   # only includes extras that are not prepared on demand by PM.
   # Backends like telegram/slack/feishu lazy-install at
   # first use, so they're no longer eager-installed here.
-  "hermes-agent[termux]",
-  "hermes-agent[google]",
-  "hermes-agent[sms]",
-  "hermes-agent[web]",
-  "hermes-agent[pty]",
+  "hermes-agent-axisrow[termux]",
+  "hermes-agent-axisrow[google]",
+  "hermes-agent-axisrow[sms]",
+  "hermes-agent-axisrow[web]",
+  "hermes-agent-axisrow[pty]",
 ]
 feishu = ["lark-oapi==1.7.5", "qrcode==7.4.2"]
 google = [
@@ -566,15 +566,15 @@ all = [
   # [all], `uv sync --locked` on Windows tried to build it from sdist
   # and failed on `make`. Lazy-install routes that build to first use,
   # where the user is expected to have a toolchain available.
-  "hermes-agent[cron]",
-  "hermes-agent[pty]",
-  "hermes-agent[mcp]",
-  "hermes-agent[uvloop]",
-  "hermes-agent[sms]",
-  "hermes-agent[acp]",
-  "hermes-agent[google]",
-  "hermes-agent[web]",
-  "hermes-agent[youtube]",
+  "hermes-agent-axisrow[cron]",
+  "hermes-agent-axisrow[pty]",
+  "hermes-agent-axisrow[mcp]",
+  "hermes-agent-axisrow[uvloop]",
+  "hermes-agent-axisrow[sms]",
+  "hermes-agent-axisrow[acp]",
+  "hermes-agent-axisrow[google]",
+  "hermes-agent-axisrow[web]",
+  "hermes-agent-axisrow[youtube]",
 ]
 
 [dependency-groups]
@@ -608,9 +608,9 @@ requires = ["setuptools==84.1.0", "wheel==0.48.0"]
 build-backend = "setuptools.build_meta"
 
 [project.scripts]
-hermes = "hermes_cli.main:main"
-hermes-agent = "agent.legacy_cli:main"
-hermes-acp = "acp_adapter.entry:main"
+hermesx = "hermes_cli.main:main"
+hermesx-agent = "agent.legacy_cli:main"
+hermesx-acp = "acp_adapter.entry:main"
 
 [tool.hermes]
 # Extras that only an explicit selection installs (setup, sync_venv). Bundles

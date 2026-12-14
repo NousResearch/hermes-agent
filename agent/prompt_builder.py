@@ -1102,6 +1102,7 @@ def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
     """Drop the in-process skills prompt cache (and optionally the disk snapshot)."""
     with _SKILLS_PROMPT_CACHE_LOCK:
         _SKILLS_PROMPT_CACHE.clear()
+    with _MANIFEST_DIGESTS_LOCK:
         _MANIFEST_DIGESTS.clear()
     try:
         if clear_snapshot:
@@ -1112,7 +1113,11 @@ def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
 
 # Content digests of settled skill files, per scanned root: ``{path: (file_signature, digest)}``. The index is
 # re-checked every turn, and re-reading every SKILL.md for an unchanged signature cost ~5 ms per turn.
-_MANIFEST_DIGESTS: dict[str, dict[str, tuple[tuple, str]]] = {}
+# LRU over roots (profile homes, project and external dirs), same cap as the prompt cache. A published map is
+# replaced, never modified in place, so a reader may use it outside the lock; the file I/O happens outside it.
+_MANIFEST_DIGESTS: OrderedDict[str, dict[str, tuple[tuple, str]]] = OrderedDict()
+_MANIFEST_DIGESTS_MAX = _SKILLS_PROMPT_CACHE_MAX
+_MANIFEST_DIGESTS_LOCK = threading.Lock()
 # Reuse needs a signature that changes on EVERY write. POSIX ctime does (userland cannot set it); on
 # Windows st_ctime is the creation time and st_ino may be 0, so an equal-length in-place rewrite that
 # restores the mtime keeps the whole signature: there every file is hashed on every scan, as before.
@@ -1142,7 +1147,9 @@ def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
     manifest: dict[str, list[int]] = {}
     skills_dir_str = str(skills_dir)
     prefix_len = len(os.path.join(skills_dir_str, ""))
-    known, seen = _MANIFEST_DIGESTS.get(skills_dir_str, {}), {}
+    with _MANIFEST_DIGESTS_LOCK:
+        known: dict = _MANIFEST_DIGESTS.get(skills_dir_str, {})
+    seen: dict = {}
     for root, dirs, files in os.walk(skills_dir_str, followlinks=True):
         has_skill_md = "SKILL.md" in files
         dirs[:] = [d for d in dirs if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)]
@@ -1153,7 +1160,14 @@ def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
                     manifest[path[prefix_len:]] = _manifest_file_version(path, os.stat(path), known, seen)
             except OSError:
                 pass
-    _MANIFEST_DIGESTS[skills_dir_str] = seen  # only files that still exist: no growth across deletes
+    with _MANIFEST_DIGESTS_LOCK:  # only files that still exist: no growth across deletes; no entry for an empty root
+        if seen:
+            _MANIFEST_DIGESTS[skills_dir_str] = seen
+            _MANIFEST_DIGESTS.move_to_end(skills_dir_str)
+            while len(_MANIFEST_DIGESTS) > _MANIFEST_DIGESTS_MAX:
+                _MANIFEST_DIGESTS.popitem(last=False)
+        else:
+            _MANIFEST_DIGESTS.pop(skills_dir_str, None)
     return manifest
 
 

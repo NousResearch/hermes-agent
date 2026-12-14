@@ -1151,6 +1151,19 @@ def test_multiline_host_merge_keeps_original_line_policy(archive, host, expected
     assert merge_env(archive, host) == expected
 
 
+@pytest.mark.parametrize("archive, host, expected", [
+    (b"X=1\r\n\xef\xbb\xbfNOUS_API_KEY=mid\r\n", b"", b"X=1\r\n\xef\xbb\xbfNOUS_API_KEY=mid\r\n"),
+    (b"X=1\nNOUS_API_KEY=source\n", b"NOUS_API_KEY=host\n\xef\xbb\xbfNOUS_API_KEY=mid\n", b"X=1\nNOUS_API_KEY=host\n"),
+    (b"\xef\xbb\xbfNOUS_API_KEY=host\r\n", b"\xef\xbb\xbfNOUS_API_KEY=host\n", b"\xef\xbb\xbfNOUS_API_KEY=host\r\n"),
+])
+def test_host_merge_strips_bom_only_at_offset_zero(homes, monkeypatch, archive, host, expected):
+    src, dst, tmp = homes
+    (src / ".env").write_bytes(archive)
+    (dst / ".env").write_bytes(host)
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True)
+    assert (dst / ".env").read_bytes() == expected
+
+
 def test_host_merge_keeps_exported_assignment_after_leading_bom(homes, monkeypatch, capsys):
     from hermes_cli.dotenv_parser import load_dotenv_dict
 

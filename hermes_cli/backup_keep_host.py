@@ -144,7 +144,7 @@ def host_env_key(name: str) -> bool:
 
 def _env_name(line: str) -> str:
     # The host merge operates on physical lines, not complete dotenv documents.
-    body = line.removeprefix("\ufeff").strip()
+    body = line.strip()
     if not body or body.startswith("#") or "=" not in body:
         return ""
     return body.removeprefix("export ").split("=", 1)[0].strip()
@@ -159,12 +159,13 @@ def merge_env(archive_text: str, host_text: str) -> str:
     """The archive's .env with every host-owned name set to the destination's line (in place),
     dropped when the destination lacks it, and the destination's other host-owned lines appended.
     The archive's text unchanged when both already agree on the host-owned lines (an undo)."""
-    if _host_lines(archive_text) == _host_lines(host_text):
+    archive = archive_text.removeprefix("\ufeff")
+    host_lines = _host_lines(host_text.removeprefix("\ufeff"))
+    if _host_lines(archive) == host_lines:
         return archive_text
-    # Host lines may move into the middle of the file, where a BOM becomes part of the key.
-    host = {_env_name(line): line for line in _host_lines(host_text.removeprefix("\ufeff"))}
+    host = {_env_name(line): line for line in host_lines}
     out = []
-    for line in archive_text.splitlines():
+    for line in archive.splitlines():
         name = _env_name(line)
         if host_env_key(name):
             if name in host:
@@ -358,7 +359,7 @@ def kept_summary(root: Path) -> list[str]:
         store = _auth_store(_live(root / "auth.json"))
     except (OSError, ValueError) as exc:
         return [f"  (this agent's settings could not be read: {exc})"]
-    env = _live(root / ".env").decode("utf-8", "replace")
+    env = _live(root / ".env").decode("utf-8-sig", "replace")
     names = sorted({n for n in map(_env_name, env.splitlines()) if n and host_env_key(n)})
     signed_in = _NOUS in (store.get("providers") or {})
     return [f"  config.yaml: {', '.join(k for k in HOST_CONFIG_KEYS if k in cfg) or '(none set here)'}",
@@ -810,7 +811,7 @@ class KeepHostImport:
 def _archive_env(zf: zipfile.ZipFile, config_member: str) -> str:
     """The .env beside ``config_member`` in the archive ("" when it carries none)."""
     try:
-        return zf.read(config_member[: -len("config.yaml")] + ".env").decode("utf-8-sig", "replace")
+        return zf.read(config_member[: -len("config.yaml")] + ".env").decode("utf-8", "replace")
     except KeyError:
         return ""
 
@@ -942,7 +943,7 @@ def _publish_env(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[
     from hermes_cli.backup_restore import _extract_member_atomically
     from hermes_cli.config import _env_write_lock
     from utils import atomic_write_text
-    archive = zf.read(member).decode("utf-8-sig")
+    archive = zf.read(member).decode("utf-8")
     with _env_write_lock(target):
         merged = merge_env(archive, _live(target).decode("utf-8"))
         if merged == archive:

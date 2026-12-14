@@ -9,9 +9,10 @@ import pytest
 from agent.context_compressor import is_compaction_summary_message
 from agent.conversation_compression import _is_real_user_message, _message_text
 from agent.plan_prompt import build_plan_prompt
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
 from tests.agent.test_compression_rotation_state import _build_agent_with_db
 from tests.agent.test_prepared_compaction import _compressor, _messages, _prepare
+from tests.fixtures.storage_seed import seed_session
 
 
 PATH = ".hermes/plans/2026-10-26_120000-task.md"
@@ -36,8 +37,8 @@ def _plan_turn(path=PATH, *, bridged=False):
 
 @pytest.fixture
 def compact(tmp_path):
-    db = SessionDB(db_path=tmp_path / "state.db")
-    db.create_session("plan-session", source="cli")
+    db = open_persistence(profile_scope(home=tmp_path))
+    seed_session(db, "plan-session", "cli")
     agent = _build_agent_with_db(db, "plan-session", platform="cli")
 
     def run(messages, prepared=False):
@@ -51,8 +52,10 @@ def compact(tmp_path):
         assert [call["worker"] for call in cc.calls] == [prepared]
         return result
 
-    yield agent, run
-    db.close()
+    try:
+        yield agent, run
+    finally:
+        db.close()
 
 
 def _assert_pointer(messages, path):

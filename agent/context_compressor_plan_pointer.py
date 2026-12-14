@@ -18,7 +18,7 @@ def _written_plan_path(call):
     """Resolve a direct or deferred file write using the normal tool-call parser."""
     from agent.context_compressor import _extract_tool_call_name_and_args
     from tools.tool_search_catalog import TOOL_CALL_NAME
-    from tools.tool_search_validation import normalize_tool_call_entries
+    from tools.deferral import normalize_tool_call_entries
 
     name, raw_args = _extract_tool_call_name_and_args(call)
     try:

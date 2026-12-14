@@ -7,17 +7,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
+import hashlib
 import json
 import logging
 import os
 import re
-import sqlite3
-import subprocess
+import socket
 import threading
 import time
 import urllib.parse
-import urllib.request
-from collections import deque
+from collections import OrderedDict, deque
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FuturesTimeout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -42,6 +42,7 @@ _DEFAULT_DESCRIPTION = "Hermes Agent — a general-purpose agent reachable over 
 
 _ok = protocol.jsonrpc_result
 _err = protocol.jsonrpc_error
+_UNSAFE_CONTEXT_ID = "contextId may only contain ASCII letters, digits, '-' and '_'. Omit contextId to start a new conversation."
 
 # (adapter handler, v1.0 PascalCase method per §5.3/§9.4, *legacy slash aliases still accepted)
 _METHOD_TABLE = (
@@ -121,6 +122,23 @@ def _profile_home(profile: str) -> Optional[str]:
     return None
 
 
+class _ThreadingHTTPServerV6(ThreadingHTTPServer):
+    """IPv6 listener. ``V6ONLY=0`` makes the ``::`` wildcard dual-stack (IPv4 peers arrive as
+    ``::ffff:a.b.c.d``), so one socket serves IPv6-only private networks and IPv4 alike."""
+
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        with contextlib.suppress(OSError, AttributeError):  # no IPV6_V6ONLY: the bind stays v6-only
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+def _http_server_class(host: str) -> type:
+    """``ThreadingHTTPServer`` is AF_INET only, so an IPv6 bind (``::1``, ``::``) needs the v6 family."""
+    return _ThreadingHTTPServerV6 if ":" in host else ThreadingHTTPServer
+
+
 def _daemon_thread(target, name: str) -> threading.Thread:
     t = threading.Thread(target=target, name=name, daemon=True)
     t.start()
@@ -133,32 +151,32 @@ def _safe_context_slug(value: str, max_len: int = 96) -> str:
     return (slug or "ctx")[:max_len]
 
 
-def _state_db(profile: str, sql: str, params: tuple, log_msg: str, *, commit: bool = False) -> str:
-    """Run one statement against a profile's state.db; first column of the first row or ""."""
-    home = _profile_home(profile)
-    db = os.path.join(home, "state.db") if home else ""
-    if not db or not os.path.exists(db):
-        return ""
-    try:
-        with contextlib.closing(sqlite3.connect(db, timeout=5)) as con:
-            cur = con.execute(sql, params)
-            row = None if commit else cur.fetchone()
-            if commit:
-                con.commit()
-        return str(row[0]) if row else ""
-    except Exception:
-        logger.debug(log_msg, exc_info=True)
-        return ""
-
-
 class A2ARequestHandler(BaseHTTPRequestHandler):
     """HTTP handler for the A2A JSON-RPC surface; all state lives on ``self.server.adapter``."""
 
     @property
-    def adapter(self) -> "A2AAdapter":
+    def adapter(self) -> A2AAdapter:
         return self.server.adapter  # type: ignore[attr-defined]
 
-    def log_message(self, format, *args):  # noqa: A002,N802
+    def parse_request(self) -> bool:
+        """Without a token, refuse any request whose ``Host`` is not a loopback name, before a route
+        runs: a page on a hostname re-resolved to 127.0.0.1 (DNS rebinding) is same-origin to this
+        listener and could otherwise read its served-agent list and Agent Card."""
+        if not super().parse_request():
+            return False
+        adapter = self.adapter
+        if adapter._security_context.localhost_only() and not security.is_loopback_host_header(
+                self.headers.get("Host"), adapter._public_url):
+            self._error(403, None, protocol.ERR_UNAUTHORIZED,
+                        "Host must be a loopback name or the A2A_PUBLIC_URL host (no A2A token configured)")
+            return False
+        if adapter._security_context.localhost_only() and (
+                refusal := security.other_user_refusal(self.client_address, self.server.server_address)):
+            self._error(403, None, protocol.ERR_UNAUTHORIZED, refusal)
+            return False
+        return True
+
+    def log_message(self, format, *args):
         logger.debug("A2A http: " + format, *args)  # silence the default stderr access log
 
     def _json(self, code: int, payload: dict):
@@ -173,7 +191,9 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
         self._json(http_code, _err(req_id, code, message))
 
     def _client_ip(self) -> str:
-        return self.client_address[0] if self.client_address else ""
+        """The peer's address; an IPv4 peer of a dual-stack ``::`` bind keeps its plain IPv4 identity."""
+        ip = self.client_address[0] if self.client_address else ""
+        return ip.removeprefix("::ffff:") if ip.startswith("::ffff:") and "." in ip else ip
 
     def _request_public_url(self) -> str:
         """A2A_PUBLIC_URL > X-Forwarded-Host / Host (scheme from X-Forwarded-Proto) > "" (bind host).
@@ -192,7 +212,7 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
         scheme = (self.headers.get("X-Forwarded-Proto", "") or "http").split(",")[0].strip()
         return f"{scheme}://{host}/" if host else ""
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         adapter = self.adapter
         route = adapter._route_for_path(self.path)
         agent = route["agent"]
@@ -211,12 +231,14 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
             payload["served_agents"] = adapter._served_agent_summary(public_url=public_url)
         self._json(200, payload)
 
-    def do_POST(self):  # noqa: N802
+    def do_POST(self):
         adapter = self.adapter
         # Identity comes from the credential (or the socket in localhost-only mode) — never the body.
         identity = adapter._security_context.authenticate(self.headers.get("Authorization"), self._client_ip())
         if identity is None:
             return self._error(401, None, protocol.ERR_UNAUTHORIZED, "unauthorized")
+        if adapter._security_context.localhost_only() and (refusal := security.browser_post_refusal(self.headers)):
+            return self._error(403, None, protocol.ERR_UNAUTHORIZED, refusal)
         try:
             length = int(self.headers.get("Content-Length", 0))
             if length > _MAX_BODY:
@@ -247,14 +269,16 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
                     protocol.metrics.rate_limit_triggers += 1
                 return self._error(http, req_id, code, msg)
         agent = route["agent"]
+        # Messages read and write this profile's conversation logs; this thread carries no profile scope.
+        scope = adapter._scope_ctx.copy()
         if handler_name == "_rpc_message_send":
-            self._json(200, adapter._rpc_message_send(req_id, params, identity, agent=agent, v1_response=is_v1))
+            self._json(200, scope.run(adapter._rpc_message_send, req_id, params, identity, agent=agent, v1_response=is_v1))
         elif handler_name == "_rpc_message_stream":
-            adapter._rpc_message_stream(self, req_id, params, identity, agent=agent)
+            scope.run(adapter._rpc_message_stream, self, req_id, params, identity, agent=agent)
         elif handler_name == "_rpc_tasks_subscribe":
-            adapter._rpc_tasks_subscribe(self, req_id, params, agent=agent)
-        else:  # plain JSON task / push-config queries
-            self._json(200, getattr(adapter, handler_name)(req_id, params, agent=agent))
+            adapter._rpc_tasks_subscribe(self, req_id, params, agent=agent, peer=identity)
+        else:  # plain JSON task / push-config queries, scoped to the caller's own tasks
+            self._json(200, getattr(adapter, handler_name)(req_id, params, agent=agent, peer=identity))
 
 
 class A2AAdapter(BasePlatformAdapter):
@@ -280,23 +304,29 @@ class A2AAdapter(BasePlatformAdapter):
         # do_GET/do_POST run on ThreadingHTTPServer's per-connection OS threads, which never inherit
         # the profile scope contextvar (same class as A2A_PORT above).
         self._public_url = _get_scoped_secret("A2A_PUBLIC_URL", "").strip()
+        # Push callbacks are checked and sent from those threads too; run them in this scope so the
+        # shared SSRF guard reads this profile's allow_private_urls / fake_ip_ranges.
+        self._scope_ctx = contextvars.copy_context()
         self._agents = self._load_served_agents(extra)
         self._httpd: Optional[ThreadingHTTPServer] = None
-        self._server_thread = self._watchdog_thread = None  # type: Optional[threading.Thread]
+        self._server_thread: Optional[threading.Thread] = None
+        self._watchdog_thread: Optional[threading.Thread] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._watchdog_stop = threading.Event()
         # Per-adapter protocol state (not module-global).
         self.tasks, self._turns, self._rate_limiter = protocol.TaskStore(), protocol.TurnTracker(), protocol.RateLimiter()
-        # Forwarded profile sessions: (profile, agent_slug, context_id) -> session_id.
-        self._profile_sessions: Dict[tuple[str, str, str], str] = {}
-        self._profile_session_locks: Dict[tuple[str, str, str], threading.Lock] = {}
-        self._profile_session_locks_guard = threading.Lock()
         # Pending reply futures: task_id -> (context_id, Future). _pending_order keeps per-context
         # FIFO so adapter.send() — which only knows the context — resolves the oldest task.
-        self._pending: Dict[str, tuple[str, Future]] = {}
-        self._pending_order: Dict[str, deque[str]] = {}
+        self._pending: dict[str, tuple[str, Future]] = {}
+        self._pending_order: dict[str, deque[str]] = {}
         # Request ownership outlives reply Futures and also covers synchronous profile forwards.
         self._active_tasks: set[str] = set()
+        # Admission ids this process already forwarded; a resend of one is a retry, not a new turn.
+        self._forwarded_inputs: OrderedDict[str, None] = OrderedDict()
+        # contextId -> owner key, so two clients naming one new contextId cannot both be admitted
+        # before either one's stamp reaches the conversation log.
+        self._context_owners: OrderedDict[str, str] = OrderedDict()
+        self._context_owners_lock = threading.Lock()
         self._pending_lock = threading.Lock()
 
     @property
@@ -317,7 +347,7 @@ class A2AAdapter(BasePlatformAdapter):
         # Capture the gateway loop so the HTTP thread can marshal events via run_coroutine_threadsafe.
         self._loop = asyncio.get_running_loop()
         try:
-            self._httpd = ThreadingHTTPServer((self.host, self.port), A2ARequestHandler)
+            self._httpd = _http_server_class(self.host)((self.host, self.port), A2ARequestHandler)
         except OSError as e:
             logger.error("A2A: could not bind %s:%s — %s", self.host, self.port, e)
             self._set_fatal_error("bind_failed", f"A2A bind failed: {e}", retryable=True)
@@ -330,6 +360,14 @@ class A2AAdapter(BasePlatformAdapter):
         self._mark_connected()
         logger.info("A2A: serving Agent Card + JSON-RPC on http://%s:%s (%s) as %r; %d routed agent(s)", self.host, self.port,
                     "localhost-only" if self._security_context.localhost_only() else "REMOTE (bearer auth)", self.agent_name, len(self._agents))
+        sec = self._security_context
+        if sec.unusable_peer_tokens:
+            logger.error("A2A: A2A_PEER_TOKENS is set but has no name:token pair (expected \"alice:tok1,bob:tok2\"); %s",
+                         "only the shared A2A_BEARER_TOKEN is accepted." if sec.bearer_token
+                         else "every request is refused (401) until it is fixed.")
+        if sec.dispatch_fails_closed():
+            logger.error("A2A: exposed on non-loopback bind %s with no A2A_TRUSTED_PEERS; every dispatch will be refused (403). "
+                         "Set A2A_TRUSTED_PEERS, or A2A_ALLOW_ALL_USERS=true for a trusted network.", self.host)
         self._wire_plugin_handlers(None)  # plugin-registered native handlers
         return True
 
@@ -421,7 +459,8 @@ class A2AAdapter(BasePlatformAdapter):
         return agents
 
     def _base_url(self, public_url: Optional[str]) -> str:
-        return (public_url or "").strip() or f"http://{self.host}:{self.port}/"
+        host = f"[{self.host}]" if ":" in self.host else self.host  # IPv6 literal
+        return (public_url or "").strip() or f"http://{host}:{self.port}/"
 
     def _served_agent_summary(self, public_url: Optional[str] = None) -> list[dict]:
         base = self._base_url(public_url)
@@ -487,6 +526,49 @@ class A2AAdapter(BasePlatformAdapter):
         with self._pending_lock:
             self._active_tasks.add(task_id)
 
+    _MAX_FORWARDED_INPUTS = 1000
+
+    def _note_forwarded_input(self, input_id: str) -> bool:
+        """Record a forwarded admission id; True when this process already sent it (a retry)."""
+        with self._pending_lock:
+            seen = input_id in self._forwarded_inputs
+            self._forwarded_inputs[input_id] = None
+            self._forwarded_inputs.move_to_end(input_id)
+            while len(self._forwarded_inputs) > self._MAX_FORWARDED_INPUTS:
+                self._forwarded_inputs.popitem(last=False)
+        return seen
+
+    def _forget_forwarded_input(self, input_id: Optional[str]) -> None:
+        """Drop a fresh id a pre-admission guard refused, so its resend is refused again."""
+        with self._pending_lock:
+            self._forwarded_inputs.pop(input_id, None)
+
+    _MAX_CONTEXT_OWNERS = 10000
+
+    def _claim_context(self, context_id: str, owner: str, *, record: bool) -> Optional[str]:
+        """None when ``owner`` may use ``context_id``: it already owns it, or nobody does and its
+        claim is now on disk (with ``record``; without, an unowned context is used as it is).
+        Otherwise the rejection text. Check and claim are one step under the lock, and the cache
+        only holds owners already in the log (or, without ``record``, the one owner every caller
+        shares), so evicting one loses nothing."""
+        with self._context_owners_lock:
+            held = self._context_owners.get(context_id)
+            if held is None:
+                try:
+                    held = protocol.context_owner(context_id)
+                    if held is None:
+                        if record:
+                            protocol.stamp_owner(context_id, owner)
+                        held = owner
+                except (OSError, ValueError):
+                    logger.warning("A2A: owner of context %s unreadable or unrecordable; refusing", context_id, exc_info=True)
+                    return "This conversation is unavailable right now. Omit contextId to start a new one."
+            self._context_owners[context_id] = held
+            self._context_owners.move_to_end(context_id)
+            while len(self._context_owners) > self._MAX_CONTEXT_OWNERS:
+                self._context_owners.popitem(last=False)
+        return None if held == owner else "This contextId belongs to another client. Omit contextId to start a new conversation."
+
     def _pop_pending(self, task_id: str) -> None:
         with self._pending_lock:
             self._active_tasks.discard(task_id)
@@ -494,7 +576,7 @@ class A2AAdapter(BasePlatformAdapter):
             order = self._pending_order.get(entry[0]) if entry else None
             if order and task_id in order:
                 order.remove(task_id)
-            if order is not None and not order:
+            if entry is not None and order is not None and not order:
                 self._pending_order.pop(entry[0], None)
 
     def _resolve_locked(self, task_id: str, state: str, text: str) -> bool:
@@ -513,11 +595,12 @@ class A2AAdapter(BasePlatformAdapter):
             return any(self._resolve_locked(tid, state, text) for tid in self._pending_order.get(context_id, ()))
 
     def _scope_for_agent(self, agent: Optional[dict]) -> tuple[str, str]:
-        return tuple(str((agent or self._agents[""]).get(k) or "") for k in ("slug", "tenant"))
+        row = agent or self._agents[""]
+        return (str(row.get("slug") or ""), str(row.get("tenant") or ""))
 
-    def _forward_lock(self, key: tuple[str, str, str]) -> threading.Lock:
-        with self._profile_session_locks_guard:
-            return self._profile_session_locks.setdefault(key, threading.Lock())
+    def _task_scope(self, agent: Optional[dict], peer: str) -> tuple[str, str, str]:
+        """(slug, tenant, owner): what a request from ``peer`` may see of the task store."""
+        return (*self._scope_for_agent(agent), self._security_context.owner_key(peer))
 
     def _end_task(self, rec: dict, state: str, text: str, stored_reply: str = "") -> tuple[dict, None]:
         """Complete a task immediately (rejected / not ready) and build its terminal Task."""
@@ -530,27 +613,55 @@ class A2AAdapter(BasePlatformAdapter):
         (terminal_task, None) when it ends immediately, else (None, pending) with the future to wait on."""
         agent = agent or self._agents[""]
         text = protocol.extract_text(params)
-        context_id = protocol.extract_context_id(params) or protocol.new_context_id()
+        forwarded = not agent.get("local", True)
+        message_id = protocol.extract_message_id(params) if forwarded else ""
+        context_id = protocol.extract_context_id(params)
+        owner = self._security_context.owner_key(peer)
+        if not context_id:
+            # A retry of a first send repeats the messageId and omits the contextId it never received.
+            scope = "\0".join((*self._scope_for_agent(agent), peer))
+            context_id = protocol.message_context_id(scope, message_id) if message_id else protocol.new_context_id()
+        # Stateless checks come first, so a message refused by them reserves nothing. A named peer's
+        # context is its own conversation: another client naming that contextId would otherwise be
+        # dispatched into the same gateway session and read its history. Without named peers every
+        # caller is one owner: nothing new is claimed, but a context a named peer already owns
+        # (recorded while peer tokens were configured) stays theirs.
+        refusal = ("Empty task — nothing to do." if not text
+                   else _UNSAFE_CONTEXT_ID if not protocol.is_file_safe_context_id(context_id)
+                   else self._claim_context(context_id, owner, record=bool(self._security_context.peer_tokens)))
+        if refusal:
+            rec = self.tasks.create(protocol.new_task_id(), context_id, peer, *self._scope_for_agent(agent), owner=owner)
+            return self._end_task(rec, protocol.STATE_REJECTED, refusal)
+        # A retry after a timeout must find its accepted work, not queue a second turn.
+        input_id = ("a2a-msg:" + hashlib.sha256(f"{context_id}\0{message_id}".encode()).hexdigest()
+                    if message_id else None)
+        # The process LRU answers concurrent resends atomically; the durable context log answers
+        # one whose id the LRU evicted or a restart forgot.
+        retry = input_id is not None and (self._note_forwarded_input(input_id)
+                                          or protocol.logged_input(context_id, input_id))
         task_id = protocol.new_task_id()
-        turn = self._turns.track(context_id)
+        # The owner answers a resend from the accepted admission; it is not another turn of the loop.
+        turn = 0 if retry else self._turns.track(context_id)
         max_turns = protocol.max_pingpong_turns()
-        rec = self.tasks.create(task_id, context_id, peer, *self._scope_for_agent(agent))
+        rec = self.tasks.create(task_id, context_id, peer, *self._scope_for_agent(agent),
+                                input_id=(input_id or task_id) if forwarded else "", owner=owner)
+        if not retry and turn > max_turns:
+            self._forget_forwarded_input(input_id)
         if turn > max_turns:
             protocol.metrics.anti_loop_triggers += 1
             logger.warning("A2A: anti-loop triggered for context %s (turn %d > %d)", context_id, turn, max_turns)
             return self._end_task(rec, protocol.STATE_REJECTED, f"Anti-loop protection: context {context_id} exceeded "
                                   f"{max_turns} turns. Start a new context or increase A2A_MAX_PINGPONG_TURNS.")
-        if not text:
-            return self._end_task(rec, protocol.STATE_REJECTED, "Empty task — nothing to do.")
         framed = security.wrap_inbound(peer, text)
         security.audit("inbound", peer, task_id, text)
-        protocol.persist_message(context_id, "user", text, task_id)
-        protocol.metrics.inbound_total += 1
-        self._register_inline_push(task_id, params, agent=agent)
-        if not agent.get("local", True):
+        if not retry:
+            protocol.persist_message(context_id, "user", text, task_id, input_id=input_id or "")
+            protocol.metrics.inbound_total += 1
+        self._register_inline_push(task_id, params, agent=agent, peer=peer)
+        if forwarded:
             self._activate_task(task_id)
             try:
-                reply, state = self._forward_to_profile(agent, peer, context_id, framed)
+                reply, state = self._forward_to_profile(agent, peer, context_id, framed, input_id=input_id or task_id)
                 self._record_outcome(task_id, context_id, peer, state, reply)
                 return protocol.build_task(task_id, context_id, state, reply, created_at=rec["created_iso"]), None
             finally:
@@ -571,43 +682,30 @@ class A2AAdapter(BasePlatformAdapter):
         self.tasks.set_state(task_id, protocol.STATE_WORKING)
         return None, {"task_id": task_id, "context_id": context_id, "peer": peer, "future": fut, "created_iso": rec["created_iso"], "started": time.time()}
 
-    def _forward_to_profile(self, agent: dict, peer: str, context_id: str, framed_text: str) -> tuple[str, str]:
-        """Forward a routed task to another local profile via ``hermes chat``. First contact creates a
-        ``source=a2a`` session and titles it deterministically; later turns ``--resume`` that id."""
+    def _forward_to_profile(self, agent: dict, peer: str, context_id: str, framed_text: str,
+                            *, input_id: Optional[str] = None) -> tuple[str, str]:
+        """Forward to the destination owner; never open its canonical database here."""
+        from gateway.session_a2a import forward_to_owner
         profile = str(agent.get("profile") or agent.get("slug") or "").strip()
-        slug = str(agent.get("slug") or profile or "agent")
-        safe_ctx = _safe_context_slug(context_id)
-        session_title = f"a2a-{slug}-{safe_ctx}"
-        key = (profile or "default", slug, safe_ctx)
-        timeout = int(agent.get("timeout") or _reply_timeout())
-        with self._forward_lock(key):
-            session_id = self._profile_sessions.get(key) or _state_db(
-                profile, "SELECT id FROM sessions WHERE title = ? ORDER BY started_at DESC LIMIT 1",
-                (session_title,), "A2A: could not lookup forwarded session")
-            cmd = ["hermes", "chat", "-q", framed_text, "-Q", "--source", "a2a"] + (["--resume", session_id] if session_id else [])
-            # The child IS the target profile's turn: build its env for that home (launch .env /
-            # TERMINAL_* residue dropped, the target's own secrets overlaid), not the gateway's raw environ.
-            from tools.environments.local import served_profile_child_env
-            env = served_profile_child_env(target_home=_profile_home(profile), inherit_credentials=True)
-            env["HERMES_A2A_PEER"] = peer
-            start = time.time()
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                      timeout=timeout, env=env, check=False, stdin=subprocess.DEVNULL)
-            except subprocess.TimeoutExpired:
-                return "[profile did not reply in time]", protocol.STATE_FAILED
-            except Exception as e:
-                return security.redact_outbound(f"Profile dispatch failed: {e}"), protocol.STATE_FAILED
-            if proc.returncode != 0:
-                msg = (proc.stderr or proc.stdout or f"profile exited {proc.returncode}").strip()
-                return security.redact_outbound(msg[-2000:]), protocol.STATE_FAILED
-            if not session_id and (session_id := _state_db(
-                    profile, "SELECT id FROM sessions WHERE source = 'a2a' AND started_at >= ? ORDER BY started_at DESC LIMIT 1",
-                    (start - 2.0,), "A2A: could not find latest forwarded session")):
-                self._profile_sessions[key] = session_id
-                _state_db(profile, "UPDATE sessions SET title = ? WHERE id = ?", (session_title, session_id),
-                          "A2A: could not title forwarded session", commit=True)
-            return security.redact_outbound((proc.stdout or "").strip()), protocol.STATE_COMPLETED
+        home = _profile_home(profile)
+        if not home:
+            return "[profile unavailable]", protocol.STATE_FAILED
+        try:
+            receipt = asyncio.run(forward_to_owner(
+                home, agent=str(agent.get("slug") or profile or "agent"),
+                tenant=str(agent.get("tenant") or ""), peer=peer, context_id=context_id,
+                input_id=input_id or protocol.new_task_id(), text=framed_text,
+                timeout=int(agent.get("timeout") or _reply_timeout())))
+        except TimeoutError:
+            return "[profile reply unverified; accepted work was not cancelled]", protocol.STATE_FAILED
+        except Exception as exc:
+            # Boundary for a network peer: the full error stays in the local log, the reply is redacted.
+            logger.warning("A2A: dispatch to profile %r unverified", profile, exc_info=True)
+            return security.redact_outbound(f"Profile dispatch unverified: {exc}"), protocol.STATE_FAILED
+        result = receipt.get('result') or {}
+        completed = receipt.get('outcome') == 'completed' and not result.get('failed')
+        return (security.redact_outbound(result.get('final_response') or ''),
+                protocol.STATE_COMPLETED if completed else protocol.STATE_FAILED)
 
     def _record_outcome(self, task_id: str, context_id: str, peer: str, state: str, reply: str,
                         started: Optional[float] = None) -> None:
@@ -663,6 +761,8 @@ class A2AAdapter(BasePlatformAdapter):
     def _rpc_message_send(self, req_id: Any, params: dict, peer: str, agent: Optional[dict] = None, v1_response: bool = False) -> dict:
         task, pending = self._prepare_task(params, peer, agent=agent)
         if task is None:
+            if pending is None:
+                return _err(req_id, -32603, "failed to prepare task")
             state, reply = self._finalize_task(pending, *self._await_reply(pending))
             task = protocol.build_task(pending["task_id"], pending["context_id"], state, reply, created_at=pending["created_iso"])
         return _ok(req_id, protocol.send_message_response(task) if v1_response else task)
@@ -704,6 +804,8 @@ class A2AAdapter(BasePlatformAdapter):
             if terminal is not None:
                 return self._emit_terminal(handler, terminal["id"], terminal["contextId"], terminal["status"]["state"],
                                            protocol.extract_text(terminal.get("status", {}).get("message", {}) or {}), req_id=req_id)
+            if pending is None:
+                return
             task_id, context_id = pending["task_id"], pending["context_id"]
             submitted = protocol.build_task(task_id, context_id, protocol.STATE_SUBMITTED, created_at=pending["created_iso"])
             self._sse_write(handler, protocol.sse_data(protocol.stream_task(submitted), req_id))
@@ -716,14 +818,14 @@ class A2AAdapter(BasePlatformAdapter):
                 self._finalize_task(pending, protocol.STATE_FAILED, "[client disconnected]")
             logger.debug("A2A: stream client disconnected")
 
-    def _rpc_tasks_subscribe(self, handler, req_id: Any, params: dict, agent: Optional[dict] = None) -> None:
+    def _rpc_tasks_subscribe(self, handler, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> None:
         """Reconnect to an existing task's stream (v1.0 SubscribeToTask)."""
-        task_id, rec, error = self._find_task(req_id, params, agent)
-        if error:
-            return handler._json(200, error)
+        task_id, rec, error = self._find_task(req_id, params, agent, peer)
+        if error or rec is None:
+            return handler._json(200, error or _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"task not found: {task_id}"))
         self._sse_headers(handler)
         try:
-            if (fut := self.tasks.watch(task_id, *self._scope_for_agent(agent))) is None:
+            if (fut := self.tasks.watch(task_id, *self._task_scope(agent, peer))) is None:
                 return self._sse_write(handler, protocol.sse_done())
             state, reply = self._await_future(fut, time.time() + _reply_timeout(), self._keepalive(handler),
                                               (rec["state"], rec.get("reply", "")))
@@ -731,73 +833,73 @@ class A2AAdapter(BasePlatformAdapter):
         except (BrokenPipeError, ConnectionResetError):
             logger.debug("A2A: subscribe client disconnected")
 
-    def _find_task(self, req_id: Any, params: dict, agent: Optional[dict]) -> tuple[str, Optional[dict], Optional[dict]]:
-        """(task_id, record, None) for a visible task, else (task_id, None, jsonrpc_error)."""
+    def _find_task(self, req_id: Any, params: dict, agent: Optional[dict], peer: str) -> tuple[str, Optional[dict], Optional[dict]]:
+        """(task_id, record, None) for a task visible to ``peer``, else (task_id, None, jsonrpc_error)."""
         task_id = str(params.get("taskId") or params.get("id") or "")
-        rec = self.tasks.get(task_id, *self._scope_for_agent(agent))
+        rec = self.tasks.get(task_id, *self._task_scope(agent, peer))
         return task_id, rec, None if rec else _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"task not found: {task_id}")
 
-    def _rpc_tasks_get(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
-        _task_id, rec, error = self._find_task(req_id, params, agent)
+    def _rpc_tasks_get(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
+        _task_id, rec, error = self._find_task(req_id, params, agent, peer)
         return error or _ok(req_id, protocol.TaskStore.to_task(rec))
 
-    def _rpc_tasks_list(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
+    def _rpc_tasks_list(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
         offset = _to_int(params.get("pageToken") or 0, 0)
         page_size = _to_int(params.get("pageSize") or 50, 50)
-        agent_slug, tenant = self._scope_for_agent(agent)
+        agent_slug, tenant, owner = self._task_scope(agent, peer)
         recs, next_offset, total = self.tasks.list(
             context_id=str(params.get("contextId") or ""), state=str(params.get("status") or params.get("state") or ""),
-            page_size=page_size, offset=max(0, offset), agent_slug=agent_slug, tenant=tenant, with_total=True)
+            page_size=page_size, offset=max(0, offset), agent_slug=agent_slug, tenant=tenant, with_total=True, owner=owner)
         include_artifacts = bool(params.get("includeArtifacts", False))
         return _ok(req_id, {"tasks": [protocol.TaskStore.to_task(r, include_artifacts=include_artifacts) for r in recs],
                             "nextPageToken": str(next_offset) if next_offset else "",
                             "pageSize": max(1, min(page_size, 100)), "totalSize": total})
 
-    def _rpc_tasks_cancel(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
-        task_id, rec, error = self._find_task(req_id, params, agent)
-        if error:
-            return error
+    def _rpc_tasks_cancel(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
+        task_id, rec, error = self._find_task(req_id, params, agent, peer)
+        if error or rec is None:
+            return error or _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"task not found: {task_id}")
         if rec["state"] in protocol.TERMINAL_STATES:
             return _err(req_id, protocol.ERR_TASK_NOT_CANCELABLE, f"task {task_id} already {rec['state']}")
         self.tasks.complete(task_id, protocol.STATE_CANCELED, "")
         self._turns.reset(rec["context_id"])
         self._resolve_task(task_id, protocol.STATE_CANCELED, "")
-        rec = self.tasks.get(task_id, *self._scope_for_agent(agent)) or rec
+        rec = self.tasks.get(task_id, *self._task_scope(agent, peer)) or rec
         return _ok(req_id, protocol.TaskStore.to_task(rec))
 
-    def _register_inline_push(self, task_id: str, params: dict, agent: Optional[dict] = None) -> None:
+    def _register_inline_push(self, task_id: str, params: dict, agent: Optional[dict] = None, peer: str = "") -> None:
         """v1.0: message/send can carry configuration.taskPushNotificationConfig."""
         cfg = (params.get("configuration") or {}).get("taskPushNotificationConfig") or {}
         url = (cfg.get("url") or (cfg.get("pushNotificationConfig") or {}).get("url") or "") if isinstance(cfg, dict) else ""
         if url:
-            self.tasks.set_push_config(task_id, str(url), *self._scope_for_agent(agent))
+            self.tasks.set_push_config(task_id, str(url), *self._task_scope(agent, peer))
 
-    def _rpc_push_config_create(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
+    def _rpc_push_config_create(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
         task_id = str(params.get("taskId") or "")
         url = str((params.get("pushNotificationConfig") or params.get("config") or {}).get("url") or "")
         if not task_id or not url:
             return _err(req_id, protocol.ERR_INVALID_PARAMS, "taskId and pushNotificationConfig.url required")
-        stored = self.tasks.set_push_config(task_id, url, *self._scope_for_agent(agent))
+        stored = self.tasks.set_push_config(task_id, url, *self._task_scope(agent, peer))
         return _ok(req_id, stored) if stored is not None else _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"task not found: {task_id}")
 
-    def _push_config_op(self, req_id: Any, params: dict, agent: Optional[dict], op, render) -> dict:
-        """Shared get/list/delete: ``op(task_id, config_id, slug, tenant)`` falsy => not found."""
+    def _push_config_op(self, req_id: Any, params: dict, agent: Optional[dict], peer: str, op, render) -> dict:
+        """Shared get/list/delete: ``op(task_id, config_id, slug, tenant, owner)`` falsy => not found."""
         task_id = str(params.get("taskId") or "")
         if not task_id:
             return _err(req_id, protocol.ERR_INVALID_PARAMS, "taskId required")
-        found = op(task_id, str(params.get("id") or params.get("configId") or ""), *self._scope_for_agent(agent))
+        found = op(task_id, str(params.get("id") or params.get("configId") or ""), *self._task_scope(agent, peer))
         return _ok(req_id, render(found)) if found else _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"push config not found for task: {task_id}")
 
-    def _rpc_push_config_get(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
-        return self._push_config_op(req_id, params, agent, self.tasks.get_push_config, lambda cfg: cfg)
+    def _rpc_push_config_get(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
+        return self._push_config_op(req_id, params, agent, peer, self.tasks.get_push_config, lambda cfg: cfg)
 
-    def _rpc_push_config_list(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
+    def _rpc_push_config_list(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
         # An empty list is a valid (non-error) result, hence the ``or [[]]`` sentinel through the shared op.
-        return self._push_config_op(req_id, params, agent, lambda tid, _cid, *scope: self.tasks.list_push_configs(tid, *scope) or [[]],
+        return self._push_config_op(req_id, params, agent, peer, lambda tid, _cid, *scope: self.tasks.list_push_configs(tid, *scope) or [[]],
                                     lambda found: {"configs": [c for c in found if c], "nextPageToken": ""})
 
-    def _rpc_push_config_delete(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
-        return self._push_config_op(req_id, params, agent, self.tasks.delete_push_config, lambda _: {"deleted": True})
+    def _rpc_push_config_delete(self, req_id: Any, params: dict, agent: Optional[dict] = None, peer: str = "") -> dict:
+        return self._push_config_op(req_id, params, agent, peer, self.tasks.delete_push_config, lambda _: {"deleted": True})
 
     def _send_push_notification(self, task_id: str, context_id: str, reply: str, state: str) -> None:
         """POST a v1.0 StreamResponse payload to the task's registered callback (SSRF-checked URL)."""
@@ -808,16 +910,16 @@ class A2AAdapter(BasePlatformAdapter):
         callback_url = self.tasks.pop_push_url(task_id)
         if not callback_url:
             return
-        if not security.is_safe_callback_url(callback_url, localhost_mode=self._security_context.localhost_only()):
+        scope, localhost_mode = self._scope_ctx.copy(), self._security_context.localhost_only()
+        if not scope.run(security.is_safe_callback_url, callback_url, localhost_mode=localhost_mode):
             return fail("blocked — unsafe callback URL: %s", callback_url)
         payload = protocol.status_update(task_id, context_id, state, (reply or "")[:2000])
         headers = {"Content-Type": "application/json"}
         if signature := self._security_context.sign_push_payload(payload):
             headers["X-A2A-Signature"] = signature
         try:
-            req = urllib.request.Request(callback_url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
-                status = resp.status
+            status = scope.run(security.post_callback, callback_url, json.dumps(payload).encode("utf-8"), headers,
+                               localhost_mode=localhost_mode)
         except Exception as e:
             return fail("failed: %s", e)
         if not 200 <= status < 300:
@@ -825,7 +927,7 @@ class A2AAdapter(BasePlatformAdapter):
         protocol.metrics.push_sent += 1
         logger.debug("A2A: push notification sent for task %s", task_id)
 
-    async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None):
+    async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None):
         """Fulfil the oldest pending reply Future for this context (``chat_id`` = A2A context id).
         Only sends carrying ``metadata['notify']`` (the base adapter's final-reply marker) satisfy
         the caller; progress/status/preview sends must not."""
@@ -838,7 +940,7 @@ class A2AAdapter(BasePlatformAdapter):
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         return None
 
-    async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
+    async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": f"a2a:{chat_id}", "type": "dm"}
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:

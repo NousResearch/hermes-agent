@@ -17,7 +17,7 @@ from hermes_cli.cli_output import (
 def _run_text(cmd: list, *, timeout, capture_output: bool = True,
               **kwargs) -> subprocess.CompletedProcess:
     """Run a text subprocess with consistent decoding."""
-    return subprocess.run(cmd, capture_output=capture_output, text=True, encoding="utf-8",
+    return subprocess.run(cmd, capture_output=capture_output, text=True, encoding="utf-8",  # noqa: PLW1510 -- forwarding wrapper: callers pass subprocess kwargs via **kwargs (check may arrive through it); an explicit check=False would raise TypeError
                           errors="replace", timeout=timeout, **kwargs)
 
 
@@ -172,7 +172,8 @@ def _cua_driver_autostart_registered_windows(binary: Optional[str] = None) -> bo
     """A task targeting a previous PM version is not a ready registration."""
     if sys.platform != "win32":
         return False
-    from xml.etree import ElementTree
+    from defusedxml import ElementTree as SafeET  # call-time: an old process's env may predate the dependency
+    from defusedxml.common import DefusedXmlException
 
     binary = binary or _resolved_cua_driver_cmd()
     if not binary:
@@ -180,15 +181,15 @@ def _cua_driver_autostart_registered_windows(binary: Optional[str] = None) -> bo
     try:
         result = subprocess.run(
             ["schtasks.exe", "/Query", "/TN", "cua-driver-serve", "/XML"],
-            capture_output=True, timeout=10, creationflags=_post_setup_no_window_flags())
+            capture_output=True, timeout=10, creationflags=_post_setup_no_window_flags(), check=False)
         if result.returncode:
             return False
         # Parse bytes: schtasks' XML declaration carries the output encoding.
-        task = ElementTree.fromstring(result.stdout)
+        task = SafeET.fromstring(result.stdout)
         commands = task.findall(".//{*}Exec/{*}Command")
         return any(os.path.normcase((node.text or "").strip().strip('"')) == os.path.normcase(binary)
                    for node in commands)
-    except (OSError, subprocess.SubprocessError, ElementTree.ParseError):
+    except (OSError, subprocess.SubprocessError, SafeET.ParseError, DefusedXmlException):
         return False
 
 

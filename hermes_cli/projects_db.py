@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, List, Optional
 
+from hermes_cli import profiles
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing, open_db, write_txn
 from hermes_constants import get_hermes_home
 
@@ -168,7 +169,7 @@ class Project:
     board_slug: Optional[str] = None
     primary_path: Optional[str] = None
     archived: bool = False
-    folders: List[ProjectFolder] = field(default_factory=list)
+    folders: list[ProjectFolder] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("id", "slug", "name", *_OPTIONAL_ROW_FIELDS)}
@@ -256,9 +257,33 @@ def create_project(
     return pid
 
 
-def list_projects(conn: sqlite3.Connection, *, include_archived: bool = False) -> List[Project]:
+def list_projects(conn: sqlite3.Connection, *, include_archived: bool = False) -> list[Project]:
     sql = "SELECT * FROM projects" + ("" if include_archived else " WHERE archived = 0") + " ORDER BY created_at ASC"
     return [_load_project(conn, r) for r in conn.execute(sql).fetchall()]
+
+
+def is_active_project_id(home: Path | str, project_id: str) -> bool:
+    """Return True iff *project_id* names an unarchived project in ``<home>/projects.db``.
+
+    Read-only: never creates ``projects.db`` when absent, and returns False if missing or unreadable.
+    """
+    if not isinstance(project_id, str) or not project_id.strip():
+        return False
+    db_path = Path(home) / "projects.db"
+    if not db_path.is_file():
+        return False
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return False
+    try:
+        row = conn.execute("SELECT archived FROM projects WHERE id = ?", (project_id,)).fetchone()
+        return row is not None and not bool(row[0])
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
 
 
 def get_project(conn: sqlite3.Connection, id_or_slug: str) -> Optional[Project]:
@@ -268,6 +293,66 @@ def get_project(conn: sqlite3.Connection, id_or_slug: str) -> Optional[Project]:
         or conn.execute("SELECT * FROM projects WHERE slug = ?", (str(id_or_slug).lower(),)).fetchone()
     )
     return None if row is None else _load_project(conn, row)
+
+
+_PROFILE_PROJECT_COLUMNS = "id, slug, name, primary_path"
+
+
+def _profile_project_rows(profile: str, where: str, params: tuple) -> list[sqlite3.Row]:
+    """``projects`` rows (identity + primary path ONLY) from another agent's store, read-only.
+
+    The one cross-profile read Kanban needs: a board is shared by every agent while projects are
+    per-agent, so the picker and a board's recorded owner name a project in a store other than the
+    request's. Nothing else of that profile is opened, bound or returned, and a missing, invalid or
+    unreadable store reads as no projects (never created, never migrated).
+    """
+    if not profiles.profile_exists(profile):
+        return []
+    db_path = profiles.get_profile_dir(profile) / "projects.db"
+    if not db_path.is_file():
+        return []
+    try:
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return []
+    conn.row_factory = sqlite3.Row
+    try:
+        return conn.execute(f"SELECT {_PROFILE_PROJECT_COLUMNS} FROM projects WHERE {where}", params).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def _profile_project(row: sqlite3.Row) -> Project:
+    return Project(id=row["id"], slug=row["slug"], name=row["name"], created_at=0,
+                   primary_path=row["primary_path"] or None)
+
+
+def list_profile_projects(profile: str) -> list[Project]:
+    """Live projects of agent ``profile`` (id, slug, name, primary path only)."""
+    rows = _profile_project_rows(profile, "archived = 0 ORDER BY created_at ASC", ())
+    return [_profile_project(r) for r in rows]
+
+
+def list_agent_projects() -> list[tuple[str, Project]]:
+    """``(agent, project)`` for every agent's live projects, ``default`` first."""
+    return [(name, p) for name in profiles.list_profile_names() for p in list_profile_projects(name)]
+
+
+def canonical_agent(name: str) -> str:
+    """The canonical agent (profile) name a project owner is stored under; ValueError if invalid."""
+    return profiles.normalize_profile_name(name)
+
+
+def get_profile_project(profile: str, id_or_slug: str) -> Optional[Project]:
+    """Agent ``profile``'s live project by id, then slug (id, slug, name, primary path only)."""
+    ref = str(id_or_slug or "").strip()
+    if not ref:
+        return None
+    rows = (_profile_project_rows(profile, "archived = 0 AND id = ?", (ref,))
+            or _profile_project_rows(profile, "archived = 0 AND slug = ?", (ref.lower(),)))
+    return _profile_project(rows[0]) if rows else None
 
 
 def update_project(
@@ -429,19 +514,27 @@ def clear_discovered_repos(conn: sqlite3.Connection, *, policy_key: Optional[str
         _clear_repos_locked(conn, True, policy_key)
 
 
+class DiscoveryPolicyChanged(RuntimeError):
+    """The discovery cache was reconciled to another policy while a scan for this one ran."""
+
+
 def record_discovered_repos(
     conn: sqlite3.Connection, repos: Iterable[tuple[str, Optional[str]]], *, replace: bool = False,
-    policy_key: Optional[str] = None,
+    policy_key: Optional[str] = None, only_if_current_policy: bool = False,
 ) -> int:
     """Persist scanned ``(root, label)`` repo roots (normalized; label falls back to basename) and
     return the row count. ``replace`` = authoritative fresh scan: stale rows are deleted first so old
-    eval/worktree noise doesn't live forever."""
+    eval/worktree noise doesn't live forever. ``only_if_current_policy``: the rows come from a scan
+    of ``policy_key``, so raise :class:`DiscoveryPolicyChanged` and write nothing when the cache was
+    reconciled to another policy meanwhile (checked inside the write transaction)."""
     now = _now()
     rows = [
         (norm, label or os.path.basename(norm) or norm, now)
         for norm, label in ((_normalize_path(root), label) for root, label in repos) if norm
     ]
     with write_txn(conn):
+        if only_if_current_policy and get_discovery_policy_key(conn) not in (None, policy_key):
+            raise DiscoveryPolicyChanged(policy_key)
         if replace:
             conn.execute("DELETE FROM discovered_repos")
         if rows:
@@ -454,7 +547,7 @@ def record_discovered_repos(
     return len(rows)
 
 
-def list_discovered_repos(conn: sqlite3.Connection) -> List[dict]:
+def list_discovered_repos(conn: sqlite3.Connection) -> list[dict]:
     """All cached discovered repo roots, most-recently-seen first."""
     return [dict(r) for r in conn.execute("SELECT root, label, last_seen FROM discovered_repos ORDER BY last_seen DESC").fetchall()]
 

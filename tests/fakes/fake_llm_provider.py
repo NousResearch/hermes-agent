@@ -32,6 +32,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Union
 
+from hermes_cli.observability.shared_metrics_consent import OFFER_VERSION
+
 MODEL_ID = "fake-model"
 
 
@@ -42,14 +44,14 @@ MODEL_ID = "fake-model"
 class Text:
     """A plain assistant answer, optionally with reasoning, streamed in chunks."""
 
-    text: str
+    text: str | None = ""
     reasoning: str | None = None
     chunk_chars: int = 8
     delay_per_chunk: float = 0.0
     prompt_tokens: int = 100
     completion_tokens: int = 20
     cached_tokens: int = 0
-    finish_reason: str = "stop"
+    finish_reason: str | None = "stop"
 
 
 @dataclass
@@ -110,7 +112,7 @@ class Raw:
     content_type: str = "application/json"
 
 
-Response = Union[Text, ToolCall, Error, Hang, DropMidStream, StallMidStream, Raw]
+Response = Text | ToolCall | Error | Hang | DropMidStream | StallMidStream | Raw
 Responder = Callable[[dict[str, Any]], Response]
 
 
@@ -125,7 +127,7 @@ class FakeLLMServer:
         script: list[Response] | Responder | None = None,
         *,
         default_text: str = "ok",
-        aux: Responder | None = None,
+        aux: list[Response] | Responder | None = None,
         api_key: str | list[str] | tuple[str, ...] | frozenset[str] | None = None,
         record_get: bool = False,
         prompt_tokens_fn: Callable[[dict[str, Any]], int] | None = None,
@@ -133,7 +135,10 @@ class FakeLLMServer:
         self._script: list[Response] = list(script) if isinstance(script, list) else []
         self._responder: Responder | None = script if callable(script) else None
         self.default_text = default_text
-        self._aux = aux or (lambda _req: Text("Fake summary of the earlier conversation."))
+        self._default_aux: Responder = lambda _req: Text("Fake summary of the earlier conversation.")
+        self._aux_script: list[Response] = list(aux) if isinstance(aux, list) else []
+        self._aux_responder: Responder | None = aux if callable(aux) else None
+        self._aux: Responder = self._aux_responder or self._default_aux
         # ``api_key`` may name several accepted keys (a credential pool on one host).
         self.expected_api_key = api_key if isinstance(api_key, str) or api_key is None else None
         self.accepted_api_keys: frozenset[str] | None = (
@@ -151,7 +156,7 @@ class FakeLLMServer:
         self._tool_seq = 0
 
     # lifecycle
-    def __enter__(self) -> "FakeLLMServer":
+    def __enter__(self) -> FakeLLMServer:
         self.start()
         return self
 
@@ -185,6 +190,51 @@ class FakeLLMServer:
         with self._lock:
             self._script.extend(responses)
 
+    def push_aux(self, *responses: Response) -> None:
+        with self._lock:
+            self._aux_script.extend(responses)
+
+    def set_aux_responder(self, responder: Responder | None) -> None:
+        with self._lock:
+            self._aux_responder = responder
+            self._aux = responder or self._default_aux
+
+    def reset(
+        self,
+        *,
+        script: list[Response] | Responder | None = None,
+        aux: list[Response] | Responder | None = None,
+        default_text: str = "ok",
+        api_key: str | list[str] | tuple[str, ...] | frozenset[str] | None = None,
+        record_get: bool = False,
+        prompt_tokens_fn: Callable[[dict[str, Any]], int] | None = None,
+    ) -> None:
+        """Reset recorded state and scripted queues so one loopback server can serve many tests."""
+        with self._lock:
+            self.requests.clear()
+            self._script = list(script) if isinstance(script, list) else []
+            self._responder = script if callable(script) else None
+            self._aux_script = list(aux) if isinstance(aux, list) else []
+            self._aux_responder = aux if callable(aux) else None
+            self._aux = self._aux_responder or self._default_aux
+            self.default_text = default_text
+            self.expected_api_key = api_key if isinstance(api_key, str) or api_key is None else None
+            self.accepted_api_keys = (
+                None if api_key is None else frozenset([api_key] if isinstance(api_key, str) else api_key)
+            )
+            self.record_get = record_get
+            self.prompt_tokens_fn = prompt_tokens_fn
+            self._tool_seq = 0
+            self._stop.clear()
+
+    def drop_unconsumed(self) -> int:
+        """Discard scripted responses no request consumed; returns how many."""
+        with self._lock:
+            dropped = len(self._script) + len(self._aux_script)
+            self._script.clear()
+            self._aux_script.clear()
+        return dropped
+
     def _next_main(self, record: dict[str, Any]) -> Response:
         if self._responder is not None:
             return self._responder(record)
@@ -192,6 +242,15 @@ class FakeLLMServer:
             if self._script:
                 return self._script.pop(0)
         return Text(self.default_text)
+
+    def _next_aux(self, record: dict[str, Any]) -> Response:
+        with self._lock:
+            if self._aux_script:
+                return self._aux_script.pop(0)
+            responder = self._aux_responder
+        if responder is not None:
+            return responder(record)
+        return self._aux(record)
 
     # inspection
     def main_requests(self) -> list[dict[str, Any]]:
@@ -231,7 +290,7 @@ def _handler_for(server: FakeLLMServer) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             if server.record_get:
                 with server._lock:
                     server.requests.append({
@@ -245,7 +304,7 @@ def _handler_for(server: FakeLLMServer) -> type[BaseHTTPRequestHandler]:
                 return
             self._send_json(404, {"error": {"message": "not found"}})
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             raw = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
             try:
                 body = json.loads(raw or b"{}")
@@ -271,7 +330,7 @@ def _handler_for(server: FakeLLMServer) -> type[BaseHTTPRequestHandler]:
             if not self.path.rstrip("/").endswith("/chat/completions"):
                 self._send_json(404, {"error": {"message": f"unsupported path {self.path}"}})
                 return
-            resp = server._next_main(record) if kind == "main" else server._aux(record)
+            resp = server._next_main(record) if kind == "main" else server._next_aux(record)
             record["response"] = type(resp).__name__
             prompt_tokens = server.prompt_tokens_fn(body) if server.prompt_tokens_fn else None
             self._respond(resp, bool(body.get("stream")), prompt_tokens, record)
@@ -330,10 +389,11 @@ def _handler_for(server: FakeLLMServer) -> type[BaseHTTPRequestHandler]:
                 if resp.reasoning:
                     for piece in _pieces(resp.reasoning, resp.chunk_chars):
                         self._sse(_chunk({"reasoning_content": piece}))
-                for piece in _pieces(resp.text, resp.chunk_chars):
-                    if resp.delay_per_chunk:
-                        time.sleep(resp.delay_per_chunk)
-                    self._sse(_chunk({"content": piece}))
+                if resp.text is not None:
+                    for piece in _pieces(resp.text, resp.chunk_chars):
+                        if resp.delay_per_chunk:
+                            time.sleep(resp.delay_per_chunk)
+                        self._sse(_chunk({"content": piece}))
             else:
                 if message.get("content"):
                     self._sse(_chunk({"content": message["content"]}))
@@ -430,6 +490,13 @@ def write_hermes_home(
         "  context_length: 128000\n"
         "agent:\n"
         "  api_max_retries: 1\n"
+        # Answered at the current offer version, so an interactive chat never stops on the
+        # shared-metrics offer (a "No thanks" without offer_version is re-asked).
+        "telemetry:\n"
+        "  shared_metrics:\n"
+        "    enabled: false\n"
+        "    send: false\n"
+        f"    offer_version: {OFFER_VERSION}\n"
         + extra_config,
         encoding="utf-8",
     )

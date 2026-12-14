@@ -49,6 +49,14 @@ describe('resolveVersionStatus', () => {
     expect(client().unknown).toBe(true)
   })
 
+  it('treats the unknown sentinel as missing, without borrowing the client sha for a backend', () => {
+    expect(client({ version: 'unknown', sha: 'abc1234' }).label).toBe('abc1234')
+    expect(client({ version: 'unknown', sha: 'abc1234' }).unknown).toBe(false)
+    expect(client({ version: 'unknown' }).unknown).toBe(true)
+    expect(backend({ version: 'unknown', sha: 'abc1234' }).unknown).toBe(true)
+    expect(client({ version: 'git.abc1234' }).label).toBe('vgit.abc1234')
+  })
+
   it('drops the diff while an apply is in flight', () => {
     const applying = client({ applying: true, behind: 3, sha: 'abc1234', version: '0.4.2' })
 
@@ -78,6 +86,25 @@ describe('resolveVersionStatus', () => {
 
   it('hides a backend row that has no version at all', () => {
     expect(backend().unknown).toBe(true)
+  })
+
+  it('keeps an active backend waiting or available-update pill visible when the version is unknown', () => {
+    const waiting = backend({
+      applying: true,
+      version: 'unknown',
+      waitingHint: 'waiting · 1',
+      waitingTooltip: 'Backend update waiting on 1 active task — click to view'
+    })
+
+    expect(waiting.unknown).toBe(false)
+    expect(waiting.label).toBe('Backend · waiting · 1')
+    expect(waiting.tooltip).toBe('Backend update waiting on 1 active task — click to view')
+
+    const available = backend({ behind: 3, version: 'unknown' })
+
+    expect(available.unknown).toBe(false)
+    expect(available.hasUpdate).toBe(true)
+    expect(available.label).toBe('Backend (+3)')
   })
 
   it('stable channel: releases use the update word, never a commit count', () => {

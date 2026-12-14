@@ -1,6 +1,7 @@
 import type { ModelOptionProvider } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { CONTEXT_VARIANT_SUFFIX } from '@/lib/context-variant'
 import { persistString, storedString } from '@/lib/storage'
 
 const STORAGE_KEY = 'hermes.desktop.visible-models'
@@ -31,17 +32,34 @@ export const emptyProviderSentinelKey = (provider: string): string =>
 /** Check whether a stored key is a provider-hidden sentinel. */
 export const isProviderSentinel = (key: string): boolean => key.endsWith('::')
 
-/** A model and its optional `…-fast` sibling, collapsed into one logical row.
- *  `id` is the canonical (base) model; `fastId` is the fast variant if present. */
+/** A model and its optional `…-fast` / `…-900k` siblings, collapsed into one logical row.
+ *  `id` is the canonical (base) model; `fastId` is the fast variant, `contextId` the
+ *  large-context variant, when present. */
 export interface ModelFamily {
+  contextId?: string | null
   fastId: string | null
   id: string
 }
 
-/** Collapse a provider's model list so a base model and its `…-fast` variant
- *  become a single family (one row, one toggle). Order is preserved by the
- *  base model's position. A `…-fast` model with no base stands on its own. */
-export function collapseModelFamilies(models: readonly string[]): ModelFamily[] {
+/** Every model id the family row stands for (base first). */
+export function familyModelIds(family: ModelFamily): string[] {
+  return [family.id, family.fastId, family.contextId].filter((id): id is string => Boolean(id))
+}
+
+/** Collapse a provider's model list so a base model and its `…-fast` / `…-900k`
+ *  variants become a single family (one row, the variants as option toggles). Order
+ *  is preserved by the base model's position. A variant with no base stands on its own.
+ *  Takes the provider row, not a bare id list: MoA preset names are user labels, not model
+ *  ids (`review` and `review-20261213` are two presets), so they never collapse. */
+export function collapseModelFamilies(
+  provider: Pick<ModelOptionProvider, 'models' | 'slug'> | null | undefined
+): ModelFamily[] {
+  const models = provider?.models ?? []
+
+  if (provider?.slug.toLowerCase() === 'moa') {
+    return models.map(id => ({ fastId: null, id }))
+  }
+
   const present = new Set(models)
   const families: ModelFamily[] = []
   const consumed = new Set<string>()
@@ -56,18 +74,24 @@ export function collapseModelFamilies(models: readonly string[]): ModelFamily[] 
       continue
     }
 
+    if (model.toLowerCase().endsWith(CONTEXT_VARIANT_SUFFIX) && present.has(model.slice(0, -CONTEXT_VARIANT_SUFFIX.length))) {
+      // Represented by its base entry — the base attaches it as `contextId`.
+      continue
+    }
+
     if (/-\d{8}$/.test(model) && present.has(model.replace(/-\d{8}$/, ''))) {
       // A date-pinned snapshot superseded by its rolling alias — drop the dupe.
       continue
     }
 
-    const fastId = `${model}-fast`
-    const hasFast = present.has(fastId)
-    families.push({ fastId: hasFast ? fastId : null, id: model })
-    consumed.add(model)
+    const fastId = present.has(`${model}-fast`) ? `${model}-fast` : null
+    const contextId = present.has(`${model}${CONTEXT_VARIANT_SUFFIX}`) ? `${model}${CONTEXT_VARIANT_SUFFIX}` : null
+    families.push(contextId ? { contextId, fastId, id: model } : { fastId, id: model })
 
-    if (hasFast) {
-      consumed.add(fastId)
+    for (const id of [model, fastId, contextId]) {
+      if (id) {
+        consumed.add(id)
+      }
     }
   }
 
@@ -105,7 +129,7 @@ function allFamilyKeys(providers: readonly ModelOptionProvider[]): Set<string> {
   const keys = new Set<string>()
 
   for (const provider of providers) {
-    for (const family of collapseModelFamilies(provider.models ?? [])) {
+    for (const family of collapseModelFamilies(provider)) {
       keys.add(modelVisibilityKey(provider.slug, family.id))
     }
   }
@@ -172,6 +196,19 @@ export function seedKnownModels(providers: readonly ModelOptionProvider[]): void
   persistKnownModels(known)
 }
 
+/** Back to "never customized": the curated defaults apply again and the known
+ *  snapshot starts over. The snapshot records what was LISTED at each persist,
+ *  not what the user chose, so a model hidden when it was recorded (e.g. by the
+ *  one-time adoption above) stays hidden through every later catalog change.
+ *  This is the user's way out of that without a global storage-key bump; Edit
+ *  Models reaches it through `resetModelVisibilityKeepingCustoms`. */
+export function resetModelVisibility(): void {
+  $visibleModels.set(null)
+  persistString(STORAGE_KEY, null)
+  $knownModels.set(null)
+  persistString(KNOWN_STORAGE_KEY, null)
+}
+
 export function setModelVisibilityOpen(open: boolean): void {
   $modelVisibilityOpen.set(open)
 }
@@ -199,7 +236,7 @@ function expandProviderDefaults(
   target: Set<string>,
   admit: (key: string) => boolean = () => true
 ): void {
-  const families = collapseModelFamilies(provider.models ?? [])
+  const families = collapseModelFamilies(provider)
 
   const featured = provider.featured_models ?? []
 
@@ -245,6 +282,8 @@ export function resolveVisibleKeys(
   for (const provider of providers) {
     const providerPrefix = `${provider.slug}::`
 
+    foldSiblingKeys(provider, next)
+
     if (stored.has(emptyProviderSentinelKey(provider.slug))) {
       continue
     }
@@ -259,6 +298,18 @@ export function resolveVisibleKeys(
   }
 
   return next
+}
+
+/** A `…-900k` row the user kept visible before it folded into its base row counts as the base's
+ *  key, so the picker and Edit Models read and edit one choice (the next save drops the old key). */
+function foldSiblingKeys(provider: ModelOptionProvider, keys: Set<string>): void {
+  for (const family of collapseModelFamilies(provider)) {
+    const siblingKey = family.contextId ? modelVisibilityKey(provider.slug, family.contextId) : null
+
+    if (siblingKey && keys.delete(siblingKey)) {
+      keys.add(modelVisibilityKey(provider.slug, family.id))
+    }
+  }
 }
 
 /** Resolve which keys are currently visible for DISPLAY: the resolved working
@@ -334,7 +385,7 @@ export function setProviderVisibility(
   const next = resolveVisibleKeys(stored, providers, known)
   const sentinel = emptyProviderSentinelKey(providerSlug)
   const provider = providers.find(p => p.slug === providerSlug)
-  const families = collapseModelFamilies(provider?.models ?? [])
+  const families = collapseModelFamilies(provider)
 
   // Drop every existing entry for this provider (real keys + sentinel); we
   // rebuild its state from scratch below.

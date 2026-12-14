@@ -2,30 +2,61 @@
 
 Owns the restore side of ``hermes_cli.backup``: the page-copy SQLite restore
 (``_safe_restore_db`` plus the foreign-holder scan) and the zip-member publish
-helpers used by ``hermes import`` and ``/snapshot restore``.  Backup
+helpers used by ``hermes import`` and ``/backup snapshot restore``.  Backup
 *creation* (``run_backup``, full-zip writing) stays in ``hermes_cli.backup``,
 which composes these helpers.
 """
 
+import json
 import logging
 import os
+import shlex
 import shutil
 import sqlite3
 import stat
 import sys
 import tempfile
 import zipfile
+from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
-from hermes_state_holders import read_only_db_uri
+# Stale-module bridge: this module binds ``utils.mkstemp_beside`` at import time, so a fresh
+# import in a post-pull updater process (pre-handoff purge keeps root modules cached) dies
+# unless the stale ``utils`` is dropped first. See hermes_cli.stale_modules.
+from hermes_cli.stale_modules import drop_stale_root_modules
+
+drop_stale_root_modules()
+
+from agent.redact_approval_display import sanitize_command_for_display
+from hermes_cli.archive_safe import normalize_archive_parts
+from hermes_cli.home_data_layout import external_lands_on_proxy_token
+from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
+from persistence.core.admin import AdminUnsupported
+from persistence_assembly import open_store_admin
+from sqlite_support import read_only_db_uri
+from hermes_cli.config_backend import drop_other_access
 from utils import (
-    _preserve_file_mode, _preserve_file_owner, _restore_file_mode, _restore_file_owner, atomic_replace,
+    atomic_replace, mkstemp_beside, preserve_file_mode, preserve_file_owner, restore_file_mode,
+    restore_file_owner,
 )
 
 logger = logging.getLogger(__name__)
 
-def _foreign_db_holder_pids(db_path: Path) -> Optional[List[int]]:
+# The database files the storage backend owns, by the names they keep in backups and snapshots: each profile's
+# state.db and the root shared-state.db. Their copies, checks and restores go through the store admin.
+_STORE_FILE_NAMES = frozenset({"state.db", "shared-state.db"})
+
+
+def _is_store_file(path: Path) -> bool:
+    """Whether *path* names a file the storage backend owns, as given or once resolved."""
+    return path.name in _STORE_FILE_NAMES or path.resolve().name in _STORE_FILE_NAMES
+
+
+def _foreign_db_holder_pids(db_path: Path) -> Optional[list[int]]:
     """PIDs of OTHER processes holding *db_path* or its WAL/SHM open.
 
     Linux-only ``/proc/<pid>/fd`` scan (no psutil dependency), preserving the
@@ -44,7 +75,7 @@ def _foreign_db_holder_pids(db_path: Path) -> Optional[List[int]]:
 
     canonical_db = _canonical(os.fspath(db_path))
     watched = {canonical_db, canonical_db + "-wal", canonical_db + "-shm"}
-    pids: List[int] = []
+    pids: list[int] = []
     try:
         own_pid = os.getpid()
         for pid_str in os.listdir("/proc"):
@@ -71,7 +102,143 @@ def _foreign_db_holder_pids(db_path: Path) -> Optional[List[int]]:
     return pids
 
 
+def _auth_restore_target(dst: Path) -> Optional[Path]:
+    """Writable auth-store path whose lock and publish name the same underlying file.
+
+    A file symlink is resolved so refresh writers and restore take the same auth.lock. A hard-linked
+    auth.json cannot be atomically replaced without splitting a deliberately shared store into two
+    inodes, so that topology fails closed instead of silently breaking credential sharing.
+    """
+    try:
+        if dst.exists():
+            links = dst.stat().st_nlink
+            if links > 1:
+                logger.error(
+                    "Refusing auth.json restore to %s: it has %d hard links; atomic replacement "
+                    "would split a shared auth store",
+                    dst,
+                    links,
+                )
+                return None
+        return dst.resolve(strict=False) if dst.is_symlink() else dst
+    except (OSError, RuntimeError) as exc:
+        logger.error("Refusing auth.json restore to %s: cannot resolve store identity: %s", dst, exc)
+        return None
+
+
+def _restore_auth_json(src: Path, dst: Path) -> bool:
+    """Restore auth.json without rolling back a live single-use OAuth generation.
+
+    The live read and final write share the canonical auth-store lock, so a concurrent refresh
+    cannot land between preservation and publish.
+    """
+    try:
+        snapshot_store = json.loads(src.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, UnicodeError) as exc:
+        logger.error("Refusing auth.json restore from %s: %s", src, exc)
+        return False
+    if not isinstance(snapshot_store, dict):
+        logger.error("Refusing auth.json restore from %s: top level is not an object", src)
+        return False
+    if not (
+        isinstance(snapshot_store.get("providers"), dict)
+        or isinstance(snapshot_store.get("credential_pool"), dict)
+        or isinstance(snapshot_store.get("systems"), dict)
+    ):
+        logger.error("Refusing auth.json restore from %s: unrecognized auth-store shape", src)
+        return False
+    # Legacy "systems" stores are still valid snapshot input. Mirror auth._load_auth_store's
+    # migration without asking that loader to create a .corrupt sidecar inside the snapshot.
+    if (
+        not isinstance(snapshot_store.get("providers"), dict)
+        and not isinstance(snapshot_store.get("credential_pool"), dict)
+        and isinstance(snapshot_store.get("systems"), dict)
+    ):
+        systems = snapshot_store["systems"]
+        providers = {"nous": systems["nous_portal"]} if "nous_portal" in systems else {}
+        # Match auth._load_auth_store's migration shape exactly: the legacy
+        # "systems" container itself is obsolete and must not be written back.
+        snapshot_store = {
+            "providers": providers,
+            "active_provider": "nous" if providers else None,
+        }
+
+    try:
+        from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
+        from hermes_cli.auth_oauth_grants import (
+            merge_snapshot_auth_preserving_live_single_use_grants,
+        )
+
+        target = _auth_restore_target(dst)
+        if target is None:
+            return False
+        with _auth_store_lock(target_path=target):
+            live_store = _load_auth_store(target)
+            restored = merge_snapshot_auth_preserving_live_single_use_grants(
+                snapshot_store, live_store
+            )
+            _save_auth_store(restored, target_path=target)
+        return True
+    except Exception as exc:
+        logger.error("Failed to restore %s safely: %s", dst, exc)
+        return False
+
+
+_before_store_publish: ContextVar[Optional[Callable[[], None]]] = ContextVar("before_store_publish", default=None)
+
+
+@contextmanager
+def before_store_publish(fn: Callable[[], None]):
+    """Run *fn* inside every store-file restore in this block, right before the file first
+    changes and while no other connection can commit to it (``BackupAdmin.restore_from``)."""
+    token = _before_store_publish.set(fn)
+    try:
+        yield
+    finally:
+        _before_store_publish.reset(token)
+
+
 def _safe_restore_db(src: Path, dst: Path) -> bool:
+    """Restore only while holding the destination authority's maintenance reservation.
+
+    Returns ``False``, without touching *dst*, when *src* fails the SQLite
+    integrity check, when the runtime owns the profile, or when a canonical
+    ``state.db`` epoch floor cannot be proven. A store file is restored by its
+    store admin, which carries the runtime-epoch floor and the ``before_store_publish`` hook.
+    """
+    if _is_store_file(dst):
+        admin = open_store_admin(dst, read_only=False)
+        return not isinstance(admin, AdminUnsupported) and admin.restore_from(
+            src, before_publish=_before_store_publish.get())
+    from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
+    from hermes_cli.backup import verify_sqlite_integrity
+
+    # backup() copies pages without validating their contents; its fallback
+    # copies bytes even when SQLite rejected the source. Neither may touch the
+    # destination until the snapshot passes the existing bounded integrity policy.
+    source_check = verify_sqlite_integrity(src)
+    if not source_check["valid"]:
+        logger.error("Refusing SQLite restore from %s: %s", src, source_check["message"])
+        return False
+    try:
+        with exclusive_maintenance([dst.absolute().parent, dst.resolve().parent]):
+            return _restore_db_pages(src, dst)
+    except (OwnershipConflict, OSError, sqlite3.Error) as exc:
+        logger.error("%s", exc)
+        return False
+
+
+def _restore_destination_epoch(dst: Path) -> int:
+    """The runtime epoch a restore over the store file *dst* keeps, read by its store admin: 0 for a missing file or
+    epoch row; ``OSError`` pointing at transcript salvage when it cannot be read."""
+    admin = open_store_admin(dst)
+    if isinstance(admin, AdminUnsupported):
+        raise OSError(f"{admin.capability} is unsupported by the {admin.backend_kind} storage backend; "
+                      f"refusing in-place restore of {dst}")
+    return admin.restore_epoch_floor()
+
+
+def _restore_db_pages(src: Path, dst: Path) -> bool:
     """Restore a SQLite database from snapshot *src* into live *dst*.
 
     Uses SQLite's backup() API to write snapshot pages into the live
@@ -97,29 +264,22 @@ def _safe_restore_db(src: Path, dst: Path) -> bool:
     process or in-process connection holds the file: replacing the inode
     under a live holder is the #90950 split-brain, so that branch fails
     closed (returns ``False``) and the caller reports the file as skipped.
-    It also returns ``False``, without touching *dst*, when *src* fails the
-    SQLite integrity check.
+    Callers go through ``_safe_restore_db``, which validates *src* and holds
+    the maintenance reservation around this publication.
     """
-    from hermes_cli.backup import verify_sqlite_integrity
-
-    # backup() copies pages without validating their contents; its fallback
-    # copies bytes even when SQLite rejected the source. Neither may touch the
-    # destination until the snapshot passes the existing bounded integrity policy.
-    source_check = verify_sqlite_integrity(src)
-    if not source_check["valid"]:
-        logger.error("Refusing SQLite restore from %s: %s", src, source_check["message"])
-        return False
+    from hermes_cli.sqlite_safe_read import connect_tracked
 
     dst_conn: Optional[sqlite3.Connection] = None
     try:
-        dst_conn = sqlite3.connect(str(dst))
+        dst_conn = connect_tracked(str(dst), tracking_path=dst)
         try:
             # Force a WAL checkpoint so the backup starts from a clean
             # state rather than writing on top of a deep WAL.
             dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except Exception:
-            pass
-        src_conn = sqlite3.connect(read_only_db_uri(src), uri=True)
+        except sqlite3.Error as exc:
+            # Optional: backup() still publishes over a deep WAL, just less tidily.
+            logger.debug("Pre-restore WAL checkpoint of %s skipped: %s", dst, exc)
+        src_conn = sqlite3.connect(read_only_db_uri(src), uri=True)  # health: allow HX015 -- the backup being restored, not a live store
         try:
             src_conn.backup(dst_conn)
         finally:
@@ -129,10 +289,11 @@ def _safe_restore_db(src: Path, dst: Path) -> bool:
         try:
             mode = src.stat().st_mode
             dst.chmod(mode)
-        except Exception:
-            pass
+        except OSError as exc:
+            # The data is restored; only the snapshot's file mode could not be carried over.
+            logger.warning("Restored %s but could not apply the snapshot's file mode: %s", dst, exc)
         return True
-    except Exception as exc:
+    except (sqlite3.Error, OSError, ValueError) as exc:  # ValueError: an unrepresentable path
         logger.warning("SQLite safe restore failed for %s -> %s: %s", src, dst, exc)
         # Release our own handle on *dst* before the fallback: on Windows an
         # open connection blocks unlink() with WinError 32, which would make
@@ -140,8 +301,8 @@ def _safe_restore_db(src: Path, dst: Path) -> bool:
         if dst_conn is not None:
             try:
                 dst_conn.close()
-            except Exception:
-                pass
+            except sqlite3.Error as close_exc:
+                logger.debug("Closing %s before the fallback restore failed: %s", dst, close_exc)
         # Fallback: unlink+move (the old approach).  This still works for
         # the common case where no other process holds the DB open.
         from hermes_cli.sqlite_safe_read import (
@@ -150,7 +311,15 @@ def _safe_restore_db(src: Path, dst: Path) -> bool:
         )
 
         try:
-            holders = _foreign_db_holder_pids(dst)
+            # The store admin's scan covers Linux, macOS and Windows and reports
+            # a scan it could not finish as a (-1, reason) holder. A backend
+            # with no admin cannot scan at all, which is unknown, not clear.
+            admin = open_store_admin(dst)
+            holders = (
+                [(-1, f"{admin.capability} is unsupported by the {admin.backend_kind} storage backend")]
+                if isinstance(admin, AdminUnsupported)
+                else admin.foreign_holders()
+            )
             if holders:
                 # Replacing the inode under a live holder is the #90950
                 # corruption class: the holder keeps writing through a
@@ -159,14 +328,15 @@ def _safe_restore_db(src: Path, dst: Path) -> bool:
                 # backup-API path above is the live-safe route; if it failed,
                 # fail closed rather than corrupt.
                 logger.error(
-                    "Refusing unlink+move restore of %s: process(es) %s still "
-                    "hold the database or its WAL open. Stop them and retry.",
+                    "Refusing unlink+move restore of %s: other processes hold "
+                    "the database or its WAL open, or the holder scan could not "
+                    "rule them out (%s). Stop them and retry.",
                     dst, holders,
                 )
                 return False
             # The foreign-pid scan above deliberately excludes THIS process,
             # but an in-process SessionDB (the agent's own handle during
-            # /snapshot restore, a second SessionDB instance, a read pool)
+            # /backup snapshot restore, a second SessionDB instance, a read pool)
             # is exactly as much of a live holder: unlinking the DB and its
             # sidecars under it leaves this process on deleted-inode fds —
             # the same #90950 split brain, produced first-party (proven live
@@ -177,8 +347,18 @@ def _safe_restore_db(src: Path, dst: Path) -> bool:
             # lock across the whole swap so no new connection can appear
             # mid-replace.
             with offline_file_access(dst, what="unlink+move restore of"):
+                from hermes_cli.backup import verify_sqlite_integrity
+                from hermes_cli.backup_sqlite import _safe_copy_db
+
                 tmp = dst.parent / f".{dst.name}.snap_restore"
-                shutil.copy2(src, tmp)
+                tmp.unlink(missing_ok=True)
+                # Copied through SQLite, never byte for byte: a snapshot whose pages sit in its
+                # -wal has a main file that alone opens as an empty or unreadable database.
+                if not _safe_copy_db(src, tmp) or verify_sqlite_integrity(tmp)["valid"] is not True:
+                    tmp.unlink(missing_ok=True)
+                    logger.error("Refusing unlink+move restore of %s: no verified copy of %s", dst, src)
+                    return False
+                tmp.chmod(src.stat().st_mode)
                 dst.unlink(missing_ok=True)
                 # Drop the destination's sidecars before installing the
                 # snapshot. The snapshot is a checkpointed ``sqlite3.backup()``
@@ -201,9 +381,42 @@ def _safe_restore_db(src: Path, dst: Path) -> bool:
                 dst, exc2,
             )
             return False
-        except Exception as exc2:
+        except (OSError, ValueError) as exc2:  # ValueError: a path the OS cannot represent
             logger.error("Fallback restore also failed for %s -> %s: %s", src, dst, exc2)
             return False
+
+
+def _restore_snapshot_entry(rel: str, src: Path, dst: Path) -> bool:
+    """Publish one quick-snapshot file over ``dst``; False (logged) when refused or failed."""
+    try:
+        if dst.suffix == ".db":
+            # Restore through SQLite backup API so live connections
+            # (gateway, dashboard, another CLI session) see the
+            # restored data instead of continuing to serve stale
+            # cached pages from a replaced inode (issue #65942).
+            if not _safe_restore_db(src, dst):
+                # Refused, failed, or source failed its integrity check:
+                # dst left as it was. Count as a failure, not a restore.
+                logger.error("Failed to restore %s: refused or source integrity check failed (see previous log)", rel)
+                return False
+        elif rel == "auth.json":
+            # Refresh tokens for these OAuth providers rotate on use. A historical
+            # snapshot can therefore contain a spent pair even though the current
+            # auth.json has the live successor. Restore the historical auth state
+            # while retaining that live single-use grant under the auth-store lock.
+            if not _restore_auth_json(src, dst):
+                logger.error("Failed to restore %s safely", rel)
+                return False
+        else:
+            shutil.copy2(src, dst)
+            if dst.name == "config.yaml":  # the snapshot copy carries the mode it was taken with
+                drop_other_access(dst)
+            elif dst.name == ".env":  # secrets file: owner-only, as `hermes import` leaves it
+                os.chmod(dst, 0o600)
+        return True
+    except (OSError, PermissionError) as exc:
+        logger.error("Failed to restore %s: %s", rel, exc)
+        return False
 
 
 def _validate_backup_zip(zf: zipfile.ZipFile) -> tuple[bool, str]:
@@ -257,12 +470,222 @@ def _detect_prefix(zf: zipfile.ZipFile) -> str:
     return ""
 
 
+class _Undeclared(ValueError):
+    """No installed memory provider declares the path."""
+
+
+class _ProxyToken(ValueError):
+    """The path is a profile's proxy token, which an import never restores, whoever declares it."""
+
+
+_RERUN_REASON = ("left out because no memory provider installed when this import started declares this path; "
+                 "this import installed memory provider plugin{} {}, so running the same import again may restore "
+                 "this file")
+RERUN_LINE = "Run the same import again; it may restore them."  # the closing line when nothing else failed
+
+
+def display_text(text: str) -> str:
+    """Archive-controlled ``text`` as one terminal line: its tabs, line breaks, other control
+    characters and text-direction overrides shown as escapes."""
+    return sanitize_command_for_display(text.replace("\t", "\\t").replace("\n", "\\n"), prose=True)
+
+
+def _profile_reproduces(home: Path) -> bool:
+    """Whether a profile name alone reaches ``home`` from a shell that sets no ``HERMES_HOME``: its
+    root is the platform default (``home=""`` asks for the root without that variable)."""
+    return get_default_hermes_root(home=home).resolve() == get_default_hermes_root(home="").resolve()
+
+
+def rerun_lines(args: Any, archive: Path) -> list[str]:
+    """How to run this import again: a POSIX command naming the home it restored into by profile
+    (``default`` too, so a saved profile choice cannot redirect it), its flags, and the archive by
+    absolute path after ``--``. On Windows, for a home a profile name alone does not reach (under a
+    root ``HERMES_HOME`` set), or when an operand would not show as typed, the instruction and the
+    archive path instead."""
+    from hermes_platform.host.facts import os_family
+    home = get_hermes_home()
+    profile = profile_name_for_home(home) if _profile_reproduces(home) else None
+    flags = [flag for attr, flag in (("keep_host", "--keep-host"), ("messaging_off", "--messaging-off"),
+                                     ("routines_paused", "--routines-paused")) if getattr(args, attr, False)]
+    argv = ["hermes", "-p", profile or "", "import", "--force", *flags, "--", str(archive)]
+    if profile and os_family() != "win32" and all(display_text(arg) == arg for arg in argv):
+        return [shlex.join(argv)]
+    return ["the same `hermes import` command again, adding --force; the archive:", display_text(str(archive))]
+
+
+@dataclass(frozen=True)
+class ExternalRestoreRoots:
+    """Where ``_external/`` members may restore: the paths, relative to the user's home, that the
+    memory providers installed on this machine declare in ``backup_paths()``. Built before the
+    restore writes anything, so plugins arriving in the archive cannot widen it."""
+
+    home: Path
+    roots: frozenset[Path]  # resolved, under ``home``
+    hermes_root: Path  # the Hermes home the import restores into; its installation's proxy tokens are never written
+    installed: frozenset[str] = frozenset()  # the memory providers installed when the import started
+
+    def target(self, rel: str) -> Path:
+        """The path ``_external/<rel>`` is written to, its folder resolved, so the folder judged is
+        the one the file lands in; ``ValueError`` naming why it may not be restored. A proxy token is
+        judged first (:class:`_ProxyToken`), so it is never reported as an undeclared path."""
+        try:
+            lexical = self.home.joinpath(*normalize_archive_parts(rel))
+            target = lexical.parent.resolve() / lexical.name
+            inside = target.resolve().is_relative_to(self.home)
+            token = inside and external_lands_on_proxy_token(target, self.hermes_root)
+        except OSError as exc:  # a folder that cannot be resolved: reported with its own error
+            raise ValueError(str(exc)) from exc
+        except (RuntimeError, ValueError):
+            inside = token = False
+        if not inside:
+            raise ValueError("path traversal blocked")
+        if token:
+            raise _ProxyToken("a profile's proxy token is never restored")
+        if not any(target.is_relative_to(root) for root in self.roots):
+            raise _Undeclared("no installed memory provider declares this path; "
+                              "install the provider, then re-run the import")
+        return target
+
+    def plan(self, members: list[str], prefix: str) -> "ExternalPlan":
+        """Judge every ``prefix`` (``_external/``) member once, before the restore writes anything."""
+        targets: dict[str, Path] = {}
+        refused: dict[str, str] = {}
+        undeclared: set[str] = set()
+        skipped: set[str] = set()
+        for member in (m for m in members if m.startswith(prefix)):
+            try:
+                targets[member] = self.target(member[len(prefix):])
+            except _ProxyToken:
+                skipped.add(member)
+            except ValueError as exc:
+                refused[member] = str(exc)
+                if isinstance(exc, _Undeclared):
+                    undeclared.add(member)
+        return ExternalPlan(self, prefix, targets, refused, frozenset(undeclared), skipped=frozenset(skipped))
+
+
+@dataclass(frozen=True)
+class ExternalPlan:
+    """The ``_external/`` members an import restores, each with the path judged for it, and the ones it
+    does not with why. The integrity check, ``--keep-host`` and the writer all use this one plan."""
+
+    roots: ExternalRestoreRoots
+    prefix: str
+    targets: Mapping[str, Path]  # member -> the path it is written to
+    refused: Mapping[str, str]  # member -> why it is not restored
+    undeclared: frozenset[str] = frozenset()  # refused: no installed memory provider declares them
+    skipped: frozenset[str] = frozenset()  # proxy tokens: left out without a warning, as on a plain restore
+    rerun: frozenset[str] = frozenset()  # undeclared members a second run of the same import may restore
+    arrived: tuple[str, ...] = ()  # memory provider plugin folders this import added
+
+    def refusal(self, member: str, reason: object) -> str:
+        """The warning line for ``member``, which the import does not restore for ``reason``."""
+        return f"  {display_text(member)}: {reason}"
+
+    def settled(self, errors: list[str]) -> tuple["ExternalPlan", list[str]]:
+        """After the restore: when undeclared members were left out and this import added memory
+        provider plugin folders, the plan marking those members for a second run of the same import,
+        and ``errors`` with their warning lines naming the folders. The folders are told apart on disk,
+        as discovery lists them; no plugin is loaded, so nothing the archive brought runs here. The
+        next run loads them as on any start: a provider that declares none of the files leaves them
+        out again without asking for another run."""
+        if not self.undeclared:
+            return self, errors
+        from plugins.memory import list_memory_provider_names
+        arrived = tuple(name for name in list_memory_provider_names() if name not in self.roots.installed)
+        if not arrived:
+            return self, errors
+        reason = _RERUN_REASON.format("s" if len(arrived) > 1 else "", ", ".join(f"'{display_text(n)}'" for n in arrived))
+        lines = {self.refusal(m, self.refused[m]): self.refusal(m, reason) for m in self.undeclared}
+        return replace(self, rerun=self.undeclared, arrived=arrived), [lines.get(line, line) for line in errors]
+
+    def unless_rerun(self, step: Callable[..., None], *args: Any) -> None:
+        """Run ``step`` unless the import has to run again; that run does it."""
+        if not self.rerun:
+            step(*args)
+
+    def incomplete(self, skipped: int, args: Any, archive: Path) -> str:
+        """The closing lines of an import that did not restore ``skipped`` members: how to run it again
+        when this import added memory provider plugins, ending with :data:`RERUN_LINE` when nothing
+        else failed."""
+        head = f"Import incomplete: {skipped} file(s) were not restored (see Warnings above)."
+        if not self.rerun:
+            return f"{head} Fix the cause and re-run the import."
+        others = skipped - len(self.rerun)
+        plugins = ", ".join(f"'{display_text(name)}'" for name in self.arrived)
+        # On an s6 host --keep-host starts the gateway again after each run and pauses it for the next.
+        held = "" if getattr(args, "keep_host", False) else ". The gateway service was not started, so it cannot refuse that run"
+        return "\n".join([
+            f"{head} This import installed memory provider plugin{'s' if len(self.arrived) > 1 else ''} {plugins}; "
+            f"running the same import again may restore {len(self.rerun)} of them{held}:",
+            *(f"  {line}" for line in rerun_lines(args, archive)),
+            f"Fix the cause for the other {others}, then run the same import again; it may restore the "
+            f"{len(self.rerun)} left out for now." if others else RERUN_LINE])
+
+    def restorable(self, members: list[str]) -> list[str]:
+        """``members`` without the ``_external/`` ones the restore skips."""
+        return [m for m in members if not m.startswith(self.prefix) or m in self.targets]
+
+    def confirm(self, member: str) -> Path:
+        """The planned path of ``member``, judged again when it is written: ``ValueError`` when it was
+        not planned, or its folder no longer resolves to the planned path."""
+        planned = self.targets.get(member)
+        if planned is None:
+            raise ValueError(self.refused.get(member, "not checked before the import started"))
+        if self.roots.target(member[len(self.prefix):]) != planned:
+            raise ValueError("its folder changed after the import checked it")
+        return planned
+
+    def undo_names(self) -> dict[str, Path]:
+        """Each planned path under the name an undo point stores its current bytes as: its path
+        relative to the home when that name restores to this same path, else the member's own name
+        (which the plan resolved to it), e.g. under a declared link to a folder named ``a\\b``."""
+        names: dict[str, Path] = {}
+        for member, target in self.targets.items():
+            name = target.relative_to(self.roots.home).as_posix()
+            try:
+                same = self.roots.target(name) == target
+            except ValueError:
+                same = False
+            if not same:
+                name = "/".join(normalize_archive_parts(member[len(self.prefix):]))
+            names.setdefault(self.prefix + name, target)
+        return names
+
+
+def _declared_roots(declared: Any, home: Path) -> set[Path]:
+    """A provider's ``backup_paths()`` resolved: each absolute path strictly under ``home`` (never home
+    itself: a provider may not claim all of it). ``TypeError`` unless every entry is a path."""
+    if isinstance(declared, (str, bytes, Mapping)) or not isinstance(declared, Iterable):
+        raise TypeError(f"backup_paths() returned {type(declared).__name__}, not a list of paths")
+    paths = [Path(raw).expanduser() for raw in declared]  # TypeError on any entry that is not a path
+    return {path.resolve() for path in paths
+            if path.is_absolute() and path.resolve() != home and path.resolve().is_relative_to(home)}
+
+
+def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
+    """Collect the ``backup_paths()`` of every installed memory provider (not only the active one:
+    a restore brings back the archive's provider choice, which may differ from this machine's).
+    Providers are loaded only when the archive carries ``_external/`` members."""
+    from plugins.memory import list_memory_provider_names, load_memory_provider
+    home = Path.home().resolve()
+    roots: set[Path] = set()
+    names = list_memory_provider_names() if has_external else []
+    for name in names:
+        try:
+            provider = load_memory_provider(name, register_skills=False)
+            roots |= _declared_roots(provider.backup_paths(), home) if provider else set()
+        except Exception as exc:  # one broken plugin must not block the rest of the restore
+            logger.warning("backup_paths() of memory provider %r is not used: %s", name, exc, exc_info=True)
+    return ExternalRestoreRoots(home, frozenset(roots), get_hermes_home(), frozenset(names))
+
+
 def _default_new_file_mode() -> Optional[int]:
     """Return the mode ``open(path, "wb")`` gives a file it has to create.
 
     ``tempfile.mkstemp`` always creates at 0600, so staging an import through a
     temp file would tighten every *newly created* file to owner-only — the same
-    hazard ``utils._restore_file_mode`` documents for Docker/NAS volume mounts
+    hazard ``utils.restore_file_mode`` documents for Docker/NAS volume mounts
     that rely on broader permissions.  The umask can only be read by setting it,
     so this is resolved once per import rather than once per member.  The probe
     installs a *restrictive* mask rather than 0 so that anything another thread
@@ -310,7 +733,7 @@ def _extract_member_atomically(
     produced.  ``os.replace`` swaps in a temp file owned by the *writing* user,
     so without the chown a ``sudo hermes import`` would silently re-own every
     restored file to root — on the disaster-recovery path, and on exactly the
-    Docker/NAS installs ``utils._restore_file_owner`` documents.  Both concerns
+    Docker/NAS installs ``utils.restore_file_owner`` documents.  Both concerns
     delegate to the shared ``utils`` helpers rather than being re-derived here.
     The temp file is removed on any failure so a partial import leaves no
     residue.
@@ -324,30 +747,12 @@ def _extract_member_atomically(
     pre-replace ``fchmod`` nor the post-replace restore can re-elevate the
     target.
     """
-    # ``_preserve_file_mode`` returns None when the target does not exist (or
-    # cannot be stat'd), in which case the umask-derived create-mode applies —
-    # the same shape as ``atomic_yaml_write``'s ``create_mode`` fallback.
-    mode = _preserve_file_mode(target)
-    owner = _preserve_file_owner(target)
-    if mode is None:
-        mode = new_file_mode
-    else:
-        # Deliberately NOT a faithful mode copy: setuid/setgid are dropped.
-        # ``_preserve_file_mode`` returns ``stat.S_IMODE``, i.e. all twelve
-        # bits, and the content replacing this file comes from the archive.
-        # Carrying the elevated bits across would let archive-controlled bytes
-        # take over an existing setuid/setgid file, so ``hermes import`` would
-        # hand whoever produced the zip the identity that file runs as.  Nothing
-        # constrains that to Hermes' own state either: the ``_external/`` branch
-        # of ``run_import`` publishes members anywhere under ``$HOME``.  The
-        # sticky bit is kept — it is inert on a regular file.
-        mode &= ~(stat.S_ISUID | stat.S_ISGID)
-
+    info = zf.getinfo(member)
+    archive_mode = info.external_attr >> 16 if info.create_system == 3 else 0
+    owner, mode = _restored_file_metadata(target, new_file_mode, archive_mode)
     # Truncate the stem: mkstemp adds ~16 characters, and a member already near
     # NAME_MAX would otherwise fail here on a write that used to succeed.
-    fd, tmp_name = tempfile.mkstemp(
-        dir=str(target.parent), prefix=f".{target.name[:80]}.", suffix=".partial"
-    )
+    fd, tmp_name = mkstemp_beside(target, prefix=f".{target.name[:80]}.", suffix=".partial")
     try:
         with os.fdopen(fd, "wb") as dst:
             if mode is not None:
@@ -367,12 +772,7 @@ def _extract_member_atomically(
             dst.flush()
             os.fsync(dst.fileno())
         real_path = Path(atomic_replace(tmp_name, target))
-        # Owner first, mode second — the ordering ``atomic_yaml_write`` uses,
-        # because chown drops setuid/setgid and a mode restore that ran first
-        # would be partly undone.  Here ``mode`` no longer carries those bits,
-        # so the two agree: neither step can re-elevate the restored file.
-        _restore_file_owner(real_path, owner)
-        _restore_file_mode(real_path, mode)
+        _apply_restored_file_metadata(real_path, owner, mode)
     except BaseException:
         try:
             os.unlink(tmp_name)
@@ -381,7 +781,48 @@ def _extract_member_atomically(
         raise
 
 
-def _count_session_rows(path: Path) -> Optional[Tuple[int, int]]:
+def _restored_file_metadata(
+    target: Path, new_file_mode: Optional[int], archive_mode: int = 0
+) -> tuple[Optional[tuple[int, int]], Optional[int]]:
+    """The ``(owner, mode)`` a file restored onto *target* gets: the live file's owner and mode
+    (setuid/setgid dropped), or no owner and *new_file_mode* plus the archive's execute bits when
+    there is no live file. Read it before the replace."""
+    # ``preserve_file_mode`` returns None when the target does not exist (or
+    # cannot be stat'd), in which case the umask-derived create-mode applies —
+    # the same shape as ``atomic_yaml_write``'s ``create_mode`` fallback.
+    mode = preserve_file_mode(target)
+    owner = preserve_file_owner(target)
+    if mode is None:
+        if new_file_mode is None:
+            return owner, None
+        # A fresh home would otherwise lose +x on every script (systemd units
+        # then fail 203/EXEC).  Only the execute bits come from the archive,
+        # and only where the umask lets the matching read bit through; never
+        # setuid/setgid/sticky, for the reason below.
+        return owner, new_file_mode | (archive_mode & 0o111 & (new_file_mode >> 2))
+    # Deliberately NOT a faithful mode copy: setuid/setgid are dropped.
+    # ``preserve_file_mode`` returns ``stat.S_IMODE``, i.e. all twelve
+    # bits, and the content replacing this file comes from the archive.
+    # Carrying the elevated bits across would let archive-controlled bytes
+    # take over an existing setuid/setgid file, so ``hermes import`` would
+    # hand whoever produced the zip the identity that file runs as.  Nothing
+    # constrains that to Hermes' own state either: the ``_external/`` branch
+    # of ``run_import`` publishes members under ``$HOME`` (provider paths).  The
+    # sticky bit is kept — it is inert on a regular file.
+    return owner, mode & ~(stat.S_ISUID | stat.S_ISGID)
+
+
+def _apply_restored_file_metadata(path: Path, owner: Optional[tuple[int, int]], mode: Optional[int]) -> None:
+    """Put :func:`_restored_file_metadata`'s result on the replaced file."""
+    # Owner first, mode second — the ordering ``atomic_yaml_write`` uses,
+    # because chown drops setuid/setgid and a mode restore that ran first
+    # would be partly undone.  Here ``mode`` no longer carries those bits,
+    # so the two agree: neither step can re-elevate the restored file.
+    restore_file_owner(path, owner)
+    restore_file_mode(path, mode)
+
+
+def _count_session_rows(path: Path) -> Optional[tuple[int, int]]:
     """Return ``(sessions, messages)`` stored in the session database *path*.
 
     Read-only and best effort.  ``None`` means "unknown" — a missing file, a
@@ -392,18 +833,51 @@ def _count_session_rows(path: Path) -> Optional[Tuple[int, int]]:
     """
     if not path.is_file():
         return None
+    admin = open_store_admin(path)
+    return None if isinstance(admin, AdminUnsupported) else admin.session_row_counts()
+
+
+def _count_kanban_rows(path: Path) -> Optional[tuple[int, int]]:
+    """Return ``(tasks, task_events)`` stored in a Kanban database *path*.
+
+    Read-only and best effort. ``None`` keeps the import's existing fail-open
+    behavior for SQLite files whose schema is not a Kanban board.
+    """
+    if not path.is_file():
+        return None
     try:
-        conn = sqlite3.connect(read_only_db_uri(path), uri=True)
+        conn = sqlite3.connect(read_only_db_uri(path), uri=True)  # health: allow HX015 -- read-only row count of an import target, closed before the restore writes
     except sqlite3.Error:
         return None
     try:
-        sessions = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-        messages = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
-        return int(sessions), int(messages)
+        tasks = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+        events = conn.execute("SELECT COUNT(*) FROM task_events").fetchone()[0]
+        return int(tasks), int(events)
     except (sqlite3.Error, TypeError, ValueError):
         return None
     finally:
         conn.close()
+
+
+def _print_replaced_data_warnings(
+    db_shrunk: list[tuple[str, tuple[int, int], tuple[int, int]]],
+    kanban_shrunk: list[tuple[str, tuple[int, int], tuple[int, int]]],
+    recovery_hint: Callable[[], str],
+) -> None:
+    """Report overwritten session and Kanban history without blocking an older restore."""
+    # The backup predates work that is now overwritten. Say so: the reported
+    # incident was twelve sessions disappearing with nothing logged anywhere
+    # (issue #100960); a Kanban board loses cards the same way (#137157).
+    for rows, title, units in (
+        (db_shrunk, "Session data", ("session(s)", "message(s)")),
+        (kanban_shrunk, "Kanban board data", ("task(s)", "event(s)")),
+    ):
+        if not rows:
+            continue
+        print(f"\n  ⚠ {title} replaced by older backup contents:")
+        for rel, before, after in rows:
+            print(f"    {rel}: {before[0]} {units[0]} / {before[1]} {units[1]} -> {after[0]} / {after[1]}")
+        print(f"    Anything recorded after the backup was taken is not in it. {recovery_hint()}")
 
 
 def _import_db_member(
@@ -411,7 +885,23 @@ def _import_db_member(
     member: str,
     target: Path,
     new_file_mode: Optional[int] = None,
-) -> None:
+    count_staged: Optional[Callable[[Path], Any]] = None,
+) -> Any:
+    from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
+    try:
+        with exclusive_maintenance([target.absolute().parent, target.resolve().parent]):
+            return _import_db_member_exclusive(zf, member, target, new_file_mode, count_staged)
+    except OwnershipConflict as exc:
+        raise OSError(str(exc)) from exc
+
+
+def _import_db_member_exclusive(
+    zf: zipfile.ZipFile,
+    member: str,
+    target: Path,
+    new_file_mode: Optional[int] = None,
+    count_staged: Optional[Callable[[Path], Any]] = None,
+) -> Any:
     """Publish a SQLite ``.db`` member onto *target* without replacing its inode.
 
     ``_extract_member_atomically`` publishes with a rename.  For an ordinary
@@ -425,12 +915,15 @@ def _import_db_member(
 
     ``hermes import`` is the disaster-recovery path, so that failure mode lands
     on users who have already lost something once.  Route the member through
-    the same ``_safe_restore_db`` page copy that ``/snapshot restore`` has used
+    the same ``_safe_restore_db`` page copy that ``/backup snapshot restore`` has used
     since #65942: the live inode is preserved, every open connection converges
     on the imported data, and the sidecars are handled there.
 
     Raises ``OSError`` when the database could not be replaced safely, so the
-    caller reports a skipped file instead of counting a silent success.
+    caller reports a skipped file instead of counting a silent success. Returns
+    ``count_staged`` applied to the restored copy (the archive's bytes, not the
+    live file a writer may have refilled since); ``None`` without a counter or
+    when no live database was replaced.
     """
     if not target.exists():
         # "Missing" is not "unheld": a gateway or dashboard that had the database open when it
@@ -445,12 +938,12 @@ def _import_db_member(
                 "leave them writing an invisible database. Stop those processes and re-run the import."
             )
         _extract_member_atomically(zf, member, target, new_file_mode)
-        return
+        return None
 
     # The database keeps its own mode/ownership: the bytes come from the
     # archive but the file does not, so the archive has no say in either.
-    mode = _preserve_file_mode(target)
-    owner = _preserve_file_owner(target)
+    mode = preserve_file_mode(target)
+    owner = preserve_file_owner(target)
 
     fd, tmp_name = tempfile.mkstemp(
         dir=str(target.parent), prefix=f".{target.name[:80]}.", suffix=".dbimport"
@@ -478,10 +971,64 @@ def _import_db_member(
                 "left untouched. Stop the gateway/dashboard processes holding it "
                 "open and re-run the import."
             )
-        _restore_file_owner(target, owner)
-        _restore_file_mode(target, mode)
+        restore_file_owner(target, owner)
+        restore_file_mode(target, mode)
+        return count_staged(Path(tmp_name)) if count_staged else None
     finally:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
+        # The staged count opens the copy read-only, which can leave its own -shm beside it.
+        for leftover in (tmp_name, f"{tmp_name}-wal", f"{tmp_name}-shm"):
+            try:
+                os.unlink(leftover)
+            except OSError:
+                pass
+
+
+def _get_config_path_value(data: dict[str, Any], dotted: tuple[str, ...]) -> Any:
+    node: Any = data
+    for key in dotted:
+        if not isinstance(node, dict):
+            return None
+        node = node.get(key)
+    return node
+
+
+def _set_config_path_value(data: dict[str, Any], dotted: tuple[str, ...], value: Any) -> None:
+    node = data
+    for key in dotted[:-1]:
+        child = node.get(key)
+        if not isinstance(child, dict):
+            child = {}
+            node[key] = child
+        node = child
+    node[dotted[-1]] = value
+
+
+def _count_cron_jobs(path: Path) -> Optional[int]:
+    """Return the number of cron jobs stored in ``path``.
+
+    The canonical on-disk shape is ``{"jobs": [...]}`` (see ``cron/jobs.py``).
+    A legacy bare-list shape (``[...]``) is also honoured.
+
+    Returns:
+        The job count for any *valid, readable* JSON document, or ``None`` if
+        the file is missing or cannot be parsed. ``None`` means "unknown" —
+        callers must not treat it as "zero jobs", because acting on an
+        unreadable file could mask a real corruption the user needs to see.
+    """
+    if not path.is_file():
+        return None
+    try:
+        # utf-8-sig: same dialect as cron/jobs.load_jobs — Windows editors
+        # may leave a UTF-8 BOM that plain utf-8 json.load rejects. Without
+        # it a BOM'd jobs.json counts as "unreadable" (None) and the
+        # post-update cron-loss auto-restore safety net silently disables.
+        with open(path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if isinstance(data, dict):
+        jobs = data.get("jobs", [])
+        return len(jobs) if isinstance(jobs, list) else None
+    if isinstance(data, list):
+        return len(data)
+    return None

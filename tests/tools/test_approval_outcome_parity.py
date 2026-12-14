@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import pytest
 
-from tools import approval_context, approval_human_wait
-import tools.terminal_tool as terminal_tool
-import tools.terminal_tool_sudo as terminal_tool_sudo
+from approval import context as approval_context, human_wait as approval_human_wait
+from tools import terminal_tool
+from terminal_backends import sudo as terminal_tool_sudo
 
 
 @pytest.fixture(autouse=True)

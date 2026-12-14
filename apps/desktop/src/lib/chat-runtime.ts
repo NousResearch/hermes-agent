@@ -1,11 +1,12 @@
 import type { ThreadMessage } from '@assistant-ui/react'
 import type { ModelOptionsResult } from '@hermes/shared'
+import { SLASH_COMMAND_RE } from '@hermes/shared'
 
 import type { QuickModelOption } from '@/app/chat/composer/types'
 import type { ClientSessionState } from '@/app/types'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
-import { type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
-import { normalize } from '@/lib/text'
+import { branchRowSessions, type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
+import { foldPersonalityName } from '@/lib/personalities'
 import type { ComposerAttachment } from '@/store/composer'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -238,7 +239,10 @@ export function optimisticAttachmentRef(attachment: ComposerAttachment): string 
     // markdown image keeps them out of the data-URL extract path while still
     // rendering inline in the optimistic bubble (#63682).
     if (attachment.previewUrl?.startsWith('blob:')) {
-      const alt = attachment.label || 'image'
+      // Percent-encode the alt text: a filename with `]` or parens in it would
+      // otherwise break the Markdown-image form the directive parser matches
+      // below, and the raw expression would leak into visible text (#123368).
+      const alt = encodeURIComponent(attachment.label || 'image')
 
       return `![${alt}](${attachment.previewUrl})`
     }
@@ -281,17 +285,63 @@ export function optimisticAttachmentRef(attachment: ComposerAttachment): string 
 export function personalityNamesFromConfig(config: unknown): string[] {
   const root = config && typeof config === 'object' ? (config as Record<string, unknown>) : {}
   const agent = root.agent && typeof root.agent === 'object' ? (root.agent as Record<string, unknown>) : {}
-  const personalities = agent.personalities
 
-  return personalities && typeof personalities === 'object' && !Array.isArray(personalities)
-    ? Object.keys(personalities as Record<string, unknown>)
-    : []
+  // The Python runtime (`hermes_cli.personality.available_personalities`) overlays
+  // built-ins with the root-level `personalities` block, then `agent.personalities`
+  // (agent wins on a name clash). Read both here so a root-registered persona the
+  // CLI/gateway honour also reaches the GUI (#123297).
+  // Fold each key the way the runtime does (`available_personalities`:
+  // `str(name).strip().lower()`, dropping neutral spellings) so a case-variant,
+  // whitespace-padded, or neutral-named block doesn't surface a row the runtime
+  // can never resolve, and a root/agent case clash dedupes to one canonical name.
+  const names = new Set<string>()
+
+  for (const block of [root.personalities, agent.personalities]) {
+    if (block && typeof block === 'object' && !Array.isArray(block)) {
+      for (const name of Object.keys(block as Record<string, unknown>)) {
+        const key = foldPersonalityName(name)
+
+        if (key) {
+          names.add(key)
+        }
+      }
+    }
+  }
+
+  return [...names]
 }
 
 export function normalizePersonalityValue(value: string): string {
-  const trimmed = normalize(value)
+  // Share the runtime's canonical form with the dropdown reader (foldPersonalityName),
+  // which also folds the `neutral` spelling this previously missed.
+  return foldPersonalityName(value)
+}
 
-  return !trimmed || trimmed === 'default' || trimmed === 'none' ? '' : trimmed
+// Desktop prepends attachment ref tags (@image:, @file:, @url:, @folder:,
+// @terminal:, @line:, @session:, @tool:, ...) to the submitted wire text. A
+// slash command typed after those refs must still be detected — strip leading
+// ref lines before testing the text for a command. Mirrors the gateway's
+// _ATTACHMENT_REF_RE, but covers every ref kind the composer can emit.
+const ATTACHMENT_REF_LINE_RE = /^@[a-z][a-z0-9-]*:[^\n]*\n?/i
+
+export function stripAttachmentRefs(text: string): string {
+  let current = text ?? ''
+
+  while (true) {
+    const next = current.replace(ATTACHMENT_REF_LINE_RE, '')
+
+    if (next === current) {
+      break
+    }
+
+    current = next
+  }
+
+  return current
+}
+
+export function isSlashCommandText(text: string): boolean {
+  return SLASH_COMMAND_RE.test(stripAttachmentRefs(text).trimStart())
 }
 
 export function quickModelOptions(
@@ -375,6 +425,66 @@ export function messageCreatedAt(message: Pick<ChatMessage, 'timestamp'>, nowMs 
     : new Date(nowMs)
 }
 
+function pluginCardMeta(message: ChatMessage): { pluginCard?: ChatMessage['pluginCard'] } {
+  return message.pluginCard ? { pluginCard: message.pluginCard } : {}
+}
+
+// The safety-refused notice rides metadata.custom on the system row, like
+// asyncResult — extracted so toRuntimeMessage keeps its complexity in budget.
+function contentRefusedMeta(
+  message: ChatMessage
+): { contentRefused: NonNullable<ChatMessage['contentRefused']> } | Record<string, never> {
+  return message.contentRefused ? { contentRefused: message.contentRefused } : {}
+}
+
+// The failure notice's original-prompt payload rides metadata.custom on the
+// system row (the inline retry owns the resend; the row stays the notice).
+function failedTurnRetryMeta(
+  message: ChatMessage
+): { failedTurnRetry: NonNullable<ChatMessage['failedTurnRetry']> } | Record<string, never> {
+  return message.failedTurnRetry ? { failedTurnRetry: message.failedTurnRetry } : {}
+}
+
+// The thread's stopped mark (AssistantMessage's StoppedNotice). A reply the next
+// turn went on with keeps `interrupted` but is not drawn as stopped.
+const stoppedMark = (message: ChatMessage) => (message.interrupted && !message.continued ? { interrupted: true } : {})
+
+// Every stored row of the turn and its user rows (prompt, then steers), from its
+// completion receipt. The live copy of a turn binds stored ids to few of its
+// bubbles (a stopped turn to none), so this is what ties it to the stored copy a
+// newest-page re-read brings in its place (thread/row-keys.ts `receiptRows`).
+function turnRowsMeta(
+  message: ChatMessage
+): { turnRowIds: number[]; turnUserRowIds: number[] } | Record<string, never> {
+  const receipt = message.persistedTurn
+  const rowIds = (values: unknown[]) =>
+    values.filter((row): row is number => typeof row === 'number' && Number.isInteger(row))
+  const rows = rowIds(receipt?.row_ids ?? [])
+  const listed = rowIds(receipt?.user_row_ids ?? [])
+
+  return rows.length
+    ? { turnRowIds: rows, turnUserRowIds: listed.length ? listed : rowIds([receipt?.user_row_id]) }
+    : {}
+}
+
+/** What AssistantMessage's footer gates on: sealed interims drop the footer, and Branch reads the
+ *  sessions of the reply's active stored rows (branchableAt). */
+function footerGates(message: ChatMessage): { branchRowSessions?: string[]; interim?: true } {
+  const sessions = branchRowSessions(message)
+
+  return { ...(message.interim ? { interim: true as const } : {}), ...(sessions ? { branchRowSessions: sessions } : {}) }
+}
+
+// A prompt's send identity, which outlives its live → stored re-key (voice captions anchor on it),
+// and whether the row is words said to Voice Chat while a turn worked (captions said after it
+// follow it).
+function submissionMeta(message: ChatMessage): { submissionId?: string; voiceAside?: true } {
+  return {
+    ...(message.submissionId ? { submissionId: message.submissionId } : {}),
+    ...(message.voiceAside ? { voiceAside: true as const } : {})
+  }
+}
+
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const role =
     message.role === 'user' || message.role === 'assistant' || message.role === 'system' ? message.role : 'assistant'
@@ -400,7 +510,14 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       content: message.parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'),
       attachments: [],
       createdAt,
-      metadata: { custom: { attachmentRefs: message.attachmentRefs ?? [], ...reactionMeta, ...timelineMeta } }
+      metadata: {
+        custom: {
+          attachmentRefs: message.attachmentRefs ?? [],
+          ...reactionMeta,
+          ...timelineMeta,
+          ...submissionMeta(message)
+        }
+      }
     } as ThreadMessage
   }
 
@@ -416,7 +533,10 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
         custom: {
           ...timelineMeta,
           ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
-          ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {})
+          ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+          ...pluginCardMeta(message),
+          ...contentRefusedMeta(message),
+          ...failedTurnRetryMeta(message)
         }
       }
     } as ThreadMessage
@@ -437,14 +557,15 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       unstable_annotations: [],
       unstable_data: [],
       steps: [],
-      // Carries ChatMessage.interim to AssistantMessage's footer gate.
       custom: {
-        ...(message.interim ? { interim: true } : {}),
+        ...footerGates(message),
+        ...stoppedMark(message),
         ...timelineMeta,
         ...(message.completedAt !== undefined ? { timelineCompletedAt: message.completedAt } : {}),
         ...(message.durationS !== undefined ? { durationS: message.durationS } : {}),
         // Structured failure layer for the error card (see lib/error-surface).
         ...(message.errorSurface ? { errorSurface: message.errorSurface } : {}),
+        ...turnRowsMeta(message),
         ...reactionMeta
       }
     }
@@ -536,6 +657,10 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
           ? cached.merged
           : {
               ...prev,
+              // The folded bubble is where the reply ends now, so a stop there is the reply's stop. It is not
+              // lost when the bubble above was never stopped, and not hidden by that bubble's `continued`
+              // (the reply went on after an earlier stop).
+              ...(message.interrupted ? { interrupted: true, continued: message.continued } : {}),
               completedAt: [prev.completedAt, message.completedAt, ...message.parts.map(part => part.completedAt)]
                 .filter((value): value is number => value !== undefined)
                 .reduce<number | undefined>(

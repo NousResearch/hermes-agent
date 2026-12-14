@@ -583,6 +583,11 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         req_id = req.get("id") if isinstance(req, dict) else None
         req_method = req.get("method") if isinstance(req, dict) else None
         recv_token = perf_telemetry.bind_receive(t_perf)
+        # rid (card t_9b6e840a): minted HERE — _dispatch_one is the single funnel for every
+        # ws frame (serial lane, concurrent-read lane, held-for-start lane) — so the entry
+        # line names the method at entry and the context copies made below (to_thread, the
+        # pool's copy_context) carry the rid to whoever closes the completion record.
+        rid_token = perf_telemetry.note_request_enter(req, transport)
         # dispatch() may schedule long handlers on the pool; it returns None then and the worker
         # writes the response itself via transport.write (a separate thread, so that is the safe
         # path). Inline handlers return the response dict, written here from the loop.
@@ -603,6 +608,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             perf_telemetry.finish_ws(t_perf, req, resp, transport)
         finally:
             perf_telemetry.reset_receive(recv_token)
+            perf_telemetry.end_request(rid_token)
 
     async def _dispatch_concurrent_read(req: Any, t_perf: float | None = None) -> None:
         async with concurrent_read_slots:

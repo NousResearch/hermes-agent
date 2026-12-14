@@ -86,10 +86,17 @@ def _wrap_stream(state: dict, response: web.StreamResponse) -> None:
         finally:
             if not state["done"]:
                 state["done"] = True
-                perf_telemetry.finish_stream(state["t0"], proto="http", surface="api_server",
-                                             op=state["op"], conn=state["conn"],
-                                             first_byte_s=state["first_s"],
-                                             frames=state["frames"])
+                # The middleware's finally has run by the time the protocol calls write_eof:
+                # re-bind the minted rid (never mint a second one) so the stream aggregate
+                # answers to the same request as the entry line (card t_9b6e840a).
+                rid_token = perf_telemetry.bind_rid(state.get("rid"))
+                try:
+                    perf_telemetry.finish_stream(state["t0"], proto="http", surface="api_server",
+                                                 op=state["op"], conn=state["conn"],
+                                                 first_byte_s=state["first_s"],
+                                                 frames=state["frames"])
+                finally:
+                    perf_telemetry.reset_rid(rid_token)
 
     response.write = counted_write  # type: ignore[method-assign]
     response.write_eof = counted_eof  # type: ignore[method-assign]
@@ -136,18 +143,27 @@ async def api_perf_middleware(request: web.Request, handler):
         perf_telemetry.finish_http(t0, surface="api_server", path=request.path,
                                    route=state["op"], conn=state["conn"], status=status)
 
+    # rid (card t_9b6e840a): minted at method entry. The state box carries the id to the
+    # eof wrapper, which closes a wrapped stream's aggregate AFTER this middleware has
+    # returned — it re-binds so that late record still names its request.
+    rid_token = perf_telemetry.begin_request(proto="http", surface="api_server",
+                                             op=state["op"], conn=state["conn"])
+    state["rid"] = perf_telemetry.current_rid()
     try:
-        response = await handler(request)
-    except web.HTTPException as exc:  # aiohttp raises 4xx/5xx as exceptions
-        _finish(status=exc.status)
-        raise
-    except Exception:
-        _finish(status="error")
-        raise
-    if state["wrapped"]:
-        # Headers flushed inside the handler: the aggregate lands at write_eof — the protocol
-        # closes even a handler that forgot to. A stream-shaped response never prepared stays
-        # unwrapped and records as a plain request: honest, there was no streamed body to time.
+        try:
+            response = await handler(request)
+        except web.HTTPException as exc:  # aiohttp raises 4xx/5xx as exceptions
+            _finish(status=exc.status)
+            raise
+        except Exception:
+            _finish(status="error")
+            raise
+        if state["wrapped"]:
+            # Headers flushed inside the handler: the aggregate lands at write_eof — the protocol
+            # closes even a handler that forgot to. A stream-shaped response never prepared stays
+            # unwrapped and records as a plain request: honest, there was no streamed body to time.
+            return response
+        _finish(status=response.status)
         return response
-    _finish(status=response.status)
-    return response
+    finally:
+        perf_telemetry.end_request(rid_token)

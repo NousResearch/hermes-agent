@@ -13,6 +13,12 @@ export function transferDestination(value?: string | null) {
 
 export class TransferDestinationMismatch extends Error {}
 
+export function requireTransferRoute(expected: string | undefined, connectionId: string | null) {
+  if (!connectionId && expected !== undefined) {
+    throw new TransferDestinationMismatch()
+  }
+}
+
 export function checkTransferDestination(expected: string | undefined, baseUrl?: string) {
   if (expected !== undefined && (!baseUrl || transferDestination(baseUrl) !== transferDestination(expected))) {
     throw new TransferDestinationMismatch()

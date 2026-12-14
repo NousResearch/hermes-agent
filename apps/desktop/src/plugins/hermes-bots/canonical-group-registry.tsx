@@ -1,3 +1,4 @@
+import * as sdk from '@hermes/plugin-sdk'
 import { atom, host, useQuery, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useMemo } from 'react'
 
@@ -212,32 +213,32 @@ export interface GatewayGroupRoomRead {
   unreadProfiles: null | readonly string[]
 }
 
-/** The host's rooms, or the active profile's list on an older gateway. */
-async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<GatewayGroupRoomRead> {
+/** The host's rooms (`hostWide`), else the active profile's list. A gateway that predates or
+ *  refuses the host-wide read (a profile-scoped connection) answers with the active profile's list. */
+async function listGatewayGroupRooms(route: CanonicalGroupRoute, hostWide: boolean): Promise<GatewayGroupRoomRead> {
   let rooms: CanonicalRoom[]
   // The profiles this read could not reach (host-wide reads), or null for a one-profile read.
   let unread: null | string[] = null
 
   try {
-    rooms = await listAllCanonicalRooms(route).then(
-      answer => {
-        unread = answer.unreadProfiles
+    rooms = hostWide
+      ? await listAllCanonicalRooms(route).then(
+          answer => {
+            unread = answer.unreadProfiles
 
-        return answer.rooms
-      },
-      error => {
-        if (!rpcMethodMissing(error)) {throw error}
-
-        return listCanonicalRooms(route)
-      }
-    )
+            return answer.rooms
+          },
+          () => listCanonicalRooms(route)
+        )
+      : await listCanonicalRooms(route)
   } catch (error) {
     if (rpcMethodMissing(error)) {return { rooms: [], unreadProfiles: null }}
     throw error
   }
 
   const listed = rooms.map(room => {
-    const binding = { ...route, profile: room.profile?.trim() || route.profile, roomId: room.room_id, roomName: room.name }
+    // Only a host-wide read names the owning profile; a one-profile list is the active profile's.
+    const binding = { ...route, profile: (unread && room.profile?.trim()) || route.profile, roomId: room.room_id, roomName: room.name }
 
     return {
       binding,
@@ -266,6 +267,8 @@ async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<Gatewa
 }
 
 const ROOMS_KEY = [ID, 'gateway-group-rooms']
+// Older hosts' SDK has no shell read: they run the classic shell.
+const usePortalShell = 'usePortalShell' in sdk ? sdk.usePortalShell : undefined
 
 /** Gateway Group Chats for the Bots roster, kept current without a refresh
  *  button: re-read on a poll, on every socket/source change and after a
@@ -273,6 +276,9 @@ const ROOMS_KEY = [ID, 'gateway-group-rooms']
  *  shows rooms, never a transport error); a window whose connection has no
  *  registry id cannot bind a room to an authority, so it lists none. */
 export function useGatewayGroupRoomRead(): GatewayGroupRoomRead {
+  // Host-wide only in the redesign, whose sidebar lists every agent's rooms; classic lists the
+  // active profile's, as it always has.
+  const hostWide = usePortalShell?.() ?? false
   const connectionId = useValue(host.state.connectionId)
   const profile = useValue(host.state.gatewayProfile)
   const gateway = useValue(host.state.gateway)
@@ -280,9 +286,9 @@ export function useGatewayGroupRoomRead(): GatewayGroupRoomRead {
   const disbanded = useValue($disbandedGatewayRooms)
 
   const { data, refetch } = useQuery({
-    queryKey: [...ROOMS_KEY, connectionId, profile],
+    queryKey: [...ROOMS_KEY, connectionId, profile, hostWide],
     enabled: Boolean(connectionId && profile) && gateway === 'open',
-    queryFn: () => listGatewayGroupRooms({ connectionId: connectionId!, profile }),
+    queryFn: () => listGatewayGroupRooms({ connectionId: connectionId!, profile }, hostWide),
     refetchInterval: 10_000,
     retry: false,
     // Always stale, so the socket reopening (boot, reconnect, wake) re-reads at once.

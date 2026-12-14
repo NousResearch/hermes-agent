@@ -132,11 +132,29 @@ it('keeps the last good list when a re-read fails', async () => {
 
   requestProfile.mockRejectedValue(Object.assign(new Error('permission_denied'), { code: 4001 }))
   await act(async () => { refreshGatewayGroupRooms() })
-  await waitFor(() => expect(requestProfile.mock.calls.length).toBeGreaterThan(1))
+  await waitFor(() => expect(requestProfile.mock.calls.length).toBe(3))
 
   expect(screen.getByRole('button', { name: 'Launch crew' })).toBeTruthy()
   expect(screen.queryByText('permission_denied')).toBeNull()
-  expect(requestProfile.mock.calls.map(([, method]) => method)).toEqual(['groups.list_all', 'groups.list_all'])
+  // The re-read tried the host-wide list, then the active profile's; both failed, so the list stays.
+  expect(requestProfile.mock.calls.map(([, method]) => method)).toEqual(['groups.list_all', 'groups.list_all', 'groups.list'])
+})
+
+it("falls back to the active profile's list when the gateway refuses the host-wide read", async () => {
+  gatewayState().set('open')
+  requestProfile.mockImplementation(async (_route, method) => {
+    // A profile-scoped connection: groups.list_all is host scope only.
+    if (method === 'groups.list_all') {throw Object.assign(new Error('permission_denied'), { code: 4001 })}
+
+    return { rooms: [room], next_offset: null }
+  })
+  const onOpen = vi.fn()
+  renderGatewayRooms(onOpen)
+  fireEvent.click(await screen.findByRole('button', { name: 'Launch crew' }))
+
+  expect(onOpen).toHaveBeenCalledWith('canonical:local:default:room-1', 'key')
+  expect(requestProfile.mock.calls.map(([, method]) => method)).toEqual(['groups.list_all', 'groups.list'])
+  expect(screen.getByRole('status', { name: 'unread profiles' }).dataset.unread).toBe('one profile')
 })
 
 it('lists nothing, and says nothing, on a connection with no registry id or no gateway Group Chats', async () => {

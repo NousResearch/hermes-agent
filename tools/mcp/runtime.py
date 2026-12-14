@@ -361,11 +361,25 @@ def _ensure_mcp_loop():
         _store.thread.start()
 
 
+@contextmanager
+def _probe_loop_lease() -> Generator[None, None, None]:
+    # Cold probes share the loop but never register in servers or connecting.
+    with _store.lock:
+        _store.active_probes += 1
+    try:
+        _ensure_mcp_loop()
+        yield
+    finally:
+        with _store.lock:
+            _store.active_probes -= 1
+        _stop_mcp_loop_if_idle()
+
+
 def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
     
     with _store.lock:
-        if only_if_idle and (_store.servers or _store.connecting):
-            logger.debug("Leaving MCP event loop running; active servers are registered or connecting")
+        if only_if_idle and (_store.servers or _store.connecting or _store.active_probes):
+            logger.debug("Leaving MCP event loop running; servers or probes are active")
             return False
         loop, thread = _store.loop, _store.thread
         _store.loop = _store.thread = None

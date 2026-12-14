@@ -14,7 +14,13 @@ import { atom, host, randomUuid } from '@hermes/plugin-sdk'
 import { $botMeta, $lastRoster, botRosterKey } from './data'
 import { durableGroupChatRoom } from './group-chat-record'
 import type { GatewayHosting } from './group-chat-scope'
-import { gatewayHosting, isForeignMirroredRoom, ownsMembership, roomHostedOn, stampMemberHosts } from './group-chat-scope'
+import {
+  gatewayHosting,
+  isForeignMirroredRoom,
+  ownsMembership,
+  roomHostedOn,
+  stampMemberHosts
+} from './group-chat-scope'
 import type { GroupEngine } from './group-engine'
 import { gatewayGroupEngine, gatewayGroupIdentityConflicts, stickyGroupEngine } from './group-engine'
 import { groupMemberReferencesConnection, markOrphanedGroupMemberDescriptor } from './hygiene'
@@ -482,7 +488,9 @@ function groupChatSyncMemberKey(member: GroupMember) {
 
 /** Keys of the members this Desktop seated itself (never copied in). */
 function groupChatSeatedHere(members: GroupMember[] | undefined) {
-  return new Set((Array.isArray(members) ? members : []).filter(member => !member?.mirrored).map(groupChatSyncMemberKey))
+  return new Set(
+    (Array.isArray(members) ? members : []).filter(member => !member?.mirrored).map(groupChatSyncMemberKey)
+  )
 }
 
 function mirroredMark(seatedHere: Set<string>, member: GroupMember) {
@@ -713,7 +721,12 @@ function groupChatSyncEnvelope(
   return envelope
 }
 
-function mirroredGroupLocalName(roomId: string | null, name: string | undefined, byId: Map<string, string>, rooms: Record<string, GroupChat>) {
+function mirroredGroupLocalName(
+  roomId: string | null,
+  name: string | undefined,
+  byId: Map<string, string>,
+  rooms: Record<string, GroupChat>
+) {
   return roomId && byId.has(roomId) ? byId.get(roomId) : name && rooms[name] ? name : null
 }
 
@@ -723,8 +736,19 @@ const disbandedDuringRead = (roomId: string | null, name: string, started: numbe
 function fenceGroupChatRead(snapshot: GroupChatSyncSnapshot | null, started: number): GroupChatSyncSnapshot {
   const remote = normalizeGroupChatSyncSnapshot(snapshot)
 
-  return { ...remote, rooms: Object.fromEntries(Object.entries(remote.rooms).filter(([key, room]) =>
-    !disbandedDuringRead(room.roomId || (key.startsWith('id:') ? key.slice(3) : null), room.name || key.slice(5), started))) }
+  return {
+    ...remote,
+    rooms: Object.fromEntries(
+      Object.entries(remote.rooms).filter(
+        ([key, room]) =>
+          !disbandedDuringRead(
+            room.roomId || (key.startsWith('id:') ? key.slice(3) : null),
+            room.name || key.slice(5),
+            started
+          )
+      )
+    )
+  }
 }
 
 /** Merge the gateway's bounded display projection into Desktop's richer room
@@ -739,7 +763,12 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
     deletedRooms = [],
     tombstones = {},
     readStarted = disbandVersion
-  }: { deletedRooms?: string[]; preserveRooms?: string[]; tombstones?: Record<string, number>; readStarted?: number } = {}
+  }: {
+    deletedRooms?: string[]
+    preserveRooms?: string[]
+    tombstones?: Record<string, number>
+    readStarted?: number
+  } = {}
 ) {
   const remoteNorm = normalizeGroupChatSyncSnapshot(remote)
 
@@ -795,8 +824,10 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
 
     const displayName = String(projected.name || localName || (key.startsWith('name:') ? key.slice(5) : key))
 
-    if (disbandedDuringRead(projectedRoomId, displayName, readStarted) ||
-      [displayName, localName].some(name => name && locallyDeleted.has(name))) {
+    if (
+      disbandedDuringRead(projectedRoomId, displayName, readStarted) ||
+      [displayName, localName].some(name => name && locallyDeleted.has(name))
+    ) {
       // Mid-rename guard: the remote copy may still be under the OLD display
       // name while the local record was already re-keyed (same roomId, new
       // name). That old name sits in deletedRooms, but the local record is
@@ -815,7 +846,12 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
 
     const identity = { ...projected, roomId: projectedRoomId }
 
-    if (gatewayGroupIdentityConflicts(existing, identity) || gatewayGroupIdentityConflicts(rooms[displayName] || {}, identity)) {continue}
+    if (
+      gatewayGroupIdentityConflicts(existing, identity) ||
+      gatewayGroupIdentityConflicts(rooms[displayName] || {}, identity)
+    ) {
+      continue
+    }
     const remoteRevision = Math.max(0, Number(projected.revision || 0))
     const localRevision = Math.max(0, Number(existing.syncRevision || 0))
 
@@ -1061,22 +1097,29 @@ function scopeGroupChatSnapshot(snapshot: GroupChatSyncSnapshot | null, hosting:
   // agent here: a copy no newer than that membership is stale (its last
   // agent here left), whatever members it still lists. A NEWER copy
   // carries a membership change made elsewhere and stays.
-  const left = new Map(Object.entries($groupChats.get())
-    .filter(([, room]) => ownsMembership(room) && !roomHostedOn(room, hosting))
-    .map(([name, room]) => [groupChatRoomKey(name, room), Number(room.syncRevision || 0)]))
+  const left = new Map(
+    Object.entries($groupChats.get())
+      .filter(([, room]) => ownsMembership(room) && !roomHostedOn(room, hosting))
+      .map(([name, room]) => [groupChatRoomKey(name, room), Number(room.syncRevision || 0)])
+  )
 
-  const stale = (key: string, room: GroupChatSyncRoom) => left.has(key) && Number(room.revision || 0) <= Number(left.get(key))
+  const stale = (key: string, room: GroupChatSyncRoom) =>
+    left.has(key) && Number(room.revision || 0) <= Number(left.get(key))
   const norm = normalizeGroupChatSyncSnapshot(snapshot)
-  const rooms = Object.fromEntries(Object.entries(norm.rooms).filter(([key, room]) => !stale(key, room) && roomHostedOn(room, hosting)))
+  const rooms = Object.fromEntries(
+    Object.entries(norm.rooms).filter(([key, room]) => !stale(key, room) && roomHostedOn(room, hosting))
+  )
 
   return Object.keys(rooms).length < Object.keys(norm.rooms).length ? { ...norm, rooms } : snapshot
 }
 
 /** This Desktop's rooms that belong on `hosting`, as its mirror carries them. */
 function groupChatRoomsFor(hosting: GatewayHosting) {
-  return Object.fromEntries(Object.entries($groupChats.get())
-    .filter(([, room]) => roomHostedOn(room, hosting))
-    .map(([name, room]) => [name, stampMemberHosts(room, hosting)]))
+  return Object.fromEntries(
+    Object.entries($groupChats.get())
+      .filter(([, room]) => roomHostedOn(room, hosting))
+      .map(([name, room]) => [name, stampMemberHosts(room, hosting)])
+  )
 }
 
 async function groupChatRemoteSnapshot(job: Pick<GroupChatSyncJob, 'connectionId'>) {
@@ -1140,7 +1183,9 @@ export async function dropForeignGroupChats() {
 
   try {
     const targets = await groupChatSyncTargetConnections(true)
-    gateways = await Promise.all(targets.map(async connectionId => (await groupChatRemoteSnapshot({ connectionId })).hosting))
+    gateways = await Promise.all(
+      targets.map(async connectionId => (await groupChatRemoteSnapshot({ connectionId })).hosting)
+    )
   } catch {
     return false
   }
@@ -1152,7 +1197,8 @@ export async function dropForeignGroupChats() {
   const rooms = { ...$groupChats.get() }
 
   const foreign = Object.keys(rooms).filter(
-    name => !rooms[name]?.running && !gatewayGroupEngine(rooms[name]).engine && isForeignMirroredRoom(rooms[name], gateways)
+    name =>
+      !rooms[name]?.running && !gatewayGroupEngine(rooms[name]).engine && isForeignMirroredRoom(rooms[name], gateways)
   )
 
   if (!foreign.length) {
@@ -1272,11 +1318,15 @@ async function flushGroupChatServerSync(connectionId?: string) {
     const local = groupChatSyncSnapshot(groupChatRoomsFor(remoteState.hosting), groupChatTombstones)
     const writeRevision = remoteState.revision + 1
 
-    const snapshot = mergeGroupChatSyncSnapshots(fenceGroupChatRead(remoteState.snapshot, remoteState.readStarted), local, {
-      changedRooms: job.changedRooms,
-      deletedRooms: job.deletedRooms,
-      writeRevision
-    })
+    const snapshot = mergeGroupChatSyncSnapshots(
+      fenceGroupChatRead(remoteState.snapshot, remoteState.readStarted),
+      local,
+      {
+        changedRooms: job.changedRooms,
+        deletedRooms: job.deletedRooms,
+        writeRevision
+      }
+    )
 
     // Reconnect/startup reconciliation often discovers that the gateway
     // already holds the exact merged projection. Avoid advancing a revision

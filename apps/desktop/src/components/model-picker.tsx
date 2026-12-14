@@ -249,12 +249,7 @@ export function ModelPickerDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <Command
-          className="rounded-none bg-card"
-          onValueChange={setHighlight}
-          shouldFilter={false}
-          value={highlight}
-        >
+        <Command className="rounded-none bg-card" onValueChange={setHighlight} shouldFilter={false} value={highlight}>
           <CommandInput
             autoFocus
             onValueChange={setSearch}

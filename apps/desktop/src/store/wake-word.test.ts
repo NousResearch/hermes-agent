@@ -289,7 +289,12 @@ describe('resumeWakeAfterVoice (post-voice reconcile)', () => {
   it('keeps an on-for-this-session ear whose enable could not be saved, and retries the save', async () => {
     // The click armed it but config.yaml stayed off (read-only). After the voice turn the
     // listener is down and status reads config "off": that is not the user's choice.
-    applyWakeStartResult({ phrase: 'hey hermes', started: true, persist_error: 'read-only file system', persist_if: 'null' })
+    applyWakeStartResult({
+      phrase: 'hey hermes',
+      started: true,
+      persist_error: 'read-only file system',
+      persist_if: 'null'
+    })
     const starts: Record<string, unknown>[] = []
 
     const request = requester((method, params) => {
@@ -313,7 +318,12 @@ describe('resumeWakeAfterVoice (post-voice reconcile)', () => {
   })
 
   it('drops the session-only "on" when the retry finds wake turned off elsewhere', async () => {
-    applyWakeStartResult({ phrase: 'hey hermes', started: true, persist_error: 'read-only file system', persist_if: 'null' })
+    applyWakeStartResult({
+      phrase: 'hey hermes',
+      started: true,
+      persist_error: 'read-only file system',
+      persist_if: 'null'
+    })
     const methods: string[] = []
 
     const request = requester(method => {

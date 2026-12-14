@@ -173,3 +173,57 @@ def test_standalone_and_parked_siblings_count_in_every_process(root, chronos, mo
     assert isinstance(effective_cron_scheduler(), InProcessCronScheduler)
     assert nas.provisions == []
 
+
+def test_disarm_reads_the_launch_profiles_secrets_under_multiplex(root, monkeypatch):
+    """The disarm thread starts with no scope while the gateway multiplexes, where an unscoped
+    ``get_secret`` fails closed: every cancel failed and the stale triggers stayed armed."""
+    from agent.secret_scope import get_secret, set_multiplex_active
+    from cron.scheduler_provider import disarm_external_schedules
+
+    (root / ".env").write_text("CRON_EXT_SECRET=launch-token\n", encoding="utf-8")
+    homes = [("default", root), ("worker", _add_profile(root, "worker"))]
+    with _profile_cron_scope(root):
+        job_id = jobs.create_job(prompt="p", schedule="every 1h")["id"]
+    seen: list[tuple[str, str | None]] = []
+
+    class _SecretExternal(_RecordingExternal):
+        def unregister_job(self, job_id):
+            seen.append((job_id, get_secret("CRON_EXT_SECRET")))
+
+    set_multiplex_active(True)
+    try:
+        thread = threading.Thread(target=disarm_external_schedules, args=(_SecretExternal(), homes))
+        thread.start()
+        thread.join(5)
+    finally:
+        set_multiplex_active(False)
+
+    assert seen == [(job_id, "launch-token")]
+
+
+def test_disarm_keeps_the_launch_secrets_when_multiplexing_starts_mid_batch(root, monkeypatch):
+    """A rescan can start the disarm before the same rescan switches the gateway to multiplexing:
+    the cancels after the switch still read the launch profile's secrets."""
+    from agent.secret_scope import get_secret, set_multiplex_active
+    from cron.scheduler_provider import disarm_external_schedules
+
+    (root / ".env").write_text("CRON_EXT_SECRET=launch-token\n", encoding="utf-8")
+    monkeypatch.setenv("CRON_EXT_SECRET", "launch-token")  # boot loaded the launch .env into the process
+    with _profile_cron_scope(root):
+        for _ in range(2):
+            jobs.create_job(prompt="p", schedule="every 1h")
+    seen: list[str | None] = []
+
+    class _SwitchingExternal(_RecordingExternal):
+        def unregister_job(self, job_id):
+            seen.append(get_secret("CRON_EXT_SECRET"))
+            set_multiplex_active(True)  # the gateway starts multiplexing after the first cancel
+
+    try:
+        thread = threading.Thread(target=disarm_external_schedules, args=(_SwitchingExternal(), [("default", root)]))
+        thread.start()
+        thread.join(5)
+    finally:
+        set_multiplex_active(False)
+
+    assert seen == ["launch-token", "launch-token"]

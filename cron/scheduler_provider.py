@@ -516,6 +516,7 @@ def disarm_external_schedules(provider: CronScheduler, homes) -> None:
     to the built-in ticker (which now fires them). Best-effort and idempotent: one failure never stops
     the rest."""
     from cron.jobs import load_jobs
+    from tui_gateway.launch_profile_policy import launch_body, launch_profile_scope_if_multiplexed
     job_ids: set[str] = set()
     for name, home in homes:
         try:
@@ -524,12 +525,16 @@ def disarm_external_schedules(provider: CronScheduler, homes) -> None:
         except Exception:
             logger.warning("cron: could not read profile %s's jobs to disarm them", name, exc_info=True)
     failed = 0
-    for job_id in job_ids:
-        try:
-            provider.unregister_job(job_id)
-        except Exception:
-            failed += 1
-            logger.debug("cron.provider '%s' failed to disarm %s", provider.name, job_id, exc_info=True)
+    # A bare thread has no scope, and under multiplex an unscoped secret read fails closed. The provider
+    # was resolved from the launch profile's config, so its cancels use that profile's credentials;
+    # ``launch_body`` covers a gateway that starts multiplexing while the cancels run.
+    with launch_body(), launch_profile_scope_if_multiplexed():
+        for job_id in job_ids:
+            try:
+                provider.unregister_job(job_id)
+            except Exception:
+                failed += 1
+                logger.debug("cron.provider '%s' failed to disarm %s", provider.name, job_id, exc_info=True)
     logger.info("cron.provider '%s': disarmed %d of %d job trigger(s); the built-in ticker fires them",
                 provider.name, len(job_ids) - failed, len(job_ids))
 

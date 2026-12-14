@@ -709,11 +709,20 @@ class _WSDispatchLanes:
         step.cancel()
         return self.stop
 
+    @staticmethod
+    def _params(req: Any) -> dict:
+        params = req.get("params") if isinstance(req, dict) else None
+        return params if isinstance(params, dict) else {}
+
+    @staticmethod
+    def _any_socket_read(method: Any, params: dict) -> bool:
+        """Reads that run beside the lane on every socket, authority or not (main's set)."""
+        return method in _WS_CONCURRENT_READ_METHODS or (method == "model.options" and params.get("picker_usage") is True)
+
     def _concurrent_read(self, req, method) -> bool:
         """May this frame take a read slot? Fixed per frame, so admission is taken and released once."""
-        params = req.get("params") if isinstance(req, dict) else None
-        params = params if isinstance(params, dict) else {}
-        if method in _WS_CONCURRENT_READ_METHODS or (method == "model.options" and params.get("picker_usage") is True):
+        params = self._params(req)
+        if self._any_socket_read(method, params):
             return True
         return (self.authority_connection is not None and method in _WS_OWNER_READ_METHODS
                 and params.get("refresh") is not True)
@@ -722,13 +731,14 @@ class _WSDispatchLanes:
         """At the queue head: an owner projection runs beside the lane only for a session already live
         on this authority (or none): a cold one's first dispatch commits its compression catch-up
         (``adopt_before_restore``), which stays in order. Nothing waits for a profile's start."""
-        authority = self.authority_connection
-        if authority is not None and authority.awaits_profile_start(req, self.held) is not None:
+        connection = self.authority_connection
+        if connection is not None and connection.awaits_profile_start(req, self.held) is not None:
             return False
-        if method not in _WS_OWNER_READ_METHODS:
+        params = self._params(req)
+        if self._any_socket_read(method, params):
             return True
-        sid = (req.get("params") or {}).get("session_id")
-        return not sid or sid in getattr(authority.authority, "sessions", {})
+        sid = params.get("session_id")  # an owner read: only admitted with an authority
+        return not sid or sid in getattr(connection.authority, "sessions", {})
 
     async def _dispatch_loop(self) -> None:
         """Dispatch controls in arrival order; bounded read-only projections run alongside them."""

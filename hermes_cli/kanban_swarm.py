@@ -5,8 +5,13 @@ existing Kanban kernel:
 
     planning root (completed immediately)
         ├─ parallel specialist workers (ready)
-        └─ verifier (todo until all workers done)
-             └─ synthesizer (todo until verifier done)
+        └─ verifier (todo until all workers done; one per worker group
+             │        when workers name a ``group``)
+             └─ synthesizer (todo until every verifier passed)
+
+Each verifier completes under a board-enforced contract
+(:mod:`hermes_cli.kanban_swarm_gate`): a pass must be current, and a fail
+routes repairs to the workers that own the findings.
 
 The shared blackboard is structured JSON comments on the root task, so all
 state lives in existing task_comments/task_events rows and the dashboard,
@@ -22,6 +27,7 @@ import time
 from typing import Any, Iterable, Optional
 
 from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_swarm_gate as gate
 
 BLACKBOARD_PREFIX = "[swarm:blackboard] "
 
@@ -36,6 +42,9 @@ class SwarmWorkerSpec:
     skills: list[str] = field(default_factory=list)
     priority: int = 0
     max_runtime_seconds: Optional[int] = None
+    group: Optional[str] = None
+    """Verifier partition: workers sharing a group get their own verifier, which
+    starts as soon as that group finishes. All workers or none name a group."""
 
 
 @dataclass(frozen=True)
@@ -46,6 +55,8 @@ class SwarmCreated:
     worker_ids: list[str]
     verifier_id: str
     synthesizer_id: str
+    verifier_ids: list[str] = field(default_factory=list)
+    """Every verifier (one per group); ``verifier_id`` is the first."""
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -56,6 +67,15 @@ def _require_text(value: str, field_name: str) -> str:
     if not text:
         raise ValueError(f"{field_name} is required")
     return text
+
+
+_VERIFIER_BODY = (
+    "Review the worker handoffs this card depends on and the blackboard. The board enforces the "
+    "gate: complete with metadata {\"gate\": \"pass\"} only when the evidence is sufficient. "
+    "Otherwise complete with {\"gate\": \"fail\", \"findings\": [{\"task_id\": \"<worker id>\", "
+    "\"finding\": \"<exact missing work>\"}]}: each named worker gets its repair and this review "
+    "re-runs on only the repaired evidence."
+)
 
 
 def _swarm_context(root_id: str, goal: str) -> str:
@@ -119,8 +139,13 @@ def create_swarm(
     workspace_path: Optional[str] = None,
     priority: int = 0,
     idempotency_key: Optional[str] = None,
+    repair_rounds: int = gate.DEFAULT_REPAIR_ROUNDS,
 ) -> SwarmCreated:
-    """Atomically create a durable, immediately dispatchable Kanban swarm."""
+    """Atomically create a durable, immediately dispatchable Kanban swarm.
+
+    ``repair_rounds`` bounds how many failing verdicts route repairs back to
+    workers before the verifier escalates to review for ``created_by``.
+    """
     activation_summary = "Swarm topology planned; root remains the shared blackboard."
     activated = False
     with kb.write_txn(conn):
@@ -129,7 +154,7 @@ def create_swarm(
             synthesizer_assignee=synthesizer_assignee, root_title=root_title,
             verifier_title=verifier_title, synthesizer_title=synthesizer_title, tenant=tenant,
             created_by=created_by, workspace_kind=workspace_kind, workspace_path=workspace_path,
-            priority=priority, idempotency_key=idempotency_key,
+            priority=priority, idempotency_key=idempotency_key, repair_rounds=repair_rounds,
         )
         root = kb.get_task(conn, created.root_id)
         if root is not None and root.status == "blocked":
@@ -167,6 +192,7 @@ def _create_swarm_uncommitted(
     verifier_assignee: str, synthesizer_assignee: str, root_title: Optional[str],
     verifier_title: str, synthesizer_title: str, tenant: Optional[str], created_by: str,
     workspace_kind: Optional[str], workspace_path: Optional[str], priority: int, idempotency_key: Optional[str],
+    repair_rounds: int = gate.DEFAULT_REPAIR_ROUNDS,
 ) -> SwarmCreated:
     """Create the swarm graph inside the caller's transaction: planning root
     (``blocked`` until the caller activates it), parallel workers, a verifier
@@ -180,6 +206,11 @@ def _create_swarm_uncommitted(
     for i, spec in enumerate(worker_specs, start=1):
         _require_text(spec.profile, f"workers[{i}].profile")
         _require_text(spec.title, f"workers[{i}].title")
+    grouped = [bool((spec.group or "").strip()) for spec in worker_specs]
+    if any(grouped) and not all(grouped):
+        raise ValueError("either every worker names a group or none does")
+    if int(repair_rounds) < 0:
+        raise ValueError("repair_rounds must be >= 0")
 
     common = dict(
         created_by=created_by, tenant=tenant,
@@ -206,7 +237,8 @@ def _create_swarm_uncommitted(
         verifier_id = existing.get("verifier_id")
         synthesizer_id = existing.get("synthesizer_id")
         if worker_ids and verifier_id and synthesizer_id:
-            return SwarmCreated(root, worker_ids, str(verifier_id), str(synthesizer_id))
+            verifier_ids = [str(x) for x in existing.get("verifier_ids") or [verifier_id]]
+            return SwarmCreated(root, worker_ids, str(verifier_id), str(synthesizer_id), verifier_ids)
 
     context_suffix = _swarm_context(root, goal)
     worker_ids = [
@@ -223,21 +255,22 @@ def _create_swarm_uncommitted(
         )
         for spec in worker_specs
     ]
-    verifier = kb.create_task(
-        conn,
-        title=verifier_title,
-        body=(
-            "Review every worker handoff and blackboard update. Gate the swarm: "
-            "complete only with metadata {\"gate\": \"pass\"} when evidence is "
-            "sufficient; otherwise block with exact missing work."
-            + context_suffix
-        ),
-        assignee=verifier_assignee,
-        parents=worker_ids,
-        priority=priority,
-        skills=["requesting-code-review"],
-        **common,
-    )
+    groups: dict[str, list[str]] = {}
+    for spec, worker_id in zip(worker_specs, worker_ids):
+        groups.setdefault((spec.group or "").strip(), []).append(worker_id)
+    verifier_ids = [
+        kb.create_task(
+            conn,
+            title=f"{verifier_title} ({name})" if name else verifier_title,
+            body=_VERIFIER_BODY + context_suffix,
+            assignee=verifier_assignee,
+            parents=members,
+            priority=priority,
+            skills=["requesting-code-review"],
+            **common,
+        )
+        for name, members in groups.items()
+    ]
     synthesizer = kb.create_task(
         conn,
         title=synthesizer_title,
@@ -247,14 +280,22 @@ def _create_swarm_uncommitted(
             + context_suffix
         ),
         assignee=synthesizer_assignee,
-        parents=[verifier],
+        parents=verifier_ids,
         priority=priority,
         skills=["humanizer"],
         **common,
     )
+    for verifier_id, members in zip(verifier_ids, groups.values()):
+        gate.record_contract(
+            conn, verifier_id, root_id=root, worker_ids=members, synthesizer_id=synthesizer,
+            owner=created_by, repair_rounds=repair_rounds,
+        )
 
-    created = SwarmCreated(root, worker_ids, verifier, synthesizer)
-    post_blackboard_update(conn, root, author=created_by, key="topology", value=created.as_dict() | {"goal": goal})
+    created = SwarmCreated(root, worker_ids, verifier_ids[0], synthesizer, verifier_ids)
+    topology = created.as_dict() | {"goal": goal}
+    if any(groups):
+        topology["groups"] = {name: members for name, members in groups.items()}
+    post_blackboard_update(conn, root, author=created_by, key="topology", value=topology)
     return created
 
 
@@ -292,9 +333,11 @@ def latest_blackboard(conn: sqlite3.Connection, root_id: str) -> dict[str, Any]:
 
 
 def parse_worker_arg(raw: str) -> SwarmWorkerSpec:
-    """Parse CLI ``--worker profile:title[:skill,skill]`` values."""
+    """Parse CLI ``--worker profile[@group]:title[:skill,skill]`` values."""
     parts = [p.strip() for p in raw.split(":", 2)]
     if len(parts) < 2:
-        raise ValueError("worker must be profile:title or profile:title:skill,skill")
+        raise ValueError("worker must be profile[@group]:title or profile[@group]:title:skill,skill")
+    profile, _, group = parts[0].partition("@")
     skills = [s.strip() for s in parts[2].split(",") if s.strip()] if len(parts) == 3 and parts[2] else []
-    return SwarmWorkerSpec(profile=parts[0], title=parts[1], body=parts[1], skills=skills)
+    return SwarmWorkerSpec(profile=profile.strip(), title=parts[1], body=parts[1], skills=skills,
+                           group=group.strip() or None)

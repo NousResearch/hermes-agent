@@ -221,8 +221,12 @@ _SPECS = [
     ], help="Create a new task"),
     _cmd("swarm", [
         _arg("goal", help="Swarm goal / final outcome"),
-        _arg("--worker", action="append", default=[], metavar="PROFILE:TITLE[:SKILL,SKILL]",
-             help="Parallel worker card (repeatable)"),
+        _arg("--worker", action="append", default=[], metavar="PROFILE[@GROUP]:TITLE[:SKILL,SKILL]",
+             help="Parallel worker card (repeatable). Workers sharing @GROUP get their own verifier "
+                  "that starts when that group finishes; name a group on every worker or none."),
+        _arg("--repair-rounds", type=int, default=2,
+             help="Failing verdicts that route repairs back to workers before the verifier "
+                  "escalates to review for the swarm owner (default 2)"),
         _arg("--verifier", required=True, help="Verifier profile"),
         _arg("--synthesizer", required=True, help="Synthesizer/writer profile"),
         _TENANT,

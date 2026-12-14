@@ -1365,6 +1365,11 @@ def _render_skills_index(
         "context, so their descriptions are omitted — the skills work "
         "normally and load with skill_view(name) as usual.)"
     ) if demoted else ""
+    if demoted:
+        hidden_note += (
+            "\nFor [names only] categories, browse with skills_list(category=...) to see "
+            "descriptions before deciding relevance."
+        )
     if unloadable:
         hidden_note += (f"\n(A copy of {', '.join(unloadable)} is not listed: it shares both its name and its path "
                         "with a different skill in the same skills directory tier (e.g. another external_dirs entry), "

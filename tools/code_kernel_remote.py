@@ -439,10 +439,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
         # caller's per-call fallback runs the code exactly once. Kill the
         # kernel as the timeout path does: leaving it registered would let the
         # next call reuse a kernel whose state silently missed this cell.
-        _REGISTRY.discard(key, kernel)
-        if lost_why or reused:
-            with _REGISTRY.lock:
-                _REGISTRY.mark_lost(key, lost_why or "failed")
+        _REGISTRY.discard(key, kernel, lost=(lost_why or "failed") if (lost_why or reused) else "")
         raise
     finally:
         stop_event.set()

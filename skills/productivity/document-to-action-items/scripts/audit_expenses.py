@@ -36,6 +36,10 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+# Agents run these with ``python -I`` over untrusted documents; isolated mode
+# drops the script directory from sys.path, so add it back for the sibling helper.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from _worksheet import fmt2, load_input, money, redact, require_openpyxl, write_csv, write_drafts, write_xlsx
 
 CLAIM_COLS = [

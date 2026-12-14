@@ -30,6 +30,10 @@ import sys
 from decimal import Decimal
 from pathlib import Path
 
+# Agents run these with ``python -I`` over untrusted documents; isolated mode
+# drops the script directory from sys.path, so add it back for the sibling helper.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from _worksheet import (
     fmt,
     fmt2,

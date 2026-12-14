@@ -28,7 +28,7 @@ def _run(script: str, data: dict, tmp_path: Path, *args: str) -> dict:
     src.write_text(json.dumps(data), encoding="utf-8")
     out = tmp_path / "out"
     proc = subprocess.run(
-        [sys.executable, str(SCRIPTS / script), str(src), "--out-dir", str(out), *args],
+        [sys.executable, "-I", str(SCRIPTS / script), str(src), "--out-dir", str(out), *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -231,7 +231,7 @@ def test_xlsx_workbook_or_nothing_written(tmp_path, script):
         src.write_text(json.dumps(data), encoding="utf-8")
         out = tmp_path / "out"
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / script), str(src), "--out-dir", str(out), "--xlsx"],
+            [sys.executable, "-I", str(SCRIPTS / script), str(src), "--out-dir", str(out), "--xlsx"],
             capture_output=True, text=True, encoding="utf-8", check=False,
         )
         assert proc.returncode != 0 and "openpyxl" in proc.stderr

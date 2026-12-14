@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { StrictMode } from 'react'
+import { Fragment, StrictMode, useEffect, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { readOutbox } from '@/lib/ui-preferences/outbox'
@@ -318,6 +318,198 @@ describe('ErrorBoundary portal teardown recovery', () => {
 
     expect(screen.getByText('recovered')).toBeTruthy()
     expect(portalRecoveryWarningCount(warnSpy.mock.calls)).toBe(1)
+  })
+})
+
+// The DOM-level sibling of the portal teardown race: React's commitPlacement()
+// places a new node with `parent.insertBefore(node, getHostSibling(...))`, and
+// when the host subtree was swapped underneath React the reference node is no
+// longer a child of the parent, so the browser throws NotFoundError. Chromium
+// words it "Failed to execute 'insertBefore' on 'Node': The node before which
+// the new node is to be inserted is not a child of this node." — the exact
+// crash the desktop app showed. It surfaces through the DOM rather than the
+// fiber graph, so the portal-class regex above never matched it and the view
+// blanked until a manual Retry.
+const DOM_DESYNC_ERRORS = [
+  new Error(
+    "Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node."
+  ),
+  new Error("Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node."),
+  // jsdom's wording for the same failure.
+  new Error('The child can not be found in the parent.')
+]
+
+const domRecoveryWarningCount = (calls: unknown[][]) =>
+  calls.filter(call => call.some(value => String(value).includes('auto-recovering from DOM desync'))).length
+
+describe('ErrorBoundary DOM desync recovery', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it.each(DOM_DESYNC_ERRORS)('auto-recovers the commit-phase DOM desync: %s', error => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const box: { error: Error | null } = { error }
+    const Bomb = makeBomb(box)
+
+    render(
+      <ErrorBoundary fallback={() => <div>scoped fallback</div>} label="contrib:workspace">
+        <Bomb />
+      </ErrorBoundary>
+    )
+
+    box.error = null
+    void act(() => vi.runOnlyPendingTimers())
+
+    expect(screen.getByText('recovered')).toBeTruthy()
+    expect(screen.queryByText('scoped fallback')).toBeNull()
+    expect(domRecoveryWarningCount(warnSpy.mock.calls)).toBe(1)
+  })
+
+  it('recovers at the root boundary too', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const box: { error: Error | null } = { error: DOM_DESYNC_ERRORS[0] }
+    const Bomb = makeBomb(box)
+
+    render(
+      <RootErrorBoundary>
+        <Bomb />
+      </RootErrorBoundary>
+    )
+
+    box.error = null
+    void act(() => vi.runOnlyPendingTimers())
+
+    expect(screen.getByText('recovered')).toBeTruthy()
+    expect(domRecoveryWarningCount(warnSpy.mock.calls)).toBe(1)
+  })
+
+  it('stops retrying a persistent DOM desync after the recovery budget is exhausted', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const Bomb = makeBomb({ error: DOM_DESYNC_ERRORS[0] })
+
+    render(
+      <ErrorBoundary fallback={() => <div>scoped fallback</div>} label="contrib:workspace">
+        <Bomb />
+      </ErrorBoundary>
+    )
+
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      void act(() => vi.runOnlyPendingTimers())
+    }
+
+    expect(screen.getByText('scoped fallback')).toBeTruthy()
+    expect(domRecoveryWarningCount(warnSpy.mock.calls)).toBe(3)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each([
+    ['a near-miss DOM message', new Error('the node is not a child of this container')],
+    ['an unrelated render error', new Error('some unrelated application error')]
+  ])('does not auto-recover %s', (_label, error) => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const Bomb = makeBomb({ error })
+
+    render(
+      <ErrorBoundary fallback={() => <div>scoped fallback</div>} label="contrib:workspace">
+        <Bomb />
+      </ErrorBoundary>
+    )
+
+    void act(() => vi.runAllTimers())
+
+    expect(screen.getByText('scoped fallback')).toBeTruthy()
+    expect(domRecoveryWarningCount(warnSpy.mock.calls)).toBe(0)
+  })
+
+  // The synthetic errors above cover the classifier; this one proves the
+  // REAL failure reaches the boundary. A component mutates a DOM node React
+  // owns (the find-in-page walker splits React's text nodes) and the next
+  // commit must place a sibling before it, so React's commitPlacement() calls
+  // insertBefore() with a detached reference and the browser throws.
+  it('auto-recovers a REAL commit-phase insertBefore desync', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    let bump = () => {}
+
+    function Detaching() {
+      const [version, setVersion] = useState(1)
+
+      bump = () => setVersion(2)
+
+      useEffect(() => {
+        if (version !== 1) {
+          return
+        }
+
+        // eslint-disable-next-line no-restricted-globals -- the desync needs the live document
+        const para = document.getElementById('para')
+
+        if (!para) {
+          return
+        }
+
+        const textNode = para.lastChild
+
+        if (!textNode || textNode.nodeType !== 3) {
+          return
+        }
+
+        // eslint-disable-next-line no-restricted-globals -- the desync needs the live document
+        const fragment = document.createDocumentFragment()
+
+        // eslint-disable-next-line no-restricted-globals -- the desync needs the live document
+        fragment.appendChild(document.createTextNode('ta'))
+        // eslint-disable-next-line no-restricted-globals -- the desync needs the live document
+        const mark = document.createElement('mark')
+
+        mark.className = 'find-hit'
+        mark.textContent = 'i'
+        fragment.appendChild(mark)
+        // eslint-disable-next-line no-restricted-globals -- the desync needs the live document
+        fragment.appendChild(document.createTextNode('l'))
+        para.replaceChild(fragment, textNode)
+      }, [version])
+
+      return (
+        <div>
+          <p id="para">
+            {version === 1
+              ? [<span key="a">alpha</span>, <Fragment key="t">tail</Fragment>]
+              : [<span key="a">alpha</span>, <em key="x">X</em>, <Fragment key="t">tail</Fragment>]}
+          </p>
+        </div>
+      )
+    }
+
+    render(
+      <ErrorBoundary fallback={() => <div>scoped fallback</div>} label="contrib:workspace">
+        <Detaching />
+      </ErrorBoundary>
+    )
+
+    await act(async () => {
+      bump()
+    })
+
+    // The boundary schedules its recovery on a timer.
+    await act(async () => {
+      vi.runOnlyPendingTimers()
+    })
+
+    expect(domRecoveryWarningCount(warnSpy.mock.calls)).toBe(1)
+    expect(screen.queryByText('scoped fallback')).toBeNull()
+    // The subtree is recreated from scratch, so the view is usable again —
+    // this is the difference between a self-heal and the blank view the
+    // desktop app showed.
+    expect(screen.getByText('alpha')).toBeTruthy()
   })
 })
 

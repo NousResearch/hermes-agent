@@ -4685,6 +4685,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     boundaryTitle: string
     boundaryDesc: string
     boundaryDetails: string
+    boundaryComponentStack: string
     sendDiagnostics: string
     reloadWindow: string
     openLogs: string

@@ -72,6 +72,7 @@ import { MemoryConnect } from './memory/connect'
 import { MemoryLayersSlot } from './memory/memory-layers'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
 import { ModelSettings, ModelSettingsSkeleton } from './model-settings'
+import { ModelSettingsBoundary } from './model-settings-boundary'
 import {
   AdvancedGlobalLinks,
   fallbackBadgeForProfile,
@@ -405,18 +406,20 @@ function ModelSectionSlot({
 
   return (
     <div className={showModelSettings && !unifiedGlobalModel ? 'mb-6' : undefined}>
-      <ModelSettings
-        advancedChildren={agentModel ? children : undefined}
-        advancedOpen={advancedOpen}
-        agentLayout={agentModel}
-        defaultsExtra={defaultsExtra}
-        mainFooter={fallbackSection}
-        onMainModelChanged={onMainModelChanged}
-        onOpenSubpage={unifiedGlobalModel || agentModel ? onOpenSubpage : undefined}
-        scopeProfile={scopeProfile}
-        subpage={agentModel ? undefined : subpage}
-        unifiedLayout={unifiedGlobalModel}
-      />
+      <ModelSettingsBoundary>
+        <ModelSettings
+          advancedChildren={agentModel ? children : undefined}
+          advancedOpen={advancedOpen}
+          agentLayout={agentModel}
+          defaultsExtra={defaultsExtra}
+          mainFooter={fallbackSection}
+          onMainModelChanged={onMainModelChanged}
+          onOpenSubpage={unifiedGlobalModel || agentModel ? onOpenSubpage : undefined}
+          scopeProfile={scopeProfile}
+          subpage={agentModel ? undefined : subpage}
+          unifiedLayout={unifiedGlobalModel}
+        />
+      </ModelSettingsBoundary>
     </div>
   )
 }

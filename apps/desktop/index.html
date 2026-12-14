@@ -1,7 +1,25 @@
 <!doctype html>
-<html lang="en">
+<!-- translate="no" and the notranslate markers: the app ships its own
+     translation packs (21 locales, 5k+ lines each) and renders the user's
+     language itself. A browser auto-translate is redundant here and actively
+     harmful: Chromium's translator (Chrome and Edge both) rewrites translated
+     text by moving the text node into a <font> element, which re-parents a
+     node the framework owns. The framework holds each text node as the anchor
+     for its next commit, so the next commit inserts against an anchor that is
+     no longer a child of the element it rendered it into and throws:
+       Failed to execute 'insertBefore' on 'Node': The node before which the
+       new node is to be inserted is not a child of this node.
+     That is the whole-window "the interface broke" flash. The transcript
+     streams text in continuously, so the translator keeps finding new text to
+     wrap and the crash keeps coming back.
+     `translate="no"` is the HTML standard marker (Chromium, Edge, Firefox);
+     `class="notranslate"` is the marker the major engines honour in
+     practice, including a site the user set to "always translate". The
+     meta tag is Google-specific and is kept for the Google path. -->
+<html lang="en" class="notranslate" translate="no">
   <head>
     <meta charset="UTF-8" />
+    <meta name="google" content="notranslate" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#0a0a0a" />

@@ -9,6 +9,9 @@ import { requestClassicRecovery } from '@/store/shell-presentation'
 export interface ErrorBoundaryFallbackProps {
   error: Error
   reset: () => void
+  /** React's component stack for the crash, when the boundary caught one. It
+   *  names the component that threw, which a DOM race's message never does. */
+  componentStack?: string | null
 }
 
 interface ErrorBoundaryProps {
@@ -20,6 +23,11 @@ interface ErrorBoundaryProps {
 
 interface ErrorBoundaryState {
   error: Error | null
+  /** React's component stack for the crash. It names the component that threw,
+   *  which is the one piece of evidence a DOM race does not carry in its
+   *  message — the message says the anchor is gone, the stack says who moved
+   *  it. The fallback shows it so a report can carry it. */
+  componentStack: string | null
 }
 
 // Some assistant-ui lookup races escape the message-local boundary and reach
@@ -33,21 +41,38 @@ const ASSISTANT_UI_LOOKUP_ERROR = /(useClientLookup|tapClient(Lookup|Resource)).
 // itself inside whatever boundary hosts the portal, so every boundary — not
 // just the root — gets the same capped recovery.
 const PORTAL_UNMOUNT_ERROR = /^Tried to unmount a fiber (?:that is already|that was not) unmounted/u
+// The SAME commit-phase desync surfaces through the DOM instead of the fiber
+// graph: React's commitPlacement() places a new node with
+// `parent.insertBefore(node, getHostSibling(...))`, and when the host subtree
+// was swapped underneath React the reference node is no longer a child of the
+// parent, so the browser throws. Chromium words it
+//   "Failed to execute 'insertBefore' on 'Node': The node before which the new
+//    node is to be inserted is not a child of this node."
+// and the sibling `removeChild` variant the same way ("The node to be removed
+// is not a child of this node."). Both are NotFoundError from a commit that
+// raced a subtree swap — the DOM settles once the swap completes, so a
+// scheduled re-render self-heals exactly like the portal class.
+// Match the distinctive tails rather than the engine-specific prefix so
+// Firefox/Safari wording is covered too, and so jsdom (which words
+// insertBefore "The child can not be found in the parent.") exercises the
+// same path the tests assert.
+const DOM_DESYNC_ERROR = /is not a child of this node|can not be found in the parent/u
 const MAX_AUTO_RECOVERIES = 3
 const AUTO_RECOVERY_WINDOW_MS = 5_000
 
 const isTransientAssistantUiLookupError = (error: Error): boolean => ASSISTANT_UI_LOOKUP_ERROR.test(error.message)
 const isTransientPortalUnmountError = (error: Error): boolean => PORTAL_UNMOUNT_ERROR.test(error.message)
+const isTransientDomDesyncError = (error: Error): boolean => DOM_DESYNC_ERROR.test(error.message)
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
-  state: ErrorBoundaryState = { error: null }
+  state: ErrorBoundaryState = { error: null, componentStack: null }
   private autoRecoveryCount = 0
   private autoRecoveryPending = false
   private autoRecoveryTimer: number | null = null
   private autoRecoveryWindowStart = 0
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { error }
+    return { error, componentStack: null }
   }
 
   componentDidMount() {
@@ -63,6 +88,15 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     const label = this.props.label ?? ''
     const tag = label ? `[error-boundary:${label}]` : '[error-boundary]'
     console.error(tag, error, info.componentStack)
+
+    // Keep the component stack in state so the fallback can show it. A DOM
+    // race names its victim ("the node before which the new node is to be
+    // inserted is not a child of this node") but not its cause; the stack
+    // names the component that threw, which is what identifies the code
+    // that moved the node.
+    if (info.componentStack && !this.state.componentStack) {
+      this.setState({ componentStack: info.componentStack })
+    }
 
     // Persist to desktop.log via Electron (#79428): console.error only reaches
     // the main process for windows with a console hook, is minified, and loses
@@ -82,9 +116,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
     const assistantUiLookupRace = this.props.label === 'root' && isTransientAssistantUiLookupError(error)
     const portalTeardownRace = isTransientPortalUnmountError(error)
+    // A commit-phase DOM desync is thrown by React itself inside whatever
+    // boundary hosts the swapped subtree, so — like the portal class — every
+    // boundary gets the recovery, not just the root.
+    const domDesyncRace = isTransientDomDesyncError(error)
 
-    if ((assistantUiLookupRace || portalTeardownRace) && this.takeAutoRecoveryAttempt()) {
-      const race = portalTeardownRace ? 'portal teardown' : 'assistant-ui lookup'
+    if ((assistantUiLookupRace || portalTeardownRace || domDesyncRace) && this.takeAutoRecoveryAttempt()) {
+      const race = domDesyncRace ? 'DOM desync' : portalTeardownRace ? 'portal teardown' : 'assistant-ui lookup'
       console.warn(`${tag} auto-recovering from ${race} render race`, error.message)
       this.autoRecoveryPending = true
       this.scheduleAutoRecovery()
@@ -100,7 +138,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     this.autoRecoveryPending = false
     this.autoRecoveryCount = 0
     this.autoRecoveryWindowStart = 0
-    this.setState({ error: null })
+    this.setState({ error: null, componentStack: null })
   }
 
   private takeAutoRecoveryAttempt(): boolean {
@@ -131,7 +169,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   private autoRecover = () => {
     this.autoRecoveryTimer = null
     this.autoRecoveryPending = false
-    this.setState({ error: null })
+    this.setState({ error: null, componentStack: null })
   }
 
   render() {
@@ -142,7 +180,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     }
 
     if (this.props.fallback) {
-      return this.props.fallback({ error, reset: this.reset })
+      return this.props.fallback({ error, reset: this.reset, componentStack: this.state.componentStack })
     }
 
     return <RootErrorFallback error={error} reset={this.reset} />
@@ -153,7 +191,7 @@ export function RootErrorBoundary({ children }: { children: ReactNode }) {
   return <ErrorBoundary label="root">{children}</ErrorBoundary>
 }
 
-function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
+function RootErrorFallback({ error, reset, componentStack }: ErrorBoundaryFallbackProps) {
   const { t } = useI18n()
   const portalShell = typeof document !== 'undefined' && document.documentElement.getAttribute('data-shell') === 'portal'
 
@@ -174,6 +212,14 @@ function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
                 <summary className="cursor-pointer select-none text-center">{t.errors.boundaryDetails}</summary>
                 <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap wrap-break-word font-mono text-[0.6875rem]">
                   {error.message}
+                </pre>
+              </details>
+            ) : null}
+            {componentStack ? (
+              <details className="mt-2 text-left text-xs text-muted-foreground">
+                <summary className="cursor-pointer select-none text-center">{t.errors.boundaryComponentStack}</summary>
+                <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap wrap-break-word font-mono text-[0.6875rem]">
+                  {componentStack}
                 </pre>
               </details>
             ) : null}

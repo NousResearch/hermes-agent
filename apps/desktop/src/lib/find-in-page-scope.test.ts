@@ -175,23 +175,27 @@ describe('performScopedFind', () => {
     // re-render, the stale one survived, and the current query's live
     // matches arrived unwrapped. The fast path must not step on the stale
     // set — it must drop it and re-wrap, or the live match stays dark.
+    //
+    // The marks are position markers now: they carry the matched text in
+    // `data-find-match` and no text of their own, so a stale one is one that
+    // does not carry the current query's text.
     const surface = plantSurface('surface', '<p>hermes</p>')
     performScopedFind(surface, 'hermes', { forward: true, findNext: false })
     // Re-render replaces the paragraph (destroying the genuine mark)…
     surface.querySelector('p')!.innerHTML = 'beta'
     // …but a stale mark survives the edit (external write / raced cleanup),
     // and the live content that matches the current query arrives unwrapped.
-    surface.insertAdjacentHTML('beforeend', '<mark class="find-hit">Hermes</mark>')
+    surface.insertAdjacentHTML('beforeend', '<mark class="find-hit" data-find-match="beta">beta</mark>')
     surface.insertAdjacentHTML('beforeend', '<p>hermes</p>')
 
     const result = performScopedFind(surface, 'hermes', { forward: true, findNext: true })
 
-    // Re-wrapped: the stale mark's text is re-wrapped as a live occurrence
-    // and the previously unwrapped match is wrapped too.
-    expect(result.count).toBe(2)
+    // Re-wrapped: the stale mark is dropped (it does not carry this query's
+    // text) and the live match is marked.
+    expect(result.count).toBe(1)
     const marks = [...surface.querySelectorAll('mark.find-hit')]
-    expect(marks.length).toBe(2)
-    expect(marks.every(mark => mark.textContent.toLowerCase() === 'hermes')).toBe(true)
+    expect(marks.length).toBe(1)
+    expect(marks.every(mark => mark.getAttribute('data-find-match')?.toLowerCase() === 'hermes')).toBe(true)
   })
 
   it('re-wraps when new unmarked content contains the query (fast path, #81778 review)', () => {
@@ -219,7 +223,7 @@ describe('performScopedFind', () => {
 
     // The alpha marks are gone; the beta mark is wrapped.
     expect(surface.querySelectorAll('mark.find-hit').length).toBe(1)
-    expect(surface.querySelector('mark.find-hit')?.textContent).toBe('beta')
+    expect(surface.querySelector('mark.find-hit')?.getAttribute('data-find-match')).toBe('beta')
     expect(surface.querySelector('p')?.textContent).toBe('alpha beta alpha')
   })
 
@@ -251,7 +255,7 @@ describe('performScopedFind', () => {
     const result = performScopedFind(surface, 'needle', { forward: true, findNext: false })
 
     expect(result.count).toBe(1)
-    expect(surface.querySelector('mark.find-hit')?.textContent).toBe('needle')
+    expect(surface.querySelector('mark.find-hit')?.getAttribute('data-find-match')).toBe('needle')
   })
 
   it('keeps searching sibling subtrees after a fully-consumed text node', () => {

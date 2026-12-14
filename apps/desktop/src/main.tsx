@@ -46,6 +46,7 @@ import { installPortalBootAttributes } from './lib/portal-boot'
 import { queryClient } from './lib/query-client'
 import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
+import { installTranslatorGuard } from './lib/translator-guard'
 import { isTransparentWindow } from './lib/transparent-windows'
 import { startUiPreferencesSync } from './lib/ui-preferences/sync'
 import { installBrowserTabTitle } from './store/browser-tab-title'
@@ -133,6 +134,15 @@ if (winParam === 'overlay') {
   installRendererAnimationPauseState()
   startTerminalFontPrewarm()
   scheduleTerminalWorkspacePreload()
+
+  // Before the first render: a browser translator (Chromium's, in Chrome and
+  // Edge) moves text nodes into `<font>` wrappers, and the framework's next
+  // commit then inserts against an anchor that is no longer a child of the
+  // element it rendered it into — the whole-window "the interface broke"
+  // flash. The page asks the browser not to translate (the app renders the
+  // user's language itself), and this repairs a translation that is already
+  // running, which the markers cannot stop.
+  installTranslatorGuard()
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

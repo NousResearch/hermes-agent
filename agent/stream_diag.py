@@ -78,12 +78,14 @@ def api_timing_mark(agent: Any, hop: str) -> None:
 
 
 def api_timing_field(agent: Any) -> str:
-    """`` hdr=<s> ttfb=<s> ttft=<s>`` (seconds since the send) for the hops this attempt reached."""
+    """`` hdr=<s> ttfb=<s> ttft=<s> first=<kind>`` (seconds since the send) for the hops this attempt
+    reached; ``first`` names what the first output was (text / reasoning / tool / delta)."""
     timing = getattr(agent, "_api_timing", None)
     if not isinstance(timing, dict) or "send" not in timing:
         return ""
     send = timing["send"]
-    return "".join(f" {name}={max(0.0, timing[hop] - send):.2f}s" for name, hop in _API_HOPS if hop in timing)
+    field = "".join(f" {name}={max(0.0, timing[hop] - send):.2f}s" for name, hop in _API_HOPS if hop in timing)
+    return field + (f" first={timing['first_kind']}" if "first_kind" in timing else "")
 
 
 # ── Per-turn hop trace: received → … → first delta, one INFO line per turn ──────────────────────
@@ -157,18 +159,24 @@ def turn_trace_span(name: str, started: float, **notes: Any) -> None:
         trace.span(name, started, **notes)
 
 
-def note_first_delta(agent: Any, trace: Optional[TurnTrace]) -> None:
-    """The attempt's first visible delta: stamp the API clock and, once per turn, log the hop trace
-    with this attempt's send/headers/first-chunk stamps folded in."""
-    api_timing_mark(agent, "first_delta")
+def note_first_output(agent: Any, kind: str) -> None:
+    """The attempt's first meaningful output (``text``, ``reasoning``, ``tool`` call, or a wire's
+    untyped ``delta``), stamped by the wire itself, not by the spinner callback: stamp the API clock
+    and, once per turn, log the hop trace with this attempt's send/headers/first-chunk folded in.
+    A wire with no API clock still gets its ``first_delta`` stamped on the trace."""
+    timing = getattr(agent, "_api_timing", None)
+    if isinstance(timing, dict) and "first_delta" not in timing:
+        timing["first_delta"], timing["first_kind"] = time.monotonic(), kind
+    trace = getattr(agent, "_api_turn_trace", None)
     if trace is None or trace.logged:
         return
     trace.logged = True
-    timing = getattr(agent, "_api_timing", None) or {}
+    timing = timing if isinstance(timing, dict) else {}
     for hop, key in (("http_send", "send"), ("headers", "headers"), ("first_chunk", "first_chunk"),
                      ("first_delta", "first_delta")):
         if key in timing:
             trace.marks.setdefault(hop, timing[key])
+    trace.mark("first_delta", first_output=timing.get("first_kind", kind))
     trace.session_id = str(getattr(agent, "session_id", "") or trace.session_id)
     logger.info("Turn timing: %s", trace.line())
 

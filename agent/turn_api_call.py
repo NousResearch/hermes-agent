@@ -18,7 +18,7 @@ from agent.error_classifier import FailoverReason
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
-from agent.stream_diag import TURN_TRACE, note_first_delta
+from agent.stream_diag import TURN_TRACE
 from agent.turn_failure_copy import site_copy, stamp_failure
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -85,11 +85,11 @@ def perform_api_call(
             interrupted=interrupted,
         )
 
-    turn_trace = TURN_TRACE.get()  # read here: on_first_delta fires on the stream's worker thread
+    # Read here: the wires stamp their first output (``note_first_output``) on worker threads.
+    agent._api_turn_trace = TURN_TRACE.get()
 
-    def _stop_spinner():  # on_first_delta: every streaming wire's first visible delta
+    def _stop_spinner():
         nonlocal thinking_spinner
-        note_first_delta(agent, turn_trace)
         thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
 
     _use_streaming = _should_stream(agent)

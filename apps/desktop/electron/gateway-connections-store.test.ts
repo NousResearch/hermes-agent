@@ -196,6 +196,30 @@ test('re-reading a list rebuilt after corruption keeps the passes of rows it lef
   assert.equal(loadNativeTokenSet(legacy.url, io)?.userId, 'legacy')
 })
 
+test('a sign-out cleanup that fails is retried on the next read', () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const file = path.join(root, GATEWAY_CONNECTIONS_FILE)
+  writeJson(file, { version: 2, revision: 1, primary: 'local', connections: [hand] })
+  store.read()
+  const io = store.nativeTokenIo()
+  persistNativeTokenSet(hand.url, { ...machinePass(), userId: 'legacy' }, io)
+  const doc = readJson(file)
+  const { cloudAccountId: _a, cloudMachineId: _m, ...detached } = hand
+  writeJson(file, { ...doc, revision: doc.revision + 5, connections: [detached] })
+
+  const mode = fs.statSync(store.tokensFile).mode
+  fs.chmodSync(store.tokensFile, 0o000)
+  try {
+    store.read()
+  } finally {
+    fs.chmodSync(store.tokensFile, mode)
+  }
+
+  assert.equal(loadNativeTokenSet(hand.url, io), null)
+  assert.deepEqual(Object.keys(readJson(store.tokensFile).tokens), [])
+})
+
 test.each(['cloudAccountId', 'cloudMachineId'] as const)('a changed %s retires its pass and rejects a late save', field => {
   const { root, userData } = scratch()
   const store = storeFor(root, userData)

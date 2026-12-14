@@ -875,6 +875,8 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
       return after
     } catch (error) {
       deps.log?.(`[connections] ${(error as Error).message}; keeping the last known list`)
+      // Read again next time, so a sign-out cleanup that failed here is retried.
+      cacheStamp = null
 
       return cache || normalizeRegistry(null)
     }

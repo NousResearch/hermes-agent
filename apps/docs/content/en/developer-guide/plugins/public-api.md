@@ -41,6 +41,9 @@ with a name allows that one name only.
 | `agent.terminal_env_provider` | whole module | developer-guide / plugins docs |
 | `agent.transports` | whole module | developer-guide / plugins docs |
 | `agent.transports.chat_completions` | whole module | developer-guide / plugins docs |
+| `agent.turn_runtime` | `TurnRuntimeContext` | developer-guide / plugins docs |
+| `agent.turn_runtime` | `TurnRuntimeProvider` | developer-guide / plugins docs |
+| `agent.turn_runtime` | `TurnRuntimeResult` | developer-guide / plugins docs |
 | `agent.vault_backends.base` | `LoginBackend` | developer-guide / plugins docs |
 | `agent.vault_store` | `VaultItemMeta` | developer-guide / plugins docs |
 | `agent.video_gen_provider` | whole module | developer-guide / plugins docs |

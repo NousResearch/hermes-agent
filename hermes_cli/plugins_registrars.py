@@ -90,6 +90,11 @@ _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str,
      "``delegation.backend``. It decides each ``delegate_task`` task's route (model/provider or a Hermes "
      "profile) and may add per-task schema parameters; core keeps the subagent lifecycle.",
      {"normalize": "lower"}),
+    ("register_turn_runtime_provider", "turn_runtime_provider", "agent.turn_runtime",
+     "agent.turn_runtime:TurnRuntimeProvider", "turn runtime provider",
+     "Register an :class:`agent.turn_runtime.TurnRuntimeProvider`; ``provider.name`` is matched by "
+     "``model.turn_runtime`` to run a whole user turn in an external runtime.",
+     {"normalize": "lower"}),
 )
 
 _NAME_NORMALIZERS: dict[Optional[str], Optional[Callable[[str], str]]] = {

@@ -63,15 +63,19 @@
   --portal-sidebar-row-line: 1.25rem;
   --portal-sidebar-hover: var(--portal-raw-ink-4);
   --portal-sidebar-press: color-mix(in srgb, var(--ui-base) 7%, transparent);
-  /* Chat rows (1252:38769): the open chat takes light/5, a row under the pointer a 1.5px light/20
-     rule; ink is full for those, unread chats and the flat rows, the floor for an agent's other
-     chats (Figma's .4 fails AA). */
+  /* Chat rows (1252:38769): the open chat takes the brand selection inside a 1px brand rule
+     (HADESK-834), a row under the pointer a 1.5px light/20 rule; ink is full for those, unread chats
+     and the flat rows, the floor for an agent's other chats (Figma's .4 fails AA). */
   --portal-sidebar-row-radius: var(--portal-radius-control);
   --portal-sidebar-row-ink: var(--ui-text-primary);
   --portal-sidebar-chat-ink: var(--ui-text-quaternary);
   --portal-sidebar-row-selected-ink: var(--ui-text-primary);
   --portal-sidebar-chat-radius: var(--portal-radius-surface);
-  --portal-sidebar-row-selected: var(--portal-raw-ink-5);
+  /* HADESK-834: the open chat (pinned or an agent's) takes the pages' AA brand-selection surface,
+     so it reads above the agent card, which is only the active container. The inset rule traces
+     the pill inside its rounded edge rather than drawing a second box around it. */
+  --portal-sidebar-row-selected: var(--portal-surface-brand-selected);
+  --portal-sidebar-row-selected-rule: color-mix(in srgb, var(--portal-text-brand) 45%, transparent);
   --portal-sidebar-row-hover-rule: var(--portal-raw-ink-20);
   --portal-sidebar-row-hover-rule-width: 1.5px;
   --portal-sidebar-card: var(--portal-raw-ink-5);
@@ -95,9 +99,10 @@
   --portal-sidebar-machine-head: 2.5rem;
   /* Agent cards (16292:15592; HADESK-505): radius 9, 10px leading pad + 6px inset (16px total
      leading, matching 16px trailing), 12px over and under, a soft drop shadow. The open agent is
-     the brand slab, white .10 / black .40 / blue (#2E2EA8); the others white .10 / black .60 /
-     blue .30 (16292:15630). Both carry the CRT texture at 5% colour-dodge. Light draws both as
-     blue .10 on white .80 under a 1px brand rule, the open one solid brand, the others brand .10
+     the brand slab, white .10 / black .52 / blue (#2E2EA8; HADESK-834 quieted the .40 so the card
+     stays the container under the open row); the others white .10 / black .60 / blue .30
+     (16292:15630). Both carry the CRT texture at 5% colour-dodge. Light draws both as
+     blue .10 on white .80 under a 1px brand rule, the open one brand .35, the others brand .10
      (16292:25188, 16292:25226), the texture at 90%. */
   --portal-sidebar-agent-inset: 0.375rem;
   --portal-sidebar-agent-radius: 9px;
@@ -117,7 +122,7 @@
   --portal-sidebar-agent-fill-open: color-mix(
     in srgb,
     var(--portal-raw-pure-white) 10%,
-    color-mix(in srgb, var(--portal-raw-black) 40%, var(--portal-raw-blue))
+    color-mix(in srgb, var(--portal-raw-black) 52%, var(--portal-raw-blue))
   );
   --portal-sidebar-agent-rule: transparent;
   --portal-sidebar-agent-rule-open: transparent;
@@ -244,6 +249,7 @@
 }
 
 :root[data-shell='portal']:not(.dark) {
+  --portal-sidebar-row-selected-rule: color-mix(in srgb, var(--portal-text-brand) 38%, transparent);
   --portal-sidebar-agent-fill: color-mix(
     in srgb,
     var(--portal-raw-blue) 10%,
@@ -251,7 +257,7 @@
   );
   --portal-sidebar-agent-fill-open: var(--portal-sidebar-agent-fill);
   --portal-sidebar-agent-rule: color-mix(in srgb, var(--portal-raw-blue) 10%, transparent);
-  --portal-sidebar-agent-rule-open: var(--portal-raw-blue);
+  --portal-sidebar-agent-rule-open: color-mix(in srgb, var(--portal-raw-blue) 35%, transparent);
   --portal-sidebar-agent-shadow: 0 0 transparent;
   --portal-sidebar-agent-texture-opacity: 0.9;
   --portal-sidebar-agent-subtitle-open: var(--ui-text-quaternary);
@@ -264,8 +270,12 @@
   --portal-sidebar-action: var(--portal-raw-ink-5);
 }
 
-/* Custom skins (Noir, VS Code, YAML skins) drop Portal's blue tint from sidebar agent cards. */
+/* Custom skins (Noir, VS Code, YAML skins) drop Portal's blue tint from sidebar agent cards. Their
+   open chat reads as a real ink wash with a visible rule (HADESK-834), not the 5% ink a skin's
+   low-contrast canvas would swallow. */
 :root[data-shell='portal'][data-custom-skin] {
+  --portal-sidebar-row-selected: var(--portal-raw-ink-10);
+  --portal-sidebar-row-selected-rule: var(--portal-stroke-control);
   --portal-sidebar-agent-fill: var(--ui-bg-card);
   --portal-sidebar-agent-fill-open: color-mix(in srgb, var(--ui-base) 8%, var(--ui-bg-card));
   --portal-sidebar-agent-rule: var(--portal-stroke-hairline);

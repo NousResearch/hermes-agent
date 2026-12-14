@@ -1,5 +1,4 @@
-import navigation from './navigation-data.ts';
-import type { NavigationItem } from './navigation-types';
+import { flattenTree, type Root } from 'fumadocs-core/page-tree';
 import { publicHref, splitLocalePath } from './urls.ts';
 
 /** The site-wide share card, and the loop every page shares as og:video (og/design). */
@@ -19,25 +18,21 @@ export function pageCardSlug(pageUrl: string, title: string): string[] | undefin
   return [...path.split('/').filter(Boolean), 'image.png'];
 }
 
-/** Where a page's card is served: /docs/og/<page>/image.png (src/app/og/[...slug]/route.tsx). */
+/** Where a page's card is served: /docs/og/<page>/image.png. */
 export function pageCardHref(pageUrl: string, title: string): string | undefined {
   const slug = pageCardSlug(pageUrl, title);
   return slug && publicHref(`/og/${slug.join('/')}`);
 }
 
-function contains(item: NavigationItem, id: string): boolean {
-  if (typeof item === 'string') return item === id;
-  if (item.type === 'doc') return item.id === id;
-  if (item.type === 'link') return false;
-  return item.link?.id === id || item.items.some((child) => contains(child, id));
-}
-
-/** The top-level sidebar category a page sits in, for its card's section chip. */
-export function topSection(pagePath: string, items: NavigationItem[] = navigation.docs): string | undefined {
-  const id = pagePath.replace(/^\/+|\/+$/g, '');
-  for (const item of items) {
-    if (typeof item === 'string' || item.type !== 'category') continue;
-    if (contains(item, id) || contains(item, `${id}/index`)) return item.label;
+/** The first placement owns the chip when a catalog appears under both Features and Reference. */
+export function indexCardSections(tree: Root) {
+  const sections = new Map<string, string>();
+  for (const section of tree.children) {
+    if (section.type !== 'folder' || typeof section.name !== 'string') continue;
+    for (const page of flattenTree([section])) {
+      const { path } = splitLocalePath(page.url);
+      if (!sections.has(path)) sections.set(path, section.name);
+    }
   }
-  return undefined;
+  return (pagePath: string) => sections.get(`/${pagePath.replace(/^\/+|\/+$/g, '')}`);
 }

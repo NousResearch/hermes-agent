@@ -535,12 +535,22 @@ export function useVoiceLiveConversation({
         : { heard, owned }
     }
 
+    /** A callback from this call, dropped once the call is no longer the current one (hung up, or
+     *  replaced by a newer call) before it touches shared state or schedules work. */
+    const whileCurrent =
+      <A extends unknown[]>(callback: (...args: A) => void) =>
+      (...args: A) => {
+        if (sessionRef.current === session) {
+          callback(...args)
+        }
+      }
+
     const handlers: VoiceLiveHandlers = {
-      onAuthFallback: fallback => latest.current.onAuthFallback?.(fallback, modeRef.current),
+      onAuthFallback: whileCurrent(fallback => latest.current.onAuthFallback?.(fallback, modeRef.current)),
       // The voice model answers a bare "stop" itself (it just goes quiet) and
       // never delegates it, so the spoken stop phrase is judged on the user
       // transcript once the utterance settles.
-      onTranscript: fragment => {
+      onTranscript: whileCurrent(fragment => {
         if (fragment.speaker !== 'user') {
           spokenLines.voiceSaid(fragment)
 
@@ -591,8 +601,8 @@ export function useVoiceLiveConversation({
             }, STOP_FOLLOW_UP_MS)
           }
         }, UTTERANCE_SETTLE_MS)
-      },
-      onTranscriptCut: (item, heard) => spokenLines.voiceCut(item, heard),
+      }),
+      onTranscriptCut: whileCurrent((item, heard) => spokenLines.voiceCut(item, heard)),
       onUserHearing: text => {
         if (sessionRef.current === session) {
           spokenLines.userHearing(text)
@@ -758,25 +768,25 @@ export function useVoiceLiveConversation({
 
         joinRunningTurn(options?.action, prompt, generation, submit, request)
       },
-      onError: (message, fatal) => {
+      onError: whileCurrent((message, fatal) => {
         notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })
-      },
-      onUserSpeaking: speaking => {
+      }),
+      onUserSpeaking: whileCurrent(speaking => {
         floor.userSpeakingChange(speaking, Date.now())
 
         if (speaking) {
           resultFlowingRef.current = false
           finishedNote.send()
         }
-      },
-      onSpeakingChange: speaking => {
+      }),
+      onSpeakingChange: whileCurrent(speaking => {
         floor.mouthSpeakingChange(speaking, Date.now())
         speakingRef.current = speaking
 
         corrections.voiceSpeaking(speaking, Date.now())
         levelStore.set(speaking ? 0.6 : 0)
         refreshStatus()
-      }
+      })
     }
 
     const sessionMode = modeRef.current

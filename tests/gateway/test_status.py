@@ -828,6 +828,12 @@ class TestScopedLocks:
         # ``gateway.status._pid_exists`` (psutil-first, safe on Windows).
         monkeypatch.setattr(status, "_pid_exists", lambda pid: True)
         monkeypatch.setattr(status, "_get_process_start_time", lambda pid: 123)
+        # The owner is a live gateway. Unstubbed, these read whatever really runs as PID 99999 on
+        # the host, and a non-gateway process there makes the lock stale.
+        if os.getpid() == 99999:
+            pytest.skip("this test process is the fixture's owner PID")
+        monkeypatch.setattr(status, "_looks_like_gateway_process", lambda pid: True)
+        monkeypatch.setattr(status, "_process_is_stopped", lambda pid: False)
 
         acquired, existing = status.acquire_scoped_lock("telegram-bot-token", "secret", metadata={"platform": "telegram"})
 

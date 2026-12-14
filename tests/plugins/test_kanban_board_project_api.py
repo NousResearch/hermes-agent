@@ -196,6 +196,18 @@ def test_board_scoped_to_another_agents_project_keeps_it_for_tasks(client, other
     assert task.workspace_path.startswith(other_agent_project["primary_path"])
 
 
+def test_idempotent_retry_after_board_project_owner_vanished_is_400(client, other_agent_project, kanban_home):
+    """create_task resolves the board's project before its idempotency lookup, so a retry on a
+    board whose owning agent no longer has the project is refused, not answered from the key."""
+    client.post("/api/plugins/kanban/boards", json={
+        "slug": "grant", "name": "Grant", "project_id": other_agent_project["id"], "project_profile": "research"})
+    body = {"title": "draft budget", "idempotency_key": "k-owner"}
+    assert client.post("/api/plugins/kanban/tasks?board=grant", json=body).status_code == 200
+    (kanban_home / "profiles" / "research" / "projects.db").unlink()
+    r = client.post("/api/plugins/kanban/tasks?board=grant", json=body)
+    assert r.status_code == 400, r.text
+
+
 def test_repointing_a_board_without_an_owner_drops_the_old_owner(client, project, other_agent_project):
     """A legacy client sets a project with no owner: it resolves in the requesting agent again."""
     client.post("/api/plugins/kanban/boards", json={

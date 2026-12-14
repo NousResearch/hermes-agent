@@ -14,7 +14,7 @@ import subprocess
 import time
 import unicodedata
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 from typing import TYPE_CHECKING
 import contextlib
 
@@ -795,6 +795,7 @@ def validate_create_request(
     branch_name: Optional[str] = None, assignee: Optional[str] = None,
     model_override: Optional[str] = None, provider_override: Optional[str] = None,
     reasoning_effort: Optional[str] = None, completion_contract: Optional[str] = None,
+    skills: Optional[Iterable[str]] = None,
 ) -> dict:
     """Validate and normalize the ``create_task`` fields that depend on nothing but the request.
 
@@ -802,7 +803,7 @@ def validate_create_request(
     them, and runs before the idempotency lookup so a retry with a bad field is still refused.
     Returns the normalized ``assignee``, ``model_override``, ``provider_override``,
     ``reasoning_effort``, ``completion_contract``, ``workspace_kind`` (``None`` becomes
-    ``"scratch"``) and ``branch_name``.
+    ``"scratch"``), ``branch_name`` and ``skills`` (as the normalized list).
     """
     from hermes_cli.kanban_pr_acceptance import validate_contract
 
@@ -825,11 +826,12 @@ def validate_create_request(
         branch_name = str(branch_name).strip() or None
     if branch_name and workspace_kind != "worktree":
         raise ValueError("branch_name is only valid for worktree workspaces")
+    skills_list = _kb._normalize_task_skills(skills)
     return {
         "assignee": assignee, "model_override": model_override,
         "provider_override": provider_override, "reasoning_effort": reasoning_effort,
         "completion_contract": completion_contract, "workspace_kind": workspace_kind,
-        "branch_name": branch_name,
+        "branch_name": branch_name, "skills": skills_list,
     }
 
 

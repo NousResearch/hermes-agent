@@ -1151,7 +1151,7 @@ def create_task(
         title=title, initial_status=initial_status, workspace_kind=workspace_kind,
         branch_name=branch_name, assignee=assignee, model_override=model_override,
         provider_override=provider_override, reasoning_effort=reasoning_effort,
-        completion_contract=completion_contract)
+        completion_contract=completion_contract, skills=skills)
     assignee, model_override, provider_override = (
         request["assignee"], request["model_override"], request["provider_override"])
     reasoning_effort, completion_contract = request["reasoning_effort"], request["completion_contract"]
@@ -1168,7 +1168,7 @@ def create_task(
         conn, project_id, project_source_task_id, workspace_kind, workspace_path,
         owner=project_owner if project_id and project_id == board_project_id else None)
     parents = tuple(p for p in parents if p)
-    skills_list = _normalize_task_skills(skills)
+    skills_list = request["skills"]
 
     # Idempotency check BEFORE the write txn (no lock held); a concurrent-create
     # race may insert twice, the next lookup stabilises on the newest.

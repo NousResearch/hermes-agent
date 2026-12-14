@@ -484,23 +484,23 @@ def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] 
         # inherits the board default instead of being stored as a blank relative path.
         fields = payload.model_dump()
         fields["workspace_path"] = (fields["workspace_path"] or "").strip() or None
-        # Request-intrinsic validation first, as create_task does, so a retry carrying a bad
-        # field is still refused (400) rather than answered from the idempotency shortcut.
+        # Same order as create_task: request-intrinsic checks, then project-link resolution (both
+        # can refuse a retry), then the idempotency lookup, then the worktree verdict.
         kbw.validate_create_request(
             title=fields["title"], workspace_kind=fields["workspace_kind"],
             assignee=fields["assignee"], model_override=fields["model_override"],
             provider_override=fields["provider_override"],
-            reasoning_effort=fields["reasoning_effort"])
+            reasoning_effort=fields["reasoning_effort"], skills=fields["skills"])
+        # A worktree task with nothing to anchor on is stored `ready` but fails every dispatch
+        # and parks `blocked`. Decide that from the request shape here, not from the text of a
+        # ValueError, so unrelated ValueErrors still map to 400.
+        problem = kbw.worktree_request_problem(
+            conn, workspace_kind=fields["workspace_kind"], workspace_path=fields["workspace_path"],
+            project_id=fields["project_id"], board=board)
         # An idempotent retry returns the existing task whatever the board looks like now.
         task_id = (kanban_db.find_task_id_by_idempotency_key(conn, payload.idempotency_key)
                    if payload.idempotency_key else None)
         if task_id is None:
-            # A worktree task with nothing to anchor on is stored `ready` but fails every dispatch
-            # and parks `blocked`. Decide that from the request shape here, not from the text of a
-            # ValueError, so unrelated ValueErrors still map to 400.
-            problem = kbw.worktree_request_problem(
-                conn, workspace_kind=fields["workspace_kind"], workspace_path=fields["workspace_path"],
-                project_id=fields["project_id"], board=board)
             if problem:
                 raise HTTPException(status_code=422, detail=[{
                     "loc": ["body", "workspace_path"], "msg": problem, "type": "value_error"}])

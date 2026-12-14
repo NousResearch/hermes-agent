@@ -241,6 +241,20 @@ def test_idempotent_retry_with_invalid_reasoning_effort_is_400(client):
     assert r.status_code == 400, r.text
 
 
+def test_idempotent_retry_with_comma_joined_skill_is_400(client):
+    _create_keyed_task(client, "k-comma")
+    r = client.post("/api/plugins/kanban/tasks",
+                    json={"title": "once", "skills": ["a,b"], "idempotency_key": "k-comma"})
+    assert r.status_code == 400, r.text
+
+
+def test_idempotent_retry_with_toolset_name_skill_is_400(client):
+    _create_keyed_task(client, "k-toolset")
+    r = client.post("/api/plugins/kanban/tasks",
+                    json={"title": "once", "skills": ["terminal"], "idempotency_key": "k-toolset"})
+    assert r.status_code == 400, r.text
+
+
 def test_idempotent_retry_with_provider_override_without_model_is_400(client):
     _create_keyed_task(client, "k-provider")
     r = client.post("/api/plugins/kanban/tasks",

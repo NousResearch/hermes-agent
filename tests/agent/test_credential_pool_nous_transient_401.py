@@ -120,6 +120,39 @@ def test_one_refresh_per_episode_then_bounded_backoff(tmp_path, monkeypatch):
         "backoff retries must keep the freshly minted key, not re-mint")
 
 
+def test_a_401_retries_at_once_with_a_key_a_peer_rotated_into_the_store(tmp_path, monkeypatch):
+    """Another process rotated the grant after this episode's one refresh: the store already holds a
+    different key, so the retry uses it immediately (no refresh POST, no 5 s backoff)."""
+    from agent import credential_auth_recovery
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared"))
+    _seed(hermes_home, _invoke_jwt(seconds=3000), "rt-seed")
+    pool = load_pool("nous")
+    (entry,) = pool.entries()
+    posts = _count_refresh_posts(monkeypatch)
+    waits: list[float] = []
+    monkeypatch.setattr(credential_auth_recovery, "_interruptible_wait", lambda _agent, s: waits.append(s) or True)
+    agent = _Agent(entry.runtime_api_key)
+
+    def _on_401():
+        return _recover_auth_failure(
+            agent, pool, status_code=401, has_retried_429=False,
+            error_context={"message": "authentication required"}, api_key_hint=agent.api_key,
+            credential_id=entry.id, rotate_and_swap=lambda *_a: False)
+
+    assert _on_401()[0] is True and len(posts) == 1  # the episode's one forced refresh
+    rotated = _invoke_jwt(seconds=3500)
+    # A peer process rotates the grant; a real store carries the invoke JWT as its agent key too.
+    _setup_nous_auth(hermes_home, access_token=rotated, refresh_token="rt-peer", scope=auth_mod.DEFAULT_NOUS_SCOPE,
+                     expires_at=_future(3500), expires_in=3500, agent_key=rotated, agent_key_expires_at=_future(3500))
+    assert _on_401()[0] is True
+
+    assert agent.api_key == rotated, "the retry must use the key the store holds now"
+    assert waits == [], f"waited {waits}s although the store already held a different key"
+    assert len(posts) == 1, "adopting a peer's key must not redeem the refresh token again"
+
+
 def test_a_served_response_does_not_hand_back_the_spent_nous_refresh(tmp_path, monkeypatch):
     from agent import credential_auth_recovery
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))

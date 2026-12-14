@@ -162,20 +162,186 @@ def module_renames(repo: Path, commit: str) -> dict[str, str]:
     return renames
 
 
+#: Tails a defaults source matches under a checkout that nests the tree (the ``*`` in the glob).
+DEFAULTS_TAILS = ("hermes_cli/config_defaults/__init__.py", "hermes_cli/config_defaults.py")
+
+
 def config_keys(root: Path) -> frozenset[str]:
-    """Every dotted key path of ``DEFAULT_CONFIG`` (``agent``, ``agent.max_turns``, ...), read by AST."""
+    """Every dotted key path of ``DEFAULT_CONFIG`` (``agent``, ``agent.max_turns``, ...), read by AST.
+
+    Reads the ``hermes_cli/config_defaults/`` package (and any tree still holding the flat file).
+    A bare ``Name`` value (``"dashboard": DASHBOARD_DEFAULTS``) resolves to a module-level dict,
+    this module first, then the module its ``from`` import names; a value or ``**spread`` calling
+    a module-level factory (``_aux``) expands through that factory's own literals. AST-only: the
+    tool reads trees at arbitrary checkouts, so ``hermes_cli`` is never imported. Raises when no
+    source is tracked or the key set is empty — a silently-empty set is what took the config-key
+    guard off every rewrite tool after PR #178 moved the flat file into the package.
+    """
+    sources = git(root, "ls-files", *[f"*{tail}" for tail in DEFAULTS_TAILS]).split()
+    if not sources:
+        raise SystemExit("config_keys: git ls-files tracked no "
+                         + " or ".join(f"*{tail}" for tail in DEFAULTS_TAILS) + f" under {root}")
+    trees: dict[str, ast.Module | None] = {}
     keys: set[str] = set()
-    for path in git(root, "ls-files", "*hermes_cli/config_defaults.py").split():
-        body = ast.parse((root / path).read_text(encoding="utf-8-sig")).body
-        pending = [("", node.value) for node in body if isinstance(node, ast.Assign)
-                   and any(getattr(target, "id", None) == "DEFAULT_CONFIG" for target in node.targets)]
-        while pending:
-            prefix, value = pending.pop()
-            for key, item in zip(getattr(value, "keys", ()), getattr(value, "values", ())):
-                if isinstance(key, ast.Constant) and isinstance(key.value, str):
-                    keys.add(prefix + key.value)
-                    pending.append((f"{prefix}{key.value}.", item))
+    for source in sources:
+        keys |= _source_config_keys(root, source, trees)
+    if not keys:
+        raise SystemExit(f"config_keys: no DEFAULT_CONFIG keys found in {' '.join(sources)} under {root}")
     return frozenset(keys)
+
+
+def _source_config_keys(root: Path, source: str, trees: dict) -> set[str]:
+    """Every dotted key of the DEFAULT_CONFIG one tracked source defines, following its names."""
+    tree = _parse(root, source, trees)
+    root_node = _bindings(tree)[0].get("DEFAULT_CONFIG") if tree else None
+    if root_node is None:
+        return set()
+    base = next((source[: -len(tail)] for tail in DEFAULTS_TAILS if source.endswith(tail)), "")
+    keys: set[str] = set()
+    pending: list[tuple[str, str, ast.expr, frozenset]] = [("", source, root_node, frozenset())]
+    while pending:
+        prefix, module, node, seen = pending.pop()
+        for key, item, where, deeper in _dict_entries(root, base, module, node, seen, trees):
+            keys.add(prefix + key)
+            if item is not None:
+                pending.append((f"{prefix}{key}.", where, item, deeper))
+    return keys
+
+
+def _dict_entries(root: Path, base: str, module: str, node: ast.expr, seen: frozenset,
+                  trees: dict) -> list[tuple[str, ast.expr | None, str, frozenset]]:
+    """(key, value, defining module, guards) per key ``node`` contributes here; value None is a leaf.
+
+    Besides dict literals: a bare ``Name`` and a ``**spread`` resolve through their defining
+    expression (dict literal, another name, a factory call), so the set matches the runtime dict.
+    ``guards`` grows with each resolution — it is the cycle stop, carried per entry because a
+    resolved name's children must keep remembering the name they came through.
+    """
+    if isinstance(node, ast.Dict):
+        out = []
+        for key, item in zip(node.keys, node.values):
+            if key is None:  # **spread: the spread's own keys land at this level
+                out.extend(_dict_entries(root, base, module, item, seen, trees))
+            elif isinstance(key, ast.Constant) and isinstance(key.value, str):
+                out.append((key.value, item, module, seen))
+        return out
+    name = (node.id if isinstance(node, ast.Name) else
+            node.func.id if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) else None)
+    if name is None or (module, name) in seen:
+        return []
+    target = _lookup(root, base, module, name, seen, trees)
+    if target is None:
+        return []
+    where, found = target
+    if isinstance(found, ast.FunctionDef) and isinstance(node, ast.Call):
+        return _factory_entries(where, found, node, seen | {(module, name)})
+    if isinstance(found, ast.Dict):
+        return _dict_entries(root, base, where, found, seen | {(module, name)}, trees)
+    return []
+
+
+def _lookup(root: Path, base: str, module: str, name: str, seen: frozenset,
+            trees: dict) -> tuple[str, ast.expr | ast.FunctionDef] | None:
+    """(module path, value) of a module-level name: same module first, then its ``from`` imports."""
+    tree = _parse(root, module, trees)
+    if tree is None:
+        return None
+    assigns, funcs, imports = _bindings(tree)
+    if name in assigns:
+        return module, assigns[name]
+    if name in funcs:
+        return module, funcs[name]
+    dotted = imports.get(name)
+    if not dotted:
+        return None
+    rel = base + dotted.replace(".", "/")
+    for path in (f"{rel}.py", f"{rel}/__init__.py"):
+        if _parse(root, path, trees) is not None and (path, name) not in seen:
+            return _lookup(root, base, path, name, seen | {(path, name)}, trees)
+    return None
+
+
+def _factory_entries(where: str, func: ast.FunctionDef, call: ast.Call, seen: frozenset,
+                     ) -> list[tuple[str, ast.expr | None, str, frozenset]]:
+    """Keys a call to a small dict factory builds: the literal ``d = {...}``, each ``d[k] = ...``
+    whose ``if``-guarded parameter the call does not pass False for, and each keyword bound to
+    ``**extra`` — the shape of ``hermes_cli/config_defaults_auxiliary._aux``. A factory built any
+    other way contributes no keys here; the parent key is recorded either way.
+    """
+    params = [a.arg for a in (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs)]
+    defaults = {a.arg: d for a, d in zip(func.args.kwonlyargs, func.args.kw_defaults) if d}
+    passed = {kw.arg: kw.value for kw in call.keywords if kw.arg}
+    literal: list[tuple[str, ast.expr]] = []
+    guarded: list[tuple[str, ast.expr, str]] = []
+    spreads_extra = False
+    var: str | None = None
+    for stmt in func.body:
+        if _dict_assign(stmt):
+            var = stmt.targets[0].id
+            literal += [(k.value, v) for k, v in zip(stmt.value.keys, stmt.value.values)
+                        if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+        elif var and isinstance(stmt, ast.If) and isinstance(stmt.test, ast.Name):
+            guarded += [(sub.targets[0].slice.value, sub.value, stmt.test.id)
+                        for sub in stmt.body if _dict_set(sub, var)]
+        elif var and _merges_extra(stmt, func):
+            spreads_extra = True
+    entries = [(key, value, where, seen) for key, value in literal]
+    for key, value, guard in guarded:
+        chosen = passed.get(guard, defaults.get(guard))
+        if chosen is None or not isinstance(chosen, ast.Constant) or chosen.value:
+            entries.append((key, value, where, seen))
+    if spreads_extra:
+        entries += [(key, None, where, seen) for key in passed if key not in params]
+    return entries
+
+
+def _dict_assign(stmt: ast.stmt) -> bool:
+    """True for ``name = {literal dict}``; the factory's base keys come from it."""
+    return (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+            and isinstance(stmt.value, ast.Dict))
+
+
+def _dict_set(stmt: ast.stmt, var: str) -> bool:
+    """True for ``var["key"] = value`` — a conditionally added factory key inside an if."""
+    return (isinstance(stmt, ast.Assign) and isinstance(stmt.targets[0], ast.Subscript)
+            and isinstance(stmt.targets[0].value, ast.Name) and stmt.targets[0].value.id == var
+            and isinstance(stmt.targets[0].slice, ast.Constant)
+            and isinstance(stmt.targets[0].slice.value, str))
+
+
+def _merges_extra(stmt: ast.stmt, func: ast.FunctionDef) -> bool:
+    """True for ``var.update(extra)`` where extra is the factory's ``**extra`` parameter."""
+    kwarg = func.args.kwarg.arg if func.args.kwarg else None
+    call = stmt.value if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) else None
+    return (bool(kwarg) and call is not None and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "update" and len(call.args) == 1
+            and isinstance(call.args[0], ast.Name) and call.args[0].id == kwarg)
+
+
+def _bindings(tree: ast.Module | None) -> tuple[dict, dict, dict]:
+    """Module-level ``name = value``, ``def name``, and ``from X import name`` -> X, by name."""
+    assigns: dict[str, ast.expr] = {}
+    funcs: dict[str, ast.FunctionDef] = {}
+    imports: dict[str, str] = {}
+    for node in tree.body if tree else ():
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assigns[target.id] = node.value
+        elif isinstance(node, ast.FunctionDef):
+            funcs[node.name] = node
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for alias in node.names:
+                imports[alias.asname or alias.name] = node.module
+    return assigns, funcs, imports
+
+
+def _parse(root: Path, source: str, trees: dict) -> ast.Module | None:
+    """Parsed module, read once per path per walk; None when the file is not there to read."""
+    if source not in trees:
+        file = root / source
+        trees[source] = ast.parse(file.read_text(encoding="utf-8-sig")) if file.is_file() else None
+    return trees[source]
 
 
 def git(repo: Path, *args: str) -> str:

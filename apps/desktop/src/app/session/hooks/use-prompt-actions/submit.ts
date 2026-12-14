@@ -39,6 +39,7 @@ import {
   setAwaitingResponse,
   setBusy,
   setMessages,
+  setTurnStartedAt,
   touchSessionActivity
 } from '@/store/session'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
@@ -384,6 +385,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
   return useCallback(
     async (rawText: string, options?: SubmitTextOptions) => {
+      // The turn clock starts when the user hit Enter, on this client's clock: not when a new
+      // chat's session.create returned, nor at the backend's message.start.
+      const enteredAt = Date.now()
       const usingComposerAttachments = !options?.attachments
 
       // Drop undefined/null holes a session switch or draft restore can leave in
@@ -757,6 +761,41 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
       }
 
+      // The optimistic turn on a runtime's state. Idempotent: the bubble is appended once.
+      const seedTurn = (state: ClientSessionState): ClientSessionState => ({
+        ...state,
+        // A fresh user message may never land after a still-pending
+        // assistant bubble — settle any leftover (drop it when empty)
+        // before appending, or a stale spinner gets stranded
+        // mid-transcript above this message forever.
+        //
+        // Off-screen sends (displayKind 'hidden', widget intents) settle
+        // leftovers but append NO bubble: an absent row can't become a
+        // dead branch sibling in the runtime repository. The durable row
+        // is typed hidden by the gateway, so resume stays bubble-free.
+        messages: state.messages.some(m => m.id === optimisticId)
+          ? state.messages
+          : options?.displayKind === 'hidden'
+            ? finalizeInterruptedMessages(state.messages, state.streamId)
+            : [...finalizeInterruptedMessages(state.messages, state.streamId), buildUserMessage()],
+        busy: true,
+        awaitingResponse: true,
+        pendingBranchGroup: null,
+        sawAssistantPayload: false,
+        streamId: null,
+        // Fresh submit = new turn — clear any leftover interrupt flag, else
+        // mutateStream/completeAssistantMessage drop every delta of this turn
+        // (what made drained-after-interrupt sends go silent).
+        interrupted: false,
+        // Arm the turn clock at Enter, not at the backend's message.start —
+        // the round trip (submit RPC → gateway accept → WS event) can take
+        // seconds under load. message.start keeps this seed (?? Date.now()),
+        // and the settle paths clear it as before. `??` on our side too:
+        // a queued send that loses the settle race against a still-live
+        // turn must not restart that turn's clock.
+        turnStartedAt: state.turnStartedAt ?? enteredAt
+      })
+
       // Idempotent optimistic insert — re-running with the resolved sessionId
       // after createBackendSessionForSend just overwrites with the same id.
       const seedOptimistic = (sid: string) => {
@@ -776,44 +815,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           touchSessionActivity(targetStoredSessionId, activity)
         }
 
-        updateSessionState(
-          sid,
-          state => ({
-            ...state,
-            // A fresh user message may never land after a still-pending
-            // assistant bubble — settle any leftover (drop it when empty)
-            // before appending, or a stale spinner gets stranded
-            // mid-transcript above this message forever.
-            //
-            // Off-screen sends (displayKind 'hidden', widget intents) settle
-            // leftovers but append NO bubble: an absent row can't become a
-            // dead branch sibling in the runtime repository. The durable row
-            // is typed hidden by the gateway, so resume stays bubble-free.
-            messages: state.messages.some(m => m.id === optimisticId)
-              ? state.messages
-              : options?.displayKind === 'hidden'
-                ? finalizeInterruptedMessages(state.messages, state.streamId)
-                : [...finalizeInterruptedMessages(state.messages, state.streamId), buildUserMessage()],
-            busy: true,
-            awaitingResponse: true,
-            pendingBranchGroup: null,
-            sawAssistantPayload: false,
-            streamId: null,
-            // Fresh submit = new turn — clear any leftover interrupt flag, else
-            // mutateStream/completeAssistantMessage drop every delta of this turn
-            // (what made drained-after-interrupt sends go silent).
-            interrupted: false,
-            // Arm the turn clock at send, not at the backend's message.start —
-            // the round trip (submit RPC → gateway accept → WS event) can take
-            // seconds under load, and the honest latency clock starts when the
-            // user hit Enter. message.start keeps this seed (?? Date.now()),
-            // and the settle paths clear it as before. `??` on our side too:
-            // a queued send that loses the settle race against a still-live
-            // turn must not restart that turn's clock.
-            turnStartedAt: state.turnStartedAt ?? Date.now()
-          }),
-          targetStoredSessionId
-        )
+        updateSessionState(sid, seedTurn, targetStoredSessionId)
       }
 
       // After sync rewrites refs, refresh the optimistic message in place so the
@@ -929,6 +931,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         seedOptimistic(sessionId)
       } else if (!queueAdmission && targetIsCurrentView()) {
         scope.setMessages(current => [...current, buildUserMessage()])
+        setTurnStartedAt(current => current ?? enteredAt)
       }
 
       // The URL still names a durable conversation, but a profile
@@ -1098,7 +1101,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         try {
           createdId = await createBackendSessionForSend(bubbleText, {
-            onComposerScopeAssigned: options?.onComposerScopeAssigned
+            onComposerScopeAssigned: options?.onComposerScopeAssigned,
+            // Carry the draft's pending turn onto the new runtime before the view moves to it,
+            // so the waiting row stays mounted across the handoff instead of blinking out.
+            onRuntimeCreated: queueAdmission ? undefined : (sid, stored) => updateSessionState(sid, seedTurn, stored)
           })
         } catch (err) {
           dropOptimistic(null)

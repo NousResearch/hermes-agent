@@ -655,6 +655,7 @@ export function useSessionActions({
         activeSessionIdRef.current = created.session_id
         selectedStoredSessionIdRef.current = stored
         ensureSessionState(created.session_id, stored)
+        createOverrides?.onRuntimeCreated?.(created.session_id, stored)
 
         if (stored) {
           markSessionCreatedThisRun(stored)
@@ -679,8 +680,7 @@ export function useSessionActions({
             releaseCreatingSessionGuard()
           }
 
-          // Other windows (e.g. the main window when this is the pop-out) can't
-          // see this session until they re-pull the shared list.
+          // Other windows (e.g. a pop-out's main window) re-pull the shared list to see it.
           broadcastSessionsChanged()
         }
 

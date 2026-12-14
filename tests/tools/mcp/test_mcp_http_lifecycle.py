@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
-from tools.mcp.errors import _describe_http_failure, _make_mcp_body_cap_transport, _resolve_client_cert
+from tools.mcp.connection import MCPServerTask
+from tools.mcp.errors import InvalidMcpUrlError, _describe_http_failure, _make_mcp_body_cap_transport, _resolve_client_cert
 from tools.mcp.manager import MCPManager, discover_mcp_tools, get_mcp_status, mcp_servers_ready, register_mcp_servers
 from tools.mcp.models import get_runtime_store
 from tools.mcp.runtime import reconcile_mcp_servers_with_config, refresh_live_mcp_server_tools
@@ -27,6 +30,50 @@ def _call(name: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
     assert entry is not None, f"tool {name} missing"
     raw = entry.handler(args or {})
     return raw if isinstance(raw, dict) else json.loads(raw)
+
+
+@pytest.mark.parametrize("transport", ["http", "sse"])
+@pytest.mark.parametrize("url", [
+    "http://localhost:abc/mcp",
+    "https://example.com:65536/mcp",
+    "http://[::1]:-1/mcp",
+])
+def test_invalid_ports_fail_before_transport(monkeypatch, transport, url):
+    async def run():
+        task = MCPServerTask("broken-port")
+        connect = AsyncMock(side_effect=asyncio.CancelledError)
+        monkeypatch.setattr(task, "_run_http", connect)
+
+        await task.run({"url": url, "transport": transport, "skip_preflight": True})
+
+        connect.assert_not_awaited()
+        assert task._ready.is_set()
+        assert isinstance(task._error, InvalidMcpUrlError)
+        assert "broken-port" in str(task._error)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.com/mcp",
+    "https://example.com:443/mcp",
+    "http://localhost:65535/mcp",
+    "http://[::1]:9000/mcp",
+])
+def test_valid_ports_still_reach_transport(monkeypatch, url):
+    async def run():
+        task = MCPServerTask("valid-port")
+        connect = AsyncMock(side_effect=asyncio.CancelledError)
+        monkeypatch.setattr(task, "_run_http", connect)
+        config = {"url": url, "skip_preflight": True}
+
+        with pytest.raises(asyncio.CancelledError):
+            await task.run(config)
+
+        connect.assert_awaited_once_with(config)
+        assert task._error is None
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("stateless", [False, True])

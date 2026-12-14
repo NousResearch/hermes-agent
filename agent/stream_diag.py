@@ -40,7 +40,6 @@ def stream_diag_capture_response(agent: Any, diag: dict[str, Any], http_response
     """Snapshot headers + HTTP status at stream open (so they survive a drop before the first chunk). Best-effort."""
     if http_response is None or not isinstance(diag, dict):
         return
-    api_timing_mark(agent, "headers")
     try:
         diag["http_status"] = getattr(http_response, "status_code", None)
     except Exception:
@@ -61,8 +60,10 @@ def stream_diag_capture_response(agent: Any, diag: dict[str, Any], http_response
 
 # ── Request timing: one monotonic clock per attempt, shared by every streaming wire ─────────────
 # chat_completions, anthropic_messages and codex_responses stamp the same hops; the ``API call #N``
-# line and the per-turn trace read them back. A dict on the agent, no I/O, no lock: a superseded
-# attempt can at worst set a hop the live one has not reached yet, which the next send resets.
+# line and the per-turn trace read them back. A dict per attempt, no I/O, no lock. The send and
+# headers hops are stamped on the attempt's own dict (``api_timed_open``), so a retired attempt's late
+# return cannot write a newer one's; chunk/output stamps read ``agent._api_timing`` only from paths
+# the wires already fence to the live attempt (accept_chunk / writer-current checks).
 _API_HOPS = (("hdr", "headers"), ("ttfb", "first_chunk"), ("ttft", "first_delta"))
 
 
@@ -82,15 +83,26 @@ def _best_effort(default: Any = None):
 
 
 @_best_effort()
-def api_timing_start(agent: Any) -> None:
-    """The request is about to be sent: open a fresh attempt clock."""
-    agent._api_timing = {"send": time.monotonic()}
+def api_timing_start(agent: Any) -> dict:
+    """The request is about to be sent: open a fresh attempt clock (returned, and current on the agent)."""
+    timing = agent._api_timing = {"send": time.monotonic()}
+    return timing
+
+
+def api_timed_open(agent: Any, open_fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Send through ``open_fn`` on a fresh attempt clock. The SDK openers return once the response
+    headers arrived, so ``headers`` is stamped on THIS attempt's dict, whatever attempt is current."""
+    timing = api_timing_start(agent)
+    opened = open_fn(*args, **kwargs)
+    api_timing_mark(timing, "headers")
+    return opened
 
 
 @_best_effort()
-def api_timing_mark(agent: Any, hop: str) -> None:
-    """Stamp ``headers`` / ``first_chunk`` / ``first_delta`` once per attempt (first stamp wins)."""
-    timing = getattr(agent, "_api_timing", None)
+def api_timing_mark(owner: Any, hop: str) -> None:
+    """Stamp ``headers`` / ``first_chunk`` once per attempt (first stamp wins). ``owner`` is the
+    attempt's own dict, or the agent (its current attempt)."""
+    timing = owner if isinstance(owner, dict) else getattr(owner, "_api_timing", None)
     if isinstance(timing, dict) and hop not in timing:
         timing[hop] = time.monotonic()
 

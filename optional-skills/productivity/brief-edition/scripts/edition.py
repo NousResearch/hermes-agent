@@ -129,7 +129,8 @@ def check_template(data) -> dict:
         raise Refused("template must be an object")
     tpl = dict(DEFAULT_TEMPLATE, **data)
     for key in ("max_items", "max_watch"):
-        if not isinstance(tpl[key], int) or not 0 <= tpl[key] <= 25:
+        value = tpl[key]
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 25:
             raise Refused(f"template '{key}' must be a whole number from 0 to 25")
     for key in ("decide", "urgent", "exclude"):
         _check_rules(tpl[key], key)

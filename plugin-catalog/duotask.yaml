@@ -1,20 +1,20 @@
 name: duotask
 repo: https://github.com/tuancookiez-hub/hermes-duotask
-sha: 34f9138bdbedb10251cdabe4f4f2dab8a380f939
-version: "0.6.0"
+sha: b87863d8cdb66f58600393fc5b424765b002c0f3
+version: "0.7.0"
 requires_hermes: ">=0.23.0"
 title: DuoTask
 description: "DuoTask: do your task, together. A task companion for Hermes Desktop. Everything is your conversation with DuoTask (a fresh chat each day, opened by a morning brief at a time you pick) where you ask what is going on and hand it new work. Tasks: every recent chat with a status (Working, Needs input, Ready for review, Waiting on someone, Stopped, Done) and an AI plan card (goal, steps, what it waits on), plus an Overview / Chat panel to reply, open the chat or mark it done. Files and Sessions in the left column. Agent tools let the DuoTask chat list, read, update, start, follow up on and tick off tasks. Disclosures: reads state.db (your chats) and cron/jobs.json (your routines, for the Scheduled tab) read-only, and writes only its own state file and settings. Plan cards are optional llm.oneshot calls, one per changed chat. Optional, off until you say yes: show Claude Code and Codex sessions from this computer as read-only tasks (reads ~/.claude/projects and ~/.codex/sessions). Another optional setting (off by default) lets the brief read your recent email through the email tools you already connected to Hermes, read-only. The morning brief is a Hermes routine named 'DuoTask brief' that DuoTask creates and keeps in step with its settings (removed when you turn the brief off). Chat messages are sent when you press Send, for tasks the DuoTask chat starts, and for follow-ups (automatic ones only if you turn that on); any message that sends, posts, pays, deletes, signs, deploys or pushes waits for your Do it. No network requests of its own, no telemetry, no background processes."
 maintainer: tuancookiez-hub
 tier: community
 category: desktop
-docs_url: https://github.com/tuancookiez-hub/hermes-duotask/blob/34f9138bdbedb10251cdabe4f4f2dab8a380f939/README.md
+docs_url: https://github.com/tuancookiez-hub/hermes-duotask/blob/b87863d8cdb66f58600393fc5b424765b002c0f3/README.md
 readme: true
-image: https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/34f9138bdbedb10251cdabe4f4f2dab8a380f939/docs/banner.png
+image: https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/b87863d8cdb66f58600393fc5b424765b002c0f3/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/34f9138bdbedb10251cdabe4f4f2dab8a380f939/docs/screenshots/everything.png
-  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/34f9138bdbedb10251cdabe4f4f2dab8a380f939/docs/screenshots/tasks.png
-  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/34f9138bdbedb10251cdabe4f4f2dab8a380f939/docs/screenshots/task-panel.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/b87863d8cdb66f58600393fc5b424765b002c0f3/docs/screenshots/everything.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/b87863d8cdb66f58600393fc5b424765b002c0f3/docs/screenshots/tasks.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/b87863d8cdb66f58600393fc5b424765b002c0f3/docs/screenshots/task-panel.png
 platforms:
   - linux
   - macos

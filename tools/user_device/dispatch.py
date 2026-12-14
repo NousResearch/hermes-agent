@@ -130,11 +130,11 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
     """Run ``call(args, kwargs)`` (the registry dispatch) where *args*' ``device`` says."""
     if not isinstance(args, dict) or "device" not in args:
         return call(args, kwargs)
-    # Desktop adds its selector only to computer-capable tools. A plugin or MCP tool
-    # may declare its own device ID, even one literally named "agent" or "user".
+    # Let the registry validate plugin and MCP arguments against their served schemas.
+    # Built-ins only warn on unknown arguments, so keep refusing unsupported targets here.
     if name not in DEVICE_TOOL_NAMES and name != "computer_use":
-        params = (registry.get_schema(name) or {}).get("parameters") or {}
-        if "device" in (params.get("properties") or {}):
+        entry = registry.get_entry(name)
+        if entry is not None and not registry.is_builtin(entry):
             return call(args, kwargs)
     args = dict(args)
     device = args.pop("device")

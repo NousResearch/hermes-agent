@@ -1,21 +1,16 @@
-import { useEffect } from 'react'
-
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
-import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $replyTargets, clearReplyTarget, type ReplyTarget } from '@/store/reply-target'
 
-import { getActiveComposer } from './focus'
-import { useComposerScope } from './scope'
-
 type ThreadCopy = Translations['assistant']['thread']
 
-/** The compact quote above the composer: "Replying to <author>: <one line>",
- *  with an explicit cancel. Scoped by the composer's durable chat key, so a
- *  pending reply never follows a tab/session switch. */
+/** The compact quote above the composer: "Replying to <author>: <excerpt>", with an explicit
+ *  dismiss button. Escape is handled by the chat's own cancel owner (useComposerEscCancel), which
+ *  drops this quote before halting the turn and yields to any sheet/page opened above the chat.
+ *  Scoped by the composer's durable chat key, so a pending reply never follows a tab/session switch. */
 export function ComposerReplyBar({ sessionKey }: { sessionKey: null | string | undefined }) {
   const copy = useI18n().t.assistant.thread
   const reply = useStoreSelector($replyTargets, targets => (sessionKey ? targets[sessionKey] : undefined))
@@ -32,34 +27,6 @@ function ReplyBarBody({
   reply: ReplyTarget
   sessionKey: string
 }) {
-  const scope = useComposerScope()
-  // A reply bar lives in ONE composer; Esc cancels it before the running turn
-  // underneath (the editor's own keydown handles the focused case). In a split
-  // layout only the ACTIVE composer's bar may consume the key.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        event.defaultPrevented ||
-        !isTopEscapeLayer(ESCAPE_PRIORITY.replyBar) ||
-        getActiveComposer('focus') !== scope.target
-      ) {
-        return
-      }
-
-      event.preventDefault()
-      clearReplyTarget(sessionKey)
-    }
-
-    window.addEventListener('keydown', onKeyDown)
-    const release = pushEscapeLayer(ESCAPE_PRIORITY.replyBar)
-
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      release()
-    }
-  }, [scope.target, sessionKey])
-
   const author = reply.author === 'user' ? copy.replyTargetUser : copy.replyTargetAgent
 
   return (

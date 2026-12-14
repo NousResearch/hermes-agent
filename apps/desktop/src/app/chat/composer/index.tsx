@@ -42,7 +42,7 @@ import { $hudMode } from '@/store/hud'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { useReplyPaused } from '@/store/paused-replies'
 import { sessionBlockingPrompt } from '@/store/prompts'
-import { replyTargetFor } from '@/store/reply-target'
+import { $replyTargets, clearReplyTarget } from '@/store/reply-target'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { useForcedTextDirection } from '@/store/text-direction'
@@ -407,15 +407,42 @@ function isEnterBlocked(sessionLoading: boolean, disabled: boolean, replyPaused:
   return sessionLoading || enterLocked(disabled, replyPaused) || blockPendingPaste()
 }
 
-function canEscapeHaltTurn(
-  sessionLoading: boolean,
-  awaitingInput: boolean,
-  busy: boolean,
-  voiceStatus: 'idle' | 'recording' | 'transcribing',
+function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
+  awaitingInput: boolean
+  busy: boolean
+  exitQueuedEdit: (action: 'cancel' | 'save') => boolean
+  haltRun: () => unknown
   pendingReply: boolean
-): boolean {
-  // A pending quote owns Esc: the reply bar's own layer cancels it (HADESK-838).
-  return !sessionLoading && !pendingReply && escapeHaltsTurn(awaitingInput, busy, voiceStatus)
+  queueEdit: boolean
+  replySessionKey: null | string | undefined
+  sessionLoading: boolean
+  voiceStatus: 'idle' | 'recording' | 'transcribing'
+}): void {
+  // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
+  if (state.queueEdit) {
+    event.preventDefault()
+    state.exitQueuedEdit('cancel')
+
+    return
+  }
+
+  // A pending quote is the nearest thing Escape can cancel: drop it instead of stopping the
+  // running turn it was about to quote. The global chat handler covers focus outside the editor.
+  if (state.pendingReply) {
+    event.preventDefault()
+    clearReplyTarget(state.replySessionKey)
+
+    return
+  }
+
+  // Otherwise Esc interrupts the running turn (Stop-button parity) — unless the turn is parked
+  // waiting on the user, where Esc must not discard the pending prompt. An explicit halt parks
+  // the queue too.
+  if (!state.sessionLoading && escapeHaltsTurn(state.awaitingInput, state.busy, state.voiceStatus)) {
+    event.preventDefault()
+    triggerHaptic('cancel')
+    void Promise.resolve(state.haltRun())
+  }
 }
 
 function activeSwitchBusy(busy: boolean, sessionLoading: boolean): boolean {
@@ -501,6 +528,9 @@ export function ChatBar({
   const activeQueueSessionKey = useComposerQueueScopeKey(queueSessionKey, sessionId, freshDraftKey)
   // Same durable key the transcript's message actions file a pending reply under.
   const replySessionKey = scope.sessionKey
+  const pendingReply = useStoreSelector($replyTargets, targets =>
+    Boolean(replySessionKey && targets[replySessionKey])
+  )
   const guidedChat = useSetupChatView()
   const statusDrawer = useStatusDrawer(activeQueueSessionKey, { compact: compactSheet.enabled, setupChat: guidedChat })
   const { codingDrawerId, collapsed: statusDrawerCollapsed, statusDrawerId, toggle: toggleStatusDrawer } = statusDrawer
@@ -1387,22 +1417,17 @@ export function ChatBar({
     }
 
     if (event.key === 'Escape') {
-      // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
-      if (queueEdit) {
-        event.preventDefault()
-        exitQueuedEdit('cancel')
-
-        return
-      }
-
-      // Otherwise Esc interrupts the running turn (Stop-button parity) — unless
-      // the turn is parked waiting on the user, where Esc must not discard the
-      // pending prompt. An explicit halt, so it parks the queue too.
-      if (canEscapeHaltTurn(sessionLoading, awaitingInput, busy, voiceStatus, Boolean(replyTargetFor(replySessionKey)))) {
-        event.preventDefault()
-        triggerHaptic('cancel')
-        void Promise.resolve(haltRun())
-      }
+      handleComposerEscape(event, {
+        awaitingInput,
+        busy,
+        exitQueuedEdit,
+        haltRun,
+        pendingReply,
+        queueEdit: Boolean(queueEdit),
+        replySessionKey,
+        sessionLoading,
+        voiceStatus
+      })
     }
   }
 
@@ -1465,6 +1490,8 @@ export function ChatBar({
     busy: activeSwitchBusy(busy, sessionLoading),
     dictating: voiceStatus !== 'idle',
     onCancel: haltRun,
+    onCancelReply: () => clearReplyTarget(replySessionKey),
+    pendingReply,
     target: scope.target
   })
 

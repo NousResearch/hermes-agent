@@ -808,8 +808,11 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     if take_speech_interrupted():
         run_message = _prepend_note(run_message, SPEECH_INTERRUPTED_NOTE)
     run_message = _prepend_note(run_message, _pending_reaction_notes(session))
-    from agent.reply_quote import REPLY_METADATA_KEY, reply_context_note
-    run_message = _prepend_note(run_message, reply_context_note((display_metadata or {}).get(REPLY_METADATA_KEY)))
+    # Framed through the reply helper directly, not the dynamically bound `_prepend_note`: `ty`
+    # cannot see the module globals this body is rebound onto, and the helper already prepends a
+    # note to either a string or a content-parts list.
+    from agent.reply_quote import REPLY_METADATA_KEY, with_reply_context
+    run_message = with_reply_context(run_message, (display_metadata or {}).get(REPLY_METADATA_KEY))
     # auxiliary.voice_chat route + the spoken-reply note (agent/voice_turn_route.py); a live-voice
     # delegation takes only the voice reasoning (it keeps the session's model and its own note)
     agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))

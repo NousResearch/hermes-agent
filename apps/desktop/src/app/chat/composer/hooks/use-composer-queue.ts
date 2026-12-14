@@ -170,7 +170,8 @@ export function useComposerQueue({
           admissionId,
           text,
           submissionId,
-          gateway.request.bind(gateway)
+          gateway.request.bind(gateway),
+          getQueuedPrompts(activeQueueSessionKey).find(entry => entry.id === admissionId)?.replyTo
         )
       : Promise.reject(new Error('Gateway unavailable'))
   }

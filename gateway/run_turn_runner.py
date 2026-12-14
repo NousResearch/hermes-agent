@@ -308,8 +308,18 @@ def _reply_context_model_message(run_message, reply_to, persist_user_message=Non
     from agent.reply_quote import reply_context_note, with_reply_context
     if not reply_context_note(reply_to):
         return run_message, persist_user_message
-    return with_reply_context(run_message, reply_to), (
-        persist_user_message if persist_user_message is not None else run_message)
+    # A native-image model input is a content-parts list. Its persisted twin must be a LIST too:
+    # ``_override_replaces_content`` refuses a str override for list content, which would persist the
+    # framed note. Build the clean parts before prepending, with an authored text override replacing
+    # the leading text part when one was supplied.
+    if isinstance(run_message, list) and not isinstance(persist_user_message, list):
+        clean = [{**part} for part in run_message]
+        if isinstance(persist_user_message, str) and clean and clean[0].get("type") == "text":
+            clean[0]["text"] = persist_user_message
+        persist_user_message = clean
+    elif persist_user_message is None:
+        persist_user_message = run_message
+    return with_reply_context(run_message, reply_to), persist_user_message
 
 
 def _observed_turn_persist_message(run_message, override, live_text):

@@ -154,6 +154,27 @@ def test_queued_reply_merge_into_an_ordinary_envelope_keeps_the_quote_separate()
     assert quoted["_queued_display_metadata"] == {"reply_to": REPLY}
 
 
+def test_a_quoted_same_text_survives_the_inflight_duplicate_filters():
+    """Replying "why?" to another message while "why?" runs is a different message, never a self-copy."""
+    import threading
+
+    session = {"history_lock": threading.RLock(), "queued_prompt": None}
+    with session["history_lock"]:
+        server._start_inflight_turn(session, "why?")
+        quoted = server._enqueue_prompt(session, "why?", None, display_metadata={"reply_to": REPLY})
+        assert quoted is not None
+        assert session["queued_prompt"] is quoted
+        # The running-prompt scrub leaves the quoted envelope alone.
+        server._drop_queued_duplicates_of_inflight_user(session)
+        assert session["queued_prompt"] is quoted
+        # A plain self-copy is still dropped: text equality alone remains a duplicate.
+        assert server._enqueue_prompt(session, "why?", None) is None
+        session["queued_prompts"] = [{"text": "why?", "transport": None}]
+        server._drop_queued_duplicates_of_inflight_user(session)
+        assert session.get("queued_prompts") in (None, [])
+
+
+
 def test_replace_queued_row_keeps_reply_metadata(monkeypatch, tmp_path):
     db = open_persistence(profile_scope(home=tmp_path))
     sid, key = _desktop_session(monkeypatch, db)

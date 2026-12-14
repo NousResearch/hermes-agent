@@ -16,7 +16,6 @@ import { useInRouterContext, useNavigate } from 'react-router'
 
 import {
   type ComposerTarget,
-  requestComposerFocus,
   requestComposerInsert,
   requestComposerSubmit,
   requestModelMenuToggle
@@ -44,6 +43,7 @@ import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timel
 import { FoldedMessageMark } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useMessageReactions, useTapbackDoubleClick } from '@/components/assistant-ui/thread/use-message-reactions'
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
+import { startReplyToMessage } from '@/components/assistant-ui/thread/user-reply-header'
 import { isApprovalActivity, isCurrentTurnMessage } from '@/components/assistant-ui/tool/approval-activity'
 import { ToolDrawerAutoRetract } from '@/components/assistant-ui/tool/tool-step'
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button'
@@ -103,7 +103,7 @@ import { startManualProviderOAuth } from '@/store/onboarding'
 import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { $activeGatewayProfile, normalizeProfileKey, requestFreshSession } from '@/store/profile'
 import { sessionCommandApprovalPending } from '@/store/prompts'
-import { replyExcerpt, setReplyTarget } from '@/store/reply-target'
+import { replyExcerpt } from '@/store/reply-target'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
@@ -1514,24 +1514,15 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   const touch = useStore($touchPointer)
 
   const startReply = () => {
-    if (!canReply || !scope.sessionKey) {
-      return
-    }
-
-    const excerpt = replyExcerpt(getMessageText())
-
-    if (!excerpt) {
-      return
-    }
-
-    triggerHaptic('selection')
-    setReplyTarget(scope.sessionKey, {
-      messageId,
+    startReplyToMessage({
       author: 'assistant',
-      excerpt,
-      ...(replyRowId !== undefined ? { rowId: replyRowId } : {})
+      messageId,
+      readOnly,
+      rowId: replyRowId,
+      scopeKey: scope.sessionKey,
+      target: scope.target,
+      text: getMessageText()
     })
-    requestComposerFocus(scope.target)
   }
 
   const [pickerOpen, setPickerOpen] = useState(false)

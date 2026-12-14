@@ -67,8 +67,36 @@ def test_native_image_turn_keeps_the_note_off_the_persisted_parts(monkeypatch):
 
     assert _run(runner, agent) == {}
     assert agent.seen["message"] == [{"type": "text", "text": NOTE}, *parts]
-    # The clean content-part list is what the row keeps; the note never reaches SQLite.
-    assert agent.seen["kwargs"]["persist_user_message"] is parts
+    # The clean parts list is what the row keeps; the model_message is a distinct wrapped copy.
+    assert agent.seen["kwargs"]["persist_user_message"] == parts
+    assert agent.seen["kwargs"]["persist_user_message"] is not agent.seen["message"]
+
+
+def test_native_image_reply_with_a_text_override_persists_a_list_twin(monkeypatch):
+    """A str override cannot replace list content; the persisted twin must be the clean parts list."""
+    from types import SimpleNamespace
+
+    from agent.session_persistence import durable_user_row_content
+
+    parts = [{"type": "text", "text": "what is this?"},
+             {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+    runner = _runner(monkeypatch, _ctx(message="what is this?", reply_to=REPLY), parts)
+    agent = _Agent()
+
+    _run(runner, agent, persist_override="what is this?")
+
+    wrapped = agent.seen["message"]
+    persisted = agent.seen["kwargs"]["persist_user_message"]
+    assert wrapped == [{"type": "text", "text": NOTE}, *parts]
+    assert persisted == parts
+    assert persisted is not parts
+    # The production durable-row resolution accepts the list twin; a str twin would not replace
+    # list content and the framed note would land in SQLite.
+    stored, _ = durable_user_row_content(
+        SimpleNamespace(_persist_user_message_override=persisted), {"role": "user"}, wrapped, None)
+    assert stored == parts
+    assert NOTE not in str(stored)
+
 
 
 def test_api_text_turn_frames_the_quote_after_the_override(monkeypatch):

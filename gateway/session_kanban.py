@@ -289,10 +289,12 @@ def _run_worker_turns(agent, frame, history):
         # HADESK-838: frame the quote for the model only; the managed worker's row keeps frame['text'].
         model_text = with_reply_context(
             frame['text'], (display.get('persist_user_display_metadata') or {}).get('reply_to'))
+        # Only a model input the quote actually framed needs the clean persist twin: a plain worker
+        # call keeps exactly the kwargs it had before the quote support existed.
+        persist = {'persist_user_message': frame['text']} if model_text != frame['text'] else {}
         with _worker_workspace(frame) as task_id:
             return agent.run_conversation(model_text, conversation_history=history,
-                                          **({'persist_user_message': frame['text']} if model_text != frame['text'] else {}),
-                                          **display,
+                                          **persist, **display,
                                           **({'task_id': task_id} if task_id else {}),
                                           **({'turn_author': author} if author is not None else {}))
     from hermes_cli.turn_exit import credential_failure_flags, turn_exit_code

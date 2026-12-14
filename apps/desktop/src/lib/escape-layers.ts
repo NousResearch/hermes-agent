@@ -32,9 +32,6 @@ export const ESCAPE_PRIORITY = {
   // A chat link's hover/focus info card (the GitHub pull-request card): a transient tooltip over the
   // transcript, so Esc dismisses it before the sheet or page under it and never also stops the turn.
   linkCard: 47,
-  // A pending quote reply above the composer (HADESK-838): Esc cancels the quote first, never the
-  // running turn underneath. Below linkCard so an open info card still dismisses first.
-  replyBar: 46,
   // The sidebar's hover/focus subagent popover (HADESK-284): a transient tooltip over whatever page or
   // sheet is open, so Esc dismisses it first and never also stops the turn behind it.
   subagentPopover: 48,

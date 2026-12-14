@@ -2,7 +2,6 @@ import { ActionBarPrimitive, BranchPickerPrimitive, MessagePrimitive, useAuiStat
 import { useStore } from '@nanostores/react'
 import { type FC, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
-import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { DirectiveContent, isMediaAttachmentRef } from '@/components/assistant-ui/directive-content'
@@ -21,21 +20,23 @@ import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timel
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
 import { useMessageReactions } from '@/components/assistant-ui/thread/use-message-reactions'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
+import {
+  replyGate, replyTargetAttrs, startReplyToMessage, USER_ACTION_ICON_BUTTON_CLASS,
+  UserReplyActionButton, UserReplyHeader
+} from '@/components/assistant-ui/thread/user-reply-header'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
-import type { Translations } from '@/i18n/types'
 import { triggerHaptic } from '@/lib/haptics'
 import { StopFilled } from '@/lib/icons'
 import { LruCache } from '@/lib/lru-cache'
-import { jumpToReplyTarget } from '@/lib/reply-jump'
 import { $touchPointer, isTouchInteraction } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { $gateway } from '@/store/gateway'
 import { togglePromptPinned, usePromptPinActive } from '@/store/prompt-pin'
-import { replyExcerpt, type ReplyTarget, setReplyTarget } from '@/store/reply-target'
+import type { ReplyTarget } from '@/store/reply-target'
 import { usePortalShell } from '@/store/shell-variant'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
 import { isSecondaryWindow, isWatchWindow } from '@/store/windows'
@@ -80,14 +81,7 @@ export function StickyHumanMessageContainer({
         )}
         data-message-id={messageId}
         data-prompt-unpinned={pinned ? undefined : ''}
-        {...(replyEnabled
-          ? {
-              'data-reply-message-id': messageId,
-              'data-reply-role': 'user',
-              'data-reply-row-id': replyRowId,
-              'data-reply-session-key': sessionKey ?? undefined
-            }
-          : {})}
+        {...replyTargetAttrs(replyEnabled, messageId, replyRowId, sessionKey)}
         data-role="user"
         data-slot="aui_user-message-root"
       >
@@ -117,10 +111,6 @@ export const USER_BUBBLE_BASE_CLASS =
 export const userBubbleDragClass = (secondaryWindow: boolean): string =>
   secondaryWindow ? '[-webkit-app-region:no-drag]' : ''
 
-export const USER_ACTION_ICON_BUTTON_CLASS =
-  'grid place-items-center rounded-md bg-transparent text-(--ui-text-secondary) transition-colors hover:bg-(--ui-control-active-background) hover:text-foreground disabled:cursor-default disabled:text-(--ui-text-quaternary) disabled:opacity-70'
-
-export const USER_ACTION_ICON_SIZE = '0.6875rem'
 export const StopGlyph = <StopFilled aria-hidden className="size-3.5 -translate-y-px" />
 
 // Agent-to-agent deliveries ("Message from 🤖 <sender>: …", the Bot Mode /
@@ -334,26 +324,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
       data-slot="aui_user-bubble-tail"
     >
       {!touch && <MessageHoverTime className={cn(!showStop && !showRestore && !onReply && 'pr-0.5')} />}
-      {onReply ? (
-        <Tip label={copy.reply}>
-          <button
-            aria-label={copy.reply}
-            className={cn('pointer-events-auto', touch ? 'size-8' : 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
-            onClick={event => {
-              event.preventDefault()
-              event.stopPropagation()
-              onReply()
-            }}
-            onPointerDown={event => {
-              event.preventDefault()
-              event.stopPropagation()
-            }}
-            type="button"
-          >
-            <Codicon name="reply" size={USER_ACTION_ICON_SIZE} />
-          </button>
-        </Tip>
-      ) : null}
+      {onReply ? <UserReplyActionButton label={copy.reply} onReply={onReply} touch={touch} /> : null}
       {showStop ? (
         <button
           aria-label={copy.stop}
@@ -620,83 +591,6 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
   return { bodyClamped: pinned && bodyClamped, clampActive, clampInnerRef, expanded, setExpanded }
 }
 
-type ThreadCopy = Translations['assistant']['thread']
-
-/** The Reply action and its jump-target attributes share one gate: a watch
- *  window, a scope-less composer or an attachment-only/empty turn has no
- *  quotable line. Kept out of the message component's branch budget. */
-function replyGate(
-  readOnly: boolean,
-  scopeKey: null | string | undefined,
-  text: string,
-  startReply: () => void
-): { canReply: boolean; contentAttrs: Record<string, string>; onReply: (() => void) | undefined } {
-  const canReply = !readOnly && Boolean(scopeKey) && Boolean(replyExcerpt(text))
-
-  return {
-    canReply,
-    contentAttrs: canReply ? { 'data-reply-content': '' } : {},
-    onReply: canReply ? startReply : undefined
-  }
-}
-
-/** Install a user message as the composer's pending reply. Extracted so the
- *  message component's branch budget stays flat (HADESK-838). */
-function replyToUserMessage(
-  scopeKey: null | string | undefined,
-  messageId: string,
-  text: string,
-  rowId: number | undefined,
-  target: Parameters<typeof requestComposerFocus>[0],
-  readOnly: boolean
-): void {
-  if (readOnly || !scopeKey) {
-    return
-  }
-
-  const excerpt = replyExcerpt(text)
-
-  if (!excerpt) {
-    return
-  }
-
-  triggerHaptic('selection')
-  setReplyTarget(scopeKey, {
-    messageId,
-    author: 'user',
-    excerpt,
-    ...(rowId !== undefined ? { rowId } : {})
-  })
-  requestComposerFocus(target)
-}
-
-const UserReplyHeader: FC<{ copy: ThreadCopy; reply?: ReplyTarget }> = ({ copy, reply }) => {
-  if (!reply) {
-    return null
-  }
-
-  const author = reply.author === 'user' ? copy.replyTargetUser : copy.replyTargetAgent
-
-  return (
-    <button
-      className="mb-1 flex max-w-full items-center gap-1.5 rounded-md border-s-2 border-(--ui-accent) bg-(--ui-control-hover-background)/40 px-2 py-0.5 text-left text-[0.6875rem] leading-5"
-      data-slot="aui_user-reply-header"
-      onClick={event => {
-        event.preventDefault()
-        event.stopPropagation()
-        jumpToReplyTarget(reply, event.currentTarget)
-      }}
-      type="button"
-    >
-      <Codicon aria-hidden className="shrink-0 text-(--ui-text-tertiary)" name="reply" size="0.75rem" />
-      <span className="min-w-0 truncate">
-        <span className="text-(--ui-text-tertiary)">{copy.replyingTo(author)}: </span>
-        <span className="text-(--ui-text-secondary)">{reply.excerpt}</span>
-      </span>
-    </button>
-  )
-}
-
 export const UserMessage: FC<{
   onCancel?: () => Promise<void> | void
   onRequestRestoreConfirm?: (messageId: string, target: RestoreMessageTarget) => void
@@ -752,11 +646,10 @@ export const UserMessage: FC<{
   const pinnable = usePromptPinOffered()
 
   const startReply = useCallback(
-    () => replyToUserMessage(scope.sessionKey, messageId, messageText, rootRowId, scope.target, readOnly),
+    () => startReplyToMessage({ author: 'user', messageId, readOnly, rowId: rootRowId, scopeKey: scope.sessionKey, target: scope.target, text: messageText }),
     [messageId, messageText, readOnly, rootRowId, scope.sessionKey, scope.target]
   )
   const { canReply, contentAttrs, onReply } = replyGate(readOnly, scope.sessionKey, messageText, startReply)
-
 
   // Injected background-process notification, not a human prompt — render the
   // compact system-style notice (after all hooks above have run).

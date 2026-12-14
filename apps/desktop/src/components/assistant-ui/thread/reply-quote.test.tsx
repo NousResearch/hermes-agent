@@ -85,21 +85,17 @@ describe('reply / quote-reply (HADESK-838)', () => {
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
   })
 
-  it('cancels the composer quote with Esc and ×, scoped to its own chat', async () => {
+  it('cancels the composer quote with ×, scoped to its own chat', async () => {
     setReplyTarget('chat-1', { author: 'assistant', excerpt: 'quoted reply', messageId: 'assistant-1' })
     setReplyTarget('chat-2', { author: 'user', excerpt: 'other chat', messageId: 'user-9' })
 
     render(<ComposerReplyBar sessionKey="chat-1" />)
 
     expect(screen.getByText(/Replying to Hermes/u)).toBeTruthy()
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(replyTargetFor('chat-1')).toBeUndefined()
-    expect(replyTargetFor('chat-2')).toMatchObject({ excerpt: 'other chat' })
-
-    setReplyTarget('chat-1', { author: 'user', excerpt: 'cancel me', messageId: 'user-1' })
 
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel reply' }))
     expect(replyTargetFor('chat-1')).toBeUndefined()
+    expect(replyTargetFor('chat-2')).toMatchObject({ excerpt: 'other chat' })
   })
 
   it('offers Reply alongside the assistant actions', async () => {
@@ -123,28 +119,6 @@ describe('reply / quote-reply (HADESK-838)', () => {
     )
     expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull()
     expect(window.document.querySelector('[data-reply-message-id]')).toBeNull()
-  })
-
-  it('only the active composer cancels its quote on Esc', () => {
-    setReplyTarget('chat-1', { author: 'user', excerpt: 'main quote', messageId: 'user-1' })
-    setReplyTarget('chat-2', { author: 'user', excerpt: 'tile quote', messageId: 'user-2' })
-
-    render(
-      <>
-        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, sessionKey: 'chat-1' }}>
-          <ComposerReplyBar sessionKey="chat-1" />
-        </ComposerScopeProvider>
-        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, sessionKey: 'chat-2', target: 'tile:a' }}>
-          <ComposerReplyBar sessionKey="chat-2" />
-        </ComposerScopeProvider>
-      </>
-    )
-
-    markActiveComposer('tile:a')
-    fireEvent.keyDown(window, { key: 'Escape' })
-
-    expect(replyTargetFor('chat-2')).toBeUndefined()
-    expect(replyTargetFor('chat-1')).toMatchObject({ excerpt: 'main quote' })
   })
 
   it('migrates a pending quote to the durable key and keeps an existing destination', () => {

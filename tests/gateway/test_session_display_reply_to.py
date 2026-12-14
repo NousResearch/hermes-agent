@@ -76,7 +76,9 @@ def test_reply_context_model_message_keeps_multimodal_and_api_text_persist_clean
     parts = [{"type": "text", "text": "what is this?"}, {"type": "image_url", "image_url": {"url": "data:..."}}]
     model, persisted = _reply_context_model_message(parts, reply)
     assert model == [{"type": "text", "text": note}, *parts]
-    assert persisted is parts
+    # A native-image model input keeps a LIST override; it is a clean clone, never the wrapped list.
+    assert persisted == parts
+    assert persisted is not parts
 
     # api_text: the note frames the model-facing text, the persisted row keeps the clean text.
     model, persisted = _reply_context_model_message("api-facing text", reply, "clean text")

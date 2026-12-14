@@ -150,6 +150,13 @@ def _ac_inflight_original(session: dict) -> str:
     return str(turn.get("user") or "").strip() if isinstance(turn, dict) else ""
 
 
+def _has_reply_target(display_metadata: Any) -> bool:
+    """Whether a submission's display metadata carries a quote target: text equality with the live
+    turn no longer means the same message, so the self-duplicate filters must leave it in the queue."""
+    from agent.reply_quote import REPLY_METADATA_KEY
+    return isinstance(display_metadata, dict) and bool(display_metadata.get(REPLY_METADATA_KEY))
+
+
 def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[str] | None = None,
                     turn_author: dict | None = None,
                     display_metadata: dict | None = None) -> dict | None:
@@ -166,7 +173,8 @@ def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[
     _drop_queued_duplicates_of_inflight_user(session)
     text_only = not image_paths and isinstance(text, str)
     # A text-only self-copy of the live prompt would restart it on drain; an authored copy is another sender's message.
-    if text_only and not turn_author and text.strip() == _ac_inflight_original(session) != "":
+    if (text_only and not turn_author and not _has_reply_target(display_metadata)
+            and text.strip() == _ac_inflight_original(session) != ""):
         return None
     queued = {"text": text, "transport": transport, **({"image_paths": image_paths} if image_paths else {}),
               **({"turn_author": turn_author} if turn_author else {}),
@@ -194,12 +202,14 @@ def _sanitize_queued_entry_vs_inflight_user(entry: Any, original: str) -> dict |
 
     Returns ``None`` to drop the envelope, or a (possibly rewritten) dict to keep. A merged slot
     ``"{original}\\n\\n{later}"`` (from ``_enqueue_prompt``'s consecutive text merge) is rewritten to just
-    ``later`` so a later correction is not lost and the original is not re-fired (#84417).
+    ``later`` so a later correction is not lost and the original is not re-fired (#84417). A
+    quote-bearing envelope is another message even at identical text, so it is left alone too.
     """
     if not isinstance(entry, dict):
         return None
     text = entry.get("text")
-    if not original or entry.get("image_paths") or entry.get("turn_author") or not isinstance(text, str):
+    if (not original or entry.get("image_paths") or entry.get("turn_author")
+            or _has_reply_target(entry.get("_queued_display_metadata")) or not isinstance(text, str)):
         return entry
     # A lossless text-merge may have glued the live original onto a later follow-up: keep the remainder.
     rest = next((text[len(original + sep):] for sep in ("\n\n", "\n") if text.startswith(original + sep)), text).strip()

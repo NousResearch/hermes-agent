@@ -68,7 +68,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from hermes_cli.archive_safe import normalize_archive_parts
-from hermes_cli.dotenv_parser import parse_dotenv_text, resolve_dotenv_assignments
+from hermes_cli.dotenv_parser import decode_dotenv_bytes, parse_dotenv_text, resolve_dotenv_assignments
 from hermes_cli.home_data_layout import HOME_ENV_FILES
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry
 from hermes_constants import clear_named_profile_deleted, named_profile_delete_incomplete, named_profile_is_deleted
@@ -272,7 +272,7 @@ def _legacy_flags(raw: bytes) -> dict[str, Any]:
             if isinstance(block, dict) and "enabled" in block}
 
 
-def messaging_off(cfg: dict[str, Any], env_text: str,
+def messaging_off(cfg: dict[str, Any], env_text: str | bytes,
                   bots: Optional[dict[str, tuple[str, tuple[str, ...]]]] = None, *,
                   legacy: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], list[str]]:
     """``cfg`` with every messaging bot it would run switched off, and the names switched off.
@@ -285,7 +285,8 @@ def messaging_off(cfg: dict[str, Any], env_text: str,
     from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name
     from utils import is_truthy_value
     bots = _bot_platforms() if bots is None else bots
-    assignments = parse_dotenv_text(env_text.removeprefix("\ufeff"))
+    raw = env_text.encode("utf-8") if isinstance(env_text, str) else env_text
+    assignments = parse_dotenv_text(decode_dotenv_bytes(raw))
     # Only interpret switch values, and never against the importing process's environment.
     values = resolve_dotenv_assignments(assignments, lookup_env={})
 
@@ -466,6 +467,7 @@ class KeepHostImport:
         # ``--messaging-off``: the bot names switched off, per home, in archive order.
         self.messaging_off = messaging_off
         self.root_env_published = False
+        self.env_members: dict[str, str] = {}
         self.legacy_flags: dict[str, dict[str, Any]] = {}
         self.switched_off: dict[str, list[str]] = {}
         # ``--routines-paused``: the job names paused, per home.
@@ -489,10 +491,13 @@ class KeepHostImport:
             self.rels.add("/".join(parts))
             if len(parts) >= 3 and parts[0] == "profiles" and not parts[1].startswith(".") and not self.skips(tuple(parts)):
                 self.profiles.add(parts[1])
-            # Config can precede gateway.json in the zip, or be absent altogether.
-            if messaging_off and _home_parts(tuple(parts)) == ("gateway.json",):
+            # Config may precede either file. Use the restore path, not the ZIP spelling.
+            if messaging_off and _home_parts(tuple(parts)) in (("gateway.json",), (".env",)):
                 label = f"profile {parts[1]}" if parts[0] == "profiles" else "root"
-                self.legacy_flags[label] = _legacy_flags(zf.read(member))
+                if parts[-1] == ".env":
+                    self.env_members[label] = member
+                else:
+                    self.legacy_flags[label] = _legacy_flags(zf.read(member))
         before, introduced = _undo_profiles(zf, prefix)
         # Absence from the snapshot alone says nothing about who added a profile later.
         self.created = (_profile_names(root) & introduced) - before - self.profiles if introduced else set()
@@ -611,7 +616,11 @@ class KeepHostImport:
             raise OSError(str(exc)) from exc
         return True
 
-    def bots_off(self, home: str, cfg: dict[str, Any], env_text: str) -> dict[str, Any]:
+    def archive_env(self, zf: zipfile.ZipFile, home: str) -> bytes:
+        member = self.env_members.get(home)
+        return zf.read(member) if member is not None else b""
+
+    def bots_off(self, home: str, cfg: dict[str, Any], env_text: str | bytes) -> dict[str, Any]:
         """``cfg`` with its bots switched off under ``--messaging-off`` (as it is without the flag)."""
         if not self.messaging_off:
             return cfg
@@ -716,7 +725,7 @@ class KeepHostImport:
             home = self.root / "profiles" / name
             if f"profiles/{name}/config.yaml" in self.rels:
                 continue
-            cfg = self.bots_off(f"profile {name}", {}, _live(home / ".env").decode("utf-8", "replace"))
+            cfg = self.bots_off(f"profile {name}", {}, _live(home / ".env"))
             try:
                 if cfg:
                     atomic_config_replace(home / "config.yaml", cfg)
@@ -811,20 +820,12 @@ class KeepHostImport:
         return len(stale)
 
 
-def _archive_env(zf: zipfile.ZipFile, config_member: str) -> str:
-    """The .env beside ``config_member`` in the archive ("" when it carries none)."""
-    try:
-        return zf.read(config_member[: -len("config.yaml")] + ".env").decode("utf-8", "replace")
-    except KeyError:
-        return ""
-
-
 def _publish_profile_config(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int], *,
                             policy: KeepHostImport) -> None:
     """A named profile's config.yaml, whole, with its bots switched off (``--messaging-off``)."""
     archive = _yaml_map(zf.read(member), "the backup's config.yaml")
-    _write_config_member(zf, member, target, mode, archive,
-                         policy.bots_off(f"profile {target.parent.name}", archive, _archive_env(zf, member)))
+    home = f"profile {target.parent.name}"
+    _write_config_member(zf, member, target, mode, archive, policy.bots_off(home, archive, policy.archive_env(zf, home)))
 
 
 def _publish_config(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int], *,
@@ -832,7 +833,8 @@ def _publish_config(zf: zipfile.ZipFile, member: str, target: Path, mode: Option
     archive = _yaml_map(zf.read(member), "the backup's config.yaml")
     merged = merge_config(archive, _yaml_map(_live(target), "this agent's config.yaml"))
     if policy.messaging_off:
-        merged = policy.bots_off("root", merged, policy._root_env(_archive_env(zf, member)))
+        incoming = policy.archive_env(zf, "root").decode("utf-8", "replace")
+        merged = policy.bots_off("root", merged, policy._root_env(incoming))
     _write_config_member(zf, member, target, mode, archive, merged)
 
 

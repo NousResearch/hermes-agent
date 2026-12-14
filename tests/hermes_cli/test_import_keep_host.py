@@ -1241,6 +1241,38 @@ def test_root_switch_uses_merged_env(homes, monkeypatch, capsys, env_first, ref,
     assert _yaml(dst / "config.yaml")["platforms"]["telegram"]["token"] == "${BOT_TOKEN}"
 
 
+@pytest.mark.parametrize("env_first", [False, True])
+@pytest.mark.parametrize("path, raw, cfg", [
+    (".env", b"OTHER=dummy-token\nTELEGRAM_BOT_TOKEN=${OTH\x00ER}\n", "{}"),
+    (".env", b"BOT_ENABLED=tr\x00ue\n", "platforms: {telegram: {enabled: '${BOT_ENABLED}', token: dummy-token}}"),
+    ("./.env", b"TELEGRAM_BOT_TOKEN=dummy-token\n", "{}"),
+    ("profiles/work/./.env", b"TELEGRAM_BOT_TOKEN=dummy-token\n", "{}"),
+], ids=["nul-token", "nul-switch", "dot-root", "dot-profile"])
+def test_messaging_preview_matches_restored_dotenv(homes, monkeypatch, capsys, env_first, path, raw, cfg):
+    from gateway.config import Platform, load_gateway_config
+    from hermes_cli.dotenv_parser import load_dotenv_dict
+
+    _, dst, tmp = homes
+    (dst / ".env").unlink()
+    prefix = "profiles/work/" if path.startswith("profiles/") else ""
+    members = [(path, raw), (prefix + "config.yaml", cfg)]
+    with zipfile.ZipFile(tmp / "src.zip", "w") as archive:
+        if prefix:
+            archive.writestr("config.yaml", "{}")
+        for name, data in members if env_first else reversed(members):
+            archive.writestr(name, data)
+    _import(monkeypatch, dst, tmp / "src.zip", keep_host=True, messaging_off=True)
+    home = dst / prefix
+    assert (home / ".env").read_bytes() == raw
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for key, value in load_dotenv_dict(home / ".env", lookup_env={}).items():
+        monkeypatch.setenv(key, value)
+    bot = load_gateway_config().platforms[Platform.TELEGRAM]
+    assert bot.token == "dummy-token"
+    assert not bot.enabled
+    assert "Messaging switched off: Telegram" in capsys.readouterr().out
+
+
 def test_bot_env_switch_uses_merged_env(homes, monkeypatch, capsys):
     src, dst, tmp = homes
     _write(dst, ".env", "HERMES_BOT_ENABLED=true\nHERMES_TELEGRAM_TOKEN=\n")

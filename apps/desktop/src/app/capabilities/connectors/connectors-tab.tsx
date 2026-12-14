@@ -8,7 +8,9 @@ import type { HermesGateway, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $freeTierStatus } from '@/store/free-tier'
 import { $freeTierSignIn, $openAppWindows } from '@/store/free-tier-sign-in'
+import { $activeGatewayProfile } from '@/store/profile'
 
+import { agentSettingsHref } from '../../agent-settings/settings-routes'
 import { useMcpServers } from '../mcp/use-mcp-servers'
 import { AgentCapabilityBanner } from '../ui/agent-capability'
 import { useAgentCapabilityCopy } from '../ui/agent-capability-copy'
@@ -241,6 +243,15 @@ export function ConnectorsTab({
     [navigate, pathname, profile, search]
   )
 
+  // The Memory settings of the agent this page is scoped to, on its machine: never the active one's.
+  const openMemorySettings = useCallback(() => {
+    const { connectionId, profile: explicitProfile } = capabilityScoped(profile)
+
+    void navigate(
+      agentSettingsHref({ connectionId, profile: explicitProfile || $activeGatewayProfile.get() || 'default' }, 'memory')
+    )
+  }, [navigate, profile])
+
   return (
     <div
       className={
@@ -295,6 +306,7 @@ export function ConnectorsTab({
           onDisconnectApp={disconnectApp}
           onGiveUp={opId => void write(connector.giveUp(opId))}
           onOpenCard={card => setOpenKey(cardKey(card))}
+          onOpenMemory={openMemorySettings}
           onOpenPlugins={openPluginSettings}
           onPrefetch={card => prefetchConnectorTools(profile, card)}
           onReconnect={(card, account) => void startConnect(card, true, account)}

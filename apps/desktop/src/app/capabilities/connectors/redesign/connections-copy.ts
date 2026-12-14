@@ -45,6 +45,19 @@ export interface ConnectionsCopy {
     body: (name: string) => string
     cancel: string
     confirm: string
+    /** What the agent keeps from the app once it is disconnected. */
+    keeps: {
+      checking: string
+      conversations: (count: number, app: string) => string
+      failed: string
+      memory: (app: string) => string
+      noConversations: (app: string) => string
+      plugin: (plugin: string) => string
+      provider: (provider: string) => string
+      reviewMemory: string
+      title: string
+      unknown: string
+    }
     title: (name: string) => string
   }
   errors: {
@@ -269,6 +282,20 @@ export const en: ConnectionsCopy = {
     body: name => `Every agent loses access to ${name}. You can connect again anytime.`,
     cancel: 'Cancel',
     confirm: 'Disconnect',
+    keeps: {
+      checking: 'Checking what this agent keeps…',
+      conversations: (count, app) =>
+        `${count} ${count === 1 ? 'conversation' : 'conversations'} used ${app}. They stay in your chat history until you delete them.`,
+      failed: 'Could not check what this agent keeps. Disconnecting still works.',
+      memory: app =>
+        `Memory (MEMORY.md, USER.md) keeps anything it learned from ${app}. Entries don’t record where they came from.`,
+      noConversations: app => `No conversations with this agent used ${app}.`,
+      plugin: plugin => `The ${plugin} plugin sees conversations and may keep its own copy.`,
+      provider: provider => `${provider} keeps what it stored on its side. Hermes can’t delete it there.`,
+      reviewMemory: 'Review memory',
+      title: 'What this agent keeps',
+      unknown: 'Unknown'
+    },
     title: name => `Disconnect ${name}?`
   },
   errors: {

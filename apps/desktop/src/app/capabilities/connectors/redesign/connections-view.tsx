@@ -40,6 +40,7 @@ export interface ConnectionsViewProps {
   onDisconnectApp: (card: ConnectorCardModel) => Promise<WriteOutcome>
   onGiveUp: (opId: string) => void
   onOpenCard: (card: ConnectorCardModel) => void
+  onOpenMemory?: () => void
   onOpenPlugins?: (plugin: string) => void
   onPrefetch?: (card: ConnectorCardModel) => void
   onReconnect: (card: ConnectorCardModel, account?: AccountRow) => void
@@ -88,6 +89,7 @@ export function ConnectionsView({
   onDisconnectApp,
   onGiveUp,
   onOpenCard,
+  onOpenMemory,
   onOpenPlugins,
   onPrefetch,
   onReconnect,
@@ -291,6 +293,7 @@ export function ConnectionsView({
           onDisconnectDismiss={dismissDisconnect}
           onExitComplete={releaseSheet}
           onGiveUp={onGiveUp}
+          onOpenMemory={onOpenMemory}
           onOpenPlugins={onOpenPlugins}
           onOpenToolsPage={openToolsPage}
           onReconnect={account => onReconnect(activeSheet.card, account)}

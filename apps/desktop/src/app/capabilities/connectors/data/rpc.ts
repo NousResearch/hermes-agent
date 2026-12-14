@@ -118,6 +118,9 @@ export const connectorCatalog = (scope: ProfileScope) => call(scope, 'connectors
 export const connectorAccounts = (scope: ProfileScope, connector?: string) =>
   call(scope, 'connectors.accounts', connector === undefined ? {} : { connector })
 
+export const connectorRetention = (scope: ProfileScope, connector: string) =>
+  call(scope, 'connectors.retention', { connector }, 'foreground')
+
 export const connectorPolicy = (scope: ProfileScope) => call(scope, 'connectors.policy.get', {})
 
 export const connectorTools = (scope: ProfileScope, slug: string, refresh = false) =>

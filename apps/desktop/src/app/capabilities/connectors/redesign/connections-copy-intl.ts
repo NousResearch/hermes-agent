@@ -71,6 +71,18 @@ export const ja: ConnectionsCopy = {
     body: name => `再接続するまで、${name} はチャットで使えなくなります。`,
     cancel: 'キャンセル',
     confirm: '切断',
+    keeps: {
+      checking: 'このエージェントが保持している内容を確認中…',
+      conversations: (count, app) => `${count} 件の会話で ${app} を使用しました。削除するまでチャット履歴に残ります。`,
+      failed: 'このエージェントが保持している内容を確認できませんでした。切断はそのまま行えます。',
+      memory: app => `メモリ（MEMORY.md、USER.md）には ${app} から学んだ内容が残ります。各項目には出どころが記録されていません。`,
+      noConversations: app => `このエージェントの会話で ${app} を使ったものはありません。`,
+      plugin: plugin => `${plugin} プラグインは会話を参照しており、独自のコピーを保持している可能性があります。`,
+      provider: provider => `${provider} は自身の側に保存した内容を保持します。Hermes からは削除できません。`,
+      reviewMemory: 'メモリを確認',
+      title: 'このエージェントが保持するもの',
+      unknown: '不明'
+    },
     title: name => `${name} を切断しますか？`
   },
   errors: {
@@ -335,6 +347,18 @@ export const zh: ConnectionsCopy = {
     body: name => `在你重新连接之前，${name} 将无法在对话中使用。`,
     cancel: '取消',
     confirm: '断开连接',
+    keeps: {
+      checking: '正在检查此智能体保留的内容…',
+      conversations: (count, app) => `${count} 个对话使用了 ${app}。在你删除之前，它们会保留在聊天记录中。`,
+      failed: '无法检查此智能体保留的内容。仍可断开连接。',
+      memory: app => `记忆（MEMORY.md、USER.md）会保留从 ${app} 学到的内容。条目不会记录其来源。`,
+      noConversations: app => `此智能体没有对话使用过 ${app}。`,
+      plugin: plugin => `${plugin} 插件可以看到对话，可能保留了自己的副本。`,
+      provider: provider => `${provider} 会保留它在自身一侧存储的内容。Hermes 无法在那里删除。`,
+      reviewMemory: '查看记忆',
+      title: '此智能体保留的内容',
+      unknown: '未知'
+    },
     title: name => `断开 ${name}？`
   },
   errors: {
@@ -597,6 +621,18 @@ export const zhHant: ConnectionsCopy = {
     body: name => `在你重新連線之前，${name} 將無法在對話中使用。`,
     cancel: '取消',
     confirm: '中斷連線',
+    keeps: {
+      checking: '正在檢查此代理保留的內容…',
+      conversations: (count, app) => `${count} 個對話使用了 ${app}。在你刪除之前，它們會保留在聊天紀錄中。`,
+      failed: '無法檢查此代理保留的內容。仍可中斷連線。',
+      memory: app => `記憶（MEMORY.md、USER.md）會保留從 ${app} 學到的內容。項目不會記錄其來源。`,
+      noConversations: app => `此代理沒有對話使用過 ${app}。`,
+      plugin: plugin => `${plugin} 外掛可以看到對話，可能保留了自己的副本。`,
+      provider: provider => `${provider} 會保留它在自身一側儲存的內容。Hermes 無法在那裡刪除。`,
+      reviewMemory: '查看記憶',
+      title: '此代理保留的內容',
+      unknown: '未知'
+    },
     title: name => `中斷 ${name} 的連線？`
   },
   errors: {
@@ -876,6 +912,20 @@ export const ru: ConnectionsCopy = {
     body: name => `${name} перестанет работать в чате, пока вы снова его не подключите.`,
     cancel: 'Отмена',
     confirm: 'Отключить',
+    keeps: {
+      checking: 'Проверяем, что сохранил этот агент…',
+      conversations: (count, app) =>
+        `Разговоров, где использовался ${app}: ${count}. Они остаются в истории чатов, пока вы их не удалите.`,
+      failed: 'Не удалось проверить, что сохранил этот агент. Отключить всё равно можно.',
+      memory: app =>
+        `Память (MEMORY.md, USER.md) сохраняет всё, что агент узнал из ${app}. Записи не хранят, откуда они взялись.`,
+      noConversations: app => `Ни в одном разговоре с этим агентом не использовался ${app}.`,
+      plugin: plugin => `Плагин ${plugin} видит разговоры и может хранить собственную копию.`,
+      provider: provider => `${provider} хранит то, что сохранил на своей стороне. Hermes не может это удалить.`,
+      reviewMemory: 'Открыть память',
+      title: 'Что сохраняет этот агент',
+      unknown: 'Неизвестно'
+    },
     title: name => `Отключить ${name}?`
   },
   errors: {
@@ -1142,6 +1192,18 @@ export const ar: ConnectionsCopy = {
     body: name => `سيتوقف ${name} عن العمل في المحادثة حتى تعيد الاتصال به.`,
     cancel: 'إلغاء',
     confirm: 'قطع الاتصال',
+    keeps: {
+      checking: 'جارٍ التحقق مما يحتفظ به هذا الوكيل…',
+      conversations: (count, app) => `استخدمت ${count} من المحادثات ${app}. تبقى في سجل الدردشة حتى تحذفها.`,
+      failed: 'تعذّر التحقق مما يحتفظ به هذا الوكيل. لا يزال قطع الاتصال ممكنًا.',
+      memory: app => `تحتفظ الذاكرة (MEMORY.md وUSER.md) بكل ما تعلّمه من ${app}. لا تسجّل الإدخالات مصدرها.`,
+      noConversations: app => `لم تستخدم أي محادثة مع هذا الوكيل ${app}.`,
+      plugin: plugin => `يرى المكوّن الإضافي ${plugin} المحادثات وقد يحتفظ بنسخته الخاصة.`,
+      provider: provider => `يحتفظ ${provider} بما خزّنه لديه. لا يستطيع Hermes حذفه هناك.`,
+      reviewMemory: 'مراجعة الذاكرة',
+      title: 'ما يحتفظ به هذا الوكيل',
+      unknown: 'غير معروف'
+    },
     title: name => `قطع اتصال ${name}؟`
   },
   errors: {

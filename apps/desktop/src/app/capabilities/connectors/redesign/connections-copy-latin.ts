@@ -71,6 +71,20 @@ export const fr: ConnectionsCopy = {
     body: name => `${name} cessera de fonctionner dans la conversation jusqu’à ce que vous le reconnectiez.`,
     cancel: 'Annuler',
     confirm: 'Déconnecter',
+    keeps: {
+      checking: 'Vérification de ce que cet agent conserve…',
+      conversations: (count, app) =>
+        `${count} ${count === 1 ? 'conversation a utilisé' : 'conversations ont utilisé'} ${app}. Elles restent dans votre historique jusqu’à ce que vous les supprimiez.`,
+      failed: 'Impossible de vérifier ce que cet agent conserve. La déconnexion fonctionne toujours.',
+      memory: app =>
+        `La mémoire (MEMORY.md, USER.md) conserve ce qu’elle a appris de ${app}. Les entrées n’indiquent pas leur origine.`,
+      noConversations: app => `Aucune conversation avec cet agent n’a utilisé ${app}.`,
+      plugin: plugin => `Le plugin ${plugin} voit les conversations et peut en garder sa propre copie.`,
+      provider: provider => `${provider} conserve ce qu’il a stocké de son côté. Hermes ne peut pas le supprimer.`,
+      reviewMemory: 'Voir la mémoire',
+      title: 'Ce que cet agent conserve',
+      unknown: 'Inconnu'
+    },
     title: name => `Déconnecter ${name} ?`
   },
   errors: {
@@ -333,6 +347,20 @@ export const de: ConnectionsCopy = {
     body: name => `${name} funktioniert nicht mehr im Chat, bis du es erneut verbindest.`,
     cancel: 'Abbrechen',
     confirm: 'Trennen',
+    keeps: {
+      checking: 'Prüfe, was dieser Agent behält…',
+      conversations: (count, app) =>
+        `${count} ${count === 1 ? 'Unterhaltung hat' : 'Unterhaltungen haben'} ${app} genutzt. Sie bleiben im Chatverlauf, bis du sie löschst.`,
+      failed: 'Konnte nicht prüfen, was dieser Agent behält. Trennen funktioniert trotzdem.',
+      memory: app =>
+        `Das Gedächtnis (MEMORY.md, USER.md) behält, was es aus ${app} gelernt hat. Einträge speichern nicht, woher sie stammen.`,
+      noConversations: app => `Keine Unterhaltung mit diesem Agenten hat ${app} genutzt.`,
+      plugin: plugin => `Das Plugin ${plugin} sieht Unterhaltungen und kann eine eigene Kopie behalten.`,
+      provider: provider => `${provider} behält, was es auf seiner Seite gespeichert hat. Hermes kann es dort nicht löschen.`,
+      reviewMemory: 'Gedächtnis ansehen',
+      title: 'Was dieser Agent behält',
+      unknown: 'Unbekannt'
+    },
     title: name => `${name} trennen?`
   },
   errors: {
@@ -597,6 +625,20 @@ export const es: ConnectionsCopy = {
     body: name => `${name} dejará de funcionar en el chat hasta que la vuelvas a conectar.`,
     cancel: 'Cancelar',
     confirm: 'Desconectar',
+    keeps: {
+      checking: 'Comprobando qué conserva este agente…',
+      conversations: (count, app) =>
+        `${count} ${count === 1 ? 'conversación usó' : 'conversaciones usaron'} ${app}. Siguen en tu historial hasta que las elimines.`,
+      failed: 'No se pudo comprobar qué conserva este agente. Puedes desconectar igualmente.',
+      memory: app =>
+        `La memoria (MEMORY.md, USER.md) conserva lo que aprendió de ${app}. Las entradas no registran de dónde vienen.`,
+      noConversations: app => `Ninguna conversación con este agente usó ${app}.`,
+      plugin: plugin => `El plugin ${plugin} ve las conversaciones y puede guardar su propia copia.`,
+      provider: provider => `${provider} conserva lo que guardó en su lado. Hermes no puede borrarlo allí.`,
+      reviewMemory: 'Revisar memoria',
+      title: 'Qué conserva este agente',
+      unknown: 'Desconocido'
+    },
     title: name => `¿Desconectar ${name}?`
   },
   errors: {

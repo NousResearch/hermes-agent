@@ -31,6 +31,7 @@ import {
   useLocalTools
 } from './connection-sheet-parts'
 import { useConnectionsCopy } from './connections-copy'
+import { DisconnectRetention } from './disconnect-retention'
 
 const NO_ACCOUNTS: readonly AccountRow[] = []
 
@@ -61,6 +62,8 @@ export interface ConnectionSheetProps {
   onDisconnectDismiss?: () => void
   onExitComplete?: () => void
   onGiveUp: (opId: string) => void
+  /** Opens this agent's Memory settings (from the disconnect confirmation). */
+  onOpenMemory?: () => void
   onOpenPlugins?: (plugin: string) => void
   onOpenToolsPage: (card: ConnectorCardModel) => void
   onReconnect: (account?: AccountRow) => void
@@ -92,6 +95,7 @@ export function ConnectionSheet({
   onDisconnectDismiss,
   onExitComplete,
   onGiveUp,
+  onOpenMemory,
   onOpenPlugins,
   onOpenToolsPage,
   onReconnect,
@@ -387,6 +391,11 @@ export function ConnectionSheet({
           <DisconnectModal
             appName={card.name}
             busy={busy}
+            details={
+              hostedConnected ? (
+                <DisconnectRetention appName={card.name} onOpenMemory={onOpenMemory} scope={profile} slug={card.slug} />
+              ) : undefined
+            }
             onCancel={closeDisconnect}
             onConfirm={() => void disconnectApp()}
           />

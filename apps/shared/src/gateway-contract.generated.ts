@@ -2783,6 +2783,47 @@ export interface ProjectsArchiveParams {
   id: string
   restore?: boolean
 }
+/** ``source`` folds into ``target`` (ids or slugs). ``keep`` answers each conflicting field (``description`` / ``icon`` / ``color`` / ``board_slug``) with ``source`` or ``target``. */
+export interface ProjectsMergeParams {
+  profile?: string | null
+  source: string
+  target: string
+  keep?: Record<string, 'source' | 'target'> | null
+}
+export interface ProjectsMergePreviewResult {
+  plan: ProjectMergePlan
+  memberships: ProjectMergeMembership[]
+}
+/** ``hermes_cli/projects_db.py::MergePlan.to_dict``: folders the target gains, folders both already own (kept once), fields the target inherits, and the conflicts that need a choice. */
+export interface ProjectMergePlan {
+  source: ProjectInfo
+  target: ProjectInfo
+  added_folders: ProjectFolder[]
+  shared_folders: string[]
+  inherited: ProjectMergeInherited[]
+  conflicts: ProjectMergeConflict[]
+}
+export interface ProjectMergeInherited {
+  field: string
+  value: string
+}
+export interface ProjectMergeConflict {
+  field: string
+  target_value: string
+  source_value: string
+}
+/** One chat whose group changes, or that sits in either project: group ids before and after (an explicit project id, an auto-project root, or ``__no_project__``). */
+export interface ProjectMergeMembership {
+  id: string
+  title: string
+  before: string
+  after: string
+}
+export interface ProjectsMergeResult {
+  projects: ProjectInfo[]
+  active_id?: string | null
+  plan: ProjectMergePlan
+}
 /** No ``id`` (or null) clears the active project. */
 export interface ProjectsSetActiveParams {
   profile?: string | null
@@ -7206,6 +7247,10 @@ export interface RpcMethods {
   'projects.get': { params: ProjectIdParams; result: ProjectResult }
   /** Every project of the profile (archived included) plus which one is active. */
   'projects.list': { params: ProfileParams; result: ProjectsPayload }
+  /** Fold source into target (source archived, never deleted); 5063 while a conflict lacks a keep choice. */
+  'projects.merge': { params: ProjectsMergeParams; result: ProjectsMergeResult }
+  /** Dry run of a merge: the plan plus every chat it moves or keeps; writes nothing. */
+  'projects.merge_preview': { params: ProjectsMergeParams; result: ProjectsMergePreviewResult }
   /** Fully hydrated lanes for one project, from the same grouping as projects.tree. */
   'projects.project_sessions': { params: ProjectsProjectSessionsParams; result: ProjectsProjectSessionsResult }
   /** Persist repo roots found by the client's (desktop-side) scan; return the merged list. */
@@ -7218,6 +7263,8 @@ export interface RpcMethods {
   'projects.set_primary': { params: ProjectFolderParams; result: ProjectResult }
   /** Project → repo → lane overview with counts and a few preview sessions per project. */
   'projects.tree': { params: ProjectsTreeParams; result: ProjectsTreeResult }
+  /** Undo a merge for an archived source: target folders and fields restored, source unarchived. */
+  'projects.unmerge': { params: ProjectIdParams; result: ProjectsPayload }
   /** Patch a project's display fields; answers the refreshed project. */
   'projects.update': { params: ProjectsUpdateParams; result: ProjectResult }
   /** Run a task on a fresh agent in the background; the answer arrives as background.complete. */
@@ -7586,12 +7633,15 @@ export const RPC_METHODS = [
   'projects.for_cwd',
   'projects.get',
   'projects.list',
+  'projects.merge',
+  'projects.merge_preview',
   'projects.project_sessions',
   'projects.record_repos',
   'projects.remove_folder',
   'projects.set_active',
   'projects.set_primary',
   'projects.tree',
+  'projects.unmerge',
   'projects.update',
   'prompt.background',
   'prompt.btw',

@@ -959,7 +959,7 @@ Common failure modes + recovery are covered in [Egress proxy → Troubleshooting
 ## `hermes project`
 
 ```bash
-hermes project <create|list|show|add-folder|remove-folder|rename|set-primary|use|archive|restore|bind-board>
+hermes project <create|list|show|add-folder|remove-folder|rename|set-primary|use|archive|restore|bind-board|merge|unmerge>
 ```
 
 Projects are human-named workspaces that can span multiple folders / repos. They anchor desktop session grouping, and a kanban task linked to a project (`hermes kanban create --project <slug>`, or a board bound to the project in the kanban dashboard) gets a deterministic worktree + branch under the project's primary folder by default (when the project has one). State is per-agent.
@@ -977,6 +977,8 @@ Projects are human-named workspaces that can span multiple folders / repos. They
 | `archive` | Archive a project (recoverable). |
 | `restore` | Restore an archived project. |
 | `bind-board` | Record a kanban board on the project and, when the board exists and the project has a primary folder, point the board's default workdir at it. Does not link the board's tasks to the project. |
+| `merge <source> <target>` | Preview folding one project into another: the folders the target gains, folders both already have (kept once), fields the target inherits, fields that conflict, and every chat that moves or stays. Nothing changes until you add `--apply`; a conflicting description, icon, color or board needs `--keep FIELD=source\|target` first. Applying archives the source (its record is kept) and shows the chats filed under it in the target. |
+| `unmerge <source>` | Undo a merge: the target gets back its own folders and fields, the source is restored, and every chat returns to the project it was in. |
 
 ## `hermes webhook`
 

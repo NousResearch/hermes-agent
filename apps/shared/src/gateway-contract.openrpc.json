@@ -2977,6 +2977,42 @@
       }
     },
     {
+      "name": "projects.merge",
+      "summary": "Fold source into target (source archived, never deleted); 5063 while a conflict lacks a keep choice.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectsMergeParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectsMergeResult"
+        }
+      }
+    },
+    {
+      "name": "projects.merge_preview",
+      "summary": "Dry run of a merge: the plan plus every chat it moves or keeps; writes nothing.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectsMergeParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectsMergePreviewResult"
+        }
+      }
+    },
+    {
       "name": "projects.project_sessions",
       "summary": "Fully hydrated lanes for one project, from the same grouping as projects.tree.",
       "params": [
@@ -3081,6 +3117,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ProjectsTreeResult"
+        }
+      }
+    },
+    {
+      "name": "projects.unmerge",
+      "summary": "Undo a merge for an archived source: target folders and fields restored, source unarchived.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectIdParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectsPayload"
         }
       }
     },
@@ -34944,6 +34998,129 @@
         "title": "ProjectInfo",
         "type": "object"
       },
+      "ProjectMergeConflict": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "target_value": {
+            "title": "Target Value",
+            "type": "string"
+          },
+          "source_value": {
+            "title": "Source Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "target_value",
+          "source_value"
+        ],
+        "title": "ProjectMergeConflict",
+        "type": "object"
+      },
+      "ProjectMergeInherited": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "value"
+        ],
+        "title": "ProjectMergeInherited",
+        "type": "object"
+      },
+      "ProjectMergeMembership": {
+        "additionalProperties": false,
+        "description": "One chat whose group changes, or that sits in either project: group ids before and after\n(an explicit project id, an auto-project root, or ``__no_project__``).",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "before": {
+            "title": "Before",
+            "type": "string"
+          },
+          "after": {
+            "title": "After",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "before",
+          "after"
+        ],
+        "title": "ProjectMergeMembership",
+        "type": "object"
+      },
+      "ProjectMergePlan": {
+        "additionalProperties": false,
+        "description": "``hermes_cli/projects_db.py::MergePlan.to_dict``: folders the target gains, folders both\nalready own (kept once), fields the target inherits, and the conflicts that need a choice.",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/ProjectInfo"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ProjectInfo"
+          },
+          "added_folders": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectFolder"
+            },
+            "title": "Added Folders",
+            "type": "array"
+          },
+          "shared_folders": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Shared Folders",
+            "type": "array"
+          },
+          "inherited": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectMergeInherited"
+            },
+            "title": "Inherited",
+            "type": "array"
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectMergeConflict"
+            },
+            "title": "Conflicts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "added_folders",
+          "shared_folders",
+          "inherited",
+          "conflicts"
+        ],
+        "title": "ProjectMergePlan",
+        "type": "object"
+      },
       "ProjectRef": {
         "additionalProperties": false,
         "description": "``tui_gateway/server.py::_project_info_for_cwd``.",
@@ -35941,6 +36118,111 @@
           "cwd"
         ],
         "title": "ProjectsForCwdResult",
+        "type": "object"
+      },
+      "ProjectsMergeParams": {
+        "additionalProperties": false,
+        "description": "``source`` folds into ``target`` (ids or slugs). ``keep`` answers each conflicting field\n(``description`` / ``icon`` / ``color`` / ``board_slug``) with ``source`` or ``target``.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "keep": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "enum": [
+                    "source",
+                    "target"
+                  ],
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Keep"
+          }
+        },
+        "required": [
+          "source",
+          "target"
+        ],
+        "title": "ProjectsMergeParams",
+        "type": "object"
+      },
+      "ProjectsMergePreviewResult": {
+        "additionalProperties": false,
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/ProjectMergePlan"
+          },
+          "memberships": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectMergeMembership"
+            },
+            "title": "Memberships",
+            "type": "array"
+          }
+        },
+        "required": [
+          "plan",
+          "memberships"
+        ],
+        "title": "ProjectsMergePreviewResult",
+        "type": "object"
+      },
+      "ProjectsMergeResult": {
+        "additionalProperties": false,
+        "properties": {
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectInfo"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "active_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Active Id"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ProjectMergePlan"
+          }
+        },
+        "required": [
+          "projects",
+          "plan"
+        ],
+        "title": "ProjectsMergeResult",
         "type": "object"
       },
       "ProjectsPayload": {

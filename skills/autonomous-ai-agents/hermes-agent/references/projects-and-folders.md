@@ -26,6 +26,8 @@ profile's projects.
 | `use [<project>]` | Set the active project; with no argument, clear it. |
 | `archive <project>` / `restore <project>` | Hide / unhide a project (reversible; nothing on disk moves). |
 | `bind-board <project> [<board>]` | Record a kanban board on the project; omit the board to unbind (see Kanban below). |
+| `merge <source> <target>` | Preview only by default: folders gained, folders both own (kept once), inherited fields, conflicting fields, every chat that moves or stays. `--apply` merges; each conflicting `description`/`icon`/`color`/`board_slug` first needs `--keep FIELD=source\|target` (exit 2 otherwise, nothing written). The source is archived, never deleted. |
+| `unmerge <source>` | Undo a merge: removes the folders the merge added to the target, puts the target's four merge fields back to their pre-merge values, restores the source. |
 
 `<project>` is an id (`p_1a2b3c4d`, exact) or a slug (any case). The CLI does **not**
 accept the display name; get the slug from `hermes project list`.

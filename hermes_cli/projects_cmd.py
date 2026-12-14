@@ -54,6 +54,16 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
     project_sub("bind-board", "Bind a kanban board to a project").add_argument(
         "board", nargs="?", default="", help="Board slug (omit to unbind)"
     )
+    p_merge = sub.add_parser(
+        "merge", help="Preview (default) or apply folding one project into another",
+        description="Without --apply this only prints what would change. Applying archives the "
+                    "source (never deletes it); `hermes project unmerge <source>` undoes it.")
+    p_merge.add_argument("source", help="Project to fold in (id or slug)")
+    p_merge.add_argument("target", help="Project that keeps going (id or slug)")
+    p_merge.add_argument("--keep", action="append", default=[], metavar="FIELD=source|target",
+                         help="Resolve a conflicting field (description, icon, color, board_slug)")
+    p_merge.add_argument("--apply", action="store_true", help="Apply the merge instead of previewing it")
+    project_sub("unmerge", "Undo a merge: restore the source and the target's own folders and fields")
     parser.set_defaults(_project_parser=parser)
     return parser
 
@@ -225,6 +235,75 @@ def _cmd_bind_board(args, conn, proj) -> str:
     return f"Bound {proj.slug} -> board {args.board}"
 
 
+def _parse_keep(pairs: list[str]) -> dict[str, str]:
+    keep = {}
+    for pair in pairs:
+        name, sep, choice = pair.partition("=")
+        if not sep or name not in pdb.MERGE_FIELDS or choice not in pdb.MERGE_KEEP_CHOICES:
+            raise ValueError(f"--keep expects FIELD=source|target with FIELD one of {', '.join(pdb.MERGE_FIELDS)}: {pair!r}")
+        keep[name] = choice
+    return keep
+
+
+def _merge_memberships(conn, source: str, target: str) -> list[dict] | None:
+    """The chat-level dry run, or None when this profile has no chat store yet."""
+    from persistence_assembly import open_persistence_reader, profile_scope
+    from tui_gateway import git_probe
+    from tui_gateway.methods_projects import merge_preview
+
+    scope = profile_scope()
+    if not (scope.profile_dir / "state.db").is_file():
+        return None
+    with open_persistence_reader(scope.profile_dir) as store:
+        return merge_preview(pdb, conn, store, source, target, git_probe.resolve)["memberships"]
+
+
+def _print_merge_plan(plan, memberships: list[dict] | None, names: dict[str, str]) -> None:
+    print(f"Merge {plan.source.slug} -> {plan.target.slug}")
+    for f in plan.added_folders:
+        print(f"  folder added:   {f.path}{f' ({f.label})' if f.label else ''}")
+    for path in plan.shared_folders:
+        print(f"  folder shared:  {path} (kept once)")
+    for name, value in plan.inherited:
+        print(f"  inherits:       {name} = {value}")
+    for c in plan.conflicts:
+        print(f"  needs a choice: {c.field}\n      target: {c.target_value}\n      source: {c.source_value}")
+    if memberships is None:
+        print("  chats:          none yet (no chat history in this profile)")
+        return
+    print(f"  chats:          {len(memberships)}")
+    for row in memberships:
+        before, after = names.get(row["before"], row["before"]), names.get(row["after"], row["after"])
+        verb = "stays" if before == after else "moves"
+        where = after if before == after else f"{before} -> {after}"
+        print(f"      {verb}  {row['title'] or row['id']}  [{where}]")
+
+
+@_db_command
+def _cmd_merge(args, conn) -> int:
+    keep = _parse_keep(args.keep)
+    names = {p.id: p.slug for p in pdb.list_projects(conn, include_archived=True)}
+    names["__no_project__"] = "Home"
+    if not args.apply:
+        plan = pdb.plan_merge(conn, args.source, args.target)
+        _print_merge_plan(plan, _merge_memberships(conn, args.source, args.target), names)
+        missing = [c.field for c in plan.conflicts if c.field not in keep]
+        hint = "".join(f" --keep {name}=source|target" for name in missing)
+        print(f"\nPreview only, nothing changed. Apply: hermes project merge {plan.source.slug} "
+              f"{plan.target.slug}{hint} --apply")
+        return 0
+    plan = pdb.merge_projects(conn, args.source, args.target, keep=keep)
+    print(f"Merged {plan.source.slug} into {plan.target.slug}; {plan.source.slug} is archived, not deleted.")
+    print(f"Undo: hermes project unmerge {plan.source.slug}")
+    return 0
+
+
+@_db_command
+def _cmd_unmerge(args, conn) -> str:
+    restored = pdb.unmerge_project(conn, args.project)
+    return f"Restored {restored.slug}; its merge target has its own folders and fields back."
+
+
 _HANDLERS = {
     "create": _cmd_create,
     "list": _cmd_list,
@@ -238,4 +317,6 @@ _HANDLERS = {
     "archive": _flag_command("archive_project", "Archived"),
     "restore": _flag_command("restore_project", "Restored"),
     "bind-board": _cmd_bind_board,
+    "merge": _cmd_merge,
+    "unmerge": _cmd_unmerge,
 }

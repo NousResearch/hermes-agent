@@ -117,7 +117,35 @@ def _(rid, params, pdb, conn) -> dict:
 @_projects_method("projects.delete")
 def _(rid, params, pdb, conn) -> dict:
     pdb.delete_project(conn, _require_project(pdb, conn, params).id)
-    return _ok(rid, _projects_payload(conn))
+    return _ok(rid, _projects_payload(conn))  # ty: ignore[unresolved-reference]
+
+
+@_projects_method("projects.merge_preview")
+def _(rid, params, pdb, conn) -> dict:
+    from persistence_assembly import open_long_read
+    source, target = str(params.get("source") or ""), str(params.get("target") or "")
+    # _profile_db / _ok / git_probe are server.py globals this body is rebound onto.
+    with _profile_db(params) as db:  # ty: ignore[unresolved-reference]
+        if db is None:  # no chat store yet: nothing to move, the plan alone is the preview
+            result = {"plan": pdb.plan_merge(conn, source, target).to_dict(), "memberships": []}
+        else:
+            with open_long_read(db) as reader:
+                resolve = git_probe.resolve  # ty: ignore[unresolved-reference]
+                result = merge_preview(pdb, conn, reader, source, target, resolve)
+    return _ok(rid, result)  # ty: ignore[unresolved-reference]
+
+
+@_projects_method("projects.merge")
+def _(rid, params, pdb, conn) -> dict:
+    plan = pdb.merge_projects(
+        conn, str(params.get("source") or ""), str(params.get("target") or ""), keep=params.get("keep") or {})
+    return _ok(rid, {**_projects_payload(conn), "plan": plan.to_dict()})  # ty: ignore[unresolved-reference]
+
+
+@_projects_method("projects.unmerge")
+def _(rid, params, pdb, conn) -> dict:
+    pdb.unmerge_project(conn, str(params.get("id") or ""))
+    return _ok(rid, _projects_payload(conn))  # ty: ignore[unresolved-reference]
 
 
 @_projects_method("projects.set_active")
@@ -389,6 +417,42 @@ def _project_tree_row(entry) -> dict:
         "project_id": s.project_id}
 
 
+def _tree_session_rows(
+    persistence, session_limit: int | None, *, include_pinned: bool = False, include_preview: bool = True,
+) -> list[dict]:
+    """The session rows the project tree groups (compact: selecting the system-prompt blob only to
+    drop it costs tens of MB of reads)."""
+    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+    rows = persistence.sessions.list_sessions(
+        SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
+                     exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
+                     include_pinned=include_pinned),
+        SessionWindow(limit=session_limit, offset=0), compact_rows=True, include_preview=include_preview)
+    return [_project_tree_row(r) for r in rows]
+
+
+def _tree_projects(pdb, conn) -> list[dict]:
+    """Live projects for ``build_tree``, each with ``merged_ids``: the projects merged into it,
+    whose filed chats it now shows."""
+    merged: dict[str, list[str]] = {}
+    for source_id, target_id in pdb.merge_aliases(conn).items():
+        merged.setdefault(target_id, []).append(source_id)
+    return [{**p.to_dict(), "merged_ids": merged.get(p.id, [])} for p in pdb.list_projects(conn)]
+
+
+def merge_preview(pdb, conn, persistence, source: str, target: str, resolve=None) -> dict:
+    """Dry run of folding ``source`` into ``target``: the field/folder plan plus every chat whose
+    project changes or that sits in either project, from the sidebar's own grouping. Writes nothing."""
+    from tui_gateway import project_tree
+    plan = pdb.plan_merge(conn, source, target).to_dict()
+    before = _tree_projects(pdb, conn)
+    sessions = _tree_session_rows(persistence, None, include_pinned=True, include_preview=False)
+    memberships = project_tree.membership_changes(
+        before, project_tree.projects_after_merge(before, plan), sessions, resolve,
+        watch=(plan["source"]["id"], plan["target"]["id"]))
+    return {"plan": plan, "memberships": memberships}
+
+
 def _project_tree_inputs(
     persistence, session_limit: int | None, *, include_discovered: bool, include_pinned: bool = False,
     include_preview: bool = True,
@@ -396,14 +460,8 @@ def _project_tree_inputs(
     """Gather (sessions, projects, discovered_repos, active_id) for build_tree.
     ``include_discovered`` is the zero-session-repo overview tier; drill-in skips it (and
     the distinct-cwd scan + git probes) on that per-turn path."""
-    # compact_rows: selecting the system-prompt blob only to drop it costs tens of MB of reads.
-    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-    rows = persistence.sessions.list_sessions(
-        SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
-                     exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
-                     include_pinned=include_pinned),
-        SessionWindow(limit=session_limit, offset=0), compact_rows=True, include_preview=include_preview)
-    sessions = [_project_tree_row(r) for r in rows]
+    sessions = _tree_session_rows(
+        persistence, session_limit, include_pinned=include_pinned, include_preview=include_preview)
     # Parallel-warm the git cache so build_tree's resolver doesn't cold-probe each cwd in turn.
     git_probe.warm_roots(s["cwd"] for s in sessions if s.get("cwd"))
     from hermes_cli import projects_db as pdb
@@ -413,7 +471,7 @@ def _project_tree_inputs(
         if include_discovered:
             pdb.reconcile_discovered_repos_policy(
                 conn, policy_key, preserve_unversioned=_repo_discovery_policy_is_default(policy))
-        projects = [p.to_dict() for p in pdb.list_projects(conn)]
+        projects = _tree_projects(pdb, conn)
         active_id = pdb.get_active_id(conn)
         # backfill stays off the hot tree path — grouping uses the live resolver.
         discovered = []

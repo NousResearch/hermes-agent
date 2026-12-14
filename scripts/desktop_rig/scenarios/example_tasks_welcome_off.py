@@ -12,22 +12,29 @@ import time
 
 EXAMPLES = '[data-slot="example-tasks"] [data-example]'
 SWITCH = """(() => {
-  const label = [...document.querySelectorAll('[id^="setting-field-"]')]
-    .find(row => row.innerText.includes('Welcome screen'));
-  return label ? (label.querySelector('[role="switch"]') ?? label.closest('div')?.querySelector('[role="switch"]')) : null;
+  let node = [...document.querySelectorAll('body *')]
+    .find(e => e.children.length === 0 && e.textContent.trim() === 'Welcome screen');
+  while (node && !node.querySelector('[role="switch"], input[type="checkbox"]')) node = node.parentElement;
+  return node ? node.querySelector('[role="switch"], input[type="checkbox"]') : null;
 })()"""
+CHECKED = f"(s => s.getAttribute('aria-checked') === 'true' || s.checked === true)({SWITCH})"
 
 
 def _welcome(leg, on: bool) -> str:
     """Flip the Welcome screen row in Settings; returns how it was flipped."""
-    leg.goto("/settings#appearance")
+    leg.goto("/settings")
+    time.sleep(1.5)
     try:
+        # The Appearance card is a button holding its title and a description line.
+        leg.eval("""[...document.querySelectorAll('body *')]
+            .find(e => e.children.length === 0 && e.textContent.trim() === 'Appearance').closest('button').click()""")
         leg.wait_for(f"!!{SWITCH}", 20, "the Welcome screen row")
     except Exception:
         leg.eval(f"""(async () => {{ const s = await import('/src/store/intro-splash.ts');
             s.setIntroSplash({str(on).lower()}); return true }})()""")
         return "store"
-    if leg.eval(f"{SWITCH}.getAttribute('aria-checked') === 'true'") != on:
+    leg.eval(f"{SWITCH}.scrollIntoView({{block: 'center'}})")
+    if leg.eval(CHECKED) != on:
         leg.eval(f"{SWITCH}.click()")
     time.sleep(0.8)
     leg.shot("welcome-" + ("on" if on else "off"))

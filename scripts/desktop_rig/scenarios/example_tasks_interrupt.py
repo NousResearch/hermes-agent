@@ -17,6 +17,7 @@ VISIBLE_EDITOR = f"[...document.querySelectorAll('{EDITOR}')].find(e => e.getBou
 EXAMPLES = '[data-slot="example-tasks"] [data-example]'
 STOP = "[...document.querySelectorAll('button[aria-label=\"Stop\"]')].find(b => b.getBoundingClientRect().width > 0)"
 FINISHED = "(async () => (await import('/src/store/guidance-ledger.ts')).$finishedTaskChats.get())()"
+THREAD = "(document.querySelector('[data-slot=\"composer-bounds\"]')?.innerText ?? '')"
 
 
 def _send(leg, text: str) -> None:
@@ -35,14 +36,16 @@ def _finish_chat(leg, token: str) -> None:
     leg.goto("/")
     time.sleep(1.5)
     _send(leg, f"Say hi {token}")
-    leg.wait_for(f"!{STOP} && document.body.innerText.includes('{token}') && "
-                 "[...document.querySelectorAll('[data-message-id]')].some(m => m.innerText.trim() === 'done')",
+    leg.wait_for(f"!{STOP} && {THREAD}.includes('{token}') && {THREAD}.split('\\n').some(l => l.trim() === 'done')",
                  60, "a finished answer")
     time.sleep(1.5)
 
 
 def run(leg):
     token = f"r{int(time.time())}"
+    # A repeat shoot on the same rig starts from no finished chat.
+    leg.eval("""(async () => { const g = await import('/src/store/guidance-ledger.ts');
+        const { finishedTaskChats, ...rest } = g.$guidanceLedger.get(); g.$guidanceLedger.set(rest); return true })()""")
     leg.goto("/")
     time.sleep(1.5)
     before = _examples(leg)

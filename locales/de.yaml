@@ -959,7 +959,7 @@ gateway:
     nothing_yet: "Noch nichts zu überprüfen — senden Sie zuerst eine Nachricht."
     start_failed: "/review konnte nicht gestartet werden: {error}"
     so_anchor_primary: "Vorschlag des Hauptagenten"
-    so_anchor_ran: "{test} (ausgeführt)"
+    so_anchor_ran: "{test} ({result} in einem Befehl dieser Sitzung)"
     so_anchor_not_run: "{test} (nicht ausgeführt)"
     so_bad_quoting: "Argumente konnten nicht gelesen werden ({error}). Verwendung: {usage}"
     so_need_route: "Gib die zweite Route ausdrücklich als provider:model an. Verwendung: {usage}"
@@ -1005,6 +1005,9 @@ gateway:
     so_unlinked: "Nicht verknüpfte Zitate (nicht im Paket, ignoriert): {anchors}"
     so_reask: "Eine andere Route zur selben Revision fragen: /review second <provider>:<model> --packet {packet_id} --yes"
     so_data_use: "Dieses Gespräch enthält Connector-Daten mit Nutzungsbeschränkungen; eine Zweitmeinung würde sie an einen anderen Anbieter senden, daher wird sie hier nicht angeboten."
+    so_same_model: "Dasselbe Modell wie die Route, die den Vorschlag geschrieben hat ({route}): Das ist keine unabhängige Meinung."
+    so_remote_backend: "Das Terminal dieser Sitzung läuft auf dem Backend {backend}; der Diff kann nur aus einem lokalen Checkout eingefroren werden. Nutze ein lokales Terminal-Backend oder frage erneut mit --packet <id>."
+    so_agent_route: "Die Route {route} startet einen Agenten mit eigenem Zugriff auf den Arbeitsbereich und lässt sich daher nicht auf das eingefrorene Paket beschränken; nenne stattdessen eine reine Completion-Route."
   subgoal:
     no_goal: "Kein aktives Ziel. Setzen Sie eines mit /goal <text>."
     usage_remove: "Verwendung: /goal remove <n>"

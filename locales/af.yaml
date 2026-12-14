@@ -959,7 +959,7 @@ gateway:
     nothing_yet: "Nog niks om na te sien nie — stuur eers 'n boodskap."
     start_failed: "/review kon nie begin nie: {error}"
     so_anchor_primary: "hoofvoorstel"
-    so_anchor_ran: "{test} (uitgevoer)"
+    so_anchor_ran: "{test} ({result} in 'n opdrag wat hierdie sessie uitgevoer het)"
     so_anchor_not_run: "{test} (nie uitgevoer nie)"
     so_bad_quoting: "Kon nie die argumente lees nie ({error}). Gebruik: {usage}"
     so_need_route: "Noem die tweede roete uitdruklik as provider:model. Gebruik: {usage}"
@@ -1005,6 +1005,9 @@ gateway:
     so_unlinked: "Onverbonde aanhalings (nie in die pakkie nie, geïgnoreer): {anchors}"
     so_reask: "Vra 'n ander roete oor dieselfde hersiening: /review second <provider>:<model> --packet {packet_id} --yes"
     so_data_use: "Hierdie gesprek bevat konnektordata met gebruiksbeperkings; 'n tweede mening sou dit na 'n ander verskaffer stuur, dus word dit nie hier aangebied nie."
+    so_same_model: "Dieselfde model as die roete wat die voorstel geskryf het ({route}): dit is nie 'n onafhanklike mening nie."
+    so_remote_backend: "Hierdie sessie se terminaal loop op die {backend}-agterkant; die diff kan net uit 'n plaaslike kopie gevries word. Gebruik 'n plaaslike terminaal-agterkant, of vra weer met --packet <id>."
+    so_agent_route: "Roete {route} laat 'n agent met sy eie werkruimte-toegang loop, dus kan dit nie tot die gevriesde pakkie beperk word nie; noem eerder 'n gewone voltooiingsroete."
   subgoal:
     no_goal: "Geen aktiewe doelwit nie. Stel een met /goal <text>."
     usage_remove: "Gebruik: /goal remove <n>"

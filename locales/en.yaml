@@ -994,7 +994,7 @@ gateway:
     nothing_yet: "Nothing to review yet — send a message first."
     start_failed: "/review failed to start: {error}"
     so_anchor_primary: "primary proposal"
-    so_anchor_ran: "{test} (ran)"
+    so_anchor_ran: "{test} ({result} in a command this session ran)"
     so_anchor_not_run: "{test} (not run)"
     so_bad_quoting: "Could not read the arguments ({error}). Usage: {usage}"
     so_need_route: "Name the second route explicitly as provider:model. Usage: {usage}"
@@ -1040,6 +1040,9 @@ gateway:
     so_unlinked: "Unlinked citations (not in the packet, ignored): {anchors}"
     so_reask: "Re-ask another route on the same revision: /review second <provider>:<model> --packet {packet_id} --yes"
     so_data_use: "This conversation holds connector data with use restrictions; a second opinion would send it to another provider, so it is not offered here."
+    so_same_model: "Same model as the route that wrote the proposal ({route}): this is not an independent opinion."
+    so_remote_backend: "This session's terminal runs on the {backend} backend; the diff can only be frozen from a local checkout. Use a local terminal backend, or re-ask with --packet <id>."
+    so_agent_route: "Route {route} runs an agent with its own workspace access, so it cannot be held to the frozen packet; name a plain completion route instead."
 
   subgoal:
     no_goal: "No active goal. Set one with /goal <text>."

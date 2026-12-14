@@ -959,7 +959,7 @@ gateway:
     nothing_yet: "Henüz incelenecek bir şey yok — önce bir mesaj gönderin."
     start_failed: "/review başlatılamadı: {error}"
     so_anchor_primary: "ana öneri"
-    so_anchor_ran: "{test} (çalıştırıldı)"
+    so_anchor_ran: "{test} (bu oturumun çalıştırdığı bir komutta {result})"
     so_anchor_not_run: "{test} (çalıştırılmadı)"
     so_bad_quoting: "Argümanlar okunamadı ({error}). Kullanım: {usage}"
     so_need_route: "İkinci rotayı açıkça provider:model biçiminde belirtin. Kullanım: {usage}"
@@ -1005,6 +1005,9 @@ gateway:
     so_unlinked: "Bağlantısız alıntılar (pakette yok, yok sayıldı): {anchors}"
     so_reask: "Aynı revizyon için başka bir rotaya sorun: /review second <provider>:<model> --packet {packet_id} --yes"
     so_data_use: "Bu konuşma kullanım kısıtlamalı bağlayıcı verileri içeriyor; ikinci görüş bunları başka bir sağlayıcıya gönderirdi, bu yüzden burada sunulmuyor."
+    so_same_model: "Öneriyi yazan rotayla aynı model ({route}): bu bağımsız bir görüş değil."
+    so_remote_backend: "Bu oturumun terminali {backend} arka ucunda çalışıyor; diff yalnızca yerel bir çalışma kopyasından dondurulabilir. Yerel bir terminal arka ucu kullanın veya --packet <id> ile yeniden sorun."
+    so_agent_route: "{route} rotası kendi çalışma alanı erişimi olan bir ajan çalıştırır, bu yüzden dondurulmuş pakete bağlı tutulamaz; bunun yerine düz bir tamamlama rotası belirtin."
   subgoal:
     no_goal: "Aktif hedef yok. /goal <text> ile bir hedef belirleyin."
     usage_remove: "Kullanım: /goal remove <n>"

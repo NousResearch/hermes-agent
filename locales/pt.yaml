@@ -959,7 +959,7 @@ gateway:
     nothing_yet: "Nada para revisar ainda — envie uma mensagem primeiro."
     start_failed: "Falha ao iniciar /review: {error}"
     so_anchor_primary: "proposta principal"
-    so_anchor_ran: "{test} (executado)"
+    so_anchor_ran: "{test} ({result} em um comando que esta sessão executou)"
     so_anchor_not_run: "{test} (não executado)"
     so_bad_quoting: "Não foi possível ler os argumentos ({error}). Uso: {usage}"
     so_need_route: "Indique a segunda rota explicitamente como provider:model. Uso: {usage}"
@@ -1005,6 +1005,9 @@ gateway:
     so_unlinked: "Citações sem vínculo (fora do pacote, ignoradas): {anchors}"
     so_reask: "Pergunte a outra rota sobre a mesma revisão: /review second <provider>:<model> --packet {packet_id} --yes"
     so_data_use: "Esta conversa contém dados de conectores com restrições de uso; uma segunda opinião os enviaria a outro provedor, por isso não é oferecida aqui."
+    so_same_model: "Mesmo modelo da rota que escreveu a proposta ({route}): não é uma opinião independente."
+    so_remote_backend: "O terminal desta sessão roda no backend {backend}; o diff só pode ser congelado a partir de uma cópia local. Use um backend de terminal local ou pergunte de novo com --packet <id>."
+    so_agent_route: "A rota {route} executa um agente com acesso próprio ao espaço de trabalho, então não pode ficar restrita ao pacote congelado; indique uma rota de completion simples."
   subgoal:
     no_goal: "Nenhum objetivo ativo. Defina um com /goal <texto>."
     usage_remove: "Uso: /goal remove <n>"

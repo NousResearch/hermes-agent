@@ -73,9 +73,23 @@ def route(tmp_path, monkeypatch):
 
 
 PARENT = SimpleNamespace(provider="mainprov", model="main-model", ephemeral_system_prompt="")
+
+
+def _call(call_id: str, name: str, args: dict) -> dict:
+    return {"role": "assistant", "content": "", "tool_calls": [
+        {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}
+
+
 MESSAGES = [
     {"role": "user", "content": "fix slugify"},
-    {"role": "tool", "tool_call_id": "c1", "content": "FAILED test_slug.py::test_collapse - assert 'a--b' == 'a-b'"},
+    _call("c1", "terminal", {"command": "pytest test_slug.py"}),
+    {"role": "tool", "tool_call_id": "c1", "content": json.dumps(
+        {"output": "FAILED test_slug.py::test_collapse - assert 'a--b' == 'a-b'\n1 failed", "exit_code": 1})},
+    # Reading or searching the tests mentions their names but runs nothing, and must not displace the real result.
+    _call("c2", "read_file", {"path": "test_slug.py"}),
+    {"role": "tool", "tool_call_id": "c2", "content": "def test_collapse(): pass\ndef test_trailing(): pass  # PASSED"},
+    _call("c3", "search_files", {"pattern": "test_trailing"}),
+    {"role": "tool", "tool_call_id": "c3", "content": "test_slug.py:2: def test_trailing(): ... PASSED"},
     {"role": "assistant", "content": "Changed the regex to [^a-z0-9]+; test_collapse passes."},
 ]
 ARG = "second reviewprov:review-model --test test_collapse --test test_trailing --constraint 'keep the signature'"
@@ -96,13 +110,16 @@ def test_nothing_is_sent_without_consent_and_the_report_links_evidence(route):
     assert len(route.seen) == 1
     request = route.seen[0]
     assert request["model"] == "review-model" and "tools" not in request  # the named route, no tools at all
+    assert request["max_tokens"] == 3000  # the output ceiling the cost estimate assumed reaches the route
     packet_text = request["messages"][-1]["content"]
     assert hashlib.sha256(packet_text.encode()).hexdigest().startswith(packet_id)
-    assert "[T2] test test_trailing: NOT RUN" in packet_text
+    assert "[T1] test test_collapse: FAILED in a command" in packet_text  # the run, not the later read
+    assert "[T2] test test_trailing: NOT RUN" in packet_text  # a read and a search hit are not runs
     assert "D10 `+    return re.sub(r'[^a-z0-9]+', '-', s)`" in report  # each claim shows the line it cites
     assert "test_trailing" in report.split("Not run in this session")[1]
     assert "D404" in report.split("Unlinked citations")[1]
     assert "primary stays mainprov:main-model" in report
+    assert "Same model" not in report
     assert (PARENT.provider, PARENT.model) == ("mainprov", "main-model")
 
 
@@ -111,12 +128,32 @@ def test_a_frozen_packet_is_resent_byte_for_byte_after_the_tree_moves(route):
     (route.repo / "slug.py").write_text("def slugify(s):\n    return s\n", encoding="utf-8")
     _review(f"second reviewprov:review-model --packet {packet_id} --yes")
     _review(f"second reviewprov:other-model --packet {packet_id} --yes")
-    first, second = (r["messages"][-1]["content"] for r in route.seen)
-    assert first == second and "[^a-z0-9]+" in first
-    assert [r["model"] for r in route.seen] == ["review-model", "other-model"]
-
     stored = Path(os.environ["HERMES_HOME"]) / "cache" / "second_opinion" / f"{packet_id}.json"
+    written = stored.stat().st_mtime_ns
+    same = _review(f"second reviewprov:main-model --packet {packet_id} --yes")
+    first, second, third = (r["messages"][-1]["content"] for r in route.seen)
+    assert first == second == third and "[^a-z0-9]+" in first
+    assert [r["model"] for r in route.seen] == ["review-model", "other-model", "main-model"]
+    assert "Same model as the route that wrote the proposal (mainprov:main-model)" in same
+    assert stored.stat().st_mtime_ns == written, "a loaded packet is never written back"
+
     stored.write_text(stored.read_text().replace("[^a-z0-9]+", "[^a-z]+"), encoding="utf-8")
     with pytest.raises(ValueError, match=packet_id):
         _review(f"second reviewprov:review-model --packet {packet_id} --yes")
-    assert len(route.seen) == 2
+    assert len(route.seen) == 3
+
+
+def test_routes_and_workspaces_that_cannot_honour_the_packet_are_refused_before_any_call(route, monkeypatch):
+    # An agent CLI provider (ACP over stdio) installed the way a user installs one: a profile plugin.
+    plugin = Path(os.environ["HERMES_HOME"]) / "plugins" / "model-providers" / "probeacp"
+    plugin.mkdir(parents=True)
+    (plugin / "__init__.py").write_text(
+        "from providers import register_provider\nfrom providers.base import ProviderProfile\n"
+        "register_provider(ProviderProfile(name='probeacp', auth_type='external_process', process_command='probeacp'))\n",
+        encoding="utf-8")
+    with pytest.raises(ValueError, match="workspace access"):
+        _review("second probeacp:any-model --yes")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    with pytest.raises(ValueError, match="docker"):
+        _review(ARG + " --yes")
+    assert route.seen == []

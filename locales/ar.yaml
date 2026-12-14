@@ -959,7 +959,7 @@ gateway:
     nothing_yet: "لا شيء لمراجعته بعد — أرسل رسالة أولًا."
     start_failed: "فشل بدء /review: {error}"
     so_anchor_primary: "اقتراح الوكيل الرئيسي"
-    so_anchor_ran: "{test} (تم تشغيله)"
+    so_anchor_ran: "{test} ({result} في أمر شغّلته هذه الجلسة)"
     so_anchor_not_run: "{test} (لم يُشغَّل)"
     so_bad_quoting: "تعذّرت قراءة الوسائط ({error}). الاستخدام: {usage}"
     so_need_route: "سمِّ المسار الثاني صراحةً بصيغة provider:model. الاستخدام: {usage}"
@@ -1005,6 +1005,9 @@ gateway:
     so_unlinked: "استشهادات غير مرتبطة (ليست في الحزمة، تم تجاهلها): {anchors}"
     so_reask: "اسأل مسارًا آخر عن المراجعة نفسها: /review second <provider>:<model> --packet {packet_id} --yes"
     so_data_use: "تحتوي هذه المحادثة على بيانات موصلات ذات قيود استخدام؛ وسيُرسلها الرأي الثاني إلى مزوّد آخر، لذلك لا يُتاح هنا."
+    so_same_model: "النموذج نفسه الذي كتب الاقتراح ({route}): هذا ليس رأيًا مستقلًا."
+    so_remote_backend: "تعمل طرفية هذه الجلسة على الواجهة الخلفية {backend}؛ لا يمكن تجميد الفرق إلا من نسخة محلية. استخدم واجهة طرفية محلية، أو أعد الطلب باستخدام --packet <id>."
+    so_agent_route: "المسار {route} يشغّل وكيلًا له وصول خاص إلى مساحة العمل، لذا لا يمكن حصره في الحزمة المجمّدة؛ حدّد مسار إكمال عاديًا بدلًا منه."
   subgoal:
     no_goal: "لا يوجد هدف نشط. اضبط واحدًا بـ /goal <text>."
     usage_remove: "الاستخدام: /goal remove <n>"

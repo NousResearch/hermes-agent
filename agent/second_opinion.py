@@ -1,18 +1,22 @@
 """``/review second <provider:model>`` — a reproducible, read-only second opinion on one explicit route.
 
 The packet is frozen before any model sees it: the repository HEAD, the selected diff, the named
-tests with whatever output this session already captured for them, the user's constraints and the
-primary agent's latest answer. Every line carries an anchor (``D12``, ``T1``, ``C1``, ``P``) and the
+tests with the result a command run in this session reported for them, the user's constraints, the
+primary agent's latest answer and the route that wrote it. Every line carries an anchor (``D12``, ``T1``, ``C1``, ``P``) and the
 packet id is the SHA-256 of its text, so a second route can be asked about the exact same
 revision later (``--packet <id>``) even after the working tree moved.
 
 The second route gets ONE tool-less completion — it cannot read, write or run anything — on the
-route the user named, called directly (no auxiliary fallback chain, so a failing route never
-silently spends on another provider). Nothing is sent without ``--yes``; ``--max-cost`` skips the
+route the user named: one physical attempt through the shared auxiliary request shaping, hooks and
+usage accounting, with no retry and no fallback provider. Agent-backed routes (``external_process``
+providers, which run an agent with its own workspace access) are refused, as are sessions whose
+terminal runs on a remote backend (the diff is read with local git). Nothing is sent without ``--yes``; ``--max-cost`` skips the
 call when the estimate is above the cap or unknown. The primary agent, its model and its prompt
 cache are untouched. The reply is parsed into agreements, disagreements and the cheapest check
 that would discriminate between the two fixes; each claim is shown with the packet lines it cites,
-and which tests never ran is computed from the packet, not taken from the model.
+and which tests never ran is computed from the packet, not taken from the model. A test counts as
+run only when a command-running tool's output reports a result for it; file reads and searches that
+merely mention the name do not.
 """
 
 from __future__ import annotations
@@ -34,6 +38,11 @@ _TEST_EXCERPT_LINES = 40
 _MAX_OUTPUT_TOKENS = 3_000
 _SAFE_RANGE = re.compile(r"^[A-Za-z0-9_./~^@{}:+-]+$")
 _ANCHOR = re.compile(r"^(P|D\d+|T\d+|C\d+)$")
+# Tools whose output is a command's own output (a test run), not a file read or a search.
+_COMMAND_TOOLS = frozenset({"terminal", "execute_code"})
+# A result a test runner printed for one test: pytest/jest/go (`PASSED`, `--- FAIL:`) and unittest (`... ok`).
+_TEST_RESULT = re.compile(r"\b(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS|PASS|FAIL)\b|\.\.\. (ok|FAIL|ERROR|skipped)\b")
+_TASK = "second_opinion"
 
 USAGE = (
     "/review second <provider>:<model> [--diff <range>] [--test <id>]... "
@@ -81,6 +90,7 @@ class TestEvidence:
     test_id: str
     ran: bool
     excerpt: str = ""
+    result: str = ""
 
 
 @dataclass(frozen=True)
@@ -93,15 +103,18 @@ class FrozenPacket:
     constraints: tuple[str, ...]
     primary: str
     focus: str = ""
+    author_route: str = ""
     packet_id: str = field(default="", compare=False)
 
     def render(self) -> str:
         """The exact text the second route reads; its hash is the packet id."""
-        lines = [f"REPO {self.repo}", f"HEAD {self.head}", f"DIFF {self.diff_range or 'working tree vs HEAD'}", ""]
+        lines = [f"REPO {self.repo}", f"HEAD {self.head}", f"DIFF {self.diff_range or 'working tree vs HEAD'}",
+                 f"PROPOSAL WRITTEN BY {self.author_route or 'unknown'}", ""]
         lines += ["[P] Primary agent's proposal:", self.primary, ""]
         lines += [f"[C{i}] {text}" for i, text in enumerate(self.constraints, 1)]
         for i, test in enumerate(self.tests, 1):
-            state = "output captured in session" if test.ran else "NOT RUN in this session (no output captured)"
+            state = (f"{test.result} in a command this session ran" if test.ran
+                     else "NOT RUN in this session (no runner output for it)")
             lines.append(f"[T{i}] test {test.test_id}: {state}")
             if test.excerpt:
                 lines.append(test.excerpt)
@@ -115,7 +128,8 @@ class FrozenPacket:
         """Anchor -> the packet text it points at (what a citation is shown with)."""
         out = {"P": _t("anchor_primary")}
         out.update({f"C{i}": text for i, text in enumerate(self.constraints, 1)})
-        out.update({f"T{i}": _t("anchor_ran" if t.ran else "anchor_not_run", test=t.test_id) for i, t in enumerate(self.tests, 1)})
+        out.update({f"T{i}": _t("anchor_ran", test=t.test_id, result=t.result) if t.ran else _t("anchor_not_run", test=t.test_id)
+                    for i, t in enumerate(self.tests, 1)})
         out.update({f"D{i}": text for i, text in enumerate(self.diff_lines, 1)})
         return out
 
@@ -209,16 +223,44 @@ def _primary_answer(messages: list[dict[str, Any]]) -> str:
     raise _refuse("no_primary")
 
 
+def _tool_names(messages: list[dict[str, Any]]) -> dict[str, str]:
+    """tool_call_id -> the tool the assistant called."""
+    names: dict[str, str] = {}
+    for message in messages or []:
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                if isinstance(call, dict) and call.get("id"):
+                    names[str(call["id"])] = str((call.get("function") or {}).get("name") or "")
+    return names
+
+
+def _command_output(message: dict[str, Any]) -> str:
+    """A command tool's printed output (the ``output`` field of its JSON result, else the raw text)."""
+    text = _text_of(message)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text
+    return str(data.get("output") or "") if isinstance(data, dict) else text
+
+
 def _test_evidence(test_id: str, messages: list[dict[str, Any]]) -> TestEvidence:
-    """The newest tool output that mentions ``test_id``; ``ran=False`` when none does."""
+    """The newest result a command-running tool reported for ``test_id``; ``ran=False`` when none did.
+
+    Only output of a command the session ran counts, and only a line naming the test WITH a runner
+    result on it: a ``read_file`` of the test, a search hit or an ``echo`` of its name is not a run."""
+    names = _tool_names(messages)
     for message in reversed(messages or []):
         if not isinstance(message, dict) or message.get("role") != "tool":
             continue
-        lines = _text_of(message).splitlines()
-        hit = next((i for i, line in enumerate(lines) if test_id in line), None)
-        if hit is not None:
-            start = max(0, hit - 5)
-            return TestEvidence(test_id, True, "\n".join(lines[start:start + _TEST_EXCERPT_LINES]))
+        if (message.get("name") or names.get(str(message.get("tool_call_id") or ""))) not in _COMMAND_TOOLS:
+            continue
+        lines = _command_output(message).splitlines()
+        for i, line in enumerate(lines):
+            if test_id in line and (match := _TEST_RESULT.search(line)):
+                start = max(0, i - 5)
+                result = (match.group(1) or match.group(2)).upper()
+                return TestEvidence(test_id, True, "\n".join(lines[start:start + _TEST_EXCERPT_LINES]), result)
     return TestEvidence(test_id, False)
 
 
@@ -237,7 +279,24 @@ def _git(cwd: Path, args: list[str]) -> str:
     return result.stdout
 
 
-def freeze_packet(request: SecondOpinionRequest, messages: list[dict[str, Any]], cwd: Path) -> FrozenPacket:
+def session_workspace() -> Path:
+    """The session's working directory, when Hermes can read its repository with local git.
+
+    A docker/ssh/modal/... terminal backend runs the session's commands somewhere else, so the
+    local path may be a different (or no) checkout: refuse instead of freezing the wrong tree."""
+    from agent.runtime_cwd import resolve_agent_cwd
+    from terminal_backends.terminal_scope import terminal_env
+    from tools.terminal_tool import _ensure_terminal_env_bridged
+
+    _ensure_terminal_env_bridged()
+    backend = (terminal_env("TERMINAL_ENV", "local") or "local").strip().lower()
+    if backend != "local":
+        raise _refuse("remote_backend", backend=backend)
+    return resolve_agent_cwd()
+
+
+def freeze_packet(request: SecondOpinionRequest, messages: list[dict[str, Any]], cwd: Path,
+                  author_route: str = "") -> FrozenPacket:
     """Snapshot HEAD, the selected diff, test evidence, constraints and the primary's answer."""
     repo = Path(_git(cwd, ["rev-parse", "--show-toplevel"]).strip())
     head = _git(repo, ["rev-parse", "HEAD"]).strip()
@@ -249,7 +308,7 @@ def freeze_packet(request: SecondOpinionRequest, messages: list[dict[str, Any]],
     packet = FrozenPacket(
         repo=str(repo), head=head, diff_range=request.diff_range, diff_lines=tuple(diff.splitlines()),
         tests=tuple(_test_evidence(t, messages) for t in request.tests), constraints=request.constraints,
-        primary=_primary_answer(messages), focus=request.focus,
+        primary=_primary_answer(messages), focus=request.focus, author_route=author_route,
     )
     return _with_id(packet)
 
@@ -262,9 +321,10 @@ def _packet_from_dict(data: dict[str, Any]) -> FrozenPacket:
     return FrozenPacket(
         repo=str(data["repo"]), head=str(data["head"]), diff_range=str(data["diff_range"]),
         diff_lines=tuple(str(x) for x in data["diff_lines"]),
-        tests=tuple(TestEvidence(str(t["test_id"]), bool(t["ran"]), str(t.get("excerpt") or "")) for t in data["tests"]),
+        tests=tuple(TestEvidence(str(t["test_id"]), bool(t["ran"]), str(t.get("excerpt") or ""), str(t.get("result") or ""))
+                    for t in data["tests"]),
         constraints=tuple(str(x) for x in data["constraints"]), primary=str(data["primary"]),
-        focus=str(data.get("focus") or ""),
+        focus=str(data.get("focus") or ""), author_route=str(data.get("author_route") or ""),
     )
 
 
@@ -274,8 +334,12 @@ def _packet_dir() -> Path:
 
 
 def save_packet(packet: FrozenPacket) -> Path:
+    """Publish a NEW packet atomically (readers never see a partial file). Loaded packets are never
+    written back: the file is the only copy of a revision the tree may no longer have."""
+    from utils.files import atomic_json_write
+
     path = _packet_dir() / f"{packet.packet_id}.json"
-    path.write_text(json.dumps(asdict(packet), ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic_json_write(path, asdict(packet), indent=1)
     return path
 
 
@@ -329,6 +393,19 @@ def _primary_route(parent_agent) -> str:
     return f"{provider}:{model}" if provider else (model or "unknown")
 
 
+def _bare_model(route: str) -> str:
+    """``openrouter:anthropic/x-1`` and ``x-1`` name the same model."""
+    model = route.partition(":")[2] if ":" in route else route
+    return model.rsplit("/", 1)[-1].strip().lower()
+
+
+def _same_model_note(request: SecondOpinionRequest, packet: FrozenPacket) -> list[str]:
+    """A warning when the second route runs the model that wrote the proposal: not an independent opinion."""
+    if packet.author_route and _bare_model(packet.author_route) == _bare_model(request.model):
+        return ["  " + _t("same_model", route=packet.author_route)]
+    return []
+
+
 def _packet_line(packet: FrozenPacket) -> str:
     unrun = sum(1 for t in packet.tests if not t.ran)
     return _t("packet_line", packet_id=packet.packet_id, head=packet.head[:12], diff=packet.diff_range or _t("working_tree"),
@@ -339,6 +416,7 @@ def render_skipped(request: SecondOpinionRequest, packet: FrozenPacket, est: Est
     return "\n".join([
         _t("skipped", reason=reason),
         "  " + _t("route_line", route=f"{request.provider}:{request.model}", primary=primary),
+        *_same_model_note(request, packet),
         "  " + _t("would_send", packet=_packet_line(packet)),
         "  " + _t("size_line", tokens_in=f"{est.input_tokens:,}", tokens_out=f"{est.output_tokens:,}", cost=est.label),
         "  " + _t("frozen_line", packet_id=packet.packet_id),
@@ -347,18 +425,50 @@ def render_skipped(request: SecondOpinionRequest, packet: FrozenPacket, est: Est
 
 # ── the call and the report ─────────────────────────────────────────────────
 
-def call_route(request: SecondOpinionRequest, packet: FrozenPacket) -> str:
-    """One tool-less completion on exactly the named route (no fallback chain)."""
-    from agent.auxiliary_client import extract_content_or_reasoning, resolve_provider_client
+def refuse_agent_backed_route(request: SecondOpinionRequest) -> None:
+    """Only a plain completion endpoint can promise packet-only review. An ``external_process``
+    provider runs an agent (ACP) in the session workspace with its own file bridge, so leaving out
+    ``tools`` would not stop it reading a newer tree or writing files: refuse it before resolving
+    (resolving starts the process)."""
+    from providers import get_provider_profile
 
-    client, model = resolve_provider_client(request.provider, model=request.model)
-    if client is None:
-        raise _refuse("route_missing", route=f"{request.provider}:{request.model}")
-    response = client.chat.completions.create(
-        model=model or request.model, max_tokens=_MAX_OUTPUT_TOKENS,
-        messages=[{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": packet.render()}],
-    )
-    return extract_content_or_reasoning(response)
+    profile = get_provider_profile(request.provider)
+    if profile is not None and getattr(profile, "auth_type", "") == "external_process":
+        raise _refuse("agent_route", route=f"{request.provider}:{request.model}")
+
+
+def _single_attempt(provider: str, model: str, messages: list[dict[str, Any]]) -> Any:
+    """Exactly one physical request on exactly the named route, through the shared auxiliary request
+    shaping (per-model token field, api_mode), ``pre/post_auxiliary_call`` hooks and usage accounting
+    — but none of ``call_llm``'s transient retries, recovery ladder or fallback providers. The route
+    must resolve first, so the unavailable-client fallbacks never substitute another provider."""
+    from agent import auxiliary_client as aux
+
+    if aux.resolve_provider_client(provider, model=model)[0] is None:
+        raise _refuse("route_missing", route=f"{provider}:{model}")
+    with aux._relay_aux_call_scope((_TASK,), {}):
+        req, _, _ = aux._plan_aux_call(
+            _TASK, async_mode=False, provider=provider, model=model, base_url=None, api_key=None,
+            main_runtime=None, messages=messages, temperature=None, max_tokens=_MAX_OUTPUT_TOKENS, tools=None,
+            timeout=None, extra_body=None, reasoning_config=None, extra_headers=None, api_mode=None, route_info=None,
+        )
+        client, via = req.client, req.request_provider
+        response = aux._relay_sync_completion(
+            client, req.kwargs, provider=via, api_mode=req.resolved_api_mode,
+            create=lambda body: aux._create_with_progress(
+                client, body, _TASK, provider=via,
+                force_stream=aux._provider_requires_stream(via, req.base_info or req.resolved_base_url)),
+        )
+        return aux._validate_llm_response(response, _TASK, provider=via, base_url=req.base_info, client=client)
+
+
+def call_route(request: SecondOpinionRequest, packet: FrozenPacket) -> str:
+    """One tool-less completion on exactly the named route (one attempt, no fallback)."""
+    from agent.auxiliary_client import extract_content_or_reasoning
+
+    refuse_agent_backed_route(request)
+    messages = [{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": packet.render()}]
+    return extract_content_or_reasoning(_single_attempt(request.provider, request.model, messages))
 
 
 def _parse_reply(text: str) -> dict[str, Any]:
@@ -403,6 +513,7 @@ def render_report(request: SecondOpinionRequest, packet: FrozenPacket, reply: di
     none_given = _t("none_given")
     out = [
         _t("report_header", route=f"{request.provider}:{request.model}", primary=primary),
+        *_same_model_note(request, packet),
         "  " + _packet_line(packet),
         "",
         _t("verdict", text=str(reply.get("verdict") or none_given).strip()),
@@ -442,13 +553,13 @@ def run_second_opinion(parent_agent, messages: list[dict[str, Any]], arg: str) -
     request = parse_request(arg)
     if data_use_requirement(messages):
         raise _refuse("data_use")
+    refuse_agent_backed_route(request)
+    primary = _primary_route(parent_agent)
     if request.packet_id:
         packet = load_packet(request.packet_id)
     else:
-        from agent.runtime_cwd import resolve_agent_cwd
-        packet = freeze_packet(request, messages, resolve_agent_cwd())
-    save_packet(packet)
-    primary = _primary_route(parent_agent)
+        packet = freeze_packet(request, messages, session_workspace(), author_route=primary)
+        save_packet(packet)
     est = estimate(request, packet)
     if reason := consent_refusal(request, est):
         return render_skipped(request, packet, est, reason, primary)

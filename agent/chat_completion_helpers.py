@@ -55,6 +55,7 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
+from agent.stream_diag import api_timing_mark, api_timing_start
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -2743,9 +2744,8 @@ class _StreamingCall(StreamingWaitMonitor):
         self.deltas_were_sent["yes"] = True
 
     def _visible_text_delivered(self) -> bool:
-        """True when visible assistant text actually reached a stream consumer this attempt
-        (``_fire_stream_delta`` records only scrubbed, delivered text; ``deltas_were_sent``
-        flips on any content delta, including whitespace/think-only ones nobody saw)."""
+        """True when visible assistant text reached a stream consumer this attempt (``_fire_stream_delta``
+        records only scrubbed text; ``deltas_were_sent`` flips on any delta, even ones nobody saw)."""
         return bool((getattr(self.agent, "_current_streamed_assistant_text", "") or "").strip())
 
     def _emit_reasoning(self, text: str) -> None:
@@ -2765,8 +2765,7 @@ class _StreamingCall(StreamingWaitMonitor):
             self._quiet(lambda: (self.agent.stream_delta_callback(text), self.agent._record_streamed_assistant_text(text)))
 
     def _new_diag(self) -> dict:
-        diag = self.agent._stream_diag_init()
-        self.clients.diag = diag
+        diag = self.clients.diag = self.agent._stream_diag_init()
         return diag
 
     def _count_chunk(self, diag, chunk) -> None:
@@ -2777,6 +2776,7 @@ class _StreamingCall(StreamingWaitMonitor):
             diag["chunks"] = int(diag.get("chunks", 0)) + 1
             if diag.get("first_chunk_at") is None:
                 diag["first_chunk_at"] = self.last_chunk_time["t"]
+                api_timing_mark(self.agent, "first_chunk")
             # Delta-length estimate: ~3x cheaper than repr() per chunk.
             diag["bytes"] = int(diag.get("bytes", 0)) + _estimate_chunk_bytes(chunk)
 
@@ -2864,9 +2864,9 @@ class _StreamingCall(StreamingWaitMonitor):
             self.agent._create_request_openai_client(reason="chat_completion_stream_request", api_kwargs=stream_kwargs))
         self.last_chunk_time["t"] = time.time()
         self.agent._touch_activity("waiting for provider response (streaming)")
-        # #93650: as above — the streaming path carries the same bulk
-        # messages/tools payload and pays the same client-side walk.
+        # #93650: as above — the streaming path carries the same bulk messages/tools payload.
         stream_kwargs = bypass_chat_sdk_request_transform(stream_kwargs, request_client)
+        api_timing_start(self.agent)
         return request_client.chat.completions.create(**stream_kwargs)
 
     def _chat_stream_created(self, raw_stream: Any) -> None:
@@ -3314,8 +3314,8 @@ class _StreamingCall(StreamingWaitMonitor):
         def _open_anthropic_stream(next_api_kwargs: dict[str, Any]):
             final_kwargs = dict(next_api_kwargs)
             sanitize_anthropic_kwargs(final_kwargs, log_prefix=getattr(self.agent, "log_prefix", ""))
-            manager = request_client.messages.stream(**final_kwargs)
-            _stream_context["manager"] = manager
+            manager = _stream_context["manager"] = request_client.messages.stream(**final_kwargs)
+            api_timing_start(self.agent)  # the SDK sends on __enter__
             return normalize_stream_usage(manager.__enter__())
 
         def _anthropic_stream_created(raw_stream: Any) -> None:

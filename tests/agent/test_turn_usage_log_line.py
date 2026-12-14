@@ -117,3 +117,26 @@ def test_long_decode_context_buckets_use_the_first_hop(tmp_path, monkeypatch, ca
         a.close()
     assert " in=32968 " in line  # the log line keeps the billed sum
     assert (seen["prompt_tokens"], seen["input_tokens"], seen["cache_read_tokens"]) == (100, 60, 40)
+
+
+def test_streamed_call_line_carries_headers_and_first_token_time(fake_llm, caplog):
+    """Total latency cannot split provider queue/prefill from generation: a real stream through the
+    loopback provider puts ``hdr=`` (response headers) and ``ttft=`` (first streamed delta), both
+    measured from the request send, on the ``API call #N`` line, after every older field."""
+    import re
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import Text
+    fake_llm.push(Text(text="hello there", chunk_chars=64, delay_per_chunk=0.3))
+    agent = AIAgent(base_url=fake_llm.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"])
+    agent.stream_delta_callback = lambda _text: None
+    try:
+        with caplog.at_level(logging.INFO, logger="agent.turn_usage"):
+            agent.run_conversation("hi")
+    finally:
+        agent.close()
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #"))
+    m = re.search(r" hdr=(\d+\.\d+)s ttfb=(\d+\.\d+)s ttft=(\d+\.\d+)s$", line)
+    assert m, line
+    hdr, ttfb, ttft = map(float, m.groups())
+    assert hdr <= ttfb <= ttft and ttft >= 0.25  # the provider held its first content chunk 0.3 s

@@ -37,6 +37,7 @@ def stream_diag_capture_response(agent: Any, diag: dict[str, Any], http_response
     """Snapshot headers + HTTP status at stream open (so they survive a drop before the first chunk). Best-effort."""
     if http_response is None or not isinstance(diag, dict):
         return
+    api_timing_mark(agent, "headers")
     try:
         diag["http_status"] = getattr(http_response, "status_code", None)
     except Exception:
@@ -53,6 +54,34 @@ def stream_diag_capture_response(agent: Any, diag: dict[str, Any], http_response
         diag["headers"] = captured
     except Exception:
         pass
+
+
+# ── Request timing: one monotonic clock per attempt, shared by every streaming wire ─────────────
+# chat_completions, anthropic_messages and codex_responses stamp the same hops; the ``API call #N``
+# line and the per-turn trace read them back. A dict on the agent, no I/O, no lock: a superseded
+# attempt can at worst set a hop the live one has not reached yet, which the next send resets.
+_API_HOPS = (("hdr", "headers"), ("ttfb", "first_chunk"), ("ttft", "first_delta"))
+
+
+def api_timing_start(agent: Any) -> None:
+    """The request is about to be sent: open a fresh attempt clock."""
+    agent._api_timing = {"send": time.monotonic()}
+
+
+def api_timing_mark(agent: Any, hop: str) -> None:
+    """Stamp ``headers`` / ``first_chunk`` / ``first_delta`` once per attempt (first stamp wins)."""
+    timing = getattr(agent, "_api_timing", None)
+    if isinstance(timing, dict) and hop not in timing:
+        timing[hop] = time.monotonic()
+
+
+def api_timing_field(agent: Any) -> str:
+    """`` hdr=<s> ttfb=<s> ttft=<s>`` (seconds since the send) for the hops this attempt reached."""
+    timing = getattr(agent, "_api_timing", None)
+    if not isinstance(timing, dict) or "send" not in timing:
+        return ""
+    send = timing["send"]
+    return "".join(f" {name}={max(0.0, timing[hop] - send):.2f}s" for name, hop in _API_HOPS if hop in timing)
 
 
 def flatten_exception_chain(error: BaseException) -> str:

@@ -18,6 +18,7 @@ from agent.error_classifier import FailoverReason
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
+from agent.stream_diag import api_timing_mark
 from agent.turn_failure_copy import site_copy, stamp_failure
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -84,8 +85,9 @@ def perform_api_call(
             interrupted=interrupted,
         )
 
-    def _stop_spinner():
+    def _stop_spinner():  # on_first_delta: every streaming wire's first visible delta
         nonlocal thinking_spinner
+        api_timing_mark(agent, "first_delta")
         thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
 
     _use_streaming = _should_stream(agent)

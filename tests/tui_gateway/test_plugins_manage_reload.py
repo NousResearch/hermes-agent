@@ -54,12 +54,16 @@ def _answer(name: str) -> str:
 
 def test_same_version_change_reads_stale_until_reload_and_a_held_pin_stays_current():
     _write_plugin("edited", "old")
+    _write_plugin("switched-off", "old")
     held = _write_plugin("held", "pinned")
     # ``install --ref``: the user held this plugin on a commit of their choosing.
     (held.parent / ".install-metadata.json").write_text(
         json.dumps({"held": {"pinned": True, "revision": "a" * 40}}), encoding="utf-8")
-    _enable("edited", "held")
+    _enable("edited", "held", "switched-off")
     get_plugin_manager().discover_and_load(force=True)
+    _enable("edited", "held")  # switched off after it loaded; this process still holds its entry
+    _write_plugin("switched-off", "new")
+    assert "load_state" not in _row("switched-off")  # what new chats run is nothing: no warning
     loaded = _row("edited")
     assert loaded["load_state"] == "current" and loaded["loaded_digest"] == loaded["disk_digest"]
 

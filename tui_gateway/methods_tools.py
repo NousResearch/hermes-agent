@@ -1669,8 +1669,10 @@ def _plugin_rows() -> list[dict]:
             **({"update_available": True, "update_target": target}
                if _dir_path and (target := git_updates.get(_dir_path.name)) else {}),
             **({"pinned_sha": sha} if (sha := pc.pinned_revision(name, ref_pins)) else {}),
-            # The code this process runs vs the files on disk now: ``stale`` after an in-place change.
-            **(load_state(loaded_plugins.get(key), str(version or "")) if source != "bundled" else {})})
+            # The code this process runs vs the files on disk now: ``stale`` after an in-place change. Only
+            # for a plugin that is on: a switched-off plugin's last load is not what new chats run.
+            **(load_state(loaded_plugins.get(key), str(version or ""))
+               if source != "bundled" and status == "enabled" else {})})
     return out
 
 

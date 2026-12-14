@@ -87,7 +87,7 @@ async def claim_pool_instance(runner, scope, receive) -> JSONResponse:
         await asyncio.wait_for(apply_claim(runner, body.status_report_url), timeout=12.0)
     except ClaimConflict as exc:
         return JSONResponse({"detail": str(exc)}, status_code=409)
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- credential boundary: writer and plugin errors can contain owner secrets; log only the class
         logging.getLogger(__name__).warning("Pool claim failed: %s", type(exc).__name__)
         return JSONResponse({"detail": "The gateway did not apply the claim."}, status_code=502)
     return JSONResponse({"ok": True})

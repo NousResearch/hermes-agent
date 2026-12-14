@@ -22,6 +22,8 @@ from pathlib import Path
 #: The largest plan one approval may cover: a diff longer than this is not one a person reads.
 MAX_FILING_CHANGES = 50
 _FIELDS = ("title", "project_id", "archived")
+#: A change apply never sends again: filed, or filed and then undone or kept by undo.
+_SETTLED = frozenset({"applied", "undone", "kept"})
 
 
 class FilingError(ValueError):
@@ -204,7 +206,7 @@ async def _send(client, store, draft, *, undo: bool) -> None:
             values, expected = {k: change["before"][k] for k in change["after"]}, change["filed"]
             revision, request = change["applied_revision"], f"unfile-{draft['id']}-{index}"
         else:
-            if change.get("status") in {"applied", "undone", "kept"}:
+            if change.get("status") in _SETTLED:
                 continue
             values, expected = change["after"], change["before"]
             revision, request = change["revision"], f"file-{draft['id']}-{index}"
@@ -263,14 +265,17 @@ def _shown(field, value, names, side):
     return repr(value) if value else "(untitled)"
 
 
-def _diff_lines(change) -> list[str]:
+def _diff_lines(change, *, undo: bool = False) -> list[str]:
+    """The change as `old -> new`; an undo shows the way back (filed -> restored)."""
     names = change.get("project_names") or {}
     label = {"title": "title", "project_id": "project", "archived": "archive"}
-    lines = [f"  {change['session_id']}  {_shown('title', change['before']['title'], names, 'before')}"]
+    old, new = ("after", "before") if undo else ("before", "after")
+    title = change["after"]["title"] if undo and "title" in change["after"] else change["before"]["title"]
+    lines = [f"  {change['session_id']}  {_shown('title', title, names, old)}"]
     for field in _FIELDS:
         if field in change["after"]:
-            lines.append(f"      {label[field]:<8} {_shown(field, change['before'][field], names, 'before')}"
-                         f" -> {_shown(field, change['after'][field], names, 'after')}")
+            lines.append(f"      {label[field]:<8} {_shown(field, change[old][field], names, old)}"
+                         f" -> {_shown(field, change[new][field], names, new)}")
     return lines
 
 
@@ -341,9 +346,13 @@ def _confirmed(draft, *, undo: bool, yes: bool) -> int | None:
         print("Refusing to change chats without confirmation on a non-interactive stdin; pass --yes.",
               file=sys.stderr)
         return 2
-    pending = [c for c in draft["changes"] if (c.get("status") == "applied") == undo]
+    pending = [c for c in draft["changes"]
+               if (c.get("status") == "applied" if undo else c.get("status") not in _SETTLED)]
+    if not pending:
+        print(f"Nothing left to {'undo' if undo else 'apply'} in plan {draft['id']}.")
+        return 0
     for change in pending:
-        print("\n".join(_diff_lines(change)))
+        print("\n".join(_diff_lines(change, undo=undo)))
     try:
         answer = input(f"{'Undo' if undo else 'Apply'} these {len(pending)} change(s)? [y/N] ")
     except EOFError:

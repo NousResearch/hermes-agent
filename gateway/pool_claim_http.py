@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
-import os
 from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -15,7 +14,7 @@ from hermes_cli import managed_scope
 from hermes_cli.config import (
     _deep_merge, env_write_refusal, is_managed, require_readable_config_before_write, save_config, save_env_value)
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
-from hermes_cli.pool_claim import claim_marker, claim_secret
+from hermes_cli.pool_claim import claim_marker, claim_secret, claim_started
 from hermes_constants import get_process_hermes_home
 
 
@@ -30,9 +29,6 @@ class PoolClaimBody(BaseModel):
     env: dict[str, str] = {}
     config: dict[str, Any] = {}
     soul: Optional[str] = None
-    # With the credential that names the agent's address, for the gateway's memory alone: launch-only,
-    # so never in ``env`` or a file.
-    status_report_url: str = ""
 
 
 def _persist(body: PoolClaimBody) -> None:
@@ -48,8 +44,8 @@ def _persist(body: PoolClaimBody) -> None:
             if any(f"{key}.".startswith(f"{pin}.") or f"{pin}.".startswith(f"{key}.") for pin in pins))
     if locked:
         raise ClaimConflict(f"Locked settings cannot be claimed: {', '.join(locked)}")
-    try:  # O_EXCL: the marker is the single-use lock. Taken first, so a claim that fails retires the slot.
-        os.close(os.open(claim_marker(), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    try:  # Exclusive even for two requests that both passed the initial check.
+        claim_started().touch(mode=0o600, exist_ok=False)
     except FileExistsError as exc:
         raise ClaimConflict("This instance has already been claimed.") from exc
     if body.auth_json is not None:
@@ -69,7 +65,7 @@ async def claim_pool_instance(runner, scope, receive) -> JSONResponse:
     from gateway.run_api import _read_bounded_http_body
 
     secret = claim_secret()
-    if (scope["method"] != "POST" or not secret or claim_marker().exists()
+    if (scope["method"] != "POST" or not secret or claim_marker().exists() or claim_started().exists()
             or runner.webapp_status.get("state") != "serving"):
         return JSONResponse({"detail": "Not Found"}, status_code=404)
     auth = Headers(scope=scope).getlist("authorization")
@@ -80,14 +76,17 @@ async def claim_pool_instance(runner, scope, receive) -> JSONResponse:
         return JSONResponse({"detail": "Invalid claim size."}, status_code=413)
     try:
         body = PoolClaimBody.model_validate_json(raw)
-    except ValidationError:  # never echo a login or status credential
+    except ValidationError:  # never echo a login
         return JSONResponse({"detail": "Invalid claim."}, status_code=422)
     try:
         await asyncio.to_thread(_persist, body)
-        await asyncio.wait_for(apply_claim(runner, body.status_report_url), timeout=12.0)
+        await asyncio.wait_for(apply_claim(runner), timeout=12.0)
     except ClaimConflict as exc:
         return JSONResponse({"detail": str(exc)}, status_code=409)
-    except Exception as exc:  # health: allow BLE001 -- credential boundary: writer and plugin errors can contain owner secrets; log only the class
+    except (Exception, asyncio.CancelledError) as exc:  # health: allow BLE001 -- writer errors can contain owner secrets
+        runner._request_clean_exit("Pool claim failed; retire this slot")
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         logging.getLogger(__name__).warning("Pool claim failed: %s", type(exc).__name__)
         return JSONResponse({"detail": "The gateway did not apply the claim."}, status_code=502)
     return JSONResponse({"ok": True})

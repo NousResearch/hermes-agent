@@ -46,6 +46,17 @@ def _install(home, label, config="isolation: in_process"):
     return directory
 
 
+def test_secret_store_provider_passes_plugin_validation(tmp_path):
+    from hermes_cli.plugin_validate import validate_plugin_dir
+
+    plugin = _install(tmp_path, "user")
+    (plugin / "plugin.yaml").write_text("name: probe\nversion: 1.0.0\ndescription: Test store\nkind: exclusive\n")
+    report = validate_plugin_dir(plugin)
+    assert report.ok, report.failures
+    assert ("capability probe", True, "register() ran in isolation") in report.checks
+    assert not any("private core imports" in warning for warning in report.warnings), report.warnings
+
+
 def test_bundled_wins_on_collision(tmp_path, monkeypatch):
     bundled = _install(tmp_path / "bundled", "built-in")
     monkeypatch.setattr(secret_store, "_PLUGINS_DIR", bundled.parent)

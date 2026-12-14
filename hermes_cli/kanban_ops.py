@@ -132,7 +132,7 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
     if res.memory_pressure:
         print(f"Memory pressure {res.memory_pressure}: new workers restricted this tick")
     for alert in res.stalled_swarms:
-        print(f"Stalled: {kswatch.describe(alert)}")
+        print(f"Stalled: {kswatch.describe(alert, reasons=True)}")
     return 0
 
 
@@ -194,7 +194,7 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
 
     def _on_tick(res):
         for alert in res.stalled_swarms:
-            print(f"[{_fmt_ts(int(time.time()))}] WARN {kswatch.describe(alert)}", file=sys.stderr, flush=True)
+            print(f"[{_fmt_ts(int(time.time()))}] WARN {kswatch.describe(alert, reasons=True)}", file=sys.stderr, flush=True)
         ready_pending = bool(res.skipped_unassigned) or _ready_queue_nonempty()
         if ready_pending and not res.spawned:
             health_state["bad_ticks"] += 1

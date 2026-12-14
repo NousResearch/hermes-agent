@@ -149,15 +149,17 @@ def flag_quiet_swarms(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return alerts
 
 
-def describe(alert: dict[str, Any]) -> str:
-    """One log line: the swarm, who to contact, and what each blocking card waits on.
+def describe(alert: dict[str, Any], *, reasons: bool = False) -> str:
+    """One line: the swarm, who to contact, and what each blocking card waits on.
 
-    Ids, profile names and states only (logs reach debug uploads); the block
-    reasons live in the ``swarm_stalled`` event payload."""
+    Ids, profile names and states only by default, because gateway logs reach
+    debug uploads; ``reasons=True`` (local CLI output) adds each block reason."""
     parts = []
     for edge in alert["blocking"]:
         why = ("waiting on " + ", ".join(edge["waiting_on"])) if edge.get("waiting_on") else (
             f"{edge['status']}:{edge['kind']}" if edge.get("kind") else edge["status"])
+        if reasons and edge.get("reason"):
+            why += f": {edge['reason']}"
         parts.append(f"{edge['task']} ({edge.get('owner') or 'unassigned'}, {why})")
     return (f"swarm {alert['root']} is quiet with work unfinished; contact {alert.get('owner') or 'its owner'}; "
             f"blocking: {'; '.join(parts)}")

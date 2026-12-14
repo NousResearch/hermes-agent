@@ -10,7 +10,7 @@ def build_migrate_parser(subparsers) -> None:
     migrate_parser = subparsers.add_parser(
         "migrate", help="Move over from another agent, or migrate retired models and deprecated settings",
         description="With no type: find another agent's setup on this computer (OpenClaw, Claude Code, "
-            "Codex CLI, Cursor, Grok Bot, OpenBot) and offer to import it. Name an agent to import from it; "
+            "Codex CLI, Cursor, Antigravity, Grok Bot, OpenBot) and offer to import it. Name an agent to import from it; "
             "xai and relay rewrite deprecated settings in the active config.yaml.")
     migrate_subparsers = migrate_parser.add_subparsers(dest="migrate_type")
 
@@ -68,6 +68,9 @@ def _add_agent_import_parsers(migrate_subparsers) -> None:
                              help="Create the imported cron jobs running instead of paused")
             sub.add_argument("--bot", action="append", metavar="NAME",
                              help="Only this Bot or agent, by name (repeatable)")
+        if source.name == "antigravity":
+            sub.add_argument("--project", action="append", metavar="FOLDER",
+                             help="Also import this project folder into a profile of its own (repeatable)")
         sub.set_defaults(func=cmd_migrate_agent, migrate_agent=source.name)
 
 

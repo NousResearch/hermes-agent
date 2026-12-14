@@ -42,6 +42,8 @@ def cmd_migrate_agent(args: Any) -> int:
         extra += ["--source", str(Path(args.source).expanduser())]
     for name in getattr(args, "bot", None) or ():
         extra += ["--bot", name]
+    for folder in getattr(args, "project", None) or ():
+        extra += ["--project", str(Path(folder).expanduser())]
     return migrate_from_agents(get_hermes_home(), args.migrate_agent, tuple(extra))
 
 

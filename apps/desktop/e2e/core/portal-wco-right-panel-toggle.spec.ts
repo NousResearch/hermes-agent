@@ -519,6 +519,22 @@ test('RTL keeps the cluster on the physical right and clear of the sheet close',
   }
 })
 
+test('Classic shell keeps the right sheet close below the cluster', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await setState(page, { mode: 'advanced', modal: 'sheet', panelOpen: false, shell: 'classic', wcoWidth: 144 })
+    await expect(page.locator('html')).not.toHaveAttribute('data-shell', /.*/)
+    const geometry = await measure(page, 'advanced')
+
+    expect(geometry.cluster!.bottom).toBe(34)
+    expect(geometry.sheetClose!.top).toBeGreaterThanOrEqual(geometry.cluster!.bottom)
+  } finally {
+    await page.close()
+  }
+})
+
 test('caption glyphs are rem-sized and follow the root font size', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
 

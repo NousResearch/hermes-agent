@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import textwrap
 
 
 def usage_snapshot_document(snapshot) -> dict:
@@ -68,13 +69,18 @@ def _route_lines(rows: list, fingerprint: str) -> list[str]:
         if r.reason:
             lines.append(f"  {'':<12}{r.reason}")
     lines += ["", "  At a plan limit:"]
+    # One paragraph per distinct policy, naming every route it covers.
+    policies: dict[str, list[str]] = {}
     for r in rows:
         if not r.inherits_primary:
-            lines.append(f"    {r.role}: {at_limit(r)}")
+            policies.setdefault(at_limit(r), []).append(r.role)
+    for text, roles in policies.items():
+        lines += textwrap.wrap(f"{', '.join(roles)}: {text}", 104, initial_indent="    ", subsequent_indent="      ")
     crossing = paid_crossing(rows)
     if crossing is not None:
-        lines.append(f"    ! A plan limit on the primary moves the turn to {crossing.role} "
-                     f"({crossing.provider} / {crossing.model}), billed per token, without asking.")
+        lines += textwrap.wrap(f"! A plan limit on the primary moves the turn to {crossing.role} ({crossing.provider} / "
+                               f"{crossing.model}), billed per token, without asking.", 104,
+                               initial_indent="    ", subsequent_indent="      ")
     lines += ["", f"  Preview {fingerprint}: `hermes usage --routes --expect {fingerprint}` exits "
               f"{EXIT_PREVIEW_CHANGED} once any route, account or billing class changes.", ""]
     return lines

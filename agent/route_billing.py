@@ -91,7 +91,7 @@ class RoutePreviewRow:
 # (agent.error_classifier::_classify_402); other seats' rate limits walk the fallback chain.
 _AT_LIMIT = {
     RouteBilling.METERED: ("No plan allowance: every token is billed to this account. Any spending cap is set on "
-                           "the provider account and is unknown here; Hermes sets none."),
+                           "the provider account and is unknown here."),
     RouteBilling.FREE: "Not billed.",
     RouteBilling.UNKNOWN: "Unknown: Hermes cannot tell how this endpoint bills or whether it has a cap.",
 }

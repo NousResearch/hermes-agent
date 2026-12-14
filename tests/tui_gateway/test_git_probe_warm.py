@@ -1,9 +1,8 @@
-"""git_probe.warm_roots: warm calls schedule no work; probe pools run at background priority."""
+"""git_probe.warm_roots: warm calls schedule no work."""
 
 from __future__ import annotations
 
 import os
-import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -90,19 +89,3 @@ def test_forked_child_can_warm_new_roots(counted):
                 os._exit(status)
     assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
     assert git_probe._warm_executor() is parent_pool
-
-
-@pytest.mark.platforms("linux")
-def test_background_pool_threads_run_niced():
-    from tui_gateway import methods_projects
-
-    base = os.getpriority(os.PRIO_PROCESS, threading.get_native_id())
-    probes = {
-        "tree": methods_projects._tree_pool,
-        "git": git_probe._warm_executor(),
-    }
-    for name, pool in probes.items():
-        nice = pool.submit(lambda: os.getpriority(os.PRIO_PROCESS, threading.get_native_id())).result()
-        assert nice == max(base, git_probe.BACKGROUND_NICE), name
-    # The caller's own thread is untouched.
-    assert os.getpriority(os.PRIO_PROCESS, threading.get_native_id()) == base

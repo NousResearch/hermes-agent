@@ -13,26 +13,10 @@ from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 
 from hermes_cli._subprocess_compat import bounded_git_probe
-from hermes_platform.host import facts
 
 _GIT_TIMEOUT = 1.5
 _WARM_WORKERS = 8
 _NEG_TTL = 30.0  # "not a git repo" TTL: a fresh `git init` shows within seconds
-BACKGROUND_NICE = 10
-
-
-def lower_thread_priority() -> None:
-    """Thread-pool initializer for dedicated background scan workers: on Linux, nice the calling
-    thread (per-thread there) to ``BACKGROUND_NICE`` so a saturated host schedules message handling
-    first. Only ever lowers priority; a no-op on other OSes or any error. Not GIL isolation."""
-    if not facts.os_family().startswith("linux"):
-        return
-    try:
-        tid = threading.get_native_id()
-        if os.getpriority(os.PRIO_PROCESS, tid) < BACKGROUND_NICE:
-            os.setpriority(os.PRIO_PROCESS, tid, BACKGROUND_NICE)
-    except (AttributeError, OSError):
-        pass
 
 
 def run_git(cwd: str, *args: str) -> str:
@@ -178,9 +162,7 @@ def _warm_executor() -> ThreadPoolExecutor:
     global _warm_pool
     with _warm_pool_lock:
         if _warm_pool is None:
-            _warm_pool = ThreadPoolExecutor(
-                max_workers=_WARM_WORKERS, thread_name_prefix="git-warm", initializer=lower_thread_priority
-            )
+            _warm_pool = ThreadPoolExecutor(max_workers=_WARM_WORKERS, thread_name_prefix="git-warm")
         return _warm_pool
 
 

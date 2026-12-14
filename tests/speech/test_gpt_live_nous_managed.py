@@ -61,7 +61,7 @@ def creds(monkeypatch):
         if state.nous is None:
             return NousPortalAccountInfo(logged_in=False, source="none", fresh=False)
         return NousPortalAccountInfo(logged_in=True, source="jwt", fresh=True,
-                                     paid_service_access=state.nous == "paid")
+                                     paid_service_access={"paid": True, "free": False}.get(state.nous))
 
     def token():
         return NOUS_TOKEN if state.nous else None
@@ -273,6 +273,23 @@ def test_a_nous_refusal_under_auto_moves_the_call_to_the_users_key(creds, gatewa
     assert {k: result["auth_fallback"][k] for k in ("reason", "from", "to")} == {
         "reason": reason, "from": "nous", "to": "api_key"}
     assert "release_id" not in result
+
+
+@pytest.mark.parametrize("nous, notice", [("unknown", True), ("free", False)])
+def test_a_nous_login_that_could_not_be_checked_says_billing_moved_to_the_key(creds, gateway, monkeypatch,
+                                                                              nous, notice):
+    """A signed-in account whose paid access could not be confirmed is not "signed out": a call that
+    runs on the user's key instead says so. A plan known to lack paid access just uses the key."""
+    creds.api_key, creds.nous = "sk-env", nous
+    _use_config(monkeypatch, {"voice_chat_mode": "auto"})
+
+    result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert [r["url"].split("?")[0] for r in gateway.seen] == ["https://api.openai.com/v1/live/sessions"]
+    fallback = result.get("auth_fallback")
+    assert (fallback is not None) is notice
+    if notice:
+        assert {k: fallback[k] for k in ("from", "to")} == {"from": "nous", "to": "api_key"} and fallback["detail"]
 
 
 def test_status_never_refreshes_the_nous_login(creds, monkeypatch):

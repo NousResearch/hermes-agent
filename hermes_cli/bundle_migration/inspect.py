@@ -226,9 +226,7 @@ def inspect_source_install(
     if risk.warning:
         warnings.append(risk.warning)
     if not git_state.safe_to_delete and git_state.keep_reasons:
-        warnings.append(
-            "Source checkout folder will be kept intact (" + ", ".join(git_state.keep_reasons) + ")."
-        )
+        warnings.append(f"Switching leaves your source folder in place:\n{source_root}")
 
     return SourceInstallInspection(
         found=True,

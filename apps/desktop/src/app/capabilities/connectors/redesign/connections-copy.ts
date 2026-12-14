@@ -16,6 +16,20 @@ export type ConnectionBadge = ToolFacet | 'off'
  * apps, tools, connections and accounts, never about the old surface's terms.
  */
 export interface ConnectionsCopy {
+  access: {
+    failed: string
+    failedHint: string
+    found: (count: number) => string
+    loading: string
+    lookAgain: string
+    none: string
+    noneHint: string
+    nousSignIn: string
+    retry: string
+    signedIn: string
+    signedInAs: (accounts: string) => string
+    title: string
+  }
   badges: Record<ConnectionBadge, string>
   bulk: {
     someOn: string
@@ -199,6 +213,20 @@ export interface ConnectionsCopy {
 }
 
 export const en: ConnectionsCopy = {
+  access: {
+    failed: 'Couldn’t load tools',
+    failedHint: 'Your sign-in is unaffected. Try again in a moment.',
+    found: count => `${count} ${count === 1 ? 'tool' : 'tools'} found`,
+    loading: 'Looking for tools…',
+    lookAgain: 'Look again',
+    none: 'No tools found',
+    noneHint: 'Your sign-in is still valid; this app listed no tools for it. Look again later.',
+    nousSignIn: 'Sign in to Nous to load this app’s tools.',
+    retry: 'Try again',
+    signedIn: 'Signed in',
+    signedInAs: accounts => `Signed in as ${accounts}`,
+    title: 'Access'
+  },
   badges: { destructive: 'Destructive', off: 'Off', read: 'Read', write: 'Write' },
   bulk: {
     someOn: 'Some on',

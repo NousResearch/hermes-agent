@@ -1,6 +1,20 @@
 import type { ConnectionsCopy } from './connections-copy'
 
 export const ja: ConnectionsCopy = {
+  access: {
+    failed: 'ツールを読み込めませんでした',
+    failedHint: 'サインインには影響ありません。しばらくしてからもう一度お試しください。',
+    found: count => `${count} 個のツールが見つかりました`,
+    loading: 'ツールを探しています…',
+    lookAgain: 'もう一度探す',
+    none: 'ツールが見つかりません',
+    noneHint: 'サインインは有効なままです。このアプリはツールを返しませんでした。後でもう一度お試しください。',
+    nousSignIn: 'このアプリのツールを読み込むには Nous にサインインしてください。',
+    retry: '再試行',
+    signedIn: 'サインイン済み',
+    signedInAs: accounts => `${accounts} としてサインイン済み`,
+    title: 'アクセス'
+  },
   badges: { destructive: '破壊的', off: 'オフ', read: '読み取り', write: '書き込み' },
   bulk: {
     someOn: '一部オン',
@@ -265,6 +279,20 @@ export const ja: ConnectionsCopy = {
 
 
 export const zh: ConnectionsCopy = {
+  access: {
+    failed: '无法加载工具',
+    failedHint: '你的登录不受影响。请稍后重试。',
+    found: count => `找到 ${count} 个工具`,
+    loading: '正在查找工具…',
+    lookAgain: '重新查找',
+    none: '未找到工具',
+    noneHint: '你的登录仍然有效；此应用没有列出任何工具。请稍后重新查找。',
+    nousSignIn: '登录 Nous 以加载此应用的工具。',
+    retry: '重试',
+    signedIn: '已登录',
+    signedInAs: accounts => `已登录为 ${accounts}`,
+    title: '访问'
+  },
   badges: { destructive: '破坏性', off: '已关闭', read: '读取', write: '写入' },
   bulk: {
     someOn: '部分开启',
@@ -527,6 +555,20 @@ export const zh: ConnectionsCopy = {
 
 
 export const zhHant: ConnectionsCopy = {
+  access: {
+    failed: '無法載入工具',
+    failedHint: '你的登入不受影響。請稍後再試。',
+    found: count => `找到 ${count} 個工具`,
+    loading: '正在尋找工具…',
+    lookAgain: '重新尋找',
+    none: '找不到工具',
+    noneHint: '你的登入仍然有效；此應用程式沒有列出任何工具。請稍後再尋找。',
+    nousSignIn: '登入 Nous 以載入此應用程式的工具。',
+    retry: '重試',
+    signedIn: '已登入',
+    signedInAs: accounts => `已登入為 ${accounts}`,
+    title: '存取'
+  },
   badges: { destructive: '破壞性', off: '已關閉', read: '讀取', write: '寫入' },
   bulk: {
     someOn: '部分開啟',
@@ -805,6 +847,20 @@ function ruPlural(count: number, one: string, few: string, many: string): string
 
 
 export const ru: ConnectionsCopy = {
+  access: {
+    failed: 'Не удалось загрузить инструменты',
+    failedHint: 'Ваш вход не затронут. Повторите попытку чуть позже.',
+    found: count => `Найдено ${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')}`,
+    loading: 'Ищем инструменты…',
+    lookAgain: 'Искать снова',
+    none: 'Инструменты не найдены',
+    noneHint: 'Ваш вход по-прежнему действителен; приложение не вернуло инструментов. Попробуйте позже.',
+    nousSignIn: 'Войдите в Nous, чтобы загрузить инструменты этого приложения.',
+    retry: 'Повторить',
+    signedIn: 'Вход выполнен',
+    signedInAs: accounts => `Вход выполнен как ${accounts}`,
+    title: 'Доступ'
+  },
   badges: { destructive: 'Разрушительное', off: 'Выключено', read: 'Чтение', write: 'Запись' },
   bulk: {
     someOn: 'Часть включена',
@@ -1072,6 +1128,20 @@ export const ru: ConnectionsCopy = {
 
 
 export const ar: ConnectionsCopy = {
+  access: {
+    failed: 'تعذّر تحميل الأدوات',
+    failedHint: 'تسجيل دخولك لم يتأثر. حاول مرة أخرى بعد قليل.',
+    found: count => `تم العثور على ${count} من الأدوات`,
+    loading: 'جارٍ البحث عن الأدوات…',
+    lookAgain: 'ابحث مرة أخرى',
+    none: 'لم يتم العثور على أدوات',
+    noneHint: 'تسجيل دخولك ما زال صالحًا؛ لم يُدرج هذا التطبيق أي أدوات. ابحث مرة أخرى لاحقًا.',
+    nousSignIn: 'سجّل الدخول إلى Nous لتحميل أدوات هذا التطبيق.',
+    retry: 'إعادة المحاولة',
+    signedIn: 'تم تسجيل الدخول',
+    signedInAs: accounts => `تم تسجيل الدخول باسم ${accounts}`,
+    title: 'الوصول'
+  },
   badges: { destructive: 'تدميرية', off: 'متوقفة', read: 'قراءة', write: 'كتابة' },
   bulk: {
     someOn: 'بعضها مفعّل',

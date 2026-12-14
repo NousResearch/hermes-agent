@@ -1,6 +1,20 @@
 import type { ConnectionsCopy } from './connections-copy'
 
 export const fr: ConnectionsCopy = {
+  access: {
+    failed: 'Impossible de charger les outils',
+    failedHint: 'Votre connexion n’est pas affectée. Réessayez dans un instant.',
+    found: count => `${count} ${count === 1 ? 'outil trouvé' : 'outils trouvés'}`,
+    loading: 'Recherche des outils…',
+    lookAgain: 'Chercher à nouveau',
+    none: 'Aucun outil trouvé',
+    noneHint: 'Votre connexion est toujours valide ; cette app n’a listé aucun outil. Réessayez plus tard.',
+    nousSignIn: 'Connectez-vous à Nous pour charger les outils de cette app.',
+    retry: 'Réessayer',
+    signedIn: 'Connecté',
+    signedInAs: accounts => `Connecté en tant que ${accounts}`,
+    title: 'Accès'
+  },
   badges: { destructive: 'Destructif', off: 'Désactivé', read: 'Lecture', write: 'Écriture' },
   bulk: {
     someOn: 'Certains activés',
@@ -263,6 +277,20 @@ export const fr: ConnectionsCopy = {
 
 
 export const de: ConnectionsCopy = {
+  access: {
+    failed: 'Tools konnten nicht geladen werden',
+    failedHint: 'Deine Anmeldung ist davon nicht betroffen. Versuche es gleich noch einmal.',
+    found: count => `${count} ${count === 1 ? 'Tool' : 'Tools'} gefunden`,
+    loading: 'Tools werden gesucht…',
+    lookAgain: 'Erneut suchen',
+    none: 'Keine Tools gefunden',
+    noneHint: 'Deine Anmeldung ist weiterhin gültig; diese App hat keine Tools gemeldet. Suche später erneut.',
+    nousSignIn: 'Melde dich bei Nous an, um die Tools dieser App zu laden.',
+    retry: 'Erneut versuchen',
+    signedIn: 'Angemeldet',
+    signedInAs: accounts => `Angemeldet als ${accounts}`,
+    title: 'Zugriff'
+  },
   badges: { destructive: 'Destruktiv', off: 'Aus', read: 'Lesen', write: 'Schreiben' },
   bulk: {
     someOn: 'Einige an',
@@ -527,6 +555,20 @@ export const de: ConnectionsCopy = {
 
 
 export const es: ConnectionsCopy = {
+  access: {
+    failed: 'No se pudieron cargar las herramientas',
+    failedHint: 'Tu inicio de sesión no se ve afectado. Vuelve a intentarlo en un momento.',
+    found: count => `${count} ${count === 1 ? 'herramienta encontrada' : 'herramientas encontradas'}`,
+    loading: 'Buscando herramientas…',
+    lookAgain: 'Buscar de nuevo',
+    none: 'No se encontraron herramientas',
+    noneHint: 'Tu inicio de sesión sigue siendo válido; esta app no listó herramientas. Vuelve a buscar más tarde.',
+    nousSignIn: 'Inicia sesión en Nous para cargar las herramientas de esta app.',
+    retry: 'Reintentar',
+    signedIn: 'Sesión iniciada',
+    signedInAs: accounts => `Sesión iniciada como ${accounts}`,
+    title: 'Acceso'
+  },
   badges: { destructive: 'Destructiva', off: 'Desactivada', read: 'Lectura', write: 'Escritura' },
   bulk: {
     someOn: 'Algunas activas',

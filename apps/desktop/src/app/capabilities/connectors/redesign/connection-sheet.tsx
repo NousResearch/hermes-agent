@@ -18,6 +18,7 @@ import { localServerName } from '../derive'
 import { type PendingRename, renameLinkTarget } from '../hosted-dialog'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
+import { AccessCard, toolsAccess } from './connection-access'
 import {
   AccountSection,
   AvailabilitySection,
@@ -326,7 +327,13 @@ export function ConnectionSheet({
         side="right"
       >
         <div aria-hidden={disconnectOpen || undefined} className="flex min-h-0 flex-1 flex-col" inert={disconnectOpen}>
-          <SheetHeader card={card} connected={connected} menu={menu} onClose={onClose} />
+          <SheetHeader
+            card={card}
+            connected={connected}
+            menu={menu}
+            onClose={onClose}
+            signedInOnly={hostedConnected && toolsAccess(tools) !== 'found'}
+          />
 
           <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6" data-sheet-scroll="">
             {banner ? <SheetBanner banner={banner} busy={busy} onDismiss={() => setBanner(null)} /> : null}
@@ -341,6 +348,8 @@ export function ConnectionSheet({
                 plugin={card.plugin}
                 togglePending={togglePending}
               />
+
+              {hostedConnected ? <AccessCard accounts={accounts} tools={tools} /> : null}
 
               <AccountSection
                 accounts={accounts}

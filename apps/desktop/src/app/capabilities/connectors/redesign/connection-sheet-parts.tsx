@@ -222,9 +222,11 @@ export interface SheetHeaderProps {
   connected: boolean
   menu?: ReactNode
   onClose: () => void
+  /** Signed in, but its tools are not confirmed: the label says so instead of "Connected". */
+  signedInOnly?: boolean
 }
 
-export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps) {
+export function SheetHeader({ card, connected, menu, onClose, signedInOnly = false }: SheetHeaderProps) {
   const copy = useConnectionsCopy()
 
   return (
@@ -259,7 +261,13 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
                 {card.name}
               </h2>
             </SheetTitle>
-            {connected ? <StatusLabel tone="ok">{copy.sheet.connected}</StatusLabel> : null}
+            {connected ? (
+              signedInOnly ? (
+                <StatusLabel tone="neutral">{copy.access.signedIn}</StatusLabel>
+              ) : (
+                <StatusLabel tone="ok">{copy.sheet.connected}</StatusLabel>
+              )
+            ) : null}
           </div>
           {card.description ? <p className="conn-sheet-subtitle">{card.description}</p> : null}
         </div>

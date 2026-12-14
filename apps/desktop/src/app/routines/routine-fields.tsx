@@ -12,7 +12,7 @@ import { $profiles } from '@/store/profile'
 
 import { agentChatTarget, deliveryTargets, toggleDelivery } from './routine-model'
 import { useAgentLabel } from './routine-parts'
-import { defaultPick, describePick, FREQUENCIES, type Frequency, type SchedulePick } from './routine-schedule'
+import { AWAY_CHOICES, defaultPick, describePick, FREQUENCIES, type Frequency, type SchedulePick } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
 
@@ -142,6 +142,26 @@ function ScheduleDetail({ pick, set }: { pick: SchedulePick; set: (patch: Partia
             type="number"
             value={pick.monthday}
           />
+        </label>
+      )}
+      {pick.frequency === 'return' && (
+        <label className="routines-when-inline">
+          <span>{copy.awayAtLeast}</span>
+          <Select onValueChange={away => set({ away })} value={pick.away}>
+            <SelectTrigger aria-label={copy.frequencies.return} className="routines-when-day">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {[...new Set([...AWAY_CHOICES, Number(pick.away)])]
+                .filter(minutes => minutes >= 5)
+                .sort((a, b) => a - b)
+                .map(minutes => (
+                  <SelectItem key={minutes} value={String(minutes)}>
+                    {copy.awayFor(minutes)}
+                  </SelectItem>
+                ))}
+            </SelectContent>
+          </Select>
         </label>
       )}
       {pick.frequency === 'once' && (

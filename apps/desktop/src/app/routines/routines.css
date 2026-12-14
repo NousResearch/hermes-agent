@@ -799,8 +799,11 @@ button.routines-template:focus-visible {
   gap: 0.5rem;
 }
 
+/* Grows for a long choice ("When I come back", and longer in other languages) instead of cutting it. */
 .routines-when-frequency {
-  width: 11rem;
+  width: auto;
+  min-width: 11rem;
+  max-width: 100%;
 }
 
 .routines-when-day {

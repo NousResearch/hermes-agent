@@ -52,7 +52,7 @@ export function routinePaused(job: CronJob): boolean {
   return state === 'paused' || state === 'disabled'
 }
 
-const RECURRING = new Set(['cron', 'interval'])
+const RECURRING = new Set(['cron', 'interval', 'return'])
 
 /** True when the scheduler holds no further run for the routine: it finished, or it is a one-off
  *  whose run failed. A recurring routine in `error` still has its schedule. The scheduler refuses

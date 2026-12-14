@@ -311,6 +311,43 @@ def test_a_repair_command_is_refused_and_leaves_the_installs_markers_alone(tmp_p
     assert _entries(named) == []
 
 
+@pytest.mark.parametrize(("argv", "refused"), [
+    (["install", "--extra", "voice"], True),
+    (["install"], True),
+    (["install", "--without", "chromium"], True),
+    (["install", "venv"], True),
+    (["install", "uv", "venv"], True),
+    (["repair"], True),
+    (["update", "--uv"], True),
+    (["update"], True),
+    (["install", "uv"], False),
+    (["install", "--tools-only"], False),
+    (["update", "--check"], False),
+    (["update", "--uv", "--check"], False),
+    (["status"], False),
+])
+def test_a_pm_command_that_would_sync_is_refused_before_the_pm_runtime_starts(tmp_path, monkeypatch, capsys,
+                                                                                argv, refused):
+    """Every `hermes pm` command runs in the PM runtime, prepared into the state folder first; the sync it ends
+    in is refused only there, after a decline is recorded and tools are installed. A command that would sync is
+    refused before any of it, and the others still run."""
+    import pm.cli
+    import pm.runtime
+
+    started = []
+    monkeypatch.setattr(pm.runtime, "is_runtime", lambda: False)
+    monkeypatch.setattr(pm.runtime, "run_cli", lambda forwarded: started.append(forwarded) or 0)
+    named = tmp_path / "named"
+    named.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(named))
+
+    assert pm.cli.main(argv) == (1 if refused else 0)
+    assert started == ([] if refused else [argv])
+    assert ("HERMES_INSTALL_STATE_DIR" in capsys.readouterr().err) is refused
+    assert _entries(named) == []
+
+
 def test_a_kanban_worker_keeps_the_named_state_folder(tmp_path):
     """The worker client is started from an allowlisted environment, inside the same sandbox as its parent."""
     from hermes_cli.kanban_worker_env import worker_client_env

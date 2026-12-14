@@ -12,7 +12,7 @@ def _route(monkeypatch, tmp_path, mode):
     monkeypatch.setattr("agent.image_routing.decide_image_input_mode", lambda *a, **k: "native")
     monkeypatch.setattr("agent.media_input._probe", lambda p: SimpleNamespace(duration=1.5, has_video=False, has_audio=True))
     agent = SimpleNamespace(provider="nous", model="openai/gpt-6.3-astra", api_mode="chat_completions")
-    return clip, server._route_turn_attachments(agent, "how many beeps?", [str(clip)])
+    return clip, server._route_turn_images(agent, "how many beeps?", [str(clip)])
 
 
 def test_native_audio_becomes_an_input_audio_part_with_its_hint(monkeypatch, tmp_path):

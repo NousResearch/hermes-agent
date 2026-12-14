@@ -179,7 +179,7 @@ def _admit_prompt_turn(
             return None
         images = list(session.get("attached_images", []) if image_paths is None else image_paths)
         if image_paths is None:
-            # Queued audio/video ride with the images; _route_turn_attachments splits them by kind.
+            # Queued audio/video ride with the images; _route_turn_images splits them by kind.
             images += session.get("attached_media") or []
             session["attached_images"] = []
             session["attached_media"] = []
@@ -245,7 +245,7 @@ class _TurnScopes:
     profile: Any = None
 
 
-def _route_turn_attachments(agent, prompt: Any, attachments: list[str]) -> Any:
+def _route_turn_images(agent, prompt: Any, attachments: list[str]) -> Any:
     """Run message for a turn with attached images, audio files and videos: native content parts
     for each kind the route takes, else path notes the agent handles in-loop (never blocking submit
     on vision calls). Decision tables: agent/image_routing.py, agent/media_input.py."""
@@ -803,7 +803,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
             return None
         prompt = ctx.message
     st.prompt_text = prompt if isinstance(prompt, str) else ""
-    run_message: Any = _route_turn_attachments(agent, prompt, images) if images else prompt
+    run_message: Any = _route_turn_images(agent, prompt, images) if images else prompt
     from agent.notification_presentation import event_presentation_muted
     if not event_presentation_muted("message.delta", sid):
         st.tts_queue, st.thinking_started = _start_turn_voice()

@@ -854,6 +854,20 @@ class GatewayPlatformReconcileMixin:
             built.pop(platform, None)
             logger.info("Platform reconcile: %s %s (profile: %s)", platform.value,
                         "restarting" if platform in plan.restart else "stopped", profile_name)
+        self._disown_removed_secondary_bots(profile_name, wanted)
+
+    def _disown_removed_secondary_bots(self, profile_name: str, wanted: dict) -> None:
+        """The profile's bot ownership outlives a disconnect (cron and delivery keep its routed homes off
+        the primary's bot meanwhile), not the bot's removal from its config: drop the record for a bot the
+        config no longer wants once nothing runs, is queued or still holds its claim (a reconnect that is
+        still settling reconciles again when it ends)."""
+        held = {*(getattr(self, "_secondary_held_claims", None) or {}),
+                *(key for _owner, key, _claims in (getattr(self, "_teardown_held_claims", None) or {}).values())}
+        running = self._secondary_running_platforms(profile_name)
+        owned = (getattr(self, "_profile_bot_platforms", None) or {}).get(profile_name) or set()
+        for platform in owned - wanted.keys() - running:
+            if (profile_name, platform) not in held:
+                self._disown_secondary_platform(profile_name, platform)  # ty: ignore[missing-attribute]
 
     async def _retire_secondary_platform(self, profile_name, profile_home, platform, queued, claimed) -> None:
         from gateway.run import _profile_runtime_scope

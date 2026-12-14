@@ -421,6 +421,40 @@ class TestSecondaryAdapterUnavailableRecovery:
         assert healed.disconnected and irc not in runner._profile_adapters["reviewer"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("case", ["disabled while live", "removed while down", "still wanted while down",
+                                      "restarted", "removed, claim still held",
+                                      "removed, never built, reconnect queued"])
+    async def test_a_bot_the_config_no_longer_has_stops_being_the_profiles(self, monkeypatch, case):
+        """Cron and delivery read ``_profile_bot_platforms`` to keep a routed home off the primary's bot. A
+        disconnect keeps that record; the bot leaving the profile's config drops it, or the routed home
+        stays undeliverable until the gateway restarts."""
+        import hermes_cli.gateway as gateway_cli
+        monkeypatch.setattr(gateway_cli, "_get_restart_drain_timeout", lambda: 0.0)
+        runner, create = _shared_token_runner(monkeypatch)
+        irc, home = Platform("irc"), Path("/profiles/reviewer")
+        boot = PlatformConfig(enabled=True, token="plugin-token")
+        runner._profile_build_prints = {"reviewer": {irc: runner._secondary_build_print(home, irc, boot).built()}}
+        runner._profile_bot_platforms = {"reviewer": {irc}}
+        live = case in ("disabled while live", "restarted")
+        runner._profile_adapters = {"reviewer": {irc: create(irc, boot)} if live else {}}
+        now = {"disabled while live": PlatformConfig(enabled=False, token="plugin-token"),
+               "removed while down": None, "still wanted while down": boot, "removed, claim still held": None,
+               "removed, never built, reconnect queued": None,
+               "restarted": PlatformConfig(enabled=True, token="plugin-token", extra={"channel": "#new"})}[case]
+        if case == "removed, claim still held":  # a cancelled reconnect still settling: its end reconciles again
+            runner._secondary_held_claims = {("reviewer", irc): (object(), (("irc", "bot"), None))}
+        if case == "removed, never built, reconnect queued":  # its own end drops the record (stand-down)
+            runner._profile_build_prints = {"reviewer": {}}
+            runner._profile_failed_platforms = {"reviewer": {irc: object()}}
+
+        await runner._retire_stale_profile_platforms(
+            "reviewer", home, GatewayConfig(multiplex_profiles=True, platforms={irc: now} if now else {}), {})
+
+        keeps = case in ("still wanted while down", "restarted", "removed, claim still held",
+                         "removed, never built, reconnect queued")
+        assert (irc in runner._profile_bot_platforms["reviewer"]) is keeps
+
+    @pytest.mark.asyncio
     async def test_concurrent_heals_and_retry_ticks_share_one_bot(self, monkeypatch):
         """A healing attempt holds its bot from the ownership check across the connect await: a second
         never-built profile with the same token is refused meanwhile, while the same task's next tick is not

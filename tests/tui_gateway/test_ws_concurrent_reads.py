@@ -76,6 +76,9 @@ def owner(monkeypatch):
         def awaits_profile_start(self, req, held=()):
             return None
 
+        def serving_connection(self, params):
+            return self
+
         async def close(self):
             pass
 

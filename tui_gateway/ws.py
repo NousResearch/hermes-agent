@@ -738,7 +738,11 @@ class _WSDispatchLanes:
         if self._any_socket_read(method, params):
             return True
         sid = params.get("session_id")  # an owner read: only admitted with an authority
-        return not sid or sid in getattr(connection.authority, "sessions", {})
+        if not sid:
+            return True
+        # Live on the authority dispatch routes it to: a sibling profile's when ``profile`` names one.
+        target = connection.serving_connection(params)
+        return target is not None and sid in getattr(target.authority, "sessions", {})
 
     async def _dispatch_loop(self) -> None:
         """Dispatch controls in arrival order; bounded read-only projections run alongside them."""

@@ -56,9 +56,9 @@ import { resolveSessionOwner, resolveSessionProfile } from '../use-session-actio
 
 import {
   adoptPreparedSubmission,
+  journalPreparedSubmission,
   type PreparedSubmission,
   preparedSubmissionKey,
-  preparedSubmissionSlot,
   removePreparedSubmission,
   writePreparedSubmission
 } from './prepared-submissions'
@@ -1275,8 +1275,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           params: submitParams(liveSessionId)
         }
 
-        const retryKey = retainedKey ?? (await preparedSubmissionSlot(retryKeyForTarget()))
-        await writePreparedSubmission(retryKey, prepared)
+        // The journal write rides beside the send instead of ahead of it (journalPreparedSubmission).
+        const journaled = journalPreparedSubmission(retainedKey, retryKeyForTarget, prepared)
 
         if (sessionDriftReason()) {
           return abortForSessionSwitch(liveSessionId)
@@ -1332,7 +1332,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                   }
 
                   prepared.legacyAttempted = true
-                  await writePreparedSubmission(retryKey, prepared)
+                  await writePreparedSubmission(await journaled, prepared)
                   const { submission_id: _id, ...legacyParams } = params
 
                   let result: SubmitReceipt
@@ -1347,7 +1347,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                     // (a queued message drained right after its backend restarted).
                     if (isSessionNotFoundError(legacyError)) {
                       prepared.legacyAttempted = false
-                      await writePreparedSubmission(retryKey, prepared)
+                      await writePreparedSubmission(await journaled, prepared)
                     }
 
                     throw legacyError
@@ -1499,13 +1499,18 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         if (submitErr !== null) {
+          // The entry an explicit retry adopts must exist before the failure is reported.
+          await journaled.catch(error => console.warn('[prepared-submission-write]', error))
+
           throw submitErr
         }
 
         // The gateway admitted it: a failed journal retirement (ENOSPC/EIO) must not report a
         // delivered prompt as failed and invite a resend. The identity is tombstoned first, so the
         // stale entry is never adopted again — not after a reload either.
-        await removePreparedSubmission(retryKey, prepared.id).catch(error => console.warn('[prepared-submission-retire]', error))
+        await journaled
+          .then(retryKey => removePreparedSubmission(retryKey, prepared.id))
+          .catch(error => console.warn('[prepared-submission-retire]', error))
 
         // The prompt is now accepted. Report the EXACT identity it landed on
         // (recovered id included) so a caller that must prove delivery — the

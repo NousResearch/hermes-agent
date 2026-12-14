@@ -870,6 +870,9 @@ def cron_create(args):
         print("  Created PAUSED — resume to schedule, or explicitly run now.")
     else:
         print(f"  Next run: {result['next_run_at']}")
+    if result.get("job", {}).get("monitor_script") or result.get("job", {}).get("monitor_url"):
+        print(f"  See what the first check would see (nothing saved): "
+              f"hermes cron preview {result['job_id']}")
     _warn_if_gateway_not_running()
     return 0
 

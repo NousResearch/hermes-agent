@@ -3440,6 +3440,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       commentOnLine: (path: string, line: string) => string
       commentOutdated: string
       commentOutdatedHint: string
+      markViewed: string
+      markUnviewed: string
+      viewed: string
+      viewedCount: (viewed: number, total: number) => string
+      nextUnviewed: string
+      viewedRenamedHint: (from: string) => string
       commentPlaceholder: (shortcut: string) => string
       addComment: string
       commentsCount: (count: number) => string

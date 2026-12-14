@@ -3919,6 +3919,13 @@ export const zhOverrides = {
       editCommentsInComposer: '在输入框中编辑而不发送',
       commentOutdated: '已过时',
       commentOutdatedHint: '此评论所指的代码在撰写后已更改，发送时会标记为已过时。',
+      markViewed: '标记为已查看',
+      markUnviewed: '标记为未查看',
+      viewed: '已查看',
+      viewedCount: (viewed, total) => `已查看 ${viewed}/${total}`,
+      nextUnviewed: '下一个未查看',
+      viewedRenamedHint: (from) =>
+        `内容与你标记为已查看的 ${from} 相同，可能已重命名：标记不会沿用。`,
       newBranch: '新建分支',
       branchOffFrom: base => `从 ${base} 新建分支`,
       switchTo: branch => `切换到 ${branch}`,

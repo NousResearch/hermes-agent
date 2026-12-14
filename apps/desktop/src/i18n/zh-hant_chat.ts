@@ -413,6 +413,13 @@ export const zhHantChat = {
       editCommentsInComposer: '在輸入框中編輯而不傳送',
       commentOutdated: '已過時',
       commentOutdatedHint: '此留言所指的程式碼在撰寫後已變更，傳送時會標示為已過時。',
+      markViewed: '標示為已檢視',
+      markUnviewed: '標示為未檢視',
+      viewed: '已檢視',
+      viewedCount: (viewed, total) => `已檢視 ${viewed}/${total}`,
+      nextUnviewed: '下一個未檢視',
+      viewedRenamedHint: (from) =>
+        `內容與你標示為已檢視的 ${from} 相同，可能已重新命名：標示不會沿用。`,
       newBranch: '新增分支',
       branchOffFrom: base => `從 ${base} 建立新分支`,
       switchTo: branch => `切換到 ${branch}`,

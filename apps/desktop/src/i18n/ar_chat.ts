@@ -395,6 +395,13 @@ export const arChat = {
       editCommentsInComposer: 'تحرير في مربع الكتابة بدلاً من الإرسال',
       commentOutdated: 'قديم',
       commentOutdatedHint: 'تغيّر الكود تحت هذا التعليق بعد كتابته. سيُرسل مع وسم «قديم».',
+      markViewed: 'وضع علامة «تمت المشاهدة»',
+      markUnviewed: 'إزالة علامة «تمت المشاهدة»',
+      viewed: 'تمت المشاهدة',
+      viewedCount: (viewed, total) => `تمت مشاهدة ${viewed} من ${total}`,
+      nextUnviewed: 'غير المشاهَد التالي',
+      viewedRenamedHint: (from) =>
+        `المحتوى نفسه في ${from} الذي وضعت عليه علامة «تمت المشاهدة». ربما أُعيدت تسميته: لم تُنقل العلامة.`,
       newBranch: 'فرع جديد',
       branchOffFrom: base => `فرع جديد من ${base}`,
       switchTo: branch => `التبديل إلى ${branch}`,

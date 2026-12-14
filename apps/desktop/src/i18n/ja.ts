@@ -3070,6 +3070,13 @@ export const jaOverrides = {
       editCommentsInComposer: '送信せずに入力欄で編集',
       commentOutdated: '古い',
       commentOutdatedHint: 'このコメントの対象コードは書いた後に変更されました。古いコメントとして送信されます。',
+      markViewed: '確認済みにする',
+      markUnviewed: '未確認に戻す',
+      viewed: '確認済み',
+      viewedCount: (viewed, total) => `${total} 件中 ${viewed} 件確認済み`,
+      nextUnviewed: '次の未確認',
+      viewedRenamedHint: (from) =>
+        `確認済みにした ${from} と同じ内容です。名前が変更された可能性があります。確認済みは引き継がれません。`,
       newBranch: '新しいブランチ',
       branchOffFrom: base => `${base} から新しいブランチ`,
       switchTo: branch => `${branch} に切り替え`,

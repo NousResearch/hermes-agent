@@ -4468,6 +4468,13 @@ export const esOverrides = {
       editCommentsInComposer: 'Editar en el cuadro de mensaje en lugar de enviar',
       commentOutdated: 'Desactualizado',
       commentOutdatedHint: 'El código de este comentario cambió después de escribirlo. Se envía marcado como desactualizado.',
+      markViewed: 'Marcar como visto',
+      markUnviewed: 'Marcar como no visto',
+      viewed: 'Visto',
+      viewedCount: (viewed, total) => `${viewed} de ${total} vistos`,
+      nextUnviewed: 'Siguiente sin ver',
+      viewedRenamedHint: (from) =>
+        `Mismo contenido que ${from}, que marcaste como visto. Puede que se haya renombrado: la marca no se traslada.`,
       newBranch: 'Nueva rama',
       branchOffFrom: base => `Nueva rama desde ${base}`,
       switchTo: branch => `Cambiar a ${branch}`,

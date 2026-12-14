@@ -1,0 +1,138 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { HermesReviewFile } from '@/global'
+
+import {
+  $reviewFiles,
+  $reviewOpen,
+  $reviewScope,
+  $reviewScopeCwd,
+  $reviewSelectedPath,
+  $reviewViewedPaths,
+  $reviewViewedRenames,
+  closeReview,
+  nextUnviewedReviewFile,
+  openReview,
+  refreshReview,
+  selectReviewFile,
+  toggleReviewViewed
+} from './review'
+import { $reviewViewedMarks, dropReviewViewedForProfile, migrateReviewViewedForProfile } from './review-viewed'
+import { $currentCwd } from './session'
+
+vi.mock('@/lib/oneshot', () => ({ requestOneShot: vi.fn() }))
+vi.mock('./coding-status', () => ({ refreshRepoStatus: vi.fn(), repoStatusForCwd: () => ({ get: () => null }) }))
+
+function diffFor(path: string, blobs: string): string {
+  return [
+    `diff --git a/${path} b/${path}`,
+    `index ${blobs} 100644`,
+    `--- a/${path}`,
+    `+++ b/${path}`,
+    '@@ -1 +1 @@',
+    '-a',
+    '+b'
+  ].join('\n')
+}
+
+function file(path: string, status = 'M'): HermesReviewFile {
+  return { path, status, staged: false, added: 1, removed: 1 }
+}
+
+// A branch-scope review: `files` is what `git diff base...HEAD` lists, each
+// with the blob pair its diff prints.
+function stubRepo(files: Record<string, { blobs: string; status?: string }>) {
+  const review = {
+    list: vi.fn(async () => ({ base: 'abc', files: Object.entries(files).map(([p, f]) => file(p, f.status)) })),
+    diff: vi.fn(async (_cwd: string, path: string) => (files[path] ? diffFor(path, files[path].blobs) : '')),
+    shipInfo: vi.fn(async () => ({ ghReady: false, pr: null }))
+  }
+
+  ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = { git: { review } }
+
+  return files
+}
+
+async function settle() {
+  await refreshReview()
+  // syncReviewViewed runs after the list lands.
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await new Promise(resolve => setTimeout(resolve, 0))
+}
+
+async function markViewed(path: string) {
+  await selectReviewFile(file(path))
+  toggleReviewViewed(path)
+}
+
+beforeEach(() => {
+  $reviewViewedMarks.set({})
+  $reviewScope.set('branch')
+  $reviewScopeCwd.set(null)
+  $currentCwd.set('/repo')
+  $reviewOpen.set(true)
+  $reviewFiles.set([])
+  $reviewSelectedPath.set(null)
+})
+
+afterEach(() => {
+  delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
+})
+
+describe('viewed marks follow the revision that was read', () => {
+  it('after a force-push only files whose blob pair is unchanged stay viewed, across a reopen', async () => {
+    const repo = stubRepo({
+      'a.ts': { blobs: '1111111..aaaaaaa' },
+      'b.ts': { blobs: '2222222..bbbbbbb' },
+      'c.ts': { blobs: '3333333..ccccccc' },
+      'd.ts': { blobs: '4444444..ddddddd' }
+    })
+
+    await settle()
+    await markViewed('a.ts')
+    await markViewed('b.ts')
+    await markViewed('c.ts')
+    expect([...$reviewViewedPaths.get()].sort()).toEqual(['a.ts', 'b.ts', 'c.ts'])
+    expect(nextUnviewedReviewFile()?.path).toBe('d.ts')
+
+    // The branch is rewritten (amend + force-push): b.ts changed, the rest did not.
+    repo['b.ts'] = { blobs: '2222222..eeeeeee' }
+    closeReview()
+    openReview()
+    await settle()
+
+    expect([...$reviewViewedPaths.get()].sort()).toEqual(['a.ts', 'c.ts'])
+    // The stale mark is gone from storage, not just hidden.
+    expect(Object.keys(Object.values($reviewViewedMarks.get())[0]).sort()).toEqual(['a.ts', 'c.ts'])
+  })
+
+  it('flags a new path with the same content as a viewed file that left the list, without carrying the mark', async () => {
+    const repo = stubRepo({ 'old/name.ts': { blobs: '1111111..aaaaaaa' }, 'other.ts': { blobs: '2222222..bbbbbbb' } })
+
+    await settle()
+    await markViewed('old/name.ts')
+
+    delete repo['old/name.ts']
+    repo['new/name.ts'] = { blobs: '0000000..aaaaaaa', status: 'A' }
+    await settle()
+
+    expect($reviewViewedRenames.get()).toEqual({ 'new/name.ts': 'old/name.ts' })
+    expect($reviewViewedPaths.get().has('new/name.ts')).toBe(false)
+  })
+
+  it('keeps marks per profile: a profile delete drops only its own, a rename moves them', async () => {
+    stubRepo({ 'a.ts': { blobs: '1111111..aaaaaaa' } })
+    await settle()
+    await markViewed('a.ts')
+
+    const [key] = Object.keys($reviewViewedMarks.get())
+
+    migrateReviewViewedForProfile('default', 'work')
+    expect(Object.keys($reviewViewedMarks.get())[0]).toBe(key.replace(/^default/, 'work'))
+    dropReviewViewedForProfile('other')
+    expect(Object.keys($reviewViewedMarks.get())).toHaveLength(1)
+    dropReviewViewedForProfile('work')
+    expect($reviewViewedMarks.get()).toEqual({})
+  })
+})

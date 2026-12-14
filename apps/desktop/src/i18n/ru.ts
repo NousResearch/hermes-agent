@@ -3275,6 +3275,13 @@ export const ruOverrides = {
       editCommentsInComposer: 'Изменить в поле ввода вместо отправки',
       commentOutdated: 'Устарел',
       commentOutdatedHint: 'Код под этим комментарием изменился после его написания. Он будет отправлен с пометкой «устарел».',
+      markViewed: 'Отметить как просмотренный',
+      markUnviewed: 'Снять отметку «просмотрен»',
+      viewed: 'Просмотрен',
+      viewedCount: (viewed, total) => `Просмотрено ${viewed} из ${total}`,
+      nextUnviewed: 'Следующий непросмотренный',
+      viewedRenamedHint: (from) =>
+        `То же содержимое, что у ${from}, отмеченного как просмотренный. Возможно, файл переименован: отметка не переносится.`,
       newBranch: 'Новая ветка',
       branchOffFrom: base => `Новая ветка от ${base}`,
       switchTo: branch => `Переключиться на ${branch}`,

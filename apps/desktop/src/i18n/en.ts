@@ -4000,6 +4000,13 @@ export const en: Translations = {
       editCommentsInComposer: 'Edit in composer instead of sending',
       commentOutdated: 'Outdated',
       commentOutdatedHint: 'The code under this comment changed after you wrote it. It is sent marked as outdated.',
+      markViewed: 'Mark as viewed',
+      markUnviewed: 'Mark as not viewed',
+      viewed: 'Viewed',
+      viewedCount: (viewed: number, total: number) => `${viewed} of ${total} viewed`,
+      nextUnviewed: 'Next unviewed',
+      viewedRenamedHint: (from: string) =>
+        `Same content as ${from}, which you marked viewed. It may have been renamed: the mark is not carried over.`,
       newBranch: 'New branch',
       branchOffFrom: base => `New branch from ${base}`,
       switchTo: branch => `Switch to ${branch}`,

@@ -45,6 +45,7 @@ import { PaneEmptyState, RightSidebarSectionHeader } from '../index'
 
 import { ReviewFileTree } from './file-tree'
 import { ReviewComments, useReviewCommentLines } from './review-comments'
+import { ReviewViewedProgress, ReviewViewedToggle } from './review-viewed'
 import { ReviewScopeRow } from './scope-row'
 import { ReviewShipBar } from './ship-bar'
 
@@ -163,6 +164,7 @@ export function ReviewPane() {
         <>
           <ReviewPinnedChat />
           <ReviewScopeRow />
+          <ReviewViewedProgress />
         </>
       )}
 
@@ -195,6 +197,7 @@ export function ReviewPane() {
               {displayPath(selectedFile.path)}
             </span>
             <DiffCount added={selectedFile.added} className="text-[0.64rem] leading-4" removed={selectedFile.removed} />
+            <ReviewViewedToggle path={selectedFile.path} />
             {isUncommitted && (
               <Tip label={selectedFile.staged ? c.unstage : c.stage}>
                 <Button

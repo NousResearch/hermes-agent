@@ -11,8 +11,24 @@ import { modeBound } from '@/store/interface-mode'
 
 import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
+import { $focusedAgentProfile } from './focused-agent'
 import { stampSessionPrBranch } from './pull-requests'
-import { anchorFor, reanchor, type ReviewAnchor, type ReviewSide, selectionDiffRows } from './review-comment-anchors'
+import {
+  anchorFor,
+  diffRevision,
+  reanchor,
+  type ReviewAnchor,
+  type ReviewSide,
+  revisionNewBlob,
+  selectionDiffRows
+} from './review-comment-anchors'
+import {
+  $reviewViewedMarks,
+  pruneReviewViewed,
+  reviewViewedScopeKey,
+  setReviewViewed,
+  viewedMarksFor
+} from './review-viewed'
 import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $focusedStoredSessionId } from './session-focus'
 import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, storedSessionCwd } from './session-states'
@@ -325,6 +341,125 @@ export async function verifyReviewComments(): Promise<void> {
   )
 }
 
+// ── Viewed marks ────────────────────────────────────────────────────────────
+// Which changed files the reviewer has read, at which revision (see
+// review-viewed.ts). `$reviewRevisions` holds the current diff revision of
+// every file the pane has re-read for this list; a file counts as viewed only
+// while its mark equals that revision.
+
+export const $reviewRevisions = atom<Record<string, string>>({})
+// Scope key of the list the revisions/marks were last checked for.
+export const $reviewViewedKey = atom<null | string>(null)
+// Unmarked files whose content is identical to a marked file that left the
+// list (a rename/move): the mark is not carried over, the row says why.
+export const $reviewViewedRenames = atom<Record<string, string>>({})
+
+export const $reviewViewedPaths = computed(
+  [$reviewViewedMarks, $reviewViewedKey, $reviewRevisions, $reviewFiles],
+  (all, key, revisions, files) => {
+    const marks = key ? (all[key] ?? {}) : {}
+
+    return new Set(files.filter(file => marks[file.path] && marks[file.path] === revisions[file.path]).map(f => f.path))
+  }
+)
+
+function viewedKeyFor(cwd: string): string {
+  return reviewViewedScopeKey($focusedAgentProfile.get(), cwd, $reviewScope.get())
+}
+
+/** Mark/unmark the selected file as read at the revision on screen. */
+export function toggleReviewViewed(path: string): void {
+  const key = $reviewViewedKey.get()
+  const revision = $reviewRevisions.get()[path]
+
+  if (!key || !revision) {
+    return
+  }
+
+  setReviewViewed(key, path, $reviewViewedPaths.get().has(path) ? null : revision)
+  $reviewViewedRenames.set(Object.fromEntries(Object.entries($reviewViewedRenames.get()).filter(([p]) => p !== path)))
+}
+
+/** The next changed file (list order, after the selected one, wrapping) that
+ *  is not viewed at its current revision. */
+export function nextUnviewedReviewFile(): HermesReviewFile | null {
+  const files = $reviewFiles.get()
+  const viewed = $reviewViewedPaths.get()
+  const from = files.findIndex(file => file.path === $reviewSelectedPath.get())
+
+  for (let step = 1; step <= files.length; step += 1) {
+    const file = files[(from + step + files.length) % files.length]
+
+    if (!viewed.has(file.path) && file.path !== $reviewSelectedPath.get()) {
+      return file
+    }
+  }
+
+  return null
+}
+
+const NEW_FILE_STATUS = /^[AR?]/
+const REVISION_READS = 4
+
+// Re-read the revision of every marked file (and, when a marked file left
+// the list, of every new file it may have been renamed to), then drop marks
+// whose file changed and flag rename look-alikes. Bounded to the marked set.
+async function syncReviewViewed(
+  files: HermesReviewFile[],
+  ctx: { cwd: string; review: ReviewBridge },
+  owns: () => boolean
+): Promise<void> {
+  const key = viewedKeyFor(ctx.cwd)
+  const marks = viewedMarksFor(key)
+  const listed = new Set(files.map(file => file.path))
+  const orphans = Object.entries(marks).filter(([path]) => !listed.has(path))
+  const queue = files.filter(file => file.path in marks || (orphans.length > 0 && NEW_FILE_STATUS.test(file.status)))
+  const { scope, baseRef } = reviewReadParams()
+  const read: Record<string, string> = {}
+
+  // Revisions read for another repo/scope/profile say nothing about this list.
+  if ($reviewViewedKey.get() !== key) {
+    $reviewRevisions.set({})
+    $reviewViewedRenames.set({})
+    $reviewViewedKey.set(key)
+  }
+
+  const worker = async () => {
+    for (let file = queue.shift(); file; file = queue.shift()) {
+      const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged).catch(() => null)
+
+      if (diff !== null) {
+        read[file.path] = diffRevision(diff)
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: REVISION_READS }, worker))
+
+  if (!owns()) {
+    return
+  }
+
+  $reviewRevisions.set({ ...$reviewRevisions.get(), ...read })
+
+  const renames: Record<string, string> = {}
+
+  for (const [path, revision] of orphans) {
+    const blob = revisionNewBlob(revision)
+    const match = blob && Object.keys(read).find(p => !(p in marks) && revisionNewBlob(read[p]) === blob)
+
+    if (match) {
+      renames[match] = path
+    }
+  }
+
+  $reviewViewedRenames.set(renames)
+  pruneReviewViewed(key, {
+    ...Object.fromEntries(Object.entries(read).filter(([path]) => path in marks)),
+    ...Object.fromEntries(orphans.map(([path]) => [path, '']))
+  })
+}
+
 // Ship state: gh availability + this branch's PR, and a busy flag for the
 // commit/push/PR action bar (disables buttons + shows progress).
 export const $reviewShipInfo = atom<HermesReviewShipInfo>({ ghReady: false, pr: null })
@@ -443,6 +578,7 @@ export async function refreshReview(): Promise<boolean> {
     const files = result.files.filter(file => !isExcludedPath(file.path))
 
     $reviewFiles.set(files)
+    void syncReviewViewed(files, ctx, ownsList)
 
     // Drop the selection if the file is gone (staged away, reverted) so the diff
     // pane doesn't strand on a ghost; otherwise lazily fetch its diff so a
@@ -987,6 +1123,12 @@ $reviewDiff.subscribe(diff => {
 
   if (path && diff !== null) {
     reconcileReviewComments(path, diff)
+
+    const revision = diffRevision(diff)
+
+    if ($reviewRevisions.get()[path] !== revision) {
+      $reviewRevisions.set({ ...$reviewRevisions.get(), [path]: revision })
+    }
   }
 })
 

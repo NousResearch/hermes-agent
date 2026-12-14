@@ -62,6 +62,7 @@ import { renameLocalOwnerRoute } from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
+import { dropReviewViewedForProfile, migrateReviewViewedForProfile } from './review-viewed'
 import {
   $activeSessionId,
   $connection,
@@ -2616,6 +2617,15 @@ export function dropTilesForProfile(
   const name = normalizeProfileKey(profile)
   dropPreviewArtifactsForProfile(name, route)
   dropStatusDrawersForProfile(name, route)
+
+  // Review marks are about this machine's checkouts: a remote route's delete
+  // leaves the local profile's marks alone.
+  const routeConnectionId = String(route?.connectionId ?? '').trim()
+
+  if (!routeConnectionId || routeConnectionId === LOCAL_CONNECTION_ID) {
+    dropReviewViewedForProfile(name)
+  }
+
   // Route fields go through the SAME canonicalization as `name` below — a
   // source-scoped delete must not be defeated by stray whitespace around a
   // profile name that a non-route delete trims away.
@@ -2768,6 +2778,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   migrateSessionOwnerHintsForProfile(from, to)
   migratePreviewArtifactsForProfile(from, to)
   migrateStatusDrawersForProfile(from, to)
+  migrateReviewViewedForProfile(from, to)
   // Sibling family: the rail's profile-keyed buckets move with the rename, or
   // the renamed profile opens with an empty rail and the old name keeps them.
   migratePreviewTabsForProfile(from, to)

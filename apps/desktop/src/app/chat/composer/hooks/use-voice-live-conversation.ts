@@ -30,7 +30,13 @@ import { LiveAskedCard } from './live-voice-asked-card'
 import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
 import { LiveFinishedNote } from './live-voice-finished-note'
-import { answeredByVoice, delegationPrompt, delegationTurn, requestKey } from './live-voice-prompt'
+import {
+  answeredByVoice,
+  delegationPrompt,
+  delegationTurn,
+  missingTranscriptTail,
+  requestKey
+} from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
 
@@ -49,6 +55,8 @@ const STOP_FOLLOW_UP_MS = 1_500
 // GPT-Live cancels its own automatic spoken acknowledgement on ANY thinking append, so the
 // first status note waits until that acknowledgement has had time to start.
 const PROGRESS_NOTE_HOLD_MS = 2_500
+
+type DelegationHeard = ReturnType<typeof delegationPrompt>
 
 interface VoiceLiveConversationOptions {
   busy: boolean
@@ -535,6 +543,30 @@ export function useVoiceLiveConversation({
         : { heard, owned }
     }
 
+    /** The voice answers a status question itself: those words are handled, never the next
+     *  request's. An aside that is not about the task may be half of a new request, so it stays. */
+    const voiceHandled = (heard: DelegationHeard, action: VoiceLiveDelegationOptions['action']) => {
+      if (action !== 'aside') {
+        delegatedThroughRef.current = heard.through
+      }
+    }
+
+    /** After the hold the transcript is still a strict word prefix of the hand-off's own text: its
+     *  tail never arrived. The partial words are consumed (never prepended to the retry) and the
+     *  voice asks for the full request, once: a second miss in a row goes to Hermes as heard, so a
+     *  voice whose hand-off adds words of its own can never stall every request of the call. */
+    let askedRepeat = false
+    const askedForRepeat = (delegationId: string, heard: DelegationHeard, handoffText?: string) => {
+      askedRepeat = !askedRepeat && missingTranscriptTail(heard.said, handoffText)
+
+      if (askedRepeat) {
+        delegatedThroughRef.current = heard.through
+        session.speak(delegationId, 'I may have missed the end. Could you repeat the full request?')
+      }
+
+      return askedRepeat
+    }
+
     const handlers: VoiceLiveHandlers = {
       onAuthFallback: fallback => latest.current.onAuthFallback?.(fallback, modeRef.current),
       // The voice model answers a bare "stop" itself (it just goes quiet) and
@@ -636,6 +668,10 @@ export function useVoiceLiveConversation({
         const utterance = options?.utterance ?? utteranceIdRef.current
         const { heard, owned } = heardForDelegation(context)
 
+        if (askedForRepeat(delegationId, heard, options?.handoffText)) {
+          return
+        }
+
         // The chat shows what the user said, never the voice's rewrite of it (that reaches the model).
         const { prompt: said, restatement } = delegationTurn(
           heard,
@@ -652,11 +688,7 @@ export function useVoiceLiveConversation({
             : notForHermes(heardPrompt, options?.action)
 
         if (ignored) {
-          // The voice answers a status question itself: those words are handled, never the next
-          // request's. An aside that is not about the task may be half of a new request, so it stays.
-          if (options?.action !== 'aside') {
-            delegatedThroughRef.current = heard.through
-          }
+          voiceHandled(heard, options?.action)
 
           return
         }

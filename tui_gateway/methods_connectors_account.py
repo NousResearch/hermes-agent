@@ -110,24 +110,6 @@ def _(rid, request):
     return _ok(rid, result.model_dump(mode="json"))
 
 
-@method("connectors.retention")
-@_profile_scoped
-def _(rid, params):
-    from pydantic import ValidationError
-    from tools.connectors.retention import connector_retention
-    from tui_gateway.contracts.connectors import ConnectorErrorReason, ConnectorRetentionParams, ConnectorRetentionResult
-
-    try:
-        request = ConnectorRetentionParams.model_validate(params)
-    except ValidationError:
-        return _connector_rpc_error(rid, 4000, ConnectorErrorReason.invalid_params, "connector must be a slug.")
-    retention = connector_retention(request.connector)
-    result = ConnectorRetentionResult(
-        conversations=retention.conversations, memory_provider=retention.memory_provider, plugins=list(retention.plugins)
-    )
-    return _ok(rid, result.model_dump(mode="json"))
-
-
 def _account_row(account):
     from tui_gateway.contracts.connectors import ConnectorAccountRow
 
@@ -344,6 +326,27 @@ def _policy_error(exc, reasons):
     if exc.code == f"HTTP_{exc.status}" and exc.status == 400:
         return 4000, reasons.invalid_policy, "Connector policy change is invalid."
     return 5034, reasons.policy_unavailable, "Connector policy is unavailable."
+
+
+@method("connectors.retention")
+@_profile_scoped
+def _(rid, params):
+    from pydantic import ValidationError
+    from tools.connectors.retention import connector_retention
+    from tui_gateway.contracts.connectors import ConnectorErrorReason, ConnectorRetentionParams, ConnectorRetentionResult
+
+    try:
+        request = ConnectorRetentionParams.model_validate(params)
+    except ValidationError:
+        return _connector_rpc_error(  # ty: ignore[unresolved-reference]
+            rid, 4000, ConnectorErrorReason.invalid_params, "connector must be a slug."
+        )
+    retention = connector_retention(request.connector)
+    result = ConnectorRetentionResult(
+        conversations=retention.conversations, memory_provider=retention.memory_provider, plugins=list(retention.plugins)
+    )
+    # _ok and _connector_rpc_error are bound by bind_module at register().
+    return _ok(rid, result.model_dump(mode="json"))  # ty: ignore[unresolved-reference]
 
 
 def register(server):

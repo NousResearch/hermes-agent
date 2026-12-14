@@ -35,6 +35,18 @@ import { DisconnectRetention } from './disconnect-retention'
 
 const NO_ACCOUNTS: readonly AccountRow[] = []
 
+/** What the agent keeps once a hosted app is gone; a local server's removal has no such read. */
+function retentionDetails(
+  card: ConnectorCardModel,
+  hostedConnected: boolean,
+  profile: ProfileScope,
+  onOpenMemory?: () => void
+) {
+  return hostedConnected ? (
+    <DisconnectRetention appName={card.name} onOpenMemory={onOpenMemory} scope={profile} slug={card.slug} />
+  ) : undefined
+}
+
 function canEditSheetTools(
   localMode: boolean,
   agentControls: boolean,
@@ -391,11 +403,7 @@ export function ConnectionSheet({
           <DisconnectModal
             appName={card.name}
             busy={busy}
-            details={
-              hostedConnected ? (
-                <DisconnectRetention appName={card.name} onOpenMemory={onOpenMemory} scope={profile} slug={card.slug} />
-              ) : undefined
-            }
+            details={retentionDetails(card, hostedConnected, profile, onOpenMemory)}
             onCancel={closeDisconnect}
             onConfirm={() => void disconnectApp()}
           />

@@ -96,8 +96,10 @@ class TestGenerateTitle:
         seed_session(db, "sess-1", "desktop")
         opener = f"{ref}\n\n--- Attached Context ---\n\n\U0001f4c4 {ref} (1091 tokens)\n```\nGateway crash report\n```"
         with patch("agent.title_generator.auto_title_session"):
-            maybe_auto_title(db, "sess-1", opener, [], title_preview="Gateway crash report\nlog line",
-                             persistence=db)
+            upgrade = maybe_auto_title(db, "sess-1", opener, [], title_preview="Gateway crash report\nlog line",
+                                       persistence=db)
+            if upgrade is not None and upgrade.ident is not None:
+                upgrade.join(5)  # the stub must still be in place when the worker resolves it
         assert db.sessions.get_title("sess-1") == "Gateway crash report"
         assert build_title_input(opener, "Gateway crash report").startswith("Gateway crash report")
 

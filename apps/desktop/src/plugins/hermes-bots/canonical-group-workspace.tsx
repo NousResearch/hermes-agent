@@ -262,6 +262,14 @@ function roomComposerAbove({ dictation, labels, locked, onCancelReply, onToggle,
   </>
 }
 
+function roomDelegations(driver: RoomDriverStatus | undefined, labels: CanonicalGroupLabels, members: CanonicalRoomMember[]) {
+  return <>
+    {driver?.delegation_activity?.length ? members.map(member => <MemberDelegations key={member.member_id} labels={labels}
+      memberId={member.member_id} name={canonicalMemberName(member)} rows={driver.delegation_activity} />) : null}
+    {driver?.delegation_activity_truncated && <p className="mx-3 text-xs text-(--ui-text-secondary)">{labels.partialDelegationList}</p>}
+  </>
+}
+
 function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplaced, paneId }: {
   binding: CanonicalGroupBinding; visible: boolean; onBack?: () => void; onReplaced?: (key: string) => void; paneId?: string
 }) {
@@ -898,9 +906,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
           <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={offersGroupMethod(methods, 'groups.attachment.download')} events={events} members={members} onReply={replyTo}
             pause={{ busy, maxContinues: driver?.max_continues, onContinue: continueDiscussion, onStop: stop, stopping }} />
           <CanonicalGroupTyping connectionId={binding.connectionId} labels={labels} members={members} statuses={statuses} />
-          {driver?.delegation_activity?.length ? members.map(member => <MemberDelegations key={member.member_id} labels={labels}
-            memberId={member.member_id} name={canonicalMemberName(member)} rows={driver.delegation_activity} />) : null}
-          {driver?.delegation_activity_truncated && <p className="mx-3 text-xs text-(--ui-text-secondary)">{labels.partialDelegationList}</p>}
+          {roomDelegations(driver, labels, members)}
           {(driver?.pending_actions || []).map(action => {
             const member = memberById.get(action.member_id)
             const name = member ? canonicalMemberName(member) : action.member_id

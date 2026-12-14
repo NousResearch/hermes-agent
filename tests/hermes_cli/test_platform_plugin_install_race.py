@@ -272,6 +272,19 @@ def test_a_catalog_platform_whose_credentials_another_platform_serves_is_not_rep
     assert "fluxer-platform" in pending
 
 
+def test_deepinfra_key_does_not_make_the_terminal_backend_a_pending_platform(hermes_home):
+    """DeepInfra inference credentials must not prompt users to install a terminal backend."""
+    from hermes_cli import catalog_platforms, plugin_catalog
+
+    hermes_home.write_env({"DEEPINFRA_API_KEY": "test-deepinfra-key"})
+    entries = plugin_catalog.load_catalog()
+    assert any(entry.name == "deepinfra-sandbox" for entry in entries)
+
+    pending = catalog_platforms.pending_entries(hermes_home.path, _catalog=entries)
+
+    assert "deepinfra-sandbox" not in {entry.name for entry in pending}
+
+
 def test_a_tree_a_refused_enable_left_is_owed_and_the_next_start_enables_it(standin, monkeypatch):
     """An enable that lost to other writers of the plugin selection leaves the plugin on disk but disabled:
     that tree used to count as installed, so no later start ever enabled it."""

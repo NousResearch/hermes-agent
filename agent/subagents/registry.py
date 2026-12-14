@@ -333,8 +333,10 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
                                "note": "It will not resume automatically; its worktree is no longer kept."})
         if dismissed == "recorded":  # this conversation's own continue holds it and has not started it yet
             return json.dumps({"action": "stop", "subagent_id": sid, "status": "stop_recorded",
-                               "note": "Your continue of it is starting: if that continue is refused it ends "
-                                       "stopped and never resumes automatically; if it starts, stop it again."})
+                               "note": "Your continue of it had not started: it will not run, ends stopped and "
+                                       "never resumes automatically. That continue reports it as interrupted."})
+        with _active_subagents_lock:  # it attached while its row was read: stop the running child itself
+            record = _active_subagents.get(sid)
     if record is None or not _owns_subagent_record(record, parent_agent):
         return tool_error(
             f"No live subagent '{sid}' in this conversation's spawn tree. It "

@@ -201,20 +201,23 @@ def test_borrowed_claude_code_entry_follows_its_own_file(pool, no_refresh_post, 
     agent._anthropic_client.close()
 
 
-@pytest.mark.parametrize("change", ["remove", "bench", "undated", "relogin", "disable"])
+@pytest.mark.parametrize("change", ["remove", "bench", "undated", "relogin", "disable", "peer_login_dead",
+                                    "peer_login_bench_then_relogin"])
 def test_bound_claude_code_respects_peer_changes(tmp_path, monkeypatch, no_refresh_post, change):
     from types import SimpleNamespace
 
     from agent.credential_pool_bound_refresh import refresh_bound_entry
     from hermes_cli.auth_commands import auth_remove_command
 
+    def login(token, refresh, expires_in):
+        (tmp_path / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+            "accessToken": token, "refreshToken": refresh, "expiresAt": int((time.time() + expires_in) * 1000),
+        }}), encoding="utf-8")
+
     home = Path(os.environ["HERMES_HOME"])
     (home / "config.yaml").write_text("model:\n  provider: anthropic\n", encoding="utf-8")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    expiry = int((time.time() + (3600 if change == "disable" else -1)) * 1000)
-    (tmp_path / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
-        "accessToken": CLI, "refreshToken": "fake-refresh-cli", "expiresAt": expiry,
-    }}), encoding="utf-8")
+    login(CLI, "fake-refresh-cli", 3600 if change == "disable" else -1)
     live = load_pool("anthropic")
     row, = live.entries()
     assert row.source == "claude_code"
@@ -225,20 +228,25 @@ def test_bound_claude_code_respects_peer_changes(tmp_path, monkeypatch, no_refre
         (home / "config.yaml").write_text(
             "auth:\n  adopt_external_logins: false\n", encoding="utf-8")
     else:
+        if change == "peer_login_dead":  # another process saw the next login and recorded it dead
+            login(RENEWED, "fake-next", -1)
+        if change == "peer_login_bench_then_relogin":  # a peer benched a login this process never saw
+            login(OTHER, "fake-other", 3600)
         peer = load_pool("anthropic")
-        if change == "undated":
+        if change in ("undated", "peer_login_dead"):
             peer._adopt(peer.entries()[0], last_status="dead", last_status_at=None)
         else:
-            peer._mark_exhausted(peer.entries()[0], 429)
-        if change == "relogin":
-            (tmp_path / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
-                "accessToken": RENEWED, "refreshToken": "fake-next", "expiresAt": int((time.time() + 3600) * 1000),
-            }}), encoding="utf-8")
+            peer._mark_exhausted(peer.entries()[0], 429, {"reset_at": time.time() + 7200})
+        if change in ("relogin", "peer_login_bench_then_relogin"):
+            login(RENEWED, "fake-next", 3600)
 
     result = refresh_bound_entry(live, row.id)
     no_refresh_post.assert_not_called()
-    if change == "relogin":
+    if change in ("relogin", "peer_login_bench_then_relogin"):
         assert result is not None and result.access_token == RENEWED
+        # The previous login's bench stays in the store; it must not catch the new login later.
+        again = refresh_bound_entry(live, row.id)
+        assert again is not None and again.access_token == RENEWED
         return
     assert result is None
     if change == "remove":

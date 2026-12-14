@@ -16,6 +16,7 @@ from __future__ import annotations
 import time
 from typing import Any, Optional
 
+from agent.credential_persistence import fingerprint_secret_value
 from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, PooledCredential, _exhausted_until
 from agent.credential_pool_selection import persisted_row
 from agent.credential_sources import claude_code_row_off
@@ -46,7 +47,14 @@ def _sync_bound_row(pool: Any, entry: PooledCredential, claude_code_creds: Optio
             return None
     stored_failure = row.get("last_status") in (STATUS_DEAD, STATUS_EXHAUSTED)
     if claude_code_creds is not None:
-        # The file owns the tokens; the metadata-only pool row still owns the bench.
+        # The file owns the tokens; the metadata-only pool row still owns the bench, but only for the
+        # login it fingerprints. A cache-vs-file comparison can't tell which login a peer benched.
+        access, fingerprint = claude_code_creds.get("accessToken"), row.get("secret_fingerprint")
+        if stored_failure and access and fingerprint:
+            stored = PooledCredential.from_dict(pool.provider, row)
+            if fingerprint_secret_value(access) == fingerprint and _is_benched(pool, stored):
+                return None
+            stored_failure = False
         synced = pool._sync_anthropic_entry_from_credentials_file(entry, creds=claude_code_creds)
         if synced is not entry:  # A new login does not inherit the previous login's bench.
             return synced

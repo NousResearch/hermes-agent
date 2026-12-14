@@ -1397,7 +1397,7 @@ def _(rid, params: dict) -> dict:
     pet, scale = active
     payload = {"enabled": True, **_pet_sprite_payload(pet, scale=scale)}
     # Send-once for the multi-MB sheet: same revision → metadata only.
-    if (known := str(params.get("knownRevision", "") or "")) and known == payload.get("spritesheetRevision"):
+    if (known := str(params.get("knownRevision", "") or "")) and known == payload.get("spritesheetRevision") and payload.get("spritesheetBase64"):
         # Send-once semantics for the multi-MB spritesheet (#54730): a caller that already holds the sheet
         # passes the revision it has, and an unchanged sheet comes back as metadata only
         # (spritesheetUnchanged).
@@ -1413,7 +1413,35 @@ def _(rid, params: dict) -> dict:
         return _ok(rid, {"enabled": False})
     pet, scale = active
     return _ok(rid, {"enabled": True, "slug": pet.slug, "displayName": pet.display_name, "scale": scale,
-                     "spritesheetRevision": _pet_sheet_revision(pet.spritesheet)})
+                     "renderer": pet.renderer,
+                     "spritesheetRevision": _pet_sheet_revision(pet.spritesheet) if pet.has_spritesheet else None,
+                     "modelRevision": _pet_model_revision(pet.model_path) if pet.has_model else None})
+
+
+@_pet_method("pet.model")
+def _(rid, params: dict) -> dict:
+    """Return the active VRM model once per revision for Desktop's 3D renderer."""
+    import base64
+    from tui_gateway.pet_sheet import _pet_model_revision
+
+    max_model_bytes = 100 * 1024 * 1024
+    active = _active_pet()
+    if active is None or not active[0].has_model:
+        return _err(rid, 4004, "no active VRM pet model")
+    pet = active[0]
+    try:
+        size = pet.model_path.stat().st_size
+        if size > max_model_bytes:
+            return _err(rid, 4130, "VRM model exceeds the 100 MiB delivery limit")
+        raw = pet.model_path.read_bytes()
+    except OSError as exc:
+        logger.warning("could not read active VRM model %s: %s", pet.model_path, exc)
+        return _err(rid, 5031, "could not read active VRM model")
+    if len(raw) > max_model_bytes:
+        return _err(rid, 4130, "VRM model exceeds the 100 MiB delivery limit")
+    return _ok(rid, {"modelBase64": base64.standard_b64encode(raw).decode("ascii"),
+                     "modelRevision": _pet_model_revision(pet.model_path),
+                     "mime": "model/gltf-binary"})
 
 
 def _pet_kitty_cells(pet, pet_cfg: dict, state: str, scale: float, terminal: str) -> dict | None:
@@ -1443,7 +1471,7 @@ def _(rid, params: dict) -> dict:
     pet = None
     if is_truthy_value(pet_cfg.get("enabled"), default=False):
         pet = store.resolve_active_pet(str(pet_cfg.get("slug", "") or ""))
-    if pet is None or not pet.exists:
+    if pet is None or not pet.exists or not pet.has_spritesheet:
         return _ok(rid, {"enabled": False})
     state = str(params.get("state") or constants.PetState.IDLE.value)
     scale = float(pet_cfg.get("scale", constants.DEFAULT_SCALE) or constants.DEFAULT_SCALE)

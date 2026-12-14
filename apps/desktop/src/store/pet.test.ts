@@ -8,12 +8,16 @@ import {
   $petAtRest,
   $petMotion,
   $petState,
+  activatePetModel,
+  cachedPetModel,
   derivePetState,
   flashPetActivity,
+  hasPetRendererForMeta,
   hasPetSpriteForMeta,
   mergePetInfoMeta,
   petProfile,
-  setPetActivity
+  setPetActivity,
+  setPetModel
 } from './pet'
 import { $activeGatewayProfile, $newChatProfile, $newChatRoute, pinNewChatProfile } from './profile'
 import { $activeSessionId, $busy, $selectedStoredSessionId, $sessions, setConnection } from './session'
@@ -112,6 +116,23 @@ describe('pet info metadata cache helpers', () => {
       spritesheetBase64: 'large-sprite-payload',
       spritesheetRevision: '100:2048'
     })
+  })
+
+  it('only reuses VRM metadata when this connection owns the matching model revision', () => {
+    const info = { enabled: true, slug: 'summer3d', renderer: 'vrm' as const, modelRevision: '1:8' }
+    const meta = { enabled: true, slug: 'summer3d', renderer: 'vrm' as const, modelRevision: '1:8' }
+
+    expect(hasPetRendererForMeta(info, meta, false)).toBe(false)
+    expect(hasPetRendererForMeta(info, meta, true)).toBe(true)
+  })
+
+  it('caches VRM bytes by connection/profile owner and model revision', () => {
+    const asset = { mime: 'model/gltf-binary' as const, modelRevision: '2:9', modelBase64: 'model-bytes' }
+    setPetModel('remote-a:default', asset)
+
+    expect(cachedPetModel('remote-a:default', '2:9')?.modelBase64).toBe('model-bytes')
+    expect(cachedPetModel('remote-b:default', '2:9')).toBeNull()
+    expect(activatePetModel('remote-a:default', '2:9')?.modelBase64).toBe('model-bytes')
   })
 })
 

@@ -2,7 +2,16 @@ import { atom } from 'nanostores'
 
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { persistBoolean, persistString, storedBoolean, storedString } from '@/lib/storage'
-import { $petActivity, $petInfo, $petUnread, clearPetUnread, type PetActivity, type PetInfo } from '@/store/pet'
+import {
+  $petActivity,
+  $petInfo,
+  $petModel,
+  $petUnread,
+  clearPetUnread,
+  type PetActivity,
+  type PetInfo,
+  type PetModelAsset
+} from '@/store/pet'
 import { $petPluginMessages, type PetPluginMessage } from '@/store/pet-plugin-messages'
 
 /**
@@ -40,6 +49,8 @@ export interface PetOverlayOpenRequest {
 }
 
 /** Everything the overlay needs to reproduce the live mascot. */
+export type PetOverlayModelPayload = PetModelAsset | null
+
 export interface PetOverlayStatePayload {
   info: PetInfo
   activity: PetActivity
@@ -159,6 +170,10 @@ function pushNow(): void {
   window.hermesDesktop?.petOverlay?.pushState(currentPayload())
 }
 
+function pushModel(): void {
+  window.hermesDesktop?.petOverlay?.pushModel?.($petModel.get())
+}
+
 /**
  * Open the overlay window and start mirroring live state into it. The main
  * process echoes back the actual screen bounds it used, which we persist so the
@@ -184,6 +199,7 @@ function openOverlay(request: PetOverlayOpenRequest): void {
   // overlay also gets a first frame the moment it's ready (it asks via 'ready').
   stateUnsubs = [
     $petInfo.subscribe(pushNow),
+    $petModel.subscribe(pushModel),
     $petActivity.subscribe(pushNow),
     PRIMARY_SESSION_VIEW.$busy.subscribe(pushNow),
     PRIMARY_SESSION_VIEW.$awaitingResponse.subscribe(pushNow),
@@ -284,8 +300,9 @@ export function initPetOverlayBridge(): () => void {
     if (payload?.type === 'pop-in') {
       popInPet()
     } else if (payload?.type === 'ready') {
-      // The overlay just mounted — hand it the current frame.
+      // The overlay just mounted — hand it the current frame and model bytes separately.
       pushNow()
+      pushModel()
     } else if (payload?.type === 'submit' && typeof payload.text === 'string') {
       submitHandler?.(payload.text)
     } else if (payload?.type === 'bounds' && payload.bounds) {

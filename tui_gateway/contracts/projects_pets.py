@@ -346,6 +346,8 @@ class PetInfoResult(OpenModel):
     enabled: bool
     slug: str | None = None
     displayName: str | None = None
+    renderer: Literal["sprite", "vrm"] | None = None
+    modelRevision: str | None = None
     mime: str | None = None
     spritesheetBase64: str | None = None
     spritesheetRevision: str | None = None
@@ -369,11 +371,23 @@ class PetInfoMetaResult(Result):
     slug: str | None = None
     displayName: str | None = None
     scale: float | None = None
+    renderer: Literal["sprite", "vrm"] | None = None
     spritesheetRevision: str | None = None
+    modelRevision: str | None = None
 
 
 method("pet.info.meta", params=ProfileParams, result=PetInfoMetaResult,
        doc="Cheap active-pet metadata used to avoid full payload refreshes.")
+
+
+class PetModelResult(Result):
+    modelBase64: str
+    modelRevision: str
+    mime: Literal["model/gltf-binary"]
+
+
+method("pet.model", params=ProfileParams, result=PetModelResult,
+       doc="Active VRM pet model bytes, fetched only when its model revision changes.")
 
 
 class PetCellsParams(ProfileParams):

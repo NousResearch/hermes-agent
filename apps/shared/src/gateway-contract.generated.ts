@@ -457,6 +457,8 @@ export interface PetHatchResult {
 export interface PetSpritePayload {
   slug?: string | null
   displayName?: string | null
+  renderer?: 'sprite' | 'vrm' | null
+  modelRevision?: string | null
   mime?: string | null
   spritesheetBase64?: string | null
   spritesheetRevision?: string | null
@@ -2951,6 +2953,8 @@ export interface PetInfoResult {
   enabled: boolean
   slug?: string | null
   displayName?: string | null
+  renderer?: 'sprite' | 'vrm' | null
+  modelRevision?: string | null
   mime?: string | null
   spritesheetBase64?: string | null
   spritesheetRevision?: string | null
@@ -2970,7 +2974,14 @@ export interface PetInfoMetaResult {
   slug?: string | null
   displayName?: string | null
   scale?: number | null
+  renderer?: 'sprite' | 'vrm' | null
   spritesheetRevision?: string | null
+  modelRevision?: string | null
+}
+export interface PetModelResult {
+  modelBase64: string
+  modelRevision: string
+  mime: 'model/gltf-binary'
 }
 /** ``graphics`` opts into the kitty payload when the TTY speaks it; ``cols`` overrides the width. */
 export interface PetCellsParams {
@@ -6819,7 +6830,9 @@ export interface PetChangedPayload {
   slug?: string | null
   displayName?: string | null
   scale?: number | null
+  renderer?: 'sprite' | 'vrm' | null
   spritesheetRevision?: string | null
+  modelRevision?: string | null
   [key: string]: unknown
 }
 /** ``methods_session`` pet.generate: token-only init frame, then one per draft. */
@@ -7150,6 +7163,8 @@ export interface RpcMethods {
   'pet.info': { params: PetInfoParams; result: PetInfoResult }
   /** Cheap active-pet metadata used to avoid full payload refreshes. */
   'pet.info.meta': { params: ProfileParams; result: PetInfoMetaResult }
+  /** Active VRM pet model bytes, fetched only when its model revision changes. */
+  'pet.model': { params: ProfileParams; result: PetModelResult }
   /** Uninstall a pet (delete its directory); if it was active, turn the display off. */
   'pet.remove': { params: PetSlugParams; result: PetSlugResult }
   /** Rename a pet's display name + realign its slug/dir; follows the active slug in config. */
@@ -7558,6 +7573,7 @@ export const RPC_METHODS = [
   'pet.hatch',
   'pet.info',
   'pet.info.meta',
+  'pet.model',
   'pet.remove',
   'pet.rename',
   'pet.scale',

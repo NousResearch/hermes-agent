@@ -4,10 +4,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { PetHeartField, playVibeHearts } from '@/components/chat/vibe-hearts'
 import { PetBubble } from '@/components/pet/pet-bubble'
 import { PetSprite } from '@/components/pet/pet-sprite'
+import { PetVrm } from '@/components/pet/pet-vrm'
 import { type PetZoomAnchor, usePetZoomGesture } from '@/components/pet/use-pet-zoom-gesture'
 import { Mail } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
-import { $petActivity, $petInfo, setPetInfo } from '@/store/pet'
+import { $petActivity, $petInfo, $petModel, setPetInfo, setPetModel } from '@/store/pet'
 import { overlayWindowSize } from '@/store/pet-overlay'
 import { mirrorPetPluginMessages } from '@/store/pet-plugin-messages'
 import { setAwaitingResponse, setBusy } from '@/store/session'
@@ -64,6 +65,7 @@ interface DragState {
 
 export function PetOverlayApp() {
   const info = useStore($petInfo)
+  const model = useStore($petModel)
   const [composerOpen, setComposerOpen] = useState(false)
   const [draft, setDraft] = useState('')
   // Mirrored from the main renderer: a finish landed while you were away.
@@ -93,6 +95,9 @@ export function PetOverlayApp() {
   useEffect(() => {
     const off = window.hermesDesktop?.petOverlay?.onState(payload => {
       setPetInfo(payload.info)
+      if (payload.info.renderer !== 'vrm') {
+        $petModel.set(null)
+      }
       $petActivity.set(payload.activity ?? {})
       setBusy(Boolean(payload.busy))
       setAwaitingResponse(Boolean(payload.awaiting))
@@ -113,11 +118,24 @@ export function PetOverlayApp() {
       }
     })
 
-    // Tell the main renderer we're mounted so it pushes the current frame (the
-    // subscribe-time pushes during open() can land before this view exists).
+    const offModel = window.hermesDesktop?.petOverlay?.onModel?.(payload => {
+      if (!payload) {
+        $petModel.set(null)
+
+        return
+      }
+
+      const { profile, ...asset } = payload
+      setPetModel(profile, asset)
+    })
+
+    // Tell the main renderer we're mounted so it pushes the current frame and model bytes.
     window.hermesDesktop?.petOverlay?.control({ type: 'ready' })
 
-    return off
+    return () => {
+      off?.()
+      offModel?.()
+    }
   }, [])
 
   // Click-through: make only the *solid* sprite pixels (plus the bubble / mail
@@ -314,7 +332,8 @@ export function PetOverlayApp() {
     window.hermesDesktop?.petOverlay?.control({ scale: next, type: 'scale' })
   }, [])
 
-  usePetZoomGesture(petRef, onScale, Boolean(info.enabled && info.spritesheetBase64))
+  const hasPetAsset = info.enabled && (info.renderer === 'vrm' ? Boolean(info.modelRevision) : Boolean(info.spritesheetBase64))
+  usePetZoomGesture(petRef, onScale, hasPetAsset)
 
   // Grow/shrink the OS overlay window to fit the pet at its current scale so the
   // sprite is never cropped — covers both the wheel gesture here and a scale
@@ -324,7 +343,7 @@ export function PetOverlayApp() {
   // bounds are persisted so the pet reopens at the right size.
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
-    if (!info.enabled || !info.spritesheetBase64) {
+    if (!hasPetAsset) {
       return
     }
 
@@ -362,9 +381,9 @@ export function PetOverlayApp() {
 
     window.hermesDesktop?.petOverlay?.setBounds(bounds)
     window.hermesDesktop?.petOverlay?.control({ bounds, type: 'bounds' })
-  }, [info.enabled, info.spritesheetBase64, info.scale, info.frameW, info.frameH])
+  }, [hasPetAsset, info.scale, info.frameW, info.frameH])
 
-  if (!info.enabled || !info.spritesheetBase64) {
+  if (!hasPetAsset) {
     return null
   }
 
@@ -435,7 +454,11 @@ export function PetOverlayApp() {
           <PetBubble />
         </div>
         <div style={{ lineHeight: 0, position: 'relative' }}>
-          <PetSprite info={info} pauseWhenUnfocused={false} />
+          {info.renderer === 'vrm' ? (
+            <PetVrm info={info} model={model} pauseWhenUnfocused={false} />
+          ) : (
+            <PetSprite info={info} pauseWhenUnfocused={false} />
+          )}
 
           {/* Hearts on the popped-out pet — identical to in-window. */}
           <PetHeartField

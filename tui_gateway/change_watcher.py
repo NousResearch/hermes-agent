@@ -406,7 +406,7 @@ def _active_pet():
 
 
 def _pet_sig() -> tuple:
-    """(slug, spritesheet revision, scale) of the active pet — ("off",) when none."""
+    """(slug, renderer, asset revisions, scale) of the active pet — ("off",) when none."""
     display = _load_cfg().get("display") or {}
     pet_cfg = display.get("pet") if isinstance(display.get("pet"), dict) else {}
     if not pet_cfg or not is_truthy_value(pet_cfg.get("enabled"), default=False):
@@ -414,7 +414,9 @@ def _pet_sig() -> tuple:
     try:
         if active := _active_pet():
             pet, scale = active
-            return (pet.slug, _pet_sheet_revision(pet.spritesheet), scale)
+            sheet_revision = _pet_sheet_revision(pet.spritesheet) if pet.has_spritesheet else None
+            model_revision = _pet_model_revision(pet.model_path) if pet.has_model else None
+            return (pet.slug, pet.renderer, sheet_revision, model_revision, scale)
     except Exception:
         pass
     return ("off",)
@@ -426,7 +428,9 @@ def _pet_changed_payload() -> dict:
         if active := _active_pet():
             pet, scale = active
             return {"enabled": True, "slug": pet.slug, "displayName": pet.display_name,
-                    "scale": scale, "spritesheetRevision": _pet_sheet_revision(pet.spritesheet)}
+                    "scale": scale, "renderer": pet.renderer,
+                    "spritesheetRevision": _pet_sheet_revision(pet.spritesheet) if pet.has_spritesheet else None,
+                    "modelRevision": _pet_model_revision(pet.model_path) if pet.has_model else None}
     except Exception:
         pass
     return {"enabled": False}

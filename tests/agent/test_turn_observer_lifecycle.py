@@ -56,6 +56,7 @@ _FINALIZED_TURN = {
 
 @pytest.mark.parametrize("exit_kind,observer_fails", [
     ("early", False), ("error", False), ("interrupt", False), ("finalized", False), ("provider_failed", False),
+    ("codex_failed", False),
     ("early", True), ("error", True), ("interrupt", True),
 ])
 def test_observed_turn_has_one_correlated_end_across_exit_paths(exit_kind, observer_fails):
@@ -81,6 +82,8 @@ def test_observed_turn_has_one_correlated_end_across_exit_paths(exit_kind, obser
             return finalize_turn(agent, **_FINALIZED_TURN)
         if exit_kind == "provider_failed":
             return {"messages": [], "completed": False, "failed": True, "failure_reason": "server_error"}
+        if exit_kind == "codex_failed":  # the native Codex runtime's failed-turn shape has no ``failed`` key
+            return {"messages": [], "completed": False, "interrupted": False, "error": "provider down"}
         return {"messages": [], "completed": True}
 
     with (
@@ -106,6 +109,8 @@ def test_observed_turn_has_one_correlated_end_across_exit_paths(exit_kind, obser
         assert end["failed"] and not end["completed"]
     if exit_kind == "provider_failed":  # retries exhausted: the cause reaches the observer
         assert end["failed"] and not end["completed"] and end["turn_exit_reason"] == "server_error"
+    if exit_kind == "codex_failed":
+        assert end["failed"] and not end["completed"] and not end["interrupted"]
 
 
 @pytest.mark.parametrize("persist_disabled", [False, True])

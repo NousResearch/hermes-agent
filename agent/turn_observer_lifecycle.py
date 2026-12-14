@@ -7,6 +7,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from agent.error_classifier import FailoverReason
+
 logger = logging.getLogger(__name__)
 
 
@@ -18,6 +20,26 @@ class _Observation:
 
 
 _current: ContextVar[_Observation | None] = ContextVar("turn_observation", default=None)
+
+_PROVIDER_FAILURE_CLASSES = frozenset(reason.value for reason in FailoverReason)
+
+
+def turn_failure_fields(result: dict | None, *, interrupted: bool) -> dict[str, Any]:
+    """``on_session_end`` failure fields: the classifier's closed reason, its retry verdict, the
+    known limit reset (epoch) and the attempts made on the last route, for a turn that failed on a
+    provider error. All ``None`` otherwise (success, interruption, a local failure). Only the
+    classifier's verdict is read, never the provider's response text."""
+    result = result or {}
+    failure_class = result.get("failure_reason")
+    if interrupted or not result.get("failed") or failure_class not in _PROVIDER_FAILURE_CLASSES:
+        return dict.fromkeys(("failure_class", "failure_retryable", "failure_resets_at", "failure_attempts"))
+    retryable, resets_at, attempts = (result.get(k) for k in ("failure_retryable", "failure_resets_at", "failure_attempts"))
+    return {
+        "failure_class": failure_class,
+        "failure_retryable": retryable if isinstance(retryable, bool) else None,
+        "failure_resets_at": resets_at if isinstance(resets_at, (int, float)) and not isinstance(resets_at, bool) else None,
+        "failure_attempts": attempts if isinstance(attempts, int) and not isinstance(attempts, bool) else None,
+    }
 
 
 def mark_turn_started(agent, **identity) -> None:
@@ -52,14 +74,17 @@ def observe_turn_completion(agent):
                 result = observation.result or {}
                 interrupted = isinstance(error, (KeyboardInterrupt, InterruptedError, asyncio.CancelledError))
                 interrupted = interrupted or bool(result.get("interrupted"))
+                completed = bool(result.get("completed", False)) and error is None and not interrupted
+                # The native Codex runtime reports a failed turn as ``completed: False`` + ``error``, no ``failed``.
+                failed = not interrupted and (
+                    error is not None or bool(result.get("failed")) or (not completed and bool(result.get("error"))))
                 invoke_hook(
                     "on_session_end", **observation.pending,
-                    completed=bool(result.get("completed", False)) and error is None and not interrupted,
-                    failed=(error is not None and not interrupted) or bool(result.get("failed", False)),
-                    interrupted=interrupted,
+                    completed=completed, failed=failed, interrupted=interrupted,
                     turn_exit_reason=result.get("turn_exit_reason") or result.get("failure_reason") or (
                         "interrupted" if interrupted else "exception" if error is not None else "early_return"
                     ),
+                    **turn_failure_fields(result, interrupted=interrupted),
                 )
         except Exception:
             logger.warning("Turn-end observer notification failed", exc_info=True)

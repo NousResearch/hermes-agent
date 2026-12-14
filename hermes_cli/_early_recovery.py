@@ -582,7 +582,13 @@ def _git_program(arg0: str) -> str | None:
 
 def _git_argv(cmdline: bytes | list[str]) -> list[str]:
     if isinstance(cmdline, bytes):
-        return [a.decode("utf-8", "replace") for a in cmdline.split(b"\0") if a]
+        # Strip the terminator, not empty operands: dropping the empty
+        # format in `tag --format '' v1` turns creation into a listing.
+        return (
+            cmdline.removesuffix(b"\0").decode("utf-8", "replace").split("\0")
+            if cmdline
+            else []
+        )
     return [str(a) for a in cmdline if a]
 
 
@@ -663,8 +669,8 @@ def _held_open(path: Path, root: Path | None = None, *, any_git: bool = False) -
     The holder is a truthy :class:`_Holder` naming it (``pid 4242 (git commit)``). False is proof, not
     a guess: Linux reads every process's fds through /proc and, with ``root``, also counts any live git
     working in the checkout (cwd, a path argument or ``GIT_DIR``) that is not a pure reader
-    (:data:`_READER_GIT`; ``any_git`` counts readers too), whatever form runs it: ``git commit``
-    waiting in the editor has CLOSED its lock fd, and a dashed ``git-commit``, an alias or ``git.exe``
+    (:data:`_READER_GIT`; ``any_git`` includes readers unless known not to lock), whatever form runs it:
+    ``git commit`` waiting in the editor has CLOSED its lock fd, and a dashed ``git-commit``, an alias or ``git.exe``
     is the same git. A git that could write the git dir but whose cwd or environment cannot be read
     makes the answer None. macOS/BSD ask ``lsof`` for open fds and ``ps`` for any such git (``ps``
     cannot say where it works, so any counts). Without either check the answer is None and the caller
@@ -681,9 +687,59 @@ def _held_open(path: Path, root: Path | None = None, *, any_git: bool = False) -
 _NEVER_LOCKS = frozenset({"credential-cache--daemon", "fsmonitor--daemon"})
 
 
-def _counts_as_holder(args: list[str], any_git: bool) -> bool:
+def _tag_listing(args: list[str]) -> bool:
+    """git-tag(1): no name lists tags; only an explicit list flag admits patterns."""
+    explicit = False
+    it = iter(args)
+    for arg in it:
+        option, equals, value = arg.partition("=")
+        if arg in ("-l", "--list"):
+            explicit = True
+        elif option in ("--merged", "--contains", "--points-at", "--sort", "--format"):
+            # In `tag --format --list`, --list is the format, not a flag.
+            # Reject flag-shaped operands even without a trailing tag name.
+            if not equals:
+                value = next(it, None)
+                if value is None:
+                    return option not in ("--sort", "--format")
+                if value.startswith("-"):
+                    return False
+            if not value:
+                return False
+        elif not explicit or arg.startswith("-"):
+            return False
+    return True
+
+
+def _non_locking_git(args: list[str]) -> bool:
+    """Only known read-only invocations, not aliases, wrappers or config overrides."""
+    if not args or os.path.basename(args[0]) != "git" or "" in args:
+        return False
+    no_locks = False
+    it = iter(args[1:])
+    for arg in it:
+        if arg == "-C":
+            next(it, None)
+        elif arg == "--no-optional-locks":
+            no_locks = True
+        elif arg == "tag":
+            return _tag_listing(list(it))
+        elif arg != "--no-pager":
+            # git-status(1), BACKGROUND REFRESH: only the global option
+            # disables status's optional write of the refreshed index.
+            return arg == "status" and no_locks
+    return False
+
+
+def _counts_as_holder(args: list[str], any_git: bool, *, exact_argv: bool) -> bool:
     sub = _git_subcommand_of(args)
-    return sub not in _NEVER_LOCKS and (any_git or sub not in _READER_GIT)
+    if sub in _NEVER_LOCKS or (not any_git and sub in _READER_GIT):
+        return False
+    # A visible lock fd always wins. These pollers never create the lock;
+    # if they inherited it, we scan the live git creator separately. Non-git
+    # creators with hidden fds are already outside the scan. Whitespace-split
+    # ps output cannot establish the exact invocation.
+    return not (exact_argv and _non_locking_git(args))
 
 
 def _exited(pid_dir: Path) -> bool:
@@ -739,7 +795,9 @@ def _held_open_proc(path: Path, root: Path | None, any_git: bool) -> _Holder | b
             continue  # a zombie or a kernel thread holds nothing
         if _git_program(args[0]) is None and _git_program(comm) is None:
             continue
-        if int(pid_dir.name) == os.getpid() or not _counts_as_holder(args, any_git):
+        if int(pid_dir.name) == os.getpid() or not _counts_as_holder(
+            args, any_git, exact_argv=True
+        ):
             continue
         try:
             cwd = os.readlink(pid_dir / "cwd").removesuffix(" (deleted)")
@@ -848,7 +906,9 @@ def _ps_git_holder(lsof: str, git_dir: Path, root: Path, any_git: bool) -> _Hold
         args = argv.get(row[0]) or [row[2]]
         if _git_program(args[0]) is None:
             args = [row[2]]  # an argv[0] with spaces: no subcommand, so it counts
-        if _could_write(int(row[1]), git_dir) and _counts_as_holder(args, any_git):
+        if _could_write(int(row[1]), git_dir) and _counts_as_holder(
+            args, any_git, exact_argv=False
+        ):
             candidates[row[0]] = args
     if not candidates:
         return False
@@ -876,7 +936,7 @@ def _release_dead_lock(lock: Path, root: Path | None = None, *, any_git: bool = 
 
     False while a live git may hold it, or when this platform cannot prove it dead: the caller then
     keeps the interrupted-pull marker, so the next launch tries again instead of a rollback being lost.
-    ``any_git``: every git working in ``root`` keeps it, readers included (:func:`_held_open`).
+    ``any_git`` counts readers too, except known non-locking invocations (:func:`_counts_as_holder`).
     """
     deadline = time.monotonic() + 5
     while lock.exists():

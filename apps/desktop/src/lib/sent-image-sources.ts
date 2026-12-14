@@ -30,11 +30,6 @@ export function sentImageSource(url: string): SentImageSource | undefined {
   return sources.get(url)
 }
 
-/** A resend source that is a file on this machine, which a remote gateway cannot read by path. */
-export function isLocalSentImage(path: string): boolean {
-  return [...sources.values()].some(source => source.local && source.path === path)
-}
-
 export function forgetSentImageSource(url: null | string | undefined): void {
   if (url) {
     sources.delete(url)

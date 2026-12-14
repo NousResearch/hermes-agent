@@ -22,3 +22,16 @@ export function resendableRefs(refs: readonly string[] | undefined): string[] {
     return url || /^(?:blob|data):/i.test(ref) ? [] : [ref]
   })
 }
+
+/** The files among this turn's own image previews that never reached the gateway: a resend reads
+ *  their bytes on this machine (a remote gateway cannot see the path). */
+export function localResendPaths(refs: readonly string[] | undefined): Set<string> {
+  return new Set(
+    (refs ?? []).flatMap(ref => {
+      const url = BLOB_IMAGE_REF_RE.exec(ref)?.[1]
+      const source = url ? sentImageSource(url) : undefined
+
+      return source?.local ? [source.path] : []
+    })
+  )
+}

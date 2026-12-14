@@ -35,7 +35,11 @@ class _DispatcherSettings:
 
     The concurrency caps (``max_spawn``, ``max_in_progress``,
     ``max_in_progress_per_profile``) are re-read every tick by
-    :meth:`_KanbanDispatcher.refresh_caps`; everything else needs a restart.
+    :meth:`_KanbanDispatcher.refresh_caps`; everything else needs a restart —
+    except ``profile_availability`` (K-A4): a cooldown is a *time-limited*
+    emergency lever (a degraded provider today must not cost every card its
+    slot tomorrow), so it is re-read every tick too.
+
     """
 
     interval: float
@@ -46,6 +50,7 @@ class _DispatcherSettings:
     reconcile_orphans: bool
     default_assignee: Optional[str]
     max_in_progress_per_profile: Optional[int]
+    profile_availability: Any = None
 
 
 def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettings:
@@ -106,6 +111,17 @@ def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettin
         logger.info("kanban dispatcher: default_assignee=%r (unassigned ready tasks "
                     "will route to this profile)", default_assignee)
 
+    # K-A4 profile availability cooldowns: a profile declared unavailable
+    # until an ISO-8601 instant is not spawned until it passes. Parsed
+    # fail-safe per entry at dispatch time (an unreadable entry is dropped,
+    # never a board-wide hold), so boot here only carries the raw mapping.
+    profile_availability = kanban_cfg.get("availability")
+    if isinstance(profile_availability, dict) and profile_availability:
+        logger.info(
+            "kanban dispatcher: kanban.availability cooldowns configured for %s",
+            ", ".join(sorted(profile_availability)),
+        )
+
     return _DispatcherSettings(
         interval=interval,
         max_spawn=max_spawn,
@@ -119,6 +135,7 @@ def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettin
         # Per-profile concurrency cap: no single profile's local model / API
         # quota / browser pool gets overwhelmed by a fan-out.
         max_in_progress_per_profile=_positive_int_setting(kanban_cfg, "max_in_progress_per_profile"),
+        profile_availability=profile_availability,
     )
 
 
@@ -144,11 +161,23 @@ _LIVE_CAP_PARSERS = {
     "max_spawn": _spawn_cap,
     "max_in_progress": lambda raw: _kbd().resolve_max_in_progress(_positive_cap("max_in_progress", raw)),
     "max_in_progress_per_profile": lambda raw: _positive_cap("max_in_progress_per_profile", raw),
+    # K-A4 profile availability cooldowns: the value is a *mapping*, not a
+    # number, and a broken entry must not fail the read — parse_availability
+    # drops unreadable entries fail-safe (never a board-wide hold). The parser
+    # is identity so the same trusted-read machinery covers it: the load-lost
+    # check below refuses a read where config.yaml sets availability but the
+    # loader dropped it, keeping the previous cooldowns instead of guessing.
+    "availability": lambda raw: raw if isinstance(raw, dict) else None,
 }
+
+# config.yaml key -> dispatcher settings field (dispatch_once kwarg); only the
+# renamed ones need an entry.
+_LIVE_CAP_FIELDS = {"availability": "profile_availability"}
 
 
 def _live_caps(load_config) -> dict:
-    """The three caps from a fresh config read; raises ``_UntrustedCapRead`` instead of guessing."""
+    """The caps (and availability cooldowns) from a fresh config read; raises
+    ``_UntrustedCapRead`` instead of guessing."""
     from hermes_cli.config import get_config_path, read_raw_config
     from hermes_cli.config_backend import config_cache_version_or_none
     from hermes_cli.config_read_errors import FailedConfigRead
@@ -183,7 +212,8 @@ def _live_caps(load_config) -> dict:
                and raw_kanban.get(key) is not None and kanban_cfg.get(key) is None]
     if dropped:
         raise _UntrustedCapRead(f"the load lost kanban.{dropped[0]} that config.yaml sets (a save interleaved it)")
-    return {key: parse(kanban_cfg.get(key)) for key, parse in _LIVE_CAP_PARSERS.items()}
+    return {_LIVE_CAP_FIELDS.get(key, key): parse(kanban_cfg.get(key))
+            for key, parse in _LIVE_CAP_PARSERS.items()}
 
 
 class _KanbanDispatcher:

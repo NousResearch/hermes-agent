@@ -24,7 +24,11 @@ from gateway.kanban_watchers_common import (
     _to_thread_process_service,
     logger,
 )
-from gateway.kanban_watchers_notifier import _KanbanNotification, _notifier_collect
+from gateway.kanban_watchers_notifier import (
+    _KanbanNotification,
+    _notifier_collect,
+    _resolve_digest_window,
+)
 from gateway.kanban_watchers_dispatcher import (
     _KanbanDispatcher,
     _log_spawn_results,
@@ -62,7 +66,10 @@ class GatewayKanbanWatchersMixin:
 
         Per subscription, claims ``task_events`` newer than the stored cursor
         (kinds in TERMINAL_KINDS), sends one message per event, then advances
-        the cursor. The subscription is removed only when the task is
+        the cursor. Pure-diagnostic batches (crash / timeout / retry family)
+        first wait out the ``kanban.notify_digest_seconds`` window and arrive
+        as ONE summary; review verdicts and needs_input gates stay immediate.
+        The subscription is removed only when the task is
         ``archived``: ``done`` is reversible, so the cursor — not unsubscribing
         — is the dedup mechanism (unsub-on-terminal dropped users when the
         dispatcher respawned a crashed task). All SQLite work runs in a thread;
@@ -91,6 +98,18 @@ class GatewayKanbanWatchersMixin:
         self._kanban_sub_fail_counts = sub_fail_counts
         notifier_profile = getattr(self, "_kanban_notifier_profile", None) or self._active_profile_name()
         self._kanban_notifier_profile = notifier_profile
+        # Anti-burst digest (kanban.notify_digest_seconds): pure-diagnostic failure
+        # batches hold for one short window and arrive as a single summary. Resolved
+        # once at boot like the rest of the notifier config; ``_kanban_digest_window``
+        # may be preset (tests) to drive either mode. The pending map is in-memory
+        # only — the durable claim cursor stays the record of undelivered events, so
+        # a restart just re-opens the window.
+        digest_window = getattr(self, "_kanban_digest_window", None)
+        if digest_window is None:
+            digest_window = _resolve_digest_window(kanban_cfg)
+        self._kanban_digest_window = digest_window
+        pending_digests: dict[tuple, float] = getattr(self, "_kanban_digest_pending", {})
+        self._kanban_digest_pending = pending_digests
 
         # Initial delay so the gateway can finish wiring adapters.
         await asyncio.sleep(5)
@@ -111,10 +130,12 @@ class GatewayKanbanWatchersMixin:
                 deliveries = await asyncio.to_thread(
                     _notifier_collect, self, _kb,
                     notifier_profile=notifier_profile, gc_due=_gc_due, gc_retention_days=_retention,
+                    digest_window_seconds=digest_window, pending_digests=pending_digests,
                 )
                 for d in deliveries:
                     await _KanbanNotification(
                         self, d, platform_cls=_Platform, sub_fail_counts=sub_fail_counts,
+                        pending_digests=pending_digests,
                     ).deliver()
             except Exception as exc:
                 logger.warning("kanban notifier tick failed: %s", exc)

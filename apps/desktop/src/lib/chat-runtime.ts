@@ -283,10 +283,14 @@ export function optimisticAttachmentRef(attachment: ComposerAttachment): string 
   return attachmentDisplayText(attachment)
 }
 
-/** A sent bubble's refs, with each object-URL image preview's source file recorded for a resend. */
-export function sentAttachmentRefs(attachments: readonly (ComposerAttachment | null | undefined)[]): string[] {
+/** A sent bubble's refs, with each object-URL image preview's source file recorded for a resend
+ *  (`staged`: the attachments the upload already put on the gateway). */
+export function sentAttachmentRefs(
+  attachments: readonly (ComposerAttachment | null | undefined)[],
+  staged = false
+): string[] {
   return attachments.flatMap(attachment => {
-    rememberSentImageSource(attachment)
+    rememberSentImageSource(attachment, staged)
     const ref = attachment ? optimisticAttachmentRef(attachment) : null
 
     return ref ? [ref] : []

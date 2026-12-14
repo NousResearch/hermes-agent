@@ -16,7 +16,7 @@ export function resendableRefs(refs: readonly string[] | undefined): string[] {
     const source = url ? sentImageSource(url) : undefined
 
     if (source) {
-      return [`@image:${formatRefValue(source)}`]
+      return [`@image:${formatRefValue(source.path)}`]
     }
 
     return url || /^(?:blob|data):/i.test(ref) ? [] : [ref]

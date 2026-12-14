@@ -9,19 +9,30 @@ import type { ComposerAttachment } from '@/store/composer'
  * sending the Markdown as prompt text. An entry lives as long as its object URL:
  * revoking the URL forgets it.
  */
-const sources = new Map<string, string>()
+interface SentImageSource {
+  path: string
+  /** Still the file on THIS machine: the upload never staged it (it may have failed). */
+  local: boolean
+}
 
-export function rememberSentImageSource(attachment: ComposerAttachment | null | undefined): void {
+const sources = new Map<string, SentImageSource>()
+
+export function rememberSentImageSource(attachment: ComposerAttachment | null | undefined, staged = false): void {
   const url = attachment?.kind === 'image' ? attachment.previewUrl : undefined
   const path = attachment?.path || attachment?.detail
 
   if (url?.startsWith('blob:') && path) {
-    sources.set(url, path)
+    sources.set(url, { local: !staged, path })
   }
 }
 
-export function sentImageSource(url: string): string | undefined {
+export function sentImageSource(url: string): SentImageSource | undefined {
   return sources.get(url)
+}
+
+/** A resend source that is a file on this machine, which a remote gateway cannot read by path. */
+export function isLocalSentImage(path: string): boolean {
+  return [...sources.values()].some(source => source.local && source.path === path)
 }
 
 export function forgetSentImageSource(url: null | string | undefined): void {

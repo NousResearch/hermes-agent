@@ -222,12 +222,6 @@ def inspect_source_install(
     )
     stale_keys = tuple(find_stale_install_keys(source_root, home))
 
-    warnings: list[str] = []
-    if risk.warning:
-        warnings.append(risk.warning)
-    if not git_state.safe_to_delete and git_state.keep_reasons:
-        warnings.append(f"Switching leaves your source folder in place:\n{source_root}")
-
     return SourceInstallInspection(
         found=True,
         source_root=str(source_root),
@@ -244,6 +238,6 @@ def inspect_source_install(
         gui_leftovers=gui_leftovers,
         stale_install_keys=stale_keys,
         can_delete_checkout=git_state.safe_to_delete,
-        warnings=tuple(warnings),
+        warnings=(risk.warning,) if risk.warning else (),
         running_gateway_start_times=running_start_times,
     )

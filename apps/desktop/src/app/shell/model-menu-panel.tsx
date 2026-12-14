@@ -31,48 +31,12 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
   const { gateway, ownerConnectionId, profile = 'default', requestGateway } = props
   const { t } = useI18n()
   const copy = t.shell.modelMenu
-  const [refreshing, setRefreshing] = useState(false)
-  const queryClient = useQueryClient()
   const view = useSessionView()
   const modelSource = useStore($currentModelSource)
   const { activeSessionId, controller } = useModelMenuController(props)
   // Same condition as the pill's pin dot: a draft whose next session.create
   // ships the manual pick instead of the Settings default (#107410).
   const pinnedDraft = view.kind === 'primary' && !activeSessionId && modelSource === 'manual'
-
-  // Explicit "Refresh Models": re-fetch the catalog with refresh:true so the
-  // backend busts its 1h provider-model disk cache and re-pulls each provider's
-  // live list. Fixes live-only models (e.g. OpenCode Zen free tier) vanishing
-  // when the cache expires and falls back to the curated static list.
-  const refreshModels = async () => {
-    if (refreshing) {
-      return
-    }
-
-    setRefreshing(true)
-
-    try {
-      const queryKey = modelOptionsQueryKey(profile, activeSessionId, ownerConnectionId)
-
-      const next = await requestModelOptions({
-        gateway,
-        profile,
-        refresh: true,
-        request: requestGateway,
-        sessionId: activeSessionId
-      })
-
-      // The refreshed catalog is a hint list, never a reason to move the pick:
-      // a custom slug the row lacks is still what the user selected.
-      queryClient.setQueryData<ModelOptionsResult>(queryKey, next)
-    } catch {
-      // Network/backend hiccup — fall back to a plain invalidate so the next
-      // open re-fetches (still cached, but no worse than before).
-      void queryClient.invalidateQueries({ queryKey: ['model-options'] })
-    } finally {
-      setRefreshing(false)
-    }
-  }
 
   return (
     <ModelCatalogMenu
@@ -88,17 +52,14 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
               {copy.followDefault}
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem
-            className={cn(dropdownMenuRow, 'text-(--ui-text-tertiary)')}
-            disabled={refreshing}
-            onSelect={event => {
-              event.preventDefault()
-              void refreshModels()
-            }}
-          >
-            <Codicon name="sync" size="0.75rem" spinning={refreshing} />
-            {copy.refreshModels}
-          </DropdownMenuItem>
+          <RefreshModelsAction
+            gateway={gateway}
+            key={JSON.stringify(modelOptionsQueryKey(profile, activeSessionId, ownerConnectionId))}
+            ownerConnectionId={ownerConnectionId}
+            profile={profile}
+            requestGateway={requestGateway}
+            sessionId={activeSessionId}
+          />
         </>
       }
       gateway={gateway}
@@ -109,5 +70,80 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
       request={requestGateway}
       sessionId={activeSessionId}
     />
+  )
+}
+
+// Keyed to the originating catalog so a late result can't label another
+// session's menu. Cache writes still use the key captured by the request.
+interface RefreshModelsActionProps extends Pick<
+  ModelMenuHostProps,
+  'gateway' | 'ownerConnectionId' | 'profile' | 'requestGateway'
+> {
+  sessionId: null | string
+}
+
+function RefreshModelsAction({
+  gateway,
+  ownerConnectionId,
+  profile,
+  requestGateway,
+  sessionId
+}: RefreshModelsActionProps) {
+  const { t } = useI18n()
+  const copy = t.shell.modelMenu
+  const queryClient = useQueryClient()
+  const [status, setStatus] = useState<'complete' | 'failed' | 'idle' | 'refreshing'>('idle')
+
+  // Explicit "Refresh Models": re-fetch the catalog with refresh:true so the
+  // backend busts its 1h provider-model disk cache and re-pulls each provider's
+  // live list. Fixes live-only models (e.g. OpenCode Zen free tier) vanishing
+  // when the cache expires and falls back to the curated static list.
+  const refreshModels = async () => {
+    if (status === 'refreshing') {
+      return
+    }
+
+    setStatus('refreshing')
+
+    try {
+      const queryKey = modelOptionsQueryKey(profile, sessionId, ownerConnectionId)
+
+      const next = await requestModelOptions({
+        gateway,
+        profile,
+        refresh: true,
+        request: requestGateway,
+        sessionId
+      })
+
+      // The refreshed catalog is a hint list, never a reason to move the pick:
+      // a custom slug the row lacks is still what the user selected.
+      queryClient.setQueryData<ModelOptionsResult>(queryKey, next)
+      setStatus('complete')
+    } catch {
+      // Network/backend hiccup — fall back to a plain invalidate so the next
+      // open re-fetches (still cached, but no worse than before).
+      void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+      setStatus('failed')
+    }
+  }
+
+  return (
+    <>
+      <DropdownMenuItem
+        className={cn(dropdownMenuRow, 'text-(--ui-text-tertiary)')}
+        disabled={status === 'refreshing'}
+        onSelect={event => {
+          event.preventDefault()
+          void refreshModels()
+        }}
+      >
+        <Codicon name="sync" size="0.75rem" spinning={status === 'refreshing'} />
+        {copy.refreshModels}
+      </DropdownMenuItem>
+      <div className="px-2 text-xs text-(--ui-text-secondary)" role="status">
+        {status === 'complete' ? copy.refreshModelsComplete : status === 'failed' ? copy.refreshModelsFailed : null}
+      </div>
+    </>
   )
 }

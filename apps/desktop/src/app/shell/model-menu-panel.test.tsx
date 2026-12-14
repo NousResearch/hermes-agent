@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
@@ -63,9 +63,9 @@ afterEach(async () => {
 function renderPanel(onSelectModel = vi.fn(), onFollowDefaultModel?: () => void) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
-  const requestGateway = vi.fn(async (method: string) => {
+  const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     if (method === 'model.options') {
-      return getGlobalModelOptions()
+      return getGlobalModelOptions(params)
     }
 
     throw new Error(`unexpected gateway method: ${method}`)
@@ -552,6 +552,73 @@ describe('ModelMenuPanel provider collapse', () => {
       expect(getGlobalModelOptions).toHaveBeenCalledTimes(2)
     })
     expect(onSelectModel).not.toHaveBeenCalled()
+  })
+
+  it('acknowledges a successful manual refresh even when the catalog is unchanged', async () => {
+    $currentProvider.set('deepseek')
+    $currentModel.set('deepseek-chat')
+    const { content, onSelectModel } = renderPanel()
+
+    await content.findByText('DeepSeek')
+    fireEvent.click(await content.findByText('Refresh models'))
+
+    expect((await content.findByText('Model refresh complete.')).getAttribute('role')).toBe('status')
+    expect(getGlobalModelOptions).toHaveBeenCalledWith(expect.objectContaining({ refresh: true }))
+    expect(onSelectModel).not.toHaveBeenCalled()
+    expect($currentModel.get()).toBe('deepseek-chat')
+    expect($currentProvider.get()).toBe('deepseek')
+  })
+
+  it('shows a rejected manual refresh even when the ordinary catalog reread succeeds', async () => {
+    $currentProvider.set('deepseek')
+    $currentModel.set('deepseek-chat')
+    const requests: string[] = []
+
+    getGlobalModelOptions.mockImplementation(async (params?: { refresh?: boolean }) => {
+      requests.push(params?.refresh ? 'manual' : 'ordinary')
+
+      if (params?.refresh) {
+        throw new Error('owner unavailable')
+      }
+
+      return { providers: MOCK_PROVIDERS }
+    })
+
+    const { content, onSelectModel } = renderPanel()
+    await content.findByText('DeepSeek')
+    const refresh = await content.findByText('Refresh models')
+
+    await act(async () => {
+      fireEvent.click(refresh)
+    })
+    await vi.waitFor(() => expect(requests).toEqual(['ordinary', 'manual', 'ordinary']))
+    expect((await content.findByText('Could not refresh models.')).getAttribute('role')).toBe('status')
+    expect(content.getByText('DeepSeek')).toBeTruthy()
+    expect(content.getByText('Refresh models').hasAttribute('data-disabled')).toBe(false)
+    expect(onSelectModel).not.toHaveBeenCalled()
+    expect($currentModel.get()).toBe('deepseek-chat')
+    expect($currentProvider.get()).toBe('deepseek')
+  })
+
+  it('keeps late refresh feedback out of the next session’s menu', async () => {
+    const oldCatalog = Promise.withResolvers<{ providers: typeof MOCK_PROVIDERS }>()
+    getGlobalModelOptions.mockImplementation((params?: { refresh?: boolean }) =>
+      params?.refresh ? oldCatalog.promise : Promise.resolve({ providers: MOCK_PROVIDERS })
+    )
+    const { content } = renderPanel()
+
+    await content.findByText('DeepSeek')
+    fireEvent.click(await content.findByText('Refresh models'))
+    expect(getGlobalModelOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ refresh: true, session_id: 'runtime-1' })
+    )
+    act(() => $activeSessionId.set('runtime-2'))
+    await vi.waitFor(() =>
+      expect(getGlobalModelOptions).toHaveBeenCalledWith(expect.objectContaining({ session_id: 'runtime-2' }))
+    )
+
+    await act(async () => oldCatalog.resolve({ providers: MOCK_PROVIDERS }))
+    expect(content.queryByText('Model refresh complete.')).toBeNull()
   })
 
   it('marks only the matching provider row current when two providers share a model id', async () => {

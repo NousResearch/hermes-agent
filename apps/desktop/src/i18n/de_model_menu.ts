@@ -5,6 +5,8 @@ export const deModelMenu = {
   editModels: 'Modelle bearbeiten…',
   followDefault: 'Standard aus den Einstellungen verwenden',
   refreshModels: 'Modelle aktualisieren',
+  refreshModelsComplete: 'Modellliste wurde aktualisiert.',
+  refreshModelsFailed: 'Die Modellliste konnte nicht aktualisiert werden.',
   favorites: 'Favoriten',
   addFavorite: 'Zu Favoriten hinzufügen',
   removeFavorite: 'Aus Favoriten entfernen',

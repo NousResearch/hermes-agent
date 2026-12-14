@@ -6,6 +6,8 @@ export interface ModelMenuTranslations {
   editModels: string
   followDefault: string
   refreshModels: string
+  refreshModelsComplete: string
+  refreshModelsFailed: string
   favorites: string
   addFavorite: string
   removeFavorite: string

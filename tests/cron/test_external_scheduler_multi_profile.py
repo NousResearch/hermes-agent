@@ -151,3 +151,25 @@ def test_gateway_fallback_disarms_each_stored_job_once(root, monkeypatch, caplog
     # The first cancel failing neither stopped the rest nor gateway start.
     assert sorted(configured.unregistered) == sorted(job_ids)
     assert any("disarmed 3 of 4" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("mode", ["standalone", "parked"])
+@pytest.mark.parametrize("launch", ["default", "worker"])
+def test_standalone_and_parked_siblings_count_in_every_process(root, chronos, monkeypatch, mode, launch):
+    """Every process on the host reaches one answer. A standalone sibling's own gateway counted two
+    profiles and disarmed every trigger in default's store while default's gateway, counting one,
+    still ran Chronos with no ticker: default's jobs stopped firing."""
+    _provider, nas = chronos
+    worker = _add_profile(root, "worker")
+    if mode == "standalone":
+        (worker / "config.yaml").write_text("gateway:\n  standalone: true\n", encoding="utf-8")
+    else:
+        (worker / "gateway.parked").write_text("", encoding="utf-8")
+    if launch == "worker":
+        monkeypatch.setenv("HERMES_HOME", str(worker))
+
+    _arm_every_way()
+
+    assert isinstance(effective_cron_scheduler(), InProcessCronScheduler)
+    assert nas.provisions == []
+

@@ -1122,7 +1122,7 @@ def _refresh_cua_driver_after_update() -> None:
         from hermes_cli.tools_config_cua import install_cua_driver
         install_cua_driver(show_installer_progress=False)
     else:
-        pm.ensure("cua-driver", explicit=True)
+        pm.ensure("cua-driver", explicit=True, verify=False)
 
 
 def _install_default_tools_after_update() -> None:
@@ -1144,20 +1144,20 @@ def _install_default_tools_after_update() -> None:
     # Docker/test bridge) means the user asked Hermes not to fetch on its own.
     if sealed() or not lazy_installs_allowed():
         return
-    for name in default_packages(Lockfile(lockfile_path()).names()):
-        if pm.installed_package(name) is not None:
-            # The entry found may be a row another checkout recorded: claim it, or that
-            # checkout's upgrade drops the row and `pm gc` deletes this one's tool. Claiming
-            # an installed tool downloads and re-hashes nothing.
-            with suppress(pm.InstallError, OSError):
+    from pm.client import one_worker
+
+    with one_worker():
+        for name in default_packages(Lockfile(lockfile_path()).names()):
+            if pm.installed_package(name, require_owner=True) is not None:
+                continue
+            # Another checkout may own this pin. Claim it before its owner upgrades and GC runs.
+            if pm.installed_package(name) is None:
+                print(f"\n→ Installing {name} (default tool; opt out with `hermes pm install --without {name}`)...")
+            try:
                 pm.ensure(name, explicit=True, verify=False)
-            continue
-        print(f"\n→ Installing {name} (default tool; opt out with `hermes pm install --without {name}`)...")
-        try:
-            pm.ensure(name, explicit=True)
-        except (pm.InstallError, OSError) as exc:
-            print(f"  ⚠ {name} was not installed: {exc}")
-            print(f"    Retry with: hermes pm install {name}")
+            except (pm.InstallError, OSError) as exc:
+                print(f"  ⚠ {name} was not installed: {exc}")
+                print(f"    Retry with: hermes pm install {name}")
 
 
 def _print_checkpoint_footprint_notice() -> None:

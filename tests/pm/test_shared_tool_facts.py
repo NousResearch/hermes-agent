@@ -229,3 +229,19 @@ def test_update_claims_a_default_tool_another_checkout_installed(tmp_path, monke
     assert entry.is_dir()
     found = install.installed_package("chromium")
     assert found is not None and found.version == "1248"
+
+
+def test_sync_reuses_one_worker_for_pinned_tools(monkeypatch):
+    from pm import client, libatomic, registry
+
+    calls = []
+    monkeypatch.setattr(libatomic, "install_before_lock", lambda: None)
+    monkeypatch.setattr(client, "is_runtime", lambda: False)
+    monkeypatch.setattr(registry, "tool_roots", lambda names: ["node", "pnpm"])
+    monkeypatch.setattr(install, "activate", lambda **kwargs: [])
+    monkeypatch.setattr(client, "ensure", lambda name, **kwargs:
+                        calls.append((name, kwargs, client._worker_session.get())))
+    client.ensure_tools_for_sync()
+    worker = calls[0][2]
+    assert worker is not None
+    assert calls == [(name, {"explicit": True, "verify": False}, worker) for name in ("node", "pnpm")]

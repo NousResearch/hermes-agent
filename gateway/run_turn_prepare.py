@@ -563,6 +563,10 @@ class GatewayTurnPrepareMixin:
         from gateway.run_heartbeat_acceptance import resolve_heartbeat_owner
         if not await resolve_heartbeat_owner(self, event, session_entry):
             return
+        generation = getattr(event, "_goal_round", None)
+        if generation and not await asyncio.to_thread(
+                self._goal_still_active_for_session, session_entry.session_id, generation):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return
         from gateway.run_loop_acceptance import loop_tick_is_current
         if not await loop_tick_is_current(self, event, session_entry.session_id):
             return  # its /loop was stopped or replaced while the tick waited in the queue

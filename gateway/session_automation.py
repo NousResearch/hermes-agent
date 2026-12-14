@@ -603,10 +603,44 @@ def _identity_origin(descriptor):
     return _IDENTITY_ORIGINS.get(parts[0])
 
 
+def _goal_round(descriptor):
+    """Only a committed automation identity identifies a wake, never user text or a client id."""
+    identity = descriptor.get('identity')
+    if not isinstance(identity, str) or not identity.startswith('["goal-continuation",'):
+        return None
+    try:
+        parts = json.loads(identity)
+    except ValueError:
+        return None
+    if len(parts) == 3 and isinstance(parts[2], str):
+        # A pre-upgrade wake with a bare UUID has no provable owner round.
+        return parts[2].partition(':')[0]
+    return None
+
+
+def queued_goal_round(row):
+    native = row.payload.get('native_text_v1') or {}
+    descriptor = row.payload.get('local_automation_v1') or native.get('automation')
+    return _goal_round(descriptor) if descriptor else native.get('goal_round')
+
+
+def queued_goal_continuation(authority, key, generation):
+    from gateway.session_detached import route_entry
+    entry = route_entry(authority, key)
+    if entry is None:
+        return False
+    for row in authority_persistence(authority).admissions.list(session_id=_route_owner(authority, entry)):
+        if row.status == 'queued' and queued_goal_round(row) == generation:
+            return True  # the running continuation can itself need a successor
+    return False
+
+
 def restore_origin(event, descriptor):
     """Re-name a restored automation event's producer from its row (``_identity_origin``): any other
     producer's row restores as ``None``. ``internal``, execution trust, stays as it is."""
     event.set_turn_origin(_identity_origin(descriptor))
+    if (generation := _goal_round(descriptor)) is not None:
+        event._goal_round = generation
     return event
 
 
@@ -751,6 +785,11 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
         # (its output already ran) refuses the replacement. A folded completion must also still be the
         # queued tail but for the finishing process's ticks. An existing-only replay's gate refuses the
         # new write the store would otherwise make; the gate is bypassed only by an exact existing row.
+        # A messaging continuation belongs to the turn that requested it. Check
+        # inside the same ordered write that /stop waits for before cancelling.
+        epoch = getattr(event, '_stop_epoch', None)
+        if epoch is not None and authority.route_epoch(entry.session_key) != epoch:
+            raise AuthorityRefusal('stale_generation', field='route')
         gate = authority.gate_refusal()
         if gate is None and replay is not None and replay.existing_only:
             gate = _EXISTING_ONLY
@@ -959,7 +998,7 @@ def route_wake_identity(runner, source, producer, request_id=None) -> str:
 
 
 async def admit_route_wake(runner, adapter, source, text, producer, metadata=None, *, request_id=None, replay=None,
-                           heartbeat_session_id=None):
+                           heartbeat_session_id=None, stop_epoch=None):
     """Commit a producer wake (Kanban push wake, /loop tick) for ``source``'s route into the
     authority FIFO, like heartbeats and process completions, instead of a classic turn that
     interrupts or races the admitted one. ``False`` when no authority serves the scope or the
@@ -1004,6 +1043,8 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
                          message_id=identity, metadata={'gateway_session_key': key,
                                                         'gateway_session_id': entry.session_id,
                                                         **(metadata or {})})
+    if stop_epoch is not None:
+        event._stop_epoch = stop_epoch  # ty: ignore[missing-attribute]  # transient, like _as_fifo_turn
     # A heartbeat-form wake (``/loop … --later --forever``) delivers as quietly as a heartbeat did.
     event._heartbeat_session_id = heartbeat_session_id
     restore_origin(event, {'identity': identity})

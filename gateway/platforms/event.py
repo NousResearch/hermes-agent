@@ -196,6 +196,8 @@ class MessageEvent:
     _no_restart_resume: bool = field(default=False, init=False, repr=False, compare=False)
     _interrupt_accepted: bool = field(default=False, init=False, repr=False, compare=False)
     _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
+    # Synthetic continuation only. Keep the round through adapter copies, outside inbound metadata.
+    _goal_round: Optional[str] = field(default=None, kw_only=True, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)

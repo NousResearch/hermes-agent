@@ -296,6 +296,8 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
                               if getattr(event, name) is not None})
     if event.inherit_channel_pin is True:  # synthetic goal/resume turn reuses the session's pins (#126109)
         envelope['event']['inherit_channel_pin'] = True
+        if event._goal_round:
+            envelope['goal_round'] = event._goal_round
     envelope['event'].update({name: True for name in _VOICE_FIELDS if getattr(event, name) is True})
     if metadata := _native_metadata(event):
         envelope['event']['metadata'] = metadata
@@ -357,6 +359,7 @@ def restore_native(payload, runner=None):
                         **deepcopy(envelope['event']))
     from gateway.session_moa_turn import restore_moa_turn
     restore_moa_turn(envelope, event)
+    event._goal_round = envelope.get('goal_round')
     if 'webhook_delivery' in envelope:
         # Only the validated target names the committed destination carries, never its extras.
         event.set_webhook_delivery_platforms((envelope.get('webhook_delivery') or {}).get('deliver'))

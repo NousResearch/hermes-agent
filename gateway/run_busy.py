@@ -529,7 +529,8 @@ class GatewayBusySessionMixin:
     def _is_goal_continuation_event(event_or_text: Any) -> bool:
         """True for synthetic /goal continuation turns (so pause/clear can spare real /queue items)."""
         text = getattr(event_or_text, "text", event_or_text) or ""
-        return str(text).startswith("[Continuing toward your standing goal]\nGoal:")
+        return bool(getattr(event_or_text, "_goal_round", None)) or str(text).startswith(
+            "[Continuing toward your standing goal]\nGoal:")
 
     def _clear_goal_pending_continuations(self, session_key: str, adapter: Any) -> int:
         """Remove queued synthetic /goal continuations for one session; real /queue items are kept."""
@@ -548,13 +549,17 @@ class GatewayBusySessionMixin:
             self._peek_session_state(session_key).conversation.queued_events = kept
         return removed
 
-    def _goal_still_active_for_session(self, session_id: str) -> bool:
-        """Best-effort fresh DB check before running a queued continuation."""
+    def _goal_still_active_for_session(self, session_id: str, generation: Optional[str] = None) -> bool:
+        """Recheck after the queue wait: a replacement or new round cannot inherit this turn."""
         if not session_id:
             return False
         try:
             from hermes_cli.goals import GoalManager
-            return GoalManager(session_id=session_id).is_active()
+            mgr = GoalManager(session_id=session_id)
+            if not mgr.is_active() or (generation is not None and mgr.continuation_key() != generation):
+                return False
+            with mgr.unless_replaced():  # is_waiting can clear an expired barrier
+                return not mgr.is_waiting() and not mgr.superseded
         except Exception as exc:
             logger.debug("goal continuation: active-state recheck failed: %s", exc)
             return False

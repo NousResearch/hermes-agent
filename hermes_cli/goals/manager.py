@@ -1222,6 +1222,10 @@ def _identity(state: GoalState) -> tuple:
     return (state.created_at, state.goal, state.round)
 
 
+def _gate_specs(state: GoalState) -> list:
+    return [(g.command, g.timeout_seconds, g.max_retries, g.frozen) for g in state.gates]
+
+
 class GoalManager:
     """Per-session goal state + continuation decisions.
 
@@ -1242,10 +1246,16 @@ class GoalManager:
         """Saves inside are skipped (``superseded`` set) once another writer replaced this goal, e.g. a
         local mid-turn ``/goal <text>`` while a slow judge ran: the stale verdict never overwrites it."""
         self._judged = _identity(self._state) if self._state is not None else None
+        if self._state is not None:
+            self._judged_status = (self._state.status, self._state.paused_reason)
         try:
             yield
         finally:
             self._judged = None
+
+    def continuation_key(self) -> str:
+        """The judged round, without copying the goal text into a public admission id."""
+        return hashlib.sha256(json.dumps(_identity(self._require_goal())).encode()).hexdigest()
 
     def refresh(self) -> None:
         """Re-read state from the DB (another writer, e.g. a tool, moved it)."""
@@ -1320,10 +1330,22 @@ class GoalManager:
             db, key = _get_session_db(), _meta_key(self.session_id)
             raw = db.state_meta.get(key) if db is not None else None
             current = GoalState.from_json(raw) if raw else None
-            if db is None or current is None or _identity(current) != self._judged:
+            if (db is None or current is None or _identity(current) != self._judged
+                    or (current.status, current.paused_reason) != self._judged_status):
                 self.superseded = True
                 return state
+            # Criteria edits don't start a new round. Carry them into the next
+            # prompt; a verdict about the old criteria cannot finish them. Gate
+            # attempt counters and output belong to this turn, not the criteria.
+            gates_changed = _gate_specs(state) != _gate_specs(current)
+            if gates_changed or (state.subgoals, state.contract) != (current.subgoals, current.contract):
+                state.subgoals, state.contract = current.subgoals, current.contract
+                if gates_changed:
+                    state.gates = current.gates
+                if state.status == "done":
+                    state.status, state.last_verdict, state.last_reason = "active", "continue", "goal criteria changed"
             self.superseded = not db.state_meta.replace(key, raw, state.to_json())
+            self._judged_status = (state.status, state.paused_reason)
             return state
         save_goal(self.session_id, state)
         return state
@@ -1857,7 +1879,9 @@ class GoalManager:
         if verdict == "done":
             state.status = "done"
             self._save()
-            return _decision("done", False, None, "done", reason, f"✓ Goal achieved: {reason}")
+            if state.status == "done":
+                return _decision("done", False, None, "done", reason, f"✓ Goal achieved: {reason}")
+            reason = state.last_reason  # fresh criteria arrived during judging
 
         # Persistent judge failures (API unreachable / unparseable output) auto-pause and point at the
         # goal_judge config so a broken judge can't burn the whole turn budget.

@@ -25,6 +25,7 @@ import {
 } from '@/store/composer'
 import { queuePausedOnLostTurn, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { takeFreshSubmissionId } from '@/store/fresh-submission-ids'
+import { retainGatewayForAgent } from '@/store/gateway'
 import { $hudMode } from '@/store/hud'
 import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
@@ -45,7 +46,7 @@ import {
 } from '@/store/session'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { recordSessionSubmitScope } from '@/store/session-live-source'
-import { profileScopeForSessionOwner } from '@/store/session-request-router'
+import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
 import type { SessionInfo } from '@/types/hermes'
@@ -348,6 +349,14 @@ function runtimeProvenForTarget(
 
 // The draft's Enter clock comes down with its turn, unless a later turn has set its own since.
 const clearOwnClock = (enteredAt: number) => (current: null | number) => (current === enteredAt ? null : current)
+
+// Keep the owner's socket through staging until prompt.submit takes its turn
+// lease. Eager uploads and polls outside a send cannot wake the machine.
+function retainForStaging(owner: SessionOwnerScope) {
+  return isSessionOwnerRoute(owner)
+    ? retainGatewayForAgent(owner.connectionId, owner.profile, { userTurn: true })
+    : undefined
+}
 
 // Attachments that need no upload: a retry's already-staged ones, or none at all. Answered without
 // an await, so a text-only send leaves in the Enter task ahead of the render it queued (an await
@@ -1302,15 +1311,14 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       let acceptedByServer = false
+      let releaseStaging: (() => void) | undefined
       try {
-        // Attach runs BEFORE prompt.submit, so a stale runtime id fails there
-        // first and submit's own recovery never runs — that asymmetry is why
-        // plain text survived sleep/wake but images reported "session not
-        // found". The attach path recovers and reports the live id back here.
+        // Attach may recover a stale runtime before prompt.submit; use the live id it returns.
         let attachResult = attachmentsAlreadyStaged(sessionId, attachments, retained)
 
         if (!attachResult) {
           settleCreatedView('publish') // Uploads wait; a held new-chat view goes up first.
+          releaseStaging = await retainForStaging(destination.owner)
           attachResult = await syncAttachmentsForSubmit(sessionId, attachments, {
             updateComposerAttachments: usingComposerAttachments,
             storedSessionId: targetStoredSessionId,
@@ -1319,8 +1327,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         const syncedAttachments = attachResult.attachments
-        // Always a live string; pin it so TS narrows past the outer
-        // `string | null` sessionId binding for prompt.submit.
         const liveSessionId = attachResult.sessionId
 
         sessionId = liveSessionId
@@ -1675,6 +1681,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           updateSessionState,
           usingComposerAttachments
         })
+      } finally {
+        releaseStaging?.()
       }
     },
     [

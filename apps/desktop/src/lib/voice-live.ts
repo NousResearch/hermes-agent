@@ -731,6 +731,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       body: { engine: 'gpt-live', history, sdp },
       method: 'POST',
       path: '/api/audio/voice-live/session',
+      // Above the backend's whole-start budget (speech/voice/live_auth.py STARTUP_BUDGET_S, 40 s,
+      // fallbacks included), so a session it opens is never answered after this wait gave up.
       timeoutMs: 45_000
     })
 

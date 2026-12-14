@@ -601,7 +601,8 @@ def _is_gateway_available(cmd: CommandDef, config_overrides: set[str] | None = N
 # key -> the invocation a user-facing list names it by. Their descriptions are ``slash.folded.<key>``.
 FOLDED_PERMISSION_FORMS: dict[str, str] = {
     "goal-add": "/goal add|remove|subgoals", "model-runtime": "/model --runtime",
-    "status-egress": "/status (egress)", "help-pages": "/help <page>"}
+    "status-egress": "/status (egress)", "help-pages": "/help <page>",
+    "reload-mcp": "/reload mcp", "reload-skills": "/reload skills"}
 def _hint_for(cmd: CommandDef, allowed_set: Optional[set]) -> str:
     """``cmd``'s usage hint, minus the ``folded_hints`` alternatives ``allowed_set`` (a restricted
     caller) holds no grant for, with the ``|`` separator beside each one."""

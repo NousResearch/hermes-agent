@@ -1529,7 +1529,8 @@ def named_alias_needs_custom_route(target: str, base_url: str, credential: dict[
     if not entry:
         return False
     url = normalize_route_base_url(entry["base_url"])
-    fields = {k: entry[k] for k in ("api_key", "key_env") if entry.get(k)}
+    # A key_cmd outranks key_env at launch, so the alias's reference never matches it.
+    fields = {k: entry[k] for k in ("api_key", "key_env", "key_cmd") if entry.get(k)}
     return url != normalize_route_base_url(base_url) or fields != credential
 
 

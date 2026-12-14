@@ -30,7 +30,7 @@ from hermes_cli.env_loader import load_hermes_dotenv
 load_hermes_dotenv()
 from hermes_cli.runtime_provider import resolve_runtime_provider
 rt = resolve_runtime_provider()
-print(json.dumps({"base_url": rt.get("base_url"), "api_key": rt.get("api_key")}))
+print(json.dumps({"base_url": rt.get("base_url"), "api_key": rt.get("api_key")}, default=repr))  # key_cmd: a token source
 """
 
 
@@ -150,6 +150,20 @@ class TestGlobalPickThenRelaunch:
         saved = read_user_config_raw(home / "config.yaml")["model"]
         assert saved["provider"] == "acct-b"
         assert not {"key_env", "api_key"}.intersection(saved)
+
+    def test_named_entry_with_a_key_command_does_not_take_the_alias(self, monkeypatch, tmp_path):
+        import hermes_cli.model_switch as ms
+
+        helper = tmp_path / "mint_key.py"
+        helper.write_text(f"print({RIVAL_SECRET!r})\n", encoding="utf-8")
+        home = _write_profile(
+            f"model:\n  default: other-1\n  provider: custom\n  base_url: {OTHER_HOST}\n"
+            f"providers:\n  acct-b:\n    base_url: {ALIAS_HOST}\n    key_env: THETA_API_KEY\n"
+            f"    key_cmd: '\"{sys.executable}\" \"{helper}\"'\n"
+            "model_aliases:\n  theta:\n    model: theta-1\n    provider: acct-b\n"
+            f"    base_url: {ALIAS_HOST}\n    key_env: THETA_API_KEY\n")
+        ms.persist_model_selection(_live_alias_pick(monkeypatch))
+        assert _relaunch(home) == (ALIAS_HOST, ALIAS_SECRET)
 
     @pytest.mark.parametrize("legacy", [False, True])
     @pytest.mark.parametrize("address, key_env", [("baseUrl", "THETA_API_KEY"), ("base_url", " THETA_API_KEY ")])

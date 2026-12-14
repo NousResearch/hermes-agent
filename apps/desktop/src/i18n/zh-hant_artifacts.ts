@@ -167,7 +167,25 @@ export const zhHantArtifacts = {
       vaultFilled: label => `已填入 ${label}。請檢查表單，然後登入。`,
       vaultFillFailed: '無法填入登入資訊',
       vaultLoadFailed: '無法載入已儲存的登入資訊',
-      vaultPageNotReady: '頁面仍在載入。載入完成後請再試一次。'
+      vaultPageNotReady: '頁面仍在載入。載入完成後請再試一次。',
+      servers: {
+        button: '開發伺服器',
+        title: '開發伺服器',
+        lane: name => `通道 ${name}`,
+        notSandbox:
+          '每個檢出都有自己的連接埠，因此同一專案的兩個通道可以並行執行。伺服器以你的身分在執行代理程式的機器上執行；這不是沙盒。',
+        noFolder: '選擇一個專案資料夾以執行它的開發伺服器。',
+        noCommands: '在 package.json 或 Procfile 中找不到伺服器指令。',
+        run: '執行',
+        approveTitle: '執行此指令？',
+        approveBody: (cwd, source) => `在 ${cwd} 中執行（來自 ${source}）。Hermes 會為此存放庫記住這次核准。`,
+        approveRun: '核准並執行',
+        restart: '重新啟動',
+        stop: '停止',
+        stopAll: '全部停止',
+        states: { starting: '啟動中', ready: '就緒', failed: '失敗' },
+        loadFailed: message => `無法載入開發伺服器：${message}`
+      }
     }
   }
 } satisfies Pick<TranslationOverrides, 'artifacts' | 'artifactCard' | 'artifactPreview' | 'preview'>

@@ -2197,8 +2197,8 @@ export interface PreviewServersParams {
 export interface PreviewServersResult {
   checkout: string
   lane: string
-  recipes?: PreviewRecipe[]
-  servers?: PreviewServer[]
+  recipes: PreviewRecipe[]
+  servers: PreviewServer[]
 }
 /** A launch command found in the checkout's project files; ``approved`` = the user ran it before. */
 export interface PreviewRecipe {

@@ -65,5 +65,23 @@ export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `已填充 ${label}。请检查表单，然后登录。`,
   vaultFillFailed: '无法填充登录信息',
   vaultLoadFailed: '无法加载已保存的登录信息',
-  vaultPageNotReady: '页面仍在加载。加载完成后请重试。'
+  vaultPageNotReady: '页面仍在加载。加载完成后请重试。',
+  servers: {
+    button: '开发服务器',
+    title: '开发服务器',
+    lane: name => `通道 ${name}`,
+    notSandbox:
+      '每个检出都有自己的端口，因此同一项目的两个通道可以并行运行。服务器以你的身份在运行智能体的机器上运行；这不是沙盒。',
+    noFolder: '选择一个项目文件夹以运行它的开发服务器。',
+    noCommands: '在 package.json 或 Procfile 中未找到服务器命令。',
+    run: '运行',
+    approveTitle: '运行此命令？',
+    approveBody: (cwd, source) => `在 ${cwd} 中运行（来自 ${source}）。Hermes 会为此仓库记住这次批准。`,
+    approveRun: '批准并运行',
+    restart: '重启',
+    stop: '停止',
+    stopAll: '全部停止',
+    states: { starting: '启动中', ready: '就绪', failed: '失败' },
+    loadFailed: message => `无法加载开发服务器：${message}`
+  }
 }

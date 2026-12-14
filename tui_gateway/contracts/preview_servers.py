@@ -7,8 +7,6 @@ repository are two separate server sets on two separate ports.
 
 from __future__ import annotations
 
-from pydantic import Field
-
 from .base import Params, Result, WireEnum
 from .registry import method
 
@@ -54,8 +52,8 @@ class PreviewServersParams(Params):
 class PreviewServersResult(Result):
     checkout: str
     lane: str
-    recipes: list[PreviewRecipe] = Field(default_factory=list)
-    servers: list[PreviewServer] = Field(default_factory=list)
+    recipes: list[PreviewRecipe]
+    servers: list[PreviewServer]
 
 
 method("preview.servers.list", params=PreviewServersParams, result=PreviewServersResult,

@@ -67,5 +67,23 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `${label} ausgefüllt. Prüfe das Formular und melde dich dann an.`,
   vaultFillFailed: 'Die Anmeldung konnte nicht ausgefüllt werden',
   vaultLoadFailed: 'Gespeicherte Anmeldungen konnten nicht geladen werden',
-  vaultPageNotReady: 'Die Seite lädt noch. Versuche es erneut, sobald sie fertig ist.'
+  vaultPageNotReady: 'Die Seite lädt noch. Versuche es erneut, sobald sie fertig ist.',
+  servers: {
+    button: 'Entwicklungsserver',
+    title: 'Entwicklungsserver',
+    lane: name => `Lane ${name}`,
+    notSandbox:
+      'Jeder Checkout erhält einen eigenen Port, sodass zwei Lanes eines Projekts nebeneinander laufen. Server laufen unter deinem Konto auf dem Rechner deines Agenten; das ist keine Sandbox.',
+    noFolder: 'Wähle einen Projektordner, um dessen Entwicklungsserver zu starten.',
+    noCommands: 'Kein Serverbefehl in package.json oder einem Procfile gefunden.',
+    run: 'Starten',
+    approveTitle: 'Diesen Befehl ausführen?',
+    approveBody: (cwd, source) => `Läuft in ${cwd} (aus ${source}). Hermes merkt sich diese Freigabe für dieses Repository.`,
+    approveRun: 'Freigeben und starten',
+    restart: 'Neu starten',
+    stop: 'Stoppen',
+    stopAll: 'Alle stoppen',
+    states: { starting: 'Startet', ready: 'Bereit', failed: 'Fehlgeschlagen' },
+    loadFailed: message => `Entwicklungsserver konnten nicht geladen werden: ${message}`
+  }
 }

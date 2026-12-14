@@ -68,5 +68,23 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `Se rellenó ${label}. Revisa el formulario y luego inicia sesión.`,
   vaultFillFailed: 'No se pudo rellenar el inicio de sesión',
   vaultLoadFailed: 'No se pudieron cargar los inicios de sesión guardados',
-  vaultPageNotReady: 'La página aún se está cargando. Vuelve a intentarlo cuando termine.'
+  vaultPageNotReady: 'La página aún se está cargando. Vuelve a intentarlo cuando termine.',
+  servers: {
+    button: 'Servidores de desarrollo',
+    title: 'Servidores de desarrollo',
+    lane: name => `Carril ${name}`,
+    notSandbox:
+      'Cada copia de trabajo recibe su propio puerto, así dos carriles de un proyecto funcionan a la vez. Los servidores se ejecutan con tu usuario en la máquina de tu agente; no es un entorno aislado.',
+    noFolder: 'Elige una carpeta de proyecto para ejecutar sus servidores de desarrollo.',
+    noCommands: 'No se encontró ningún comando de servidor en package.json ni en un Procfile.',
+    run: 'Ejecutar',
+    approveTitle: '¿Ejecutar este comando?',
+    approveBody: (cwd, source) => `Se ejecuta en ${cwd} (de ${source}). Hermes recuerda esta aprobación para este repositorio.`,
+    approveRun: 'Aprobar y ejecutar',
+    restart: 'Reiniciar',
+    stop: 'Detener',
+    stopAll: 'Detener todos',
+    states: { starting: 'Iniciando', ready: 'Listo', failed: 'Falló' },
+    loadFailed: message => `No se pudieron cargar los servidores de desarrollo: ${message}`
+  }
 }

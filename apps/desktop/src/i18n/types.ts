@@ -4149,6 +4149,23 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       vaultFillFailed: string
       vaultLoadFailed: string
       vaultPageNotReady: string
+      servers: {
+        button: string
+        title: string
+        lane: (name: string) => string
+        notSandbox: string
+        noFolder: string
+        noCommands: string
+        run: string
+        approveTitle: string
+        approveBody: (cwd: string, source: string) => string
+        approveRun: string
+        restart: string
+        stop: string
+        stopAll: string
+        states: { starting: string; ready: string; failed: string }
+        loadFailed: (message: string) => string
+      }
     }
   }
 

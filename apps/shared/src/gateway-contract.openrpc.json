@@ -32905,7 +32905,9 @@
         },
         "required": [
           "checkout",
-          "lane"
+          "lane",
+          "recipes",
+          "servers"
         ],
         "title": "PreviewServersResult",
         "type": "object"

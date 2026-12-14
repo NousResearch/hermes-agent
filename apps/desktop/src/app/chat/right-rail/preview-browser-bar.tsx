@@ -41,6 +41,7 @@ import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
+import { PreviewServersButton } from './preview-servers-button'
 import { PreviewVaultButton } from './preview-vault-picker'
 
 interface PreviewBrowserBarProps {
@@ -267,6 +268,7 @@ export function PreviewBrowserBar({
           devToolsOpen={devToolsOpen}
           nativeControls={nativeControls}
           onClose={onClose}
+          onNavigate={commit}
           onOpenExternal={onOpenExternal}
           onPopIn={onPopIn}
           onPopOut={onPopOut}
@@ -286,6 +288,7 @@ export function PreviewBrowserBar({
           nativeControls={nativeControls}
           onClose={onClose}
           onFlushComments={onFlushComments}
+          onNavigate={commit}
           onOpenExternal={onOpenExternal}
           onPopIn={onPopIn}
           onPopOut={onPopOut}
@@ -350,6 +353,7 @@ function PortalBrowserTrailingControls({
   devToolsOpen,
   nativeControls,
   onClose,
+  onNavigate,
   onOpenExternal,
   onPopIn,
   onPopOut,
@@ -365,6 +369,7 @@ function PortalBrowserTrailingControls({
   | 'devToolsOpen'
   | 'nativeControls'
   | 'onClose'
+  | 'onNavigate'
   | 'onOpenExternal'
   | 'onPopIn'
   | 'onPopOut'
@@ -378,6 +383,7 @@ function PortalBrowserTrailingControls({
 
   return (
     <>
+      {nativeControls ? <PreviewServersButton onNavigate={onNavigate} triggerClassName={PORTAL_BAR_BUTTON} /> : null}
       {nativeControls && tabId ? <PreviewVaultButton tabId={tabId} url={url} /> : null}
       {nativeControls && onToggleAnnotate ? (
         <PortalBarGlyph
@@ -413,6 +419,7 @@ function ClassicBrowserTrailingControls({
   nativeControls,
   onClose,
   onFlushComments,
+  onNavigate,
   onOpenExternal,
   onPopIn,
   onPopOut,
@@ -430,6 +437,7 @@ function ClassicBrowserTrailingControls({
   | 'nativeControls'
   | 'onClose'
   | 'onFlushComments'
+  | 'onNavigate'
   | 'onOpenExternal'
   | 'onPopIn'
   | 'onPopOut'
@@ -445,6 +453,7 @@ function ClassicBrowserTrailingControls({
     <>
       {nativeControls && (
         <>
+          <PreviewServersButton onNavigate={onNavigate} />
           {tabId ? <PreviewVaultButton tabId={tabId} url={url} /> : null}
           {onToggleAnnotate ? (
             <PaneStripGlyph
@@ -495,13 +504,16 @@ function ClassicBrowserTrailingControls({
   )
 }
 
+const PORTAL_BAR_BUTTON =
+  'size-6 self-center rounded-ds-control bg-transparent opacity-60 select-none hover:bg-ds-control hover:opacity-100 data-[state=open]:opacity-100 [-webkit-app-region:no-drag]'
+
 /** A Portal bar button: one 24px ghost tile, Brand-selected when it is on. */
 function PortalBarButton({ active, className, ...props }: ComponentProps<typeof Button> & { active?: boolean }) {
   return (
     <Button
       aria-pressed={active ?? undefined}
       className={cn(
-        'size-6 self-center rounded-ds-control bg-transparent opacity-60 select-none hover:bg-ds-control hover:opacity-100 data-[state=open]:opacity-100 [-webkit-app-region:no-drag]',
+        PORTAL_BAR_BUTTON,
         active && 'bg-ds-brand-selected text-ds-brand-ink opacity-100 hover:bg-ds-brand-selected',
         className
       )}

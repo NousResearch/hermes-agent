@@ -67,5 +67,23 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `${label} rempli. Vérifiez le formulaire, puis connectez-vous.`,
   vaultFillFailed: 'Impossible de remplir l’identifiant',
   vaultLoadFailed: 'Impossible de charger les identifiants enregistrés',
-  vaultPageNotReady: 'La page est encore en cours de chargement. Réessayez une fois terminée.'
+  vaultPageNotReady: 'La page est encore en cours de chargement. Réessayez une fois terminée.',
+  servers: {
+    button: 'Serveurs de développement',
+    title: 'Serveurs de développement',
+    lane: name => `Voie ${name}`,
+    notSandbox:
+      'Chaque copie de travail reçoit son propre port, pour que deux voies d\'un projet tournent côte à côte. Les serveurs s\'exécutent sous votre compte sur la machine de votre agent ; ce n\'est pas un bac à sable.',
+    noFolder: 'Choisissez un dossier de projet pour lancer ses serveurs de développement.',
+    noCommands: 'Aucune commande de serveur trouvée dans package.json ou un Procfile.',
+    run: 'Lancer',
+    approveTitle: 'Exécuter cette commande ?',
+    approveBody: (cwd, source) => `S'exécute dans ${cwd} (depuis ${source}). Hermes retient cette autorisation pour ce dépôt.`,
+    approveRun: 'Autoriser et lancer',
+    restart: 'Redémarrer',
+    stop: 'Arrêter',
+    stopAll: 'Tout arrêter',
+    states: { starting: 'Démarrage', ready: 'Prêt', failed: 'Échec' },
+    loadFailed: message => `Impossible de charger les serveurs de développement : ${message}`
+  }
 }

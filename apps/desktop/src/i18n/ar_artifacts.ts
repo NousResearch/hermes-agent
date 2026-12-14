@@ -166,7 +166,25 @@ export const arArtifacts = {
       vaultFilled: label => `تم ملء ${label}. راجع النموذج ثم سجّل الدخول.`,
       vaultFillFailed: 'تعذّر ملء بيانات الدخول',
       vaultLoadFailed: 'تعذّر تحميل بيانات الدخول المحفوظة',
-      vaultPageNotReady: 'لا تزال الصفحة قيد التحميل. أعد المحاولة عند اكتمالها.'
+      vaultPageNotReady: 'لا تزال الصفحة قيد التحميل. أعد المحاولة عند اكتمالها.',
+      servers: {
+        button: 'خوادم التطوير',
+        title: 'خوادم التطوير',
+        lane: name => `المسار ${name}`,
+        notSandbox:
+          'تحصل كل نسخة عمل على منفذ خاص بها، لذا يعمل مساران من المشروع نفسه جنبًا إلى جنب. تعمل الخوادم باسمك على الجهاز الذي يشغّل وكيلك؛ هذه ليست بيئة معزولة.',
+        noFolder: 'اختر مجلد مشروع لتشغيل خوادم التطوير الخاصة به.',
+        noCommands: 'لم يُعثر على أمر خادم في package.json أو في Procfile.',
+        run: 'تشغيل',
+        approveTitle: 'هل تريد تشغيل هذا الأمر؟',
+        approveBody: (cwd, source) => `يعمل في ${cwd} (من ${source}). يتذكر Hermes هذه الموافقة لهذا المستودع.`,
+        approveRun: 'الموافقة والتشغيل',
+        restart: 'إعادة التشغيل',
+        stop: 'إيقاف',
+        stopAll: 'إيقاف الكل',
+        states: { starting: 'قيد البدء', ready: 'جاهز', failed: 'فشل' },
+        loadFailed: message => `تعذّر تحميل خوادم التطوير: ${message}`
+      }
     }
   }
 } satisfies Pick<TranslationOverrides, 'artifacts' | 'artifactCard' | 'artifactPreview' | 'preview'>

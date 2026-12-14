@@ -1276,14 +1276,14 @@ class TestTerminalOutputRedaction:
         red = redact_terminal_output(out, "cat .env | grep MISTRAL")
         assert "abc123opaqueSecretValue" not in red
 
-    def test_cat_env_example_not_redacted_as_env(self):
-        """cat .env.example → NOT treated as .env read (template file)."""
+    def test_cat_env_example_masks_whole_line_secret(self):
+        """cat .env.example is not a secret-file read, but a whole-line secret-named
+        assignment still masks (#163227), same as under ``cat .env``."""
         from agent.redact import redact_terminal_output
-        out = "MISTRAL_API_KEY=placeholder_value_here"
+        out = "MISTRAL_API_KEY=placeholder_value_here\nDEBUG=true"
         red = redact_terminal_output(out, "cat .env.example")
-        # Should NOT be redacted by the ENV-assignment pass (code_file=True).
-        # The placeholder value should survive since it has no vendor prefix.
-        assert "placeholder_value_here" in red
+        assert "placeholder_value_here" not in red
+        assert "DEBUG=true" in red
 
     def test_cat_env_local_masks_opaque_token(self):
         """cat .env.local → detected as .env read."""
@@ -1373,16 +1373,14 @@ class TestTerminalOutputRedaction:
             "sed -n '1,20p' template.yaml",
         ],
     )
-    def test_arbitrary_yaml_and_source_reads_stay_unredacted(self, command):
-        """Only the known secret-bearing files flip the gate: the same opaque value read
-        from project YAML / source code is left alone (code_file path), while the
-        identical text under ``cat .env`` is masked."""
+    def test_arbitrary_reads_mask_whole_line_secret_assignments(self, command):
+        """A whole-line secret-named ``NAME=value`` masks whatever command printed it
+        (#163227); the command classifier no longer decides this shape."""
         from agent.redact import redact_terminal_output
 
         output = "SERVICE_TOKEN=3JcQ1UzX9vQ2mL7pR4tY8wA1sD5fG6hJ2kSbn7Q0"
-        assert redact_terminal_output(output, command) == output
+        assert "3JcQ1UzX9vQ2mL7pR4tY8wA1sD5fG6hJ2kSbn7Q0" not in redact_terminal_output(output, command)
         assert "3JcQ1UzX9vQ2mL7pR4tY8wA1sD5fG6hJ2kSbn7Q0" not in redact_terminal_output(output, "cat .env")
-
 
     def test_disabled_passes_through(self, monkeypatch):
         from agent.redact import redact_terminal_output

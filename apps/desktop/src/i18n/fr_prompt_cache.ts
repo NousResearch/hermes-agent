@@ -1,34 +1,50 @@
-import type { PromptCacheCopy } from './types_prompt_cache'
+import type { PromptCacheCopy } from "./types_prompt_cache";
 
 export const frPromptCache: PromptCacheCopy = {
-  live: 'Cache actif',
-  cold: 'Cache froid',
-  liveTitle: until =>
+  live: "Cache actif",
+  cold: "Cache froid",
+  liveTitle: (until) =>
     `Le cache du prompt reste actif jusqu'à ${until} — votre prochain message le réutilise, coûte moins et démarre plus vite`,
-  coldTitle: 'Le cache du prompt est froid — votre prochain message retraite tout le prompt au prix plein',
-  toggle: 'Cache du prompt',
-  missHeading: 'Dernier échec de cache',
+  coldTitle:
+    "Le cache du prompt est froid — votre prochain message retraite tout le prompt au prix plein",
+  toggle: "Cache du prompt",
+  unknown: "Cache",
+  unknownTitle:
+    "Cette route n'indique pas la durée de son cache du prompt — ouvrir pour le dernier échec",
+  missHeading: "Dernier échec de cache",
   missNone: "Aucun échec de cache dans ce chat pour l'instant.",
-  missUnreported: 'Ce fournisseur ne signale pas les lectures de cache : un échec ne peut pas être vu.',
-  missCounts: (expected, surprises) => `Reconstructions attendues : ${expected} · échecs inattendus : ${surprises}`,
-  missRecached: tokens => `~${tokens} jetons remis en cache par des échecs inattendus`,
-  missScope: 'Ce chat seulement : les sous-agents et les keep-alives ne sont pas comptés.',
+  missUnreported:
+    "Ce fournisseur ne signale pas les lectures de cache : un échec ne peut pas être vu.",
+  missCounts: (expected, surprises) =>
+    `Reconstructions attendues : ${expected} · échecs inattendus : ${surprises}`,
+  missLastTokens: (read, written) =>
+    `${read} lus · ${written} jetons écrits (selon le fournisseur)`,
+  missWritten: (tokens) =>
+    `${tokens} jetons écrits par des échecs inattendus (selon le fournisseur)`,
+  missRecached: (tokens) =>
+    `~${tokens} jetons non lus depuis le cache (estimation de Hermes)`,
+  scopeMain: "Portée : ce chat. Les keep-alives ne sont pas comptés.",
+  scopeChild: "Portée : ce sous-agent. Les keep-alives ne sont pas comptés.",
+  missChildren: (expected, surprises) =>
+    `Sous-agents : ${expected} attendus · ${surprises} inattendus`,
   missCause: {
-    compaction: 'compaction',
-    route_change: 'changement de modèle ou de route',
-    new_session: 'nouvelle session',
+    compaction: "compaction",
+    route_change: "changement de modèle ou de route",
+    new_session: "nouvelle session",
     tools_changed: "liste d'outils modifiée",
-    system_changed: 'prompt système modifié',
-    history_changed: 'messages précédents modifiés',
-    effort_changed: 'effort de raisonnement modifié',
-    thinking_changed: 'mode de réflexion modifié',
-    expired: 'le cache avait expiré',
-    provider: 'abandonné par le fournisseur'
+    system_changed: "prompt système modifié",
+    history_changed: "messages précédents modifiés",
+    effort_changed: "effort de raisonnement modifié",
+    thinking_changed: "mode de réflexion modifié",
+    expired: "le cache avait expiré",
+    upstream_changed: "un autre upstream l'a servi",
+    scope_changed: "portée du cache modifiée",
+    unexplained: "aucun changement trouvé côté Hermes",
   },
   missConfidence: {
-    expected: 'attendu',
-    likely: 'probable',
-    possible: 'possible',
-    unknown: 'cause inconnue'
-  }
-}
+    expected: "attendu",
+    likely: "probable",
+    possible: "possible",
+    unknown: "cause inconnue",
+  },
+};

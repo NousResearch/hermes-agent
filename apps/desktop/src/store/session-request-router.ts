@@ -1,5 +1,10 @@
 import type { ProfileScope } from '@/hermes'
-import { requestGatewayForAgent, requestGatewayForProfile, retainGatewayForSessionTurn } from '@/store/gateway'
+import {
+  requestGatewayForAgent,
+  requestGatewayForProfile,
+  retainGatewayForSessionTurn,
+  retainGatewayForSessionTurnNow
+} from '@/store/gateway'
 
 import { resetBackgroundPollingGuardAfterRebind } from './session-gone-latch'
 
@@ -173,7 +178,9 @@ async function withRoutedTurnLease<T>(
     return requestWithRebindGuard(method, params, request)
   }
 
-  const release = await retainGatewayForSessionTurn(connectionId, profile, sessionId)
+  const release =
+    retainGatewayForSessionTurnNow(connectionId, profile, sessionId) ??
+    (await retainGatewayForSessionTurn(connectionId, profile, sessionId))
 
   try {
     const result = await request()

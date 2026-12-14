@@ -86,7 +86,9 @@ import {
   withSessionNotFoundResume
 } from './utils'
 
-interface SubmitPromptDeps {
+type StagedAttachments = { attachments: ComposerAttachment[]; sessionId: string }
+
+export interface SubmitPromptDeps {
   activeSessionIdRef: MutableRefObject<string | null>
   busyRef: MutableRefObject<boolean>
   copy: Translations['desktop']
@@ -103,7 +105,7 @@ interface SubmitPromptDeps {
     sessionId: string,
     attachments: ComposerAttachment[],
     options?: { updateComposerAttachments?: boolean; storedSessionId?: string | null; requestGateway?: GatewayRequest }
-  ) => Promise<{ attachments: ComposerAttachment[]; sessionId: string }>
+  ) => StagedAttachments | Promise<StagedAttachments>
   updateSessionState: (
     sessionId: string,
     updater: (state: ClientSessionState) => ClientSessionState,
@@ -870,7 +872,18 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         )
       }
 
+      // A new chat's view publication (route, selection, sidebar row, the seeded turn), held by
+      // its create until prompt.submit is on the wire, then run once. Every exit runs it too.
+      let heldCreatedView: (() => void) | null = null
+
+      const publishCreatedView = () => {
+        const publish = heldCreatedView
+        heldCreatedView = null
+        publish?.()
+      }
+
       const abortForSessionSwitch = (optimisticSessionId: null | string): false => {
+        publishCreatedView()
         dropOptimistic(optimisticSessionId)
         releaseBusy()
 
@@ -1104,7 +1117,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             onComposerScopeAssigned: options?.onComposerScopeAssigned,
             // Carry the draft's pending turn onto the new runtime before the view moves to it,
             // so the waiting row stays mounted across the handoff instead of blinking out.
-            onRuntimeCreated: queueAdmission ? undefined : (sid, stored) => updateSessionState(sid, seedTurn, stored)
+            onRuntimeCreated: queueAdmission ? undefined : (sid, stored) => updateSessionState(sid, seedTurn, stored),
+            holdViewPublish: publish => {
+              heldCreatedView = publish
+            }
           })
         } catch (err) {
           dropOptimistic(null)
@@ -1178,7 +1194,18 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // to the ambient socket — the fresh-chat owner loss behind #94071.
         targetStoredSessionId = selectedStoredSessionIdRef.current
 
-        seedOptimistic(createdId)
+        const publishView = heldCreatedView
+
+        if (publishView) {
+          heldCreatedView = () => {
+            seedOptimistic(createdId)
+            publishView()
+            // The route the publication just moved to is this submit's own baseline.
+            startingRouteToken = getRouteToken()
+          }
+        } else {
+          seedOptimistic(createdId)
+        }
 
         return createdId
       }
@@ -1201,13 +1228,23 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // first and submit's own recovery never runs — that asymmetry is why
         // plain text survived sleep/wake but images reported "session not
         // found". The attach path recovers and reports the live id back here.
-        const attachResult = retained
+        //
+        // Nothing to stage answers synchronously: no await, so a text-only send reaches the socket
+        // in the Enter task, ahead of the optimistic render it queued (an await hands React the
+        // floor first). Staging awaits uploads; a held new-chat view publishes before that wait.
+        const staged = retained
           ? { sessionId, attachments: retained.attachments }
-          : await syncAttachmentsForSubmit(sessionId, attachments, {
+          : syncAttachmentsForSubmit(sessionId, attachments, {
               updateComposerAttachments: usingComposerAttachments,
               storedSessionId: targetStoredSessionId,
               requestGateway
             })
+
+        if (staged instanceof Promise) {
+          publishCreatedView()
+        }
+
+        const attachResult = staged instanceof Promise ? await staged : staged
 
         const syncedAttachments = attachResult.attachments
         // Always a live string; pin it so TS narrows past the outer
@@ -1304,7 +1341,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         const recoverStoredSessionId = targetStoredSessionId
 
         try {
-          const { result, sessionId: receiptSessionId } = await withSessionNotFoundResume<SubmitReceipt>(
+          const submitted = withSessionNotFoundResume<SubmitReceipt>(
             sessionId,
             recoverStoredSessionId,
             liveId =>
@@ -1391,6 +1428,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             // instead of erroring out and losing the session binding.
             { alsoTimeout: true }
           )
+
+          // The prompt frame left synchronously above; only now may a new chat's view publish.
+          publishCreatedView()
+          const { result, sessionId: receiptSessionId } = await submitted
 
           // Validate the admission receipt and bind it to the optimistic bubble.
           // Returns false when the receipt is not this send's admission.
@@ -1542,6 +1583,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         return true
       } catch (err) {
+        publishCreatedView()
+
         return handleSubmitCatch({
           acceptedByServer,
           attachments,

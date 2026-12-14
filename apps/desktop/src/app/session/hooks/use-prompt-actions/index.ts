@@ -93,7 +93,7 @@ import {
   stopInterruptParams
 } from './stop-turn'
 import { captureSubmissionDestination } from './submission-destination'
-import { useSubmitPrompt } from './submit'
+import { type SubmitPromptDeps, useSubmitPrompt } from './submit'
 import { uploadServerOwnedImage } from './upload-server-image'
 import {
   blobToDataUrl,
@@ -454,7 +454,7 @@ export function usePromptActions({
   // file.attach twice and stage duplicate copies on the gateway.
   const eagerUploadInFlight = useRef<Map<string, Promise<void>>>(new Map())
 
-  const syncAttachmentsForSubmit = useCallback(
+  const stageAttachmentsForSubmit = useCallback(
     async (
       sessionId: string,
       attachments: ComposerAttachment[],
@@ -573,6 +573,14 @@ export function usePromptActions({
       return { attachments: synced, sessionId: liveSessionId }
     },
     [activeSessionIdRef, requestGateway, runtimeIdByStoredSessionIdRef, selectedStoredSessionIdRef, updateSessionState]
+  )
+
+  // Nothing to stage answers in the caller's task: an await here would hand the optimistic render
+  // React just queued the floor ahead of prompt.submit (see submit.ts).
+  const syncAttachmentsForSubmit: SubmitPromptDeps['syncAttachmentsForSubmit'] = useCallback(
+    (sessionId, attachments, options) =>
+      attachments.length ? stageAttachmentsForSubmit(sessionId, attachments, options) : { attachments, sessionId },
+    [stageAttachmentsForSubmit]
   )
 
   // Stage a freshly dropped file as soon as it lands (when a session already

@@ -655,50 +655,64 @@ export function useSessionActions({
         activeSessionIdRef.current = created.session_id
         selectedStoredSessionIdRef.current = stored
         ensureSessionState(created.session_id, stored)
-        createOverrides?.onRuntimeCreated?.(created.session_id, stored)
+        const yoloArmed = $yoloActive.get()
 
         if (stored) {
           markSessionCreatedThisRun(stored)
-          // Seed the sidebar preview with the user's first message so the row
-          // reads meaningfully while the turn is in flight, instead of flashing
-          // "Untitled session" until the turn persists and auto-title runs. The
-          // server later returns its own preview/title and supersedes this.
-          // The row carries the create route's exact owner (backend profile +
-          // connection), never the ambient profile — see upsertOptimisticSession.
+          // Seed the sidebar preview with the user's first message so the row reads
+          // meaningfully while the turn is in flight; the server's preview/title supersedes it.
+          // The row carries the create route's exact owner (backend profile + connection), never
+          // the ambient profile — the first turn's routing reads it. See upsertOptimisticSession.
           upsertOptimisticSession(created, stored, null, preview?.trim() || null, null, undefined, capturedRoute)
           settlePendingProjectAfterCreate(pendingProject, stored)
-          adoptNewSessionDraft(stored)
-          createOverrides?.onComposerScopeAssigned?.(stored)
           // Hold creatingSessionRef until the route lands on `stored` (release
           // effect above). setTimeout(0) raced use-route-resume back onto the
           // previous session (#66057).
           armPendingCreatedSession(stored)
-
-          try {
-            void navigate(sessionRoute(stored, sessionRouteOwnerForWindow(capturedRoute)), { replace: true })
-          } catch {
-            releaseCreatingSessionGuard()
-          }
-
-          // Other windows (e.g. a pop-out's main window) re-pull the shared list to see it.
-          broadcastSessionsChanged()
         }
 
-        setFreshDraftReady(false)
-        setNewChatWorkspaceTarget(undefined)
-        setActiveSessionId(created.session_id)
-        setSelectedStoredSessionId(stored)
         const runtimeStartedAt = Date.now()
-        setSessionStartedAt(runtimeStartedAt)
-        const yoloArmed = $yoloActive.get()
-        const createdOwner = runtimeOwner(capturedRoute, capturedProfile)
-        const runtimeInfo = applyRuntimeInfo(created.info, { owner: createdOwner })
 
-        updateSessionState(
-          created.session_id,
-          state => ({ ...state, ...(runtimeInfo ?? {}), owner: createdOwner ?? state.owner, runtimeStartedAt }),
-          stored
-        )
+        // What the view renders from. A submit holds it until its prompt is on the wire
+        // (holdViewPublish): published first, the new chat's render and mount-effect RPCs ran
+        // ahead of prompt.submit.
+        const publishView = () => {
+          createOverrides?.onRuntimeCreated?.(created.session_id, stored)
+
+          if (stored) {
+            adoptNewSessionDraft(stored)
+            createOverrides?.onComposerScopeAssigned?.(stored)
+
+            try {
+              void navigate(sessionRoute(stored, sessionRouteOwnerForWindow(capturedRoute)), { replace: true })
+            } catch {
+              releaseCreatingSessionGuard()
+            }
+
+            // Other windows (e.g. a pop-out's main window) re-pull the shared list to see it.
+            broadcastSessionsChanged()
+          }
+
+          setFreshDraftReady(false)
+          setNewChatWorkspaceTarget(undefined)
+          setActiveSessionId(created.session_id)
+          setSelectedStoredSessionId(stored)
+          setSessionStartedAt(runtimeStartedAt)
+          const createdOwner = runtimeOwner(capturedRoute, capturedProfile)
+          const runtimeInfo = applyRuntimeInfo(created.info, { owner: createdOwner })
+
+          updateSessionState(
+            created.session_id,
+            state => ({ ...state, ...(runtimeInfo ?? {}), owner: createdOwner ?? state.owner, runtimeStartedAt }),
+            stored
+          )
+        }
+
+        if (yoloArmed || !createOverrides?.holdViewPublish) {
+          publishView()
+        } else {
+          createOverrides.holdViewPublish(publishView)
+        }
 
         // User may have armed YOLO on the new-chat draft before the runtime
         // session existed — apply it to the freshly created session.

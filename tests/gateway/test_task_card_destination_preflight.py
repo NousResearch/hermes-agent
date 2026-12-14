@@ -66,6 +66,9 @@ async def run_progress(adapter, metadata, reply_to, after_first=None):
         _progress_metadata=metadata, _cleanup_progress=False, progress_queue=events,
         tool_progress_enabled=False,  # Slack tier default: no text lane was asked for
         _run_still_current=lambda: not events.empty(), agent_holder=[None],
+        # gateway/turn_context.py: every progress edit touches this slot
+        # (_touch_visible_text); a fake ctx without it dies on the first edit.
+        visible_text_at=[None],
     )
     await TurnRunner(None, ctx)._send_native_task_card_progress(adapter)
 

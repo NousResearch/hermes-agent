@@ -227,13 +227,13 @@ export function ArtworkPicker({
           </p>
         )}
       </div>
-      <fieldset
-        aria-labelledby={titleId}
-        className="discovery-artworks"
-        data-disabled={disabled ? 'true' : undefined}
-        disabled={disabled}
-      >
-        <div className="discovery-artworks-shell">
+      <div className="discovery-artworks-shell">
+        <fieldset
+          aria-labelledby={titleId}
+          className="discovery-artworks"
+          data-disabled={disabled ? 'true' : undefined}
+          disabled={disabled}
+        >
           <div className="discovery-artworks-track" onScroll={syncScrollEdges} ref={trackRef}>
             {orderedItems.map(entry => {
               if (entry === NO_ARTWORK) {
@@ -300,30 +300,30 @@ export function ArtworkPicker({
               )
             })}
           </div>
-          {scrollEdges.left && (
-            <button
-              aria-label="Scroll backgrounds left"
-              className="discovery-artworks-nav"
-              data-dir="prev"
-              onClick={() => scrollTrack(-1)}
-              type="button"
-            >
-              <Codicon aria-hidden name="chevron-left" />
-            </button>
-          )}
-          {scrollEdges.right && (
-            <button
-              aria-label="Scroll backgrounds right"
-              className="discovery-artworks-nav"
-              data-dir="next"
-              onClick={() => scrollTrack(1)}
-              type="button"
-            >
-              <Codicon aria-hidden name="chevron-right" />
-            </button>
-          )}
-        </div>
-      </fieldset>
+        </fieldset>
+        {scrollEdges.left && (
+          <button
+            aria-label="Scroll backgrounds left"
+            className="discovery-artworks-nav"
+            data-dir="prev"
+            onClick={() => scrollTrack(-1)}
+            type="button"
+          >
+            <Codicon aria-hidden name="chevron-left" />
+          </button>
+        )}
+        {scrollEdges.right && (
+          <button
+            aria-label="Scroll backgrounds right"
+            className="discovery-artworks-nav"
+            data-dir="next"
+            onClick={() => scrollTrack(1)}
+            type="button"
+          >
+            <Codicon aria-hidden name="chevron-right" />
+          </button>
+        )}
+      </div>
     </div>
   )
 }

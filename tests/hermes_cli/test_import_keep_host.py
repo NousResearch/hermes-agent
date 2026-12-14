@@ -1140,18 +1140,19 @@ def test_a_transfer_refuses_a_profile_whose_delete_did_not_finish(homes, monkeyp
     assert not list((dst / "backups").glob("pre-transfer-*.zip"))
 
 
-def test_a_restore_that_does_not_finish_leaves_a_retired_profile_retired(homes, monkeypatch):
-    """The transfer clears a finished delete's record to bring the profile back; when the restore
-    then fails, the record is put back so a half-restored profile is never served."""
+def test_a_retry_after_a_restore_that_did_not_finish_brings_the_profile_back(homes, monkeypatch):
+    """A transfer that fails after reviving a retired profile leaves no record that a retry would
+    read as an interrupted delete: Retry finishes it, and the profile is served."""
     import hermes_cli.backup_keep_host as keep_host
     from hermes_cli.profiles import profiles_to_serve
-    from hermes_constants import mark_named_profile_deleted, named_profile_is_deleted
+    from hermes_constants import mark_named_profile_deleted
 
     src, dst, tmp = homes
     _write(src, "profiles/writer/config.yaml", "display:\n  skin: mono\n")
     _write(src, "profiles/writer/SOUL.md", "writer persona\n")
     writer = dst / "profiles/writer"
     mark_named_profile_deleted(writer)
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
     publish = keep_host.KeepHostImport.publish
 
     def failing(self, zf, member, parts, *args):
@@ -1159,12 +1160,40 @@ def test_a_restore_that_does_not_finish_leaves_a_retired_profile_retired(homes, 
             raise OSError("forced")
         return publish(self, zf, member, parts, *args)
 
-    monkeypatch.setattr(keep_host.KeepHostImport, "publish", failing)
-    try:
-        result = _run(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True)
-    except SystemExit as exc:
-        result = exc.code
-
+    with monkeypatch.context() as broken:
+        broken.setattr(keep_host.KeepHostImport, "publish", failing)
+        try:
+            result = _run(monkeypatch, dst, archive, keep_host=True)
+        except SystemExit as exc:
+            result = exc.code
     assert result
-    assert named_profile_is_deleted(writer)
-    assert "writer" not in {name for name, _ in profiles_to_serve(multiplex=True)}
+
+    _import(monkeypatch, dst, archive, keep_host=True)
+    assert (writer / "SOUL.md").read_text() == "writer persona\n"
+    assert "writer" in {name for name, _ in profiles_to_serve(multiplex=True)}
+
+
+def test_a_delete_that_starts_while_the_undo_point_is_taken_refuses_the_transfer(homes, monkeypatch):
+    """The finished-delete record is checked again right before it is cleared: a delete that began
+    after the first check is never cleared over, so its rmtree cannot remove the restored profile."""
+    import hermes_cli.backup_keep_host as keep_host
+    from hermes_constants import mark_named_profile_deleted, named_profile_delete_incomplete
+
+    src, dst, tmp = homes
+    _write(src, "profiles/writer/config.yaml", "display:\n  skin: mono\n")
+    writer = dst / "profiles/writer"
+    _write(writer, "config.yaml", "display:\n  skin: old\n")
+    undo_point = keep_host.create_undo_point
+
+    def delete_begins(root, external):
+        made = undo_point(root, external)
+        mark_named_profile_deleted(writer, incomplete=True)
+        return made
+
+    monkeypatch.setattr(keep_host, "create_undo_point", delete_begins)
+    with pytest.raises(SystemExit) as exc:
+        _run(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True)
+
+    assert exc.value.code == 1
+    assert (writer / "config.yaml").read_text() == "display:\n  skin: old\n"
+    assert named_profile_delete_incomplete(writer)

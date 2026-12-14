@@ -566,7 +566,7 @@ def _unmarked_stage(directory: Path) -> Path:
 
 def _run(automatic: bool, output: Path, home: Path) -> None:
     if automatic:
-        assert backup._write_full_zip_backup(output, home) == output
+        assert backup._write_full_zip_backup(output, home).path == output
     else:
         assert backup._run_backup_locked(Namespace(output=str(output)), home)
 

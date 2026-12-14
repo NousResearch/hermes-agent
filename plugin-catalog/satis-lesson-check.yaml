@@ -1,6 +1,6 @@
 name: satis-lesson-check
 repo: https://github.com/satis-research/satis-lesson-check
-sha: b740142c946c94beef238a4272c6d0fc6ffbd2c8
+sha: 362589dd105b267d2397aac5fae080a37aa8e998
 subdir: satis_lesson_check
 description: >-
   A second look before a tool call: your standing lessons (one sentence each) beside the planned
@@ -15,7 +15,7 @@ maintainer: satis-research
 tier: community
 category: general
 docs_url: https://github.com/satis-research/satis-lesson-check#readme
-version: "0.1.7"
+version: "0.1.8"
 platforms: [linux, macos]
 requires_hermes: ">=0.21.6"
 capabilities:

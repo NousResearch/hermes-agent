@@ -565,6 +565,37 @@ Ordinary Hermes application updates preserve user plugin directories, including
 wrapper files and external sidecar links. Explicit plugin updates or removals
 can change those files. See [Package management](../../reference/package-management.md)
 and the [plugin authoring guide](../../developer-guide/plugins/index.md#lazy-install-optional-python-dependencies).
+
+### Plugin prerequisites [#plugin-prerequisites]
+
+A plugin can list other plugins it needs (`requires_plugins` in its manifest).
+Before `hermes plugins enable` or `hermes plugins install --enable` turns it
+on, Hermes reads that list from the installed copy, follows it through each
+prerequisite's own installed copy, and shows what it would change in this
+profile: which prerequisites it would enable, which it would install from the
+Hermes catalog (with the catalog tier and pinned commit), and what each one
+adds (declared capabilities, or the catalog's tools, hooks and env vars). One
+`y` enables the plugin and those prerequisites together in a single
+transaction; `N` enables nothing. Each prerequisite then gets its own
+capability consent, as if you had enabled it yourself.
+
+- A prerequisite is fetched only from the Hermes catalog entry of that exact
+  name. Another plugin that merely calls itself by that name, from a source the
+  catalog did not review, is refused rather than used in its place.
+- Requirements that form a cycle, or that reach more than 16 plugins, are
+  refused before anything is enabled.
+- A requirement marked `optional: true` is listed but never installed or
+  enabled for you.
+- A requirement that is neither installed nor in the catalog is reported; the
+  plugin is still enabled, as before, and loads without it.
+- In a non-interactive session the list is printed and only the plugin you
+  named is enabled.
+- `hermes plugins disable` and `hermes plugins remove` name the enabled
+  plugins that require the one you are turning off and ask before continuing.
+
+What a plugin requires is always read from the copy you installed, never from
+catalog metadata, so refreshing the catalog cannot change it.
+
 ### One-click install links (Desktop)
 
 Hermes Desktop registers the `hermes://` URL scheme, so a website, README, or

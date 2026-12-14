@@ -854,10 +854,15 @@ def cmd_install(
     elif is_memory_provider:
         _select_memory_provider(target.name, console, select=should_enable)
     elif should_enable:
+        from hermes_cli.plugin_prerequisites import PrerequisitesRefused, settle_prerequisites
         from hermes_cli.plugins_admission import AdmissionRefused
 
         try:
-            _pc()._set_plugin_enabled(installed_name, enable=True, console=console)
+            prerequisites = settle_prerequisites(console, installed_name, interactive=_pc()._is_tty())
+            _pc()._set_plugin_enabled(installed_name, enable=True, console=console, with_keys=prerequisites)
+        except PrerequisitesRefused as exc:
+            console.print(f"[red]✗[/red] Cannot enable [bold]{escape(installed_name)}[/bold]: {escape(str(exc))}")
+            console.print("[dim]The plugin stays installed but disabled.[/dim]")
         except AdmissionRefused:
             console.print(
                 "[dim]The plugin stays installed but disabled; re-enable "
@@ -865,6 +870,10 @@ def cmd_install(
             )
         else:
             activate = True
+            for each in prerequisites:  # consent + toolset as `hermes plugins enable <each>` would
+                console.print(f"[green]✓[/green] Prerequisite [bold]{each}[/bold] enabled.")
+                _pc()._enable_consent(console, each, None)
+                _pc()._toggle_plugin_toolset(each, enable=True)
             console.print(
                 f"[green]✓[/green] Plugin [bold]{installed_name}[/bold] enabled.",
             )

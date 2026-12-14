@@ -122,12 +122,14 @@ def manifest_config_keys(data: Mapping, key: str) -> list[str]:
 
 
 def _dependency_entry(item: object) -> Optional[dict[str, Any]]:
-    """``{id, version_range}`` from a requires_plugins item (str shorthand ok); None when malformed."""
+    """``{id, version_range}`` from a requires_plugins item (str shorthand ok), plus ``optional: True``
+    when the mapping marks it so; None when malformed."""
     if isinstance(item, str):
         return {"id": item, "version_range": None}
     if isinstance(item, Mapping) and isinstance(item.get("id"), str) and item["id"]:
         vr = item.get("version_range")
-        return {"id": item["id"], "version_range": str(vr) if vr is not None else None}
+        entry = {"id": item["id"], "version_range": str(vr) if vr is not None else None}
+        return {**entry, "optional": True} if item.get("optional") is True else entry
     return None
 
 
@@ -256,7 +258,9 @@ def resolve_plugin_load_order(manifests: Mapping[str, PluginManifest]) -> list[s
             if not dep_id:
                 continue
             resolved = dep_id if dep_id in manifests else by_name.get(dep_id)
-            if resolved is None:
+            if resolved is None and dep.get("optional"):
+                logger.debug("Plugin %s: optional plugin '%s' is not enabled", k, dep_id)
+            elif resolved is None:
                 logger.warning(
                     "Plugin %s requires plugin '%s' which is not enabled/"
                     "installed; loading anyway (probe availability at runtime "

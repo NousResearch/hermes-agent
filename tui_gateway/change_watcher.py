@@ -698,6 +698,16 @@ def _projects_changed_payload(before: dict, after: dict) -> dict | None:
     }
 
 
+def _model_catalog_sig() -> tuple:
+    """mtimes of each watched profile's cached model catalog manifest and of the OpenRouter list
+    filtered from it. The manifest moves only when a fetch replaces it (a 304 renews a sidecar and
+    leaves the file alone); the OpenRouter list is rebuilt in the background after that, so an open
+    picker re-reads twice."""
+    return tuple(sorted((profile, *(_watcher_mtime_ns(root / "cache" / name)
+                                    for name in ("model_catalog.json", "openrouter_curated_catalog.json")))
+                        for profile, root in _watched_profile_homes().items()))
+
+
 def _pairing_sig():
     """Per-file stat signature of every profile's pairing ledgers (legacy ``pairing/`` and
     ``platforms/pairing/``): the gateway process writes pending codes, so the files are the only
@@ -752,9 +762,9 @@ def _bot_relay_outbox_sig():
     global _bot_relay_outbox_seen
     # Local on purpose: bots.relay pulls ~55 modules (~24 ms) that importing change_watcher does not
     # load today; after the first poll this is a sys.modules lookup.
-    from bots.relay import OUTBOX_DIR, relay_mailbox_root, relay_root
+    from bots.relay import OUTBOX_DIR, relay_root
     with contextlib.suppress(OSError):
-        for entry in (relay_root(relay_mailbox_root(_watcher_home())) / OUTBOX_DIR).iterdir():
+        for entry in (relay_root(_watcher_home()) / OUTBOX_DIR).iterdir():
             if entry.name.endswith(".json"):
                 _bot_relay_outbox_seen = max(_bot_relay_outbox_seen, _watcher_mtime_ns(entry) or 0)
     return _bot_relay_outbox_seen or None
@@ -919,6 +929,8 @@ _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]]
     "projects.changed": (2.0, _projects_sig, dict, _projects_changed_payload),
     "pairing.changed": (2.0, _pairing_sig, dict),
     "skills.changed": (5.0, _skills_sig, dict, _skills_changed_payload),
+    # A stale /model open revalidates the manifest off-thread; an open picker re-reads model.options on this.
+    "model_catalog.changed": (2.0, _model_catalog_sig, dict),
     # 1s so a queued DM envelope reaches the Desktop's push-triggered drain fast.
     "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, dict),
     # An open room view re-reads its log delta + status on this; its slow poll is only the backstop.
@@ -1055,6 +1067,9 @@ def _ensure_skin_watcher() -> None:
     if _skin_watcher_started:
         return
     _skin_watcher_started = True
+    # Startup can warm the catalog before the first tick, which otherwise seeds silently.
+    with contextlib.suppress(OSError, RuntimeError):
+        _change_sigs["model_catalog.changed"] = _model_catalog_sig()
     _note_skin_broadcast()  # seed the baseline so only a real change repaints
 
     def _loop() -> None:

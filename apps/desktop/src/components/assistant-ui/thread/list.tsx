@@ -52,11 +52,13 @@ import { isSecondaryWindow } from '@/store/windows'
 import { MessageRenderBoundary } from '../message-render-boundary'
 import { PendingApprovalStack } from '../tool/approval'
 
-import { BranchForkMarker, spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
+import { spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
 import { threadJumpAnimation } from './jump-scroll'
+import { prependLandingFromBottom, shouldAnchorBeforePrepend } from './prepend-anchor'
 import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
 import { holdSessionSwitching } from './session-switching'
+import { TranscriptOpening } from './transcript-opening'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
 import { useMessagesBelow } from './use-messages-below'
 import { usePrependMeasurementKeys } from './use-prepend-measurement-keys'
@@ -143,15 +145,6 @@ export const transcriptPaneBudget = (mountedPanes: number, hidden: boolean): num
 export const shouldClampTranscriptBudget = (hidden: boolean, renderBudget: number, paneBudget: number): boolean =>
   hidden && renderBudget > paneBudget
 
-// Whether a backfill step may record its distance-from-bottom anchor. A
-// settled load has a position the user chose. An UNSETTLED load only has one
-// when it is pinned to the bottom: the settle loop rewrites scrollTop to the
-// bottom every frame, so the measured distance is the truth and the restore
-// effect re-pins in the same commit the taller tree lands in. An unsettled
-// OFFSET load is still being applied — recording it would clobber the
-// remembered offset with a way-point (#99920 regressed exactly this way).
-export const shouldAnchorBeforePrepend = (settled: boolean, target: ThreadScrollState): boolean =>
-  settled || target.kind === 'bottom'
 // Units the backfill adds per committed step once the deferred first paint is
 // in (see the backfill effect). A 60-unit step produced ~10 visible prepend
 // frames after the first-paint retune (#83681). 290 fills a 600-unit page in
@@ -506,7 +499,8 @@ const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized
             <ResponseMessages components={components} ids={group.ids} />
           </div>
         ) : (
-          <ThreadPrimitive.Unstable_MessageById components={components} messageId={group.id} />
+          // Keep the outer row, but never reuse a lookup bound to a retired live id (#167358).
+          <ThreadPrimitive.Unstable_MessageById components={components} key={group.id} messageId={group.id} />
         )}
       </MessageRenderBoundary>
     </div>
@@ -581,7 +575,7 @@ function ThreadComposerClearance({
       className="shrink-0"
       data-slot={COMPOSER_CLEARANCE_SLOT}
       ref={clearanceRef}
-      style={{ height: 'var(--thread-last-message-clearance)' }}
+      style={{ height: 'calc(var(--thread-last-message-clearance) + var(--chat-overlay-clearance, 0px))' }}
     />
   )
 }
@@ -1816,7 +1810,12 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
   useLayoutEffect(() => {
     const el = scrollRef.current
-    const restoreFromBottom = restoreFromBottomRef.current
+    const restoreFromBottom = prependLandingFromBottom(
+      restoreFromBottomRef.current,
+      liveScrollStateRef.current,
+      el?.clientHeight ?? 0,
+      { settled: loadSettledRef.current, target: loadTargetRef.current }
+    )
 
     if (windowCommitRef.current === structuralSignature) {
       return
@@ -1967,7 +1966,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
             onClick={showEarlier}
             visible={!renderEmpty && (hiddenCount > 0 || olderAvailable)}
           />
-          <BranchForkMarker fork={branch.fork} visible={renderEmpty} />
+          <TranscriptOpening callLines={!(hiddenCount > 0 || olderAvailable)} fork={branch.fork} renderEmpty={renderEmpty} />
           {renderEmpty ? (
             <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">{emptyPlaceholder}</div>
           ) : (

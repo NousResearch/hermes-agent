@@ -672,6 +672,16 @@ export function useComposerDraft({
     }
   }, [composerRuntime, queueEditRef, storeWriter])
 
+  // The redesign swaps the editor out for a call's strip; the one mounted after the call starts
+  // empty, so it gets the draft back (words dictated before Talk are still there).
+  const attachEditor = useCallback((node: HTMLDivElement | null) => {
+    editorRef.current = node
+
+    if (node && draftRef.current && !composerPlainText(node)) {
+      renderComposerContents(node, draftRef.current, { trailingCommitted: true })
+    }
+  }, [])
+
   const insertText = (text: string) => {
     const base = draftRef.current
     const sep = base && !base.endsWith('\n') ? '\n' : ''
@@ -959,6 +969,7 @@ export function useComposerDraft({
 
   return {
     activeQueueSessionKeyRef,
+    attachEditor,
     clearDraft,
     draftScopeRef,
     draftRef,

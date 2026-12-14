@@ -7,6 +7,7 @@ import type { ClientSessionState } from '@/app/types'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { branchRowSessions, type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
 import { foldPersonalityName } from '@/lib/personalities'
+import { rememberSentImageSource } from '@/lib/sent-image-sources'
 import type { ComposerAttachment } from '@/store/composer'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -280,6 +281,20 @@ export function optimisticAttachmentRef(attachment: ComposerAttachment): string 
   }
 
   return attachmentDisplayText(attachment)
+}
+
+/** A sent bubble's refs, with each object-URL image preview's source file recorded for a resend
+ *  (`staged`: the attachments the upload already put on the gateway). */
+export function sentAttachmentRefs(
+  attachments: readonly (ComposerAttachment | null | undefined)[],
+  staged = false
+): string[] {
+  return attachments.flatMap(attachment => {
+    rememberSentImageSource(attachment, staged)
+    const ref = attachment ? optimisticAttachmentRef(attachment) : null
+
+    return ref ? [ref] : []
+  })
 }
 
 export function personalityNamesFromConfig(config: unknown): string[] {

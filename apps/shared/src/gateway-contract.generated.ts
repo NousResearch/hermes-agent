@@ -3662,6 +3662,7 @@ export interface SessionTitleParams {
   session_id: string
   profile?: string | null
   title?: string | null
+  voice_chat?: boolean | null
 }
 export interface SessionTitleResult {
   title: string
@@ -5042,6 +5043,29 @@ export interface GroupsDiscardResult {
   discarded?: boolean
   task: RoomTaskReceipt
 }
+export interface GroupsListAllResult {
+  rooms: ListedProfileRoom[]
+  next_offset: number | null
+  unread_profiles?: string[] | null
+}
+export interface ListedProfileRoom {
+  room_id: string
+  name: string
+  members: RoomMember[]
+  authority_gateway_id: string
+  authority_epoch: number
+  revision: number
+  created_at: number
+  updated_at: number
+  idempotent?: boolean
+  disbanded_at?: number | null
+  latest_seq?: number | null
+  adopted?: boolean | null
+  claim_event?: RoomEvent | null
+  authority_claim?: RoomEvent | null
+  event?: RoomEvent | null
+  profile: string
+}
 export interface CanonicalShellExecParams {
   session_id: string
   command: string
@@ -5087,7 +5111,7 @@ export interface PromptResolveUnknownParams {
   admission_id: string
   execution_generation: number
 }
-/** ``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``; ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace. ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy`` (``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes). */
+/** ``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``; ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace. ``rename`` (``{title}``, plus ``voice_chat: true`` for a Desktop voice-only chat: derived title, listed with no message) and ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy`` (``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes). */
 export interface SessionMutateParams {
   session_id: string
   request_id: string
@@ -5115,6 +5139,17 @@ export interface SessionPruneResult {
   routing_deleted?: number | null
   skipped?: number | null
   skipped_ids?: string[] | null
+}
+/** Newest first, unique, at most 1000: the owner's typed prompts from every surface. */
+export interface PromptHistoryListResult {
+  entries: string[]
+}
+export interface PromptHistoryAddParams {
+  profile?: string | null
+  text: string
+}
+export interface PromptHistoryAddResult {
+  ok: boolean
 }
 export interface CommandObserveParams {
   session_id: string
@@ -6957,6 +6992,8 @@ export interface RpcMethods {
   'groups.discard': { params: GroupsDiscardParams; result: GroupsDiscardResult }
   /** List rooms hosted by this gateway, most recently changed first. */
   'groups.list': { params: GroupsListParams; result: GroupsListResult }
+  /** List rooms across this backend's profiles, each tagged with the profile that stores it. */
+  'groups.list_all': { params: GroupsListParams; result: GroupsListAllResult }
   /** A monotonic room-log delta after since_seq, bounded by count and page bytes. */
   'groups.log': { params: GroupsLogParams; result: GroupsLogResult }
   /** Replace the local roster of an idle hosted room while preserving the room and its history. */
@@ -7424,6 +7461,7 @@ export const RPC_METHODS = [
   'groups.disband',
   'groups.discard',
   'groups.list',
+  'groups.list_all',
   'groups.log',
   'groups.members.update',
   'groups.peer.invite',
@@ -7656,6 +7694,8 @@ export interface CanonicalRpcMethods {
   'groups.create': { params: CanonicalRoomCreateParams; result: GroupsCreateResult }
   /** Discard one indeterminate room task after explicit user confirmation. */
   'groups.discard': { params: GroupsDiscardParams; result: GroupsDiscardResult }
+  /** Host scoped: list visible rooms across served local profiles, most recently changed first. */
+  'groups.list_all': { params: GroupsListParams; result: GroupsListAllResult }
   /** Operator only: mint one room grant for a member of another gateway's room. */
   'groups.peer.invite': { params: CanonicalGroupsPeerInviteParams; result: GroupsPeerInviteResult }
   /** Bind a target grant to the room's pinned peer member after a live scoped probe. */
@@ -7673,6 +7713,10 @@ export interface CanonicalRpcMethods {
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
+  /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry). */
+  'prompt.history.add': { params: PromptHistoryAddParams; result: PromptHistoryAddResult }
+  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. */
+  'prompt.history.list': { params: ProfileParams; result: PromptHistoryListResult }
   /** Current receipt of one admission the caller submitted (or controls). */
   'prompt.receipt': { params: PromptReceiptParams; result: PromptReceiptResult }
   /** Cancel a still-queued admission and admit the edited prompt as a new admission at the back of the FIFO, in one write bound to the replaced admission. Refusals: admission_started, admission_conflict (the submission_id replaced another admission), queue_full, unsupported_control, not_found. */
@@ -7746,6 +7790,7 @@ export const CANONICAL_RPC_METHODS = [
   'groups.attachment.upload',
   'groups.create',
   'groups.discard',
+  'groups.list_all',
   'groups.peer.invite',
   'groups.peer.register',
   'groups.peer.revoke',
@@ -7756,6 +7801,8 @@ export const CANONICAL_RPC_METHODS = [
   'kanban.run',
   'profiles.list',
   'prompt.cancel',
+  'prompt.history.add',
+  'prompt.history.list',
   'prompt.receipt',
   'prompt.replace_queued',
   'prompt.resolve_unknown',
@@ -7922,6 +7969,8 @@ export interface BackendGatewayEventMap {
   'moa.progress': MoaProgressPayload
   /** One MoA reference model's output. */
   'moa.reference': MoaReferencePayload
+  /** A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options. */
+  'model_catalog.changed': ChangeSignalPayload
   /** Informational one-liner for the session (capabilities refreshed). */
   notice: NoticePayload
   /** Withdraw the notice with this key. */
@@ -8057,6 +8106,7 @@ export const GATEWAY_EVENT_TYPES = [
   'moa.phase',
   'moa.progress',
   'moa.reference',
+  'model_catalog.changed',
   'notice',
   'notification.clear',
   'notification.show',

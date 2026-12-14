@@ -27,6 +27,7 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   menuRename: '名前を変更…',
   menuAppearance: '外観',
   noColor: '色なし',
+  defaultIcon: 'デフォルトのアイコン',
   menuAddFolder: 'フォルダを追加',
   menuSetActive: 'アクティブに設定',
   menuClearActive: 'アクティブを解除',

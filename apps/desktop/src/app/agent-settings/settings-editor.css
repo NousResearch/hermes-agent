@@ -353,6 +353,26 @@
   }
 }
 
+/* With a photo the row carries four actions (artwork, pet, upload, remove: ~35rem), which no longer
+   fit beside a 12rem label below ~48rem. Stay stacked and start-aligned there, so Remove photo never
+   drops onto a second right-aligned line (HADESK-394). */
+@container (min-width: 42rem) and (max-width: 47.99rem) {
+  .agent-avatar-setting[data-photo] [data-slot='settings-row']:not([data-wide]) > div {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  .agent-avatar-setting[data-photo]
+    [data-slot='settings-row']:not([data-wide])
+    > div
+    > div:last-child:not(:first-child) {
+    justify-self: stretch;
+    justify-content: flex-start;
+  }
+  .agent-avatar-setting[data-photo] .agent-avatar-setting-actions {
+    justify-content: flex-start;
+  }
+}
+
 .agent-avatar-picker-panel {
   padding: 0 0 0.75rem;
 }

@@ -445,7 +445,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   boot: BootTranslations
 
   notifications: {
-    sharedProfileWarning: string
     region: string
     hide: string
     show: string
@@ -548,6 +547,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       speechFailed: (provider: string) => string
       speechKeyRejected: (provider: string) => string
       speechProviderUnknown: string
+      speechUnavailable: string
       recordingFailed: string
       sayStopToEnd: (phrase: string) => string
       transcriptionFailed: string
@@ -1191,6 +1191,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updateAllConfirmDesc: string
       updateSkippedCloud: string
       updateSkippedTargetChanged: string
+      updateUpToDate: string
+      updateAvailableShort: string
+      updateAllNothing: string
+      /** Update all lists an instance it could not check, and leaves it alone. */
+      updateAllUnknown: string
       kindLocal: string
       kindRemote: string
       kindCloud: string
@@ -3003,6 +3008,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     noMatch: (query: string) => string
     results: string
     pinned: string
+    resizePinned: string
+    hidePinnedDetails: string
+    showPinnedDetails: string
     sessions: string
     terminal: string
     files: string
@@ -3353,6 +3361,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       stopLoopConfirmTitle: string
       stopLoopConfirmBody: string
       dismissLoop: string
+      dismissGoal: string
+      goalIdleHours: (hours: number) => string
+      goalIdleDays: (days: number) => string
       loopPromptLabel: string
       loopCadenceLabel: string
       loopUntilLabel: string

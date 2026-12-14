@@ -44,12 +44,10 @@ def _runtime_int(config: Mapping[str, Any] | None, key: str, default: int) -> in
         return default
     if not isinstance(runtime, Mapping):
         return None
-    raw_value = runtime.get(key, _MISSING)
-    if raw_value is _MISSING:
-        return default
-    if isinstance(raw_value, bool) or not isinstance(raw_value, int) or raw_value <= 0:
-        return None
-    return raw_value
+    from hermes_cli.config_schema import RuntimeSection
+
+    parsed = getattr(RuntimeSection.parse(runtime), key)
+    return parsed if isinstance(parsed, int) and parsed > 0 else None
 
 
 def configured_nofile_soft_limit(config: Mapping[str, Any] | None = None) -> int | None:

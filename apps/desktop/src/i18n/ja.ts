@@ -158,8 +158,6 @@ export const jaOverrides = {
   boot: jaBoot.boot,
 
   notifications: {
-    sharedProfileWarning:
-      '別の Hermes インストールがこのプロファイルを使用しています。両方が設定とデータを共有しているため、変更が競合する可能性があります。このまま続けるか、変更する前にもう一方を終了してください。',
     region: '通知',
     hide: '非表示',
     show: '表示',
@@ -253,6 +251,7 @@ export const jaOverrides = {
       speechFailed: p => `返答を読み上げられません: ${p} でエラーが発生しました。返答はチャットに残ります。設定 > 音声 を確認してください。`,
       speechKeyRejected: p => `返答を読み上げられません: ${p} がキーを拒否しました。設定 > 音声 で修正してください。`,
       speechProviderUnknown: '音声プロバイダー',
+      speechUnavailable: '返答を読み上げられません: このエージェントには音声が設定されていません。返答はチャットに残ります。',
       recordingFailed: '音声録音に失敗しました',
       sayStopToEnd: phrase => `「${phrase}」と言うと音声チャットを終了できます。`,
       transcriptionFailed: '音声文字起こしに失敗しました',
@@ -349,7 +348,11 @@ export const jaOverrides = {
     connections: {
       updateAllConfirmTitle: 'すべての場所で Hermes を更新しますか？',
       updateAllConfirmDesc: 'これらすべてで Hermes が更新・再起動されます。実行中のターンは復帰するまで停止します。',
-      updateSkippedTargetChanged: '更新されていません: 確認したアドレスとは別のアドレスを指しています'
+      updateSkippedTargetChanged: '更新されていません: 確認したアドレスとは別のアドレスを指しています',
+      updateUpToDate: '最新',
+      updateAvailableShort: 'アップデートあり',
+      updateAllNothing: 'すべてのインスタンスが最新です。',
+      updateAllUnknown: '確認できないため、そのままにします'
     },
     memoryLayers: jaMemoryLayers,
     personalities: jaPersonalities,
@@ -783,7 +786,7 @@ export const jaOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
-      'voice.voiceChatMode': '音声チャットモード',
+      'voice.voiceChatMode': '通話の種類',
       'voice.gptLive.voice': 'GPT-Live の音声',
       'voice.gptLive.instructions': 'GPT-Live ペルソナ',
       'voice.clientDirect': '音声プロバイダーに直接接続',
@@ -2533,6 +2536,9 @@ export const jaOverrides = {
     noMatch: query => `"${query}" に一致するセッションがありません。`,
     results: '結果',
     pinned: 'ピン留め',
+    resizePinned: 'ピン留めのサイズを変更（ダブルクリックでリセット）',
+    hidePinnedDetails: 'プロファイルとゲートウェイを隠す',
+    showPinnedDetails: 'プロファイルとゲートウェイを表示',
     sessions: 'セッション',
     terminal: 'ターミナル',
     files: 'ファイル',
@@ -2976,6 +2982,9 @@ export const jaOverrides = {
       stopLoopConfirmTitle: 'ループを停止しますか？',
       stopLoopConfirmBody: 'このループを停止してもよろしいですか？',
       dismissLoop: 'ループを閉じる',
+      dismissGoal: 'ゴールを閉じる',
+      goalIdleHours: hours => `${hours}時間アイドル`,
+      goalIdleDays: days => `${days}日間アイドル`,
       loopPromptLabel: 'プロンプト',
       loopCadenceLabel: 'ペース',
       loopUntilLabel: '終了条件',

@@ -464,6 +464,32 @@ describe('pickProjectFolder', () => {
 
     await expect(pickProjectFolder()).resolves.toBeNull()
   })
+
+  it("a superseded pick's late starting folder settles it empty instead of opening over the newer pick", async () => {
+    const slow = deferred<{ branch: string; cwd: string }>()
+    const b = { connectionId: 'box-b', profile: 'default' }
+    const c = { connectionId: 'box-c', profile: 'default' }
+    desktopDefaultCwd.mockImplementation(async scope =>
+      scope?.owner?.connectionId === 'box-b' ? slow.promise : { branch: 'main', cwd: '/c/home' }
+    )
+    const pickC = deferred<string[]>()
+    selectDesktopPaths.mockImplementation(() => pickC.promise)
+
+    const first = pickProjectFolder(b)
+    const second = pickProjectFolder(c)
+    await waitFor(() => expect(selectDesktopPaths).toHaveBeenCalledTimes(1))
+
+    slow.resolve({ branch: 'main', cwd: '/b/home' })
+    await expect(first).resolves.toBeNull()
+    expect(selectDesktopPaths).toHaveBeenCalledTimes(1)
+    expect(selectDesktopPaths).toHaveBeenCalledWith(
+      { defaultPath: '/c/home', directories: true, multiple: false },
+      { owner: { connectionId: 'box-c', profile: 'default' } }
+    )
+
+    pickC.resolve(['/c/home/repo'])
+    await expect(second).resolves.toBe('/c/home/repo')
+  })
 })
 
 describe('pickProjectFolders / addProjectFolders (#68741)', () => {

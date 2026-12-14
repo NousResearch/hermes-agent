@@ -479,18 +479,9 @@ def _fs_backend(profile: Optional[str] = None):
 def _chat_image_dir(home: Path) -> Path:
     """Where browser image pastes land: the profile's canonical image staging dir on this host
     (``gateway.platforms.base.get_image_cache_dir``), the only one attachment admission accepts."""
-    from hermes_constants import get_hermes_dir
+    from hermes_cli.home_layout import HomeLayout
 
-    return get_hermes_dir("cache/images", "image_cache", home=home)
-
-
-# The gateway's host media caches beside the image cache (``gateway.platforms.base``).
-_HOST_MEDIA_CACHES = (
-    ("cache/audio", "audio_cache"),
-    ("cache/videos", "video_cache"),
-    ("cache/documents", "document_cache"),
-    ("cache/screenshots", "browser_screenshots"),
-)
+    return HomeLayout.for_home(home).image_cache_dir
 
 
 def _is_host_file(path: str, profile: Optional[str]) -> bool:
@@ -511,11 +502,11 @@ def _is_host_file(path: str, profile: Optional[str]) -> bool:
         target = Path(path).resolve(strict=True)
     except (OSError, RuntimeError, ValueError):  # ValueError: a decoded NUL (``%00``)
         return False  # not on this host: the workspace's to answer
-    from hermes_constants import get_hermes_dir
+    from hermes_cli.home_layout import HomeLayout
 
     with _profile_scope(profile):
         home = get_hermes_home()
-        caches = [_chat_image_dir(home)] + [get_hermes_dir(new, old, home=home) for new, old in _HOST_MEDIA_CACHES]
+        caches = HomeLayout.for_home(home).media_cache_dirs()
     for cache in caches:
         try:
             if target.parent == cache.resolve(strict=True):

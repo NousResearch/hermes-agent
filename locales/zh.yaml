@@ -2545,7 +2545,6 @@ cli:
     provider_setup_incomplete: "提供方设置未完成。运行 'hermes model' 重试。"
     unknown_toolsets: "警告：未知的工具集：{names}"
     stdin_unusable: "\n错误：stdin 不可用（{error}）。\n某些 Python 安装（例如 macOS 上由 uv 管理的 cPython）可能出现此问题，\n原因是 kqueue 无法注册 fd 0。\n请尝试通过 pyenv 或 Homebrew 重新安装 Python，然后重新运行：hermes setup"
-    warning: "警告：{warning}"
   chat:
     initializing_agent: "正在初始化代理..."
     context_refs: "[@ 上下文：{count} 个引用，{tokens} tokens]"

@@ -13,7 +13,7 @@ import {
 import type { HermesGitBaseBranch, HermesGitBranch } from '@/global'
 import { getHermesConfig, hermesApi, type HermesGateway, type SessionInfo } from '@/hermes'
 import { translateNow } from '@/i18n'
-import { desktopDefaultCwd, isDesktopFsRemoteMode, selectDesktopPaths, writeDesktopFileText } from '@/lib/desktop-fs'
+import { isDesktopFsRemoteMode, writeDesktopFileText } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute, scanRemoteWorkspaceRepos } from '@/lib/desktop-git'
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { isUnderPath } from '@/lib/path-compare'
@@ -74,8 +74,10 @@ export const $projects = atom<ProjectInfo[]>([])
 
 // The atom itself lives in ./project-tree (a leaf); re-exported here so every
 // existing import path keeps working — projects.ts remains its only writer.
+import { pickProjectFolder, pickProjectFolders } from './project-folder-picker'
 import { $projectTree } from './project-tree'
 export { $projectTree }
+export { pickProjectFolder, pickProjectFolders }
 
 let projectTreeConnectionId: null | string = null
 
@@ -1896,30 +1898,6 @@ export async function copyPath(path: null | string): Promise<void> {
   if (path) {
     await window.hermesDesktop?.writeClipboard?.(path)
   }
-}
-
-// Pick one project folder via the remote-aware picker: a remote gateway
-// browses the backend filesystem (seeded at its default cwd) where sessions
-// run; local mode opens the native dialog. Returns the absolute path, or null
-// if cancelled.
-export async function pickProjectFolder(): Promise<null | string> {
-  const [dir] = await selectDesktopPaths({
-    defaultPath: (await desktopDefaultCwd())?.cwd,
-    directories: true,
-    multiple: false
-  })
-
-  return dir || null
-}
-
-// Multi-select variant for the project dialog: one pick can carry several
-// folders (#68741), matching what the native dialog's multiSelections allows.
-export async function pickProjectFolders(): Promise<string[]> {
-  return selectDesktopPaths({
-    defaultPath: (await desktopDefaultCwd())?.cwd,
-    directories: true,
-    multiple: true
-  })
 }
 
 // Add every picked folder to an existing project in one action. Folders the

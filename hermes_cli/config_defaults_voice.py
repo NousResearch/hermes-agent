@@ -26,7 +26,7 @@ VOICE_DEFAULTS = {
         #   subscription — the ChatGPT sign-in only (hermes auth add openai-codex)
         #   api_key      — the OpenAI API key only
         "auth": "auto",
-        "model": "gpt-live-1",
+        "model": "gpt-live-1.1",
         "voice": "cedar",  # cedar | marin | quartz | ripple | vesper | willow | stone | gleam | meridian | ...
         # Extra sentences appended to the live model's conversation persona (tone, pacing, language).
         "instructions": "",

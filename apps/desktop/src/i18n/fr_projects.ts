@@ -26,6 +26,7 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   menuRename: 'Renommer',
   menuAppearance: 'Apparence',
   noColor: 'Aucune couleur',
+  defaultIcon: 'Icône par défaut',
   menuAddFolder: 'Ajouter un dossier',
   menuSetActive: 'Définir comme actif',
   menuClearActive: 'Ne plus définir comme actif',

@@ -77,6 +77,15 @@ SUMMARY_BODY = (
 )
 
 
+def test_file_anchors_skip_long_nonmatches_without_losing_paths():
+    from agent.context_compressor import _build_anchor_index
+
+    # Repeated word boundaries used to make a failed search restart at every slash.
+    text = 'ab/' * 8192 + 'miss.txt 路径/a.py ../lib/b.ts 路径/a.py x/a.md/y.rs'
+    result = _build_anchor_index([{'role': 'assistant', 'content': text}])
+    assert 'files: 路径/a.py(x2), x/a.md/y.rs, lib/b.ts' in result
+
+
 class TestLeanSingleAuxiliaryCall:
     def test_exactly_one_call_llm_per_lean_attempt(self):
         c = _mk_compressor()

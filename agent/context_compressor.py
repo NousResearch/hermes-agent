@@ -32,7 +32,7 @@ from agent.auxiliary_client import (
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_prellm import PreLlmSkipMixin
-from agent.context_compressor_window import CompactionWindowMixin, summary_view
+from agent.context_compressor_window import CompactionWindowMixin, file_anchor_matches, summary_view
 from agent.context_compressor_prune import (
     ProactivePruneMixin, delegate_stub, stub_arguments, terminal_stub, tool_output_text,
 )
@@ -973,9 +973,7 @@ _ANCHOR_PATTERNS: list[tuple[str, re.Pattern[str], int]] = [
     ("handles", re.compile(r"@[A-Za-z0-9-]{3,30}\b"), 40),
     ("urls", re.compile(r"https?://[^\s)\"']{10,110}"), 30),
 ]
-_ANCHOR_NOISE = frozenset({
-    "@teknium", "@teknium1",  # session owner, in every transcript
-})
+_ANCHOR_NOISE = frozenset({"@teknium", "@teknium1"})  # session owner, in every transcript
 
 
 def _build_anchor_index(turns: list[dict[str, Any]]) -> str:
@@ -989,7 +987,8 @@ def _build_anchor_index(turns: list[dict[str, Any]]) -> str:
     for label, pattern, cap in _ANCHOR_PATTERNS:
         counts: dict[str, int] = {}
         last_seen: dict[str, int] = {}
-        for n, m in enumerate(pattern.finditer(text)):
+        matches = file_anchor_matches(pattern, text) if label == "files" else pattern.finditer(text)
+        for n, m in enumerate(matches):
             val = m.group(0).strip().rstrip(".,;:")
             if val.lower() in _ANCHOR_NOISE:
                 continue

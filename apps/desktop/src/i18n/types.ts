@@ -3449,6 +3449,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       commentPlaceholder: (shortcut: string) => string
       addComment: string
       commentsCount: (count: number) => string
+      commentsSelected: (selected: number, total: number) => string
+      includeCommentInSend: string
       clearComments: string
       removeComment: string
       sendComments: string

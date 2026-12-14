@@ -3998,6 +3998,8 @@ export const en: Translations = {
       removeComment: 'Remove comment',
       sendComments: 'Send comments to Hermes',
       editCommentsInComposer: 'Edit in composer instead of sending',
+      commentsSelected: (selected: number, total: number) => `${selected} of ${total} comments selected`,
+      includeCommentInSend: 'Include in the next send',
       commentOutdated: 'Outdated',
       commentOutdatedHint: 'The code under this comment changed after you wrote it. It is sent marked as outdated.',
       markViewed: 'Mark as viewed',

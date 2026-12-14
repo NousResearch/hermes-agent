@@ -3273,6 +3273,8 @@ export const ruOverrides = {
       removeComment: 'Удалить комментарий',
       sendComments: 'Отправить комментарии Hermes',
       editCommentsInComposer: 'Изменить в поле ввода вместо отправки',
+      commentsSelected: (selected, total) => `Выбрано комментариев: ${selected} из ${total}`,
+      includeCommentInSend: 'Включить в следующую отправку',
       commentOutdated: 'Устарел',
       commentOutdatedHint: 'Код под этим комментарием изменился после его написания. Он будет отправлен с пометкой «устарел».',
       markViewed: 'Отметить как просмотренный',

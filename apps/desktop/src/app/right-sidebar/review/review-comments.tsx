@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { requestComposerFocus, requestComposerInsertAcked, requestComposerSubmit } from '@/app/chat/composer/focus'
 import { type DiffLine, diffLineKey, type InteractiveDiffLines } from '@/components/chat/diff-lines'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
 import { Textarea } from '@/components/ui/textarea'
 import { Tip } from '@/components/ui/tooltip'
@@ -21,8 +22,11 @@ import {
   clearReviewComments,
   formatReviewCommentsPrompt,
   removeReviewComment,
+  removeSentReviewComments,
   type ReviewComment,
+  reviewCommentBatch,
   startReviewComment,
+  toggleReviewCommentHeld,
   verifyReviewComments
 } from '@/store/review'
 
@@ -93,8 +97,9 @@ export function useReviewCommentLines(selectedPath: null | string): InteractiveD
 }
 
 /** Line comments under the selected file's diff: the draft editor for the
- *  clicked diff row, the running list across files, and the one-click hand-off
- *  that sends every comment to the owning chat's agent (the ship bar's
+ *  clicked diff row, the running list across files (each note checked into
+ *  the next send or held back for a later one), and the one-click hand-off
+ *  that sends the checked notes to the owning chat's agent (the ship bar's
  *  requestComposerSubmit path). Renders nothing until a line is clicked or a
  *  comment exists, so the pane is unchanged for non-commenting users. */
 export function ReviewComments() {
@@ -126,36 +131,41 @@ export function ReviewComments() {
     setBody('')
   }
 
+  const batchSize = comments.filter(comment => !comment.held).length
+
   // Every note is re-checked against its file's current diff first, so an
-  // outdated note goes out labelled as such.
+  // outdated note goes out labelled as such. Only the checked notes go; the
+  // held ones stay for a later send.
   const sendToAgent = async () => {
-    if (comments.length === 0) {
+    if (batchSize === 0) {
       return
     }
 
     await verifyReviewComments()
+    const batch = reviewCommentBatch()
 
-    if (!requestComposerSubmit(formatReviewCommentsPrompt($reviewComments.get()), { target: scopeTarget })) {
+    if (!requestComposerSubmit(formatReviewCommentsPrompt(batch), { target: scopeTarget })) {
       notifyError(new Error(c.agentShipUnavailable), c.sendComments)
 
       return
     }
 
-    clearReviewComments()
+    removeSentReviewComments(batch.map(comment => comment.id))
   }
 
   // Same prompt, dropped into the owning chat's draft instead of sent, so the
   // user can add context before the agent sees it.
   const editInComposer = async () => {
-    if (comments.length === 0) {
+    if (batchSize === 0) {
       return
     }
 
     await verifyReviewComments()
+    const batch = reviewCommentBatch()
 
     // Keep the notes unless a composer actually took the prompt.
     if (
-      !(await requestComposerInsertAcked(formatReviewCommentsPrompt($reviewComments.get()), {
+      !(await requestComposerInsertAcked(formatReviewCommentsPrompt(batch), {
         mode: 'block',
         target: scopeTarget
       }))
@@ -166,7 +176,7 @@ export function ReviewComments() {
     }
 
     requestComposerFocus(scopeTarget)
-    clearReviewComments()
+    removeSentReviewComments(batch.map(comment => comment.id))
   }
 
   return (
@@ -220,7 +230,9 @@ export function ReviewComments() {
         <>
           <div className="flex items-center gap-1">
             <span className="min-w-0 flex-1 text-[0.66rem] font-medium text-(--ui-text-secondary)">
-              {c.commentsCount(comments.length)}
+              {batchSize === comments.length
+                ? c.commentsCount(comments.length)
+                : c.commentsSelected(batchSize, comments.length)}
             </span>
             <Tip label={c.clearComments}>
               <Button
@@ -238,9 +250,16 @@ export function ReviewComments() {
             {comments.map(comment => (
               <div
                 className="group flex items-start gap-1 rounded-md bg-(--ui-control-background) px-1.5 py-1"
+                data-review-comment-held={comment.held ? '' : undefined}
                 key={comment.id}
               >
-                <div className="min-w-0 flex-1">
+                <Checkbox
+                  aria-label={c.includeCommentInSend}
+                  checked={!comment.held}
+                  className="mt-0.5 size-3.5"
+                  onCheckedChange={() => toggleReviewCommentHeld(comment.id)}
+                />
+                <div className={cn('min-w-0 flex-1', comment.held && 'opacity-60')}>
                   <div className="flex min-w-0 items-center gap-1 font-mono text-[0.62rem] text-(--ui-text-tertiary)">
                     <span className="min-w-0 truncate">
                       {comment.path}:{lineLabel(comment)}
@@ -275,6 +294,7 @@ export function ReviewComments() {
           <div className="flex items-center justify-center gap-1">
             <Button
               className="min-w-0 justify-center text-[0.7rem] text-muted-foreground/85 hover:text-foreground"
+              disabled={batchSize === 0}
               onClick={() => void sendToAgent()}
               size="sm"
               variant="ghost"
@@ -285,6 +305,7 @@ export function ReviewComments() {
               <Button
                 aria-label={c.editCommentsInComposer}
                 className="size-6 shrink-0"
+                disabled={batchSize === 0}
                 onClick={() => void editInComposer()}
                 size="icon-xs"
                 variant="ghost"

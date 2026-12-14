@@ -4483,6 +4483,8 @@ export const frOverrides = {
       removeComment: 'Supprimer le commentaire',
       sendComments: 'Envoyer les commentaires à Hermes',
       editCommentsInComposer: 'Modifier dans la zone de saisie au lieu d\'envoyer',
+      commentsSelected: (selected, total) => `${selected} commentaire(s) sur ${total} sélectionné(s)`,
+      includeCommentInSend: 'Inclure dans le prochain envoi',
       commentOutdated: 'Obsolète',
       commentOutdatedHint: 'Le code visé par ce commentaire a changé depuis. Il est envoyé marqué comme obsolète.',
       markViewed: 'Marquer comme vu',

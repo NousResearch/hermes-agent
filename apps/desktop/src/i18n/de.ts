@@ -4475,6 +4475,8 @@ export const deOverrides = {
       removeComment: 'Kommentar entfernen',
       sendComments: 'Kommentare an Hermes senden',
       editCommentsInComposer: 'Im Eingabefeld bearbeiten statt senden',
+      commentsSelected: (selected, total) => `${selected} von ${total} Kommentaren ausgewählt`,
+      includeCommentInSend: 'Beim nächsten Senden mitschicken',
       commentOutdated: 'Veraltet',
       commentOutdatedHint: 'Der Code unter diesem Kommentar hat sich seitdem geändert. Er wird als veraltet markiert gesendet.',
       markViewed: 'Als angesehen markieren',

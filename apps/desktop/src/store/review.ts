@@ -170,6 +170,8 @@ export interface ReviewComment {
   diffRows?: string[]
   /** Last line of a multi-line selection, same side as `line`. */
   endLine?: number
+  /** Kept back from the next send (stays in the list for a later one). */
+  held?: boolean
   id: string
   kind: 'add' | 'context' | 'remove'
   line: number
@@ -192,6 +194,33 @@ export function addReviewComment(comment: Omit<ReviewComment, 'id'>): void {
 
 export function removeReviewComment(id: string): void {
   $reviewComments.set($reviewComments.get().filter(comment => comment.id !== id))
+}
+
+/** Keep a note out of the next send, or put it back in. */
+export function toggleReviewCommentHeld(id: string): void {
+  $reviewComments.set(
+    $reviewComments.get().map(comment => (comment.id === id ? { ...comment, held: !comment.held } : comment))
+  )
+}
+
+/** The notes the next send carries: every one not held back. */
+export function reviewCommentBatch(): ReviewComment[] {
+  return $reviewComments.get().filter(comment => !comment.held)
+}
+
+/** After a hand-off, drop exactly the notes that went out. Held notes stay
+ *  (with the open draft) for a later send. */
+export function removeSentReviewComments(ids: readonly string[]): void {
+  const sent = new Set(ids)
+  const rest = $reviewComments.get().filter(comment => !sent.has(comment.id))
+
+  if (rest.length === 0) {
+    clearReviewComments()
+
+    return
+  }
+
+  $reviewComments.set(rest)
 }
 
 /** Drop every pending comment AND the open draft: both are anchored to the

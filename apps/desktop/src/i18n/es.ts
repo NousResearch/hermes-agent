@@ -4466,6 +4466,8 @@ export const esOverrides = {
       removeComment: 'Quitar comentario',
       sendComments: 'Enviar comentarios a Hermes',
       editCommentsInComposer: 'Editar en el cuadro de mensaje en lugar de enviar',
+      commentsSelected: (selected, total) => `${selected} de ${total} comentarios seleccionados`,
+      includeCommentInSend: 'Incluir en el próximo envío',
       commentOutdated: 'Desactualizado',
       commentOutdatedHint: 'El código de este comentario cambió después de escribirlo. Se envía marcado como desactualizado.',
       markViewed: 'Marcar como visto',

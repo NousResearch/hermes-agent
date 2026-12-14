@@ -393,6 +393,8 @@ export const arChat = {
       removeComment: 'إزالة التعليق',
       sendComments: 'إرسال التعليقات إلى Hermes',
       editCommentsInComposer: 'تحرير في مربع الكتابة بدلاً من الإرسال',
+      commentsSelected: (selected, total) => `${selected} من ${total} تعليقات محددة`,
+      includeCommentInSend: 'تضمين في الإرسال التالي',
       commentOutdated: 'قديم',
       commentOutdatedHint: 'تغيّر الكود تحت هذا التعليق بعد كتابته. سيُرسل مع وسم «قديم».',
       markViewed: 'وضع علامة «تمت المشاهدة»',

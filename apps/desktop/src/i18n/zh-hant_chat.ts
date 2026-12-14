@@ -411,6 +411,8 @@ export const zhHantChat = {
       removeComment: '移除留言',
       sendComments: '將留言傳送給 Hermes',
       editCommentsInComposer: '在輸入框中編輯而不傳送',
+      commentsSelected: (selected, total) => `已選取 ${selected}/${total} 則留言`,
+      includeCommentInSend: '納入下次傳送',
       commentOutdated: '已過時',
       commentOutdatedHint: '此留言所指的程式碼在撰寫後已變更，傳送時會標示為已過時。',
       markViewed: '標示為已檢視',

@@ -3068,6 +3068,8 @@ export const jaOverrides = {
       removeComment: 'コメントを削除',
       sendComments: 'コメントを Hermes に送信',
       editCommentsInComposer: '送信せずに入力欄で編集',
+      commentsSelected: (selected, total) => `${total} 件中 ${selected} 件のコメントを選択`,
+      includeCommentInSend: '次の送信に含める',
       commentOutdated: '古い',
       commentOutdatedHint: 'このコメントの対象コードは書いた後に変更されました。古いコメントとして送信されます。',
       markViewed: '確認済みにする',

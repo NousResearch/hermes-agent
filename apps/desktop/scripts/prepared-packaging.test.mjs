@@ -43,6 +43,41 @@ test('a failed preparation invalidates an earlier completion claim before loadin
   assert.match(result.stderr, /lock|install|pinned/i)
 })
 
+test('source dir preparation reuses verified inputs and invalidates a damaged copy', async () => {
+  const { source, out, electron } = fixture()
+  /** @type {import('./prepared-packaging.mjs').PackagingToolsets} */
+  const toolsets = {}
+  /** @type {import('./windows-bundle-tools.mjs').WindowsBundleTools | undefined} */
+  let windows
+  if (process.platform === 'win32') {
+    toolsets.winCodeSign = path.join(out, 'winCodeSign')
+    const dotnetRoot = path.join(out, 'dotnet')
+    fs.mkdirSync(toolsets.winCodeSign)
+    fs.mkdirSync(dotnetRoot)
+    windows = {
+      makeappx: path.join(toolsets.winCodeSign, 'makeappx.exe'),
+      signtool: path.join(toolsets.winCodeSign, 'signtool.exe'), dlib: null, dotnetRoot,
+    }
+    for (const tool of [windows.makeappx, windows.signtool, path.join(dotnetRoot, 'dotnet.exe')]) fs.writeFileSync(tool, 'fixture tool')
+  }
+  const target = `${process.platform}-${process.arch}`
+  const manifest = await prepared.publishPackagingInputs({
+    source, out, target, formats: ['dir'], electron, toolsets, windows,
+  })
+  const prepare = () => spawnSync(process.execPath, [path.join(import.meta.dirname, 'prepare-packaging-tools.mjs'),
+    '--source', source, '--out', out, '--cache', path.join(source, 'cache'), '--format', 'dir', '--reuse'], { encoding: 'utf8' })
+
+  // The fixture has no node_modules or suppliers. A valid receipt can satisfy the request by itself.
+  const reused = prepare()
+  assert.equal(reused.status, 0, reused.stderr)
+  assert.equal(reused.stdout.trim(), manifest)
+
+  fs.writeFileSync(electron, 'damaged archive')
+  const damaged = prepare()
+  assert.notEqual(damaged.status, 0)
+  assert.equal(fs.existsSync(manifest), false)
+})
+
 test('prepared inputs are path-bound and reject changed or missing bytes without repair', async () => {
   const inputs = fixture()
   const manifest = await prepared.publishPackagingInputs({

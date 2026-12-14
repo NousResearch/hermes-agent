@@ -44,6 +44,7 @@ test('source multiarch prepares isolated native and packaging inputs before each
     assert.equal(native[native.indexOf('--platform') + 1], 'darwin')
     const prepare = calls.find(args => args[0].endsWith('prepare-packaging-tools.mjs') && args.includes(`darwin-${arch}`))
     assert.ok(prepare)
+    assert.ok(prepare.includes('--reuse'))
     const strict = calls.find(args => args[0].endsWith('run-electron-builder.mjs') && args.includes(`--${arch}`))
     assert.ok(strict)
     assert.equal(strict[strict.indexOf('--prepared') + 1], path.join(prepare[prepare.indexOf('--out') + 1], 'prepared.json'))

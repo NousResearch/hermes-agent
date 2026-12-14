@@ -99,6 +99,7 @@ function runSourceBuilds(args, nativeDeps, spawn) {
   if (requested.includes('--universal')) throw new Error('No prepared universal native payload; use --x64 --arm64 for separate packages')
   if (nativeDeps && requested.length > 1) throw new Error('--native-deps selects one architecture, not multiple source targets')
   const env = { ...process.env, NODE_OPTIONS: builderNodeOptions() }
+  const formats = sourceFormats(args)
   for (const flag of requested.length ? requested : [`--${process.arch}`]) {
     const arch = flag.slice(2)
     const target = `${platform}-${arch}`
@@ -111,7 +112,7 @@ function runSourceBuilds(args, nativeDeps, spawn) {
     }
     commands.push([path.join(import.meta.dirname, 'prepare-packaging-tools.mjs'),
       '--source', source, '--out', out, '--target', target, '--cache', path.join(source, '.cache/desktop-inputs/packager'),
-      ...sourceFormats(args).flatMap(format => ['--format', format])])
+      ...formats.flatMap(format => ['--format', format]), ...(formats.join() === 'dir' ? ['--reuse'] : [])])
     commands.push([path.join(import.meta.dirname, 'run-electron-builder.mjs'),
       '--prepared', path.join(out, 'prepared.json'), '--native-deps', native,
       ...args.filter(arg => !architectures.includes(arg)), flag])

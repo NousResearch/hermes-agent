@@ -155,6 +155,21 @@ def _entry_for(pool: Any, credential_id: Optional[str], api_key_hint: Optional[s
     return next((e for e in entries if api_key_hint and e.runtime_api_key == api_key_hint), None)
 
 
+def _adopt_peer_rotated_key(agent: Any, pool: Any, *, failed_key: Optional[str], entry_id: Optional[str]) -> bool:
+    """Re-read the store (under its lock); when it holds a different key than the one that just
+    401'd, a peer process rotated the grant: swap it in so the retry goes out at once (no refresh
+    POST, no backoff). False when the store still holds the failed key (or nothing adoptable)."""
+    entry = _entry_for(pool, entry_id, failed_key)
+    if entry is None or not failed_key:
+        return False
+    synced = pool._sync_nous_entry_from_auth_store(entry)
+    key = getattr(synced, "runtime_api_key", None)
+    if not key or key == failed_key:
+        return False
+    _ra().logger.info("Credential auth failure — pool entry %s: adopted the key a peer process rotated in", entry_id)
+    return agent._swap_credential(synced) is not False
+
+
 def _retry_after_backoff(agent: Any, pool: Any, episode: dict[str, Any], *, failed_key: Optional[str],
                          entry_id: Optional[str], credential_id: Optional[str], has_retried_429: bool):
     """Wait out a server-side 401 on an unexpired key, then retry with the store's current key."""
@@ -210,6 +225,9 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
         episode = _episode(agent, provider, entry_id)
         if episode["refreshes"] >= 1:
             # The one forced refresh of this episode already happened: never re-redeem the grant.
+            # A key a peer rotated in meanwhile is retried at once; only the same key waits.
+            if _adopt_peer_rotated_key(agent, pool, failed_key=api_key_hint, entry_id=entry_id or credential_id):
+                return True, has_retried_429
             return _retry_after_backoff(
                 agent, pool, episode, failed_key=api_key_hint, entry_id=entry_id,
                 credential_id=credential_id, has_retried_429=has_retried_429)

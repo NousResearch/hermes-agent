@@ -38,7 +38,7 @@ def admit_display(params):
         committed['kind'] = HIDDEN
     if preview and preview.strip():
         committed['title_preview'] = preview[:_TITLE_PREVIEW_LIMIT]
-    if 'reply_to' in params:
+    if params.get('reply_to') is not None:
         from agent.reply_quote import normalize_reply_to
         reply_to = normalize_reply_to(params.get('reply_to'))
         if reply_to is None:

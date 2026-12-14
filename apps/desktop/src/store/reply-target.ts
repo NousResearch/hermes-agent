@@ -90,3 +90,32 @@ export function clearReplyTarget(sessionKey: null | string | undefined): void {
   delete next[sessionKey]
   $replyTargets.set(next)
 }
+
+/** Move a pending reply from one stash key to another when a composer's scope
+ *  key rotates (live runtime id → durable stored id). Only a real key change
+ *  moves anything; an existing destination quote wins, and the source entry is
+ *  always removed. */
+export function migrateReplyTarget(fromKey: null | string | undefined, toKey: null | string | undefined): boolean {
+  if (!fromKey || !toKey || fromKey === toKey) {
+    return false
+  }
+
+  const targets = $replyTargets.get()
+  const target = targets[fromKey]
+
+  if (!target) {
+    return false
+  }
+
+  const next = { ...targets }
+
+  delete next[fromKey]
+
+  if (!(toKey in next)) {
+    next[toKey] = target
+  }
+
+  $replyTargets.set(next)
+
+  return true
+}

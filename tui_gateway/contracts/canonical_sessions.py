@@ -335,6 +335,8 @@ class CanonicalReplaceQueuedParams(CanonicalSessionParams):
     attachments: list[CanonicalAttachment] | None = None
     display_kind: Literal['hidden'] | None = None
     title_preview: str | None = None
+    # The edited prompt keeps (or sets) its quote target (HADESK-838).
+    reply_to: dict[str, JsonValue] | None = None
 
 
 class CanonicalControlParams(CanonicalSessionParams):

@@ -914,8 +914,9 @@ def _absorb_turn_result(
 ) -> str | None:
     """Stamp, restore /moa, commit history, re-sync the session key; returns the history warning."""
     result, agent = st.result, st.agent
-    if display_kind and isinstance(text, str):
-        # Post-turn fallback stamp of a synthesized turn's display kind (DB row + result).
+    if isinstance(text, str) and (display_kind or display_metadata):
+        # Post-turn fallback stamp of a synthesized turn's display kind / committed display metadata
+        # (DB row + result). A normal user turn's quote target has no display_kind.
         persistence = getattr(agent, "persistence", None)
         current_session_id = getattr(agent, "session_id", None) or session.get("session_key")
         if persistence is not None:
@@ -928,7 +929,8 @@ def _absorb_turn_result(
         if isinstance(result, dict) and isinstance(result.get("messages"), list):
             for message in reversed(result["messages"]):
                 if message.get("role") == "user" and message.get("content") == text:
-                    message["display_kind"] = display_kind
+                    if display_kind:
+                        message["display_kind"] = display_kind
                     if display_metadata:
                         message["display_metadata"] = display_metadata
                     break

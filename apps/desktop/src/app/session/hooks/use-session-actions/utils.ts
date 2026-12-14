@@ -984,7 +984,7 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
         role: 'user',
         content: inflightUser,
         ...(displayKind ? { display_kind: displayKind } : {}),
-        ...(displayKind && projection.inflight?.display_metadata !== undefined
+        ...(projection.inflight?.display_metadata !== undefined
           ? { display_metadata: projection.inflight.display_metadata }
           : {})
       }

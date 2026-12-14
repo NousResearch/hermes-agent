@@ -1736,9 +1736,10 @@
   }
 }
 
+/* token-exempt: the Classic shell never loads the portal token sheet, so these literal fallbacks keep the jump pulse visible there. */
 [data-reply-highlight] {
-  border-radius: var(--portal-radius-control);
-  animation: reply-target-pulse var(--portal-motion-spin) ease-out;
+  border-radius: var(--portal-radius-control, 6px);
+  animation: reply-target-pulse var(--portal-motion-spin, 1.2s) ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -497,7 +497,6 @@ export const ChatView = memo(function ChatView(props: ChatViewProps) {
   )
 })
 
-// health: allow FUNC_LINES -- HADESK-838: one session-key prop line wires the composer's durable chat scope
 const ChatViewContent = memo(function ChatViewContent({
   className,
   gateway,
@@ -537,7 +536,6 @@ const ChatViewContent = memo(function ChatViewContent({
   const isPrimary = view.kind === 'primary'
   const { classicPrimary, guideStarted, introHoldsThread } = useClassicIntro(isPrimary)
   const activeSessionId = useStore(view.$runtimeId)
-
   const transcriptStoredSessionId = useStoreSelector($sessionStates, states =>
     activeSessionId ? (states[activeSessionId]?.storedSessionId ?? null) : null
   )
@@ -603,7 +601,7 @@ const ChatViewContent = memo(function ChatViewContent({
 
   // When the tip row arrives after compression, migrate any tip-keyed stash onto
   // the durable lineage key before the composer remounts onto that key.
-  useComposerScopeMigration(selectedSessionId, queueSessionKey, sessions)
+  useComposerScopeMigration(selectedSessionId, queueSessionKey, sessions, activeSessionId)
 
   // Transcript-side stops (the streaming message's hover Stop, the runtime's
   // cancel) are explicit halts, same as the composer's Stop button: park any

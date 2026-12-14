@@ -10613,6 +10613,19 @@
             ],
             "default": null,
             "title": "Title Preview"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply To"
           }
         },
         "required": [

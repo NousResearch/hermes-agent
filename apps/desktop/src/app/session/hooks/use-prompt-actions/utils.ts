@@ -983,3 +983,39 @@ export async function submitWithAgentNoteFallback<T>(
     return send({ ...rest, text: inlined })
   }
 }
+
+/** A backend that predates `reply_to` refusing it before any handler ran: the tui gateway's Pydantic
+ *  `prompt.submit` answers 4000, the canonical gateway refuses unknown submit fields as 4001
+ *  invalid_params (`gateway/session_controls.py`). */
+function isReplyToRefusal(error: unknown): boolean {
+  if (!(error instanceof JsonRpcGatewayError)) {
+    return false
+  }
+
+  return (
+    (error.code === 4000 && error.message.startsWith('invalid params for prompt.submit: reply_to:')) ||
+    (error.code === 4001 && (error.data as { reason?: unknown } | undefined)?.reason === 'invalid_params')
+  )
+}
+
+/**
+ * Send `prompt.submit` *params*; a backend that does not accept `reply_to` gets the send once more
+ * without it (the quote degrades to a plain message), keeping every other param — `submission_id`
+ * included — intact.
+ */
+export async function submitWithReplyToFallback<T>(
+  params: Record<string, unknown>,
+  send: (params: Record<string, unknown>) => Promise<T>
+): Promise<T> {
+  try {
+    return await send(params)
+  } catch (error) {
+    if (!('reply_to' in params) || !isReplyToRefusal(error)) {
+      throw error
+    }
+
+    const { reply_to: _replyTo, ...rest } = params
+
+    return send(rest)
+  }
+}

@@ -1259,8 +1259,8 @@ class MessageRepository(Protocol):
         """
         ...
 
-    def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: str, display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
-        """Stamp ``display_kind`` and replace ``display_metadata`` on the newest active row with this role and content; False when none matches or an argument is empty."""
+    def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: Optional[str], display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
+        """Stamp ``display_kind`` when given and replace ``display_metadata`` on the newest active row with this role and content; False when none matches or both arguments are empty."""
         ...
 
     def set_latest_user_api_content(self, session_id: SessionId, content: JsonValue, api_content: str) -> bool:

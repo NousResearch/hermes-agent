@@ -134,6 +134,7 @@ export const ReactionPicker: FC<{
                 className="text-(--ui-text-secondary)"
                 onClick={() => {
                   triggerHaptic('selection')
+                  onOpenChange(false)
                   onReply()
                 }}
                 size="icon-sm"

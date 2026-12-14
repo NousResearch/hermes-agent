@@ -508,7 +508,7 @@ class SQLiteMessageRepository:
             return settle_reply_visibility(holder, session_id, message_id, turn_id=turn_id, hidden=hidden)
 
     def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str,
-                                                 display_kind: str,
+                                                 display_kind: Optional[str],
                                                  display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
         holder = self._store.holder()
         with _refusals(holder, session_id):

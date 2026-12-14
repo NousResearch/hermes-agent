@@ -428,12 +428,13 @@ def _execute_transcript_write(holder: StoreHolder, fn, messages: list[dict[str, 
 
 
 def set_latest_matching_message_display_kind(holder: StoreHolder, session_id: str, *, role: str, content: str,
-                                             display_kind: str,
+                                             display_kind: Optional[str],
                                              display_metadata: Optional[dict[str, Any]] = None) -> bool:
     """Stamp presentation metadata on this turn's freshly persisted row (newest active row by content,
     right after the serial turn flushed); the model still sees ``role``/``content`` unchanged, so
-    producer provenance survives without classifying by content at render time."""
-    if not session_id or not content or not display_kind:
+    producer provenance survives without classifying by content at render time. A missing kind stamps
+    metadata only (a normal user turn's quote target)."""
+    if not session_id or not content or not (display_kind or display_metadata):
         return False
     def _do(conn):
         row = conn.execute("SELECT id FROM messages WHERE session_id = ? AND role = ? "
@@ -441,8 +442,12 @@ def set_latest_matching_message_display_kind(holder: StoreHolder, session_id: st
             (session_id, role, _encode_content(content))).fetchone()
         if row is None:
             return False
-        conn.execute("UPDATE messages SET display_kind = ?, display_metadata = ? WHERE id = ?",
-            (_scrub_surrogates(display_kind), _encode_display_metadata(display_metadata), row[0]))
+        if display_kind:
+            conn.execute("UPDATE messages SET display_kind = ?, display_metadata = ? WHERE id = ?",
+                (_scrub_surrogates(display_kind), _encode_display_metadata(display_metadata), row[0]))
+        else:
+            conn.execute("UPDATE messages SET display_metadata = ? WHERE id = ?",
+                (_encode_display_metadata(display_metadata), row[0]))
         return True
     return holder._execute_write(_do)
 

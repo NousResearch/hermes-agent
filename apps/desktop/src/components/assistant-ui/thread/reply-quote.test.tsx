@@ -3,9 +3,16 @@ import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime }
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { markActiveComposer } from '@/app/chat/composer/focus'
 import { ComposerReplyBar } from '@/app/chat/composer/reply-bar'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
-import { $replyTargets, clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
+import {
+  $replyTargets,
+  clearReplyTarget,
+  migrateReplyTarget,
+  replyTargetFor,
+  setReplyTarget
+} from '@/store/reply-target'
 
 import { assistantMessage, stubThreadEnvironment, stubThreadViewportSize, userMessage } from '../test-utils'
 
@@ -34,6 +41,7 @@ function Harness({ messages }: { messages: ThreadMessage[] }) {
 
 beforeEach(() => {
   $replyTargets.set({})
+  markActiveComposer('main')
   Element.prototype.scrollIntoView = vi.fn()
 })
 
@@ -100,5 +108,57 @@ describe('reply / quote-reply (HADESK-838)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Reply' }))
 
     await waitFor(() => expect(replyTargetFor('chat-1')).toMatchObject({ author: 'assistant' }))
+  })
+
+  it('offers no Reply for an attachment-only user message', async () => {
+    const message = {
+      ...userMessage('user-empty', ''),
+      metadata: { custom: { attachmentRefs: ['@file:/tmp/brief.pdf'] } }
+    } as ThreadMessage
+
+    render(<Harness messages={[message]} />)
+
+    await waitFor(() =>
+      expect(window.document.querySelector('[data-slot="aui_user-message-root"]')).toBeTruthy()
+    )
+    expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull()
+    expect(window.document.querySelector('[data-reply-message-id]')).toBeNull()
+  })
+
+  it('only the active composer cancels its quote on Esc', () => {
+    setReplyTarget('chat-1', { author: 'user', excerpt: 'main quote', messageId: 'user-1' })
+    setReplyTarget('chat-2', { author: 'user', excerpt: 'tile quote', messageId: 'user-2' })
+
+    render(
+      <>
+        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, sessionKey: 'chat-1' }}>
+          <ComposerReplyBar sessionKey="chat-1" />
+        </ComposerScopeProvider>
+        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, sessionKey: 'chat-2', target: 'tile:a' }}>
+          <ComposerReplyBar sessionKey="chat-2" />
+        </ComposerScopeProvider>
+      </>
+    )
+
+    markActiveComposer('tile:a')
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    expect(replyTargetFor('chat-2')).toBeUndefined()
+    expect(replyTargetFor('chat-1')).toMatchObject({ excerpt: 'main quote' })
+  })
+
+  it('migrates a pending quote to the durable key and keeps an existing destination', () => {
+    setReplyTarget('runtime-1', { author: 'user', excerpt: 'source quote', messageId: 'user-1' })
+    expect(migrateReplyTarget('runtime-1', 'chat-1')).toBe(true)
+    expect(replyTargetFor('runtime-1')).toBeUndefined()
+    expect(replyTargetFor('chat-1')).toMatchObject({ excerpt: 'source quote' })
+
+    setReplyTarget('runtime-2', { author: 'assistant', excerpt: 'losing quote', messageId: 'assistant-1' })
+    setReplyTarget('chat-1', { author: 'user', excerpt: 'destination wins', messageId: 'user-2' })
+    expect(migrateReplyTarget('runtime-2', 'chat-1')).toBe(true)
+    expect(replyTargetFor('runtime-2')).toBeUndefined()
+    expect(replyTargetFor('chat-1')).toMatchObject({ excerpt: 'destination wins' })
+
+    expect(migrateReplyTarget('chat-1', 'chat-1')).toBe(false)
   })
 })

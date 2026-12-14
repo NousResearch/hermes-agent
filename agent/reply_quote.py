@@ -12,7 +12,16 @@ from typing import Any
 
 REPLY_METADATA_KEY = "reply_to"
 _MAX_EXCERPT = 2000
+_MAX_MESSAGE_ID = 256
 _AUTHORS = ("assistant", "user")
+_MARKERS = ("[End reply context]", "[Reply context]")
+
+
+def _neutralize_markers(text: str) -> str:
+    """Keep quoted text from forging the note's own delimiters."""
+    for marker in _MARKERS:
+        text = text.replace(marker, marker.replace("[", "(").replace("]", ")"))
+    return text
 
 
 def normalize_reply_to(value: Any) -> dict[str, Any] | None:
@@ -29,7 +38,7 @@ def normalize_reply_to(value: Any) -> dict[str, Any] | None:
     out: dict[str, Any] = {"author": author, "excerpt": excerpt.strip()[:_MAX_EXCERPT]}
     message_id = value.get("message_id")
     if isinstance(message_id, str) and message_id:
-        out["message_id"] = message_id
+        out["message_id"] = message_id[:_MAX_MESSAGE_ID]
     row_id = value.get("row_id")
     if isinstance(row_id, int) and not isinstance(row_id, bool) and row_id > 0:
         out["row_id"] = row_id
@@ -44,7 +53,7 @@ def reply_context_note(reply_to: Any) -> str:
     if reply is None:
         return ""
     whose = "your earlier reply" if reply["author"] == "assistant" else "their own earlier message"
-    excerpt = reply["excerpt"].replace("\n", " ")
+    excerpt = _neutralize_markers(" ".join(reply["excerpt"].split()))
     return (
         f"[Reply context] The user is replying to {whose}. Quoted excerpt:\n"
         f"> {excerpt}\n"

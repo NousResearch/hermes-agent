@@ -51,12 +51,16 @@ export function StickyHumanMessageContainer({
   attachments,
   children,
   messageId,
+  replyEnabled = true,
   replyRowId,
   sessionKey
 }: {
   attachments?: ReactNode
   children: ReactNode
   messageId?: string
+  /** False for a message with no quotable text (attachment-only, watch window):
+   *  its root must not advertise itself as a reply jump target. */
+  replyEnabled?: boolean
   replyRowId?: number
   sessionKey?: null | string
 }) {
@@ -76,10 +80,14 @@ export function StickyHumanMessageContainer({
         )}
         data-message-id={messageId}
         data-prompt-unpinned={pinned ? undefined : ''}
-        data-reply-message-id={messageId}
-        data-reply-role="user"
-        data-reply-row-id={replyRowId}
-        data-reply-session-key={sessionKey ?? undefined}
+        {...(replyEnabled
+          ? {
+              'data-reply-message-id': messageId,
+              'data-reply-role': 'user',
+              'data-reply-row-id': replyRowId,
+              'data-reply-session-key': sessionKey ?? undefined
+            }
+          : {})}
         data-role="user"
         data-slot="aui_user-message-root"
       >
@@ -614,6 +622,24 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
 
 type ThreadCopy = Translations['assistant']['thread']
 
+/** The Reply action and its jump-target attributes share one gate: a watch
+ *  window, a scope-less composer or an attachment-only/empty turn has no
+ *  quotable line. Kept out of the message component's branch budget. */
+function replyGate(
+  readOnly: boolean,
+  scopeKey: null | string | undefined,
+  text: string,
+  startReply: () => void
+): { canReply: boolean; contentAttrs: Record<string, string>; onReply: (() => void) | undefined } {
+  const canReply = !readOnly && Boolean(scopeKey) && Boolean(replyExcerpt(text))
+
+  return {
+    canReply,
+    contentAttrs: canReply ? { 'data-reply-content': '' } : {},
+    onReply: canReply ? startReply : undefined
+  }
+}
+
 /** Install a user message as the composer's pending reply. Extracted so the
  *  message component's branch budget stays flat (HADESK-838). */
 function replyToUserMessage(
@@ -628,11 +654,17 @@ function replyToUserMessage(
     return
   }
 
+  const excerpt = replyExcerpt(text)
+
+  if (!excerpt) {
+    return
+  }
+
   triggerHaptic('selection')
   setReplyTarget(scopeKey, {
     messageId,
     author: 'user',
-    excerpt: replyExcerpt(text),
+    excerpt,
     ...(rowId !== undefined ? { rowId } : {})
   })
   requestComposerFocus(target)
@@ -652,7 +684,7 @@ const UserReplyHeader: FC<{ copy: ThreadCopy; reply?: ReplyTarget }> = ({ copy, 
       onClick={event => {
         event.preventDefault()
         event.stopPropagation()
-        jumpToReplyTarget(reply)
+        jumpToReplyTarget(reply, event.currentTarget)
       }}
       type="button"
     >
@@ -723,6 +755,7 @@ export const UserMessage: FC<{
     () => replyToUserMessage(scope.sessionKey, messageId, messageText, rootRowId, scope.target, readOnly),
     [messageId, messageText, readOnly, rootRowId, scope.sessionKey, scope.target]
   )
+  const { canReply, contentAttrs, onReply } = replyGate(readOnly, scope.sessionKey, messageText, startReply)
 
 
   // Injected background-process notification, not a human prompt — render the
@@ -775,7 +808,7 @@ export const UserMessage: FC<{
     <div
       className={cn(clampActive && 'sticky-human-clamp')}
       data-clamped={clampActive && bodyClamped ? 'true' : undefined}
-      data-reply-content=""
+      {...contentAttrs}
     >
       {/* Match the edit composer's collapsed line box (min-h-[1.25rem]) so
           clicking to edit can't grow the bubble by a sub-pixel and reflow the
@@ -811,6 +844,7 @@ export const UserMessage: FC<{
           ) : null
         }
         messageId={messageId}
+        replyEnabled={canReply}
         replyRowId={rootRowId}
         sessionKey={scope.sessionKey}
       >
@@ -818,7 +852,7 @@ export const UserMessage: FC<{
           <div className="human-message-with-todos-wrapper flex w-full flex-col gap-0">
             <ReactionPicker
               onOpenChange={setPickerOpen}
-              onReply={startReply}
+              onReply={onReply}
               onSelect={pickEmoji}
               open={pickerOpen}
               replyLabel={copy.reply}
@@ -919,7 +953,7 @@ export const UserMessage: FC<{
                   fullText={messageText}
                   messageId={messageId}
                   onCancel={onCancel}
-                  onReply={startReply}
+                  onReply={onReply}
                   onRequestRestoreConfirm={onRequestRestoreConfirm}
                   runtimeUserOrdinal={runtimeUserOrdinal}
                   showRestore={showRestore}

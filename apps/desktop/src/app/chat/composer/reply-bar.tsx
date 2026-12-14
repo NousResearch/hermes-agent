@@ -8,6 +8,9 @@ import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $replyTargets, clearReplyTarget, type ReplyTarget } from '@/store/reply-target'
 
+import { getActiveComposer } from './focus'
+import { useComposerScope } from './scope'
+
 type ThreadCopy = Translations['assistant']['thread']
 
 /** The compact quote above the composer: "Replying to <author>: <one line>",
@@ -29,11 +32,18 @@ function ReplyBarBody({
   reply: ReplyTarget
   sessionKey: string
 }) {
-  // A reply bar lives in ONE composer; Esc anywhere cancels it before the
-  // running turn underneath (the editor's own keydown handles the focused case).
+  const scope = useComposerScope()
+  // A reply bar lives in ONE composer; Esc cancels it before the running turn
+  // underneath (the editor's own keydown handles the focused case). In a split
+  // layout only the ACTIVE composer's bar may consume the key.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || !isTopEscapeLayer(ESCAPE_PRIORITY.replyBar)) {
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        !isTopEscapeLayer(ESCAPE_PRIORITY.replyBar) ||
+        getActiveComposer('focus') !== scope.target
+      ) {
         return
       }
 
@@ -48,13 +58,13 @@ function ReplyBarBody({
       window.removeEventListener('keydown', onKeyDown)
       release()
     }
-  }, [sessionKey])
+  }, [scope.target, sessionKey])
 
   const author = reply.author === 'user' ? copy.replyTargetUser : copy.replyTargetAgent
 
   return (
     <div
-      className="mx-1 mb-1 flex min-w-0 items-center gap-2 rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-secondary) px-2.5 py-1.5 text-[length:var(--conversation-caption-font-size)] leading-5"
+      className="mx-1 mb-1 flex min-w-0 items-center gap-2 rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-elevated) px-2.5 py-1.5 text-[length:var(--conversation-caption-font-size)] leading-5"
       data-slot="composer-reply-bar"
     >
       <Codicon aria-hidden className="shrink-0 text-(--ui-text-tertiary)" name="reply" size="0.75rem" />

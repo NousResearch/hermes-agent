@@ -35,10 +35,12 @@ import {
   $parkedTileStoredIds,
   $sessionStates,
   $sessionTiles,
+  dropSessionState,
   isSessionInForeground,
   publishSessionState,
   rekeySessionTile,
-  releaseSessionTranscript
+  releaseSessionTranscript,
+  sessionStateEvictable
 } from '@/store/session-states'
 import { migrateVoiceSpokenLines } from '@/store/voice-spoken-lines'
 
@@ -229,7 +231,16 @@ export function useSessionStateCache({
           runtimeIdByStoredSessionIdRef.current.delete(state.storedSessionId)
         }
 
+        // Blank the transcript (flushing its tail), then forget a cold runtime
+        // entirely: parking every visited runtime in the store made each publish
+        // clone, and each computed scan walk, all of them. Live or on-screen
+        // runtimes keep the lightweight projection.
         releaseSessionTranscript(runtimeId, state)
+        const live = $sessionStates.get()[runtimeId]
+
+        if (!live || (!live.turnLive && sessionStateEvictable(runtimeId, live))) {
+          dropSessionState(runtimeId)
+        }
       }
     })
   }

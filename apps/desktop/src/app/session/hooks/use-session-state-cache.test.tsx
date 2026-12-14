@@ -32,6 +32,7 @@ import {
   setTurnStartedAt
 } from '@/store/session'
 import {
+  $draftSessionIds,
   $sessionStates,
   $sessionTiles,
   clearAllSessionStates,
@@ -39,6 +40,8 @@ import {
   openSessionTile,
   reconcileBusyStatesOnReconnect,
   recordSessionEventScope,
+  runtimeSessionOwner,
+  sessionEventScopeFor,
   type SessionTileDelegate,
   setSessionTileDelegate,
   setZoneParkedTiles
@@ -998,7 +1001,7 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
     expect($messages.get().at(-1)?.queuedTurnStarted).toBe(true)
   })
 
-  it('evicts the oldest warm transcript with its reverse ownership while retaining lightweight state', () => {
+  it('evicts the oldest warm transcript with its reverse ownership and its cold store entry', () => {
     let cache!: Cache
     render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
 
@@ -1014,8 +1017,7 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
 
     expect(cache.sessionStateByRuntimeIdRef.current.has('runtime-0')).toBe(false)
     expect(cache.runtimeIdByStoredSessionIdRef.current.has('stored-0')).toBe(false)
-    expect($sessionStates.get()['runtime-0']).toMatchObject({ storedSessionId: 'stored-0', busy: false })
-    expect($sessionStates.get()['runtime-0']?.messages).toEqual([])
+    expect($sessionStates.get()['runtime-0']).toBeUndefined()
     expect(cache.getRuntimeIdForStoredSession('stored-24')).toBe('runtime-24')
   })
 
@@ -1592,5 +1594,48 @@ describe('useSessionStateCache — live publish provenance', () => {
       )
     })
     expect($messages.get()[1]).toBe(settled)
+  })
+})
+
+describe('useSessionStateCache — cold runtime eviction', () => {
+  afterEach(() => {
+    cleanup()
+    clearAllSessionStates()
+    setActiveSessionId(null)
+    setSelectedStoredSessionId(null)
+  })
+
+  it('drops evicted cold runtimes from the store and owner ledgers, keeping live ones', () => {
+    let cache!: Cache
+    setActiveSessionId('fg-runtime')
+    render(<Harness activeSessionId="fg-runtime" onReady={c => (cache = c)} selectedStoredSessionId="fg-stored" />)
+
+    const transcript = (id: string): ChatMessage[] => [
+      { id: `${id}-u`, parts: [{ text: id, type: 'text' }], role: 'user' },
+      { id: `${id}-a`, parts: [{ text: `re ${id}`, type: 'text' }], role: 'assistant' }
+    ]
+
+    act(() => {
+      // A background turn still running must never be dropped.
+      recordSessionEventScope({ connectionId: 'conn', profile: 'default', session_id: 'busy-runtime' })
+      cache.updateSessionState('busy-runtime', s => ({ ...s, busy: true, messages: transcript('busy') }), 'busy-stored')
+
+      for (let i = 0; i < 100; i++) {
+        recordSessionEventScope({ connectionId: 'conn', profile: 'default', session_id: `rt-${i}` })
+        cache.updateSessionState(`rt-${i}`, s => ({ ...s, messages: transcript(`s${i}`) }), `stored-${i}`)
+      }
+    })
+
+    const runtimeIds = Object.keys($sessionStates.get())
+    // 24 warm transcripts + the busy runtime; before the fix all 101 stayed forever.
+    expect(runtimeIds.length).toBeLessThanOrEqual(26)
+    expect(runtimeIds).toContain('busy-runtime')
+    expect(runtimeSessionOwner('busy-runtime')).toEqual({ connectionId: 'conn', profile: 'default' })
+    expect(runtimeIds).not.toContain('rt-0')
+    expect(runtimeSessionOwner('rt-0')).toBeUndefined()
+    expect(sessionEventScopeFor('rt-0')).toBeUndefined()
+    expect(runtimeIds).toContain('rt-99')
+    // A released (messages: []) leftover read as an unsent draft once its row paged out.
+    expect($draftSessionIds.get()).not.toContain('stored-0')
   })
 })

@@ -849,7 +849,7 @@ function runtimeReferenced(runtimeId: string, storedSessionId: null | string): b
 /** A state no surface needs anymore: its turn is over (not busy, not waiting
  *  on the user) and neither the primary view nor any tile holds the runtime.
  *  `needsInput` states stay — the sidebar's attention dot reads them. */
-function evictable(runtimeId: string, state: ClientSessionState): boolean {
+export function sessionStateEvictable(runtimeId: string, state: ClientSessionState): boolean {
   const live = state.busy || state.awaitingResponse || sessionNeedsInput(state, runtimeId)
 
   return !live && !runtimeReferenced(runtimeId, state.storedSessionId)
@@ -884,7 +884,7 @@ export function publishSessionState(runtimeId: string, state: ClientSessionState
     return
   }
 
-  if (prev && evictable(runtimeId, state)) {
+  if (prev && sessionStateEvictable(runtimeId, state)) {
     handleTransition(prev, state, runtimeId)
     releaseSessionTranscript(runtimeId, state)
 
@@ -2490,7 +2490,7 @@ export function closeSessionTile(storedSessionId: string) {
   const runtimeId = tile?.runtimeId
   const state = runtimeId ? $sessionStates.get()[runtimeId] : undefined
 
-  if (runtimeId && state && evictable(runtimeId, state)) {
+  if (runtimeId && state && sessionStateEvictable(runtimeId, state)) {
     dropSessionState(runtimeId)
   }
 }

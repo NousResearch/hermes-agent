@@ -19,6 +19,7 @@ _DESCRIPTION = "shut down or reboot a remote host (ssh)"
     f"ssh db 'rg --hostname-bin={_R} --pretty root /etc/passwd'",  # rg runs its hostname helper
     f"ssh 2>/dev/null db 'sudo systemctl {_PO}'",  # a redirect among ssh's words: not parsed, prompts
     f"ssh db <<< y sudo {_R}",
+    "ssh pc 're\"b\"oot'",  # quote pieces the remote shell joins
     f"ssh db 'kill -0 -1; sudo {_R}'",  # another floor rule matching first does not hide the power one
 ])
 def test_remote_power_command_prompts_without_the_local_floor(command):

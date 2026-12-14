@@ -25,6 +25,12 @@ _MAX_REMOTE_CHARS = 16384
 # command then prompts.
 _REDIRECT_RE = re.compile(r"[0-9]*[<>]|&>")
 UNREADABLE = "\0"
+_QUOTE_CHARS = str.maketrans("", "", "'\"\\")
+
+
+def _names_power_word(text: str) -> bool:
+    """A cheap gate before any parsing; quote and backslash pieces (`re"b"oot`) are joined first."""
+    return bool(_POWER_WORD_RE.search(text.translate(_QUOTE_CHARS)))
 _WORD_RE = re.compile(r"""\s*+((?:"(?:[^"\\]|\\.)*+"|'[^']*+'|[^\s"']++)++)""")
 _SYSTEM_BIN_DIRS = frozenset({"", "/bin", "/usr/bin", "/usr/local/bin", "/sbin", "/usr/sbin"})
 # `-G` prints the resolved config, `-V` the version, `-N` runs no command, `-O` sends a control request.
@@ -104,7 +110,7 @@ class SshRemotePowerMatcher:
             _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans, _shell_command_segment,
         )
 
-        if "ssh" not in text or not _POWER_WORD_RE.search(text):
+        if "ssh" not in text.translate(_QUOTE_CHARS) or not _names_power_word(text):
             return None
         checks = [0, 0] if checks is None else checks  # [reads, chars] for the whole command, nested ssh too
         for _, end, word in _iter_shell_command_word_spans(text):
@@ -114,10 +120,10 @@ class SshRemotePowerMatcher:
             segment = _shell_command_segment(text, end)
             remote = _remote_command(segment)
             if remote == UNREADABLE:
-                if _POWER_WORD_RE.search(segment):
+                if _names_power_word(segment):
                     return (True, "ssh command with a redirect names a power word")
                 continue
-            if not remote or not _POWER_WORD_RE.search(remote):
+            if not remote or not _names_power_word(remote):
                 continue
             checks[1] += len(segment)  # the whole ssh command is parsed, data-only payloads included
             if checks[1] > _MAX_REMOTE_CHARS:

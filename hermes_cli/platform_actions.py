@@ -88,9 +88,14 @@ def _normalize_buttons(buttons: Any) -> tuple[list[dict[str, str]] | None, dict[
     if len(buttons) > MAX_MESSAGE_BUTTONS:
         return None, _err("invalid_argument", f"at most {MAX_MESSAGE_BUTTONS} buttons")
     try:
-        from plugins.platforms.telegram.adapter import CORE_CALLBACK_PREFIXES
+        from gateway.platform_registry import platform_registry
+
+        entry = platform_registry.get("telegram")
+        prefixes = entry.reserved_callback_prefixes if entry is not None else None
+        if prefixes is None:
+            return None, _err("action_failed", "reserved callback prefixes unavailable")
     except Exception:
-        # Fail closed: without the reserved-prefix list no button can be proven safe.
+        # Missing/failed registration must not turn a reserved payload into a plugin button.
         return None, _err("action_failed", "reserved callback prefixes unavailable")
     normalized: list[dict[str, str]] = []
     for index, button in enumerate(buttons):
@@ -101,7 +106,7 @@ def _normalize_buttons(buttons: Any) -> tuple[list[dict[str, str]] | None, dict[
             return None, _err("invalid_argument", f"buttons[{index}].label must be 1-{MAX_BUTTON_LABEL_CHARS} chars")
         if not isinstance(data, str) or not data or len(data.encode("utf-8")) > MAX_BUTTON_DATA_BYTES:
             return None, _err("invalid_argument", f"buttons[{index}].data must be 1-{MAX_BUTTON_DATA_BYTES} UTF-8 bytes")
-        if data.startswith(CORE_CALLBACK_PREFIXES):
+        if data.startswith(prefixes):
             return None, _err("invalid_argument", f"buttons[{index}].data uses a reserved core callback prefix")
         normalized.append({"label": label.strip(), "data": data})
     return normalized, None

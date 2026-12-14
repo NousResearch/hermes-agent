@@ -24,6 +24,8 @@ export function useSimplifiedPluginPages() {
         id: contribution.id,
         label: data.label,
         route: data.path,
+        alert: data.alert,
+        count: data.count,
         icon: (props: { className?: string }) => <Codicon name={data.codicon || 'plug'} {...props} />
       }
     ]

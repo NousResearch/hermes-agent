@@ -156,6 +156,10 @@ export interface SidebarNavContribution {
   path: string
   /** `'advanced'` keeps the row out of Simple mode; unset shows it everywhere. */
   tier?: InterfaceTier
+  /** Something here needs the user: the rail alert dot (when no count) and its description. */
+  alert?: string
+  /** Unread/new count: the rail's news dot and number, replacing the alert dot; hidden at 0. */
+  count?: number
 }
 
 // ── Contributed profile-group header — the `sidebar.profileGroup.header` area ─

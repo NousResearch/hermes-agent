@@ -20,6 +20,7 @@ description: "用于将文件、文件夹、git diff 及 URL 直接附加到消�
 | `@staged` | 注入 `git diff --staged`（已暂存的变更） |
 | `@git:5` | 注入最近 N 次提交及补丁（最多 10 次） |
 | `@url:https://example.com` | 抓取并注入网页内容 |
+| `@ref:product` | 附加你用 `hermes images save` 按名称保存的照片（见下文） |
 
 ## 使用示例
 
@@ -50,6 +51,27 @@ Check @file:main.py, and also @file:test.py.
 - `@` 显示所有引用类型（`@diff`、`@staged`、`@file:`、`@folder:`、`@git:`、`@url:`）
 - `@file:` 和 `@folder:` 触发文件系统路径补全，并显示文件大小元数据
 - 裸 `@` 后跟部分文本时，显示当前目录中匹配的文件和文件夹
+
+## 已保存的图片引用
+
+把想在之后的对话中重复使用的照片（产品图、标志、人像）按名称保存：
+
+```bash
+hermes images save ./product.png --name product   # 名称已被占用时会拒绝；用 --replace 替换
+hermes images list
+hermes images remove product                     # 删除保存的副本；之后 @ref:product 不再附加任何内容
+```
+
+然后在同一 profile 的任意对话中提及它：
+
+```text
+做一张夏日海报，把 @ref:product 放在海滩上
+```
+
+附加的内容块会给出保存副本的路径，并说明图片生成会把它发送到哪里：当前配置的图片服务商和模型，或者当前模型不支持参考图片。
+照片只会在你输入 `@ref:<名称>` 的地方被附加；图库位于 `<HERMES_HOME>/image_references/`，其他 profile 看不到它；
+以 `--ignore-user-config` 启动的会话（不读取任何用户状态）不会附加任何内容。不存在或已删除的名称不会附加内容，只会给出警告。
+使用非本地终端后端的会话无法从主机读取保存的副本。
 
 ## 行范围
 

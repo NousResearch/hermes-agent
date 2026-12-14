@@ -363,6 +363,18 @@ hermes status [--all] [--deep]
 | `--all` | 以可分享的脱敏格式显示所有详情。 |
 | `--deep` | 运行可能耗时更长的深度检查。 |
 
+## `hermes images`
+
+```bash
+hermes images save <path> --name <name> [--replace]
+hermes images list
+hermes images remove <name>
+```
+
+管理当前 profile 已保存的图片引用（PNG、JPEG、GIF 或 WebP，最大 20 MB），存放在 `<HERMES_HOME>/image_references/`。
+名称已被占用时 `save` 会拒绝，除非传入 `--replace`。在对话中，`@ref:<name>` 会附加保存的副本，并说明哪个图片服务商会收到它；
+`remove` 会删除副本，之后该名称不再附加任何内容。参见 [Context 引用](../user-guide/features/context-references.md)。
+
 ## `hermes cron`
 
 ```bash

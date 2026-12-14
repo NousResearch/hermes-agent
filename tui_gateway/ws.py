@@ -109,8 +109,12 @@ _WS_DISPATCH_QUEUE_MAX = 256
 # sent before it, and writes keep arrival order among themselves; only the frames AFTER a read stop
 # waiting for it. ``model.options`` qualifies unless ``refresh`` (which re-probes providers and busts
 # their caches; a normal open is the disk-cache read path, ``hermes_cli/inventory.py``).
+# ``session.control.read`` is NOT one: the legacy snapshot asks the goal manager whether a loop is
+# blocked, which clears an expired wait by saving the whole goal it loaded, and a client applies the
+# reply as the loop's state. Beside a later ``/loop pause`` it could undo the persisted pause and
+# repaint "active" over the pause push, so it keeps arrival order with the control writes.
 _WS_CONCURRENT_READ_METHODS = frozenset({
-    "session.context_breakdown", "session.transcript", "session.account_usage", "session.control.read",
+    "session.context_breakdown", "session.transcript", "session.account_usage",
     "subagent.list", "process.list", "config.get", "commands.catalog", "complete.path", "session.active_list",
 })
 # Running reads per socket (each holds at most one worker thread). Waiting ones sit on a semaphore.

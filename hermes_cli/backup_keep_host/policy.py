@@ -79,7 +79,9 @@ from hermes_cli.backup_keep_host.undo import (
     _UNDO_PREFIX,
     _UNFINISHED_MARKER,
     KeepHostRefused,
+    _directory_receipt,
     _extend_undo_point,
+    _partial_profiles,
     _profile_names,
     _undo_profiles,
     create_undo_point,
@@ -310,9 +312,11 @@ class KeepHostImport:
             if messaging_off and _home_parts(tuple(parts)) == ("gateway.json",):
                 label = f"profile {parts[1]}" if parts[0] == "profiles" else "root"
                 self.legacy_flags[label] = _legacy_flags(zf.read(member))
-        before, introduced = _undo_profiles(zf, prefix)
+        self.new_dirs = {root / "profiles" / n for n in self.profiles if not (root / "profiles" / n).exists()}
+        before, introduced, pending = _undo_profiles(zf, prefix)
         # Absence from the snapshot alone says nothing about who added a profile later.
         self.created = (_profile_names(root) & introduced) - before - self.profiles if introduced else set()
+        self.created.update(_partial_profiles(root, pending) - before - self.profiles)
         # Where HOME is the Hermes home (the Cloud image), external files land inside it.
         base = root.resolve()
         for target in self.external.values():
@@ -373,6 +377,9 @@ class KeepHostImport:
         reused = self._unfinished_undo()
         try:
             self.before = _profile_names(self.root)
+            if reused:
+                with zipfile.ZipFile(reused) as previous:
+                    self.before -= _partial_profiles(self.root, _undo_profiles(previous, "")[2])
             self.undo = (_extend_undo_point(reused, self.external, set()) if reused
                          else create_undo_point(self.root, self.external, self.before))
             if self.undo is not None:
@@ -412,6 +419,8 @@ class KeepHostImport:
     def publish(self, zf: zipfile.ZipFile, member: str, parts: tuple[str, ...], target: Path,
                 mode: Optional[int]) -> bool:
         """Write a host-owned member merged with the destination's copy; False for any other member."""
+        if target.parent in self.failed_configs and target.name in (".env", "gateway.json"):
+            raise OSError("not restoring bot credentials after config.yaml failed")
         if parts == ("config.yaml",):
             handler = partial(_publish_config, policy=self)
         elif self.messaging_off and _home_parts(parts) == ("config.yaml",):
@@ -447,8 +456,6 @@ class KeepHostImport:
 
     def _publish_env(self, zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int]) -> None:
 
-        if target.parent in self.failed_configs:
-            raise OSError("not restoring bot credentials after config.yaml failed")
         root = target.parent == self.root
         with _env_write_lock(target) if root else nullcontext():
             if self.messaging_off:
@@ -523,10 +530,12 @@ class KeepHostImport:
     def _record_ownership(self, problems: list[str]) -> None:
         # Even a failed attempt can have published some identities. Never claim planned writes.
         introduced = self.published_identities - self.before
-        if not introduced or self.undo is None:
+        failed = self.failed_configs & self.new_dirs
+        if not (introduced or failed) or self.undo is None:
             return
         try:
-            _extend_undo_point(self.undo, {}, introduced & _profile_names(self.root))
+            partial = {home.name: _directory_receipt(home) for home in failed if home.is_dir()}
+            _extend_undo_point(self.undo, {}, introduced & _profile_names(self.root), partial)
         except (OSError, zipfile.BadZipFile, KeepHostRefused) as exc:
             problems.append(f"  Could not record new profiles; Undo will leave them in place: {exc}")
 

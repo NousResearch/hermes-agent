@@ -1278,8 +1278,8 @@ import json
 from hermes_cli.env_loader import load_hermes_dotenv
 load_hermes_dotenv(load_external_secrets=False)
 from gateway.config import Platform, load_gateway_config
-bot = load_gateway_config().platforms[Platform.TELEGRAM]
-print(json.dumps([bot.enabled, bot.token]))
+bot = load_gateway_config().platforms.get(Platform.TELEGRAM)
+print(json.dumps([bot.enabled, bot.token or ""] if bot else [False, ""]))
 """
     env = {**os.environ, "HOME": str(tmp), "HERMES_HOME": str(home)}
     for key in ("BOT_ENABLED", "HERMES_BOT_ENABLED", "TELEGRAM_BOT_TOKEN", "BOT_TOKEN", "OTHER"):
@@ -1616,3 +1616,48 @@ def test_a_delete_that_starts_after_the_last_check_keeps_its_record(homes, monke
 
     assert len(calls) == 2
     assert named_profile_delete_incomplete(writer)
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_failed_config_withholds_legacy_and_undo_removes_new_profile(homes, monkeypatch, retry):
+    from gateway import control_socket
+    from hermes_cli import profiles_remove, service_manager
+    from hermes_cli.backup_keep_host import policy
+
+    src, dst, tmp = homes
+    profile = dst / "profiles/new"
+    archive = _ordered_config_backup(monkeypatch, src, tmp, "profiles/new/.env",
+                                     b"TELEGRAM_BOT_TOKEN=dummy-token\n", "{}", False)
+    with zipfile.ZipFile(archive, "a") as zf:
+        zf.writestr("profiles/new/gateway.json", json.dumps({
+            "platforms": {"telegram": {"enabled": True, "token": "legacy-token"}},
+        }))
+    states = []
+    replace = policy.atomic_replace
+
+    def fail_config(source, target, *args, **kwargs):
+        if target == profile / "config.yaml":
+            raise OSError("config failure")
+        return replace(source, target, *args, **kwargs)
+
+    class Manager:
+        def _run_svc(self, *args):
+            pass
+
+        def start(self, slot):
+            states.append(_fresh_telegram(profile, tmp))
+
+    with monkeypatch.context() as m:
+        m.setattr(policy, "atomic_replace", fail_config)
+        m.setattr(policy, "_s6_slot", lambda home: "gateway-default")
+        m.setattr(service_manager, "S6ServiceManager", Manager)
+        m.setattr(control_socket, "pause_gateway_for_update", lambda home, timeout: {"pausing": True})
+        m.setattr(profiles_remove, "wait_profile_unowned", lambda home, timeout: True)
+        assert _run(m, dst, archive, keep_host=True, messaging_off=True) == 1
+    leaked = [name for name in (".env", "gateway.json") if (profile / name).exists()]
+    undo = _undo_point(dst)
+    if retry:
+        _import(monkeypatch, dst, archive, keep_host=True, messaging_off=True)
+        assert _fresh_telegram(profile, tmp) == (False, "dummy-token")
+    _import(monkeypatch, dst, undo, keep_host=True)
+    assert (states, leaked, profile.exists()) == ([(False, "")], [], False)

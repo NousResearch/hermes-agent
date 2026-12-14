@@ -17,6 +17,8 @@ import os
 import re
 import time
 from pathlib import Path
+from time import monotonic
+from urllib.parse import quote as _quote
 from urllib.parse import unquote as _unquote
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -88,6 +90,10 @@ _MATTERMOST_DISABLE_MENTIONS_PROPS = {"disable_mentions": True}
 
 _RECONNECT_BASE_DELAY, _RECONNECT_MAX_DELAY, _RECONNECT_JITTER = 2.0, 60.0, 0.2  # exponential backoff
 
+_USER_BOT_CACHE_TTL = 60.0  # Mattermost admins can convert accounts in place.
+_USER_BOT_LOOKUP_TIMEOUT = 1.0  # The WebSocket processes inbound events serially.
+_USER_BOT_FAILURE_TTL = 10.0
+_USER_BOT_CACHE_SIZE = 4096
 _POST_WITH_FILE_ERROR = "Failed to post with file"
 _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))  # first match wins
 _INBOUND_CACHE_EXT = {"image/": ".png", "audio/": ".ogg"}  # mime prefix → default extension for cached media
@@ -166,6 +172,7 @@ class MattermostAdapter(BasePlatformAdapter):
             config.extra.get("reply_mode", "") or _get_scoped_secret("MATTERMOST_REPLY_MODE", "off")).lower()
         self._last_post_status: Optional[int] = None  # POST-only, read by the broken-thread-root fallback
         self._last_post_error: str = ""
+        self._user_is_bot_cache: dict[str, tuple[float, bool]] = {}
         self._dedup = MessageDeduplicator()
         # First-turn thread-context seeding (#37695).
         # Policy read via config.yaml ``mattermost.thread_context`` (bridged to
@@ -185,13 +192,7 @@ class MattermostAdapter(BasePlatformAdapter):
         self._thread_user_name_cache: dict[str, str] = {}
 
     def _is_configured_bot_user(self, user_id: str) -> bool:
-        """Whether an inbound Mattermost sender is an explicitly configured peer bot.
-
-        Mattermost's posted WebSocket event contains only a sender ID, not a bot flag.  Keep the
-        classification opt-in: an unknown account stays a human rather than silently changing its
-        authorization or delivery behavior. ``bot_users`` in config.yaml is read by the base
-        ``build_source``; ``MATTERMOST_BOT_USERS`` is its env spelling.
-        """
+        """Whether the operator marked this sender as a bot via MATTERMOST_BOT_USERS."""
         return str(user_id) in _channel_id_set(_get_scoped_secret("MATTERMOST_BOT_USERS", ""))
 
 
@@ -932,13 +933,24 @@ class MattermostAdapter(BasePlatformAdapter):
         if message_text[:1].isspace() and message_text.lstrip().startswith("/"):
             message_text = message_text.lstrip()
         chat_type = _CHANNEL_TYPE_MAP.get(data.get("channel_type", "O"), "channel")
+        source = self.build_source(
+            chat_id=channel_id, chat_type=chat_type,
+            user_id=sender_id, user_name=data.get("sender_name", "").lstrip("@") or sender_id,
+            thread_id=thread_id, message_id=post_id,
+            is_bot=self._is_configured_bot_user(sender_id))
+        mode = _extra_or_secret(self.config.extra, "allow_bots", "MATTERMOST_ALLOW_BOTS", "none")
+        # A post hint may request verification; it never establishes account identity.
+        props = post.get("props")
+        bot_hint = isinstance(props, dict) and str(props.get("from_bot", "")).lower() == "true"
+        bot_admission = str(mode).strip().lower() in {"all", "mentions"}
+        if not source.is_bot and not source.profile_route_rejected and (bot_hint or bot_admission):
+            admitted = self._is_sender_authorized(sender_id, chat_type, channel_id, thread_id=thread_id) is True
+            if (admitted and bot_hint) or (not admitted and bot_admission):
+                source.is_bot = await self._sender_is_bot(sender_id)
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The post still dispatches so the runner applies denial/pairing.
-        # A bot account's post carries props.from_bot (a string "true" on the wire).
-        is_bot = (str((post.get("props") or {}).get("from_bot", "")).lower() == "true"
-                  or self._is_configured_bot_user(sender_id))
         file_ids = post.get("file_ids") or []
-        if file_ids and self._is_sender_authorized(sender_id, chat_type, channel_id, is_bot=is_bot,
+        if file_ids and self._is_sender_authorized(sender_id, chat_type, channel_id, is_bot=source.is_bot,
                                                    thread_id=thread_id) is True:
             media_urls, media_types = await self._download_attachments(file_ids)
         else:
@@ -950,10 +962,6 @@ class MattermostAdapter(BasePlatformAdapter):
                             MessageType.DOCUMENT)
         else:
             msg_type = MessageType.TEXT
-        source = self.build_source(
-            chat_id=channel_id, chat_type=chat_type,
-            user_id=sender_id, user_name=data.get("sender_name", "").lstrip("@") or sender_id,
-            thread_id=thread_id, message_id=post_id, is_bot=is_bot)
         # First-turn thread-context seeding (#37695). When the bot is drawn into an
         # existing thread (a reply carrying root_id) and has no session for it yet,
         # fetch the prior posts so the agent understands the conversation. Attached via

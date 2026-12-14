@@ -96,7 +96,7 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
         description="Clear a bundled skill's entry from the sync manifest (~/.hermes/skills/.bundled_manifest) "
             "so future 'hermes update' runs stop marking it as user-modified. Pass --restore to also "
             "replace the current copy with the bundled version.")
-    skills_reset.add_argument("name", help="Skill name to reset (e.g. google-workspace)")
+    skills_reset.add_argument("name", help="Skill name to reset (e.g. himalaya)")
     _flag(skills_reset, "--restore",
         help="Also delete the current copy and re-copy the bundled version")
     add_yes_flag(skills_reset, "Skip confirmation prompt when using --restore")
@@ -114,7 +114,7 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
         description="Print a unified diff between your local copy of a bundled skill and the "
             "current bundled (stock) version, so you can confirm what changed before "
             "running `hermes skills reset`.")
-    skills_diff.add_argument("name", help="Skill name to diff (e.g. google-workspace)")
+    skills_diff.add_argument("name", help="Skill name to diff (e.g. himalaya)")
 
     skills_opt_out = skills_subparsers.add_parser(
         "opt-out", help="Stop bundled skills from being seeded into this profile",

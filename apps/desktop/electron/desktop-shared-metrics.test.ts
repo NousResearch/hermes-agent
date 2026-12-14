@@ -10,7 +10,16 @@ const sent: string[] = []
 
 vi.mock('electron', () => ({
   app: { getPath: () => userData, getVersion: () => '1.0.0' },
-  BrowserWindow: { getAllWindows: () => [{ webContents: { send: (channel: string) => sent.push(channel) } }] },
+  BrowserWindow: {
+    getAllWindows: () => [
+      { isDestroyed: () => true, webContents: { isDestroyed: () => false, send: () => sent.push('closed window') } },
+      { isDestroyed: () => false, webContents: { isDestroyed: () => true, send: () => sent.push('closed renderer') } },
+      {
+        isDestroyed: () => false,
+        webContents: { isDestroyed: () => false, send: (channel: string) => sent.push(channel) }
+      }
+    ]
+  },
   ipcMain: {
     handle: (channel: string, fn: (...args: unknown[]) => unknown) => {
       handlers.set(channel, fn)
@@ -36,7 +45,7 @@ test('a packaged apply is reported once through the renderer IPC; a checkout han
   expect(handlers.get('hermes:updates:metric:take')!({})).toBeNull()
 
   await metrics.trackUpdateApply(strategy('electron-updater'), strategy('electron-updater'))
-  expect(sent).toContain('hermes:updates:metric:pending')
+  expect(sent).toEqual(['hermes:updates:metric:pending'])
   expect(handlers.get('hermes:updates:metric:take')!({})).toMatchObject({
     mechanism: 'electron-updater',
     outcome: 'noop',

@@ -2,9 +2,10 @@
 
 The far end of the PTY plays the terminal: it answers the probe the way VS Code's xterm.js was
 measured to answer with ``terminal.integrated.enableImages`` on (sixel reply + DA1) and off
-(DA1 only), optionally late, then types ``hi``. After the probe the child reads its tty and feeds
-it to prompt_toolkit's parser with the CLI's input tables, as the prompt would: ``typed`` is what
-would land in the user's prompt.
+(DA1 only), optionally late, then types ``hi`` once the probe has returned (the probe restores the
+tty with TCSAFLUSH, which drops input still pending, so keys typed during it are not the claim).
+After the probe the child reads its tty and feeds it to prompt_toolkit's parser with the CLI's input
+tables, as the prompt would: ``typed`` is what would land in the user's prompt.
 """
 
 from __future__ import annotations
@@ -32,8 +33,9 @@ _CHILD = textwrap.dedent("""
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     tty.setcbreak(fd)
+    print("PROBED", flush=True)
     leaked = b""
-    while select.select([fd], [], [], 0.3)[0]:
+    while not leaked.endswith(b"hi") and select.select([fd], [], [], 15)[0]:
         leaked += os.read(fd, 256)
     termios.tcsetattr(fd, termios.TCSADRAIN, old)
     install_ignored_terminal_sequences()
@@ -61,7 +63,7 @@ def _run(reply: bytes, delay: float) -> str:
                             stderr=subprocess.PIPE, env=env, cwd=_REPO)
     os.close(slave)
     out = b""
-    answered = False
+    answered = typed = False
     try:
         while select.select([master], [], [], 15)[0]:
             try:
@@ -74,9 +76,10 @@ def _run(reply: bytes, delay: float) -> str:
             if not answered and b"\x1b[c" in out:
                 time.sleep(delay)  # health: allow HX013 -- the late reply IS the scenario under test
                 os.write(master, reply)
-                time.sleep(0.02)  # health: allow HX013 -- the user's keys arrive after the reply
-                os.write(master, b"hi")
                 answered = True
+            if answered and not typed and b"PROBED" in out:
+                os.write(master, b"hi")  # the user's keys, after the reply and the probe
+                typed = True
     finally:
         os.close(master)
         proc.wait(timeout=15)

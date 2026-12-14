@@ -157,29 +157,89 @@ async def attach_file(connection, ref, params):
         raise AuthorityRefusal('permission_denied')
     from gateway.session_policy import policy_for_source
     authority = connection.authority
-    policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
-    if policy is None:
-        raise AuthorityRefusal('permission_denied')
+    source = authority.sessions[ref.session_id].source
+    policy = policy_for_source(authority.runner, source)
     # The staging helpers are bound onto the sidecar module's globals (method_ctx.bind_module).
     from tui_gateway import server
-    session = {'cwd': policy.cwd, 'profile_home': authority.profile_id}
 
     def stage():
+        if policy is None:
+            from tools.session_search_tool import _cross_profile_reads_confined
+            if _cross_profile_reads_confined(None):
+                session['attachment_own_home'] = Path(authority.profile_id)
         if staged_upload is not None:
             # Only the receipt is read: a supplied path/data_url never stands in for a missing upload.
             return server._stage_browser_file_attachment(session, staged_upload, params.get('name', ''))
         return server._stage_session_file_attachment(
             session, raw_path=params.get('path', ''), data_url=params.get('data_url', ''),
             name=params.get('name', ''))
+    from tui_gateway.prompt_attachments import AttachmentReadPermissionError
     try:
+        cwd = policy.cwd if policy is not None else await asyncio.to_thread(_messaging_attachment_cwd, authority, source)
+        session = {'cwd': cwd, 'profile_home': authority.profile_id}
         stored, uploaded = await asyncio.to_thread(stage)
+    except AuthorityRefusal:
+        raise
     except (ValueError, OverflowError) as exc:
         raise AuthorityRefusal('invalid_params') from exc
+    except AttachmentReadPermissionError as exc:
+        raise AuthorityRefusal(
+            'permission_denied',
+            field='path',
+            detail='gateway cannot read the attached file (permission denied)',
+        ) from exc
     except OSError as exc:
         raise AuthorityRefusal('storage_unavailable') from exc
-    ref_path = server._attachment_ref_path(session, stored)
+    # A lane's workspace is its live terminal cwd, not a frozen launch cwd: a relative ref names
+    # another file once that moves, an absolute one is refused by the expansion instead.
+    ref_path = server._attachment_ref_path(session, stored) if policy is not None else str(stored)
     return {'attached': True, 'name': stored.name, 'path': str(stored), 'ref_path': ref_path,
             'ref_text': f'@file:{server._format_ref_value(ref_path)}', 'uploaded': uploaded}
+
+
+def _messaging_attachment_cwd(authority, source) -> str:
+    """Use the same workspace as inbound references, never a client-supplied cwd.
+
+    Messaging sessions have no local launch receipt. Their workspace is the root the lane's turn
+    expands ``@file:`` in, read in the dispatch's owner scope (this worker inherits it) as that
+    turn reads it: the profile's policy under multiplex, the gateway's own ``TERMINAL_CWD`` on a
+    single profile. A file referenced in place against any other root is not the turn's file. A
+    root that is not a directory on this host (a sandbox or ssh cwd, a removed folder) holds
+    nothing to reference in place, so the file is copied into the owner's ``attachments/``. A
+    missing owner or an empty root must not borrow the daemon's working directory. Local sessions
+    still require their restored launch policy.
+    """
+    from gateway.profile_routing import ProfileRouteRejected
+    from gateway.run_profile_home import resolve_profile_home_for_source
+    from gateway.session_context_refs import _inbound_cwd
+    from gateway.session_route_recovery import _messaging_platform
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable
+
+    if source is None or _messaging_platform(source.platform.value) is None:
+        raise AuthorityRefusal('permission_denied')
+    home = Path(authority.profile_id).resolve()
+    try:
+        routed = resolve_profile_home_for_source(authority.runner, source).resolve()
+    except ProfileRouteRejected as exc:
+        raise AuthorityRefusal('profile_mismatch') from exc
+    if routed != home:
+        raise AuthorityRefusal('profile_mismatch')
+    if not home.is_dir():
+        raise AuthorityRefusal('storage_unavailable')
+    try:
+        cwd = _inbound_cwd(authority.runner, source)
+    except TerminalPolicyUnavailable as exc:
+        raise AuthorityRefusal('storage_unavailable', field='terminal',
+                               detail='the profile terminal policy cannot be read') from exc
+    if not cwd:
+        raise AuthorityRefusal('storage_unavailable')
+    try:
+        # Spelled as the expansion spells it (agent/context_references.py): a ``~`` or relative root
+        # read any other way is a second directory.
+        return str(Path(cwd).expanduser().resolve())
+    except (RuntimeError, OSError) as exc:  # ``~user`` of no account: the turn expands nothing there either
+        raise AuthorityRefusal('storage_unavailable', field='terminal',
+                               detail='the workspace cannot be resolved') from exc
 
 
 def _reachable_upload_home(connection, raw_home) -> bool:
@@ -250,6 +310,11 @@ async def read(connection, ref, params, *, kind):
             # The receipt and lineage reads touch state.db, so they run BEFORE the event lock (no storage
             # I/O under it: persistence.core.io_guard): ``approval.pending`` takes that lock on the loop.
             target = physical_target(authority, ref)
+            if kind == 'tail':
+                # Transcript file I/O runs AFTER releasing live.event_stream.lock so streamed tokens never stall on disk.
+                path = locked_projection(
+                    authority, live, ref, partial(_project_tail_path, authority, ref, params['subagent_id'], target))
+                return _read_tail_file(params['subagent_id'], path)
             lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
             stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
             return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
@@ -275,6 +340,12 @@ def locked_projection(authority, live, ref, project, *, lock=True):
     from contextlib import nullcontext
     with live.event_stream.lock if lock else nullcontext():
         return _while_live(authority, live, ref, project)
+
+
+def _project_tail_path(authority, ref, subagent_id, target=None):
+    _require_current_route(authority, ref, target=target)
+    _, records = _owner_objects(authority, ref)
+    return _subagent_tail_path(records, subagent_id)
 
 
 def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, target=None):
@@ -648,10 +719,13 @@ def subagent_row(record):
             'child_session_id': child if isinstance(child, str) and child else None}
 
 
-def subagent_tail(records, subagent_id):
-    result = {'subagent_id': subagent_id, 'available': False, 'text': '', 'truncated': False}
+def _subagent_tail_path(records, subagent_id):
     record = next((r for r in records if r.get('subagent_id') == subagent_id), None)
-    path = getattr(record.get('agent'), '_live_transcript_path', None) if record else None
+    return getattr(record.get('agent'), '_live_transcript_path', None) if record else None
+
+
+def _read_tail_file(subagent_id, path):
+    result = {'subagent_id': subagent_id, 'available': False, 'text': '', 'truncated': False}
     if not path:
         return result
     try:
@@ -662,6 +736,10 @@ def subagent_tail(records, subagent_id):
     except OSError:
         return result
     return {**result, 'available': True, 'text': text, 'truncated': size > _TAIL_BYTES}
+
+
+def subagent_tail(records, subagent_id):
+    return _read_tail_file(subagent_id, _subagent_tail_path(records, subagent_id))
 
 
 def _process_lineage(authority, ref, live):

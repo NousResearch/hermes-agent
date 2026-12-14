@@ -398,7 +398,7 @@ def _prepare_video(p: Path, path: str | Path, ffmpeg: str, include_audio: bool) 
             sound = "soundtrack not sent (this model does not take audio)"
         elif probe.has_audio and probe.duration is None:  # ``-t`` would cut it silently
             sound = f"soundtrack not sent ({_UNKNOWN_LENGTH})"
-        elif probe.has_audio and probe.duration > MAX_AUDIO_SECONDS:
+        elif probe.has_audio and (probe.duration or 0.0) > MAX_AUDIO_SECONDS:
             sound = "soundtrack not sent (over the model's 20-minute audio limit)"
         elif probe.has_audio:
             try:

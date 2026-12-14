@@ -1,13 +1,17 @@
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import { requestSessionHandoff, type SessionHandoff } from '@/api/webapp-access'
 import { SETTINGS_ROUTE } from '@/app/routes'
+import type { ActionItemSpec } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { ErrorBanner } from '@/components/ui/error-state'
 import { useI18n } from '@/i18n'
+import { triggerHaptic } from '@/lib/haptics'
 import { notifyError } from '@/store/notifications'
+
+import { useWebAccessAvailable } from '../../settings/web-access-settings'
 
 type HandoffState =
   | { error: unknown; phase: 'error' }
@@ -43,6 +47,58 @@ function useNow(active: boolean): number {
   }, [active])
 
   return now
+}
+
+interface ContinueOnDeviceActionOptions {
+  /** The chat belongs to this window's own (ambient) agent and connection. */
+  ambient: boolean
+  /** The chat's owner route, when the row has one; its profile wins over *profile*. */
+  ownerRoute?: { profile?: string }
+  profile?: null | string
+  remote: boolean
+  sessionId: string
+}
+
+/** A chat menu's "Continue on another device" item and the dialog it opens. Offered only by the
+ *  native app on this computer's own connection (as Settings → Web access is), for its own chats. */
+export function useContinueOnDeviceAction({
+  ambient,
+  ownerRoute,
+  profile,
+  remote,
+  sessionId
+}: ContinueOnDeviceActionOptions): {
+  dialog: ReactNode
+  items: ActionItemSpec[]
+} {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const offered = useWebAccessAvailable() && ambient && !remote
+
+  const items: ActionItemSpec[] = offered
+    ? [
+        {
+          disabled: !sessionId,
+          icon: 'device-mobile',
+          label: t.settings.gateway.webAccess.handoff.menuItem,
+          onSelect: () => {
+            triggerHaptic('selection')
+            setOpen(true)
+          }
+        }
+      ]
+    : []
+
+  const dialog = open ? (
+    <ContinueOnDeviceDialog
+      onOpenChange={setOpen}
+      open
+      profile={ownerRoute?.profile ?? profile}
+      sessionId={sessionId}
+    />
+  ) : null
+
+  return { dialog, items }
 }
 
 interface ContinueOnDeviceDialogProps {

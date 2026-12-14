@@ -13,8 +13,12 @@ from urllib.parse import quote
 
 import pytest
 
-from tests.hermes_cli.test_webapp_gated_sign_out import PASSWORD, USER, WEBAPP, gated
+from tests.hermes_cli import test_webapp_gated_sign_out as gated_sign_out
+from tests.hermes_cli.test_webapp_gated_sign_out import PASSWORD, USER, WEBAPP
 from tests.hermes_cli.test_webapp_socket_tickets import _TOKEN, serve_webapp
+
+#: The gated Webapp fixture (a password and an OAuth provider behind the sign-in gate), shared.
+gated = gated_sign_out.gated
 
 SESSION = "20261214_101500_ab12cd"
 

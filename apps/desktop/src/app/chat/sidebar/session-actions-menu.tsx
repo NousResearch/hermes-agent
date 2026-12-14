@@ -84,10 +84,9 @@ import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenSessionInTerminal, canOpenSessionWindow, openSessionInTerminal } from '@/store/windows'
 
-import { useWebAccessAvailable } from '../../settings/web-access-settings'
 import type { SessionTitleResponse } from '../../types'
 
-import { ContinueOnDeviceDialog } from './continue-on-device-dialog'
+import { useContinueOnDeviceAction } from './continue-on-device-dialog'
 
 // Rename a session, preferring the gateway's session.title RPC over REST.
 //
@@ -555,8 +554,6 @@ function useSessionActions({
 
   const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, scope.profile)
   const [renameOpen, setRenameOpen] = useState(false)
-  const [handoffOpen, setHandoffOpen] = useState(false)
-  const webAccessHost = useWebAccessAvailable()
   // The rename item opens a Dialog. When a menu closes, Radix restores focus to
   // its trigger — for a sidebar row that trigger is the row's own <button>, so
   // focus lands there instead of the dialog's input: Space then activates the
@@ -566,6 +563,7 @@ function useSessionActions({
   // the project menu's appearance-popover guard.
   const suppressCloseFocusRef = useRef(false)
   const isRemote = useStore($connection)?.mode === 'remote'
+  const handoff = useContinueOnDeviceAction({ ambient: actionScope.ambient, ownerRoute, profile, remote: isRemote, sessionId })
   // The row's finished-unread dot is cleared by opening the session (main or
   // tile) — this menu item is the explicit escape hatch for the rest. Read as
   // this row's own flag, so a click elsewhere re-renders no row's menus.
@@ -641,21 +639,7 @@ function useSessionActions({
           })
         ]
       : []),
-    // Open this chat in the Webapp on a phone or another computer. Only the native app on this
-    // computer's own connection can ask (as for Settings → Web access), for the chats it serves.
-    ...(webAccessHost && actionScope.ambient && !isRemote
-      ? [
-          spec({
-            disabled: !sessionId,
-            icon: 'device-mobile',
-            label: t.settings.gateway.webAccess.handoff.menuItem,
-            onSelect: () => {
-              triggerHaptic('selection')
-              setHandoffOpen(true)
-            }
-          })
-        ]
-      : [])
+    ...handoff.items
   ]
 
   // IDENTITY — name/mark/reference the session. Rename is omitted (not
@@ -941,15 +925,6 @@ function useSessionActions({
     />
   ) : null
 
-  const handoffDialog = handoffOpen ? (
-    <ContinueOnDeviceDialog
-      onOpenChange={setHandoffOpen}
-      open={handoffOpen}
-      profile={ownerRoute?.profile ?? profile}
-      sessionId={sessionId}
-    />
-  ) : null
-
   // Consumed once per close: when rename was the action that closed the menu,
   // block Radix's focus-restore to the trigger so the dialog input keeps focus.
   const onCloseAutoFocus = (event: Event) => {
@@ -963,7 +938,7 @@ function useSessionActions({
     dialogs: (
       <>
         {renameDialog}
-        {handoffDialog}
+        {handoff.dialog}
       </>
     ),
     onCloseAutoFocus,

@@ -32,6 +32,7 @@ import {
 } from './preview-servers'
 
 const POLL_MS = 1200
+const LOG_LINES = 8
 
 interface PreviewServersButtonProps {
   /** Show a server's address in this tab. */
@@ -295,10 +296,15 @@ function ServerRow({
           </div>
           {server.log_tail ? (
             <pre
-              className="mt-1 max-h-32 overflow-auto rounded bg-muted px-2 py-1 font-mono text-[0.625rem] whitespace-pre-wrap"
+              className="mt-1 max-h-40 overflow-auto rounded bg-muted px-2 py-1 font-mono text-[0.625rem] whitespace-pre-wrap"
               data-slot="preview-servers-log"
             >
-              {server.log_tail.trim().split('\n').slice(-12).join('\n')}
+              {/* The end of the log is what explains the failure. */}
+              {server.log_tail
+                .split('\n')
+                .filter(line => line.trim())
+                .slice(-LOG_LINES)
+                .join('\n')}
             </pre>
           ) : null}
         </div>

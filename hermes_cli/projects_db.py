@@ -600,6 +600,7 @@ def branch_name_for(project: Project, task_id: str, *, title: str = "") -> str:
 SOURCE_KIND_FILE = "file"
 SOURCE_KIND_REPLY = "reply"
 _MAX_SOURCE_LABEL = 120
+_LABEL_UNSAFE_RE = re.compile(r"""[\s()\[\]{}<>"'`]+""")
 
 
 @dataclass
@@ -641,7 +642,9 @@ class ProjectSource:
 
 
 def _clean_label(label: str) -> str:
-    text = " ".join(str(label or "").split())[:_MAX_SOURCE_LABEL].strip()
+    """A label that reads back whole as one ``@source:<label>`` token: whitespace, quotes and brackets
+    become ``-`` and trailing sentence punctuation is dropped (the reference parser strips it)."""
+    text = _LABEL_UNSAFE_RE.sub("-", str(label or "").strip())[:_MAX_SOURCE_LABEL].rstrip(",.;!?-")
     if not text:
         raise ValueError("source label must not be empty")
     return text
@@ -762,6 +765,26 @@ def update_source(
         return False
     sql = f"UPDATE project_sources SET {', '.join(sets)}, updated_at = ? WHERE id = ? AND project_id = ?"
     return _execute_rowcount(conn, sql, [*params, _now(), src.id, project_id]) > 0
+
+
+def source_completions(cwd: str, query: str = "") -> list[tuple[str, str]]:
+    """``(reference value, meta)`` for each source of the project owning ``cwd`` whose label starts
+    with ``query`` (case-insensitive): what ``@source:`` autocompletes to. Read-only; no projects DB
+    means no sources."""
+    if not projects_db_path().is_file():
+        return []
+    with connect_closing() as conn:
+        project = project_for_path(conn, cwd)
+        sources = list_sources(conn, project.id) if project is not None else []
+    want = str(query or "").lower()
+    out = []
+    for src in sources:
+        if not src.label.lower().startswith(want):
+            continue
+        status = src.file_status() if src.kind == SOURCE_KIND_FILE else {"available": True}
+        meta = f"{project.name} · {src.kind}" + ("" if status["available"] else " · missing")
+        out.append((src.label, meta))
+    return out
 
 
 def detach_source(conn: sqlite3.Connection, project_id: str, source_id: str) -> bool:

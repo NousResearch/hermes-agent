@@ -9,7 +9,8 @@ import { useEffect, useState } from 'react'
 const ATTRS = ['class', 'style', 'data-hermes-mode', 'data-hermes-theme']
 const listeners = new Set<() => void>()
 let observer: MutationObserver | null = null
-let framed = false
+// Cancels the deferred geometry repaint while one is scheduled.
+let cancelFramed: (() => void) | null = null
 
 const publish = () => listeners.forEach(l => l())
 
@@ -17,17 +18,23 @@ const publish = () => listeners.forEach(l => l())
 // ResizeObserver after it. A skin that reads geometry repaints once per frame, in the task after
 // it, when both have landed. Palette changes never wait: they publish on their own batch.
 function publishAfterFrame() {
-  if (framed) {
+  if (cancelFramed) {
     return
   }
 
-  framed = true
-  requestAnimationFrame(() =>
-    setTimeout(() => {
-      framed = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const frame = requestAnimationFrame(() => {
+    timer = setTimeout(() => {
+      cancelFramed = null
       publish()
     })
-  )
+  })
+
+  cancelFramed = () => {
+    cancelAnimationFrame(frame)
+    clearTimeout(timer)
+  }
 }
 
 // These root vars position chrome, not palette/font tokens. Keep every other
@@ -125,6 +132,10 @@ export function onThemeRepaint(fn: () => void): () => void {
     if (listeners.size === 0) {
       observer?.disconnect()
       observer = null
+      // A repaint still waiting on its frame belongs to the listeners that just left: whoever
+      // subscribes next has read current styles and hears only about new mutations.
+      cancelFramed?.()
+      cancelFramed = null
     }
   }
 }

@@ -20,11 +20,23 @@ const originalClass = root.className
 const disposers: Array<() => void> = []
 
 // One frame, in browser order: the MutationObserver batch, rAF, then the task after the frame.
-const frames: FrameRequestCallback[] = []
-const runFrame = () => frames.splice(0).forEach(run => run(0))
+const frames = new Map<number, FrameRequestCallback>()
+let frameId = 0
+
+const runFrame = () => {
+  const due = [...frames.values()]
+  frames.clear()
+  due.forEach(run => run(0))
+}
+
 const nextTask = () => new Promise(resolve => setTimeout(resolve))
 
-vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => frames.push(run))
+vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => {
+  frames.set((frameId += 1), run)
+
+  return frameId
+})
+vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
 
 const flush = async () => {
   await act(async () => {
@@ -240,6 +252,33 @@ describe('theme repaint subscriptions', () => {
     expect(repaint).toHaveBeenCalledTimes(21)
     await flush()
     expect(repaint).toHaveBeenCalledTimes(21)
+  })
+
+  it.each([
+    ['before its frame', () => {}],
+    ['between its frame and the task after it', runFrame]
+  ])('drops a deferred geometry repaint when the last listener leaves %s', async (_window, advance) => {
+    const style = window.document.createElement('style')
+    style.id = 'hermes-desktop-custom-css'
+    style.textContent = ':root { --author-pad: calc(var(--portal-rail-width) / 10); }'
+    window.document.head.append(style)
+    const gone = vi.fn()
+    const stop = onThemeRepaint(gone)
+    root.style.setProperty('--portal-rail-width', '250px')
+    await Promise.resolve()
+    advance()
+    stop()
+
+    // A consumer mounting now has just read fresh styles: the old move is not its news.
+    const mounted = vi.fn()
+    disposers.push(onThemeRepaint(mounted))
+    await flush()
+    expect(mounted).toHaveBeenCalledTimes(0)
+    expect(gone).toHaveBeenCalledTimes(0)
+
+    root.style.setProperty('--portal-rail-width', '251px')
+    await flush()
+    expect(mounted).toHaveBeenCalledTimes(1)
   })
 
   it('ignores geometry under authored CSS that never reads it (a palette-only skin like Portal)', async () => {

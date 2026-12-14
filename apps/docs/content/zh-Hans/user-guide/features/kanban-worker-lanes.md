@@ -26,7 +26,7 @@ Hermes Kanban 拥有生命周期的真实状态——`ready` → `running` → `
 
 ### 1. assignee 字符串
 
-调度器将 `task.assignee` 与 Hermes 智能体名称（默认通道形态）或已注册的不可生成标识符（插件通道形态——见下文[添加外部 CLI worker 通道](#adding-an-external-cli-worker-lane)）进行匹配。assignee 无法解析的任务将保留在 `ready` 状态，并记录 `skipped_nonspawnable` 事件，以便看板运维人员修复；它们不会被静默丢弃，也不会由任意回退逻辑执行。
+调度器将 `task.assignee` 与 Hermes 智能体名称（默认通道形态）或已注册的不可生成标识符（插件通道形态——见下文[添加外部 CLI worker 通道](#adding-an-external-cli-worker-lane)）进行匹配。assignee 无法解析的任务将保留在 `ready` 状态，并记录 `unknown_assignee` 事件（分类为 `capability`），以便看板运维人员修复；它们不会被静默丢弃，也不会由任意回退逻辑执行。
 
 ### 2. 生成机制
 

@@ -198,6 +198,21 @@ Board resolution order (highest precedence first):
    boards switch`.
 4. `default`.
 
+When you name only a task id and no board at all, `show`, `comment`,
+`unblock` and `diagnostics` fall back to a global lookup: the id is
+located on the active boards (archived boards excluded), and exactly one
+board holding it is used as if you had passed `--board`. An id present on
+several boards is refused with the list of slugs — nothing is changed
+until you name one — and an id on no board reports the boards that were
+searched. Dispatched workers and `delegate_task` children never get this
+fallback: their pinned board is their isolation, so a global lookup must
+not cross it.
+
+`hermes kanban show <id> --compact` prints a bounded view (status,
+assignee, board, parents/children, the last runs and comments) instead of
+the full body/result/event dump; `kanban_show(compact=True)` and
+`kanban_list(compact=True)` do the same for the tool payloads.
+
 Slugs are validated: lowercase alphanumerics + hyphens + underscores, 1-64
 chars, must start with alphanumeric. Uppercase input is auto-downcased.
 Anything else (slashes, spaces, dots, `..`) is rejected at the CLI layer
@@ -836,10 +851,12 @@ Config knobs (all under `kanban:` in `~/.hermes/config.yaml`):
 | `auto_decompose` | `true` | Dispatcher auto-runs the built-in decomposer for Triage tasks every tick. It does not gate agent-driven `kanban_create` calls or creator wake turns. |
 | `auto_decompose_per_tick` | `3` | Cap on decompositions per dispatcher tick. Excess defers to the next tick. |
 | `orchestrator_profile` | `""` | Agent assigned to the root/orchestration task after decomposition. Empty = the root task keeps its own assignee, else the active default agent. |
+| `kanban.resume_session` | `false` | Continue the PREVIOUS attempt's session after an infrastructure interruption (crash, timeout, etc.) instead of starting a new one. |
 | `default_assignee` | `""` | Where a child task lands when the LLM picks an unknown agent. Empty = fall back to the root task's assignee, else the active default. |
 | `auto_subscribe_on_create` | `true` | When `kanban_create` runs inside a persistent gateway/TUI session, terminal events resume that originating agent with a synthetic status turn. Set to `false` for passive completion or to require explicit `kanban_notify-subscribe` calls. Independent of `auto_decompose`. |
 | `notify_in_gateway` | `true` | Poll and deliver Kanban subscriptions from this gateway. Set to `false` on agents that own no notification subscriptions to stop the idle five-second notifier poll. Independent of `dispatch_in_gateway`; non-dispatch gateways may still own agent-specific delivery adapters. |
 | `done_sub_retention_days` | `30` | Notify subscriptions survive `done` (reopen-safe) and are removed on `archived`. The notifier GC purges subscriptions whose task has been `done` or `blocked` with no new events for this many days, bounding sub-table growth on boards that never archive. `0` disables the sweep. |
+| `notify_digest_seconds` | `900` | Anti-burst window for gateway notifier pings: a task's pure-diagnostic failure events (`crashed`, `timed_out`, `gave_up`, blocks and status flips that need no owner input) hold for this many seconds and arrive as ONE summary — per-kind counts, the latest issue, the last event id and the card id. Review verdicts (`completed`, `review_requested`, `changes_requested`) and `needs_input` gates stay immediate. `0` disables the digest (legacy per-event pings); values are capped at 1800 (30 min). |
 
 And the two auxiliary LLM slots:
 
@@ -960,7 +977,7 @@ hermes kanban list [--mine] [--assignee P] [--status S] [--tenant T] [--archived
         [--workflow-template-id <id>] [--current-step-key <key>]
         [--sort completed-desc|created|created-desc|priority|priority-desc|status|assignee|title|updated]
         [--json]
-hermes kanban show <id> [--json]
+hermes kanban show <id> [--compact] [--json]
 hermes kanban assign <id> <profile>                    # or 'none' to unassign
 hermes kanban reassign <id>... <profile>               # bulk re-assign tasks to a profile
 hermes kanban edit <id> [--title ...] [--body ...]     # edit task title / body / priority in place
@@ -1021,6 +1038,7 @@ All commands are also available as a slash command in the interactive CLI and in
 | `kanban.dispatch_profiles` | unset (any existing agent) | Per-home claim allowlist for boards shared across Hermes homes. When the key is present, this home's dispatcher only claims cards whose assignee is listed — fail-closed: an empty list, `null` or a bare `dispatch_profiles:` claims nothing, and a config read that fails logs a warning and claims nothing; other assignees land in `skipped_nonspawnable`. Only omitting the key means "any existing agent". `hermes kanban diagnostics` prints the resolved value for this home (`any`, the listed names, or `none (fail-closed: …)`). See [Shared boards across homes](#shared-boards-across-homes). |
 | `kanban.auto_promote_children` | `true` | After `decompose_triage_task()` produces children with no parent-blocker dependencies, they're automatically promoted to `ready` so the dispatcher can pick them up. Set to `false` to require manual review — children stay in `todo` until you promote them. |
 | `kanban.default_workdir` | unset | Board-level default working directory applied to new tasks when neither `--workspace` nor the task itself overrides it. Per-task `workspace:` still wins. |
+| `kanban.availability` | unset (no gating) | Per-profile cooldowns: a profile declared unavailable until an instant is not spawned until it passes. See [Profile availability cooldowns](#profile-availability-cooldowns). Live like the concurrency caps. |
 
 ```yaml
 kanban:
@@ -1067,6 +1085,150 @@ The dispatcher refuses to re-spawn a ready or review task when its latest ended 
 To see why a ready card is not spawning, run `hermes kanban dispatch --dry-run` — the output lists `Guarded (<reason>): <task id>` per held card (and `respawn_guarded`, `rate_limited`, `skipped_locked`, `memory_pressure` with `--json`). The gateway's and the standalone daemon's "dispatcher stuck" warning also names what the last tick held back, e.g. `Last tick held back: active_pr=1`.
 
 `recent_success` and `active_pr` hold the **ready** lane only — they are the inputs to a review handoff, not signals against one. To have a reviewer, closer or other recovery agent pick up a card whose PR is already open, either move it to the review lane with `hermes kanban request-review <id>` (accepted from `ready` as well as `running`; the review-lane spawn is not subject to either guard) or hand the ready card to that agent with `hermes kanban assign <id> <profile>`: a handoff recorded *after* the PR comment — an operator reassign, a reviewer's changes-requested verdict, or a review reopen — lifts `active_pr` for the agent now named on the card, because that PR is exactly what it must work on. Only a change to a *different* agent counts: re-assigning the same agent, unassigning, or the dispatcher's own `kanban.default_assignee` fill-in does not lift the guard, so the assignee that opened the PR is still not re-spawned against it after a crash, reclaim or no-op reassign, and a newer PR comment posted after the handoff guards again. A deliberate re-queue after a success (drag `done→ready`, `unblock`, re-promotion) also lifts `recent_success`, so a manual re-run is never silently held for the whole window.
+
+### One writer per repository, and the import smoke
+
+The dispatcher serializes **writers** per canonical Git repository root; reviews and read-only work are not writers and are never held by the lock. A second code card on the same repo is *deferred*, not blocked: it keeps its lane (`ready`/`todo`), gets one deduplicated `writer_busy` event naming the repo root and the writer it is behind (`blocking_task_id`, `blocking_run_id`), and is retried on the next tick. Deferring consumes no retry budget and never marks the card `blocked`. Two different repositories never contend. The lock key is `repo:<canonical git root>`, plus the board when the same repository is served by several boards. A card counts as a writer when it declares code work (`Preflight: code`, or a non-review lane whose body asks for file changes); a `Base: snapshot` or worktree card is a writer on the tree it declares, not on the shared checkout.
+
+**Import smoke before spawn.** The dispatcher compiles the Python a card will actually work on before it claims or spawns — compile only, no import, no side effects, no `.pyc`: it is a read-only diagnostic, not an execution. The scope is the card's `Authorized files:` / `Snapshot files:` when they resolve to Python; a `Base: snapshot` card checks its overlay, because only the overlaid dirty files reach it. A card that declares no Python falls back to the core modules (`hermes_cli/kanban_db.py`, `kanban.py`, `kanban_db_dispatch.py`), capped at 500 files so a tick cannot stall. When compilation fails there is **no claim, no worker and no retry consumed**: the card stays `ready` and gets a deduplicated `runtime_not_importable` event with the offending file and the first error (`name:line: message`). A re-check on an isolated worktree immediately before the spawn catches a tree that changed between the gate and the claim; there the existing claim is released through the host spawn-refusal path with `infrastructure=True`, so no failure counter and no `gave_up` are charged.
+
+### Bounded runs and checkpoints
+
+Runtime limits per card type: **code 45 minutes**, **research 45 minutes**, **review/audit 20 minutes** by default. An explicit `max_runtime_seconds` on the card (or `--max-runtime` at creation) wins verbatim, so a long run asks for a longer budget rather than inheriting one. A run that is genuinely long renews its budget only by writing a checkpoint — a timeout is not extendable by intent.
+
+The checkpoint is a comment in this exact shape (any heading level is recognised; the five fields are parsed):
+
+```
+## Checkpoint
+- changed_files: [...]
+- checks_run: [...]
+- blockers: [...]
+- next_step: ...
+- diff_state: propre|sale|worktree|snapshot
+```
+
+`diff_state` is `propre` (clean), `sale` (dirty), `worktree` or `snapshot`. At **50 %** of the limit with no checkpoint in the *current* run the tick emits `checkpoint_due` (`threshold_percent: 50`); at **80 %**, `checkpoint_overdue` (`threshold_percent: 80`). Both are deduped per run, so each appears once. A checkpoint written by the current run suppresses both and emits one `checkpoint_seen` per checkpoint id, carrying elapsed/limit/progress/`diff_state`/`blockers`/`next_step` — that is the resume breadcrumb. A checkpoint left by an *earlier attempt* must not silence the current run: the lookup is scoped to the run start.
+
+When the limit hits without a structured checkpoint, the usual timeout reclaim applies (SIGTERM, then SIGKILL after a 5 s grace, card back to `ready`). When the run **did** leave a checkpoint it is not re-queued blind: it is blocked typed and sticky — `needs_input` when the checkpoint lists blockers (a human decision is required), otherwise `transient` (technical, resumable from the checkpoint) — and the `checkpoint_timeout_blocked` event carries the checkpoint id, its `next_step`/`diff_state`, the chosen kind and — per the contract — an `ro_action`. That is the bounded-repair path: the next attempt starts from the checkpoint, the real diff and the announced tests, never from zero; with no checkpoint at all, a restart begins with a mandatory disk inventory before the first edit.
+
+### Typed blocks and the Ro inbox
+
+Every block carries a `block_kind`: `needs_input` (a decision from Ro), `capability` (something the operator or the install must provide), `transient` (technical, retryable), `dependency` (waiting on another card) — or `null` for a legacy generic block. `kanban block --kind` and the `kanban_block` tool accept it, validate against that set and refuse an unknown value; dispatcher-written blocks always carry one. A `dependency` block with no incomplete parent is rewritten to `needs_input` and records `requested_kind: dependency` / `rekind_reason: no_open_parent`, because `todo` would only be re-promoted and respawned.
+
+For `needs_input` and `capability` the block can also carry a flat `ro_action` payload, so the handoff is an action rather than prose:
+
+```json
+{
+  "ro_action": "choose_reviewer_provider",
+  "summary_simple": "Review is blocked because x-studio's provider answers 404.",
+  "options": ["A", "B", "C"],
+  "recommendation": "A",
+  "consequence_if_delayed": "The card stays in review without a verdict."
+}
+```
+
+No secrets in it — card ids, profiles and states only. It is what makes the proactive Ro surface deterministic instead of a reading of prose.
+
+### Automatic review and provider availability
+
+**Review routing.** When a handoff names no reviewer, the router picks one that is independent (never the implementer), installed, under capacity on every board, free of an active availability hold and without a recent crash: primary `x-studio`, read-only overflow `orchestrator-2`. An explicit reviewer who is still independent stays authoritative. External harnesses (`opencode`, `workbuddy`) are never Kanban assignees and are refused as reviewers. With no eligible candidate the handoff carries `review_routing_refused` with per-candidate diagnostics and the card parks in `review` — it is never auto-reviewed by the worker that did the work.
+
+**Provider availability.** The dispatching home can declare holds in its `config.yaml` under `kanban.availability` (a profile, an ISO-8601 `unavailable_until`, an optional `reason`, optional `context_cap`). A profile inside a future hold is **not spawned** that tick: its cards keep their lane, nothing is claimed, no worker exists and nothing counts as a failure; a deduplicated `profile_unavailable` event names the instant, reason and cap, and the tick after the instant spawns normally. Entries the parser cannot fully read are dropped with one warning, so a typo cannot strand the board — the hold fails open, and the warning is the cost. Holds are explicit, never invented: no cooldown is created from a provider error the dispatcher did not see.
+
+### `hermes kanban doctor`
+
+One read-only command per board. Contract: a short human summary per board, `--json` for scripts and Mission Control, exit `0` when clean and `1` with named findings otherwise, and **no writes** — it never unblocks, never reaps and never re-spawns. The check set: imports/compilation of the core modules; per-profile caps and running runs; active writers per repository; expired claims and stale heartbeats; blocks without a `block_kind`; `needs_input`/`capability` blocks without an `ro_action`; unknown assignees in `ready`; runs past 50 % without a checkpoint; and reviews where the reviewer equals the implementer.
+
+**Status: live.** `hermes kanban doctor` is a subcommand (`_cmd_doctor` in `hermes_cli/kanban.py`) that runs `kanban_diagnostics.run_board_doctor` — one read-only pass over the whole board, every check a `SELECT` or a parse-only `compile()`, nothing written. It prints the human report (`--json` for scripts and Mission Control) and exits `0` when the board is clean, `1` with named findings otherwise. The per-task rule engine behind `hermes kanban diagnostics` (alias `diag`) feeds the same checks; `doctor` is the board-wide surface, `diagnostics` the per-card list.
+
+**Status of this snapshot (2026-12-14).** Every contract below is implemented, wired into the dispatcher and pinned by tests, so the events are observed in a live tick:
+
+| Contract | Implementation | Status |
+|---|---|---|
+| `writer_busy` / mono-writer | `hermes_cli/kanban_db_dispatch.py` + `tests/hermes_cli/test_kanban_shared_writer_lock.py` | live — the tick defers a second code card of one repo |
+| `runtime_not_importable` | `hermes_cli/kanban_card_runtime.py`, called before the claim in the dispatcher | live |
+| `checkpoint_due` / `checkpoint_seen` / `checkpoint_overdue` / `checkpoint_timeout_blocked` | `hermes_cli/kanban_checkpoint.py`, tick + timeout path | live |
+| `block_kind` | `kanban_db.block_task`, parser `--kind`, tool validation | live |
+| `ro_action` | call site `kanban_checkpoint.block_after_timeout_with_checkpoint`, helper `kanban_db.ro_action_payload` | live |
+| review routing | `hermes_cli/kanban_review_routing.py`, called from `request_review` | live |
+| provider holds | `hermes_cli/kanban_profile_availability.py`, read by the dispatcher each tick | live |
+| card-contract preflight, worktree isolation, review proof | `kanban_card_preflight.py`, `kanban_card_isolation.py`, `kanban_review_proof.py` | live |
+| `hermes kanban doctor` | `kanban_diagnostics.run_board_doctor`, CLI `kanban.py::_cmd_doctor` | live — read-only board-wide health pass |
+### Profile availability cooldowns
+
+A profile can declare itself out of service until an instant, and the dispatcher stops spawning it — no worker is burned on a provider that is degraded, rate-limited, or out of credit. Declare the holds under `kanban.availability` in the **dispatching home's** `config.yaml` (the home whose gateway runs the dispatcher, the same place `kanban.dispatch_profiles` and the concurrency caps live — not the assignee agent's):
+
+```yaml
+kanban:
+  availability:
+    libry:
+      unavailable_until: "2026-12-13T12:00:00Z"   # ISO-8601 instant; no offset = UTC
+      reason: "nvidia stepfun DEGRADED, falling back"   # optional, short, no secret
+      context_cap: 12156                          # optional; informational only
+```
+
+While a hold is active the assignee's `ready` and `review` cards stay in their lane: nothing is claimed, no worker is spawned, and no failure is counted. A deduplicated `profile_unavailable` event carries the instant, the reason and (when set) the measured context cap, so `hermes kanban tail <id>`, `hermes kanban show <id>` and `hermes kanban diagnostics` name the condition being waited out until a tick **after** the deadline spawns the cards normally. `hermes kanban dispatch --dry-run` prints `Deferred (<profile> unavailable until <instant> [<reason>]): <task id>` (and `availability_deferred` with `--json`), and the gateway's "dispatcher stuck" line counts `availability_deferred=…` in what the last tick held back.
+
+Two properties are deliberate:
+
+- **Absolute instants, not durations.** A `unavailable_until` is an ISO-8601 timestamp, never "30m": an ambiguous duration is how a typo holds a profile indefinitely. An entry that cannot be read fully is **dropped with a warning** and its profile dispatches normally — other entries still apply — because a half-readable hold that strands the board is worse than the un-cooled spawn the hold was meant to prevent. A `context_cap` that is not an integer ≥ 1 drops its entry the same way; a valid one is carried on the diagnostic so the next review of the cooldown sees the measurement that motivated it.
+- **Live, like the concurrency caps.** The mapping is re-read every dispatcher tick, so an edit applies on the next tick without a gateway restart; removing the key (or letting the instant pass) resumes the profile with no restart. Unlike `kanban.max_in_progress`, the boot-time value is only a log line: what a tick uses is what `config.yaml` says when that tick runs.
+
+An absent `kanban.availability`, an expired instant, and a profile named in the mapping that has no cards all leave dispatch exactly as before this schema existed. Unlike `blocker_auth` the expiry is automatic — the deadline itself lifts the hold, there is nothing to clear.
+
+### Card contract preflight
+
+Before claiming or spawning a card, the dispatcher runs a read-only **contract preflight** so a badly-framed card is refused early with a structured reason instead of burning a worker round in the wrong place. Two checks:
+
+- **Workspace existence** (every card that declares one): a card whose workspace kind is `dir` and whose path does not exist on this host is refused — the dispatcher will not auto-create the directory and spawn a worker into a just-born empty dir. `scratch` paths are generated at claim time and `worktree` paths are created by the worktree resolver, so neither is checked.
+- **Test command** (code cards only): a card whose body declares `Preflight: code` must also carry a non-empty `Test command:` line; without one the dispatcher cannot verify the work and refuses. Read-only/docs cards marked `Preflight: readonly` (or `docs`/`exempt`/`lecture seule`) are exempt, and cards with no marker at all (legacy cards) are never checked for a test command — only the workspace-existence rule applies to them, so existing boards keep working unchanged.
+
+The card body's contract block is free-form lines, label case-insensitive, last occurrence wins:
+
+```
+Preflight: code
+Workspace: C:\src\repo   (dir)
+Authorized files: hermes_cli/kanban_*.py
+Test command: scripts/run_tests.sh tests/hermes_cli/test_kanban_card_preflight.py
+Verification criteria: the referenced tests pass
+```
+
+The `Workspace` line is informational — the task's own workspace fields are canonical — and the other three sections are rendered back to the worker under a `## Code contract` section of its context. A refusal writes one `preflight_refused` task event (deduplicated per distinct payload, so a card waiting for an operator fix costs one row per tick, not one per minute) and records the `(task, code)` pair in the tick result; the card keeps its lane, so `hermes kanban tail` and the task diagnostics name the fix (`workspace_missing`: create the directory or repoint the card; `no_test_command`: add the test command or mark the card `readonly`). Fixing the card makes the next dispatcher tick spawn it; the dry-run report and the "dispatcher stuck" line show the refusal codes under `preflight_…`. The decompose/specify orchestrator prompts and the `create` command help carry the same contract guidance, so cards born through those pipelines are already shaped for the preflight.
+
+### Code cards get their own worktree
+
+A code card (`Preflight: code`) that declares a workspace inside a git repo no longer runs in the shared checkout: at claim time the dispatcher redirects it into a dedicated linked worktree `<repo>/.worktrees/<task-id>` on branch `wt/<task-id>`, records the explicit base commit it was cut from (the `worktree_base` column plus a `worktree_isolated` event), and flips the card's workspace kind to `worktree` so completion reaps that worktree like any other. Two parallel cards therefore never see each other's uncommitted changes, and the worker context carries an `## Isolation (K-A3 …)` section naming the repo, the branch/worktree, the base, and the install path to sync after review. Read-only/docs cards, cards with no contract marker, and cards whose workspace identifies no git repo are untouched; `worktree`-kind cards were already isolated, so only their base (the branch's fork point) is recorded.
+
+The base must be honest. If the source checkout carries uncommitted diffs, a worktree based on `HEAD` would drop them silently, so the preflight refuses the card with `dirty_base`, naming the dirty paths and the two permitted fixes:
+
+- **Commit or stash the diffs** — they become the base (the card's worktree then starts from what you recorded).
+- **Declare a snapshot** — add `Base: snapshot` to the card body, optionally with `Snapshot files: <paths/globs>` (defaulting to the card's `Authorized files`). The dispatcher overlays exactly those files into the new worktree and records a per-file sha256 proof on the `worktree_isolated` event, so the worker sees the indispensable content on top of a known base while the source checkout keeps its own state.
+
+A card may also pin an explicit base with `Base: <commit sha>`; its branch is cut from that commit instead of `HEAD`.
+
+### Syncing the install after review
+
+Hermes runs from an editable install whose `site-packages` points at the install's `workspace/` tree, so reviewed repo changes must be copied there before the running agent uses them. `hermes kanban sync-install <task-id>` does that for one card's file set only — the `changed_files` from its run handoffs — proving sha256 on both the source and the destination file, and never touching anything else in the install:
+
+```
+hermes kanban sync-install t_c6788378            # plan only: hashes, nothing written
+hermes kanban sync-install t_c6788378 --yes      # copy + verify, record an install_synced event
+hermes kanban sync-install t_c6788378 --json     # machine-readable report
+```
+
+The write is gated: a card whose completion contract is `local-only` and that has not been reviewed is refused ("désactivée par défaut"); `--force` overrides that deliberately and the override is recorded on the event. A launcher that named its own install state folder (`HERMES_INSTALL_STATE_DIR`) never resolves the real install, so the command fails cleanly instead of writing the wrong tree.
+
+### Review proof gate
+
+A review handoff carries the proof of what was run. When a card declares code work (`Preflight: code`) or its handoff declares `changed_files`, the transition to the review column is refused unless the handoff metadata contains:
+
+- `changed_files` — non-empty list of the files the run touched;
+- `checks_run` — non-empty: each entry the exact command that was run and its result, or a reference to the captured output (plain strings or `{cmd, result}`-style dicts are both accepted);
+- `limits` — what this verification does NOT cover (`limits`, `limites` or `limit`).
+
+Read-only / docs / tests-only cards list no files, but they must name their proof type explicitly, e.g. `checks_run=["none: lecture seule — <what you inspected>"]` (or `aucun:`), or list the checks they ran. A legacy card (no contract marker) whose handoff declares no file change keeps the old behaviour, so existing boards keep working.
+
+A refused handoff never reaches review: the task stays with the implementer, one `review_proof_refused` event records the code and the actionable reason, and nothing is invented. The gate reads the card contract and the handoff metadata only — never the workspace — and the operator `--force` override of a live claim does not bypass it. The dashboard surfaces the refusal reason instead of a generic toast. The gate deliberately does not re-run any check: a handoff that claims work must show the evidence, and an absent or empty field is a refusal, not a pass.
 
 ### Drag-to-delete and bulk delete (dashboard)
 
@@ -1310,6 +1472,8 @@ hermes kanban notify-unsubscribe t_abcd \
 
 A subscription removes itself automatically once the task reaches `done` or `archived`; no cleanup needed.
 
+**Anti-burst digest.** Failure noise is grouped by default: a task's pure-diagnostic events — `crashed`, `timed_out`, `gave_up`, blocks and status flips that need no owner decision — hold for `kanban.notify_digest_seconds` (default 900, i.e. 15 minutes; capped at 30) and then arrive as ONE summary with the card id, a per-kind count (`crashed ×2, timed_out ×1`), the latest issue and the last event id, so a crash-retry loop costs a single message instead of one per retry. Nothing is lost or duplicated: the count and the event-id reference cover every grouped event, and the durable per-subscription cursor still advances only after the summary is actually delivered (a gateway restart mid-window just re-opens the window). Review verdicts (`completed`, `review_requested`, `changes_requested`) and `needs_input` gates bypass the window and notify immediately, as do any batches that mix an immediate event into the failures. Set `kanban.notify_digest_seconds: 0` to restore one message per event.
+
 When an agent runs `notify-subscribe` from inside a gateway chat (through its terminal tool) and the
 target is that same chat (and topic), a missing `--user-id` is filled with the sender of the turn. In groups with
 `group_sessions_per_user` (the default), that keeps the wake in the participant's own session instead
@@ -1500,7 +1664,7 @@ Every transition appends a row to `task_events`. Each row carries an optional `r
 | `promoted` | — | `todo → ready` because all parents hit `done`. `run_id` is `NULL`. |
 | `claimed` | `{lock, expires, run_id}` | Dispatcher atomically claimed a `ready` task for spawn. |
 | `completed` | `{result_len, summary?}` | Worker wrote `--result` / `--summary` and task hit `done`. `summary` is the first-line handoff (400-char cap); full version lives on the run row. If `complete_task` is called on a never-claimed task with handoff fields, a zero-duration run is synthesized so `run_id` still points at something. |
-| `blocked` | `{reason, kind, recurrences}` | Worker or human flipped the task to `blocked`. `kind` is the typed block reason (`needs_input`, `capability`, `transient`, or `null` for a generic block); `recurrences` is the unblock-loop counter. A `kind=dependency` block with no incomplete parent lands here as `needs_input` (payload adds `requested_kind: dependency`, `rekind_reason: no_open_parent`) because `todo` would only get it re-promoted and respawned on the next dispatch tick. Synthesizes a zero-duration run when called on a never-claimed task with `--reason`. |
+| `blocked` | `{reason, kind, recurrences, ro_action?}` | Worker or human flipped the task to `blocked`. `kind` is the typed block reason (`needs_input`, `capability`, `transient`, or `null` for a generic block); `recurrences` is the unblock-loop counter. For `needs_input`/`capability` that also carry an action, `ro_action` adds the five flat fields (`summary_simple`, `options`, `recommendation`, `consequence_if_delayed`) — see [Typed blocks and the Ro inbox](#typed-blocks-and-the-ro-inbox). A `kind=dependency` block with no incomplete parent lands here as `needs_input` (payload adds `requested_kind: dependency`, `rekind_reason: no_open_parent`) because `todo` would only get it re-promoted and respawned on the next dispatch tick. Synthesizes a zero-duration run when called on a never-claimed task with `--reason`. |
 | `dependency_wait` | `{reason, kind}` or `{reason: parent_not_done, demoted: true, parent}` | Worker blocked with `kind=dependency` while at least one parent is still open — the task is only waiting on another task, so it routes to `todo` (parent-gated, auto-promoted) instead of `blocked` and no recurrence is counted. No human needed. Also emitted when `link`/`kanban_link` puts a `ready` child under a parent that is not `done`: the child drops back to `todo` and this event records why (the `ready → running` claim re-checks parents, so nothing can run it until the parent completes or the link is removed with `hermes kanban unlink`). |
 | `block_loop_detected` | `{reason, kind, recurrences, limit}` | A task was unblocked and re-blocked for the same reason `BLOCK_RECURRENCE_LIMIT` times (default 2). Instead of landing in `blocked` again — where a cron would keep unblocking it — it routes to `triage` for orchestration attention, breaking the unblock↔re-block loop. |
 | `unblocked` | — | `blocked`/`scheduled` → `ready` (or `todo` if parents are still open), either manually, via `/unblock`, or by the dispatcher when a scheduled park's deadline passes (payload `{reason: "scheduled deadline elapsed", status, deadline}`). Resets the dispatcher's `consecutive_failures` but deliberately preserves `block_recurrences` so the loop breaker keeps its memory. `run_id` is `NULL`. |
@@ -1529,8 +1693,16 @@ Every transition appends a row to `task_events`. Each row carries an optional `r
 | `reconciled` | `{reason, claim_lock, claim_expires, worker_pid}` | Orphaned-card reconciliation: the card was `running` with broken claim bookkeeping (`claim_lock` or `claim_expires` NULL — crash mid-claim, manual SQL, DB restore) and no live worker, so none of the TTL/crash/stale paths could ever recover it. The dispatcher requeued it to `ready` with an explanatory comment. Gated by `kanban.reconcile_orphans` in config.yaml (default `true`). |
 | `respawn_guarded` | `{reason}` | Dispatcher refused to re-spawn this ready or review task this tick. Reasons: `infrastructure_cooldown` (the host refused the last spawn — no restart-safe systemd scope — and the cooldown has not elapsed; never counted against the card), `rate_limit_cooldown` (the last run hit a quota wall; same cooldown, never counted), `blocker_auth` (the latest ended run — or, with none, the card's last failure — recorded a quota/auth/429 error that has not been cleared; crashes and rate-limit requeues don't count. It does not expire: it lifts when a newer run ends without such an error (a failed spawn, timeout or give-up with a NULL error still falls back to the last failure) or the stamp is cleared by completion, unblocking a blocked or scheduled card, a manual reclaim or reassignment to another agent), `recent_success` (ready lane only: a completed run happened in the last hour — wait for review before re-running), `active_pr` (ready lane only: a GitHub PR URL appears in a recent comment — a prior worker already opened a PR). The task stays in its lane; the next tick gets another chance to spawn. A guarded tick is not a failure: `consecutive_failures` and the `gave_up` breaker only advance on real spawn or run failures. |
 | `spawn_failed` | `{error, failures}` | One spawn attempt failed (missing PATH, workspace unmountable, …). Counter increments; task returns to `ready` for retry. |
-| `skipped_nonspawnable` | `{assignee}` | Dispatcher refused to spawn because the assignee agent does not exist in this home (or is not in `kanban.dispatch_profiles`, or a plugin runs it elsewhere). Written once per card — repeated only when another event landed in between — so `show`/`tail` name the missing agent without a row per tick. The card stays in `ready`; reassign it or install the agent. |
+| `writer_busy` | `{repo_root, blocking_task_id, blocking_run_id}` | Dispatcher deferred a code card of the same repository root behind an active writer. The card stays in its lane (`ready`/`todo`), no worker, no failure counter and no retry budget spent; one row per card while the same writer holds the repo, repeated only when the blocking run ended and another writer still holds it. |
+| `runtime_not_importable` | `{file, error}` | Importability smoke refused the claim: the card's Python (declared scope, or the core modules when none is declared) does not compile. No claim, no worker, no retry consumed; the card stays `ready`. `error` is the first compile error as `name:line: message`. |
+| `checkpoint_due` | `{elapsed_seconds, limit_seconds, progress_percent, threshold_percent: 50, run_id}` | 50 % of the run limit with no checkpoint written in this run; deduped per run. |
+| `checkpoint_overdue` | `{elapsed_seconds, limit_seconds, progress_percent, threshold_percent: 80, run_id}` | 80 % of the run limit with no checkpoint written in this run; deduped per run. |
+| `checkpoint_seen` | `{checkpoint_id, elapsed_seconds, limit_seconds, progress_percent, diff_state, blockers, next_step}` | A structured `## Checkpoint` comment from the current run was parsed; one event per checkpoint id. |
+| `checkpoint_timeout_blocked` | `{run_id, elapsed_seconds, limit_seconds, checkpoint_id, checkpoint_from_current_run, diff_state, changed_files, checks_run, blockers, next_step, block_kind, ro_action?}` | A timed-out run that left a structured checkpoint was blocked typed and sticky instead of re-queued blind: `needs_input` when the checkpoint lists blockers, otherwise `transient`, with `next_step`/`diff_state` and (for action kinds) a structured `ro_action` payload. |
+| `profile_unavailable` | `{assignee, unavailable_until, reason?, context_cap?}` | The dispatcher held this ready/review card because its assignee declared a `kanban.availability` cooldown (see [Profile availability cooldowns](#profile-availability-cooldowns)). No claim, no spawn, no failure counted; the tick report bucket is `availability_deferred`. Deduplicated per distinct payload: the card costs one row while it waits, not one per tick. |
+| `unknown_assignee` | `{assignee, classification}` | Dispatcher refused to spawn because the assignee agent does not exist in this home (or is not in `kanban.dispatch_profiles`, or a plugin runs it elsewhere). Classified `capability` (missing profile/registration), not `needs_input`. Written once per card — repeated only when another event landed in between — so `show`/`tail` name the missing agent without a row per tick. The card stays in `ready`; reassign it or install the agent. |
 | `protocol_violation` | `{pid, claimer, exit_code, protocol_violation, worker_output?}` | Worker exited successfully while the task was still `running`, usually because it answered without a terminal board call (`kanban_complete`, `kanban_request_review` or `kanban_block`). Emitted on every violation (the payload's `protocol_violation: true` marker is copied into the run metadata and feeds the violation-only retry budget). Below the budget — up to `_PROTOCOL_VIOLATION_FAILURE_LIMIT` (default 3) *consecutive* violations, per-task `max_retries` overriding — the task simply returns to `ready` for another attempt; when the streak reaches the bound the dispatcher also emits `gave_up` and auto-blocks. `worker_output` carries the worker's own last printed text (usually its explanation of why it stopped), also folded into `last_failure_error` and shown to the retry worker as the prior-attempt error. |
+| `skipped_nonspawnable` | `{assignee}` | Legacy name of `unknown_assignee`, kept for cards parked by older dispatchers and still matched by the diagnostics rule; current dispatchers write `unknown_assignee` with the `classification` field. |
 | `gave_up` | `{failures, effective_limit, limit_source, error, terminal_provider?}` | Circuit breaker fired after N consecutive non-successful attempts. Task auto-blocks with the last error. The effective limit resolves as task `max_retries`, then dispatcher `failure_limit` / `kanban.failure_limit`, then the built-in default. `terminal_provider: true` means the worker exited `78` on a provider error a retry cannot fix (credential revoked, model gone) — including a startup credential failure that explicitly requires re-login (`hermes auth` / `setup`), which exits `78` before the first turn; other startup failures exit `1` — and the breaker fired on that first attempt, sticky, regardless of the limit. |
 
 `hermes kanban tail <id>` shows these for a single task. `hermes kanban watch` streams them board-wide.

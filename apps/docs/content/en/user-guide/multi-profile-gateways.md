@@ -270,7 +270,7 @@ running:
   refuses it (`profile_runs_elsewhere`);
 - the dashboard's cron, session, file and Webapp requests for it answer `409`,
   and the Kanban dispatcher leaves cards assigned to it in `ready`
-  (`skipped_nonspawnable`).
+  (`unknown_assignee` event, `skipped_nonspawnable` result bucket).
 
 The default agent can be marked too. The host gateway runs as the default
 agent, so it then refuses to start; stop it before marking `default`. A

@@ -940,12 +940,19 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
 
     async def _events(self):
         gateway = self._gateway
+        failure_source = "transport"
+        last_event_type = None
+        last_session_id = None
         try:
             while True:
+                failure_source = "transport"
+                last_event_type = None
+                last_session_id = None
                 frame = await gateway.events.get()
                 if isinstance(frame, Exception):
                     raise frame
                 if isinstance(frame, tuple):  # a post-ack recovery (``_after_ack``), behind every frame so far
+                    failure_source = "recovery"
                     await self._recover(*frame)
                     continue
                 event = frame.get("params", {})
@@ -958,13 +965,31 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                     continue
                 snapshot.update(replay_epoch=epoch, last_sequence=seq,
                     execution_generation=event.get("execution_generation", snapshot.get("execution_generation")))
+                failure_source = "projection"
+                last_event_type = event.get("type")
+                last_session_id = sid
                 await self._project(event)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             # Boundary: ANY projection failure must reach every waiter (prompt/load re-raise
             # ``_failure``), or they block forever on ``_changed``.
-            logger.debug("ACP gateway event projection stopped", exc_info=True)
+            if failure_source == "projection":
+                logger.warning(
+                    "ACP gateway event pump stopped due to projection failure "
+                    "(event_type=%r, session_id=%r): %s",
+                    last_event_type, last_session_id, exc, exc_info=True,
+                )
+            elif failure_source == "recovery":
+                logger.warning(
+                    "ACP gateway event pump stopped due to recovery failure: %s",
+                    exc, exc_info=True,
+                )
+            else:
+                logger.warning(
+                    "ACP gateway event pump stopped due to transport error: %s",
+                    exc, exc_info=True,
+                )
             async with self._changed:
                 self._failure = exc
                 self._changed.notify_all()

@@ -485,7 +485,7 @@ def my_callback(tool_name: str, args: dict, result: str, task_id: str,
 | `result` | `str` | 工具的返回值（始终为 JSON 字符串） |
 | `task_id` | `str` | 会话/任务标识符。未设置时为空字符串。 |
 | `duration_ms` | `int` | 工具分发耗时，单位毫秒（使用 `time.monotonic()` 在 `registry.dispatch()` 前后测量）。 |
-| `cancellation` | `dict` | 仅出现在被停止或超时打断的调用上（`status="cancelled"` 或 `"timeout"`）：`{"issuer": ..., "phase": ...}`。`issuer` 为 `user`（用户停止）、`timeout`（工具超时），或系统发起方的标识（`gateway_shutdown`、`terminal_batch_timeout` 等）。`phase` 为 `not_started`（调用从未到达工具，没有任何效果）或 `in_flight`（调用已在运行，可能已产生效果）。`error_type` 随原因而定：只有普通的用户中断（Ctrl+C）是 `keyboard_interrupt`，其他用户停止是 `user_interrupt`，系统发起方（以及逐个执行时被中途放弃的调用）是 `tool_interrupted`，超时是 `tool_timeout`。 |
+| `cancellation` | `dict` | 仅出现在被停止或超时打断的调用上（`status="cancelled"` 或 `"timeout"`）：`{"issuer": ..., "phase": ...}`。`issuer` 为 `user`（用户停止）、`timeout`（工具超时），或系统发起方的标识（`gateway_shutdown`、`terminal_batch_timeout` 等）。`phase` 为 `not_started`（调用从未到达工具，没有任何效果）或 `in_flight`（调用已在运行，可能已产生效果）。`error_type` 随原因而定：只有普通的用户中断（Ctrl+C）是 `keyboard_interrupt`，其他用户停止是 `user_interrupt`，系统发起方（以及逐个执行时被中途放弃的调用）是 `tool_interrupted`，超时是 `tool_timeout`。`in_flight` 的调用若在本轮结束后才完成，之后仍会以其真实状态再触发一次自己的 `post_tool_call`（不带 `cancellation`）；已记录给模型的结果不会改变。 |
 
 **触发位置：** `tools/calls.py` 中的 `handle_function_call()` 内，工具处理器返回后。每次工具调用触发一次。若工具抛出未处理异常，**不会**触发（错误被捕获并以错误 JSON 字符串返回，`post_tool_call` 以该错误字符串作为 `result` 触发）。
 

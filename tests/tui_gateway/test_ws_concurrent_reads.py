@@ -266,6 +266,19 @@ async def test_a_burst_read_that_may_write_keeps_arrival_order(rig, request, bou
 
 
 @pytest.mark.asyncio
+async def test_a_picker_usage_read_naming_a_session_is_answered_without_an_authority(rig):
+    """The picker's usage read keeps main's lane on a socket with no session authority, session id
+    or not: it is answered and the socket keeps serving (a crashed dispatcher left it unanswered)."""
+    sock, _gates, log = rig
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    sock.inbound.put_nowait(rpc("usage", "model.options", picker_usage=True, session_id="s1"))
+    sock.inbound.put_nowait(rpc("after", "session.mutate"))
+    assert await settle(lambda: {"usage", "after"} <= {f.get("id") for f in sock.sent}, timeout=5.0), log
+    sock.inbound.put_nowait(None)
+    await asyncio.wait_for(task, 30)
+
+
+@pytest.mark.asyncio
 async def test_a_write_before_the_submit_keeps_its_place(rig, owner):
     """A setting the user changed before sending (a model pick) commits before the prompt starts,
     and a read sent after that write never observes the state from before it."""

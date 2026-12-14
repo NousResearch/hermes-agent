@@ -33,6 +33,7 @@ from gateway.run_inbound_moa import GatewayInboundMoaMixin
 from gateway.run_inbound_native_media import GatewayInboundNativeMediaMixin, consume_native_media
 from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
 from gateway.run_plugin_injection import GatewayPluginInjectionMixin
+from gateway.run_plugin_session_control import GatewayPluginSessionControlMixin
 from gateway.run_inbound_unauthorized import (
     UnauthorizedOwnerNotifier, pairing_code_reply, pairing_profile_arg, pairing_rate_limited_reply,
     unauthorized_owner_hint,
@@ -83,9 +84,9 @@ def strip_discord_triggering_note(event: Any, message_text: Any) -> Any:
 
 class GatewayInboundMixin(
     GatewayInboundHooksMixin, GatewayInboundTranscriptionMixin, GatewayPluginInjectionMixin, GatewayInboundMoaMixin,
-    GatewayInboundNativeMediaMixin,
+    GatewayInboundNativeMediaMixin, GatewayPluginSessionControlMixin,
 ):
-    """Inbound message pipeline (_handle_message, text/media preparation, durable-turn markers, plugin injection) for GatewayRunner."""
+    """Inbound message pipeline (_handle_message, text/media preparation, durable-turn markers, plugin injection and session control) for GatewayRunner."""
 
     async def _hm_offer_pairing_code(self, source: SessionSource) -> None:
         """DM an unauthorized sender a pairing code (rate-limited; groups never reach here)."""

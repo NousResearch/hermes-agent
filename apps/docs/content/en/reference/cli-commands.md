@@ -68,6 +68,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes status` | Show agent, auth, and platform status. |
 | `hermes usage` | Show the configured account's rate-limit windows (the `/usage` block) without a session; `--json` for scripts. |
 | `hermes cron` | Inspect and tick the cron scheduler. |
+| `hermes images` | Save, list and remove named reference photos that chats attach with `@ref:<name>`. See [Context References](../user-guide/features/context-references.md#saved-image-references). |
 | `hermes pause` / `hermes resume` | Global emergency stop: no new cron fires (built-in ticker, managed-cron webhook, misfire catch-up), kanban dispatch or gateway turns start until resumed. Interactive CLI, TUI and Desktop turns are gateway turns, so they are held too, and each surface shows "Hermes is paused" with the reason and "run `hermes resume`". Turns already running finish; in-flight work is never killed. |
 | `hermes kanban` | Multi-agent collaboration board (tasks, links, dispatcher). |
 | `hermes project` | Manage named, multi-folder workspaces (projects). Anchors desktop session grouping; kanban tasks linked to a project with a primary folder default to a deterministic worktree + branch. State is per-agent. |
@@ -796,6 +797,20 @@ platforms the gateway would start, and scheduled jobs. No key values are printed
 |--------|-------------|
 | `--full` | Print every section (API keys redacted, auth providers, terminal backend, sessions, ...). `--all` is an alias. |
 | `--deep` | Run deeper checks that may take longer. Implies `--full`. |
+
+## `hermes images`
+
+```bash
+hermes images save <path> --name <name> [--replace]
+hermes images list
+hermes images remove <name>
+```
+
+Manages this profile's saved image references (PNG, JPEG, GIF or WebP, up to 20 MB), stored in
+`<HERMES_HOME>/image_references/`. `save` refuses a name that is already taken unless `--replace`
+is passed. In a chat, `@ref:<name>` attaches the saved copy and states which image provider would
+receive it; `remove` deletes the copy so the name attaches nothing afterwards. See
+[Context References](../user-guide/features/context-references.md#saved-image-references).
 
 ## `hermes cron`
 

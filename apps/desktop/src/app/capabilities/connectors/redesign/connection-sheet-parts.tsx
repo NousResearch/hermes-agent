@@ -19,7 +19,7 @@ import type { McpToolAnnotations, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { connectorIconUrl } from '@/lib/connector-tools'
 import type { McpServerEntry } from '@/lib/mcp-servers'
-import { isToolEnabled } from '@/lib/mcp-tool-filter'
+import { isToolEnabled, readToolsFilter } from '@/lib/mcp-tool-filter'
 import { formatDate } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { readableError } from '@/store/notifications'
@@ -67,8 +67,12 @@ export interface SheetBannerState {
 export interface LocalToolsModel {
   discovered: readonly string[]
   onSave: (disabled: string[]) => Promise<SaveResult>
+  /** The saved filter is an allowlist (`include`): a tool the server adds later stays off until turned on. */
+  reviewNewTools: boolean
   rows: readonly ToolRowModel[]
   savedDisabled: readonly string[]
+  /** Rewrites the same on/off set as an allowlist (`true`) or a denylist (`false`). */
+  setReviewNewTools: (review: boolean, disabled: string[]) => Promise<SaveResult>
   status: ToolsEditorStatus | null
 }
 
@@ -152,18 +156,38 @@ export function useLocalTools(
       })),
     [probe]
   )
+  const managedExclude = card.ways.local?.managedExclude
   const savedDisabled = useMemo(
     () => discovered.filter(tool => effectiveEntry !== undefined && !isToolEnabled(effectiveEntry, tool)),
     [discovered, effectiveEntry]
   )
-  const rows = useMemo(() => toolRows(inputs, new Set(savedDisabled)), [inputs, savedDisabled])
+  const rows = useMemo(
+    () => toolRows(inputs, new Set(savedDisabled), new Set(managedExclude)),
+    [inputs, managedExclude, savedDisabled]
+  )
+  const reviewNewTools = readToolsFilter(effectiveEntry).include !== undefined
   const onSave = useCallback(
     async (disabled: string[]) =>
       (await controller.setServerTools(name, disabled, discovered, pluginToolsFilter)) ? 'saved' : 'failed',
     [controller, discovered, name, pluginToolsFilter]
   )
+  const setReviewNewTools = useCallback(
+    async (review: boolean, disabled: string[]) =>
+      (await controller.setServerTools(name, disabled, discovered, pluginToolsFilter, review ? 'include' : 'exclude'))
+        ? 'saved'
+        : 'failed',
+    [controller, discovered, name, pluginToolsFilter]
+  )
 
-  return { discovered, onSave, rows, savedDisabled, status: localToolsStatus(card, probe) }
+  return {
+    discovered,
+    onSave,
+    reviewNewTools,
+    rows,
+    savedDisabled,
+    setReviewNewTools,
+    status: localToolsStatus(card, probe)
+  }
 }
 
 export function SheetBanner({

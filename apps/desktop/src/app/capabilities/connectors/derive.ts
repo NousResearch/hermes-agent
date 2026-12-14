@@ -146,6 +146,7 @@ export function localWay(server: LocalServerInput): ConnectorWayLocal {
     authType: server.authType,
     canAuthenticate: server.canAuthenticate,
     fact: localFact(server, phase.state),
+    managedExclude: server.managedExclude,
     plugin: server.plugin,
     reason: phase.reason ? { key: phase.reason } : undefined,
     serverEnabled: server.enabled,

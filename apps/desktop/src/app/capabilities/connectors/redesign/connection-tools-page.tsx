@@ -26,6 +26,7 @@ import { useConnectorToolsSave } from '../data/mutations'
 import { type HostedConnectorsView, useConnectorTools } from '../data/queries'
 import { localServerName } from '../derive'
 import { categoryLabel, toolDisplayName, UNCATEGORISED } from '../derive-tools'
+import { NewToolsPolicy } from '../new-tools-policy'
 import type { ConnectorCardModel, ToolRowModel, ToolsEditorStatus } from '../types'
 
 import { canReauthenticateLocal, useLocalTools } from './connection-sheet-parts'
@@ -110,7 +111,7 @@ function useConnectionToolsSource(
     ? agentControls
     : connected && agentControls && !hosted.rulesFailed && revision !== undefined
 
-  return { canEdit, connected, editor, localMode, name, rows, status, tools }
+  return { canEdit, connected, editor, localMode, localTools, name, rows, status, tools }
 }
 
 export function ConnectionToolsPage({
@@ -128,7 +129,7 @@ export function ConnectionToolsPage({
 }: ConnectionToolsPageProps) {
   const copy = useConnectionsCopy()
   const { t } = useI18n()
-  const { canEdit, connected, editor, localMode, name, rows, status, tools } = useConnectionToolsSource(
+  const { canEdit, connected, editor, localMode, localTools, name, rows, status, tools } = useConnectionToolsSource(
     copy,
     card,
     controller,
@@ -147,7 +148,9 @@ export function ConnectionToolsPage({
   const onCount = rows.filter(tool => editor.isOn(tool.slug)).length
   const subtitle =
     canEdit && ready && rows.length > 0
-      ? copy.tools.pageSummary(onCount, rows.length, card.name)
+      ? localMode
+        ? copy.tools.pageSummaryLocal(onCount, rows.length)
+        : copy.tools.pageSummary(onCount, rows.length, card.name)
       : copy.tools.subtitle(card.name)
 
   const refreshTools = () => {
@@ -221,6 +224,7 @@ export function ConnectionToolsPage({
               onClearFilter={() => setFilter(EMPTY_CONNECTION_TOOLS_FILTER)}
               rows={rows}
             />
+            {localMode ? <NewToolsPolicy disabled={!canEdit} tools={localTools} /> : null}
           </>
         )
       ) : (

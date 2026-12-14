@@ -347,7 +347,6 @@ export function ConnectorsTab({
           controller={mcp}
           onClose={() => setOpenKey(null)}
           onRemoveServer={() => setRemoveServer(openCard)}
-          profile={profile}
         />
       ) : null}
 

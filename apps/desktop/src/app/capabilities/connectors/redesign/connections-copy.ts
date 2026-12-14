@@ -179,13 +179,18 @@ export interface ConnectionsCopy {
     findArea: string
     loading: string
     lockedByOrg: string
+    newToolsAuto: string
+    newToolsReview: string
+    newToolsSwitch: string
     noResultsBody: string
     noResultsTitle: string
     off: string
     on: string
     pageSummary: (on: number, total: number, app: string) => string
+    pageSummaryLocal: (on: number, total: number) => string
     pageTitle: (app: string) => string
     permissionChipLabel: string
+    pluginKeepsChoices: (plugin: string) => string
     searchAppTools: (app: string) => string
     searchPlaceholder: string
     showTools: (count: number) => string
@@ -440,14 +445,21 @@ export const en: ConnectionsCopy = {
     findArea: 'Find an area',
     loading: 'Loading tools',
     lockedByOrg: 'Turned off by your organisation',
+    newToolsAuto: 'New tools this server adds later turn on by themselves.',
+    newToolsReview: 'New tools this server adds later stay off until you turn them on.',
+    newToolsSwitch: 'Turn on new tools automatically',
     noResultsBody: 'Nothing matches this search or these filters.',
     noResultsTitle: 'No tools match',
     off: 'Off',
     on: 'On',
     pageSummary: (on, total, app) =>
       `${on} of ${total} tools on. Changes apply to every agent that uses ${app}.`,
+    pageSummaryLocal: (on, total) =>
+      `${on} of ${total} tools on. Changes apply to this agent only, from its next chat.`,
     pageTitle: app => `${app} Tools`,
     permissionChipLabel: 'Permission',
+    pluginKeepsChoices: plugin =>
+      `Saved in this agent's settings, so updating ${plugin} keeps these choices.`,
     searchAppTools: app => `Search ${app} tools`,
     searchPlaceholder: 'Search tools',
     showTools: count => `Show ${count} tools`,

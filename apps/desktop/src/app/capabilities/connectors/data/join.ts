@@ -307,6 +307,7 @@ export function pluginServerRows({ runtime, servers }: PluginServerJoinInput): L
         canAuthenticate: oauthCapable,
         description: text(row.description),
         enabled: row.enabled,
+        managedExclude: row.managed_exclude?.length ? row.managed_exclude : undefined,
         name: row.name,
         plugin: row.plugin ?? '',
         status,

@@ -1,9 +1,9 @@
 import { useMemo } from 'react'
 
+import { Button } from '@/components/ui/button'
 import type { ProfileScope } from '@/hermes'
-import { isToolEnabled } from '@/lib/mcp-tool-filter'
+import { useI18n } from '@/i18n'
 
-import { okProbe } from '../mcp/mcp-status'
 import type { McpServersController } from '../mcp/use-mcp-servers'
 
 import {
@@ -16,10 +16,13 @@ import {
 import { useConnectorToolsSave } from './data/mutations'
 import type { ConnectorToolsView } from './data/queries'
 import { localServerName } from './derive'
-import { conflictDifference, toolDisplayName, toolRows } from './derive-tools'
+import { conflictDifference, toolRows } from './derive-tools'
+import { NewToolsPolicy } from './new-tools-policy'
+import { useLocalTools } from './redesign/connection-sheet-parts'
+import { useConnectionsCopy } from './redesign/connections-copy'
 import { ToolsList } from './tools-list'
 import type { ConnectorCardModel, ToolInput } from './types'
-import { type SaveResult, useToolsEditor } from './use-tools-editor'
+import { useToolsEditor } from './use-tools-editor'
 
 export interface HostedToolsPanelProps {
   card: ConnectorCardModel
@@ -94,66 +97,67 @@ const settled = (way: ConnectorCardModel['ways']['hosted']): boolean =>
 export interface LocalToolsPanelProps {
   card: ConnectorCardModel
   controller: McpServersController
+  onOpenPlugins?: () => void
   onRemove: () => void
   readOnly?: boolean
 }
 
-export function LocalToolsPanel({ card, controller, onRemove, readOnly = false }: LocalToolsPanelProps) {
+/** One agent's tools for a local MCP server, config-owned or plugin-provided: both save to this profile's
+ *  config (`mcp_servers.<name>.tools` / `plugins.mcp_tools.<name>`), never into the plugin package. */
+export function LocalToolsPanel({ card, controller, onOpenPlugins, onRemove, readOnly = false }: LocalToolsPanelProps) {
+  const { t } = useI18n()
+  const copy = useConnectionsCopy()
   const name = localServerName(card)
-  const probe = controller.probes[name]
-  const entry = controller.servers[name]
+  const plugin = card.plugin
+  const local = useLocalTools(controller, card, true)
+  const tools = useMemo(() => [...local.rows], [local.rows])
 
-  const status =
-    card.ways.local?.serverEnabled === false
-      ? 'off'
-      : card.ways.local?.reason?.key === 'serverNeedsAuth'
-        ? 'needsAuth'
-        : !probe || probe === 'probing'
-          ? 'loading'
-          : probe.ok
-            ? null
-            : 'unavailable'
+  const editor = useToolsEditor({
+    editorKey: name,
+    onSave: local.onSave,
+    savedDisabled: local.savedDisabled,
+    status: local.status,
+    tools
+  })
 
-  const discovered = useMemo(() => okProbe(probe)?.tools.map(tool => tool.name) ?? [], [probe])
-
-  const inputs = useMemo<ToolInput[]>(
-    () =>
-      okProbe(probe)?.tools.map(tool => ({
-        categories: [],
-        deprecated: false,
-        description: tool.description ?? '',
-        facet: 'unclassified',
-        hints: [],
-        name: toolDisplayName(tool.name),
-        slug: tool.name
-      })) ?? [],
-    [probe]
-  )
-
-  const savedDisabled = useMemo(
-    () => discovered.filter(tool => entry !== undefined && !isToolEnabled(entry, tool)),
-    [discovered, entry]
-  )
-
-  const rows = useMemo(() => toolRows(inputs, new Set(savedDisabled)), [inputs, savedDisabled])
-
-  const onSave = async (disabled: string[]): Promise<SaveResult> =>
-    (await controller.setServerTools(name, disabled, discovered)) ? 'saved' : 'failed'
-
-  const editor = useToolsEditor({ editorKey: name, onSave, savedDisabled, status, tools: rows })
+  const ready = local.status === null && tools.length > 0
+  const onCount = tools.filter(tool => editor.isOn(tool.slug)).length
 
   return (
-    <ToolsList
-      connectorName={card.name}
-      editor={editor}
-      listKey={name}
-      onReload={() => void controller.runProbe(name)}
-      onRemove={onRemove}
-      onRetry={() => void controller.runProbe(name)}
-      preview={card.state !== 'connected'}
-      readOnly={readOnly}
-      tools={rows}
-    />
+    <div className="flex min-h-0 flex-1 flex-col">
+      {plugin !== undefined || (ready && !readOnly) ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-(--ui-stroke-tertiary) px-3.5 py-1.5">
+          <span className="min-w-0 flex-1 text-[0.7rem] text-(--ui-text-tertiary)">
+            {[
+              plugin !== undefined ? t.connectorsPage.dialog.providedByPlugin(plugin) : null,
+              ready && !readOnly ? copy.tools.pageSummaryLocal(onCount, tools.length) : null,
+              plugin !== undefined && !readOnly ? copy.tools.pluginKeepsChoices(plugin) : null
+            ]
+              .filter(Boolean)
+              .join(' ')}
+          </span>
+          {plugin !== undefined && onOpenPlugins ? (
+            <Button onClick={onOpenPlugins} size="inline" variant="textStrong">
+              {t.connectorsPage.dialog.openPlugins}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <ToolsList
+        connectorName={card.name}
+        editor={editor}
+        listKey={name}
+        onReload={() => void controller.runProbe(name, { refresh: true })}
+        onRemove={plugin === undefined ? onRemove : undefined}
+        onRetry={() => void controller.runProbe(name)}
+        preview={card.state !== 'connected'}
+        readOnly={readOnly}
+        tools={tools}
+      />
+
+      {ready ? <NewToolsPolicy disabled={readOnly} tools={local} /> : null}
+    </div>
   )
 }
 

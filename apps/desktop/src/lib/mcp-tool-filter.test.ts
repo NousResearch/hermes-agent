@@ -101,6 +101,22 @@ describe('setDisabledTools', () => {
 
     expect(setDisabledTools({ tools: { exclude: ['b'] } }, [], ['a', 'b']).tools).toBeUndefined()
   })
+
+  it('rewrites the same on/off set in the requested mode, so only an allowlist keeps a new tool off', () => {
+    const reviewed = setDisabledTools({ tools: { exclude: ['b'] } }, ['b'], ['a', 'b'], 'include')
+    const automatic = setDisabledTools(reviewed, ['b'], ['a', 'b'], 'exclude')
+
+    expect(reviewed.tools).toEqual({ include: ['a'] })
+    expect(automatic.tools).toEqual({ exclude: ['b'] })
+
+    for (const server of [reviewed, automatic]) {
+      expect(isToolEnabled(server, 'a')).toBe(true)
+      expect(isToolEnabled(server, 'b')).toBe(false)
+    }
+
+    expect(isToolEnabled(reviewed, 'added_later')).toBe(false)
+    expect(isToolEnabled(automatic, 'added_later')).toBe(true)
+  })
 })
 
 describe('countEnabledTools', () => {

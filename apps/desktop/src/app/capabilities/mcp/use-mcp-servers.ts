@@ -15,7 +15,13 @@ import { completeMcpOAuth } from '@/lib/mcp-oauth-host'
 import { probeCache, probeKey } from '@/lib/mcp-probe-cache'
 import { announceMcpReload, reloadMcp } from '@/lib/mcp-reload'
 import { getServers, type McpServerEntry, type McpServers } from '@/lib/mcp-servers'
-import { type McpToolsFilter, readToolsFilter, setDisabledTools, toggleToolInServer } from '@/lib/mcp-tool-filter'
+import {
+  type McpToolsFilter,
+  readToolsFilter,
+  setDisabledTools,
+  toggleToolInServer,
+  type ToolsFilterMode
+} from '@/lib/mcp-tool-filter'
 import { queryClient } from '@/lib/query-client'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
@@ -54,7 +60,8 @@ export interface McpServersController extends McpDraft, PublishedProbes {
     name: string,
     disabled: string[],
     discovered: string[],
-    baseFilter?: McpToolsFilter
+    baseFilter?: McpToolsFilter,
+    mode?: ToolsFilterMode
   ) => Promise<boolean>
   statuses: Record<string, ServerStatus>
   toggleTool: (name: string, toolName: string) => Promise<void>
@@ -314,17 +321,18 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     serverName: string,
     disabled: string[],
     discovered: string[],
-    baseFilter?: McpToolsFilter
+    baseFilter?: McpToolsFilter,
+    mode?: ToolsFilterMode
   ): Promise<boolean> => {
     if (serverName in servers) {
-      return writeEntry(serverName, entry => setDisabledTools(entry, disabled, discovered))
+      return writeEntry(serverName, entry => setDisabledTools(entry, disabled, discovered, mode))
     }
 
     if (profilePending) {
       return false
     }
 
-    const nextEntry = setDisabledTools(baseFilter ? { tools: baseFilter } : {}, disabled, discovered)
+    const nextEntry = setDisabledTools(baseFilter ? { tools: baseFilter } : {}, disabled, discovered, mode)
     const nextFilter = readToolsFilter(nextEntry)
 
     try {

@@ -65,16 +65,29 @@ export function toggleToolInServer(server: ServerConfig, name: string): ServerCo
   return next
 }
 
-export function setDisabledTools(server: ServerConfig, disabled: string[], discovered: string[]) {
+export type ToolsFilterMode = 'exclude' | 'include'
+
+// Writes the on/off set in the config's current mode, or in `mode` when given: `include` is an allowlist,
+// so a tool the server adds later stays off until turned on; `exclude` turns new tools on automatically.
+export function setDisabledTools(
+  server: ServerConfig,
+  disabled: string[],
+  discovered: string[],
+  mode?: ToolsFilterMode
+) {
   const { exclude, include } = readToolsFilter(server)
   const off = new Set(disabled)
   const seen = new Set(discovered)
   const tools = { ...toolsObject(server) }
   const kept = (stored: string[] | undefined) => (stored ?? []).filter(name => !seen.has(name))
+  const allowlist = mode === undefined ? include !== undefined : mode === 'include'
 
-  if (include !== undefined) {
+  if (allowlist) {
+    delete tools.exclude
     tools.include = [...discovered.filter(name => !off.has(name)), ...kept(include)]
   } else {
+    delete tools.include
+
     const names = [...discovered.filter(name => off.has(name)), ...kept(exclude)]
 
     if (names.length) {

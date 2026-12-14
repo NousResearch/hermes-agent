@@ -56,7 +56,7 @@ _DESKTOP_APPLY_MODES = {
 _EXCEPTION_STOP_REASON = re.compile(r"([A-Z][A-Za-z0-9_]*):(?: |$)")
 # pm's own failure types (pm/package.py, pm/environment.py, pm/downloader.py, pm/lock.py, ...).
 _PM_ERROR_TYPES = frozenset({
-    "BuildFailure", "DownloadError", "DownloadPaused", "DownloadTransportError", "FeatureProbeError",
+    "BuildFailure", "DownloadError", "DownloadPaused", "DownloadTransportError", "FeatureProbeError", "MirrorRefused",
     "HashError", "InstallError", "PinMismatch", "ResolutionConflict", "StaleLockRow",
 })
 # Built-in OSError and its subclasses (disk full, permissions, a file held open on Windows).
@@ -290,11 +290,11 @@ def update_receipt_fields(receipt: dict[str, Any]) -> tuple[dict[str, str], list
     }
     if run["outcome"] == "refused" and not stages:
         run["failed_stage"] = "none"
-    stage_rows = [
+    stage_rows: list[dict[str, str]] = [
         {
             "duration_bucket": update_duration_bucket(stage["duration_ms"]),
-            "outcome": stage.get("outcome") if stage.get("outcome") in {"success", "failed", "skipped"} else "failed",
-            "stage": stage["name"],
+            "outcome": str(stage.get("outcome")) if stage.get("outcome") in {"success", "failed", "skipped"} else "failed",
+            "stage": str(stage["name"]),
         }
         for stage in stages
     ]

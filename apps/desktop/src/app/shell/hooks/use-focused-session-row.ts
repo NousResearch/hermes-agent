@@ -9,6 +9,16 @@ import { $sessions, sessionMatchesStoredId } from '@/store/session'
  * its own, so a session-list write (title updates, poll refreshes, archives)
  * re-renders the statusbar only when one of these answers flips.
  */
+/**
+ * Whether a focused row runs on another gateway than the one in front, whose
+ * filesystem the folder picker browses and whose projects the menu lists. A row
+ * tagged with the front gateway's own id is that gateway's: a Webapp tab tags
+ * every listed row `local`, the id of the gateway serving it.
+ */
+export function rowOnOtherGateway(rowConnectionId: string, frontConnectionId: null | string | undefined): boolean {
+  return Boolean(rowConnectionId) && rowConnectionId !== (frontConnectionId?.trim() || '')
+}
+
 export function useFocusedSessionRow(focusedStoredSessionId: null | string) {
   const row = (sessions: ReturnType<typeof $sessions.get>) =>
     focusedStoredSessionId ? sessions.find(s => sessionMatchesStoredId(s, focusedStoredSessionId)) : undefined

@@ -118,3 +118,50 @@ def test_external_supervisor_still_short_circuits_before_any_replay(monkeypatch)
         gateway._prepare_profile_gateway_update_restart("fitness", 4242)
         == "external-supervisor"
     )
+
+
+_ON_DEMAND = ["python", "-m", "hermes_cli.main", "--profile", "default", "gateway", "run", "--quiet", "--idle-exit"]
+
+
+def _watcher_argv(monkeypatch, old_argv, profile="default"):
+    """The command line the profile restart arms for a gateway that runs *old_argv* (recorded, not run)."""
+    armed = []
+    _stub_argv(monkeypatch, old_argv)
+    monkeypatch.setattr(gateway, "_spawn_gateway_restart_watcher",
+                        lambda old_pid, run_argv, **_kw: armed.append(list(run_argv)) or True)
+    assert gateway._prepare_profile_gateway_update_restart(profile, 4242) == "detached"
+    return armed[0]
+
+
+def test_an_on_demand_gateway_is_restarted_on_demand(monkeypatch):
+    """A gateway a chat window started with ``--idle-exit`` still ends by itself after the update restarts
+    it: the profile restart dropped the flag, which made a temporary process permanent."""
+    run = _watcher_argv(monkeypatch, list(_ON_DEMAND))
+    assert run[-5:] == ["gateway", "run", "--replace", "--quiet", "--idle-exit"]
+    named = _watcher_argv(monkeypatch, ["python", "-m", "hermes_cli.main", "--profile", "work", "gateway", "run",
+                                        "--quiet", "--idle-exit"], profile="work")
+    assert named[-7:] == ["--profile", "work", "gateway", "run", "--replace", "--quiet", "--idle-exit"]
+
+
+@pytest.mark.parametrize("old_argv", [list(_ARGV), [*_ARGV, "--replace"], None])
+def test_a_gateway_started_without_idle_exit_is_restarted_without_it(monkeypatch, old_argv):
+    """Started by hand (or its command line cannot be read): the restart command is the one it always was."""
+    run = _watcher_argv(monkeypatch, old_argv)
+    assert run == gateway._gateway_run_args_for_profile("default")
+    assert run[-3:] == ["gateway", "run", "--replace"] and "--idle-exit" not in run and "--quiet" not in run
+
+
+def test_the_cmdline_replay_keeps_an_on_demand_gateways_flags(monkeypatch):
+    seen = []
+    _stub_argv(monkeypatch, list(_ON_DEMAND))
+    monkeypatch.setattr(gateway, "launch_detached_profile_gateway_restart", lambda *_a: False)
+    monkeypatch.setattr(gateway, "_spawn_gateway_restart_watcher",
+                        lambda old_pid, run_argv, **_kw: seen.append(list(run_argv)) or True)
+    assert gateway._prepare_profile_gateway_update_restart("default", 4242) == "detached-cmdline"
+    assert seen == [_ON_DEMAND]
+
+
+def test_the_on_demand_flags_are_the_ones_an_on_demand_start_uses():
+    from hermes_cli.gateway_runtime_start import ON_DEMAND_RUN_FLAGS
+    assert ON_DEMAND_RUN_FLAGS == ("--quiet", "--idle-exit")
+    assert gateway._gateway_run_args_for_profile("default", idle_exit=True)[-2:] == list(ON_DEMAND_RUN_FLAGS)

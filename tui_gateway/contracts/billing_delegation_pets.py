@@ -206,6 +206,8 @@ class RoutePolicy(Result):
     at_reset: str
     vendor_url: str
     accepted: bool
+    # True only for a Nous route paid by this profile's own Nous login: the one account billing.state describes.
+    profile_nous_account: bool = False
 
 
 class BillingRoutePoliciesResult(Result):

@@ -19,15 +19,24 @@ _profile_scoped = _registry.profile_scoped
 
 def route_policies_document(config: dict) -> dict:
     from agent.route_acceptance import acceptance_required, accepted_payers, row_accepted
-    from agent.route_billing import build_route_preview, paid_crossing, preview_fingerprint, route_policy
+    from agent.models_dev import catalogs_cache_only
+    from agent.route_billing import (
+        build_route_preview, paid_crossing, preview_fingerprint, profile_nous_payer, route_policy, row_payer_key,
+    )
 
     rows = build_route_preview(config)
+    with catalogs_cache_only():
+        own_nous = profile_nous_payer(config)
     accepted = accepted_payers()
     crossing = paid_crossing(rows)
     return {
         "ok": True, "fingerprint": preview_fingerprint(rows), "acceptance_required": acceptance_required(config),
         "paid_crossing": crossing.role if crossing else None,
-        "routes": [row.document() | route_policy(row) | {"accepted": row_accepted(row, accepted)} for row in rows],
+        "routes": [row.document() | route_policy(row) | {
+            "accepted": row_accepted(row, accepted),
+            # billing.state (Keep going on credits, monthly cap) describes this profile's Nous login only.
+            "profile_nous_account": bool(own_nous) and row.provider == "nous" and row_payer_key(row) == own_nous,
+        } for row in rows],
     }
 
 

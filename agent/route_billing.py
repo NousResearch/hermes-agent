@@ -381,6 +381,17 @@ def row_payer_key(row: RoutePreviewRow) -> str:
     return payer_key(row.provider, row.credential_digest, row.endpoint)
 
 
+def profile_nous_payer(config: dict[str, Any]) -> str:
+    """Payer key of this profile's own Nous login (the account ``billing.state`` describes), or ''.
+    A Nous route paid by any other credential or host is another account."""
+    try:
+        own = _row("nous login", "", _stored_route({"requested": "nous"}), config)
+    except Exception:  # health: allow BLE001 -- no readable Nous login means no account to match
+        logger.debug("route preview: the profile's Nous login did not resolve", exc_info=True)
+        return ""
+    return row_payer_key(own) if own.available else ""
+
+
 def preview_fingerprint(rows: list[RoutePreviewRow]) -> str:
     """12-hex digest of every shown field plus endpoint and payer: any change of route, endpoint,
     billing class, account or availability differs."""

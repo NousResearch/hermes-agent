@@ -16,6 +16,7 @@ import type { BillingStateResponse } from './types'
 const policy = (overrides: Record<string, unknown>) => ({
   account: '',
   accepted: false,
+  profile_nous_account: false,
   at_limit: '',
   at_reset: 'unknown',
   available: true,
@@ -46,8 +47,21 @@ const ROUTES = {
       enforced_by: 'nous_account',
       extra_usage: 'keep_going_setting',
       model: 'hermes-4-405b',
+      profile_nous_account: true,
       provider: 'nous',
       role: 'primary'
+    }),
+    // A Nous route paid by another credential: this profile's billing state says nothing about it.
+    policy({
+      at_reset: 'same_model',
+      billing: 'included',
+      cap: 'nous_billing',
+      enforced_by: 'nous_account',
+      extra_usage: 'keep_going_setting',
+      model: 'hermes-4-70b',
+      profile_nous_account: false,
+      provider: 'nous',
+      role: 'worker'
     }),
     policy({
       at_reset: 'fallback_until_cooldown',
@@ -99,8 +113,11 @@ describe('RoutePolicies', () => {
     })
 
     expect(await screen.findByText('Hermes waits for the reset (Keep going on credits is off)')).toBeTruthy()
-    expect(screen.getByText('Monthly cap $50.00 ($12.00 spent)')).toBeTruthy()
-    expect(screen.getByText('Included usage resumes on the same model')).toBeTruthy()
+    expect(screen.getAllByText('Monthly cap $50.00 ($12.00 spent)').length).toBe(1)
+    // The other Nous payer: its setting and cap stay unknown instead of borrowing this account's.
+    expect(screen.getByText('Keep going on credits decides; its setting is not visible here')).toBeTruthy()
+    expect(screen.getByText('Your Nous credit balance and monthly cap (not loaded)')).toBeTruthy()
+    expect(screen.getAllByText('Included usage resumes on the same model').length).toBe(2)
     expect(screen.getByText('anthropic decides; only its site can change that')).toBeTruthy()
     expect(screen.getByRole('button', { name: /Manage at claude\.ai/ })).toBeTruthy()
     expect(screen.getAllByText('Not billed').length).toBeGreaterThan(0)
@@ -110,8 +127,8 @@ describe('RoutePolicies', () => {
   it('never invents a Keep going value or a cap it cannot read', async () => {
     renderPolicies(undefined)
 
-    expect(await screen.findByText('Keep going on credits decides; its setting is not visible here')).toBeTruthy()
-    expect(screen.getByText('Your Nous credit balance and monthly cap (not loaded)')).toBeTruthy()
+    expect((await screen.findAllByText('Keep going on credits decides; its setting is not visible here')).length).toBe(2)
+    expect(screen.getAllByText('Your Nous credit balance and monthly cap (not loaded)').length).toBe(2)
     expect(screen.getAllByText('Unknown: any cap is set on that account').length).toBe(1)
   })
 })

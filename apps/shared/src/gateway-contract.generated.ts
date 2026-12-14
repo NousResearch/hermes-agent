@@ -149,6 +149,7 @@ export interface RoutePolicy {
   at_reset: string
   vendor_url: string
   accepted: boolean
+  profile_nous_account?: boolean
 }
 export type RouteBillingClass = 'included' | 'metered' | 'free' | 'unknown'
 /** ``_serialize_subscription_state``; the view's fallback emits only ``ok / logged_in / error``. */

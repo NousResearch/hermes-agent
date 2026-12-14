@@ -39,3 +39,19 @@ def test_route_policies_name_who_enforces_each_limit_and_never_guess_a_cap(monke
     assert (local["billing"], local["cap"], local["vendor_url"]) == ("free", "not_billed", "")
     assert result["paid_crossing"] == "fallback 1"
     assert not any(secret in json.dumps(result) for secret in (_OAUTH, _OR_KEY))
+
+
+def test_only_the_profiles_own_nous_login_is_matched_to_its_billing_state():
+    """billing.state (Keep going on credits, monthly cap) is this profile's Nous login; another Nous payer is not it."""
+    home = get_hermes_home()
+    (home / "auth.json").write_text(json.dumps({"version": 1, "active_provider": "nous", "providers": {"nous": {
+        "refresh_token": "rt-test-not-real", "inference_base_url": "https://inference-api.nousresearch.com/v1"}}}),
+        encoding="utf-8")
+    (home / "config.yaml").write_text(
+        "model: {provider: nous, default: hermes-4-405b}\n"
+        "fallback_providers:\n  - {provider: nous, model: hermes-4-70b, api_key: sk-other-nous-test-key}\n",
+        encoding="utf-8")
+
+    routes = srv.handle_request({"id": "r", "method": "billing.route_policies", "params": {}})["result"]["routes"]
+    assert {r["role"]: r["profile_nous_account"] for r in routes} == {
+        "primary": True, "worker": True, "fallback 1": False}

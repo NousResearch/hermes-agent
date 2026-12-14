@@ -39733,6 +39733,11 @@
           "accepted": {
             "title": "Accepted",
             "type": "boolean"
+          },
+          "profile_nous_account": {
+            "default": false,
+            "title": "Profile Nous Account",
+            "type": "boolean"
           }
         },
         "required": [

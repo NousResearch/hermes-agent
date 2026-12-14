@@ -48,10 +48,15 @@ function hostOf(url: string): string {
   }
 }
 
+/** `billing.state` describes this profile's own Nous login only; any other payer's setting and cap stay unknown. */
+function accountBilling(route: RoutePolicy, billing?: BillingStateResponse): BillingStateResponse | undefined {
+  return route.profile_nous_account ? billing : undefined
+}
+
 /** Past the limit: for Nous, the ACTUAL Keep going on credits value when this account's billing state has it. */
 function extraUsageText(copy: Copy, route: RoutePolicy, billing?: BillingStateResponse): string {
   if (route.extra_usage === 'keep_going_setting') {
-    const keepGoing = billing?.keep_going_on_credits
+    const keepGoing = accountBilling(route, billing)?.keep_going_on_credits
 
     return keepGoing == null
       ? copy.extraUsage.keepGoingUnknown
@@ -70,7 +75,7 @@ function extraUsageText(copy: Copy, route: RoutePolicy, billing?: BillingStateRe
 /** A cap is shown only when this app can read it (the Nous monthly cap); everything else stays unknown. */
 function capText(copy: Copy, route: RoutePolicy, billing?: BillingStateResponse): string {
   if (route.cap === 'nous_billing') {
-    const cap = billing?.monthly_cap
+    const cap = accountBilling(route, billing)?.monthly_cap
 
     return cap ? copy.cap.nousCap(cap.limit_display, cap.spent_display) : copy.cap.nousUnknown
   }

@@ -1520,6 +1520,65 @@ export const zhHantSettings = {
         approvedRetry: 'Remote Spending 已核准，但變更未儲存。',
         tryAgain: '重試'
       },
+      routePolicies: {
+        title: '達到上限時由誰付費',
+        intro: 'Hermes 可用的每條模型路由，皆從你的設定讀取（不會傳送任何請求）：由誰設定上限、超出部分是否計費、Hermes 能看到的支出上限，以及重設後會怎樣。',
+        roles: { primary: '主路由', worker: '子代理', fallback: n => `備用 ${n}` },
+        billing: {
+          included: '方案內含',
+          metered: '按 token 計費',
+          free: '不計費',
+          unknown: '計費方式未知'
+        },
+        unknown: '未知',
+        unavailable: '未就緒',
+        sameAsPrimary: '與主路由同一帳戶',
+        labels: {
+          enforcedBy: '上限設定方',
+          extraUsage: '超出上限後',
+          cap: '支出上限',
+          atReset: '重設時',
+          guard: 'Hermes 檢查',
+          note: '說明'
+        },
+        enforcedBy: {
+          nous_account: '你的 Nous 方案',
+          vendor_plan: provider => `你的 ${provider} 方案`,
+          provider_account: provider => `你的 ${provider} 帳戶`,
+          none: '無（本機執行）'
+        },
+        extraUsage: {
+          keepGoingOn: '由點數支付（「用點數繼續」已開啟）',
+          keepGoingOff: 'Hermes 等待重設（「用點數繼續」已關閉）',
+          keepGoingUnknown: '由「用點數繼續」決定；此處看不到該設定',
+          vendor_setting: provider => `由 ${provider} 決定；只能在其網站上變更`,
+          always_billed: '無免費額度：每個 token 都計費',
+          not_billed: '不計費',
+          unknown: '未知'
+        },
+        cap: {
+          nousCap: (limit, spent) => `每月上限 ${limit}（已用 ${spent}）`,
+          nousUnknown: '你的 Nous 點數餘額與每月上限（未載入）',
+          unknown: '未知：如有上限，在該帳戶中設定',
+          not_billed: '不計費'
+        },
+        atReset: {
+          same_model: '方案內用量在同一模型上恢復',
+          fallback_until_cooldown: '達到上限後，冷卻結束前的對話會轉到下一個可用的備用路由，之後再重試主路由',
+          no_allowance: '沒有可重設的額度',
+          none: '無需重設',
+          unknown: '未知'
+        },
+        manageAt: host => `在 ${host} 管理`,
+        guard: {
+          off: '關閉（auth.require_paid_route_acceptance）',
+          accepted: '已為此帳戶確認',
+          refused: '在用 hermes usage --routes --accept 確認前會被拒絕',
+          notNeeded: '不需要'
+        },
+        guardNote: 'Hermes 檢查只決定 Hermes 是否使用某條路由，絕不會改變提供者的計費。',
+        crossing: role => `主路由達到方案上限後，對話會轉到 ${role}，可能產生費用。`
+      },
       autoReload: {
         threshold: '門檻',
         thresholdAria: '自動儲值門檻',

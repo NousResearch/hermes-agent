@@ -37,6 +37,65 @@ export const arSettings = {
         approvedRetry: 'تمت الموافقة على الإنفاق عن بُعد، لكن لم يُحفظ التغيير.',
         tryAgain: 'إعادة المحاولة'
       },
+      routePolicies: {
+        title: 'من يدفع عند بلوغ الحد',
+        intro: 'كل مسار نموذج يمكن لـ Hermes استخدامه، مقروءًا من إعداداتك (لا يُرسل شيء): من يحدد حدّه، وهل يُحتسب الاستخدام بعده، والسقف الذي يراه Hermes، وما الذي تفعله إعادة التعيين.',
+        roles: { primary: 'الأساسي', worker: 'الوكلاء الفرعيون', fallback: n => `الاحتياطي ${n}` },
+        billing: {
+          included: 'ضمن الخطة',
+          metered: 'لكل رمز',
+          free: 'غير محتسب',
+          unknown: 'الفوترة غير معروفة'
+        },
+        unknown: 'غير معروف',
+        unavailable: 'غير جاهز',
+        sameAsPrimary: 'الحساب نفسه للأساسي',
+        labels: {
+          enforcedBy: 'يحدد الحد',
+          extraUsage: 'بعد الحد',
+          cap: 'سقف الإنفاق',
+          atReset: 'عند إعادة التعيين',
+          guard: 'فحص Hermes',
+          note: 'ملاحظة'
+        },
+        enforcedBy: {
+          nous_account: 'خطة Nous الخاصة بك',
+          vendor_plan: provider => `خطة ${provider} الخاصة بك`,
+          provider_account: provider => `حساب ${provider} الخاص بك`,
+          none: 'لا شيء (يعمل محليًا)'
+        },
+        extraUsage: {
+          keepGoingOn: 'يدفع الرصيد (الاستمرار بالرصيد مفعّل)',
+          keepGoingOff: 'ينتظر Hermes إعادة التعيين (الاستمرار بالرصيد متوقف)',
+          keepGoingUnknown: 'يقرر إعداد الاستمرار بالرصيد؛ لا يظهر هنا',
+          vendor_setting: provider => `يقرر ${provider}؛ لا يغيّر ذلك إلا موقعه`,
+          always_billed: 'لا حصة: يُحتسب كل رمز',
+          not_billed: 'غير محتسب',
+          unknown: 'غير معروف'
+        },
+        cap: {
+          nousCap: (limit, spent) => `السقف الشهري ${limit} (أُنفق ${spent})`,
+          nousUnknown: 'رصيدك وسقفك الشهري في Nous (لم يُحمّلا)',
+          unknown: 'غير معروف: أي سقف يُضبط في ذلك الحساب',
+          not_billed: 'غير محتسب'
+        },
+        atReset: {
+          same_model: 'يُستأنف الاستخدام المضمّن على النموذج نفسه',
+          fallback_until_cooldown: 'ينقل الحد الأدوار إلى الاحتياطي الجاهز التالي حتى تنتهي فترة التهدئة، ثم يُعاد تجربة الأساسي',
+          no_allowance: 'لا حصة لإعادة تعيينها',
+          none: 'لا شيء لإعادة تعيينه',
+          unknown: 'غير معروف'
+        },
+        manageAt: host => `الإدارة في ${host}`,
+        guard: {
+          off: 'متوقف (auth.require_paid_route_acceptance)',
+          accepted: 'مقبول لهذا الحساب',
+          refused: 'مرفوض حتى قبوله عبر hermes usage --routes --accept',
+          notNeeded: 'غير مطلوب'
+        },
+        guardNote: 'فحوص Hermes تقرر فقط هل يستخدم Hermes مسارًا. ولا تغيّر أبدًا ما يحتسبه المزوّد.',
+        crossing: role => `حدّ الخطة على الأساسي ينقل الأدوار إلى ${role}، وقد يُحتسب ذلك.`
+      },
       state: {
         usage: {
           window: {

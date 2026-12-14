@@ -2197,6 +2197,65 @@ export const frOverrides = {
         approvedRetry: "Remote Spending est approuvé, mais la modification n'a pas été enregistrée.",
         tryAgain: 'Réessayer'
       },
+      routePolicies: {
+        title: 'Qui paie à la limite',
+        intro: 'Chaque route de modèle que Hermes peut utiliser, lue dans vos réglages (rien n\'est envoyé) : qui fixe sa limite, si l\'usage au-delà est facturé, le plafond visible par Hermes et l\'effet d\'une réinitialisation.',
+        roles: { primary: 'Principale', worker: 'Sous-agents', fallback: n => `Secours ${n}` },
+        billing: {
+          included: 'Inclus dans le forfait',
+          metered: 'Au token',
+          free: 'Non facturé',
+          unknown: 'Facturation inconnue'
+        },
+        unknown: 'Inconnu',
+        unavailable: 'Pas prête',
+        sameAsPrimary: 'Même compte que la principale',
+        labels: {
+          enforcedBy: 'Limite fixée par',
+          extraUsage: 'Au-delà de la limite',
+          cap: 'Plafond de dépenses',
+          atReset: 'À la réinitialisation',
+          guard: 'Vérification Hermes',
+          note: 'Remarque'
+        },
+        enforcedBy: {
+          nous_account: 'Votre forfait Nous',
+          vendor_plan: provider => `Votre forfait ${provider}`,
+          provider_account: provider => `Votre compte ${provider}`,
+          none: 'Rien (exécution locale)'
+        },
+        extraUsage: {
+          keepGoingOn: 'Les crédits paient (Continuer avec les crédits est activé)',
+          keepGoingOff: 'Hermes attend la réinitialisation (Continuer avec les crédits est désactivé)',
+          keepGoingUnknown: 'Continuer avec les crédits décide ; ce réglage n\'est pas visible ici',
+          vendor_setting: provider => `${provider} décide ; seul son site peut le modifier`,
+          always_billed: 'Aucun quota : chaque token est facturé',
+          not_billed: 'Non facturé',
+          unknown: 'Inconnu'
+        },
+        cap: {
+          nousCap: (limit, spent) => `Plafond mensuel ${limit} (${spent} dépensés)`,
+          nousUnknown: 'Votre solde de crédits et plafond mensuel Nous (non chargés)',
+          unknown: 'Inconnu : tout plafond est fixé sur ce compte',
+          not_billed: 'Non facturé'
+        },
+        atReset: {
+          same_model: 'L\'usage inclus reprend sur le même modèle',
+          fallback_until_cooldown: 'Une limite fait passer les tours au prochain secours prêt jusqu\'à la fin du délai ; la principale est ensuite réessayée',
+          no_allowance: 'Aucun quota à réinitialiser',
+          none: 'Rien à réinitialiser',
+          unknown: 'Inconnu'
+        },
+        manageAt: host => `Gérer sur ${host}`,
+        guard: {
+          off: 'Désactivée (auth.require_paid_route_acceptance)',
+          accepted: 'Acceptée pour ce compte',
+          refused: 'Refusée tant qu\'elle n\'est pas acceptée avec hermes usage --routes --accept',
+          notNeeded: 'Inutile'
+        },
+        guardNote: 'Les vérifications Hermes décident seulement si Hermes utilise une route. Elles ne changent jamais ce qu\'un fournisseur facture.',
+        crossing: role => `Une limite de forfait sur la principale fait passer les tours à ${role}, qui peut être facturée.`
+      },
       autoReload: {
         threshold: 'Seuil',
         thresholdAria: 'Seuil de recharge automatique',

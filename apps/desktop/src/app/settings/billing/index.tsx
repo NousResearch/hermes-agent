@@ -30,6 +30,7 @@ import { type BillingDevFixtureName, billingDevFixtures } from './dev-fixtures'
 import { KeepGoingOnCreditsRow } from './keep-going-on-credits-row'
 import { externalActionLabel, openExternal } from './open-external'
 import { BillingPlansView } from './plans-view'
+import { RoutePolicies } from './route-policies'
 import { createSimulatedBillingApi } from './simulated-api'
 import type { BillingStateResponse } from './types'
 import {
@@ -437,6 +438,8 @@ function BillingSettingsContent({
         </SettingsSection>
       )}
 
+      <RoutePolicies billing={billing} variant="classic" />
+
       {
         // no endpoint yet — NAS capability-board gap
         FEATURE_BILLING_INVOICES ? (
@@ -495,6 +498,7 @@ function RedesignBillingOverview({ accountRows, billing, view, onViewPlans }: Re
           </SettingsCard>
         </SettingsGroup>
       )}
+      <RoutePolicies billing={billing} variant="redesign" />
     </SettingsOverview>
   )
 }

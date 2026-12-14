@@ -121,6 +121,36 @@ export interface PlanUsageGauge {
   scope?: string
   title?: string
 }
+/** ``ok`` false with ``error`` when the routes could not be read (the page then shows nothing). */
+export interface BillingRoutePoliciesResult {
+  ok: boolean
+  error?: string | null
+  fingerprint?: string
+  acceptance_required?: boolean
+  paid_crossing?: string | null
+  routes?: RoutePolicy[]
+}
+/** ``agent/route_billing.py::RoutePreviewRow.document`` + ``route_policy``: one route, stored state only. ``account`` is a label, never a credential. Enum-valued strings are rendered by the client. */
+export interface RoutePolicy {
+  role: string
+  provider: string
+  model: string
+  billing: RouteBillingClass
+  account: string
+  available: boolean
+  reason: string
+  note: string
+  inherits_primary: boolean
+  endpoint: string
+  at_limit: string
+  enforced_by: string
+  extra_usage: string
+  cap: string
+  at_reset: string
+  vendor_url: string
+  accepted: boolean
+}
+export type RouteBillingClass = 'included' | 'metered' | 'free' | 'unknown'
 /** ``_serialize_subscription_state``; the view's fallback emits only ``ok / logged_in / error``. */
 export interface SubscriptionStateResult {
   ok: boolean
@@ -6892,6 +6922,8 @@ export interface RpcMethods {
   'billing.charge_status': { params: BillingChargeStatusParams; result: BillingChargeStatusResult }
   /** Window plans: turn 'Keep going on credits' on/off (billing:manage). */
   'billing.keep_going_on_credits': { params: BillingKeepGoingOnCreditsParams; result: BillingMutationResult }
+  /** Who pays for the primary, worker and each fallback, and what a plan limit does on each; read from stored settings, no request sent. */
+  'billing.route_policies': { params: ProfileParams; result: BillingRoutePoliciesResult }
   /** Read-only billing view (no scope); the Nous free tier is answered locally without a portal call. */
   'billing.state': { params: ProfileParams; result: BillingStateResult }
   /** Run the billing:manage device flow; the URL/code arrive via billing.step_up.verification. */
@@ -7429,6 +7461,7 @@ export const RPC_METHODS = [
   'billing.charge',
   'billing.charge_status',
   'billing.keep_going_on_credits',
+  'billing.route_policies',
   'billing.state',
   'billing.step_up',
   'bot_delivery.list',

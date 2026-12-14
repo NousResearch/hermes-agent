@@ -175,6 +175,55 @@ method("billing.state", params=ProfileParams, result=BillingStateResult,
        doc="Read-only billing view (no scope); the Nous free tier is answered locally without a portal call.")
 
 
+# ── billing.route_policies (which account pays per route, and what a limit does) ──────────────
+
+
+class RouteBillingClass(WireEnum):
+    included = "included"
+    metered = "metered"
+    free = "free"
+    unknown = "unknown"
+
+
+class RoutePolicy(Result):
+    """``agent/route_billing.py::RoutePreviewRow.document`` + ``route_policy``: one route, stored state
+    only. ``account`` is a label, never a credential. Enum-valued strings are rendered by the client."""
+
+    role: str
+    provider: str
+    model: str
+    billing: RouteBillingClass
+    account: str
+    available: bool
+    reason: str
+    note: str
+    inherits_primary: bool
+    endpoint: str
+    at_limit: str
+    enforced_by: str
+    extra_usage: str
+    cap: str
+    at_reset: str
+    vendor_url: str
+    accepted: bool
+
+
+class BillingRoutePoliciesResult(Result):
+    """``ok`` false with ``error`` when the routes could not be read (the page then shows nothing)."""
+
+    ok: bool
+    error: str | None = None
+    fingerprint: str = ""
+    acceptance_required: bool = False
+    paid_crossing: str | None = None
+    routes: list[RoutePolicy] = Field(default_factory=list)
+
+
+method("billing.route_policies", params=ProfileParams, result=BillingRoutePoliciesResult,
+       doc="Who pays for the primary, worker and each fallback, and what a plan limit does on each; read from "
+           "stored settings, no request sent.")
+
+
 # ── subscription.state / preview / change / resume / upgrade ──────────────────────────────────
 
 

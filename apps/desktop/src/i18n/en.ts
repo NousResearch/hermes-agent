@@ -1758,6 +1758,62 @@ export const en: Translations = {
         approvedRetry: "Remote Spending is approved, but the change didn't save.",
         tryAgain: 'Try again'
       },
+      routePolicies: {
+        title: 'Who pays at a limit',
+        intro:
+          'Each model route Hermes can use, read from your settings (nothing is sent): who sets its limit, whether usage past it is billed, the cap Hermes can see, and what a reset does.',
+        roles: { primary: 'Primary', worker: 'Subagents', fallback: n => `Fallback ${n}` },
+        billing: { included: 'Plan (included)', metered: 'Per token', free: 'Not billed', unknown: 'Billing unknown' },
+        unknown: 'Unknown',
+        unavailable: 'Not ready',
+        sameAsPrimary: 'Same account as primary',
+        labels: {
+          enforcedBy: 'Limit set by',
+          extraUsage: 'Past the limit',
+          cap: 'Spending cap',
+          atReset: 'At the reset',
+          guard: 'Hermes check',
+          note: 'Note'
+        },
+        enforcedBy: {
+          nous_account: 'Your Nous plan',
+          vendor_plan: provider => `Your ${provider} plan`,
+          provider_account: provider => `Your ${provider} account`,
+          none: 'Nothing (runs locally)'
+        },
+        extraUsage: {
+          keepGoingOn: 'Credits pay (Keep going on credits is on)',
+          keepGoingOff: 'Hermes waits for the reset (Keep going on credits is off)',
+          keepGoingUnknown: 'Keep going on credits decides; its setting is not visible here',
+          vendor_setting: provider => `${provider} decides; only its site can change that`,
+          always_billed: 'No allowance: every token is billed',
+          not_billed: 'Not billed',
+          unknown: 'Unknown'
+        },
+        cap: {
+          nousCap: (limit, spent) => `Monthly cap ${limit} (${spent} spent)`,
+          nousUnknown: 'Your Nous credit balance and monthly cap (not loaded)',
+          unknown: 'Unknown: any cap is set on that account',
+          not_billed: 'Not billed'
+        },
+        atReset: {
+          same_model: 'Included usage resumes on the same model',
+          fallback_until_cooldown:
+            'A limit moves turns to the next ready fallback until the cooldown ends; then the primary is tried again',
+          no_allowance: 'No allowance to reset',
+          none: 'Nothing to reset',
+          unknown: 'Unknown'
+        },
+        manageAt: host => `Manage at ${host}`,
+        guard: {
+          off: 'Off (auth.require_paid_route_acceptance)',
+          accepted: 'Accepted for this account',
+          refused: 'Refused until accepted with hermes usage --routes --accept',
+          notNeeded: 'Not needed'
+        },
+        guardNote: 'Hermes checks only decide whether Hermes uses a route. They never change what a provider bills.',
+        crossing: role => `A plan limit on the primary moves turns to ${role}, which may bill.`
+      },
       autoReload: {
         threshold: 'Threshold',
         thresholdAria: 'Auto-refill threshold',

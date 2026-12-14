@@ -151,6 +151,24 @@
       }
     },
     {
+      "name": "billing.route_policies",
+      "summary": "Who pays for the primary, worker and each fallback, and what a plan limit does on each; read from stored settings, no request sent.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BillingRoutePoliciesResult"
+        }
+      }
+    },
+    {
       "name": "billing.state",
       "summary": "Read-only billing view (no scope); the Nous free tier is answered locally without a portal call.",
       "params": [
@@ -7280,6 +7298,62 @@
           "ok"
         ],
         "title": "BillingPendingChangeResult",
+        "type": "object"
+      },
+      "BillingRoutePoliciesResult": {
+        "additionalProperties": false,
+        "description": "``ok`` false with ``error`` when the routes could not be read (the page then shows nothing).",
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          },
+          "fingerprint": {
+            "default": "",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "acceptance_required": {
+            "default": false,
+            "title": "Acceptance Required",
+            "type": "boolean"
+          },
+          "paid_crossing": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Paid Crossing"
+          },
+          "routes": {
+            "items": {
+              "$ref": "#/components/schemas/RoutePolicy"
+            },
+            "title": "Routes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "BillingRoutePoliciesResult",
         "type": "object"
       },
       "BillingStateResult": {
@@ -39577,6 +39651,110 @@
           "idempotent"
         ],
         "title": "RoomTombstone",
+        "type": "object"
+      },
+      "RouteBillingClass": {
+        "enum": [
+          "included",
+          "metered",
+          "free",
+          "unknown"
+        ],
+        "title": "RouteBillingClass",
+        "type": "string"
+      },
+      "RoutePolicy": {
+        "additionalProperties": false,
+        "description": "``agent/route_billing.py::RoutePreviewRow.document`` + ``route_policy``: one route, stored state\nonly. ``account`` is a label, never a credential. Enum-valued strings are rendered by the client.",
+        "properties": {
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "billing": {
+            "$ref": "#/components/schemas/RouteBillingClass"
+          },
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "inherits_primary": {
+            "title": "Inherits Primary",
+            "type": "boolean"
+          },
+          "endpoint": {
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "at_limit": {
+            "title": "At Limit",
+            "type": "string"
+          },
+          "enforced_by": {
+            "title": "Enforced By",
+            "type": "string"
+          },
+          "extra_usage": {
+            "title": "Extra Usage",
+            "type": "string"
+          },
+          "cap": {
+            "title": "Cap",
+            "type": "string"
+          },
+          "at_reset": {
+            "title": "At Reset",
+            "type": "string"
+          },
+          "vendor_url": {
+            "title": "Vendor Url",
+            "type": "string"
+          },
+          "accepted": {
+            "title": "Accepted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "role",
+          "provider",
+          "model",
+          "billing",
+          "account",
+          "available",
+          "reason",
+          "note",
+          "inherits_primary",
+          "endpoint",
+          "at_limit",
+          "enforced_by",
+          "extra_usage",
+          "cap",
+          "at_reset",
+          "vendor_url",
+          "accepted"
+        ],
+        "title": "RoutePolicy",
         "type": "object"
       },
       "RuntimeDescribeParams": {

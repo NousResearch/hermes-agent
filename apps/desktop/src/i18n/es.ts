@@ -2185,6 +2185,65 @@ export const esOverrides = {
         approvedRetry: 'Remote Spending está aprobado, pero el cambio no se guardó.',
         tryAgain: 'Reintentar'
       },
+      routePolicies: {
+        title: 'Quién paga al llegar a un límite',
+        intro: 'Cada ruta de modelo que Hermes puede usar, leída de tu configuración (no se envía nada): quién fija su límite, si el uso que lo supera se cobra, el tope que Hermes puede ver y qué hace un reinicio.',
+        roles: { primary: 'Principal', worker: 'Subagentes', fallback: n => `Respaldo ${n}` },
+        billing: {
+          included: 'Incluido en el plan',
+          metered: 'Por token',
+          free: 'No se cobra',
+          unknown: 'Facturación desconocida'
+        },
+        unknown: 'Desconocido',
+        unavailable: 'No disponible',
+        sameAsPrimary: 'Misma cuenta que la principal',
+        labels: {
+          enforcedBy: 'Límite fijado por',
+          extraUsage: 'Al superar el límite',
+          cap: 'Tope de gasto',
+          atReset: 'En el reinicio',
+          guard: 'Comprobación de Hermes',
+          note: 'Nota'
+        },
+        enforcedBy: {
+          nous_account: 'Tu plan de Nous',
+          vendor_plan: provider => `Tu plan de ${provider}`,
+          provider_account: provider => `Tu cuenta de ${provider}`,
+          none: 'Nada (se ejecuta en local)'
+        },
+        extraUsage: {
+          keepGoingOn: 'Pagan los créditos (Seguir con créditos está activado)',
+          keepGoingOff: 'Hermes espera al reinicio (Seguir con créditos está desactivado)',
+          keepGoingUnknown: 'Decide Seguir con créditos; su ajuste no se ve aquí',
+          vendor_setting: provider => `Decide ${provider}; solo su sitio puede cambiarlo`,
+          always_billed: 'Sin cuota: se cobra cada token',
+          not_billed: 'No se cobra',
+          unknown: 'Desconocido'
+        },
+        cap: {
+          nousCap: (limit, spent) => `Tope mensual ${limit} (${spent} gastado)`,
+          nousUnknown: 'Tu saldo de créditos y tope mensual de Nous (sin cargar)',
+          unknown: 'Desconocido: cualquier tope se fija en esa cuenta',
+          not_billed: 'No se cobra'
+        },
+        atReset: {
+          same_model: 'El uso incluido se reanuda con el mismo modelo',
+          fallback_until_cooldown: 'Un límite lleva los turnos al siguiente respaldo listo hasta que termina la espera; después se vuelve a probar la principal',
+          no_allowance: 'No hay cuota que reiniciar',
+          none: 'Nada que reiniciar',
+          unknown: 'Desconocido'
+        },
+        manageAt: host => `Gestionar en ${host}`,
+        guard: {
+          off: 'Desactivada (auth.require_paid_route_acceptance)',
+          accepted: 'Aceptada para esta cuenta',
+          refused: 'Rechazada hasta aceptarla con hermes usage --routes --accept',
+          notNeeded: 'No hace falta'
+        },
+        guardNote: 'Las comprobaciones de Hermes solo deciden si Hermes usa una ruta. Nunca cambian lo que cobra un proveedor.',
+        crossing: role => `Un límite del plan en la principal lleva los turnos a ${role}, que puede cobrar.`
+      },
       autoReload: {
         threshold: 'Umbral',
         thresholdAria: 'Umbral de recarga automática',

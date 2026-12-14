@@ -368,6 +368,65 @@ export const jaOverrides = {
         approvedRetry: 'リモート支出は承認されましたが、変更を保存できませんでした。',
         tryAgain: '再試行'
       },
+      routePolicies: {
+        title: '上限に達したときの支払い元',
+        intro: 'Hermes が使えるモデルルートごとに、設定から読み取った内容です（何も送信しません）：上限を決める主体、上限を超えた利用が課金されるか、Hermes から見える上限額、リセット時の動作。',
+        roles: { primary: 'プライマリ', worker: 'サブエージェント', fallback: n => `フォールバック ${n}` },
+        billing: {
+          included: 'プランに含まれる',
+          metered: 'トークン課金',
+          free: '課金なし',
+          unknown: '課金方法不明'
+        },
+        unknown: '不明',
+        unavailable: '未準備',
+        sameAsPrimary: 'プライマリと同じアカウント',
+        labels: {
+          enforcedBy: '上限の設定元',
+          extraUsage: '上限を超えると',
+          cap: '支出上限',
+          atReset: 'リセット時',
+          guard: 'Hermes の確認',
+          note: '注記'
+        },
+        enforcedBy: {
+          nous_account: 'Nous プラン',
+          vendor_plan: provider => `${provider} のプラン`,
+          provider_account: provider => `${provider} のアカウント`,
+          none: 'なし（ローカル実行）'
+        },
+        extraUsage: {
+          keepGoingOn: 'クレジットで支払う（クレジットで続行がオン）',
+          keepGoingOff: 'Hermes はリセットを待つ（クレジットで続行がオフ）',
+          keepGoingUnknown: 'クレジットで続行の設定で決まります（ここでは設定が見えません）',
+          vendor_setting: provider => `${provider} が決めます。変更できるのは同社のサイトだけです`,
+          always_billed: '無料枠なし：すべてのトークンが課金されます',
+          not_billed: '課金なし',
+          unknown: '不明'
+        },
+        cap: {
+          nousCap: (limit, spent) => `月間上限 ${limit}（${spent} 使用済み）`,
+          nousUnknown: 'Nous のクレジット残高と月間上限（未読み込み）',
+          unknown: '不明：上限はそのアカウント側で設定されます',
+          not_billed: '課金なし'
+        },
+        atReset: {
+          same_model: '含まれる利用は同じモデルで再開します',
+          fallback_until_cooldown: '上限に達するとクールダウンが終わるまで次に使えるフォールバックへ移り、その後プライマリを再試行します',
+          no_allowance: 'リセットする無料枠はありません',
+          none: 'リセット対象なし',
+          unknown: '不明'
+        },
+        manageAt: host => `${host} で管理`,
+        guard: {
+          off: 'オフ（auth.require_paid_route_acceptance）',
+          accepted: 'このアカウントは承認済み',
+          refused: 'hermes usage --routes --accept で承認するまで拒否',
+          notNeeded: '不要'
+        },
+        guardNote: 'Hermes の確認は Hermes がルートを使うかどうかだけを決めます。プロバイダーの課金内容は変わりません。',
+        crossing: role => `プライマリがプランの上限に達すると ${role} に移り、課金される可能性があります。`
+      },
       state: {
         usage: {
           window: {

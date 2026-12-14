@@ -138,6 +138,40 @@ def at_limit(row: RoutePreviewRow) -> str:
     return _AT_LIMIT_NOUS if row.provider == "nous" else _AT_LIMIT_SEAT.format(provider=row.provider)
 
 
+# Where the vendor (and only the vendor) sets overage and spend caps for an account, per billing class.
+# Sources: Claude "Manage usage credits" help article (Settings > Usage); the Anthropic, OpenAI and
+# OpenRouter consoles' limits / key-limit pages; the Codex usage page.
+_VENDOR_CONTROLS = {
+    ("anthropic", RouteBilling.INCLUDED): "https://claude.ai/settings/usage",
+    ("anthropic", RouteBilling.METERED): "https://platform.claude.com/settings/limits",
+    ("openai-codex", RouteBilling.INCLUDED): "https://chatgpt.com/codex/settings/usage",
+    ("openai", RouteBilling.METERED): "https://platform.openai.com/settings/organization/limits",
+    ("openrouter", RouteBilling.METERED): "https://openrouter.ai/settings/keys",
+}
+# Per billing class: (who enforces the limit, can usage past it be billed, cap known here, what a reset does).
+_POLICY = {
+    RouteBilling.METERED: ("provider_account", "always_billed", "unknown", "no_allowance"),
+    RouteBilling.FREE: ("none", "not_billed", "not_billed", "none"),
+    RouteBilling.UNKNOWN: ("unknown", "unknown", "unknown", "unknown"),
+}
+_POLICY_NOUS = ("nous_account", "keep_going_setting", "nous_billing", "same_model")
+_POLICY_SEAT = ("vendor_plan", "vendor_setting", "unknown", "fallback_until_cooldown")
+
+
+def route_policy(row: RoutePreviewRow) -> dict[str, str]:
+    """Machine-readable overage policy for one route (the Desktop Billing page renders it).
+
+    ``cap`` is ``unknown`` unless Hermes can establish it: a Nous overage is bounded by that account's
+    credit balance and monthly cap (``billing.state`` carries both); every vendor or provider cap lives on
+    that account and is never guessed here."""
+    if row.billing is RouteBilling.INCLUDED:
+        enforced_by, extra_usage, cap, at_reset = _POLICY_NOUS if row.provider == "nous" else _POLICY_SEAT
+    else:
+        enforced_by, extra_usage, cap, at_reset = _POLICY[row.billing]
+    return {"enforced_by": enforced_by, "extra_usage": extra_usage, "cap": cap, "at_reset": at_reset,
+            "vendor_url": _VENDOR_CONTROLS.get((row.provider, row.billing), "")}
+
+
 def _digest(value: Any) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest() if isinstance(value, str) and value else ""
 

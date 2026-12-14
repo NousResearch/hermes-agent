@@ -443,6 +443,65 @@ export const ruOverrides = {
         approvedRetry: 'Удалённые траты одобрены, но изменение не сохранилось.',
         tryAgain: 'Повторить'
       },
+      routePolicies: {
+        title: 'Кто платит при достижении лимита',
+        intro: 'Каждый маршрут модели, который может использовать Hermes, прочитан из ваших настроек (ничего не отправляется): кто задаёт лимит, оплачивается ли использование сверх него, какой потолок видит Hermes и что делает сброс.',
+        roles: { primary: 'Основной', worker: 'Субагенты', fallback: n => `Резерв ${n}` },
+        billing: {
+          included: 'Входит в план',
+          metered: 'Поштучно за токены',
+          free: 'Не оплачивается',
+          unknown: 'Оплата неизвестна'
+        },
+        unknown: 'Неизвестно',
+        unavailable: 'Не готов',
+        sameAsPrimary: 'Тот же аккаунт, что у основного',
+        labels: {
+          enforcedBy: 'Лимит задаёт',
+          extraUsage: 'Сверх лимита',
+          cap: 'Потолок расходов',
+          atReset: 'При сбросе',
+          guard: 'Проверка Hermes',
+          note: 'Примечание'
+        },
+        enforcedBy: {
+          nous_account: 'Ваш план Nous',
+          vendor_plan: provider => `Ваш план ${provider}`,
+          provider_account: provider => `Ваш аккаунт ${provider}`,
+          none: 'Никто (работает локально)'
+        },
+        extraUsage: {
+          keepGoingOn: 'Платят кредиты (Продолжать за кредиты включено)',
+          keepGoingOff: 'Hermes ждёт сброса (Продолжать за кредиты выключено)',
+          keepGoingUnknown: 'Решает настройка Продолжать за кредиты; здесь она не видна',
+          vendor_setting: provider => `Решает ${provider}; изменить это можно только на его сайте`,
+          always_billed: 'Без квоты: оплачивается каждый токен',
+          not_billed: 'Не оплачивается',
+          unknown: 'Неизвестно'
+        },
+        cap: {
+          nousCap: (limit, spent) => `Месячный потолок ${limit} (потрачено ${spent})`,
+          nousUnknown: 'Ваш баланс кредитов и месячный потолок Nous (не загружены)',
+          unknown: 'Неизвестно: потолок, если есть, задаётся в том аккаунте',
+          not_billed: 'Не оплачивается'
+        },
+        atReset: {
+          same_model: 'Включённое использование продолжается на той же модели',
+          fallback_until_cooldown: 'При лимите ходы переходят на следующий готовый резерв до конца паузы, затем снова пробуется основной',
+          no_allowance: 'Нет квоты для сброса',
+          none: 'Нечего сбрасывать',
+          unknown: 'Неизвестно'
+        },
+        manageAt: host => `Управлять на ${host}`,
+        guard: {
+          off: 'Выключена (auth.require_paid_route_acceptance)',
+          accepted: 'Принято для этого аккаунта',
+          refused: 'Отклоняется до принятия через hermes usage --routes --accept',
+          notNeeded: 'Не требуется'
+        },
+        guardNote: 'Проверки Hermes решают только, использует ли Hermes маршрут. Они никогда не меняют, что берёт провайдер.',
+        crossing: role => `Лимит плана на основном переводит ходы на ${role}, где может взиматься плата.`
+      },
       state: {
         usage: {
           window: {

@@ -1643,6 +1643,50 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         approvedRetry: string
         tryAgain: string
       }
+      /** Billing page: who pays per configured route, and what a plan limit does on each (`billing.route_policies`). */
+      routePolicies: {
+        title: string
+        intro: string
+        roles: { primary: string; worker: string; fallback: (n: string) => string }
+        billing: { included: string; metered: string; free: string; unknown: string }
+        unknown: string
+        unavailable: string
+        sameAsPrimary: string
+        labels: { enforcedBy: string; extraUsage: string; cap: string; atReset: string; guard: string; note: string }
+        enforcedBy: {
+          nous_account: string
+          vendor_plan: (provider: string) => string
+          provider_account: (provider: string) => string
+          none: string
+        }
+        extraUsage: {
+          keepGoingOn: string
+          keepGoingOff: string
+          /** Nous route, but this app has no Keep going on credits value (not signed in, or another plan). */
+          keepGoingUnknown: string
+          vendor_setting: (provider: string) => string
+          always_billed: string
+          not_billed: string
+          unknown: string
+        }
+        cap: {
+          nousCap: (limit: string, spent: string) => string
+          nousUnknown: string
+          unknown: string
+          not_billed: string
+        }
+        atReset: {
+          same_model: string
+          fallback_until_cooldown: string
+          no_allowance: string
+          none: string
+          unknown: string
+        }
+        manageAt: (host: string) => string
+        guard: { off: string; accepted: string; refused: string; notNeeded: string }
+        guardNote: string
+        crossing: (role: string) => string
+      }
       autoReload: {
         threshold: string
         thresholdAria: string

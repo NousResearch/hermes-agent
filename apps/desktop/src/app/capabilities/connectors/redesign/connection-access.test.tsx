@@ -147,7 +147,7 @@ describe('ConnectionSheet access summary', () => {
     expect(within(accessCard()).getByText('1 tool found')).toBeTruthy()
   })
 
-  it('never calls a valid sign-in with an empty tool list healthy or expired', () => {
+  it('never calls a valid sign-in with an empty tool list healthy or expired', async () => {
     const view = tools({ tools: [] })
     renderDrive(view)
 
@@ -157,6 +157,10 @@ describe('ConnectionSheet access summary', () => {
     expect(within(card).getByText('Signed in as Work')).toBeTruthy()
     expect(within(card).getByText('No tools found')).toBeTruthy()
     expect(card.textContent).not.toMatch(/expired|revoked|reconnect/i)
+    // An app Hermes can test, whose listing is merely empty, is not called untestable.
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(card.querySelector('[data-access-check]')?.getAttribute('data-access-check')).toBe('idle')
+    expect(card.textContent).not.toMatch(/no read-only test/)
 
     fireEvent.click(within(card).getByRole('button', { name: 'Look again' }))
     expect(view.refresh).toHaveBeenCalledTimes(1)

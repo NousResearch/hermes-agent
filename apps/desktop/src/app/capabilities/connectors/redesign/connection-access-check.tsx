@@ -69,8 +69,14 @@ export function AccessCheck(props: AccessCheckProps) {
   const checks = useAccessChecks(profile, slug)
   const [open, setOpen] = useState(false)
   const tools = checkableTools(checks.itemTools, listing)
-  // Refused before anything is sent: no tool Hermes trusts to read exactly one item.
-  const refused = !checks.loading && !checks.failed && listingReady && tools.length === 0
+  // Refused before anything is sent: no tool Hermes trusts to read exactly one item. An empty listing
+  // is not that: the card already says no tools were found, and Hermes may have a test once they are.
+  const refused =
+    !checks.loading &&
+    !checks.failed &&
+    listingReady &&
+    tools.length === 0 &&
+    (checks.itemTools.length === 0 || listing.length > 0)
 
   return (
     <li className={ROW} data-access-check={refused ? 'refused' : open ? 'open' : 'idle'}>

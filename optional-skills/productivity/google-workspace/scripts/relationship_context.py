@@ -164,13 +164,13 @@ def render(result: dict) -> str:
             lines.append(f"  Last interaction: {last['date']} ({last['source']})" + (f" - {last['url']}" if last["url"] else ""))
     else:
         lines.append("Relationship context: none linked - treat this as email only")
+    for note in result["not_linked"]:
+        lines.append(f"  Not linked: {note}")
     if result["mentions"]:
         lines.append("Search hits that mention this address (not verified as this sender's records)")
         for item in result["mentions"]:
             lines.append(f"  {item['title']} - source {item['source']}, {item['date'] or 'undated'}"
                          + (f" - {item['url']}" if item["url"] else ""))
-    for note in result["not_linked"]:
-        lines.append(f"  Not linked: {note}")
     lines += ["", "Sources"]
     for row in result["coverage"]:
         state = {"ok": "ok", "access_revoked": "NO ACCESS (signed out or revoked) - context removed", "failed": "FAILED"}[row["status"]]

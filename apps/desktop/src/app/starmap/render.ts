@@ -159,6 +159,37 @@ function sphereFill(
 
 const rectsOverlap = (a: Rect, b: Rect) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
 
+interface NodePaint {
+  high: boolean
+  ink: Rgb
+  muted: boolean
+  r: number
+  shape: (typeof NODE_SHAPE)[keyof typeof NODE_SHAPE]
+  sx: number
+  sy: number
+}
+
+// One node's body. A muted memory is still on the map but drawn hollow: kept on
+// record, left out of new chats.
+function paintNode(ctx: CanvasRenderingContext2D, node: NodePaint, sheen: number): void {
+  const { high, ink, muted, r, shape, sx, sy } = node
+
+  if (muted) {
+    shapePath(ctx, shape, sx, sy, r)
+    ctx.strokeStyle = rgba(ink, 0.9)
+    ctx.lineWidth = 1.2
+    ctx.stroke()
+  } else if (shape === 'circle') {
+    // Highlighted orbs pop full bright; others darken so the sheen reads. The
+    // sprite carries the disk, so no path is built for circles.
+    sphereFill(ctx, sx, sy, r, ink, sheen, high ? 0 : ORB_DARKEN)
+  } else {
+    shapePath(ctx, shape, sx, sy, r)
+    ctx.fillStyle = rgba(ink, 1)
+    ctx.fill()
+  }
+}
+
 // Paint a full frame of the star map. Pure given its inputs (draws to the
 // canvas + advances the fade buckets); returns whether it's still animating and
 // the ring-label hit rects for pointer picking.
@@ -511,21 +542,7 @@ export function drawScene(scene: Scene): DrawResult {
     const nodeInk = nodeHigh ? base : n.kind === 'memory' ? memoryInk : skillInk
     const shape = NODE_SHAPE[n.kind]
 
-    if (n.muted) {
-      // Muted memory: still on the map, drawn hollow — kept, but out of new chats.
-      shapePath(ctx, shape, sx, sy, r)
-      ctx.strokeStyle = rgba(nodeInk, 0.9)
-      ctx.lineWidth = 1.2
-      ctx.stroke()
-    } else if (shape === 'circle') {
-      // Highlighted orbs pop full bright; others darken so the sheen reads. The
-      // sprite carries the disk, so no path is built for circles.
-      sphereFill(ctx, sx, sy, r, nodeInk, sheen, nodeHigh ? 0 : ORB_DARKEN)
-    } else {
-      shapePath(ctx, shape, sx, sy, r)
-      ctx.fillStyle = rgba(nodeInk, 1)
-      ctx.fill()
-    }
+    paintNode(ctx, { high: nodeHigh, ink: nodeInk, muted: Boolean(n.muted), r, shape, sx, sy }, sheen)
 
     if (isFocus) {
       ctx.globalAlpha = 1

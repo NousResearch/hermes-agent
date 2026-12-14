@@ -673,7 +673,7 @@ class MemoryStore:
 
     def _read_mutes(self) -> dict[str, list[str]]:
         try:
-            data = json.loads(self._mutes_path().read_text(encoding="utf-8"))
+            data = json.loads(self._mutes_path().read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             return {}
         if not isinstance(data, dict):

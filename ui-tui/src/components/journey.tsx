@@ -136,6 +136,29 @@ function ListRow({ active, cells, t }: { active: boolean; cells: Cell[]; t: Them
   )
 }
 
+
+// Keys that act on the selected row (none without one); `m` (mute) only on a memory.
+function nodeKeyActions(node: BucketNode | undefined, actions: Record<'d' | 'e' | 'm', () => void>) {
+  if (!node) {
+    return {}
+  }
+
+  const { m, ...rest } = actions
+
+  return isMemoryNode(node) ? actions : (rest as Record<string, () => void>)
+}
+
+const isMemoryNode = (node?: BucketNode) => Boolean(node?.id.startsWith('memory:'))
+
+// Only memories can be muted (kept on record, left out of new chats); '' hides the hint and the key.
+function muteHintFor(hint: Translations['journey']['hint'], node?: BucketNode): string {
+  if (!isMemoryNode(node)) {
+    return ''
+  }
+
+  return node?.muted ? hint.unmute : hint.mute
+}
+
 export function Journey({ gw, onClose, t }: JourneyProps) {
   const T = useT()
   const { stdout } = useStdout()
@@ -185,9 +208,7 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
   const activeRow = tree[Math.min(cursor, Math.max(0, tree.length - 1))]
   const activeNode = activeRow?.kind === 'node' ? activeRow.node : undefined
   const activeBucket = activeRow && activeRow.kind !== 'gap' ? activeRow.bucket : undefined
-  // Only memories can be muted (kept on record, left out of new chats).
-  const activeMemory = activeNode?.id.startsWith('memory:') ? activeNode : undefined
-  const muteHint = activeMemory ? (activeMemory.muted ? T.journey.hint.unmute : T.journey.hint.mute) : ''
+  const muteHint = muteHintFor(T.journey.hint, activeNode)
 
   const doDelete = () => {
     const node = activeNode
@@ -301,6 +322,8 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
     return stepRow(c, 1) === c ? stepRow(c, -1) : stepRow(c, 1)
   }
 
+  const nodeActions = nodeKeyActions(activeNode, { d: () => setConfirmDelete(true), e: () => void doEdit(), m: doMute })
+
   useInput((ch, key) => {
     if (busy) {
       return
@@ -321,23 +344,13 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
       return onClose()
     }
 
-    // Edit / delete work in both modes whenever a node is selected.
-    if (activeNode && ch === 'd' && !key.ctrl) {
+    // Edit / delete (and mute, on a memory) work in both modes whenever a node is selected.
+    const nodeAction = key.ctrl ? undefined : (nodeActions as Record<string, () => void>)[ch]
+
+    if (nodeAction) {
       setNotice('')
 
-      return setConfirmDelete(true)
-    }
-
-    if (activeNode && ch === 'e') {
-      setNotice('')
-
-      return void doEdit()
-    }
-
-    if (activeMemory && ch === 'm') {
-      setNotice('')
-
-      return doMute()
+      return nodeAction()
     }
 
     if (mode === 'item') {

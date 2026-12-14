@@ -5,14 +5,17 @@ const DEVICE_TOOLS = new Set(['terminal', 'read_file', 'write_file', 'patch', 's
 
 interface DeviceCall {
   args?: unknown
+  innerToolName?: string
   toolName?: string
 }
 
 /** Only Desktop tools and connector file transfers use `device` to target this computer. */
-export function ranOnUserDevice({ args, toolName }: DeviceCall): boolean {
+export function ranOnUserDevice({ args, innerToolName, toolName }: DeviceCall): boolean {
+  const name = innerToolName || toolName
+
   return (
-    typeof toolName === 'string' &&
-    (DEVICE_TOOLS.has(toolName) || toolName.startsWith('connectors__')) &&
+    typeof name === 'string' &&
+    (DEVICE_TOOLS.has(name) || name.startsWith('connectors__')) &&
     typeof args === 'object' &&
     args !== null &&
     'device' in args &&

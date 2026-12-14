@@ -103,6 +103,7 @@ function runSourceBuilds(args, nativeDeps, spawn) {
   for (const flag of requested.length ? requested : [`--${process.arch}`]) {
     const arch = flag.slice(2)
     const target = `${platform}-${arch}`
+    const reuse = platform === process.platform && arch === process.arch && formats.length === 1 && formats[0] === 'dir'
     const out = path.join(app, 'build/packager', target)
     const native = nativeDeps || path.join(app, requested.length ? `build/native-deps-${target}` : 'build/native-deps')
     const commands = []
@@ -112,7 +113,7 @@ function runSourceBuilds(args, nativeDeps, spawn) {
     }
     commands.push([path.join(import.meta.dirname, 'prepare-packaging-tools.mjs'),
       '--source', source, '--out', out, '--target', target, '--cache', path.join(source, '.cache/desktop-inputs/packager'),
-      ...formats.flatMap(format => ['--format', format]), ...(formats.join() === 'dir' ? ['--reuse'] : [])])
+      ...formats.flatMap(format => ['--format', format]), ...(reuse ? ['--reuse'] : [])])
     commands.push([path.join(import.meta.dirname, 'run-electron-builder.mjs'),
       '--prepared', path.join(out, 'prepared.json'), '--native-deps', native,
       ...args.filter(arg => !architectures.includes(arg)), flag])

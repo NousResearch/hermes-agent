@@ -15,9 +15,17 @@ test('validate-only admits real prepared inputs without launching tools and reje
   try {
     const electron = path.join(out, 'electron.zip')
     fs.writeFileSync(electron, 'fixture archive')
+    /** @type {import('./prepared-packaging.mjs').PackagingToolsets} */
     const toolsets = { sevenZip: path.join(out, 'sevenZip'), icons: path.join(out, 'icons') }
+    const windows = process.platform === 'win32'
+      ? { makeappx: 'makeappx.exe', signtool: 'signtool.exe', dlib: null, dotnetRoot: path.join(out, 'dotnet') }
+      : undefined
+    if (windows) {
+      toolsets.winCodeSign = path.join(out, 'winCodeSign')
+      fs.mkdirSync(windows.dotnetRoot)
+    }
     for (const dir of Object.values(toolsets)) fs.mkdirSync(dir)
-    const manifest = await publishPackagingInputs({ source, out, target: `${process.platform}-${process.arch}`, formats: ['dir'], electron, toolsets })
+    const manifest = await publishPackagingInputs({ source, out, target: `${process.platform}-${process.arch}`, formats: ['dir'], electron, toolsets, windows })
     const nativeDeps = path.join(out, 'native')
     fs.mkdirSync(path.join(nativeDeps, 'node-pty'), { recursive: true })
     fs.writeFileSync(path.join(nativeDeps, 'node-pty/package.json'), '{}')
@@ -44,7 +52,7 @@ test('source multiarch prepares isolated native and packaging inputs before each
     assert.equal(native[native.indexOf('--platform') + 1], 'darwin')
     const prepare = calls.find(args => args[0].endsWith('prepare-packaging-tools.mjs') && args.includes(`darwin-${arch}`))
     assert.ok(prepare)
-    assert.ok(prepare.includes('--reuse'))
+    assert.equal(prepare.includes('--reuse'), process.platform === 'darwin' && process.arch === arch)
     const strict = calls.find(args => args[0].endsWith('run-electron-builder.mjs') && args.includes(`--${arch}`))
     assert.ok(strict)
     assert.equal(strict[strict.indexOf('--prepared') + 1], path.join(prepare[prepare.indexOf('--out') + 1], 'prepared.json'))
@@ -62,10 +70,23 @@ test('source multiarch prepares isolated native and packaging inputs before each
   }
   calls.length = 0
   assert.equal(runElectronBuilder(['--dir'], { spawn }), 0)
-  assert.equal(calls.filter(args => args[0].endsWith('prepare-packaging-tools.mjs')).length, 1)
+  const preparations = calls.filter(args => args[0].endsWith('prepare-packaging-tools.mjs'))
+  assert.equal(preparations.length, 1)
+  assert.ok(preparations[0].includes('--reuse'))
   assert.equal(calls.filter(args => args[0].endsWith('run-electron-builder.mjs')).length, 1)
   assert.throws(() => runElectronBuilder(['--mac', '--universal'], { spawn }), /No prepared universal native payload/)
   assert.equal(runElectronBuilder(['--mac', '--x64', '--arm64'], { spawn: () => ({ status: 7 }) }), 7)
+})
+
+test('source release builds always prepare fresh packaging inputs', () => {
+  for (const args of [[], ['--win', 'msix'], ['--mac', 'dmg', 'zip'], ['--linux', 'AppImage']]) {
+    const calls = []
+    const spawn = (_node, command) => { calls.push(command); return { status: 0 } }
+    assert.equal(runElectronBuilder(args, { spawn }), 0)
+    const prepare = calls.find(command => command[0].endsWith('prepare-packaging-tools.mjs'))
+    assert.ok(prepare)
+    assert.ok(!prepare.includes('--reuse'))
+  }
 })
 
 test('strict builder refuses absent inputs before loading electron-builder', () => {

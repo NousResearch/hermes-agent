@@ -78,19 +78,19 @@ async function preparePackagingTools({ source, out, cache, target = `${process.p
   out = path.resolve(out)
   cache = path.resolve(cache)
   fs.mkdirSync(out, { recursive: true })
+  packagingTargetArch(target)
   const manifest = path.join(out, 'prepared.json')
   // Source updates often ship a new app with the same Electron and packaging tools.
   // Reuse only the host's unpacked build inputs, with the same byte checks as the builder.
-  if (reuse && target === `${process.platform}-${process.arch}` && formats?.join() === 'dir' && !process.env.CUSTOM_DMGBUILD_PATH) {
+  if (reuse && target === `${process.platform}-${process.arch}` && formats?.length === 1 && formats[0] === 'dir' && !process.env.CUSTOM_DMGBUILD_PATH) {
     try {
       const prepared = readPackagingInputs(manifest, source, target)
-      if (prepared.formats.join() === 'dir') return manifest
+      if (prepared.formats.length === 1 && prepared.formats[0] === 'dir') return manifest
     } catch {
       // A stale, missing, or damaged receipt goes through fresh preparation below.
     }
   }
   fs.rmSync(manifest, { force: true })
-  packagingTargetArch(target)
   const builderRoot = pinnedPackageRoot(source, 'app-builder-lib')
   pinnedPackageRoot(source, 'electron-builder')
   const require = createRequire(path.join(source, 'apps/desktop/package.json'))

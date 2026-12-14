@@ -35,7 +35,7 @@ def register(ctx):
 def _write_plugin(name: str, answer: str, *, prelude: str = "pass") -> Path:
     plugin = Path(os.environ["HERMES_HOME"]) / "plugins" / name
     plugin.mkdir(parents=True, exist_ok=True)
-    (plugin / "plugin.yaml").write_text(f"name: {name}\nversion: 1.0.0\ndescription: probe\n", encoding="utf-8")
+    (plugin / "plugin.yaml").write_text(f"name: {plugin.name}\nversion: 1.0.0\ndescription: probe\n", encoding="utf-8")
     (plugin / "__init__.py").write_text(_CODE.format(prelude=prelude, answer=answer), encoding="utf-8")
     return plugin
 
@@ -49,8 +49,8 @@ def _manage(**params) -> dict:
     return server.handle_request({"id": "1", "method": "plugins.manage", "params": params})
 
 
-def _row(name: str) -> dict:
-    return next(r for r in _manage(action="list")["result"]["plugins"] if r["name"] == name)
+def _row(key: str) -> dict:
+    return next(r for r in _manage(action="list")["result"]["plugins"] if r["key"] == key)
 
 
 def _answer(name: str) -> str:
@@ -130,6 +130,33 @@ def test_reload_refusals_change_nothing_and_a_failed_load_reads_failed():
     with patch("gateway.control_socket.reload_gateway_plugins", return_value=None):
         reply = _manage(action="reload", key="edited")["result"]
     assert reply["plugin"]["load_state"] == "failed" and "bad build" in reply["plugin"]["load_error"]
+
+
+def test_a_busy_update_of_a_nested_plugin_refuses_the_reload():
+    """A category plugin (``plugins/<category>/<leaf>``) is locked by the updater on its leaf
+    directory; the reload must take that same lock, not the category's."""
+    nested = _write_plugin("tools/nested", "old")
+    _enable("tools/nested")
+    get_plugin_manager().discover_and_load(force=True)
+    _write_plugin("tools/nested", "new")
+    held, release = threading.Event(), threading.Event()
+
+    def _update_nested() -> None:
+        with plugin_update_lock(nested):
+            held.set()
+            release.wait(10)
+
+    updater = threading.Thread(target=_update_nested)
+    updater.start()
+    try:
+        assert held.wait(10)
+        with patch("gateway.control_socket.reload_gateway_plugins", return_value=None):
+            busy = _manage(action="reload", key="tools/nested")
+    finally:
+        release.set()
+        updater.join()
+    assert "error" in busy and _answer("tools/nested") == "old"
+    assert _row("tools/nested")["load_state"] == "stale"
 
 
 def test_language_packs_and_model_providers_read_stale_after_a_same_version_edit():

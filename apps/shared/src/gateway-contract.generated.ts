@@ -4837,6 +4837,7 @@ export interface PluginsManageResult {
   gateway_reloaded?: boolean | null
   platforms_restarted?: string[] | null
   mcp_restarted?: string[] | null
+  mcp_unrestarted?: string[] | null
   activation?: PluginActivation | null
   cleared_memory_provider?: boolean | null
   name?: string | null

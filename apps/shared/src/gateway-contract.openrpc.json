@@ -31941,6 +31941,21 @@
             "default": null,
             "title": "Mcp Restarted"
           },
+          "mcp_unrestarted": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mcp Unrestarted"
+          },
           "activation": {
             "anyOf": [
               {

@@ -562,7 +562,9 @@ Stale bytecode is dropped first, so an edit that keeps a file's size and
 timestamp still loads. The warning clears only when the backend reads the new
 code back; a reload that fails shows **Failed to load** instead, and one that
 leaves the plugin not running says so rather than reporting success. When no
-running gateway took the reload, the notice asks for a Hermes restart. A
+running gateway took the reload, or one of the plugin's MCP servers kept its old
+process (a profile that shares another profile's connection to the same
+server, or a reconnect that failed), the notice asks for a Hermes restart. A
 reload re-reads every installed plugin, so it is refused, changing nothing,
 while an update of any installed plugin runs, and while `hermes update` has
 replaced Hermes's own code under the running process (restart that process

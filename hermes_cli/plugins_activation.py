@@ -160,10 +160,12 @@ def activate_plugin_now(name: str, *, in_process: bool = True, restart_mcp: froz
     when present, reports a separate dashboard / Desktop activation failure even if the gateway
     reloaded successfully. ``restart_mcp`` names MCP servers to reconnect here and in the gateway even
     though their launch inputs are unchanged (the code they run changed: a reload from disk); the
-    ones reconnected here are ``mcp_restarted``."""
+    ones reconnected here are ``mcp_restarted``. ``mcp_unrestarted`` names those still running their
+    old process here or in the gateway (a connection borrowed from another profile with the same
+    launch route, or a reconnect that failed); they make ``restart_required`` True."""
     from hermes_constants import get_hermes_home
     activation: Optional[dict[str, Any]] = load_and_go_live(name) if in_process else None
-    restarted = _restart_mcp_servers(restart_mcp) if in_process and restart_mcp else []
+    restarted, unrestarted = _restart_mcp_servers(restart_mcp) if in_process and restart_mcp else ([], [])
     backend = None
     if not in_process:
         backend = notify_serve_backend(name, Path(get_hermes_home()))
@@ -184,8 +186,11 @@ def activate_plugin_now(name: str, *, in_process: bool = True, restart_mcp: froz
         # The gateway's own import result decides what the gateway serves, whatever this process loaded.
         now = {k: v for k, v in ((activation or {}).get("activated_now") or {}).items() if k != "provider"}
         activation = {**(activation or gateway_activation), "activated_now": now, "load_error": gateway_error}
+    if reloaded and restart_mcp:  # a gateway that did not answer for its MCP servers did not restart them
+        unrestarted = [*unrestarted, *(answer or {}).get("mcp_unrestarted", restart_mcp)]
+    unrestarted = sorted(set(unrestarted))
     result = {"gateway_reloaded": reloaded, "activation": activation,
-              "restart_required": not reloaded or bool(missing)}
+              "restart_required": not reloaded or bool(missing) or bool(unrestarted)}
     if reloaded and (answer or {}).get("platforms_restarted"):
         # The gateway rebuilt these adapters from the plugin's new code: no restart is owed for them.
         result["platforms_restarted"] = list((answer or {})["platforms_restarted"])
@@ -193,17 +198,20 @@ def activate_plugin_now(name: str, *, in_process: bool = True, restart_mcp: froz
         result["backend_error"] = backend["error"]
     if restarted:
         result["mcp_restarted"] = restarted
+    if unrestarted:
+        result["mcp_unrestarted"] = unrestarted
     return result
 
 
-def _restart_mcp_servers(names: frozenset[str]) -> list[str]:
-    """Reconnect *names* in this process (a connected server keeps the code it started with). Never raises."""
+def _restart_mcp_servers(names: frozenset[str]) -> tuple[list[str], list[str]]:
+    """Reconnect *names* in this process (a connected server keeps the code it started with):
+    ``(restarted, still on the old process)``. Never raises."""
     try:
-        from tools.mcp.manager import restart_mcp_servers_with_new_inputs
-        return restart_mcp_servers_with_new_inputs(set(names), force=True)
+        from tools.mcp.manager import mcp_servers_borrowed, restart_mcp_servers_with_new_inputs
+        return restart_mcp_servers_with_new_inputs(set(names), force=True), mcp_servers_borrowed(set(names))
     except Exception:
         logger.warning("MCP servers %s were not restarted after a plugin reload", sorted(names), exc_info=True)
-        return []
+        return [], sorted(names)
 
 
 CODE_SKEW_REFUSAL = ("Hermes itself was updated under this running process, so it does not load new plugin "
@@ -243,7 +251,12 @@ def reload_from_disk(name: str) -> dict[str, Any]:
         return {"ok": False, "error": CODE_SKEW_REFUSAL}
     servers = frozenset(server for server, owner in list(get_plugin_manager()._portable_mcp_server_plugins.items())
                         if owner == key)
-    trees = sorted(p for p in plugins_cmd._plugins_dir().iterdir() if p.is_dir() and not p.name.startswith("."))
+    # The install targets the updater locks (a category plugin's leaf, never its category directory),
+    # one per lock name, in lock-name order.
+    root = plugins_cmd._plugins_dir().resolve()
+    targets = {Path(entry[4]).name: Path(entry[4]) for entry in plugins_cmd._discover_all_plugins()
+               if entry[4] and Path(entry[4]).resolve().is_relative_to(root)}
+    trees = [targets[lock_name] for lock_name in sorted(targets)]
     try:
         with ExitStack() as locks:
             for tree in trees:  # one order for every reload, so two never wait on each other

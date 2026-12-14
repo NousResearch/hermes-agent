@@ -934,6 +934,9 @@ class PluginsManageResult(Result):
     platforms_restarted: list[str] | None = None
     # ``reload`` → the plugin's MCP servers this process reconnected so they run the reloaded code.
     mcp_restarted: list[str] | None = None
+    # ``reload`` → its MCP servers still on their old process here or in the gateway (one borrowed from
+    # another profile's connection, or a reconnect that failed): ``restart_required`` is then true.
+    mcp_unrestarted: list[str] | None = None
     activation: PluginActivation | None = None
     cleared_memory_provider: bool | None = None
     name: str | None = None

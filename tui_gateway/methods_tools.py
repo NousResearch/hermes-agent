@@ -1849,7 +1849,8 @@ def _plugins_reload(rid, params):
     key = result["name"]
     row = next((r for r in _plugin_rows() if r["key"] == key), None)
     payload = {"ok": True, "name": key, "plugin": row, "restart_required": bool(result.get("restart_required")),
-               **{k: result[k] for k in ("gateway_reloaded", "platforms_restarted", "activation", "mcp_restarted")
+               **{k: result[k] for k in ("gateway_reloaded", "platforms_restarted", "activation", "mcp_restarted",
+                                    "mcp_unrestarted")
                   if k in result}}
     return _ok(rid, _with_activation(payload, key))  # ty: ignore[unresolved-reference]  # rebound from server.py
 

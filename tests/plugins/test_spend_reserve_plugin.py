@@ -5,7 +5,6 @@ import asyncio
 import contextvars
 import json
 import os
-import signal
 import subprocess
 import sys
 import textwrap
@@ -143,6 +142,7 @@ _HOLDER = textwrap.dedent("""
 """)
 
 
+@pytest.mark.platforms("any")  # the owner lock is flock on POSIX and msvcrt on Windows
 @pytest.mark.parametrize("plugin", [{"daily_usd": 0.12, "reserves": {"brief": 0.06}}], indirect=True)
 def test_a_running_call_keeps_its_booking_until_its_process_dies(plugin):
     """A long call in another process keeps its booking however much time passes; once that
@@ -161,7 +161,7 @@ def test_a_running_call_keeps_its_booking_until_its_process_dies(plugin):
         brief = later.admit(policy=policy, tree="cron:run-1", job="brief", model="test-model", estimate=0.06)
         assert brief.granted
         later.settle(brief.entry_id, 0.06)
-        holder.send_signal(signal.SIGKILL)
+        holder.kill()  # no cleanup runs: SIGKILL on POSIX, TerminateProcess on Windows
         holder.wait()
         # The dead process's booking is given back; the allowance then has room for ad hoc work.
         assert later.admit(policy=policy, tree="session:second", job="", model="test-model", estimate=0.06).granted
@@ -232,3 +232,18 @@ def test_auxiliary_calls_are_admitted_before_they_are_sent_and_settle_once(plugi
                          ("aux", "settled", "", 0.1, "usage")]
     snap = sr.LEDGER.snapshot(sr._policy())
     assert round(snap["spent"], 2) == 0.35 and snap["settled_at_estimate"] == 1
+
+
+@pytest.mark.parametrize("plugin", [{"daily_usd": 1.0}], indirect=True)
+def test_a_moa_turn_is_booked_once_per_physical_request(plugin):
+    """The MoA preset's main-loop request has no wire of its own; the aggregator request it makes
+    through the auxiliary relay is the one booking."""
+    from hermes_cli.middleware import run_llm_execution_middleware
+
+    sr = _module()
+    provider = Provider()
+    request = {**REQUEST, "model": "my-preset"}  # the preset name has no rate
+    response = run_llm_execution_middleware(request, lambda _req: _aux(provider), session_id="moa-chat",
+                                            model="my-preset", provider="moa")
+    assert response.usage.completion_tokens == 1000 and provider.calls == 1
+    assert _rows(sr) == [("aux", "settled", "", 0.1, "usage")]

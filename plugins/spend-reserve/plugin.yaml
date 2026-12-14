@@ -2,7 +2,6 @@ name: spend-reserve
 version: "0.1.0"
 description: "Opt-in local spend allowance. Books each model call's estimated cost before the provider is called, keeps money set aside for named scheduled jobs out of reach of ad hoc chats, can limit one run with all its subagents and retries, settles actual cost afterwards and releases holds when a call fails or stops. Local estimates from rates you configure; it never reserves provider capacity or caps a provider bill."
 author: NousResearch
-provides_hooks:
-  - post_auxiliary_call
 provides_middleware:
   - llm_execution
+  - auxiliary_execution

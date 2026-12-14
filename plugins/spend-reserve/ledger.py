@@ -124,13 +124,23 @@ class Ledger:
 
     def _open(self) -> sqlite3.Connection:
         conn = self._connect()
-        conn.isolation_level = None  # explicit BEGIN IMMEDIATE below
-        conn.execute("PRAGMA busy_timeout = 15000")
-        conn.executescript(SCHEMA)
-        have = {row[1] for row in conn.execute("PRAGMA table_info(entries)")}
-        for name, decl in _LATER_COLUMNS.items():
-            if name not in have:
-                conn.execute(f"ALTER TABLE entries ADD COLUMN {name} {decl}")
+        try:
+            conn.isolation_level = None  # explicit BEGIN IMMEDIATE below
+            conn.execute("PRAGMA busy_timeout = 15000")
+            # Create and upgrade under one write lock: two processes opening an older ledger
+            # cannot both see a column missing and both add it.
+            conn.execute("BEGIN IMMEDIATE")
+            for statement in SCHEMA.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
+            have = {row[1] for row in conn.execute("PRAGMA table_info(entries)")}
+            for name, decl in _LATER_COLUMNS.items():
+                if name not in have:
+                    conn.execute(f"ALTER TABLE entries ADD COLUMN {name} {decl}")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
     def _reclaim_abandoned(self, conn: sqlite3.Connection) -> None:

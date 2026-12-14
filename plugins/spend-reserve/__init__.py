@@ -142,11 +142,20 @@ def _book(*, request: dict, session_id: str, model: str, kind: str):
     return policy, model, decision
 
 
-def reserve_call(*, request: dict, next_call, session_id: str = "", model: str = "", **_: Any) -> Any:
+# Providers with no wire of their own: the MoA preset's main-loop request fans out into reference
+# and aggregator requests that go through the auxiliary relay, where each one is booked.
+_VIRTUAL_PROVIDERS = frozenset({"moa"})
+
+
+def reserve_call(*, request: dict, next_call, session_id: str = "", model: str = "", provider: str = "",
+                 **_: Any) -> Any:
     """``llm_execution`` middleware: book, call, settle; or end the call locally (``LocalReply``,
-    which the active transport renders) without contacting the provider."""
+    which the active transport renders) without contacting the provider. A virtual provider's
+    request is not booked here: its physical requests are (``reserve_aux_call``)."""
     from hermes_cli.middleware import LocalReply
 
+    if str(provider or "") in _VIRTUAL_PROVIDERS:
+        return next_call(request)
     policy, model, decision = _book(request=request, session_id=session_id, model=model, kind="call")
     if not decision.granted:
         return LocalReply(held_text(decision, policy, model), reason=decision.reason)

@@ -129,7 +129,7 @@ class CLICommandsSessionToolsMixin:
         for line in result.output.splitlines():
             _cp(f"  {line}")
         if result.prompt:
-            self._pending_input.put(result.prompt)
+            self._pending_input.put(result.prompt)  # ty: ignore[missing-attribute]  # HermesCLI mixin
 
     # ---- /stop, /agents -------------------------------------------------------------------
     def _handle_stop_command(self):

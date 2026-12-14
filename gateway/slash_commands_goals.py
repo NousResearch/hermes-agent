@@ -179,10 +179,10 @@ class GatewayGoalCommandsMixin:
         as the next turn (``slash.exec`` hands it back to the Desktop/TUI client to submit)."""
         from hermes_cli.research_command import dispatch_research_command
 
-        session_entry = await self._session_entry_for_manager(event, "research brief")
+        session_entry = await self._session_entry_for_manager(event, "research brief")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if session_entry is None:
             return t("commands.research.no_session")
-        result = await self._run_in_executor_with_context(
+        result = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             dispatch_research_command, session_entry.session_id, event.get_command_args() or "")
         if result.prompt:
             self._enqueue_goal_turn(event, result.prompt, label="research brief", kickoff=True)

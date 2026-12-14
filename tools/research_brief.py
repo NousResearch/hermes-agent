@@ -27,7 +27,9 @@ from pathlib import Path
 from typing import Literal, Optional
 from urllib.parse import urlparse
 
+from gateway.session_context import get_session_env
 from hermes_constants import get_hermes_home
+from tools.website_policy import check_website_access
 from utils.files import atomic_json_write, read_json_or_empty
 
 Status = Literal["draft", "approved", "cancelled"]
@@ -177,7 +179,6 @@ def save_brief(session_id: str, brief: ResearchBrief) -> None:
 
 def current_session_brief() -> Optional[ResearchBrief]:
     """The brief bound to the session running this tool call (``HERMES_SESSION_ID``), or None."""
-    from gateway.session_context import get_session_env
     return load_brief(get_session_env("HERMES_SESSION_ID", ""))
 
 
@@ -205,7 +206,6 @@ def _canonical(url: str) -> str:
 def hit_refusal(brief: ResearchBrief, url: str) -> Optional[str]:
     """Why a result or page at *url* is unusable under *brief*: its avoid/only lists, then the global
     website blocklist (which no brief can loosen)."""
-    from tools.website_policy import check_website_access
     if reason := brief.host_refusal(url_host(url)):
         return reason
     blocked = check_website_access(url)
@@ -290,7 +290,7 @@ def quarantine_pages(results: list[dict]) -> list[dict]:
         if reason:
             page = {"url": url, "title": "", "content": "",
                     "error": f"Quarantined under research brief revision {brief.revision}: {reason}",
-                    "blocked_by_policy": policy_entry(brief, url, "quarantined")}
+                    "blocked_by_policy": policy_entry(brief, url or "", "quarantined")}
         out.append(page)
     return out
 

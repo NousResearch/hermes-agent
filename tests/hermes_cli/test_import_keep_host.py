@@ -1210,3 +1210,30 @@ def test_a_platform_id_that_names_a_config_section_is_not_switched_off(homes, mo
     cfg = _yaml(dst / "profiles/work/config.yaml")
     assert cfg["compression"] == {"enabled": False}
     assert cfg["platforms"]["compression"]["enabled"] is False
+
+
+def test_a_delete_that_starts_after_the_last_check_keeps_its_record(homes, monkeypatch):
+    """A live profile has no record to clear, so the transfer never unlinks one: a delete that
+    marks it right after the transfer's last check keeps its record, and the profile stays retired."""
+    import hermes_cli.backup_keep_host as keep_host
+    from hermes_constants import mark_named_profile_deleted, named_profile_delete_incomplete
+
+    src, dst, tmp = homes
+    _write(src, "profiles/writer/config.yaml", "display:\n  skin: mono\n")
+    writer = dst / "profiles/writer"
+    _write(writer, "config.yaml", "display:\n  skin: old\n")
+    checked = keep_host.named_profile_delete_incomplete
+    calls = []
+
+    def delete_begins_after_the_check(home):
+        verdict = checked(home)
+        calls.append(home)
+        if len(calls) == 2:  # the check right before the record would be cleared
+            mark_named_profile_deleted(writer, incomplete=True)
+        return verdict
+
+    monkeypatch.setattr(keep_host, "named_profile_delete_incomplete", delete_begins_after_the_check)
+    _run(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True)
+
+    assert len(calls) == 2
+    assert named_profile_delete_incomplete(writer)

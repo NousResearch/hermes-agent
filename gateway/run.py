@@ -2738,11 +2738,20 @@ def _parse_session_key(session_key: str) -> dict | None:
         and parts[0] == "agent"
         and (parts[1] in ("main", "main~") or PROFILE_ID_RE.match(parts[1]))
     ):
-        result = {"platform": parts[2], "chat_type": parts[3], "chat_id": parts[4]}
+        platform = parts[2]
+        chat_type = parts[3]
+        idx = 4
+        scope_id = None
+        if platform == "slack" and len(parts) >= 6 and parts[4].startswith("T"):
+            scope_id = parts[4]
+            idx = 5
+        result = {"platform": platform, "chat_type": chat_type, "chat_id": parts[idx]}
+        if scope_id is not None:
+            result["scope_id"] = scope_id
         if parts[1] != "main":
             result["profile"] = profile_from_session_key_namespace(parts[1])
-        if len(parts) > 5 and parts[3] in {"dm", "thread"}:
-            result["thread_id"] = parts[5]
+        if len(parts) > idx + 1 and chat_type in {"dm", "thread"}:
+            result["thread_id"] = parts[idx + 1]
         return result
     return None
 

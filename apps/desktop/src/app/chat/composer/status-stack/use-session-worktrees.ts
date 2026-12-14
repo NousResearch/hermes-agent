@@ -137,7 +137,8 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
       return
     }
 
-    const gen = stateRef.current.gen
+    const state = stateRef.current
+    const gen = state.gen
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void refresh()
@@ -149,7 +150,7 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
 
       // When active work finishes while this pane stays visible for the same session,
       // Effect 1 did not run so `gen` still matches; force a final read.
-      if (stateRef.current.gen === gen) {
+      if (state.gen === gen) {
         void refresh(true)
       }
     }

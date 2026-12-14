@@ -55,7 +55,26 @@ export const jaGatewayHost: GatewayHostTranslations = {
     modePublicDetail: port => `Tailscale Serve やトンネルなど、すでに運用している HTTPS アドレスで、http://127.0.0.1:${port} に転送するもの。`,
     multiAccount: providers =>
       `${providers} によるサインインでは複数のアカウントが入れる場合があります。サインインした人は全員あなたとして動作し、同じチャット、メモリー、エージェント、ターミナルを使います。一人ひとりに専用のプロファイルまたは Hermes インスタンスを用意してください。`,
-    multiAccountDocs: 'Hermes の所有者は一人'
+    multiAccountDocs: 'Hermes の所有者は一人',
+    handoff: {
+      menuItem: '別のデバイスで続ける',
+      title: '別のデバイスで続ける',
+      description: 'スマートフォンでコードを読み取るか、別のコンピューターでリンクを開いてください。そこではいつもどおりサインインします。リンクが伝えるのは開くチャットだけです。',
+      loading: 'リンクを作成しています…',
+      qrAlt: 'このチャットへのリンクの QR コード',
+      expiresIn: (time: string) => `リンクの有効期間: あと ${time}`,
+      expired: 'このリンクは期限切れです。',
+      newLink: '新しいリンク',
+      copyLink: 'リンクをコピー',
+      copyFailed: 'リンクをコピーできませんでした',
+      failed: 'リンクを作成できませんでした',
+      reasons: {
+        local_only: 'Hermes はこのコンピューターにだけ提供されているため、スマートフォンや別のコンピューターからは届きません。まずネットワークまたは独自の URL 向けに Web アクセスを設定してください。',
+        off: 'Web アクセスがオフのため、他のデバイスからこのコンピューターの Hermes を開けません。まず 設定 → Web アクセス でオンにしてください。',
+        unavailable: 'Hermes は現在 Web アプリを提供していません。設定 → Web アクセス を確認してください。'
+      },
+      openSettings: 'Web アクセスの設定を開く'
+    }
   },
   userDevice: {
     section: 'あなたのコンピューター',

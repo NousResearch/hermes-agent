@@ -84,7 +84,10 @@ import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenSessionInTerminal, canOpenSessionWindow, openSessionInTerminal } from '@/store/windows'
 
+import { useWebAccessAvailable } from '../../settings/web-access-settings'
 import type { SessionTitleResponse } from '../../types'
+
+import { ContinueOnDeviceDialog } from './continue-on-device-dialog'
 
 // Rename a session, preferring the gateway's session.title RPC over REST.
 //
@@ -552,6 +555,8 @@ function useSessionActions({
 
   const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, scope.profile)
   const [renameOpen, setRenameOpen] = useState(false)
+  const [handoffOpen, setHandoffOpen] = useState(false)
+  const webAccessHost = useWebAccessAvailable()
   // The rename item opens a Dialog. When a menu closes, Radix restores focus to
   // its trigger — for a sidebar row that trigger is the row's own <button>, so
   // focus lands there instead of the dialog's input: Space then activates the
@@ -632,6 +637,21 @@ function useSessionActions({
                   ?.cwd?.trim() || undefined
 
               void openSessionInTerminal(sessionId, { cwd, profile })
+            }
+          })
+        ]
+      : []),
+    // Open this chat in the Webapp on a phone or another computer. Only the native app on this
+    // computer's own connection can ask (as for Settings → Web access), for the chats it serves.
+    ...(webAccessHost && actionScope.ambient && !isRemote
+      ? [
+          spec({
+            disabled: !sessionId,
+            icon: 'device-mobile',
+            label: t.settings.gateway.webAccess.handoff.menuItem,
+            onSelect: () => {
+              triggerHaptic('selection')
+              setHandoffOpen(true)
             }
           })
         ]
@@ -921,6 +941,15 @@ function useSessionActions({
     />
   ) : null
 
+  const handoffDialog = handoffOpen ? (
+    <ContinueOnDeviceDialog
+      onOpenChange={setHandoffOpen}
+      open={handoffOpen}
+      profile={ownerRoute?.profile ?? profile}
+      sessionId={sessionId}
+    />
+  ) : null
+
   // Consumed once per close: when rename was the action that closed the menu,
   // block Radix's focus-restore to the trigger so the dialog input keeps focus.
   const onCloseAutoFocus = (event: Event) => {
@@ -930,7 +959,16 @@ function useSessionActions({
     }
   }
 
-  return { onCloseAutoFocus, renameDialog, renderItems }
+  return {
+    dialogs: (
+      <>
+        {renameDialog}
+        {handoffDialog}
+      </>
+    ),
+    onCloseAutoFocus,
+    renderItems
+  }
 }
 
 interface SessionActionsMenuProps
@@ -953,7 +991,7 @@ export function SessionActionsMenu({
   ...actions
 }: SessionActionsMenuProps) {
   const { t } = useI18n()
-  const { onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
+  const { dialogs, onCloseAutoFocus, renderItems } = useSessionActions(actions)
   const menuWidth = SESSION_MENU_WIDTH[usePortalShell() ? 'portal' : 'classic']
 
   return (
@@ -971,7 +1009,7 @@ export function SessionActionsMenu({
       >
         {children}
       </ActionsMenu>
-      {renameDialog}
+      {dialogs}
     </>
   )
 }
@@ -982,7 +1020,7 @@ interface SessionContextMenuProps extends SessionActions {
 
 export function SessionContextMenu({ children, ...actions }: SessionContextMenuProps) {
   const { t } = useI18n()
-  const { onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
+  const { dialogs, onCloseAutoFocus, renderItems } = useSessionActions(actions)
   const menuWidth = SESSION_MENU_WIDTH[usePortalShell() ? 'portal' : 'classic']
 
   return (
@@ -995,7 +1033,7 @@ export function SessionContextMenu({ children, ...actions }: SessionContextMenuP
       >
         {children}
       </ActionsContextMenu>
-      {renameDialog}
+      {dialogs}
     </>
   )
 }

@@ -58,7 +58,26 @@ export const enGatewayHost: GatewayHostTranslations = {
       `An HTTPS address you already run, such as Tailscale Serve or a tunnel, forwarding to http://127.0.0.1:${port}.`,
     multiAccount: providers =>
       `Sign-in through ${providers} can let in more than one account. Everyone who signs in acts as you, with the same chats, memory, agent and terminal. Give each person their own profile or Hermes instance.`,
-    multiAccountDocs: 'One owner per Hermes'
+    multiAccountDocs: 'One owner per Hermes',
+    handoff: {
+      menuItem: 'Continue on another device',
+      title: 'Continue on another device',
+      description: 'Scan the code with your phone, or open the link on another computer. You sign in there as usual; the link only says which chat to open.',
+      loading: 'Making a link…',
+      qrAlt: 'QR code for this chat\'s link',
+      expiresIn: (time: string) => `Link works for ${time}`,
+      expired: 'This link has expired.',
+      newLink: 'New link',
+      copyLink: 'Copy link',
+      copyFailed: 'Couldn\'t copy the link',
+      failed: 'Couldn\'t make a link',
+      reasons: {
+        local_only: 'Hermes is only served to this computer, so a phone or another computer can\'t reach it. Set up Web access for your network or your own URL first.',
+        off: 'Web access is off, so other devices can\'t open Hermes on this computer. Turn it on in Settings → Web access first.',
+        unavailable: 'Hermes isn\'t serving the Webapp right now. Check Settings → Web access.'
+      },
+      openSettings: 'Open Web access settings'
+    }
   },
   userDevice: {
     section: 'This computer',

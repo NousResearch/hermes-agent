@@ -62,7 +62,26 @@ export const frGatewayHost: GatewayHostTranslations = {
       `Une adresse HTTPS que vous gérez déjà, comme Tailscale Serve ou un tunnel, redirigée vers http://127.0.0.1:${port}.`,
     multiAccount: providers =>
       `La connexion via ${providers} peut admettre plus d'un compte. Toute personne connectée agit en votre nom, avec les mêmes discussions, la même mémoire, le même agent et le même terminal. Donnez à chacun son propre profil ou sa propre instance Hermes.`,
-    multiAccountDocs: 'Un seul propriétaire par Hermes'
+    multiAccountDocs: 'Un seul propriétaire par Hermes',
+    handoff: {
+      menuItem: 'Continuer sur un autre appareil',
+      title: 'Continuer sur un autre appareil',
+      description: 'Scannez le code avec votre téléphone ou ouvrez le lien sur un autre ordinateur. Vous vous y connectez comme d’habitude ; le lien indique seulement quelle discussion ouvrir.',
+      loading: 'Création du lien…',
+      qrAlt: 'QR code du lien vers cette discussion',
+      expiresIn: (time: string) => `Lien valable encore ${time}`,
+      expired: 'Ce lien a expiré.',
+      newLink: 'Nouveau lien',
+      copyLink: 'Copier le lien',
+      copyFailed: 'Impossible de copier le lien',
+      failed: 'Impossible de créer un lien',
+      reasons: {
+        local_only: 'Hermes n’est servi qu’à cet ordinateur : un téléphone ou un autre ordinateur ne peut pas l’atteindre. Configurez d’abord l’accès web pour votre réseau ou votre propre URL.',
+        off: 'L’accès web est désactivé : les autres appareils ne peuvent pas ouvrir Hermes sur cet ordinateur. Activez-le d’abord dans Réglages → Accès web.',
+        unavailable: 'Hermes ne sert pas l’application web en ce moment. Vérifiez Réglages → Accès web.'
+      },
+      openSettings: 'Ouvrir les réglages d’accès web'
+    }
   },
   userDevice: {
     section: 'Votre ordinateur',

@@ -61,7 +61,26 @@ export const esGatewayHost: GatewayHostTranslations = {
       `Una dirección HTTPS que ya tengas, como Tailscale Serve o un túnel, que reenvíe a http://127.0.0.1:${port}.`,
     multiAccount: providers =>
       `El inicio de sesión con ${providers} puede admitir más de una cuenta. Quien inicia sesión actúa como tú, con los mismos chats, memoria, agente y terminal. Da a cada persona su propio perfil o instancia de Hermes.`,
-    multiAccountDocs: 'Un solo dueño por Hermes'
+    multiAccountDocs: 'Un solo dueño por Hermes',
+    handoff: {
+      menuItem: 'Continuar en otro dispositivo',
+      title: 'Continuar en otro dispositivo',
+      description: 'Escanea el código con tu móvil o abre el enlace en otro ordenador. Allí inicias sesión como siempre; el enlace solo indica qué chat abrir.',
+      loading: 'Creando un enlace…',
+      qrAlt: 'Código QR del enlace a este chat',
+      expiresIn: (time: string) => `El enlace funciona durante ${time}`,
+      expired: 'Este enlace ha caducado.',
+      newLink: 'Nuevo enlace',
+      copyLink: 'Copiar enlace',
+      copyFailed: 'No se pudo copiar el enlace',
+      failed: 'No se pudo crear un enlace',
+      reasons: {
+        local_only: 'Hermes solo se sirve a este ordenador, así que un móvil u otro ordenador no pueden llegar a él. Configura primero el acceso web para tu red o tu propia URL.',
+        off: 'El acceso web está desactivado, así que otros dispositivos no pueden abrir Hermes en este ordenador. Actívalo primero en Ajustes → Acceso web.',
+        unavailable: 'Hermes no está sirviendo la aplicación web ahora mismo. Revisa Ajustes → Acceso web.'
+      },
+      openSettings: 'Abrir ajustes de acceso web'
+    }
   },
   userDevice: {
     section: 'Tu ordenador',

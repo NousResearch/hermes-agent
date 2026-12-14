@@ -92,6 +92,7 @@ vi.mock('@/i18n', () => ({
         save: 'Save'
       },
       errors: { genericFailure: 'Something went wrong' },
+      settings: { gateway: { webAccess: { handoff: { menuItem: 'Continue on another device' } } } },
       sidebar: {
         projects: {
           menuAppearance: 'Appearance',

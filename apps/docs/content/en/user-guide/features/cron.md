@@ -777,9 +777,25 @@ so every client sees the same unread items.
 
 **A run that compressed is filed at its live tip.** Rotation gives the conversation a continuation
 child and carries the inbox marker to it, so the item you open is the transcript that produced the
-preview, not the truncated segment the fire started in. The listing reads the newest live marked
-sessions under a cap, through an index on the marker, so its cost is the page rather than the
-agent's history.
+preview, not the truncated segment the fire started in. The listing reads the kept results (the
+newest 2,000 live marked sessions) in one query through an index on the marker.
+
+**Older results and counts.** The Inbox shows the newest 200 results and a **Show older results**
+button pages back through the rest, newest first. The line above the list counts unread,
+needs-review and kept results over every kept result, not only the loaded page, so an unread
+result older than the first page is still counted and reachable. Paging uses a cursor (the run's
+start time and id), so a result that lands while you page shows up at the top and never repeats a
+row below. Archiving a run keeps it in the Inbox with an **Archived** chip; restoring it does not
+count it twice. Clients calling `inbox.list` directly can also ask for `filter: "unread"` or
+`"needs_review"`.
+
+**Read vs. reviewed.** Opening a result marks it read, but only once its transcript is on screen:
+an open that fails (a dropped connection, a profile switch) leaves it unread. Reviewing is a
+separate decision: every finished result shows **Needs review** until you choose **Mark
+reviewed**, and **Reopen** puts it back. The decision lives on the backend, so opening a result on
+one device leaves it awaiting review on another until someone reviews it there. Each review names
+the version it was decided on, so a repeated tap or another device's out-of-date Reopen is ignored
+and the Inbox shows the newer decision. A result filed again keeps its review.
 
 **Default.** A job created from a Desktop or Web chat that is not the canonical Bot Chat, with
 `deliver` omitted or `origin`, delivers to `inbox`. Before this, such a job wrote its result

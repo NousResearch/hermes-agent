@@ -105,6 +105,15 @@ def test_codex_catalog_ignores_unrelated_store_writes(tmp_path, memory, monkeypa
     assert models._credential_fingerprint("openai-codex") != before
 
 
+@pytest.mark.parametrize("token", ["ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"])
+def test_anthropic_catalog_tracks_token_alongside_api_key(tmp_path, memory, token):
+    from hermes_cli import models
+    memory.write_view(tmp_path, env_set={"ANTHROPIC_API_KEY": "canonical", token: "first"})
+    before = models._credential_fingerprint("anthropic")
+    memory.write_view(tmp_path, env_set={token: "second"})
+    assert models._credential_fingerprint("anthropic") != before
+
+
 def test_catalog_tracks_named_store_key_before_canonical_key(tmp_path, memory):
     from hermes_cli import models
     (tmp_path / "config.yaml").write_text("model:\n  provider: deepseek\n  key_env: TEST_STORE_KEY\n")

@@ -1840,14 +1840,16 @@ def _credential_fingerprint(provider: str) -> str:
     parts: list[str] = []
     try:
         from hermes_cli.auth import PROVIDER_REGISTRY, _declared_api_key
-        pcfg = PROVIDER_REGISTRY.get(provider)
+        pcfg = PROVIDER_REGISTRY.get("openai-api" if provider == "openai" else provider)
         if pcfg is not None:
             value, source = _declared_api_key(provider, pcfg, _provider_env)
             if value:
                 direct_key = True
                 parts.append(f"{source}={value}")
-            bev = getattr(pcfg, "base_url_env_var", "") or ""
-            if bev:
+            # Dedicated probes read fixed names even when model.key_env or another key wins auth.
+            if provider in {"anthropic", "openai-api", "openai", "deepinfra", "ai-gateway", "ollama-cloud", "azure-foundry"}:
+                parts.extend(f"{k}={_provider_env(k)}" for k in pcfg.api_key_env_vars if k != source)
+            if bev := pcfg.base_url_env_var:
                 parts.append(f"{bev}={_provider_env(bev)}")
     except Exception:
         pass
@@ -1872,6 +1874,7 @@ def _credential_fingerprint(provider: str) -> str:
     if provider == "anthropic":  # route extra_headers (anthropic-workspace-id) at every endpoint discovery may probe
         from hermes_cli.runtime_provider import anthropic_catalog_headers_identity
         parts.append(anthropic_catalog_headers_identity(_get_model_config_dict()))
+        parts.append(f"AZURE_ANTHROPIC_KEY={_provider_env('AZURE_ANTHROPIC_KEY')}")
     if provider == "ollama":
         provider_cfg = _get_provider_config_dict("ollama")
         key_env = provider_cfg.get("key_env") or provider_cfg.get("api_key_env") or ""
@@ -1915,11 +1918,8 @@ def _credential_fingerprint(provider: str) -> str:
         home = get_hermes_home()
         if not direct_key and (store := routed_provider_for(home)):
             parts.append(f"secret_view={home}:{store.view_version(home)}")
-        try:
-            for rel in ("auth.json", "credentials.json"):
-                _mtime_part(rel, home / rel)
-        except Exception:
-            pass
+        for rel in ("auth.json", "credentials.json"):
+            _mtime_part(rel, home / rel)
         from providers import list_providers
         profile_files = [rel for profile in list_providers() for rel in profile.catalog_credential_files]
         for rel in ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json"):

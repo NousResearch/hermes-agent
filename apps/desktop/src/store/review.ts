@@ -24,6 +24,7 @@ import {
 } from './review-comment-anchors'
 import {
   $reviewViewedMarks,
+  adoptReviewViewed,
   pruneReviewViewed,
   reviewViewedScopeKey,
   setReviewViewed,
@@ -392,8 +393,15 @@ export const $reviewViewedPaths = computed(
   }
 )
 
-function viewedKeyFor(cwd: string): string {
-  return reviewViewedScopeKey($focusedAgentProfile.get(), cwd, $reviewScope.get())
+// Which review the marks belong to: the checked-out branch, and its PR once
+// ship info for that same branch is in.
+function viewedKeysFor(cwd: string): { branchKey: string; key: string } {
+  const branch = repoStatusForCwd(cwd).get()?.branch ?? ''
+  const pr = shipInfoBranch === branch ? $reviewShipInfo.get().pr : null
+  const keyFor = (review: string) => reviewViewedScopeKey($focusedAgentProfile.get(), cwd, $reviewScope.get(), review)
+  const branchKey = keyFor(branch)
+
+  return { branchKey, key: pr ? keyFor(`${branch}#${pr.number}`) : branchKey }
 }
 
 /** Mark/unmark the selected file as read at the revision on screen. */
@@ -440,7 +448,9 @@ async function syncReviewViewed(
   ctx: { cwd: string; review: ReviewBridge },
   owns: () => boolean
 ): Promise<void> {
-  const key = viewedKeyFor(ctx.cwd)
+  const { branchKey, key } = viewedKeysFor(ctx.cwd)
+
+  adoptReviewViewed(branchKey, key)
   const marks = viewedMarksFor(key)
   const { scope, baseRef } = reviewReadParams()
 
@@ -550,6 +560,8 @@ let reviewRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let reviewSelectionSeq = 0
 let shipInfoSeq = 0
 let shipInfoLastCheckedAt = 0
+// The branch the current ship info (its PR) was read for.
+let shipInfoBranch: null | string = null
 
 // The two things every review op needs: the repo cwd + the IPC bridge. Null when
 // either is missing (no session, remote backend), so callers bail in one line.
@@ -744,12 +756,20 @@ export async function refreshShipInfo(): Promise<void> {
     return
   }
 
+  const branch = repoStatusForCwd(ctx.cwd).get()?.branch ?? ''
+
   try {
     const info = await ctx.review.shipInfo(ctx.cwd)
 
     if (seq === shipInfoSeq && repoCwd() === ctx.cwd) {
+      shipInfoBranch = branch
       $reviewShipInfo.set(info)
       shipInfoLastCheckedAt = Date.now()
+
+      // The PR is now known: viewed marks move to (and are read from) its key.
+      if ($reviewOpen.get() && $reviewViewedKey.get() !== viewedKeysFor(ctx.cwd).key) {
+        void syncReviewViewed($reviewFiles.get(), ctx, () => repoCwd() === ctx.cwd)
+      }
     }
   } catch {
     if (seq === shipInfoSeq) {

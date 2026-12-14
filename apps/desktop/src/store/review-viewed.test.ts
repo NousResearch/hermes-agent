@@ -15,6 +15,7 @@ import {
   nextUnviewedReviewFile,
   openReview,
   refreshReview,
+  refreshShipInfo,
   selectReviewFile,
   toggleReviewViewed
 } from './review'
@@ -22,7 +23,12 @@ import { $reviewViewedMarks, dropReviewViewedForProfile, migrateReviewViewedForP
 import { $currentCwd } from './session'
 
 vi.mock('@/lib/oneshot', () => ({ requestOneShot: vi.fn() }))
-vi.mock('./coding-status', () => ({ refreshRepoStatus: vi.fn(), repoStatusForCwd: () => ({ get: () => null }) }))
+const checkout = vi.hoisted(() => ({ branch: 'feat/a', pr: null as null | number }))
+
+vi.mock('./coding-status', () => ({
+  refreshRepoStatus: vi.fn(),
+  repoStatusForCwd: () => ({ get: () => ({ branch: checkout.branch }) })
+}))
 
 function diffFor(path: string, blobs: string): string {
   return [
@@ -46,7 +52,10 @@ function stubRepo(files: Record<string, { blobs: string; status?: string }>) {
   const review = {
     list: vi.fn(async () => ({ base: 'abc', files: Object.entries(files).map(([p, f]) => file(p, f.status)) })),
     diff: vi.fn(async (_cwd: string, path: string) => (files[path] ? diffFor(path, files[path].blobs) : '')),
-    shipInfo: vi.fn(async () => ({ ghReady: false, pr: null }))
+    shipInfo: vi.fn(async () => ({
+      ghReady: true,
+      pr: checkout.pr == null ? null : { number: checkout.pr, state: 'OPEN', url: `https://example.test/pull/${checkout.pr}` }
+    }))
   }
 
   ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = { git: { review } }
@@ -67,6 +76,8 @@ async function markViewed(path: string) {
 }
 
 beforeEach(() => {
+  checkout.branch = 'feat/a'
+  checkout.pr = null
   $reviewViewedMarks.set({})
   $reviewScope.set('branch')
   $reviewScopeCwd.set(null)
@@ -127,6 +138,33 @@ describe('viewed marks follow the revision that was read', () => {
     await markViewed('new/name.ts')
     expect($reviewViewedRenames.get()).toEqual({})
     expect($reviewViewedPaths.get().has('new/name.ts')).toBe(true)
+  })
+
+  it('keeps marks per pull request: another PR reviewed from the same checkout starts unread', async () => {
+    stubRepo({ 'a.ts': { blobs: '1111111..aaaaaaa' }, 'b.ts': { blobs: '2222222..bbbbbbb' } })
+    await settle()
+
+    // Marked before the PR lookup answered, then adopted by PR #1.
+    await markViewed('a.ts')
+    checkout.pr = 1
+    await refreshShipInfo()
+    await settle()
+    expect([...$reviewViewedPaths.get()]).toEqual(['a.ts'])
+
+    // Same worktree, other branch and PR, identical blobs: nothing carries over.
+    checkout.branch = 'feat/b'
+    checkout.pr = 2
+    await refreshShipInfo()
+    await settle()
+    expect($reviewViewedPaths.get().size).toBe(0)
+    await markViewed('b.ts')
+
+    checkout.branch = 'feat/a'
+    checkout.pr = 1
+    await refreshShipInfo()
+    await settle()
+    expect([...$reviewViewedPaths.get()]).toEqual(['a.ts'])
+    expect(Object.keys($reviewViewedMarks.get()).map(key => key.split('\u001f')[3]).sort()).toEqual(['feat/a#1', 'feat/b#2'])
   })
 
   it('keeps marks per profile: a profile delete drops only its own, a rename moves them', async () => {

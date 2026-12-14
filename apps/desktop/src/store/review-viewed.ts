@@ -2,7 +2,8 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
 
 // "Viewed" marks for the local review pane, bound to the exact revision the
 // reviewer read. A mark is the file's diff revision (git blob pair, see
-// `diffRevision`) stored under profile + repo + diff scope; it counts only
+// `diffRevision`) stored under profile + repo + diff scope + the review it
+// belongs to (checked-out branch, and its pull request once known); it counts only
 // while the file's current diff has that same revision, so any later edit,
 // amend or rebase that changes the file un-marks it while untouched files
 // stay marked. Local only: nothing is written to git or GitHub.
@@ -19,8 +20,24 @@ type ViewedMarks = Record<string, Record<string, string>>
 
 export const $reviewViewedMarks = persistentAtom<ViewedMarks>(VIEWED_KEY, {}, Codecs.json<ViewedMarks>())
 
-export function reviewViewedScopeKey(profile: string, repo: string, scope: string): string {
-  return [profile.trim() || 'default', repo.trim(), scope].join(SEP)
+/** `review` names what is being reviewed in that checkout: the branch, plus
+ *  `#<number>` once its pull request is known, so two branches (or PRs)
+ *  reviewed from one worktree never share marks. */
+export function reviewViewedScopeKey(profile: string, repo: string, scope: string, review = ''): string {
+  return [profile.trim() || 'default', repo.trim(), scope, review].join(SEP)
+}
+
+/** Move marks made before the review's PR was known (`from`, branch only)
+ *  onto its PR key, unless that key already has its own. */
+export function adoptReviewViewed(from: string, to: string): void {
+  const marks = viewedMarksFor(from)
+
+  if (from === to || Object.keys(marks).length === 0 || Object.keys(viewedMarksFor(to)).length > 0) {
+    return
+  }
+
+  writeScope(from, {})
+  writeScope(to, marks)
 }
 
 function profileOf(key: string): string {

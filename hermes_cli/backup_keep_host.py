@@ -234,11 +234,23 @@ def _env_on(text: str) -> set[str]:
     return on
 
 
-def _platform_blocks(cfg: dict[str, Any], pid: str) -> list[dict[str, Any]]:
+def _platform_blocks(cfg: dict[str, Any], pid: str, *, shorthand: bool) -> list[dict[str, Any]]:
     """Every block the gateway reads ``enabled`` from for ``pid`` (gateway/config_loader.py)."""
-    gateway = cfg.get("gateway") if isinstance(cfg.get("gateway"), dict) else {}
-    holders = (cfg.get("platforms"), cfg, gateway, gateway.get("platforms"))
+    gateway = cfg["gateway"] if isinstance(cfg.get("gateway"), dict) else {}
+    holders = [cfg.get("platforms"), gateway.get("platforms")]
+    if shorthand:
+        holders.extend((cfg, gateway))
     return [h[pid] for h in holders if isinstance(h, dict) and isinstance(h.get(pid), dict)]
+
+
+def _declared_platforms(cfg: dict[str, Any], legacy: Optional[dict[str, Any]]) -> set[str]:
+    # Profile-only plugins aren't registered in the importing home. Trust explicit platform
+    # namespaces, not arbitrary top-level sections like cron, without running imported code.
+    ids = set(legacy or {})
+    for section in (cfg, cfg.get("gateway")):
+        if isinstance(section, dict) and isinstance(section.get("platforms"), dict):
+            ids.update(pid for pid in section["platforms"] if isinstance(pid, str))
+    return ids - _NOT_BOTS
 
 
 def _legacy_flags(raw: bytes) -> dict[str, Any]:
@@ -267,8 +279,10 @@ def messaging_off(cfg: dict[str, Any], env_text: str,
     from utils import is_truthy_value
     bots = _bot_platforms() if bots is None else bots
     out, env, off = copy.deepcopy(cfg), _env_on(env_text), []
-    for pid, (label, names) in bots.items():
-        blocks = _platform_blocks(out, pid)
+    extra = _declared_platforms(cfg, legacy) - bots.keys()
+    for pid in [*bots, *sorted(extra)]:
+        label, names = bots.get(pid, (pid, ()))
+        blocks = _platform_blocks(out, pid, shorthand=pid in bots)
         flags = [block["enabled"] for block in blocks if "enabled" in block]
         if not flags and legacy and pid in legacy:
             flags.append(legacy[pid])

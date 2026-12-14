@@ -1060,3 +1060,25 @@ def test_transfer_legacy_bot_arrives_off(homes, monkeypatch, with_config):
     assert not bot.enabled
     _write_platform_enabled("telegram", True)
     assert load_gateway_config().platforms[Platform.TELEGRAM].enabled
+
+
+def test_transfer_profile_plugin_bot_arrives_off(homes, monkeypatch):
+    from gateway.config import Platform, load_gateway_config
+    from hermes_cli.profile_channels import platform_ids
+
+    src, dst, tmp = homes
+    work = src / "profiles/work"
+    _write(work, "plugins/workchat/plugin.yaml", "name: workchat\nkind: platform\nversion: '1.0'\n")
+    _write(work, "plugins/workchat/__init__.py",
+           "def register(ctx):\n"
+           "    ctx.register_platform('workchat', 'Work Chat', lambda cfg: object(), lambda: True)\n")
+    _write(work, "config.yaml", "plugins: {enabled: [workchat]}\n"
+           "platforms: {workchat: {enabled: true, token: work-token}}\n")
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
+
+    assert "workchat" not in platform_ids()
+    monkeypatch.setenv("HERMES_HOME", str(dst / "profiles/work"))
+    assert "workchat" in platform_ids()
+    bot = load_gateway_config().platforms[Platform("workchat")]
+    assert bot.token == "work-token"
+    assert not bot.enabled

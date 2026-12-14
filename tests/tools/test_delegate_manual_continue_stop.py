@@ -4,8 +4,10 @@
 A stop between the claim and the child's registration finds nothing live to interrupt: it is recorded on
 the claimed row, and the run-start write must honour it (the child never runs, the row ends ``stopped``).
 A stop whose registry lookup missed while the child was attaching must reach the child once it is
-registered, instead of reporting "no live subagent".
+registered, instead of reporting "no live subagent". A continue whose run record could not be written
+cannot see a stop, so it does not run either. The child stays continuable on purpose afterwards.
 """
+import pytest
 import json
 import threading
 from unittest.mock import patch
@@ -46,6 +48,45 @@ def test_a_stop_during_the_continue_claim_keeps_the_child_from_running(tmp_path)
     assert state == 'stopped' and not pinned, (state, record.get('auto_note'))
     assert 'auto_cancel' not in record and 'auto_claim' not in record
     assert [r['status'] for r in done['results']] == ['interrupted']  # one terminal outcome for the continue
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["no-stop", "stop-recorded"])
+def test_a_continue_whose_run_record_was_refused_never_runs(tmp_path, stopped):
+    import agent.subagents.resumable as dr
+    from agent.subagents.spawn import delegate_task
+    _enable()
+    parent = _parent()
+    sid, _first = _limited_child(tmp_path, parent)
+    state_before = _db_rows(parent)[sid][0]
+    real_hold = dr.hold_claim
+
+    def hold_then_stop(child, parent_agent, s, record):
+        real_hold(child, parent_agent, s, record)
+        if stopped:
+            delegate_task(action='stop', subagent_id=s, parent_agent=parent)
+
+    real_write = dr._write
+
+    def refuse_run_start(target, fn):  # the run-start transaction fails (a busy or failing store)
+        return None if fn.__qualname__ == 'record_start.<locals>._do' else real_write(target, fn)
+
+    model = _ScriptedModel()
+    with patch.object(dr, 'hold_claim', hold_then_stop), patch.object(dr, '_write', refuse_run_start), \
+            patch('run_agent.AIAgent', side_effect=model):
+        out = _continue(parent, sid)
+        done = _settled(out['delegation_id'])
+    assert model.turns == [], "a continue whose stop could not be checked ran"
+    (only,) = done['results']  # one terminal outcome for the continue
+    assert only['status'] == 'error' and 'could not be written' in only['error'], only
+    state, _pinned, _record = _db_rows(parent)[sid]
+    assert state == ('stopped' if stopped else state_before)  # claim handed back; a recorded stop still wins
+
+    # A later deliberate continue is still available and runs.
+    with patch('run_agent.AIAgent', side_effect=model):
+        again = _continue(parent, sid)
+        assert again.get('status') == 'dispatched', again
+        _settled(again['delegation_id'])
+    assert model.turns, "the child could not be continued again"
 
 
 def test_a_stop_that_missed_the_attaching_child_reaches_it(tmp_path):

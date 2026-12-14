@@ -353,8 +353,26 @@ def record_start(run: Any) -> None:
         # check it while the child already runs. It does not start; cleanup hands the claim back to ``resumable``.
         child._delegate_auto_cancelled = "Not continued: its run record could not be written"
         return
+    if origin == "continue" and not outcome:  # same for the parent's own continue: ``refused_start`` reports it
+        return
     durable["pending"] = None if outcome else _do
     child._delegate_durable = durable
+
+
+_UNRECORDED_CONTINUE = ("Not continued: its run record could not be written, so a stop sent meanwhile could not be "
+                        "checked. Nothing ran; continue it again.")
+
+
+def refused_start(child: Any) -> Optional[tuple[str, str]]:
+    """``(status, reason)`` when a seeded run must not start: the parent's stop won (``interrupted``), or a continue
+    has no written run record (``error``): ``record_start`` failed or never ran, so a stop recorded on its claim may
+    be unseen. None = the run was validated and may dispatch."""
+    if isinstance(cancelled := getattr(child, "_delegate_auto_cancelled", None), str):
+        return "interrupted", cancelled
+    if getattr(child, "_delegate_run_origin", None) == "continue" and not isinstance(
+            getattr(child, "_delegate_durable", None), dict):
+        return "error", _UNRECORDED_CONTINUE
+    return None
 
 
 def _flush(durable: dict[str, Any]) -> bool:

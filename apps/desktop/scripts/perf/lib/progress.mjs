@@ -5,25 +5,41 @@
 //   evidence_ms     first paint containing text only this turn's work can produce (the tool row
 //                   naming the replayed command, or the answer). Placeholders never count.
 //   final_ms        first paint showing the complete answer.
-//   generation_ms   when the model finished the answer (from the provider's log), if known.
+//   settled_ms      first paint showing the complete answer with the chat no longer working.
+//   generation_ms   when the model finished the answer (the provider's log, matched by this
+//                   turn's own id), if known.
 //   paint_lag_ms    final_ms - generation_ms: a finished answer waiting to reach the screen,
 //                   reported apart from generation so a stalled delivery never reads as a slow model.
-//   blank_frames    frames after the acknowledgement in which the new turn vanished again.
+//   blank_episodes  times the new turn vanished again after it was acknowledged, before the answer.
+//   blank_ms        how long it stayed vanished in total (each episode ends at the next sample
+//                   showing the turn again).
 //
-// `frames` are samples of the NEW turn only: { at, text } with `at` in epoch ms and `text` the
-// turn's visible text ('' when it is not on screen). The text never leaves this function.
+// `frames` are classified in the page, so no transcript text leaves it:
+// { at, shown, evidence, final, working } with `at` in epoch ms, one sample per change of class.
 
-export function progressTimeline(frames, { submitAt, evidence, answer, generationDoneAt = null }) {
-  if (!evidence.length || evidence.some(e => !e)) {
-    throw new Error('progressTimeline needs non-empty evidence markers')
-  }
-
+export function progressTimeline(frames, { submitAt, generationDoneAt = null }) {
   const since = at => Math.round(at - submitAt)
   const after = frames.filter(f => f.at >= submitAt)
-  const ack = after.find(f => f.text.trim())
-  const proof = after.find(f => evidence.some(e => f.text.includes(e)))
-  const final = after.find(f => f.text.includes(answer))
-  const blankFrames = ack ? after.filter(f => f.at > ack.at && (!final || f.at < final.at) && !f.text.trim()).length : 0
+  const ack = after.find(f => f.shown)
+  const proof = after.find(f => f.evidence)
+  const final = after.find(f => f.final)
+  const settled = final ? after.find(f => f.at >= final.at && f.final && !f.working) : undefined
+  const span = ack ? after.filter(f => f.at > ack.at && (!final || f.at < final.at)) : []
+  let blankEpisodes = 0
+  let blankMs = 0
+
+  span.forEach((f, i) => {
+    const previous = i === 0 ? ack : span[i - 1]
+
+    if (f.shown || !previous.shown) {
+      return
+    }
+
+    blankEpisodes += 1
+    const back = after.find(g => g.at > f.at && g.shown)
+    blankMs += (back ? back.at : f.at) - f.at
+  })
+
   const finalMs = final ? since(final.at) : null
   const generationMs = generationDoneAt === null ? null : since(generationDoneAt)
 
@@ -31,8 +47,10 @@ export function progressTimeline(frames, { submitAt, evidence, answer, generatio
     ack_ms: ack ? since(ack.at) : null,
     evidence_ms: proof ? since(proof.at) : null,
     final_ms: finalMs,
+    settled_ms: settled ? since(settled.at) : null,
     generation_ms: generationMs,
     paint_lag_ms: finalMs === null || generationMs === null ? null : Math.max(0, finalMs - generationMs),
-    blank_frames: blankFrames
+    blank_episodes: blankEpisodes,
+    blank_ms: Math.round(blankMs)
   }
 }

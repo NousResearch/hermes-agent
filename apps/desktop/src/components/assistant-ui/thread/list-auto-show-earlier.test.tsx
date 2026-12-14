@@ -66,8 +66,8 @@ function heavyTranscript(turns: number): ThreadMessage[] {
   ]).flat()
 }
 
-function Harness({ messages }: { messages: ThreadMessage[] }) {
-  const runtime = useExternalStoreRuntime<ThreadMessage>({ isRunning: false, messages, onNew: async () => {} })
+function Harness({ messages, running = false }: { messages: ThreadMessage[]; running?: boolean }) {
+  const runtime = useExternalStoreRuntime<ThreadMessage>({ isRunning: running, messages, onNew: async () => {} })
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -460,8 +460,12 @@ describe('top-edge auto Show earlier', () => {
 })
 
 describe('opening a long chat', () => {
-  it('keeps a reader who scrolls up while an older-history step is landing where they scrolled', () => {
+  it.each([
+    ['an idle chat', false],
+    ['a chat still streaming its reply', true]
+  ])('keeps a reader who scrolls up in %s while an older-history step lands', (_, running) => {
     const frames = new Map<number, FrameRequestCallback>()
+    const observers = new Map<ResizeObserver, { callback: ResizeObserverCallback; targets: Element[] }>()
     let nextFrame = 1
 
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
@@ -470,6 +474,25 @@ describe('opening a long chat', () => {
       return nextFrame++
     })
     vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => void frames.delete(id))
+    // A real observer: the resize pin runs on it before paint, right after the
+    // prepend commit and before the scroll event that commit's write queues.
+    const inertObserver = globalThis.ResizeObserver
+
+    globalThis.ResizeObserver = class {
+      constructor(private callback: ResizeObserverCallback) {}
+
+      disconnect() {
+        observers.delete(this as unknown as ResizeObserver)
+      }
+
+      observe(target: Element) {
+        const self = this as unknown as ResizeObserver
+        const entry = observers.get(self) ?? { callback: this.callback, targets: [] }
+        entry.targets.push(target)
+        observers.set(self, entry)
+      }
+      unobserve() {}
+    } as unknown as typeof ResizeObserver
 
     const flushFrame = () => {
       const due = [...frames.values()]
@@ -477,26 +500,39 @@ describe('opening a long chat', () => {
       due.forEach(callback => callback(performance.now()))
     }
 
-    const { container } = render(<Harness messages={heavyTranscript(60)} />)
+    const { container } = render(<Harness messages={heavyTranscript(60)} running={running} />)
     const viewport = container.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement
     const groupsBefore = mountedGroups(container)
 
     // One act = one React flush: the frames land the open at the bottom and
-    // start an older-history step, and the reader scrolls up before that
-    // step's commit is applied, as on a real open.
+    // start an older-history step, and the reader scrolls up 200px (inside the
+    // pre-prepend tree) before that step's commit is applied.
     act(() => {
       for (let frame = 0; frame < 6; frame += 1) {
         flushFrame()
       }
 
-      viewport.scrollTop = scrollHeightNow() - CLIENT_H - 1500
-      viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -1500 }))
+      expect(scrollHeightNow() - CLIENT_H).toBeGreaterThanOrEqual(200)
+      viewport.scrollTop = scrollHeightNow() - CLIENT_H - 200
+      viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -200 }))
       viewport.dispatchEvent(new Event('scroll'))
     })
 
-    expect(mountedGroups(container)).toBeGreaterThan(groupsBefore)
-    expect(scrollHeightNow() - CLIENT_H - viewport.scrollTop).toBe(1500)
+    const contentRect = { height: scrollHeightNow(), width: 800 } as DOMRectReadOnly
 
+    act(() =>
+      observers.forEach(({ callback, targets }, observer) =>
+        callback(
+          targets.map(target => ({ contentRect, target }) as unknown as ResizeObserverEntry),
+          observer
+        )
+      )
+    )
+
+    expect(mountedGroups(container)).toBeGreaterThan(groupsBefore)
+    expect(scrollHeightNow() - CLIENT_H - viewport.scrollTop).toBe(200)
+
+    globalThis.ResizeObserver = inertObserver
     vi.restoreAllMocks()
   })
 })

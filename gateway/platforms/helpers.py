@@ -20,11 +20,42 @@ from pathlib import Path
 from typing import Any, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
+from agent.i18n import DEFAULT_LANGUAGE, t
 from gateway.platforms.event import MessageEvent
 from hermes_cli.sizefmt import format_bytes
 from utils import atomic_json_write, publish_new_file
 
 logger = logging.getLogger(__name__)
+
+
+def approval_input_words(input_key: str) -> tuple[str, ...]:
+    """English plus the active profile's localized synonyms for an approval input."""
+    seen: dict[str, None] = {}
+    key = f"approval.inputs.{input_key}"
+    for raw in (t(key, lang=DEFAULT_LANGUAGE), t(key)):
+        if raw == key:
+            continue
+        for word in raw.split(","):
+            word = word.strip().lower()
+            if word:
+                seen.setdefault(word, None)
+    return tuple(seen)
+
+
+def plaintext_approval_words() -> dict[str, tuple[str, str]]:
+    """Reply text → (command, arguments), shared by adapters and gateway routing.
+
+    Adapters use membership to preserve individual replies through dedup/debounce.
+    Recognition grants no approval: the gateway still checks pending requests and callers.
+    """
+    words = {"👍": ("approve", ""), "👎": ("deny", "")}
+    for input_key, verb_args in (
+        ("approve", ("approve", "")), ("deny", ("deny", "")),
+        ("always", ("approve", "always")), ("session", ("approve", "session")),
+    ):
+        for word in approval_input_words(input_key):
+            words.setdefault(word, verb_args)
+    return words
 
 
 class MessageDeduplicator:

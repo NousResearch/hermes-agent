@@ -2940,6 +2940,9 @@ cli:
       resumed_empty: "↻ Sessie {session_id}{title} hervat — geen boodskappe nie, begin van voor."
       not_found: "Sessie nie gevind nie: {target}"
       not_found_hint: "Gebruik /resume of `hermes sessions list` om beskikbare sessies te sien."
+      pr_not_found: "Geen klets in hierdie profiel noem trekversoek {ref} nie."
+      pr_ambiguous: "Meer as een klets het aan 'n trekversoek gewerk wat by {ref} pas. Hervat een met sy volle URL:"
+      pr_pick_title: "Watter trekversoek {ref}?"
       compressed_redirect: "Sessie {session_id} is in {resolved_id} saamgepers; die afstammeling word met jou transkripsie hervat."
     sessions:
       none_yet: "(._.) Nog geen vorige sessies nie."

@@ -2940,6 +2940,9 @@ cli:
       resumed_empty: "↻ تم استئناف الجلسة {session_id}{title} — لا رسائل، بداية جديدة."
       not_found: "الجلسة غير موجودة: {target}"
       not_found_hint: "استخدم /resume أو `hermes sessions list` لعرض الجلسات المتاحة."
+      pr_not_found: "لا توجد محادثة في هذا الملف الشخصي تذكر طلب السحب {ref}."
+      pr_ambiguous: "عملت أكثر من محادثة على طلب سحب يطابق {ref}. استأنف إحداها باستخدام عنوان URL الكامل:"
+      pr_pick_title: "أي طلب سحب {ref}؟"
       compressed_redirect: "ضُغطت الجلسة {session_id} في {resolved_id}؛ جارٍ استئناف الجلسة المتفرّعة مع نصّك."
     sessions:
       none_yet: "(._.) لا توجد جلسات سابقة بعد."

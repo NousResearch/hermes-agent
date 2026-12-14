@@ -2940,6 +2940,9 @@ cli:
       resumed_empty: "↻ 已恢復工作階段 {session_id}{title} — 沒有訊息，重新開始。"
       not_found: "找不到工作階段：{target}"
       not_found_hint: "使用 /resume 或 `hermes sessions list` 查看可用的工作階段。"
+      pr_not_found: "此設定檔中沒有聊天提到拉取請求 {ref}。"
+      pr_ambiguous: "有多個聊天處理過與 {ref} 相符的拉取請求。請使用完整 URL 繼續其中一個："
+      pr_pick_title: "哪個拉取請求 {ref}？"
       compressed_redirect: "工作階段 {session_id} 已壓縮為 {resolved_id}；正以你的對話紀錄恢復其後續工作階段。"
     sessions:
       none_yet: "(._.) 尚無先前的工作階段。"

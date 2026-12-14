@@ -180,7 +180,8 @@ def _add_top_level_flags(parser: argparse.ArgumentParser) -> None:
         help="Comma-separated toolsets to enable for this invocation. Applies to -z/--oneshot and --tui.")
     add("--resume", "-r", metavar="SESSION", default=None, help=(
         "Resume a previous session by ID or title, or pass 'latest' for "
-        "the most recent session (workspace-scoped, like -c with no name)"))
+        "the most recent session (workspace-scoped, like -c with no name). "
+        "A pull request URL, owner/repo#N or PR number resumes the chat that worked on it"))
     add("--no-restore-cwd", action="store_true", default=False,
         help="Don't cd into a resumed session's recorded working directory.")
     add("--in", dest="in_dir", metavar="DIR", default=None, help=(

@@ -2940,6 +2940,9 @@ cli:
       resumed_empty: "↻ Sesión {session_id}{title} reanudada — sin mensajes, empezando de cero."
       not_found: "Sesión no encontrada: {target}"
       not_found_hint: "Usa /resume o `hermes sessions list` para ver las sesiones disponibles."
+      pr_not_found: "Ningún chat de este perfil menciona la pull request {ref}."
+      pr_ambiguous: "Más de un chat trabajó en una pull request que coincide con {ref}. Reanuda uno con su URL completa:"
+      pr_pick_title: "¿Qué pull request {ref}?"
       compressed_redirect: "La sesión {session_id} se comprimió en {resolved_id}; reanudando la sesión descendiente con tu transcripción."
     sessions:
       none_yet: "(._.) Aún no hay sesiones anteriores."

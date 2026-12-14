@@ -1204,6 +1204,35 @@ def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
     return None
 
 
+def _pull_request_resume(value: str, pick=None):
+    """``value`` as a pull request in this profile's chats (``main_resume_args.resolve_pull_request_resume``),
+    its session projected to the live compression tip; None when it is no PR reference."""
+    from hermes_cli.main_resume_args import PullRequestResume, parse_pull_request_ref, resolve_pull_request_resume
+    if parse_pull_request_ref(value) is None:
+        return None
+    with _session_db() as db:
+        store = db.persistence
+        found = resolve_pull_request_resume(store, value, pick=pick)
+        if found is not None and found.session_id:
+            return PullRequestResume(store.lineage.tip(found.session_id) or found.session_id)
+        return found
+    return None
+
+
+def _resolve_pull_request_arg(value: str) -> Optional[str]:
+    """``--resume <pull request>`` → that chat's session id. Several repositories with that PR number
+    ask which one on a terminal; a miss or an unanswered ambiguity exits 1."""
+    pick = None
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        from hermes_cli.curses_ui import curses_single_select as pick
+    found = _pull_request_resume(value, pick)
+    if found is None or found.session_id:
+        return found and found.session_id
+    for line in found.lines:
+        print(line, file=sys.stderr)
+    sys.exit(1)
+
+
 def _create_titled_session(title: str) -> Optional[str]:
     """Create a fresh titled session (``chat -c <title> --create-if-missing``).
 
@@ -1336,8 +1365,10 @@ def _resolve_chat_session_args(args, use_tui: bool) -> None:
 
     resume_val = getattr(args, "resume", None)
     if resume_val:
-        # On miss keep the original so _init_agent reports "Session not found" with it.
-        args.resume = _resolve_session_by_name_or_id(resume_val) or resume_val
+        # A session id or title wins; then a pull request URL / owner/repo#N / number names the chat that
+        # worked on it. On miss keep the original so _init_agent reports "Session not found" with it.
+        args.resume = (_resolve_session_by_name_or_id(resume_val) or _resolve_pull_request_arg(resume_val)
+                       or resume_val)
 
     recreate_resumed_tui_worktree(args)
 

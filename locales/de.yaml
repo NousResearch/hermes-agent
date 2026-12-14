@@ -2940,6 +2940,9 @@ cli:
       resumed_empty: "↻ Sitzung {session_id}{title} fortgesetzt — keine Nachrichten, Neustart mit leerer Konversation."
       not_found: "Sitzung nicht gefunden: {target}"
       not_found_hint: "Verwenden Sie /resume oder `hermes sessions list`, um verfügbare Sitzungen anzuzeigen."
+      pr_not_found: "Kein Chat in diesem Profil erwähnt den Pull Request {ref}."
+      pr_ambiguous: "Mehr als ein Chat hat an einem Pull Request gearbeitet, der zu {ref} passt. Setzen Sie einen über seine vollständige URL fort:"
+      pr_pick_title: "Welcher Pull Request {ref}?"
       compressed_redirect: "Sitzung {session_id} wurde in {resolved_id} komprimiert; die Nachfolgesitzung wird mit Ihrem Transkript fortgesetzt."
     sessions:
       none_yet: "(._.) Noch keine früheren Sitzungen."

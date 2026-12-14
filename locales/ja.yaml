@@ -2940,6 +2940,9 @@ cli:
       resumed_empty: "↻ セッション {session_id}{title} を再開しました — メッセージがないため、新規に開始します。"
       not_found: "セッションが見つかりません: {target}"
       not_found_hint: "利用可能なセッションを見るには /resume または `hermes sessions list` を使用してください。"
+      pr_not_found: "このプロファイルにはプルリクエスト {ref} に触れたチャットがありません。"
+      pr_ambiguous: "{ref} に一致するプルリクエストを扱ったチャットが複数あります。完全な URL で再開してください:"
+      pr_pick_title: "どのプルリクエスト {ref} ですか？"
       compressed_redirect: "セッション {session_id} は {resolved_id} に圧縮されています。トランスクリプトを引き継いで後続セッションを再開します。"
     sessions:
       none_yet: "(._.) 過去のセッションはまだありません。"

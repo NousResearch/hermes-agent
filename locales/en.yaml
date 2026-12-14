@@ -3036,6 +3036,9 @@ cli:
       resumed_empty: "↻ Resumed session {session_id}{title} — no messages, starting fresh."
       not_found: "Session not found: {target}"
       not_found_hint: "Use /resume or `hermes sessions list` to see available sessions."
+      pr_not_found: "No chat in this profile mentions pull request {ref}."
+      pr_ambiguous: "More than one chat worked on a pull request matching {ref}. Resume one by its full URL:"
+      pr_pick_title: "Which pull request {ref}?"
       compressed_redirect: "Session {session_id} was compressed into {resolved_id}; resuming the descendant with your transcript."
     sessions:
       none_yet: "(._.) No previous sessions yet."

@@ -2940,6 +2940,9 @@ cli:
       resumed_empty: "↻ {session_id}{title} oturumu sürdürüldü — mesaj yok, sıfırdan başlanıyor."
       not_found: "Oturum bulunamadı: {target}"
       not_found_hint: "Kullanılabilir oturumları görmek için /resume veya `hermes sessions list` kullanın."
+      pr_not_found: "Bu profildeki hiçbir sohbet {ref} çekme isteğinden bahsetmiyor."
+      pr_ambiguous: "{ref} ile eşleşen bir çekme isteği üzerinde birden fazla sohbet çalıştı. Birini tam URL'siyle sürdürün:"
+      pr_pick_title: "Hangi çekme isteği {ref}?"
       compressed_redirect: "{session_id} oturumu {resolved_id} içine sıkıştırıldı; transkriptinizle birlikte türev oturum sürdürülüyor."
     sessions:
       none_yet: "(._.) Henüz önceki oturum yok."

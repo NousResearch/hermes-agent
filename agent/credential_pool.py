@@ -1033,8 +1033,22 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return list(self._entries)
 
     def _is_sole_credential(self) -> bool:
-        """DEAD entries never re-enter rotation, so <=1 non-DEAD entry means nothing to rotate to."""
-        return sum(1 for e in self._entries if e.last_status != STATUS_DEAD) <= 1
+        """DEAD entries never re-enter rotation, and entries sharing the same
+        runtime key offer nothing to rotate to (marking one exhausted also
+        marks its siblings). Count distinct runtime keys among live entries;
+        live entries without a runtime key count individually."""
+        live = [e for e in self._entries if e.last_status != STATUS_DEAD]
+        if len(live) <= 1:
+            return True
+        distinct_keys: set[str] = set()
+        keyless = 0
+        for entry in live:
+            key = entry.runtime_api_key
+            if key:
+                distinct_keys.add(key)
+            else:
+                keyless += 1
+        return (len(distinct_keys) + keyless) <= 1
 
     def _find(self, predicate: Callable[[PooledCredential], bool]) -> Optional[PooledCredential]:
         return next((e for e in self._entries if predicate(e)), None)

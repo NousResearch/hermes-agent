@@ -68,7 +68,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from hermes_cli.archive_safe import normalize_archive_parts
-from hermes_cli.dotenv_parser import parse_dotenv_text
+from hermes_cli.dotenv_parser import parse_dotenv_text, resolve_dotenv_assignments
 from hermes_cli.home_data_layout import HOME_ENV_FILES
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry
 from hermes_constants import clear_named_profile_deleted, named_profile_delete_incomplete, named_profile_is_deleted
@@ -222,11 +222,11 @@ def _bot_platforms() -> dict[str, tuple[str, tuple[str, ...]]]:
     return bots
 
 
-def _env_on(text: str) -> set[str]:
-    """Names ``text`` sets to a value (an ``*_ENABLED`` switch only when it is truthy)."""
+def _env_on(assignments: list[tuple[str, str | None]]) -> set[str]:
+    """Names set to a value (an ``*_ENABLED`` switch only when it is truthy)."""
     from utils import is_truthy_value
     on = set()
-    for name, value in parse_dotenv_text(text.removeprefix("\ufeff")):
+    for name, value in assignments:
         if value and (not name.endswith("_ENABLED") or is_truthy_value(value)):
             on.add(name)
     return on
@@ -278,9 +278,22 @@ def messaging_off(cfg: dict[str, Any], env_text: str,
     switch the Messaging page writes, and no ``enabled`` in any other block: a later block wins in the
     gateway's merge, so a ``false`` left there would outvote the page's switch. Tokens and every other
     setting are left as they are."""
+    from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name
     from utils import is_truthy_value
     bots = _bot_platforms() if bots is None else bots
-    out, env, off = copy.deepcopy(cfg), _env_on(env_text), []
+    assignments = parse_dotenv_text(env_text.removeprefix("\ufeff"))
+    # Only interpret switch values, and never against the importing process's environment.
+    values = resolve_dotenv_assignments(assignments, lookup_env={})
+
+    def expand_ref(match):
+        name = _env_ref_var_name(match[1])
+        value = values.get(name) if name else None
+        return match[0] if value is None else value
+
+    def enabled(flag: Any) -> bool:
+        return is_truthy_value(_ENV_REF_RE.sub(expand_ref, flag) if isinstance(flag, str) else flag)
+
+    out, env, off = copy.deepcopy(cfg), _env_on(assignments), []
     extra = _declared_platforms(cfg, legacy) - bots.keys()
     for pid in [*bots, *sorted(extra)]:
         label, names = bots.get(pid, (pid, ()))
@@ -289,7 +302,7 @@ def messaging_off(cfg: dict[str, Any], env_text: str,
         # gateway.json is the base layer: its ``true`` turns a bot on, but only a config.yaml
         # ``false`` is explicit to the gateway, so an env token still enables over a legacy ``false``.
         legacy_on = bool(legacy) and is_truthy_value(legacy.get(pid))
-        if not (any(is_truthy_value(flag) for flag in flags)
+        if not (any(enabled(flag) for flag in flags)
                 or (not flags and (legacy_on or env.intersection(names)))):
             continue
         for block in blocks:

@@ -1141,6 +1141,19 @@ def test_transfer_dotenv_spelling_arrives_off(homes, monkeypatch, profile, key):
     assert bot.enabled and bot.token == "telegram-token"
 
 
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_root_switch_uses_only_transferred_env(homes, monkeypatch, capsys, value):
+    src, dst, tmp = homes
+    monkeypatch.setenv("BOT_ENABLED", "false" if value == "true" else "true")
+    _write(src, ".env", f"BOT_ENABLED={value}\nBOT_TOKEN=kept\n")
+    _write(src, "config.yaml", "platforms: {telegram: {enabled: '${BOT_ENABLED}', token: '${BOT_TOKEN}'}}\n")
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
+    bot = _yaml(dst / "config.yaml")["platforms"]["telegram"]
+    assert bot["token"] == "${BOT_TOKEN}"
+    assert bot["enabled"] == (False if value == "true" else "${BOT_ENABLED}")
+    assert ("Messaging switched off: Telegram" in capsys.readouterr().out) == (value == "true")
+
+
 def test_transfer_profile_plugin_bot_arrives_off(homes, monkeypatch):
     from gateway.config import Platform, load_gateway_config
     from hermes_cli.profile_channels import platform_ids
@@ -1151,12 +1164,15 @@ def test_transfer_profile_plugin_bot_arrives_off(homes, monkeypatch):
     _write(work, "plugins/workchat/__init__.py",
            "def register(ctx):\n"
            "    ctx.register_platform('workchat', 'Work Chat', lambda cfg: object(), lambda: True)\n")
+    _write(work, ".env", "SWITCH=true\nBOT_ENABLED=${SWITCH}\n")
+    monkeypatch.setenv("BOT_ENABLED", "false")
     _write(work, "config.yaml", "plugins: {enabled: [workchat]}\n"
-           "platforms: {workchat: {enabled: true, token: work-token}}\n")
+           "platforms: {workchat: {enabled: '${env:BOT_ENABLED}', token: work-token}}\n")
     _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
 
     assert "workchat" not in platform_ids()
     monkeypatch.setenv("HERMES_HOME", str(dst / "profiles/work"))
+    monkeypatch.setenv("BOT_ENABLED", "true")
     assert "workchat" in platform_ids()
     bot = load_gateway_config().platforms[Platform("workchat")]
     assert bot.token == "work-token"

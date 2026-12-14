@@ -249,3 +249,24 @@ def test_http_error_classification_node_abi_and_liveness_contracts(tmp_path) -> 
     assert sj.kind == "server_json"
     with pytest.raises(ValueError, match="unknown liveness kind"):
         parse_liveness({"kind": "unknown_kind"})
+
+
+def test_opaque_mcp_call_failure_names_recorded_http_rejection() -> None:
+    from tools.mcp.errors import _mcp_call_failed_message
+
+    class _OpaqueError(Exception):
+        error = SimpleNamespace(code=-32603)
+
+    exc = _OpaqueError("Server returned an error response")
+    rejection = {
+        "status": 429,
+        "method": "POST",
+        "url": "https://mcp.example.com/mcp",
+        "body": '{"error": "Quota exceeded"}',
+    }
+    message = _mcp_call_failed_message(exc, rejection)
+    assert "HTTP 429 from POST https://mcp.example.com/mcp" in message
+    assert "Quota exceeded" in message
+    # Without a recorded rejection, or for a non-opaque error, the text is unchanged.
+    assert "HTTP 429" not in _mcp_call_failed_message(exc)
+    assert "HTTP 429" not in _mcp_call_failed_message(RuntimeError("boom"), rejection)

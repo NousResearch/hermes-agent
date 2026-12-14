@@ -1058,14 +1058,16 @@ function scopeGroupChatSnapshot(snapshot: GroupChatSyncSnapshot | null, hosting:
   }
 
   // A room whose membership this Desktop owns and that no longer has an
-  // agent here: the copy is stale (its last agent here left), whatever
-  // members the copy still lists.
-  const left = new Set(Object.entries($groupChats.get())
+  // agent here: a copy no newer than that membership is stale (its last
+  // agent here left), whatever members it still lists. A NEWER copy
+  // carries a membership change made elsewhere and stays.
+  const left = new Map(Object.entries($groupChats.get())
     .filter(([, room]) => ownsMembership(room) && !roomHostedOn(room, hosting))
-    .map(([name, room]) => groupChatRoomKey(name, room)))
+    .map(([name, room]) => [groupChatRoomKey(name, room), Number(room.syncRevision || 0)]))
 
+  const stale = (key: string, room: GroupChatSyncRoom) => left.has(key) && Number(room.revision || 0) <= Number(left.get(key))
   const norm = normalizeGroupChatSyncSnapshot(snapshot)
-  const rooms = Object.fromEntries(Object.entries(norm.rooms).filter(([key, room]) => !left.has(key) && roomHostedOn(room, hosting)))
+  const rooms = Object.fromEntries(Object.entries(norm.rooms).filter(([key, room]) => !stale(key, room) && roomHostedOn(room, hosting)))
 
   return Object.keys(rooms).length < Object.keys(norm.rooms).length ? { ...norm, rooms } : snapshot
 }

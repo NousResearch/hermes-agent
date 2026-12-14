@@ -280,6 +280,15 @@ Beyond viewing, the journey is also where you **prune and correct** what Hermes 
 
 The same `list` / `delete <id>` / `edit <id>` subcommands work from the in-chat `/journey` command on the CLI, and the desktop panel offers edit/delete on nodes directly.
 
+### Desktop: How I respond and What I know about you
+
+In the Desktop app, an agent's page opens **Who it is** with two rows side by side:
+
+- **How I respond** opens the agent's instructions (`SOUL.md`).
+- **What I know about you** lists the facts this agent saved about you (`USER.md`), with an **Edit** button on each. It reads and writes the agent whose page is open, not the active profile.
+
+Both take effect in new chats. A chat that is already open keeps the memory it started with (the frozen snapshot above). When an external [memory provider](memory-providers.md) is active, the page names it and notes that it keeps its own notes outside this list; manage those in Memory settings. Editing How I respond never changes a saved fact, and editing a fact never changes the instructions.
+
 ## Configuration
 
 ```yaml

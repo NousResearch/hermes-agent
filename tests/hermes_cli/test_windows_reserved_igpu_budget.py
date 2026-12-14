@@ -32,7 +32,6 @@ def machine(monkeypatch, tmp_path):
     monkeypatch.setattr(hw, "_configured_engine",
                         lambda: SimpleNamespace(backend="vulkan", binary=tmp_path / "llama-server.exe"))
     monkeypatch.setattr(devices, "probe_devices", lambda directory, backend: [dict(device)])
-    monkeypatch.setattr(hw, "_gpu_engine_runs_the_model", lambda: True)
     monkeypatch.setattr(hw, "gpu_class", lambda: "amd")
     # DXGI can enumerate this same adapter twice, including over Remote Desktop.
     monkeypatch.setattr(gpu_adapters, "windows_gpu_adapters", lambda: (AMD, AMD))

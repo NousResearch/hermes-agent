@@ -1,18 +1,17 @@
 name: gaming-mode
 repo: https://github.com/Essemito2/gaming-mode
-sha: 3ba8f512b6bc7e7d7d5c4d1d1e0d4c0393e00536
+sha: ce5d5e304cef7431687fd7a414a50c5b68c3debd
 title: "Gaming Mode"
-description: "Pause local llama.cpp inference to free VRAM for gaming: /gaming on vetoes new local-model turns and unloads the model, a daily auto-off re-arms it, and a boot catch-up fires a late auto-off after reboots. Disclosure — local-only: reads Hermes' managed llama.cpp endpoint file (runtimes/llamacpp/server.json, including its local API key) and calls only that loopback router to list and unload models; status probes memory best-effort with your environment inherited: nvidia-smi (Linux/Windows), rocm-smi or /sys/class/drm counters (AMD, Linux), and system RAM via free or /proc/meminfo (Linux), sysctl plus memory_pressure or vm_stat (macOS), or PowerShell (Windows); the agent can also switch gaming mode through the gaming tool; one in-process daemon thread runs the auto-off timer and dies with the gateway; no third-party network calls, no telemetry."
+description: "Pause local inference (Strata or Hermes-managed llama.cpp) to free VRAM for gaming: /gaming on stops every running local-model turn across chats (paused, resumable) and unloads the model, a daily auto-off re-arms it, and a boot catch-up fires a late auto-off after reboots. Disclosure — local-only: reads the local runtime's own endpoint files — Strata's engine instances (~/.strata/data/native-instances/*.json) or Hermes' managed llama.cpp endpoint file (runtimes/llamacpp/server.json) — including their local API keys, used only to authenticate with that same loopback runtime to list and unload models; status probes memory best-effort with your environment inherited: nvidia-smi (NVIDIA, Linux/Windows), rocm-smi or /sys/class/drm counters (AMD, Linux), and system RAM via free or /proc/meminfo (Linux), memory_pressure/vm_stat/sysctl (macOS), or PowerShell Win32_OperatingSystem (Windows); the agent can also switch gaming mode through the gaming tool; one in-process daemon thread runs the auto-off timer and dies with the gateway; no third-party network calls, no telemetry."
 maintainer: Essemito2
 tier: community
 category: models
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/Essemito2/gaming-mode#readme
-version: "0.1.8"
+version: "0.7.0"
 platforms: []
 known_issues:
-  - "Auto-off notification is not visible in terminal sessions (CLI/TUI): send /gaming on from Telegram or the Web UI to receive it. The auto-off itself always fires."
-  - "Notification requires plugins.entries.gaming-mode.allow_gateway_injection: true; without it the auto-off still fires but is log-only."
+  - "Auto-resuming paused work (/gaming off, the daily auto-off, boot catch-up) requires plugins.entries.gaming-mode.allow_gateway_injection: true; without it the mode still toggles, but the off reply lists the paused chats instead of resuming them."
 capabilities:
   provides_tools:
     - gaming

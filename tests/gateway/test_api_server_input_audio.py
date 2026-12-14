@@ -55,6 +55,28 @@ async def test_native_audio_model_gets_core_input_audio_part_and_others_keep_the
     assert err["error"]["code"] == "unsupported_content_type"
 
 
+def test_audio_admission_judges_the_runtime_the_request_runs_with_not_the_default_api_mode():
+    """An explicit openai-api/gpt-6.3-astra request under an Anthropic default runs on Responses, so its
+    audio is admitted; the default's ``anthropic_messages`` api_mode must not refuse it."""
+    from gateway.platforms.api_server_media_parts import audio_input_native
+
+    cfg = {"agent": {"audio_input_mode": "native"},
+           "model": {"provider": "anthropic", "default": "claude-sonnet-5", "api_mode": "anthropic_messages"}}
+    openai = {"provider": "openai-api", "api_mode": "codex_responses", "base_url": "https://api.openai.com/v1", "api_key": "k"}
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    with patch("hermes_cli.config.load_config", return_value=cfg), \
+            patch("hermes_cli.runtime_provider._get_model_config", return_value=cfg["model"]), \
+            patch("gateway.run._resolve_gateway_model", return_value="claude-sonnet-5"), \
+            patch("gateway.platforms.api_server._resolve_request_runtime_agent_kwargs", return_value=openai), \
+            patch.object(adapter, "_session_model_override_for", return_value=None):
+        assert audio_input_native(adapter, route=None, session_key=None, overrides={
+            "requested_provider": "openai-api", "requested_model": "gpt-6.3-astra"}) is True
+        # The default's own route still refuses: anthropic_messages has no audio part.
+        with patch("gateway.run._resolve_runtime_agent_kwargs", return_value={
+                "provider": "anthropic", "api_mode": "anthropic_messages"}):
+            assert audio_input_native(adapter, route=None, session_key=None, overrides={}) is False
+
+
 def test_settled_payload_drops_inline_audio_in_text_and_kept_history():
     from session_rules.api_payloads import AUDIO_OMITTED, compacted_api_payload
 

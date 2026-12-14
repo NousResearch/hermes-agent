@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 from typing import Any, Optional
 
+logger = logging.getLogger(__name__)
 AUDIO_PART_TYPE = "input_audio"
 # Formats the core ``input_audio`` part carries (Chat ``format`` / Responses data-URL MIME).
 _AUDIO_FORMATS = {"wav": "wav", "mp3": "mp3"}
@@ -90,24 +92,21 @@ async def audio_refusal(adapter: Any, messages: list[dict[str, Any]], refusal: A
 
 def audio_input_native(adapter: Any, *, route: Optional[dict[str, Any]], overrides: dict[str, Any],
                        session_key: Optional[str]) -> bool:
-    """Whether the model this request runs on takes audio natively. Mirrors the selection order of
-    ``_select_agent_runtime`` (session ``/model`` override > route alias > request > config). Blocking
-    (config read, catalog lookup): call it off the event loop."""
+    """Whether the model this request runs on takes audio natively, judged on the runtime the agent
+    will be built with (``api_server_request_options.resolve_agent_runtime``: provider, model AND api_mode). Blocking
+    (credential resolution, catalog lookup): call it off the event loop."""
     from agent.media_input import decide_media_input_mode
+    from gateway.platforms.api_server_request_options import resolve_agent_runtime
     from hermes_cli.config import load_config
 
-    cfg = load_config()
-    raw = cfg.get("model")
-    mc: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    provider, model = str(mc.get("provider") or ""), str(mc.get("default") or mc.get("model") or "")
-    api_mode = str(mc.get("api_mode") or "")
-    override = adapter._session_model_override_for(session_key)
-    if override:
-        provider = str(override.get("provider") or provider)
-        model = str(override.get("model") or model)
-        api_mode = str(override.get("api_mode") or api_mode)
-    else:
-        r = route if isinstance(route, dict) else {}
-        model = str(r.get("model") or overrides.get("requested_model") or model)
-        provider = str(overrides.get("requested_provider") or r.get("provider") or provider)
-    return decide_media_input_mode("audio", provider, model, cfg, api_mode=api_mode) == "native"
+    try:
+        model, rk, *_ = resolve_agent_runtime(
+            adapter, session_id=session_key, gateway_session_key=session_key, route=route,
+            requested_model=overrides.get("requested_model"), requested_provider=overrides.get("requested_provider"))
+    except Exception:  # provider auth failure: admit, so the run reports the real error, not an audio refusal
+        logger.debug("audio admission: runtime resolution failed; deferring to the run", exc_info=True)
+        return True
+    return decide_media_input_mode(
+        "audio", str(rk.get("provider") or ""), str(model or ""), load_config(),
+        requested_provider=str(overrides.get("requested_provider") or ""),
+        api_mode=str(rk.get("api_mode") or "")) == "native"

@@ -279,10 +279,22 @@ def _parent_summary_char_budget(parent_agent, n_summaries: int) -> Optional[int]
         logger.debug("Summary budget computation failed", exc_info=True)
         return None
 
+def _shared_summary_cap(lengths: list[int], share: int, ceiling: int) -> int:
+    """Largest common cap fitting the old batch allowance, before footers (share <= ceiling)."""
+    budget = len(lengths) * share
+    lo, hi = share, ceiling
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if sum(min(size, mid) for size in lengths) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
 def _apply_summary_budget(results: list[dict[str, Any]], parent_agent) -> None:
-    """Trim subagent summaries in-place so a batch can't overflow the parent's context window (full text spilled to
-    disk). Per-summary cap = MIN(dynamic headroom budget, static ``delegation.max_summary_chars`` ceiling; 0 =
-    disabled); over-cap summaries become head+tail plus a pointer to the spill file."""
+    """Share unused headroom within this batch, never exceeding the configured per-summary ceiling.
+    Over-cap summaries become head+tail plus a pointer to the spill file."""
     summaries = [r for r in results if isinstance(r, dict) and isinstance(r.get("summary"), str) and r["summary"]]
     if not summaries:
         return
@@ -294,6 +306,12 @@ def _apply_summary_budget(results: list[dict[str, Any]], parent_agent) -> None:
     if not candidates:
         return  # both disabled / unknown → leave summaries untouched
     cap = min(candidates)
+    # The minimum can exceed actual headroom. Never lend it to a sibling.
+    if len(summaries) > 1 and cap > _MIN_SUMMARY_CHARS and (static_ceiling <= 0 or cap < static_ceiling):
+        lengths = [len(entry["summary"]) for entry in summaries]
+        upper = min(max(lengths), static_ceiling) if static_ceiling > 0 else max(lengths)
+        if min(lengths) < cap < upper:
+            cap = _shared_summary_cap(lengths, cap, upper)
     for entry in summaries:
         summary = entry["summary"]
         if len(summary) <= cap:

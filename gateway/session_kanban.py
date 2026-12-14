@@ -82,121 +82,6 @@ def kanban_launch_policy(task, cwd, config, private=None):
     return policy
 
 
-# Kanban context fields that identify the ATTEMPT (R1 condition 1): a change in any of
-# them since the previous attempt forces a new session, never a resumed transcript.
-_IDENTITY_CONTEXT_FIELDS = ('board', 'task_id', 'workspace', 'branch', 'tenant', 'profile',
-    'skills', 'goal_mode', 'goal_max_turns', 'max_runtime_seconds', 'workspaces_root')
-# Launch-policy fields frozen at admission: the route, model, surface and tools the
-# previous attempt ran with. A drift in any of them is a different session. The policy
-# carries no ``provider`` attribute (it lives in the request JSON, compared below with
-# ``reasoning``): a pick that drifts there refuses here, under its request field name.
-_IDENTITY_POLICY_FIELDS = ('source', 'platform', 'cwd', 'model', 'toolsets')
-
-
-def _transcript_unsettled(messages):
-    """Whether the transcript's tip answers every tool call it made. A tip left
-    mid-call by the interrupted attempt is not a safe boundary: the call has no
-    result, so a resumed session would answer a call the model made in another
-    attempt. Only the assistant tail is inspected (bounded, no full re-read)."""
-    open_calls = set()
-    for message in messages:
-        role = message.get('role')
-        if role == 'assistant':
-            open_calls = {call.get('id') for call in (message.get('tool_calls') or [])
-                          if isinstance(call, dict) and call.get('id')}
-        elif role == 'tool':
-            open_calls.discard(message.get('tool_call_id'))
-    return bool(open_calls)
-
-
-def _require_resume_identity(previous, policy):
-    """Refuse (``AuthorityRefusal``) unless ``policy`` is the previous attempt's frozen
-    identity: same route/model/provider/surface, same request apart from the run id,
-    same card context apart from the run id and claim lock. Checked BEFORE the restore,
-    so a drifted card never reaches the old transcript."""
-    import json
-    for name in _IDENTITY_POLICY_FIELDS:
-        if getattr(previous, name) != getattr(policy, name):
-            raise AuthorityRefusal('resume_identity_changed', field=name)
-    old_request = json.loads(previous.request_json or '{}')
-    new_request = json.loads(policy.request_json or '{}')
-    # The union, not just the old keys: an added pick (a ``reasoning`` the previous
-    # attempt ran without) is a drift too, not a silent pass.
-    for name in sorted(set(old_request) | set(new_request)):
-        if name in ('run_id', 'follow_profile_config'):
-            continue  # the attempt identity and an owner-adopted follow flag are re-resolved
-        if old_request.get(name) != new_request.get(name):
-            raise AuthorityRefusal('resume_identity_changed', field='request:' + str(name))
-    old_context = json.loads(previous.kanban_json or 'null')
-    new_context = json.loads(policy.kanban_json or 'null')
-    if not isinstance(old_context, dict) or not isinstance(new_context, dict):
-        raise AuthorityRefusal('resume_identity_changed', field='kanban_json')
-    for name in _IDENTITY_CONTEXT_FIELDS:
-        if old_context.get(name) != new_context.get(name):
-            raise AuthorityRefusal('resume_identity_changed', field=name)
-
-
-def resume_previous_session(authority, previous_session_id, policy):
-    """Continue *previous_session_id*'s transcript under the CURRENT claim (R1 Option A).
-
-    Boundary checks are read-only first — the receipt must be restorable, the
-    transcript safe (``assert_resume_safe``) and settled at its tip, no approval or
-    clarification pending, no admission left ``unknown`` — then the identity check,
-    then the restore and a controlled re-baptism of ONLY the run identity in the
-    route's live policy: the stored receipt, its request and its transcript are never
-    rewritten. Raises on any refusal; the caller falls back to a new session with no
-    user-visible error.
-    """
-    from gateway.config import Platform
-    from gateway.session_local_recovery import local_adapter_map, restorable_receipt, restore_local_session
-    from gateway.session_policy import policy_for_source, restore_policy
-    from gateway.session_persistence import authority_persistence
-    from storage_limits import resolved_max_resume_messages
-    store = authority_persistence(authority)
-    receipt, entry = restorable_receipt(authority, previous_session_id)
-    target = entry.session_id
-    store.messages.assert_resume_safe(target, max_messages=resolved_max_resume_messages())
-    rows = [message.as_openai_message() for message in store.messages.read_conversation(target)]
-    if _transcript_unsettled(rows):
-        raise AuthorityRefusal('resume_unsafe_transcript')
-    route = receipt['route']
-    from approval.slash_confirm import get_pending as confirm_pending
-    from approval.clarify_gateway import get_pending_for_session as clarify_pending
-    if confirm_pending(route) or clarify_pending(route):
-        raise AuthorityRefusal('resume_pending_approval')
-    if any(row.status in ('unknown', 'queued', 'started') for row in store.admissions.list(session_id=previous_session_id)):
-        raise AuthorityRefusal('resume_unsettled_admission')
-    _require_resume_identity(restore_policy(receipt['policy']), policy)
-    ref = restore_local_session(authority, previous_session_id)
-    live = authority.sessions[previous_session_id]
-    source = live.source
-    route_policy = policy_for_source(authority.runner, source)
-    if route_policy is None or route_policy.kanban_json is None:
-        raise AuthorityRefusal('resume_policy_missing')
-    # The re-baptism: the route's live policy keeps the restored receipt's route,
-    # model and secrets, and takes this run's frozen card context (run id, claim
-    # lock, db, fresh worker brief). Nothing in the receipt itself moves.
-    adapter = local_adapter_map(authority)[Platform.LOCAL]
-    adapter.policies[source.chat_id] = replace(route_policy, kanban_json=policy.kanban_json)
-    evict = getattr(getattr(authority, 'runner', None), '_evict_cached_agent', None)
-    if callable(evict):
-        evict(live.route)
-    return ref
-
-
-def _resume_decision(params, policy, config):
-    """The board-side resume decision for this attempt, or None (today's behaviour)."""
-    from hermes_cli.kanban_db_connect import connect_closing
-    from hermes_cli import kanban_db as kb
-    from hermes_cli.kanban_session_resume import decide_resume
-    context = json.loads(policy.kanban_json or '{}')
-    with connect_closing(Path(context['db'])) as conn:
-        task = kb.get_task(conn, params['task_id'])
-        if task is None:
-            return None
-        return decide_resume(conn, task, params['run_id'], config=config)
-
-
 async def run_task(connection, params):
     if not connection.native_owner or 'session:create' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
@@ -218,7 +103,6 @@ async def run_task(connection, params):
     request_id = 'kanban:' + json.dumps([params.get('board'), params.get('task_id'), params.get('run_id')], separators=(',', ':'))
     sid = local_session_id(authority.profile_id, connection.actor.subject, request_id)
     saved = store.bindings.receipt(sid) if store.sessions.get(sid) is not None else None
-    resume = None  # the conditional-resume decision, when this attempt took one
     if saved is not None:
         policy = restore_policy(saved.policy)
         context = json.loads(policy.kanban_json or '{}')
@@ -228,36 +112,9 @@ async def run_task(connection, params):
         from gateway.session_local_recovery import restore_local_session
         ref = restore_local_session(authority, sid)
     else:
-        config = _load_gateway_config()
-        policy, private = build_kanban_policy(connection, params, config)
-        # Conditional resume (R1 Option A): after an infrastructure interruption the
-        # new run may continue the previous attempt's session. Off by default, and
-        # every refusal (boundary, identity, authority) falls back to a new session
-        # with no user-visible error.
-        resume = None
-        ref = None
-        from hermes_cli.kanban_session_resume import resume_session_enabled
-        if resume_session_enabled(config):
-            try:
-                resume = _resume_decision(params, policy, config)
-            except Exception:
-                import logging
-                logging.getLogger(__name__).exception('kanban resume decision failed; new session')
-            if resume is not None and resume.resume:
-                try:
-                    ref = resume_previous_session(authority, resume.session_id, policy)
-                except Exception:
-                    import logging
-                    logging.getLogger(__name__).exception(
-                        'kanban resume of %s refused; new session', resume.session_id)
-                    ref = None
-                    # The decision said resume, the restore refused: the card records
-                    # the refusal (auditable) and the run starts a new session.
-                    resume = replace(resume, session_id=None,
-                                     reasons=(*resume.reasons, 'resume_application_failed'))
-        if ref is None:
-            ref = create_local_session(authority, connection.actor, {'request_id': request_id},
-                                       trusted_policy=policy, trusted_secrets=private)
+        policy, private = build_kanban_policy(connection, params, _load_gateway_config())
+        ref = create_local_session(authority, connection.actor, {'request_id': request_id},
+                                   trusted_policy=policy, trusted_secrets=private)
     from hermes_cli.kanban_db_connect import connect_closing
     from hermes_cli import kanban_db as kb
     import os
@@ -285,20 +142,6 @@ async def run_task(connection, params):
                     {'db': owner_db, 'session_id': ref.session_id,
                      'request_id': request_id, 'pid': os.getpid(), 'birth': worker_birth(psutil.Process())},
                     run_id=task.current_run_id)
-                if resume is not None and resume.journal:
-                    # Explicit, auditable, and never any session content: which attempt
-                    # this run continued (or why it refused to), nothing of its transcript.
-                    from hermes_cli.kanban_session_resume import (RESUME_EVENT_KIND,
-                        RESUME_REFUSED_EVENT_KIND)
-                    entry = {'request_id': request_id, 'previous_run_id': resume.previous_run_id,
-                             'previous_outcome': resume.previous_outcome}
-                    if resume.resume:
-                        entry['session_id'] = ref.session_id
-                        kind = RESUME_EVENT_KIND
-                    else:
-                        entry.update(reasons=list(resume.reasons))
-                        kind = RESUME_REFUSED_EVENT_KIND
-                    kb._append_event(conn, task.id, kind, entry, run_id=task.current_run_id)
     from gateway.session_runtime_workers import tracked_write
     await tracked_write(authority, admit_claim)
     await connection.resume(ref, {})

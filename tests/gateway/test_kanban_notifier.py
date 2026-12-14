@@ -320,9 +320,6 @@ def test_notifier_redelivers_same_kind_on_dispatch_cycle(tmp_path, monkeypatch):
 
     adapter = RecordingAdapter()
     runner = _make_runner(adapter)
-    # This test pins the redelivery contract, not the anti-burst digest: with the
-    # shipped digest window these crashes would hold and group into one summary.
-    runner._kanban_digest_window = 0
     asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
 
     # First crash delivered.
@@ -349,7 +346,6 @@ def test_notifier_redelivers_same_kind_on_dispatch_cycle(tmp_path, monkeypatch):
     # New tick: the second event has a fresh id past the cursor advance,
     # so it gets claimed and delivered.
     runner = _make_runner(adapter)
-    runner._kanban_digest_window = 0
     asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
 
     assert len(adapter.sent) == 2, (

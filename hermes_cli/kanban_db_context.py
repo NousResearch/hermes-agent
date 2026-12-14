@@ -8,12 +8,10 @@ Split out of ``hermes_cli.kanban_db``; origin-resident helpers are reached late-
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import sqlite3
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 import hermes_cli.kanban_db as _kb
@@ -86,50 +84,6 @@ def _ctx_tail(items: list, cap: int, noun: str) -> tuple[list, Optional[str]]:
     )
 
 
-def _ctx_isolation(lines: list[str], conn: sqlite3.Connection, task: Task) -> None:
-    """K-A3: repo, branch/worktree, explicit base and the install to sync after review.
-
-    Rendered only for cards the dispatcher isolated (a ``worktree_isolated``
-    event or a recorded ``worktree_base``): a code card working in the shared
-    checkout would silently mix with other lanes' uncommitted work, so the
-    worker must see exactly which tree, base and install it owns.
-    """
-    payload: Optional[dict] = None
-    with contextlib.suppress(Exception):
-        for event in reversed(_kb.list_events(conn, task.id)):
-            if event.kind == "worktree_isolated":
-                payload = event.payload or {}
-                break
-    base = (payload or {}).get("base") or task.worktree_base
-    if payload is None and not base:
-        return
-    lines.append("")
-    lines.append("## Isolation (K-A3 — your worktree and its base)")
-    repo = (payload or {}).get("repo_root") or ""
-    worktree = (payload or {}).get("worktree") or task.workspace_path or ""
-    branch = (payload or {}).get("branch") or task.branch_name or f"wt/{task.id}"
-    lines.append(f"- Repo: `{repo or '(unresolved)'}`")
-    lines.append(f"- Branch/worktree: `{branch}` @ `{worktree or '(unresolved)'}`")
-    lines.append(f"- Base: `{base or '(unrecorded)'}` — the commit your branch was cut from")
-    snapshot = (payload or {}).get("snapshot") or []
-    if snapshot:
-        shown = ", ".join(str(entry.get("path")) for entry in snapshot[:5])
-        more = f" (+{len(snapshot) - 5} more)" if len(snapshot) > 5 else ""
-        lines.append(
-            f"- Declared snapshot: {len(snapshot)} file(s) overlaid from the dirty "
-            f"checkout, sha256-proven: {shown}{more}"
-        )
-    install = None
-    with contextlib.suppress(Exception):
-        from hermes_cli import kanban_card_isolation as _kci
-        install = _kci.install_workspace(Path(repo)) if repo else None
-    lines.append(
-        f"- Install to sync after review: `{install if install else '(unresolved on this host)'}` — "
-        f"run `hermes kanban sync-install {task.id}` once the card is reviewed (hashes both "
-        "sides; refused by default while the completion contract is local-only and unreviewed)"
-    )
-
-
 def _ctx_header(lines: list[str], task: Task) -> None:
     lines.append(f"# Kanban task {task.id}: {task.title}")
     lines.append("")
@@ -153,47 +107,6 @@ def _ctx_header(lines: list[str], task: Task) -> None:
         lines.append("## Body")
         lines.append(_ctx_cap(task.body, _CTX_MAX_BODY_BYTES))
         lines.append("")
-
-
-def _ctx_code_contract(lines: list[str], task: Task) -> None:
-    """K-A1: the card's declared code contract — the sections the dispatcher's
-    preflight checks before spawning — shown so the worker sees scope and
-    verification expectations up front. Rendered only when the body carries a
-    ``Preflight:`` marker; a legacy card renders nothing here (back-compat).
-    For a code card the expected sections are shown with the task's own
-    workspace fields as the canonical values; a value the body never declared
-    is marked ``(missing)`` so the gap is visible (the dispatcher's preflight
-    already refused a code card lacking its test command, so a spawned code
-    card carries the full contract)."""
-    from hermes_cli.kanban_card_preflight import parse_contract
-
-    contract = parse_contract(task.body)
-    mode = contract.get("mode")
-    if not mode:
-        return
-    lines.append("## Code contract")
-    if mode == "readonly":
-        lines.append(
-            "- Preflight: readonly — read-only/docs card, exempt from the "
-            "test-command contract."
-        )
-        lines.append("")
-        return
-    lines.append(
-        "- Preflight: code — the dispatcher verified this card's workspace and "
-        "test command before spawning this worker; keep the work inside the "
-        "declared scope."
-    )
-    workspace = task.workspace_path or contract.get("workspace") or "(missing)"
-    lines.append(f"- Workspace: `{workspace}` ({task.workspace_kind})")
-    for label, key in (
-        ("Authorized files", "authorized_files"),
-        ("Test command", "test_command"),
-        ("Verification criteria", "verification_criteria"),
-    ):
-        value = contract.get(key)
-        lines.append(f"- {label}: `{value}`" if value else f"- {label}: (missing)")
-    lines.append("")
 
 
 def _ctx_attachments(lines: list[str], attachments: list[Attachment]) -> None:
@@ -302,95 +215,6 @@ def _ctx_role_history(lines: list[str], conn: sqlite3.Connection, task: Task, no
             f"- {row['id']} — {row['title']} ({_ctx_stamp(_kb._to_epoch(row['ended_at']) or 0, now)}): {first}"
         )
     lines.append("")
-
-
-# R1 Option B: the resume brief's one-line gloss per refusal reason code
-# (codes come from ``kanban_session_resume.decide_resume``; the worker reads prose).
-_RESUME_REASON_GLOSS = {
-    'kill_switch_off': 'conditional session resume is disabled (`kanban.resume_session` is off)',
-    'previous_worker_alive': "the previous attempt's worker may still be alive",
-    'profile_changed': "the card's assignee changed since that attempt",
-    'owner_reclaim_blocked': 'an owner reclaim is in flight on this card',
-    'sticky_block': 'the card carries a sticky block (a systemic stop)',
-    'review_lane': 'the card sits in the review lane',
-    'retries_exhausted': "the card's retry budget is exhausted",
-}
-
-
-def _ctx_resume(lines: list[str], conn: sqlite3.Connection, task: Task, now: int) -> None:
-    """R1 Option B: the explicit resume brief a fresh session reads.
-
-    The interrupted attempt is found the way the Option A gate finds it (``previous_admitted_attempt``,
-    read-only), and the reason its session is not continued comes from the same gate's
-    decision — so the brief and the restore never disagree. With the kill switch off (the
-    default) the gate refuses before it even looks, so the brief names the attempt itself
-    and states the flag; an outcome that is never resumable is named either way.
-    No session id and no transcript content: nothing here the resume event would not
-    also carry. A first attempt renders nothing — today's behaviour, unchanged.
-    """
-    run_id = task.current_run_id
-    if not run_id:
-        return
-    from hermes_cli.kanban_session_resume import (ELIGIBLE_OUTCOMES, decide_resume,
-                                                  previous_admitted_attempt)
-    try:
-        prev = previous_admitted_attempt(conn, task.id, run_id)
-        decision = decide_resume(conn, task, run_id)
-    except Exception:
-        return  # a broken gate never breaks the worker's brief
-    if prev is None:
-        return  # a first attempt: nothing was interrupted, no section
-    outcome = prev.outcome or 'unknown'
-    lines.append('## Session resume')
-    lines.append(
-        f'This run starts a NEW session: attempt {prev.run_id} ended '
-        f'`{outcome}` and its session is not continued.')
-    for run in _kb.list_runs(conn, task.id):
-        if run.id == prev.run_id:
-            lines.append(
-                f'Interrupted attempt: run {run.id} — {outcome} '
-                f'({run.profile or "(unknown)"}, {_ctx_stamp(run.started_at or 0, now)}).')
-            if run.error and run.error.strip():
-                lines.append(f'_error_: {_ctx_cap(run.error)}')
-            break
-    if decision.resume:
-        lines.append('Conditional session resume is enabled and this attempt is '
-                     'eligible: it continues the previous attempt\'s session.')
-    else:
-        if outcome not in ELIGIBLE_OUTCOMES:
-            lines.append(f'`{outcome}` is never resumable (a human-facing stop).')
-        for reason in decision.reasons:
-            gloss = _RESUME_REASON_GLOSS.get(reason)
-            if gloss is None and reason.startswith('respawn_guard:'):
-                gloss = 'a respawn guard is cooling this card down'
-            lines.append(f'- {gloss or reason}')
-    if outcome == "timed_out":
-        # O4: the resume brief carries the bounded-resume contract — a structured
-        # checkpoint means "continue here", its absence means "inventory the disk
-        # before any edit". Never a silent from-zero retry.
-        from hermes_cli import kanban_checkpoint as _kcp
-
-        checkpoint = _kcp.latest_checkpoint(conn, task.id)
-        lines.append("## Reprise bornée")
-        if checkpoint is not None:
-            lines.append(
-                f"Le worker a laissé un checkpoint structuré (run {prev.run_id}, "
-                f"diff_state={checkpoint['diff_state']}). Reprendre depuis ce checkpoint "
-                f"et le diff réel, pas depuis zéro."
-            )
-            lines.append(f"- changed_files: {', '.join(checkpoint['changed_files']) or '(aucun)'}")
-            lines.append(f"- checks_run: {'; '.join(checkpoint['checks_run']) or '(aucun)'}")
-            lines.append(f"- blockers: {'; '.join(checkpoint['blockers']) or 'aucun'}")
-            lines.append(f"- next_step: {checkpoint['next_step']}")
-            lines.append("Vérifie le diff réel (git status / git diff) avant de poursuivre : "
-                         "le checkpoint peut être périmé ou incomplet.")
-        else:
-            lines.append("AUCUN checkpoint structuré n'existe pour cette carte. Avant tout edit, "
-                         "faire un inventaire disque obligatoire : git status/diff, liste des fichiers "
-                         "modifiés, dernier test exécuté — et le rapporter dans un commentaire. "
-                         "Ne reprends pas les edits à l'aveugle.")
-        lines.append("")
-    lines.append('')
 
 
 def _ctx_comments(lines: list[str], comments: list[Comment], now: int) -> None:

@@ -23,9 +23,6 @@ def review_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
     # kanban_request_review now rejects reviewers that are not installed profiles (#106163).
     (home / "profiles" / "reviewer").mkdir(parents=True)
     (home / "profiles" / "reviewer" / "config.yaml").write_text("{}\n")  # identity marker
-    # ... and request_changes refuses a handoff whose implementer profile is gone.
-    (home / "profiles" / "builder").mkdir(parents=True)
-    (home / "profiles" / "builder" / "config.yaml").write_text("{}\n")  # identity marker
     kb._INITIALIZED_PATHS.clear()
     kb.init_db()
     with kbc.connect() as conn:
@@ -93,57 +90,6 @@ def test_review_tools_redact_handoff_and_route_changes(
         )
 
 
-def test_review_tools_refuse_changes_when_implementer_profile_is_gone(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """End-to-end: the implementer profile disappears between the handoff and
-    the verdict, so the reviewer's ``kanban_request_changes`` fails with an
-    error naming it — the card is NOT requeued to an assignee the dispatcher
-    can never spawn (the silent stase this gate exists for)."""
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setenv("HERMES_PROFILE", "builder")
-    monkeypatch.delenv("HERMES_DELEGATED_CHILD_CONTEXT", raising=False)
-    marker = home / "profiles" / "builder" / "config.yaml"
-    marker.parent.mkdir(parents=True)
-    marker.write_text("{}\n", encoding="utf-8")  # identity marker
-    kb._INITIALIZED_PATHS.clear()
-    kb.init_db()
-
-    with kbc.connect() as conn:
-        task_id = kb.create_task(conn, title="Review tool contract", assignee="builder")
-        task = kb.claim_task(conn, task_id, claimer="builder:1")
-        assert task is not None
-        assert kb.request_review(
-            conn, task_id, summary="ready", reviewer="reviewer",
-            expected_run_id=task.current_run_id,
-        )
-        review = kb.claim_review_task(conn, task_id, claimer="reviewer:1")
-        assert review is not None
-
-    monkeypatch.setenv("HERMES_KANBAN_TASK", task_id)
-    monkeypatch.setenv("HERMES_PROFILE", "reviewer")
-    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(review.current_run_id))
-
-    # The implementer profile is deleted between the handoff and the verdict.
-    marker.unlink()
-    from tools import kanban_tools as tools
-
-    changed = json.loads(tools._handle_request_changes({"reason": "Add a regression."}))
-    assert "ok" not in changed
-    assert "builder" in changed["error"]
-
-    with kbc.connect() as conn:
-        task = kb.get_task(conn, task_id)
-        assert task is not None
-        assert (task.status, task.assignee, task.current_run_id) == (
-            "running", "reviewer", review.current_run_id,
-        )
-
-
 def test_review_tools_are_gated_and_visible_to_kanban_workers(
     review_worker: str,
 ) -> None:
@@ -179,9 +125,6 @@ def test_review_cli_round_trip_preserves_handoff(
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    # request_changes requeues to the payload implementer, which must exist.
-    (home / "profiles" / "builder").mkdir(parents=True)
-    (home / "profiles" / "builder" / "config.yaml").write_text("{}\n")  # identity marker
     kb._INITIALIZED_PATHS.clear()
     kb.init_db()
 
@@ -227,9 +170,6 @@ def test_domain_and_cli_review_handoffs_redact_before_persistence(
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    # request_changes requeues to the payload implementer, which must exist.
-    (home / "profiles" / "builder").mkdir(parents=True)
-    (home / "profiles" / "builder" / "config.yaml").write_text("{}\n")  # identity marker
     secret = "ghp_" + "R" * 40
 
     with kbc.connect() as conn:

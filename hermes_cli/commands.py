@@ -15,7 +15,7 @@ from typing import Optional
 
 from utils import is_truthy_value
 from agent.i18n import t
-from hermes_constants import INDICATOR_STYLES
+from hermes_constants import INDICATOR_STYLES, display_hermes_home
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +113,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("branch", "Branch the current session (new thread on Discord/Telegram/Slack/Matrix; --here stays here)",
                "Session", aliases=("fork",), args_hint="[--here] [name]"),
     CommandDef("worktree", "Show, list, create, or prune isolated git worktrees", "Session",
-               cli_only=True, args_hint="[new [name]|list|prune [--dry-run]]",
+               cli_only=True, args_hint="[new [--anyway] [name]|list|prune [--dry-run]]",
                subcommands=("new", "list", "prune"), desktop="terminal"),
     CommandDef("compress", "Compress conversation context (add 'here [N]' to keep recent N turns; --preview shows what would happen)", "Session",
                aliases=("compact",), args_hint="[here [N] | focus topic | --preview|--dry-run]"),
@@ -601,7 +601,8 @@ def _is_gateway_available(cmd: CommandDef, config_overrides: set[str] | None = N
 # key -> the invocation a user-facing list names it by. Their descriptions are ``slash.folded.<key>``.
 FOLDED_PERMISSION_FORMS: dict[str, str] = {
     "goal-add": "/goal add|remove|subgoals", "model-runtime": "/model --runtime",
-    "status-egress": "/status (egress)", "help-pages": "/help <page>"}
+    "status-egress": "/status (egress)", "help-pages": "/help <page>",
+    "reload-mcp": "/reload mcp", "reload-skills": "/reload skills"}
 def _hint_for(cmd: CommandDef, allowed_set: Optional[set]) -> str:
     """``cmd``'s usage hint, minus the ``folded_hints`` alternatives ``allowed_set`` (a restricted
     caller) holds no grant for, with the ``|`` separator beside each one."""
@@ -634,7 +635,8 @@ def gateway_help_lines(allowed: Optional[Iterable[str]] = None) -> list[str]:
         alias_note = t("slash.shared.alias_note", aliases=", ".join(alias_parts)) if alias_parts else ""
         lines.append(f"`/{cmd.name}{args}` -- {cmd.describe()}{alias_note}")
     # A restricted caller granted a folded form alone sees that form, never its parent's other actions.
-    lines += [f"`{form}` -- {t(f'slash.folded.{key}')}" for key, form in FOLDED_PERMISSION_FORMS.items()
+    lines += [f"`{form}` -- {t(f'slash.folded.{key}', home=display_hermes_home())}"
+              for key, form in FOLDED_PERMISSION_FORMS.items()
               if allowed_set is not None and key in allowed_set]
     return lines
 

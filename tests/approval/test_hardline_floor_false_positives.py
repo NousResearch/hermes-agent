@@ -11,6 +11,14 @@ from approval.detection.patterns import detect_hardline_command
 _Q = '"'
 
 _BLOCKED = [
+    # Only the listed command is data. A separate command still runs.
+    "sudo -l /usr/bin/systemctl reboot; sudo -n /usr/bin/systemctl poweroff",
+    "sudo -l reboot\nreboot",
+    "sudo -n -- /usr/bin/systemctl reboot",
+    "sudo -ul /usr/bin/systemctl reboot",  # l is the user, not a mode
+    "sudo -p -l reboot",  # -l is the prompt
+    "sudo -l echo $(reboot)",
+    "sudo -k /sbin/poweroff",
     # A carrier inside a double-quoted substitution: its argv ends at the `)` (#58642 review).
     "echo " + _Q + "$(su -c 'reboot')" + _Q,
     "x=" + _Q + "$(runuser -u a -c 'reboot') tail" + _Q,
@@ -60,6 +68,14 @@ _BLOCKED = [
 ]
 
 _ALLOWED = [
+    "sudo -n -l /usr/bin/systemctl reboot",
+    "hostname; sudo -n -l /usr/bin/systemctl reboot; date",
+    "sudo --non-interactive --list /sbin/init 6",
+    "sudo --list /sbin/poweroff",
+    "sudo -ll shutdown",
+    "sudo -nl halt",
+    "sudo -ln reboot",
+    "sudo -l -- /sbin/telinit 0",
     # sudo -l lists what the carrier would run; nothing runs.
     "sudo -l su -c reboot",
     "sudo -ll su -c reboot",

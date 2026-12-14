@@ -278,14 +278,11 @@ function Card({
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div
-          aria-label={task.title || task.id}
           className={cn(
             'group relative flex cursor-grab flex-col gap-2 rounded-md border border-(--ui-stroke-tertiary) border-l-2 bg-(--ui-bg-elevated) p-2.5',
             // Hover matches the provider-picker rows: a quiet primary fill;
             // selected = the theme's focus color (same as a focused input).
             'transition-colors hover:bg-primary/[0.06] active:cursor-grabbing',
-            // Keyboard users must see which card they are on before Enter.
-            'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ui-accent)',
             selected && 'border-(--dt-composer-ring) bg-[color-mix(in_srgb,var(--dt-composer-ring)_7%,transparent)]',
             dragging && 'opacity-40'
           )}
@@ -300,16 +297,7 @@ function Card({
             event.dataTransfer.setDragImage(event.currentTarget, event.nativeEvent.offsetX, event.nativeEvent.offsetY)
             setDragging(true)
           }}
-          onKeyDown={event => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              // Space would otherwise scroll the lane strip under the card.
-              event.preventDefault()
-              onOpen(task.id)
-            }
-          }}
-          role="button"
           style={{ '--kanban-tone': meta.tone, borderLeftColor: meta.tone } as CSSProperties}
-          tabIndex={0}
         >
           {/* Machine-activity arc: animates ONLY while an agent is actually on
               the card (claimed + working; amber when the heartbeat is gone).
@@ -973,39 +961,6 @@ function FilterMenu({
   )
 }
 
-// ── active filter chips ─────────────────────────────────────────────────────
-
-/** One active filter: its value, plus a button that removes just it. The row
- *  answers "why is the board empty?" without opening the kebab, whose tint
- *  alone never says which filter is on. */
-function FilterChip({
-  icon,
-  label,
-  onRemove
-}: {
-  icon: string
-  label: string
-  onRemove: () => void
-}) {
-  const k = useKanban()
-
-  if (!label) {
-    return null
-  }
-
-  return (
-    <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) py-0.5 pr-0.5 pl-2 text-[0.6875rem] text-(--ui-text-secondary)">
-      <Codicon name={icon} size="0.7rem" />
-      <span className="max-w-40 truncate">{label}</span>
-      <Tip label={k.removeFilter(label)}>
-        <Button aria-label={k.removeFilter(label)} onClick={onRemove} size="icon-xs" variant="ghost">
-          <Codicon name="close" size="0.7rem" />
-        </Button>
-      </Tip>
-    </span>
-  )
-}
-
 // ── selection bar ────────────────────────────────────────────────────────────
 
 /**
@@ -1167,31 +1122,6 @@ export function KanbanBoardPage() {
   const [assignee, setAssignee] = useState('')
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
 
-  // A board switch is a new view: filters, selection, the open card and the
-  // new-task dialog belong to the board they were set on. Keyed on
-  // (connection, board) so the header switcher and pinned tabs reset alike.
-  // Reset DURING render (the documented prop-change adjustment), not in an
-  // effect: children must never commit a query for the old board — the drawer
-  // would otherwise fetch the old id on the new board. The initial key matches,
-  // so mounting does not clear a `⌘⌥N` request parked by another page.
-  const boardViewKey = `${scope}\u0000${slug}`
-  const [viewKey, setViewKey] = useState(boardViewKey)
-
-  const resetFilters = () => {
-    setSearch('')
-    setTenant('')
-    setAssignee('')
-    setArchived(false)
-  }
-
-  if (viewKey !== boardViewKey) {
-    setViewKey(boardViewKey)
-    resetFilters()
-    setSelected(new Set())
-    setOpenId(null)
-    setAddStatus(null)
-  }
-
   // A new-task request raised from outside the page (⌘⌥N, the palette row).
   // The command navigates here and parks the lane; the page picks it up on
   // arrival — whether it was already mounted or is mounting for the first
@@ -1275,11 +1205,6 @@ export function KanbanBoardPage() {
   }, [board, search, tenant, assignee])
 
   const total = filtered?.columns.reduce((sum, col) => sum + col.tasks.length, 0) ?? 0
-  // Raw board count: the header says "visible / total" while a client-side
-  // filter hides cards. `archived` swaps the source, so it is not in here.
-  const boardTotal = board?.columns.reduce((sum, col) => sum + col.tasks.length, 0) ?? 0
-  const clientFiltered = Boolean(search.trim() || tenant || assignee)
-  const filtersActive = clientFiltered || archived
 
   const moveMut = useMutation({
     mutationFn: ({ id, status }: { id: string; status: string }) => patchTask(id, { status }),
@@ -1421,7 +1346,7 @@ export function KanbanBoardPage() {
       <header className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2">
         <h1 className="text-sm font-semibold text-foreground">{k.title}</h1>
         <span className="rounded-full bg-(--ui-bg-quaternary) px-1.5 py-px text-[0.625rem] tabular-nums text-(--ui-text-tertiary)">
-          {total < boardTotal ? `${total} / ${boardTotal}` : total}
+          {total}
         </span>
         {/* The full page projects this into its page header; a split tile has
             none, so the switcher stays here in the row. */}
@@ -1459,18 +1384,6 @@ export function KanbanBoardPage() {
         </div>
       </header>
 
-      {filtersActive && (
-        <div aria-label={k.filters} className="flex shrink-0 flex-wrap items-center gap-1 px-4 pb-1" role="group">
-          <FilterChip icon="account" label={assignee} onRemove={() => setAssignee('')} />
-          <FilterChip icon="organization" label={tenant} onRemove={() => setTenant('')} />
-          <FilterChip icon="search" label={search.trim()} onRemove={() => setSearch('')} />
-          {archived && <FilterChip icon="archive" label={columnLabel(k, 'archived')} onRemove={() => setArchived(false)} />}
-          <Button onClick={resetFilters} size="inline" variant="text">
-            {k.clearFilters}
-          </Button>
-        </div>
-      )}
-
       {settingsOpen && <OrchestrationPanel />}
 
       {board && <Intro />}
@@ -1487,18 +1400,11 @@ export function KanbanBoardPage() {
         <div className="grid flex-1 place-items-center px-4 text-center">
           <div className="flex flex-col items-center gap-2">
             <Codicon className="text-(--ui-text-quaternary)" name="project" size="1.25rem" />
-            <p className="text-xs text-(--ui-text-tertiary)">{clientFiltered ? k.noMatch : k.noTasks}</p>
-            {clientFiltered ? (
-              <Button className="mt-0.5" onClick={resetFilters} size="sm" variant="outline">
-                <Codicon name="clear-all" size="0.75rem" />
-                {k.clearFilters}
-              </Button>
-            ) : (
-              <Button className="mt-0.5" onClick={() => setAddStatus('triage')} size="sm" variant="outline">
-                <Codicon name="add" size="0.75rem" />
-                {k.newTask}
-              </Button>
-            )}
+            <p className="text-xs text-(--ui-text-tertiary)">{search || tenant || assignee ? k.noMatch : k.noTasks}</p>
+            <Button className="mt-0.5" onClick={() => setAddStatus('triage')} size="sm" variant="outline">
+              <Codicon name="add" size="0.75rem" />
+              {k.newTask}
+            </Button>
           </div>
         </div>
       ) : (

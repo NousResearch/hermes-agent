@@ -342,33 +342,6 @@ def _board(board: Optional[str], *, quiet_close: bool = False):
                 raise
 
 
-def _card_board(args: dict, tid: Optional[str] = None) -> Optional[str]:
-    """K-A10: which board a task-id call should run on.
-
-    ``board=<slug>`` (explicit intent) wins as before. Otherwise, for a
-    *fence-free* caller — an orchestrator or a chat profile, never a
-    dispatched worker or a delegated child, where the env pins ARE the
-    "workers cannot see other boards" isolation (see
-    ``kanban_db._explicit_board_intent_pinned``) — a bare ``task_id`` is
-    resolved across the active boards: exactly one board holding it is used as
-    if the caller had named it, an ambiguous id is rejected with the slug
-    list (nothing was modified), an unknown id is rejected with the searched
-    boards.
-    """
-    board = args.get("board")
-    if board:
-        return board
-    from hermes_cli import kanban_card_locate as kcl
-    if not tid:
-        tid = args.get("task_id")
-    if not tid or not kcl.board_fallback_allowed():
-        return None
-    slug, error = kcl.resolve_card_board(str(tid))
-    if error:
-        raise _Reject(error)
-    return slug
-
-
 def _existing_task(kb, conn, tid: str):
     task = kb.get_task(conn, tid)
     _check(task is not None, f"task {tid} not found")
@@ -480,18 +453,9 @@ def _fields(obj: Any, names: tuple[str, ...]) -> dict[str, Any]:
     return {n: getattr(obj, n) if obj is not None else None for n in names}
 
 
-def _task_summary_dict(kb, conn, task, *, compact: bool = False) -> dict[str, Any]:
+def _task_summary_dict(kb, conn, task) -> dict[str, Any]:
     parents = kb.parent_ids(conn, task.id)
     children = kb.child_ids(conn, task.id)
-    # K-A10 compact: the routing fields an orchestrator needs to dispatch a
-    # card — the full summary is one kanban_show away.
-    if compact:
-        return {
-            "id": task.id, "title": task.title, "status": task.status,
-            "assignee": task.assignee, "priority": task.priority,
-            "tenant": task.tenant, "parent_count": len(parents),
-            "child_count": len(children),
-        }
     return {
         **_fields(task, _TASK_SUMMARY_FIELDS), "parents": parents, "children": children,
         "parent_count": len(parents), "child_count": len(children)}
@@ -739,37 +703,22 @@ def _handle_show(args: dict, **kw) -> str:
                 "task to show by default. Call kanban_list to see task ids on "
                 "the board, then kanban_show(task_id=<id>) for full state."),
         })
-    compact = _parse_bool_arg(args, "compact")
-    board = _card_board(args, tid)
-    with _board(board) as (kb, conn):
+    with _board(args.get("board")) as (kb, conn):
         task = _existing_task(kb, conn, tid)
-        comments = kb.list_comments(conn, tid)
-        events = kb.list_events(conn, tid)
-        runs = kb.list_runs(conn, tid)
-        # K-A10 compact: an orchestrator's routing view — bounded tails instead
-        # of the full history that turns one card read into a giant context.
         return json.dumps({
             "task": _fields(task, _TASK_FIELDS),
-            # Board this call resolved on (explicit / resolved / the env chain).
-            "board": board or kb.get_current_board(),
             "parents": kb.parent_ids(conn, tid),
             # Non-terminal parents; on a running card this means the dependency
             # gate is not holding it and kanban_complete will refuse.
             "unsatisfied_parents": [
                 {"id": pid, "status": status} for pid, status in kb.unsatisfied_parents(conn, tid)],
             "children": kb.child_ids(conn, tid),
-            "comments": [_fields(c, _COMMENT_FIELDS) for c in
-                         (comments[-3:] if compact else comments)],
+            "comments": [_fields(c, _COMMENT_FIELDS) for c in kb.list_comments(conn, tid)],
             # Capped; full log via CLI.
-            "events": [_fields(e, _EVENT_FIELDS) for e in
-                       (events[-5:] if compact else events[-50:])],
-            "runs": [_fields(r, _RUN_FIELDS) for r in
-                     (runs[-3:] if compact else runs)],
-            # Compact replaces the largest field by the bounded tail above.
-            **({} if compact else {
-                # Same string build_worker_context hands the dispatcher at spawn time.
-                "worker_context": kb.build_worker_context(conn, tid)}),
-            **({"compact": True} if compact else {})})
+            "events": [_fields(e, _EVENT_FIELDS) for e in kb.list_events(conn, tid)[-50:]],
+            "runs": [_fields(r, _RUN_FIELDS) for r in kb.list_runs(conn, tid)],
+            # Same string build_worker_context hands the dispatcher at spawn time.
+            "worker_context": kb.build_worker_context(conn, tid)})
 
 
 @_kanban_handler("kanban_list")
@@ -777,7 +726,6 @@ def _handle_list(args: dict, **kw) -> str:
     """Task summaries with the same core filters as the CLI."""
     _require_orchestrator_tool("kanban_list")
     include_archived = _parse_bool_arg(args, "include_archived")
-    compact = _parse_bool_arg(args, "compact")
     limit = args.get("limit")
     try:
         limit = KANBAN_LIST_DEFAULT_LIMIT if limit is None else int(limit)
@@ -796,7 +744,7 @@ def _handle_list(args: dict, **kw) -> str:
         truncated = len(rows) > limit
         tasks = rows[:limit]
         return json.dumps({
-            "tasks": [_task_summary_dict(kb, conn, t, compact=compact) for t in tasks],
+            "tasks": [_task_summary_dict(kb, conn, t) for t in tasks],
             "count": len(tasks), "limit": limit, "truncated": truncated,
             "next_limit": (min(limit * 2, KANBAN_LIST_MAX_LIMIT)
                            if truncated and limit < KANBAN_LIST_MAX_LIMIT else None),
@@ -1044,8 +992,6 @@ def _handle_comment(args: dict, **kw) -> str:
             "kanban_list, or pass the task id you mean.")
     _reject_inherited_task_mutation(str(tid))
     body = _redact(_require_text(args, "body"))
-    # K-A10: a bare id resolves to the one board holding it (fence-free callers).
-    board = _card_board(args, str(tid))
     # Author comes from the worker's runtime identity (``_persisted_identity``), never
     # caller args: comments are injected into future workers' system prompts, so an
     # args["author"] override could forge a directive from ``hermes-system``.
@@ -1055,10 +1001,9 @@ def _handle_comment(args: dict, **kw) -> str:
     # comment from an authoritative-looking name like ``hermes-system`` and poison the future-worker context
     # with what reads as a system directive. See #19713.
     author = _persisted_identity()
-    with _board(board) as (kb, conn):
+    with _board(args.get("board")) as (kb, conn):
         cid = kb.add_comment(conn, tid, author=author, body=str(body))
-        return _ok(task_id=tid, comment_id=cid,
-                   board=board or kb.get_current_board())
+        return _ok(task_id=tid, comment_id=cid)
 
 
 def _store_attachment(board, tid, filename, data, content_type) -> str:
@@ -1359,11 +1304,9 @@ def _handle_unblock(args: dict, **kw) -> str:
     _check(tid, "task_id is required")
     tid = str(tid)
     _enforce_worker_task_ownership(tid)
-    board = _card_board(args, tid)
-    with _board(board) as (kb, conn):
+    with _board(args.get("board")) as (kb, conn):
         _check(kb.unblock_task(conn, tid), f"could not unblock {tid} (not blocked or unknown)")
-        return _ok(task_id=tid, board=board or kb.get_current_board(),
-                   **_fields(kb.get_task(conn, tid), ("status",)))
+        return _ok(task_id=tid, **_fields(kb.get_task(conn, tid), ("status",)))
 
 
 @_kanban_handler("kanban_link")

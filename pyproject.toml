@@ -750,6 +750,8 @@ include = [
   "hermes_platform.*",
   "hermes_agent",
   "hermes_agent.*",
+  "hermes_secret_port",
+  "hermes_secret_port.*",
   "pm",
   "pm.*",
   "persistence",
@@ -815,6 +817,9 @@ markers = [
 ]
 # integration tests take way too long to run in the normal CI environments
 addopts = "-m 'not integration and not live'"
+# A test stuck this long prints every thread's stack: the runner's batch/file timeout
+# SIGKILLs a hang later with no trace of where it was blocked.
+faulthandler_timeout = 240
 
 [tool.ty.environment]
 python-version = "3.13"

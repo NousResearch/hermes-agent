@@ -74,13 +74,6 @@ Rules:
     and the system will route to the default_assignee.
   - Each child task body is what a fresh worker will read with no other
     context — be specific about goal, approach, and acceptance criteria.
-  - Code-work cards must carry the code-contract block so the dispatcher's
-    preflight can verify scope before spawning: a `Preflight: code` line plus
-    `Workspace: <absolute path> (<kind>)`, `Authorized files: <paths>`,
-    `Test command: <exact command>`, and `Verification criteria: <observable
-    success>`. A code card missing its test command is refused at dispatch.
-    Read-only or docs-only work is marked `Preflight: readonly` instead, and
-    is exempt from the test command.
 
 When the task is genuinely a single unit of work (no useful decomposition),
 return:

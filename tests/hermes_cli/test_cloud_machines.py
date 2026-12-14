@@ -374,6 +374,22 @@ def test_install_login_asks_for_the_cloud_scope_except_on_a_cloud_machine(gatewa
             assert _refresh_scopes(server)[-1] is None  # refreshes exactly as before: no scope asked
 
 
+def test_team_switch_shows_the_new_teams_listing_refusal(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": []})
+    [first] = _refresh(http).json()["accounts"]
+    assert first["account"]["org"]["id"] == "o1"
+
+    switched = _jwt({"sub": "user-1", "org_id": "o2"})
+    _install_login(home, switched)
+    server.listings[switched] = (403, {"error": "insufficient_scope", "message": "cloud_agents:manage required"})
+    [card] = _refresh(http).json()["accounts"]
+    assert card["account"]["id"] == "user-1:o2"
+    assert (card["state"], card["errorCode"]) == ("error", "cloud_scope_required")
+    assert card["account"]["canConnect"] is False and card["account"]["canCreate"] is False
+    assert card["account"]["org"] is None
+
+
 def test_an_install_login_without_the_cloud_scope_shows_scope_required_until_signed_in_again(gateway, portal):
     (http, home), (server, _url) = gateway, portal
     old = _jwt({"sub": "user-1", "org_id": "o1", "email": "me@example.test"})

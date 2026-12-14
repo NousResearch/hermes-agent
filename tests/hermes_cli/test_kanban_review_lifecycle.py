@@ -36,21 +36,11 @@ from hermes_cli import kanban_ops
 
 @pytest.fixture
 def kanban_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Isolated HERMES_HOME with an empty kanban DB.
-
-    The fictional assignees used below are installed as real profiles: the
-    kernel's ``request_changes`` refuses a handoff whose implementer profile is
-    gone from disk, so the lifecycle fixtures must provide them (``config.yaml``
-    is the on-disk profile marker ``list_profiles_on_disk`` reads).
-    """
+    """Isolated HERMES_HOME with an empty kanban DB."""
     home = tmp_path / ".hermes"
     home.mkdir()
-    for name in ("worker", "builder", "dev", "reviewer", "reviewer-a"):
-        (home / "profiles" / name).mkdir(parents=True)
-        (home / "profiles" / name / "config.yaml").write_text("{}\n", encoding="utf-8")  # identity marker
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    kb._INITIALIZED_PATHS.clear()
     kb.init_db()
     return home
 
@@ -403,12 +393,8 @@ def test_review_dispatch_gate_prevents_phantom_reviewer(
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="park", assignee="worker")
         kb.claim_task(conn, tid)
-        # Explicit independent reviewer: this test proves the ``review_dispatch``
-        # gate, not K-A5 routing — an unnamed reviewer would be auto-routed from
-        # the review pool (absent from this fixture home) and refuse with the
-        # card parked review UNASSIGNED, which no dispatcher can claim.
         kb.request_review(
-            conn, tid, summary="done", reviewer="reviewer",
+            conn, tid, summary="done",
             expected_run_id=kb.get_task(conn, tid).current_run_id,
         )
         assert kb.get_task(conn, tid).status == "review"
@@ -661,7 +647,7 @@ def test_review_dispatch_preserves_task_skills_and_adds_reviewer_skill(
     )
     captured: list[list[str]] = []
 
-    def spawn(task, workspace):
+    def spawn(task, workspace, board=None):
         captured.append(list(task.skills or []))
 
     with kbc.connect() as conn:

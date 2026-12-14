@@ -404,19 +404,13 @@ def test_reopening_parent_recursively_retracts_done_and_running_descendants(clie
 
 def test_dashboard_reclaim_of_active_review_preserves_review_phase(client):
     with kbc.connect() as conn:
-        # Realistic two-role handoff: the implementer is distinct from the
-        # reviewer, and request_review names the reviewer explicitly — K-A5
-        # auto-routes unnamed handoffs from the review pool (absent from this
-        # fixture home, so unnamed ones would refuse and park unassigned),
-        # which would also make this reclaim test exercise the wrong path.
-        task_id = kb.create_task(conn, title="active review", assignee="worker")
+        task_id = kb.create_task(conn, title="active review", assignee="reviewer")
         implementation = kb.claim_task(conn, task_id)
         assert implementation is not None
         assert kb.request_review(
             conn,
             task_id,
             summary="ready",
-            reviewer="reviewer",
             expected_run_id=implementation.current_run_id,
         )
         review = kb.claim_review_task(conn, task_id)
@@ -582,6 +576,21 @@ def test_dispatch_dry_run(client):
     body = r.json()
     # DispatchResult is serialized as a dataclass dict.
     assert isinstance(body, dict)
+
+
+@pytest.mark.parametrize("caps, spawned", [
+    ("max_in_progress: 1", 0), ("max_in_progress_per_profile: 1", 0), ("max_spawn: 0", 0),
+    ("max_in_progress: 3", 2),  # control: free slots still dispatch
+])
+def test_dispatch_nudge_honours_configured_caps(client, kanban_home, caps, spawned):
+    """#143222: Desktop nudges POST /dispatch (no ?max) after every board edit; with one worker
+    already running, the nudge may only fill the slots the configured caps leave free."""
+    (kanban_home / "config.yaml").write_text(f"kanban:\n  {caps}\n")
+    with kbc.connect() as conn:
+        ids = [kb.create_task(conn, title=f"t{i}", assignee="default") for i in range(4)]
+        assert kb.claim_task(conn, ids[0]) is not None
+    body = client.post("/api/plugins/kanban/dispatch?dry_run=true").json()
+    assert len(body["spawned"]) == spawned
 
 # ---------------------------------------------------------------------------
 # Triage column (new v1 status)

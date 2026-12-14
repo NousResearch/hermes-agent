@@ -56,13 +56,6 @@ Rules:
   - If the original idea is already detailed, preserve its substance and
     just reformat into the sections above.
   - Never add invented requirements the user didn't hint at.
-  - For work that changes code, add a final code-contract block so the
-    dispatcher's preflight can verify scope: a `Preflight: code` line plus
-    `Workspace: <absolute path> (<kind>)`, `Authorized files:`, `Test
-    command: <exact command>` and `Verification criteria:`. A code card
-    missing its test command is refused at dispatch. Mark read-only or
-    docs-only work `Preflight: readonly` instead (exempt from the test
-    command).
   - No preamble, no closing remarks, no code fences around the JSON.
   - Output only the JSON object and nothing else.
 """

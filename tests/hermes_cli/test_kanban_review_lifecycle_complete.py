@@ -23,18 +23,7 @@ from hermes_cli import kanban_diagnostics as kd
 
 
 @pytest.fixture
-def conn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    # Isolated home with the fictional assignees installed as real profiles:
-    # the kernel's ``request_changes`` now refuses a handoff whose implementer
-    # profile is gone from disk, so the lifecycle fixtures must provide them
-    # (``config.yaml`` is the on-disk profile marker ``list_profiles_on_disk``
-    # reads).
-    home = tmp_path / ".hermes"
-    for name in ("builder", "reviewer", "planner", "dev", "ops", "release"):
-        (home / "profiles" / name).mkdir(parents=True)
-        (home / "profiles" / name / "config.yaml").write_text("{}\n", encoding="utf-8")  # identity marker
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+def conn(tmp_path: Path):
     db = kbc.connect(tmp_path / "kanban.db")
     try:
         yield db
@@ -321,77 +310,6 @@ def test_request_changes_fails_closed_on_malformed_review_provenance(
     assert task.status == "running"
     assert task.assignee == "reviewer"
     assert task.current_run_id == review.current_run_id
-
-
-def test_request_changes_refuses_when_implementer_profile_is_gone(
-    conn, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Stale-profile handoff: the ``review_requested`` payload implementer no
-    longer exists on this machine (renamed/deleted between the handoff and the
-    verdict). Requeuing would park the card in ``ready`` on an assignee the
-    dispatcher can never spawn — silent stasis — so the handoff is refused and
-    the review run stays owned by the reviewer, which can still act on it."""
-    task_id, review = _claimed_review(conn, "Implementer profile deleted")
-    monkeypatch.setattr(kb, "list_profiles_on_disk", lambda: ["reviewer"])
-
-    ok, detail = kb.request_changes(
-        conn,
-        task_id,
-        reason="Correct the implementation.",
-        expected_run_id=review.current_run_id,
-    )
-    assert ok is False
-    assert "builder" in (detail or "")
-    assert "not installed" in (detail or "")
-    # Nothing moved: no requeue, no closed run, no event — the reviewer still
-    # owns the active run and can complete/block/reassign instead.
-    task = kb.get_task(conn, task_id)
-    assert task is not None
-    assert task.status == "running"
-    assert task.assignee == "reviewer"
-    assert task.current_run_id == review.current_run_id
-    assert not [e for e in kb.list_events(conn, task_id) if e.kind == "changes_requested"]
-    run = kb.latest_run(conn, task_id)
-    assert run is not None and run.outcome is None
-
-
-def test_request_changes_routes_when_implementer_profile_is_installed(
-    conn, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Control for the stale-profile gate: an installed implementer routes back
-    exactly as before (the pre-existing lifecycle tests cover the default
-    fixture state; this pins the boundary when the profile set is explicit)."""
-    task_id, review = _claimed_review(conn, "Implementer still installed")
-    monkeypatch.setattr(kb, "list_profiles_on_disk", lambda: ["builder", "reviewer"])
-
-    assert kb.request_changes(
-        conn,
-        task_id,
-        reason="Add the missing regression.",
-        expected_run_id=review.current_run_id,
-    ) == (True, "builder")
-    rework = kb.get_task(conn, task_id)
-    assert rework is not None
-    assert rework.status == "ready"
-    assert rework.assignee == "builder"
-
-
-def test_request_changes_fails_open_when_profiles_cannot_be_enumerated(
-    conn, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An unreadable/empty home must not brick every review handoff: without an
-    enumerable profile set the kernel cannot prove the implementer is gone, so
-    it routes as before (the dispatcher's own claim gate remains the
-    enforcement for cards that never dispatch)."""
-    task_id, review = _claimed_review(conn, "Home unreadable")
-    monkeypatch.setattr(kb, "list_profiles_on_disk", list)
-
-    assert kb.request_changes(
-        conn,
-        task_id,
-        reason="Fix the fallback branch.",
-        expected_run_id=review.current_run_id,
-    ) == (True, "builder")
 
 
 def test_reclaim_fails_safe_on_non_object_claim_provenance(conn) -> None:
@@ -708,12 +626,7 @@ def test_goal_run_status_is_bound_to_original_run(conn) -> None:
 
 def test_parked_review_approval_without_evidence_still_creates_audit_run(conn) -> None:
     task_id = kb.create_task(conn, title="Manual approval", assignee="reviewer")
-    # Explicit reviewer (the create-assignee-reviewer shape): without it K-A5
-    # auto-routes from the review pool, which is absent from this fixture home,
-    # and parks the card review UNASSIGNED — an audit run with no profile.
-    assert kb.request_review(
-        conn, task_id, summary="implementation handoff", reviewer="reviewer",
-    )
+    assert kb.request_review(conn, task_id, summary="implementation handoff")
     assert kb.complete_task(conn, task_id)
     completed_event = _event(kb.list_events(conn, task_id), "completed")
     assert completed_event.run_id is not None

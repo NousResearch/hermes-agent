@@ -3,15 +3,6 @@
 ``GatewayKanbanWatchersMixin._kanban_notifier_watcher`` owns the loop and
 the GC cadence; the per-tick claim (``_notifier_collect``) and the
 per-subscription delivery (``_KanbanNotification``) live here.
-
-Anti-burst digest: a claim whose events are ALL diagnostic failures
-(``diagnostic_event`` — crashed / timed_out / gave_up, blocks and status
-flips that need no owner input) holds for ``kanban.notify_digest_seconds``
-and delivers as ONE summary with per-kind counts, the latest issue, the
-last event id and the card id. Review verdicts and needs_input gates
-bypass the window; the durable claim cursor stays the record of what is
-pending, so a restart only re-opens the window — nothing is lost or sent
-twice.
 """
 
 from __future__ import annotations
@@ -19,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
-import time
 from functools import partial
 from pathlib import Path
 import weakref
@@ -67,40 +57,6 @@ def diagnostic_event(ev) -> bool:
     if ev.kind in {"blocked", "block_loop_detected"}:
         return (ev.payload or {}).get("kind") != "needs_input"
     return ev.kind == "status" and (ev.payload or {}).get("status") in {"blocked", "triage"}
-
-
-# --- Anti-burst digest -------------------------------------------------------
-# ``diagnostic_event`` is the digest classifier: infrastructure attention
-# (crash / timeout / retry family, blocks and status flips that are NOT a
-# needs_input request) waits out one short window and arrives as a single
-# summary; owner decisions and review verdicts (completed / review_requested /
-# changes_requested / blocked kind=needs_input) stay immediate.
-DEFAULT_DIGEST_WINDOW_SECONDS = 900  # 15 minutes
-MAX_DIGEST_WINDOW_SECONDS = 1800  # 30-minute ceiling keeps the window short
-
-
-def _resolve_digest_window(kanban_cfg: Any) -> float:
-    """``kanban.notify_digest_seconds``: the digest window in seconds.
-
-    0 disables the digest (legacy per-event pings); positive values are
-    capped at :data:`MAX_DIGEST_WINDOW_SECONDS` so a stray value can't hold
-    a failure lane for hours. Unreadable values fall back to the default.
-    """
-    raw = (kanban_cfg or {}).get("notify_digest_seconds", DEFAULT_DIGEST_WINDOW_SECONDS)
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        value = DEFAULT_DIGEST_WINDOW_SECONDS
-    if value <= 0:
-        return 0.0
-    return min(value, float(MAX_DIGEST_WINDOW_SECONDS))
-
-
-def _digest_key(board: Any, sub: dict) -> tuple:
-    """In-memory digest-window identity: board + subscription primary key."""
-    return (board or "", sub["task_id"], sub["platform"], sub["chat_id"], sub.get("thread_id") or "")
-
-
 # Consecutive send failures (adapter raised OR reported SendResult(success=False))
 # before a sub is dropped as a dead chat. 12 ≈ 60s at the 5s cadence: a transient
 # API outage must not permanently unsubscribe a live review-gate channel.
@@ -287,20 +243,14 @@ def _adapter_for_subscription(runner: Any, platform: Any, sub: dict, owner_profi
 
 
 class _Collector:
-    """One tick's claim state: which profiles/platforms this gateway serves, the GC
-    gate, and the anti-burst digest window (with its injectable clock)."""
+    """One tick's claim state: which profiles/platforms this gateway serves and the GC gate."""
 
-    def __init__(self, runner: Any, kb: Any, *, notifier_profile: Optional[str], gc_due: bool, gc_retention_days: int,
-                 digest_window_seconds: float = 0.0, pending_digests: Optional[dict] = None,
-                 clock: Optional[Callable[[], float]] = None) -> None:
+    def __init__(self, runner: Any, kb: Any, *, notifier_profile: Optional[str], gc_due: bool, gc_retention_days: int) -> None:
         self.runner = runner
         self.kb = kb
         self.notifier_profile = notifier_profile
         self.gc_due = gc_due
         self.gc_retention_days = gc_retention_days
-        self.digest_window_seconds = float(digest_window_seconds or 0.0)
-        self.pending_digests = pending_digests if pending_digests is not None else {}
-        self.clock = clock or time.monotonic
         self.deliveries: list[dict] = []
         self.include_unowned = runner._owns_kanban_dispatcher_lock()
         self.profile_adapters = getattr(runner, "_profile_adapters", {})
@@ -385,76 +335,11 @@ class _Collector:
             thread_id=sub.get("thread_id") or "", kinds=TERMINAL_KINDS,
         )
         if not events:
-            self._digest_forget_expired(slug, sub)
-            return None
-        digest = self._digest_gate(conn, slug, sub, old_cursor, cursor, events)
-        if digest is None:
             return None
         task = self.kb.get_task(conn, sub["task_id"])
         logger.debug("kanban notifier: claimed %d event(s) for %s on board %s cursor %s→%s",
                      len(events), sub["task_id"], slug, old_cursor, cursor)
-        return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events,
-                "task": task, "board": slug, **digest}
-
-    def _digest_gate(self, conn: Any, slug: str, sub: dict, old_cursor: int, cursor: int,
-                     events: list) -> Optional[dict]:
-        """Anti-burst window for pure-diagnostic batches; ``None`` = hold this claim.
-
-        A claim whose every event is a diagnostic failure (crash / timeout /
-        retry family, no owner decision inside) waits out
-        ``notify_digest_seconds`` and is then re-claimed and delivered as ONE
-        summary. The claim is rewound first, so the durable cursor — not this
-        in-memory map — stays the record of what is pending: a gateway
-        restart just re-opens the window. Any immediate event (review
-        verdict, needs_input gate, completed) inside the window delivers the
-        whole batch at once and cancels it.
-        """
-        if self.digest_window_seconds <= 0:
-            return {}
-        key = _digest_key(slug, sub)
-        deadline = self.pending_digests.get(key)
-        now = self.clock()
-        if not all(diagnostic_event(ev) for ev in events):
-            if deadline is not None:
-                self.pending_digests.pop(key, None)
-            return {}
-        if deadline is None or now < deadline:
-            # Open the window (or keep waiting inside it): put the events back so
-            # they stay unseen and later claims re-group them.
-            if not self._rewind_claim(conn, sub, cursor, old_cursor):
-                return {}  # rewind lost the CAS / failed: deliver now, never drop the batch
-            if deadline is None:
-                self.pending_digests[key] = now + self.digest_window_seconds
-                logger.info(
-                    "kanban notifier: holding %d diagnostic event(s) for %s on board %s "
-                    "in a %ds digest window", len(events), sub["task_id"], slug,
-                    int(self.digest_window_seconds))
-            return None
-        # Window expired: deliver the digest; the entry clears after advance().
-        return {"digest": True, "digest_window_seconds": self.digest_window_seconds}
-
-    def _rewind_claim(self, conn: Any, sub: dict, cursor: int, old_cursor: int) -> bool:
-        """Undo a claim so its events stay unseen; ``False`` = deliver now instead."""
-        try:
-            rewound = _kbn().rewind_notify_cursor(
-                conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
-                thread_id=sub.get("thread_id") or "", claimed_cursor=cursor, old_cursor=old_cursor,
-            )
-        except Exception as exc:
-            logger.warning("kanban notifier: digest rewind failed for %s (%s); delivering now",
-                           sub["task_id"], exc)
-            return False
-        return bool(rewound)
-
-    def _digest_forget_expired(self, slug: str, sub: dict) -> None:
-        """Drop a digest entry whose window expired with nothing left to deliver, so the
-        in-memory map cannot grow past live windows."""
-        if self.digest_window_seconds <= 0:
-            return
-        key = _digest_key(slug, sub)
-        deadline = self.pending_digests.get(key)
-        if deadline is not None and self.clock() >= deadline:
-            self.pending_digests.pop(key, None)
+        return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task, "board": slug}
 
     def collect_board(self, slug: str) -> None:
         """Claim events on one board, appending delivery dicts to ``deliveries``."""
@@ -487,20 +372,15 @@ class _Collector:
             conn.close()
 
 
-def _notifier_collect(runner: Any, kb: Any, *, notifier_profile: Optional[str], gc_due: bool, gc_retention_days: int,
-                      digest_window_seconds: float = 0.0, pending_digests: Optional[dict] = None,
-                      clock: Optional[Callable[[], float]] = None) -> list[dict]:
+def _notifier_collect(runner: Any, kb: Any, *, notifier_profile: Optional[str], gc_due: bool, gc_retention_days: int) -> list[dict]:
     """Claim unseen terminal events for every owned subscription on every board.
 
     Each gateway polls only subscriptions owned by profiles whose adapters it
     hosts; legacy rows without a profile stamp are visible only to the process
-    holding the singleton dispatcher lock. ``digest_window_seconds`` gates the
-    anti-burst digest (0 = off); ``pending_digests`` carries the open windows
-    across ticks and ``clock`` is injectable for tests.
+    holding the singleton dispatcher lock.
     """
     return _Collector(
         runner, kb, notifier_profile=notifier_profile, gc_due=gc_due, gc_retention_days=gc_retention_days,
-        digest_window_seconds=digest_window_seconds, pending_digests=pending_digests, clock=clock,
     ).collect()
 
 
@@ -605,21 +485,6 @@ def _fmt_timed_out(ev, n) -> tuple:
     return t("gateway.kanban.ping.timed_out", head=n.head, span=span), None, None
 
 
-def _digest_last_detail(ev) -> str:
-    """Suffix describing the digest summary's latest event's issue (redaction-safe)."""
-    for key in ("reason", "error"):
-        value = _payload(ev, key)
-        if value:
-            return t("gateway.kanban.ping.reason_suffix", value=_safe_review_reason(value))
-    if ev.kind == "timed_out":
-        limit = int(_payload(ev, "limit_seconds") or 0)
-        minutes = max(1, round(limit / 60)) if limit else 0
-        span = t("gateway.kanban.ping.limit_minutes", minutes=minutes) if minutes \
-            else t("gateway.kanban.ping.limit_generic")
-        return f" ({span})"
-    return ""
-
-
 # archived / unblocked are claimed (so the cursor advances past them) but
 # intentionally silent (no formatter), and excluded from _WAKE_KINDS so they
 # never wake the creator.
@@ -648,18 +513,13 @@ class _KanbanNotification:
     Both legs of notify+wake must succeed before settling. Sent pings have a
     separate durable checkpoint so wake retries do not resend them. Admission
     is at-least-once queueing, not an execution or final-response receipt.
-    A claim marked ``digest`` sends ONE summary instead of per-event pings.
     """
 
-    def __init__(self, runner: Any, d: dict, *, platform_cls: Any, sub_fail_counts: dict,
-                 pending_digests: Optional[dict] = None) -> None:
+    def __init__(self, runner: Any, d: dict, *, platform_cls: Any, sub_fail_counts: dict) -> None:
         self.runner = runner
         self.d = d
         self.platform_cls = platform_cls
         self.sub_fail_counts = sub_fail_counts
-        self.pending_digests = pending_digests
-        self.digest = bool(d.get("digest"))
-        self.digest_window_seconds = float(d.get("digest_window_seconds") or 0.0)
         self.sub = sub = d["sub"]
         self.task = task = d["task"]
         self.board_slug = d.get("board")
@@ -868,66 +728,8 @@ class _KanbanNotification:
                 logger.debug("kanban notifier: artifact delivery for %s failed: %s", self.task_id, art_exc)
         return True
 
-    def _fmt_digest(self) -> str:
-        """One summary for a whole digest window: per-kind counts, latest issue,
-        last event id (nothing lost) and the card id in ``head``."""
-        events = self.d["events"]
-        counts: dict[str, int] = {}
-        for ev in events:
-            counts[ev.kind] = counts.get(ev.kind, 0) + 1
-        breakdown = ", ".join(f"{kind} ×{count}" if count > 1 else kind
-                              for kind, count in counts.items())
-        last = events[-1]
-        last_line = t(
-            "gateway.kanban.ping.digest_last",
-            kind=last.kind, detail=_digest_last_detail(last), event_id=max(ev.id for ev in events),
-        )
-        return t(
-            "gateway.kanban.ping.digest",
-            head=self.head, count=len(events), breakdown=breakdown,
-            window_minutes=max(1, round(self.digest_window_seconds / 60)),
-            last_line=last_line,
-        )
-
-    async def _send_digest_ping(self) -> bool:
-        """Send the window's ONE summary ping; False when a send failed."""
-        events = self.d["events"]
-        last = events[-1]
-        max_id = max(ev.id for ev in events)
-        # Non-push adapters (api_server) always report SendResult(success=False)
-        # from send(); the wake self-post IS the delivery, as for plain pings.
-        if not self.is_push_adapter and self.wake_agent:
-            logger.debug(
-                "kanban notifier: adapter %s has no push channel; skipping digest ping for %s, relying "
-                "on wake self-post instead", self.platform_str, self.task_id,
-            )
-            return True
-        if not self.send_passive:
-            # Wake-only: the wake path is the sole delivery and resolves the counter.
-            return True
-        if max_id <= self.sub.get("last_ping_event_id", 0):
-            return True
-        try:
-            if await self._send_event(last, self._fmt_digest()) is False:
-                return True
-            await _to_thread_process_service(partial(
-                self.runner._kanban_sub_op, self.board_slug, "record_notify_ping", self.sub,
-                event_id=max_id,
-            ))
-            self.clear_failures()
-        except Exception as exc:
-            await self.delivery_failed(
-                "kanban notifier: digest send failed for %s on %s (attempt %d/%d): %s",
-                (self.task_id, self.platform_str),
-                "kanban notifier: dropping subscription %s on %s after %d consecutive send failures", exc, False,
-            )
-            return False
-        return True
-
     async def _send_pings(self) -> bool:
         """Send every text ping; False when a send failed (claim already rewound/dropped)."""
-        if self.digest:
-            return await self._send_digest_ping()
         for ev in self.d["events"]:
             msg = self.format_event(ev)
             if msg is None:
@@ -1047,8 +849,6 @@ class _KanbanNotification:
 
         # Delivery complete: advance the cursor (the dedup mechanism).
         await self.advance()
-        if self.digest and self.pending_digests is not None:
-            self.pending_digests.pop(_digest_key(self.board_slug, self.sub), None)
         if not is_push:
             self.clear_failures()
         # Unsubscribe only on archive; ``done`` is reversible.

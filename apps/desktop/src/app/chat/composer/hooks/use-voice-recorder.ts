@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { hermesApiAs } from '@/api/client'
 import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
@@ -34,8 +34,8 @@ interface VoiceRecorderOptions {
  * across backends. `warmup` settles when that mic-open warm-up settled.
  */
 interface Dictation {
-  /** stop() has begun for this take. */
-  stopping?: boolean
+  opening?: Promise<void>
+  stopping?: Promise<void>
   owner: ResolvedOwner
   warmup: Promise<void>
   /** Live STT session (stt.streaming): resolves to null when the host has no live wire. */
@@ -71,6 +71,8 @@ export function useVoiceRecorder({
   // unmount clears it, so a warm-up or transcript settling afterwards cannot
   // transcribe, insert text or move focus.
   const dictationRef = useRef<Dictation | null>(null)
+  // A permission prompt owns the mic before the UI can report recording.
+  const hasDictation = useCallback(() => dictationRef.current !== null, [])
 
   const clearTimers = () => {
     if (intervalRef.current) {
@@ -108,19 +110,31 @@ export function useVoiceRecorder({
     []
   )
 
-  const stop = async (andSend = false) => {
-    clearTimers()
+  const stop = (andSend = false, quiet = false): Promise<void> => {
     const dictation = dictationRef.current
 
-    // One stop per take: a second one (the recording limit next to a manual stop, a double press
-    // in one render) gets null from the already-inactive recorder and would finish the take early.
-    if (!dictation || dictation.stopping) {
-      return
+    if (!dictation) {
+      return Promise.resolve()
     }
 
-    dictation.stopping = true
+    dictation.stopping ??= stopTake(dictation, andSend, quiet)
+
+    return dictation.stopping
+  }
+
+  // `quiet`: a take turned off for another reason (a call starting) says nothing about silence.
+  const stopTake = async (dictation: Dictation, andSend: boolean, quiet: boolean) => {
+    const live = () => dictationRef.current === dictation
+
+    if (dictation.opening) {
+      await dictation.opening.catch(() => undefined) // start reports the failure and retires the take
+      if (!live()) {
+        return
+      }
+    }
+
+    clearTimers()
     const result = await handle.stop()
-    const live = () => dictation !== null && dictationRef.current === dictation
     // An empty take never reaches the draft: `insertText('')` appends a stray newline in BOTH
     // composers. Stop-and-send is the one path that still acts on an empty transcript (it sends
     // whatever the person already typed); plain stop just closes silently.
@@ -136,8 +150,8 @@ export function useVoiceRecorder({
       }
     }
 
-    if (!dictation || !live()) {
-      return // unmounted (or never started) while the recorder stopped
+    if (!live()) {
+      return
     }
 
     if (!result || !onTranscribeAudio) {
@@ -168,7 +182,7 @@ export function useVoiceRecorder({
         return
       }
 
-      if (!transcript) {
+      if (!transcript && !quiet) {
         notify({ kind: 'warning', title: voiceCopy.noSpeechDetected, message: voiceCopy.tryRecordingAgain })
       }
 
@@ -232,7 +246,7 @@ export function useVoiceRecorder({
     try {
       const ownerCap = readOwnerCap(owner)
 
-      await handle.start({
+      dictation.opening = handle.start({
         // useMicRecorder already closed the mic: return to idle like a failed start, or an
         // uncapped take would sit in `recording` with no way to stop or restart it.
         onError: error => {
@@ -244,9 +258,13 @@ export function useVoiceRecorder({
 
           notifyError(error, voiceCopy.recordingFailed)
         },
+        // The OS ended the capture (device switch, another app took the mic): settle what was heard.
+        onCaptureEnded: () => void stop(),
         onPcm: stream.push,
         onPcmRate: stream.open
       })
+      await dictation.opening
+      dictation.opening = undefined
 
       if (dictationRef.current !== dictation) {
         return
@@ -308,7 +326,12 @@ export function useVoiceRecorder({
     const open = (sampleRate: number) => {
       opening = (async () => {
         const config = await fetchVoiceClientConfigFor(owner).catch(() => null)
-        const opened = config?.stt.streaming ? await openDictationStream(owner, sampleRate, onPartial) : null
+        // No live wire: the host's re-transcribe preview still shows the words (the clip stays the text).
+        const stt = config?.stt
+        const opened =
+          stt?.streaming || stt?.preview
+            ? await openDictationStream(owner, sampleRate, onPartial, 'dictation', !stt.streaming)
+            : null
         for (const chunk of opened ? buffered : []) {
           opened!.pushAudio(chunk)
         }
@@ -350,6 +373,7 @@ export function useVoiceRecorder({
     }
   }
 
+  // Dictation is one on/off switch: on streams the words in, off leaves the transcript in the draft.
   const dictate = () => {
     if (recording) {
       void stop()
@@ -357,6 +381,10 @@ export function useVoiceRecorder({
       void start()
     }
   }
+
+  /** Turn dictation off for a hand-off (a call starting): resolves once the mic is released and the
+   *  take's transcript is in the draft, or at once when nothing is being dictated. Never sends. */
+  const finishDictation = (): Promise<void> => stop(false, true)
 
   const stopAndSend = () => {
     if (voiceStatus === 'recording') {
@@ -371,7 +399,7 @@ export function useVoiceRecorder({
     status: voiceStatus
   }
 
-  return { cancel, dictate, stopAndSend, voiceActivityState, voiceStatus }
+  return { cancel, dictate, finishDictation, hasDictation, stopAndSend, voiceActivityState, voiceStatus }
 }
 
 /** The dictation owner's cap. Bot tiles can outlive foreground profile changes, so it comes from

@@ -682,22 +682,6 @@ _OVERRIDE_OPS = (
 )
 
 
-def _last_proof_refusal_detail(conn, task_id: str) -> Optional[str]:
-    """Latest K-A2 proof-refusal detail: why a review move was refused.
-
-    ``request_review`` returns a bare False, so the actionable reason lives in
-    the ``review_proof_refused`` event it writes; the dashboard surfaces it
-    instead of the generic "transition not valid" toast.
-    """
-    for event in reversed(kanban_db.list_events(conn, task_id)):
-        if event.kind != "review_proof_refused":
-            continue
-        payload = event.payload if isinstance(event.payload, dict) else {}
-        detail = payload.get("detail")
-        return detail if isinstance(detail, str) and detail.strip() else None
-    return None
-
-
 def _patch_status(conn, task_id: str, payload: UpdateTaskBody, review_assignee_deferred: bool) -> None:
     """PATCH status phase: 400 on a rejected verb, 409 when the transition is refused
     (naming the blocking parent(s) for ``ready``/``done``/``review`` so the UI renders an actionable toast)."""
@@ -711,10 +695,6 @@ def _patch_status(conn, task_id: str, payload: UpdateTaskBody, review_assignee_d
             ok = kanban_db.assign_task(conn, task_id, None)
     if ok:
         return
-    if s == "review":
-        proof = _last_proof_refusal_detail(conn, task_id)
-        if proof:
-            raise _conflict(f"Cannot move to 'review': {proof}")
     blockers = _parents_blocking_ready(conn, task_id) if s == "ready" else []
     if blockers:
         names = ", ".join(f"{p['title']!r} ({p['id']}, status={p['status']})" for p in blockers)
@@ -1335,10 +1315,13 @@ def get_task_log(task_id: str, tail: Optional[int] = Query(None, ge=1, le=2_000_
 
 
 @router.post("/dispatch")
-def dispatch(dry_run: bool = Query(False), max_n: int = Query(8, alias="max"), board: Optional[str] = Query(None)):
-    """Dispatch nudge so the UI doesn't wait out the 60 s dispatcher tick."""
+def dispatch(dry_run: bool = Query(False), max_n: Optional[int] = Query(None, alias="max"),
+             board: Optional[str] = Query(None)):
+    """Dispatch nudge so the UI doesn't wait out the 60 s dispatcher tick. Desktop fires it after
+    every board edit, so it honours the configured caps; ``?max=`` replaces ``kanban.max_spawn`` only."""
+    caps = kbd.resolve_dispatch_caps(max_n)
     with _board_conn(board) as (board, conn):
-        result = kbd.dispatch_once(conn, dry_run=dry_run, max_spawn=max_n, board=board)
+        result = kbd.dispatch_once(conn, dry_run=dry_run, board=board, **caps)
         try:
             return asdict(result)  # DispatchResult is a dataclass
         except TypeError:

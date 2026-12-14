@@ -31,9 +31,6 @@ from typing import Any, Iterable, Optional
 
 from hermes_cli.kanban_workflow import DEFAULT_STATUSES as VALID_STATUSES
 from hermes_cli.kanban_db_project_link import board_project_link, lookup_project, project_from_source_task
-from hermes_cli.kanban_db_trace import creator_trace
-from hermes_cli import kanban_review_routing as _review_routing
-from hermes_cli.kanban_review_proof import review_proof_check
 from tools.toolsets import get_toolset_names
 from utils import unlink_files_older_than
 
@@ -113,87 +110,6 @@ VALID_INITIAL_STATUSES = {"running", "blocked"}
 
 # Typed block reasons (routing in ``_route_block``); ``None`` = legacy un-typed.
 VALID_BLOCK_KINDS = {"dependency", "needs_input", "capability", "transient"}
-
-# O3 (kanban optimisation D4): a kind-less NEW block must never land silent —
-# an untyped block forces the orchestrator to re-read prose. The table below
-# classifies the reason deterministically (pure function: same text, same kind,
-# every call); order matters, first match wins: dependency > capability >
-# transient, with ``needs_input`` the safe default (an unspecified worker
-# block is, at worst, a question for a human).
-_BLOCK_KIND_CLASSIFIERS = (
-    ("dependency", re.compile(
-        r"(?ix)\bwait(?:ing|s)?\s+(?:for|on)\s+(?:an?\s+|the\s+)?(?:parent|task|card|upstream)\b"
-        r"|\bparents?\s+(?:(?:card|task)\s+)?(?:is|are)\s+(?:not\s+)?(?:open|incomplete|unfinished|pending|not\s+done)\b"
-        r"|\bdepends?[\s-]*on\s+\w+\b|\bdependency\b"
-        r"|\bblocked\s+by\s+(?:an?\s+)?(?:incomplete|open|unfinished)\s+(?:parent|task|card)\b")),
-    ("capability", re.compile(
-        r"(?ix)\bmissing\s+(?:the\s+|an?\s+)*(?:api[\s_-]?key|credential\w*|secret\w*|access|permission\w*|account|login|auth\w*)\b"
-        r"|\bno\s+(?:access|credential\w*|permission\w*|api[\s_-]?key|auth\w*|login|account)\b"
-        r"|\b(?:401|403|forbidden|unauthorized|quota\w*|insufficient\s+(?:credit\w*|fund\w*|balance))\b"
-        r"|\bhard\s+wall\b|\bcannot\s+(?:access|reach|proceed|continue)\b")),
-    ("transient", re.compile(
-        r"(?ix)\b429\b|\b5\d\d\b|\brate[\s-]?limit(?:ed|ing|s)?\b|\bthrottl(?:ed|ing)\b"
-        r"|\btime[d]?[\s-]?out\b|\btransient\w*\b|\btemporar\w+\b|\bflaky\b"
-        r"|\bretry(?:able|ing)?\b|\boutage\b|\bunavailable\b|\bdegraded\b|\bintermittent\w*\b")),
-)
-
-
-def classify_block_kind(reason: Optional[str]) -> str:
-    """Deterministically classify a kind-less block's reason into ``VALID_BLOCK_KINDS``.
-
-    O3: every FRESH block write must carry a ``block_kind``. Legacy
-    ``block_kind IS NULL`` rows keep reading as un-typed; this only classifies
-    new writes (and the dispatcher's system trips), never rewrites history.
-    """
-    text = (reason or "").strip()
-    if text:
-        for kind, pattern in _BLOCK_KIND_CLASSIFIERS:
-            if pattern.search(text):
-                return kind
-    return "needs_input"
-
-
-# O3 (D4): the structured Ro action a human block event carries so the
-# orchestrator (and later /ro-inbox) reads fields instead of prose. Attached
-# to ``needs_input``/``capability`` events only — ``dependency``/``transient``
-# blocks are machine-technical and stay out of the Ro queue. No secrets: every
-# text field is redacted at build time.
-RO_ACTION_KINDS = frozenset({"needs_input", "capability"})
-
-_RO_ACTION_DEFAULTS: dict = {
-    "needs_input": {
-        "ro_action": "answer_block_question",
-        "options": ["unblock_with_input", "reassign_task", "archive_task"],
-        "recommendation": "unblock_with_input",
-        "consequence_if_delayed": "The card stays blocked and its dependents wait until a human unblocks it.",
-    },
-    "capability": {
-        "ro_action": "resolve_capability_wall",
-        "options": ["grant_access_or_credentials", "reassign_to_capable_profile", "drop_or_rework_scope"],
-        "recommendation": "grant_access_or_credentials",
-        "consequence_if_delayed": "No agent can pass this wall; the card and its dependents stay parked.",
-    },
-}
-_RO_ACTION_SUMMARY_MAX_CHARS = 240
-
-
-def ro_action_payload(kind: str, reason: Optional[str] = None, *, slug: Optional[str] = None) -> dict:
-    """The five-field Ro action payload for a human block event; ``{}`` when
-    *kind* is not in :data:`RO_ACTION_KINDS`."""
-    defaults = _RO_ACTION_DEFAULTS.get(kind)
-    if defaults is None:
-        return {}
-    text = (reason or "").strip() or f"Blocked as {kind} without a reason."
-    summary = text.splitlines()[0]
-    if len(summary) > _RO_ACTION_SUMMARY_MAX_CHARS:
-        summary = summary[:_RO_ACTION_SUMMARY_MAX_CHARS - 1] + "…"
-    return {
-        "ro_action": slug or defaults["ro_action"],
-        "summary_simple": redact_review_value(summary),
-        "options": list(defaults["options"]),
-        "recommendation": defaults["recommendation"],
-        "consequence_if_delayed": defaults["consequence_if_delayed"],
-    }
 
 # Same-reason block -> unblock -> re-block cycles before routing to ``triage``.
 # Counts unblock recurrences, NOT dispatcher failures (``DEFAULT_FAILURE_LIMIT``).
@@ -724,9 +640,6 @@ class Task:
     block_recurrences: int = 0               # unblock-loop counter, see BLOCK_RECURRENCE_LIMIT
     completion_contract: Optional[str] = None
     scheduled_until: Optional[int] = None    # epoch wake deadline of a ``scheduled`` park
-    # K-A3: the explicit base commit sha recorded when the dispatcher isolated a
-    # code card into its own worktree (see kanban_card_isolation).
-    worktree_base: Optional[str] = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Task:
@@ -759,7 +672,6 @@ _TASK_OPTIONAL_COLUMNS = (
     "branch_name", "project_id", "tenant", "result", "idempotency_key", "worker_pid",
     "max_runtime_seconds", "current_run_id", "workflow_template_id",
     "current_step_key", "max_retries", "session_id", "completion_contract",
-    "worktree_base",
 )
 # Text columns where "" is stored/read as "not set".
 _TASK_EMPTY_IS_NULL_COLUMNS = (
@@ -878,10 +790,6 @@ CREATE TABLE IF NOT EXISTS tasks (
     workspace_kind       TEXT NOT NULL DEFAULT 'scratch',
     workspace_path       TEXT,
     branch_name          TEXT,
-    -- K-A3: the explicit commit sha an isolated code card's worktree branch was
-    -- cut from (the base), recorded at claim time next to the branch. NULL for
-    -- cards that never ran isolated.
-    worktree_base        TEXT,
     -- Optional link to a first-class Project (hermes_cli/projects_db). When set,
     -- the task's worktree is anchored under the project's primary repo with a
     -- deterministic branch name instead of a random wt/<task-id> fallback.
@@ -1220,7 +1128,6 @@ def create_task(
     project_source_task_id: Optional[str] = None,
     creator_task_id: Optional[str] = None,
     completion_contract: Optional[str] = None,
-    transport: Optional[str] = None,
 ) -> str:
     """Create a task (optionally under ``parents``); returns its id.
 
@@ -1237,9 +1144,6 @@ def create_task(
     ``workspace_kind=None`` (omitted) inherits a project-scoped board's project,
     resolved in the agent that owns it when the board recorded one;
     an explicit ``"scratch"`` or ``project_id=""`` is a request for no project.
-    ``transport``: the surface writing the card (``cli|api|ui|internal``) for
-    the ``created`` event's identity trace; inferred from this process when
-    omitted. See ``hermes_cli.kanban_db_trace``.
     """
     from hermes_cli.kanban_db_graph import initial_task_state, inherit_creator_origin
     from hermes_cli.kanban_pr_acceptance import validate_contract
@@ -1297,13 +1201,6 @@ def create_task(
         if board_default:
             workspace_path = str(board_default)
 
-    # Identity trace for the 'created' event (ALPHA-LOT, incident t_c3fc6fe8):
-    # who wrote this card, from which surface. Never raises, so a card with no
-    # known session still lands attributable (cli:<host>:<pid> fallback).
-    creation_trace = creator_trace(
-        transport=transport, created_by=created_by, session_id=session_id,
-    )
-
     # Retry once on the extremely unlikely id collision.
     for attempt in range(2):
         task_id = _new_task_id()
@@ -1349,7 +1246,6 @@ def create_task(
                     task_id,
                     "created",
                     {
-                        "trace": creation_trace,
                         "assignee": assignee,
                         "status": task_status,
                         "parents": list(parents),
@@ -3199,13 +3095,6 @@ def block_task(
     toward the loop breaker so a forever-flaky task escalates. True on any
     transition.
 
-    O3: a kind-less call on a FRESH block (from ``running``/``ready``) is
-    classified deterministically by :func:`classify_block_kind` from the
-    reason — a fresh block never lands untyped (the event carries
-    ``kind_classified: true``). ``needs_input``/``capability`` human events
-    additionally carry the structured Ro action payload
-    (:func:`ro_action_payload`, no secrets).
-
     An already-``blocked`` card that the failure breaker parked UNTYPED
     (``block_kind IS NULL``, no live run) is classified in place when *kind*
     is supplied: ``block_kind``/``block_recurrences`` are set and a ``blocked``
@@ -3215,22 +3104,19 @@ def block_task(
     """
     if kind is not None and kind not in VALID_BLOCK_KINDS:
         raise ValueError(f"block kind must be one of {sorted(VALID_BLOCK_KINDS)} or None")
-    kind_classified = False
     with write_txn(conn):
         cur_row = conn.execute(
             "SELECT status, block_kind, block_recurrences FROM tasks WHERE id = ?", (task_id,),
         ).fetchone()
         if cur_row is None:
             return False
-        # The breaker (``_record_task_failure``) parked cards ``blocked`` with
-        # no ``block_kind`` and no ``blocked`` event pre-O3 -- the policy is
-        # the supervisor's, not the kernel's -- but the transition guard below
-        # only matches running/ready, so that policy could never be attached
-        # later (#117363). Classify in place; never re-type or flap status.
-        # Since O3 the breaker writes its own deduced kind, so this path now
-        # only targets legacy ``block_kind IS NULL`` parks. A caller asserting
-        # run ownership (``expected_run_id``) cannot own a parked card -- its
-        # run is over -- so it is refused like any stale worker.
+        # The breaker (``_record_task_failure``) parks cards ``blocked`` with no
+        # ``block_kind`` and no ``blocked`` event -- the policy is the
+        # supervisor's, not the kernel's -- but the transition guard below only
+        # matches running/ready, so that policy could never be attached later
+        # (#117363). Classify in place; never re-type or flap status. A caller
+        # asserting run ownership (``expected_run_id``) cannot own a parked
+        # card -- its run is over -- so it is refused like any stale worker.
         if cur_row["status"] == "blocked":
             if kind is None or expected_run_id is not None or _row_get(cur_row, "block_kind") is not None:
                 return False
@@ -3242,24 +3128,16 @@ def block_task(
             ).rowcount
             if classified != 1:
                 return False
-            in_place_payload: dict = {"kind": kind, "reason": reason, "classified_in_place": True}
-            if kind in RO_ACTION_KINDS:
-                in_place_payload.update(ro_action_payload(kind, reason))
-            _append_event(conn, task_id, "blocked", in_place_payload)
+            _append_event(conn, task_id, "blocked", {
+                "kind": kind, "reason": reason, "classified_in_place": True,
+            })
             return True
         source_status = _retry_status_for_run(conn, task_id) if cur_row["status"] == "running" else "ready"
-        if kind is None:
-            # O3: a fresh block never lands untyped — classify deterministically
-            # from the reason and mark it so the event is auditable as
-            # kernel-derived (a caller-supplied kind stays authoritative).
-            kind = classify_block_kind(reason)
-            kind_classified = True
         requested_kind = kind
         rekind_reason = None
-        # ``dependency`` only waits on incomplete parents — whether the caller
-        # filed it or the classifier derived it. Filing/classifying it with
-        # none open would park in ``todo`` and ``recompute_ready`` would
-        # promote+respawn it context-free on the next tick. Re-kind to
+        # ``dependency`` only waits on incomplete parents. A worker filing that
+        # kind with none open would park in ``todo`` and ``recompute_ready``
+        # would promote+respawn it context-free on the next tick. Re-kind to
         # ``needs_input`` so it is sticky until a human unblocks.
         if kind == "dependency" and _parents_satisfied(conn, task_id):
             kind = "needs_input"
@@ -3271,10 +3149,6 @@ def block_task(
         if rekind_reason:
             payload["requested_kind"] = requested_kind
             payload["rekind_reason"] = rekind_reason
-        if kind_classified:
-            payload["kind_classified"] = True
-        if kind in RO_ACTION_KINDS:
-            payload.update(ro_action_payload(kind, reason))
         sql = f"""
                 UPDATE tasks
                    SET status        = '{new_status}',
@@ -3344,27 +3218,6 @@ def redact_review_value(value: Any) -> Any:
     return value
 
 
-def _review_implementer(
-    conn: sqlite3.Connection, trow: sqlite3.Row, reviewer: Optional[str] = None,
-) -> Optional[str]:
-    """The profile that did the work on this card, for the review handoff.
-
-    The active run's profile is the actor; on a never-claimed card the row's
-    assignee is, unless it IS the reviewer (the ``kanban create --assignee
-    <reviewer>`` shape, which must not record the reviewer as its own
-    implementer). ``reviewer`` is compared raw — the canonical form is only
-    settled below, after routing.
-    """
-    if trow["current_run_id"] is not None:
-        arow = conn.execute(
-            "SELECT profile FROM task_runs WHERE id = ?",
-            (trow["current_run_id"],),
-        ).fetchone()
-        if arow and arow["profile"]:
-            return arow["profile"]
-    return trow["assignee"] if trow["assignee"] != reviewer else None
-
-
 def request_review(
     conn: sqlite3.Connection, task_id: str, *, summary: Optional[str] = None,
     metadata: Optional[dict] = None, reviewer: Optional[str] = None,
@@ -3386,27 +3239,6 @@ def request_review(
     upload. A declared artifact that cannot be preserved raises
     :class:`ArtifactPreservationError`, rolling the whole transition back: the
     task stays ``running`` and retryable, with no attachments and no event.
-
-    K-A2 — the handoff must carry its proof. A card that declares code work
-    (``Preflight: code``) or a handoff that declares ``changed_files`` needs a
-    non-empty ``changed_files``, a non-empty ``checks_run`` (the commands and
-    their results, or a reference to the captured output) and the ``limits`` of
-    the verification; read-only / docs / tests-only cards must name their proof
-    type explicitly (``checks_run=["none: lecture seule — ..."]``). A handoff
-    without proof is REFUSED: the card stays with the implementer, one
-    ``review_proof_refused`` event records why, and nothing is invented. The
-    gate reads the card contract (K-A1) + the handoff metadata only — never the
-    workspace — and ``force=True`` (operator override of a live claim) does not
-    bypass it.
-
-    K-A5 — with no ``reviewer=`` and no re-review provenance, the reviewer is
-    routed automatically from the review-only pool (``x-studio``, then
-    ``orchestrator-2``), never the implementer; an explicit reviewer stays
-    authoritative while it is independent. With no eligible candidate the
-    handoff is REFUSED with a structured reason and one
-    ``review_routing_refused`` event — the card stays with its implementer, and
-    nothing falls back to the profile that did the work (see
-    :mod:`hermes_cli.kanban_review_routing`).
     """
 
     def _ret(ok: bool, reason: Optional[str] = None):
@@ -3419,19 +3251,6 @@ def request_review(
     # review-bound card the reviewer's completion is the cleanup trigger.
     metadata = _merge_completion_prose_artifacts(conn, task_id, metadata, summary=summary, result=None)
     now = int(time.time())
-    # K-A5: the router's signals (host-wide running counts across every board,
-    # per-profile caps, K-A4 cooldowns, crash history) are read OUTSIDE the write
-    # transaction — the cross-board enumeration must not run under this board's
-    # write lock. Only worth reading on a first review (a re-review keeps its
-    # durable reviewer provenance), and even then it is a snapshot: the
-    # dispatcher re-checks caps and holds at spawn, and every read fails open,
-    # so an unreadable signal widens the pool instead of gating it shut.
-    routing_signals: Optional[_review_routing.ReviewerSignals] = None
-    if reviewer is None and _prior_reviewer(conn, task_id) is None:
-        try:
-            routing_signals = _review_routing.reviewer_signals(conn)
-        except Exception:
-            routing_signals = _review_routing.ReviewerSignals()
     # Staged copies live outside the txn: a rollback after staging must not
     # leave orphans that make the retry stage ``name_1.ext`` beside them.
     staged_copies: list[Path] = []
@@ -3441,7 +3260,7 @@ def request_review(
                 return _ret(False, "parent dependencies are not satisfied")
             trow = conn.execute(
                 "SELECT assignee, status, claim_lock, current_run_id, worker_pid, "
-                "worker_started_at, body FROM tasks WHERE id = ?", (task_id,),
+                "worker_started_at FROM tasks WHERE id = ?", (task_id,),
             ).fetchone()
             if trow is None:
                 return _ret(False, "task not found")
@@ -3454,27 +3273,15 @@ def request_review(
                     "(worker ownership) or force=True (explicit operator "
                     "override) instead of clearing the live run's claim",
                 )
-            # K-A2: the handoff must carry the proof it claims. The gate reads
-            # the card contract (K-A1) + the handoff metadata — it never
-            # invents a result, never inspects the workspace, and is not
-            # bypassed by force (an operator override of a live claim).
-            proof = review_proof_check(trow["body"], metadata)
-            if proof is not None:
-                _append_event(
-                    conn, task_id, "review_proof_refused",
-                    {
-                        "code": proof["code"],
-                        "detail": proof["detail"],
-                        "required": proof["required"],
-                        "mode": proof["mode"],
-                    },
-                    run_id=trow["current_run_id"],
-                )
-                _log.warning(
-                    "kanban review handoff refused for %s (%s): %s",
-                    task_id, proof["code"], proof["detail"],
-                )
-                return _ret(False, proof["detail"])
+            if reviewer is None:
+                reviewer = _prior_reviewer(conn, task_id)
+                if reviewer is False:
+                    return _ret(
+                        False, "re-review has no durable reviewer provenance (the "
+                        "latest changes_requested event is missing or "
+                        "malformed); pass reviewer= explicitly",
+                    )
+            reviewer = _canonical_assignee(reviewer)
             # The actor is the run that did the work. ``assignee`` is the actor
             # only while a worker holds the card; on a never-claimed card it is
             # whoever the operator assigned -- possibly the reviewer itself,
@@ -3483,56 +3290,20 @@ def request_review(
             # implementer is worse than recording nothing: request_changes()
             # routes on this field, and it already refuses a handoff that
             # carries no implementer provenance.
-            implementer = _review_implementer(conn, trow, reviewer)
-            if reviewer is None:
-                prior = _prior_reviewer(conn, task_id)
-                if prior is False:
-                    return _ret(
-                        False, "re-review has no durable reviewer provenance (the "
-                        "latest changes_requested event is missing or "
-                        "malformed); pass reviewer= explicitly",
-                    )
-                reviewer = prior
-            # K-A5: the router decides the reviewer — the review-only pool when
-            # the handoff names none, or an independence check on the explicit
-            # one. It never answers with the implementer: with no eligible
-            # candidate the handoff is refused, the card stays with the
-            # implementer and one ``review_routing_refused`` event records the
-            # per-candidate diagnostics.
-            routing = _review_routing.route_reviewer(
-                implementer, routing_signals, explicit=reviewer)
-            if not routing.ok:
-                _append_event(
-                    conn, task_id, _review_routing.REVIEW_ROUTING_REFUSED_EVENT,
-                    routing.as_payload(), run_id=trow["current_run_id"],
-                )
-                _log.warning(
-                    "kanban review routing refused for %s (%s): %s",
-                    task_id, routing.code, routing.detail,
-                )
-                if routing.code != _review_routing.CODE_NO_ELIGIBLE:
-                    # An EXPLICIT handoff the router refuses (the implementer
-                    # itself, an external harness) stays a hard refusal: the
-                    # operator named the wrong profile and must see it.
-                    return _ret(False, routing.detail)
-                # No eligible reviewer in the pool: the handoff succeeds, but
-                # the card parks in review UNASSIGNED — an unassigned review
-                # row is never claimable by ``claim_review_task`` (the review
-                # lane only enumerates assigned rows), so in particular its
-                # own implementer cannot review it, and a human can name a
-                # reviewer without touching the card.
-                reviewer = None
-            else:
-                reviewer = _canonical_assignee(routing.reviewer)
-            # ALWAYS written: the reviewer, or NULL for a parked review. An unassigned
-            # review row is never claimable (the lane enumerates assigned rows
-            # only), which is what keeps the card from being reviewed by the
-            # profile that implemented it when no reviewer is eligible.
-            assignee_sql = ", assignee = ?"
+            implementer = None
+            if trow["current_run_id"] is not None:
+                arow = conn.execute(
+                    "SELECT profile FROM task_runs WHERE id = ?",
+                    (trow["current_run_id"],),
+                ).fetchone()
+                implementer = arow["profile"] if arow else None
+            if implementer is None and trow["assignee"] != reviewer:
+                implementer = trow["assignee"]
+            assignee_sql = ", assignee = ?" if reviewer is not None else ""
             run_guard = "" if expected_run_id is None else " AND current_run_id = ?"
             params: tuple[Any, ...] = (
-                reviewer, task_id,
-                *((int(expected_run_id),) if expected_run_id is not None else ()),
+                *(() if reviewer is None else (reviewer,)), task_id,
+                *(() if expected_run_id is None else (int(expected_run_id),)),
             )
             cur = conn.execute(
                 """
@@ -3601,12 +3372,7 @@ def request_changes(
 ) -> tuple[bool, Optional[str]]:
     """Close an active reviewer run (claimed from ``review``) and hand the task
     back to the implementer from the latest ``review_requested`` event, parent
-    gating reapplied. Returns ``(ok, implementer | reason)``.
-
-    Refuses — leaving the review run untouched — when the handoff's implementer
-    profile no longer exists on this machine: requeuing would park the card in
-    ``ready`` on an assignee the dispatcher can never spawn. Fails open only
-    when the machine's profile set cannot be enumerated at all."""
+    gating reapplied. Returns ``(ok, implementer | reason)``."""
     reason = str(redact_review_value(reason or "")).strip()
     if not reason:
         return False, "reason is required"
@@ -3634,21 +3400,6 @@ def request_changes(
         implementer = _nonblank_str(_json_dict(requested_event["payload"]).get("implementer"))
         if implementer is None:
             return False, "review handoff has no valid implementer provenance"
-        # The payload implementer is durable state that can outlive the profile
-        # it names (a rename/delete between the handoff and this verdict). A card
-        # requeued to a vanished assignee sits in ``ready`` forever — the
-        # dispatcher spawns nothing for an unknown profile — so refuse loudly and
-        # leave the review run with its reviewer, the same fail-closed class as
-        # the non-profile reviewer gate (#106163). Only an UNENUMERABLE profile
-        # set fails open: an unreadable home must not brick every handoff.
-        installed_profiles = list_profiles_on_disk()
-        if installed_profiles and implementer not in installed_profiles:
-            return False, (
-                f"implementer profile {implementer!r} is not installed on this machine — "
-                "requeuing would stall the card in `ready` on an assignee the dispatcher "
-                "cannot spawn; reassign the task to an installed profile, or close this "
-                "review (complete/block) with the findings"
-            )
         reviewer = _canonical_assignee(_nonblank_str(task_row["assignee"]))
 
         new_status = _landing_status_after_parents(conn, task_id)
@@ -4084,23 +3835,15 @@ def build_worker_context(conn: sqlite3.Connection, task_id: str) -> str:
     if not task:
         raise ValueError(f"unknown task {task_id}")
     from hermes_cli.kanban_db_context import (
-        _ctx_attachments, _ctx_code_contract, _ctx_comments, _ctx_header,
-        _ctx_isolation, _ctx_parent_results, _ctx_prior_attempts, _ctx_resume, _ctx_role_history,
+        _ctx_attachments, _ctx_comments, _ctx_header, _ctx_parent_results, _ctx_prior_attempts,
+        _ctx_role_history,
     )
     # One clock reading so every relative age in this rendering agrees.
     now = int(time.time())
     lines: list[str] = []
     _ctx_header(lines, task)
-    # K-A1: the declared code contract (only cards carrying a Preflight marker).
-    _ctx_code_contract(lines, task)
-    # K-A3: the isolated worktree, its explicit base and the install to sync after
-    # review (only cards the dispatcher isolated).
-    _ctx_isolation(lines, conn, task)
     _ctx_attachments(lines, list_attachments(conn, task_id))
     _ctx_prior_attempts(lines, conn, task_id, now)
-    # R1 Option B: the explicit resume brief — the fresh session reads why the previous
-    # attempt's transcript is not continued, from the same gate the Option A restore reads.
-    _ctx_resume(lines, conn, task, now)
     _ctx_parent_results(lines, conn, task_id, now)
     _ctx_role_history(lines, conn, task, now)
     _ctx_comments(lines, list_comments(conn, task_id), now)

@@ -115,19 +115,6 @@ hermes kanban boards rm atm10-server --delete
 3. `~/.hermes/kanban/current` —— 由 `hermes kanban boards switch` 持久化的 slug。
 4. `default`。
 
-当只给出任务 ID 而不指定看板时，`show`、`comment`、`unblock` 和
-`diagnostics` 会退回到全局查找：在各活动看板（不含已归档看板）上定位该
-ID，只有一个看板拥有它时即视为你传入了对应的 `--board`。若多个看板都
-存在该 ID，则拒绝执行并列出这些 slug——在你明确指定之前不会做任何改
-动；若没有任何看板拥有该 ID，则报告已搜索的看板列表。被调度的 worker
-和 `delegate_task` 子代理没有此回退：它们固定的看板就是隔离边界，全局
-查找绝不能跨越它。
-
-`hermes kanban show <id> --compact` 输出受限视图（状态、负责人、看板、
-父/子任务、最近的若干运行与评论），而不是完整的正文/结果/事件转储；
-工具侧的 `kanban_show(compact=True)` 与 `kanban_list(compact=True)` 提供
-同样效果。
-
 Slug 经过验证：小写字母数字 + 连字符 + 下划线，1-64 个字符，必须以字母数字开头。大写输入会自动转为小写。其他任何内容（斜杠、空格、点、`..`）在 CLI 层被拒绝，以防止路径遍历技巧命名看板。
 
 ### 通过仪表盘管理看板
@@ -549,67 +536,6 @@ WebSocket 额外增加了一步：它要求仪表盘的临时会话 token 作为
 
 GUI 是刻意精简的。插件所做的一切都可以从 CLI 访问；插件只是让人类使用起来更舒适。自动分配、预算、治理门控和组织图视图仍然是用户空间 —— 一个路由器智能体、另一个插件，或对 `approval/gate.py` 的复用 —— 正如设计规范的范围外章节所列。
 
-## 运行时合同与当前状态
-
-本节记录 Kanban 调度器的运行时合同：单写者、spawn 前的导入冒烟、有界运行与检查点、类型化阻塞与 Ro 收件箱、自动审查与 provider 可用性，以及 `hermes kanban doctor`。每条都标注在当前快照中的状态（见文末表格）。
-
-**单写者与导入冒烟。** 调度器按规范化 Git 仓库根串行化**写者**；审查与只读工作不是写者，从不受锁阻塞。同一仓库的第二张代码卡会被**延迟**而不是阻塞：保留所在队列（`ready`/`todo`），获得一条去重的 `writer_busy` 事件（含 `repo_root`、`blocking_task_id`、`blocking_run_id`），下一 tick 再尝试；不消耗重试预算，也不把卡片标为 `blocked`。锁键是 `repo:<规范化 git 根>`，同一仓库由多个看板服务时再加看板。只有声明代码工作的卡片（`Preflight: code`，或非 review 且正文要求改文件的卡片）才是写者；`Base: snapshot`/worktree 卡片只对自己声明的树是写者。
-
-**spawn 前的导入冒烟。** 调度器在 claim/spawn 之前编译卡片实际会用的 Python：只编译，不导入、无副作用、不生成 `.pyc`（只读诊断）。作用范围是卡片的 `Authorized files:` / `Snapshot files:`（`Base: snapshot` 只看 overlay，因为只有叠加的脏文件会到达它）；没有 Python 声明时回退到核心模块（`hermes_cli/kanban_db.py`、`kanban.py`、`kanban_db_dispatch.py`），最多 500 个文件。编译失败时**没有 claim、没有 worker、也不消耗重试**：卡片保持 `ready`，并得到一条去重的 `runtime_not_importable` 事件，包含文件与第一个错误（`name:line: message`）。隔离 worktree 在 spawn 之前再查一次，能抓到 gate 与 claim 之间树变化的情况；此时释放已有的 claim，走宿主的 spawn-refusal 路径并标记 `infrastructure=True`，不计失败计数、不触发 `gave_up`。
-
-**有界运行与检查点。** 默认时限：代码 45 分钟、研究 45 分钟、审查/审计 20 分钟；卡片上的显式 `max_runtime_seconds`（或创建时的 `--max-runtime`）逐字生效。真正的长运行只靠写检查点来延期——超时不能靠意图延长。检查点是评论，精确形状（任何标题层级都识别，五个字段被解析）：
-
-```
-## Checkpoint
-- changed_files: [...]
-- checks_run: [...]
-- blockers: [...]
-- next_step: ...
-- diff_state: propre|sale|worktree|snapshot
-```
-
-`diff_state` 是 `propre`（干净）、`sale`（脏）、`worktree` 或 `snapshot`。当前运行没有检查点时，超过 **50 %** 发 `checkpoint_due`（`threshold_percent: 50`），超过 **80 %** 发 `checkpoint_overdue`（`threshold_percent: 80`）；两者按运行去重，各出现一次。当前运行的检查点会抑制它们，并按检查点 id 发一条 `checkpoint_seen`（含 elapsed/limit/progress/`diff_state`/`blockers`/`next_step`），这是恢复的线索。**上一次尝试**留下的检查点不能抑制当前运行：查找范围限定在本 run 开始之后。
-
-超时且没有结构化检查点时，走通常的超时回收（SIGTERM，5 秒宽限后 SIGKILL，卡片回 `ready`）。如果 run **留下了**检查点，则不再盲目重排：按类型且保持阻塞 —— 检查点列出 blockers 时是 `needs_input`（需要人工决定），否则是 `transient`（技术性，可从检查点恢复）—— 事件 `checkpoint_timeout_blocked` 携带检查点 id、`next_step`/`diff_state`、所选 kind，以及按合同应有的 `ro_action`。这是有界修复路径：下一次尝试从检查点、真实 diff 和已声明的测试开始，而不是从零；完全没有检查点时，重启先强制磁盘清点再做第一次编辑。
-
-**类型化阻塞与 Ro 收件箱。** 每个阻塞都有 `block_kind`：`needs_input`（Ro 决定）、`capability`（操作者或安装必须提供）、`transient`（技术性、可重试）、`dependency`（等待另一张卡），或 `null`（旧的通用阻塞）。`kanban block --kind` 与 `kanban_block` 工具接受它并校验，未知值会被拒绝；调度器写出的阻塞总是带 kind。没有未完成父节点的 `dependency` 会改写成 `needs_input`，并记录 `requested_kind: dependency` / `rekind_reason: no_open_parent`，因为 `todo` 只会被重新提升并重排。
-
-`needs_input` 与 `capability` 的阻塞还可以携带扁平的 `ro_action` 负载，让交接变成一个动作而不是散文：
-
-```json
-{
-  "ro_action": "choose_reviewer_provider",
-  "summary_simple": "Review is blocked because x-studio's provider answers 404.",
-  "options": ["A", "B", "C"],
-  "recommendation": "A",
-  "consequence_if_delayed": "The card stays in review without a verdict."
-}
-```
-
-里面不放任何秘密——只有卡片 id、profile 与状态。它让主动的 Ro 呈现变得确定，而不是读散文。
-
-**自动审查与 provider 可用性。** **审查路由**：交接没写审查者时，路由器挑一个与实施者无关（绝不能是实施者本身）、已安装、所有看板上容量内、没有有效可用性 hold、也没有最近崩溃的审查者：主 `x-studio`，只读溢出 `orchestrator-2`。仍然独立的显式审查者保持优先。外部 harness（`opencode`、`workbuddy`）永远不是 Kanban 受让人，拒绝作为审查者。没有可选候选时，交接携带 `review_routing_refused` 及逐候选诊断，卡片停在 `review`——不会由做完工作的 worker 自动审查自己。
-
-**Provider 可用性。** 调度所在主机可在 `config.yaml` 的 `kanban.availability` 下声明 hold（profile、ISO-8601 `unavailable_until`、可选 `reason`、可选 `context_cap`）。未来时刻内的 profile **本 tick 不 spawn**：卡片保留队列，什么都不 claim，没有 worker，什么都不算失败；去重的 `profile_unavailable` 事件说明时刻、原因与上限，之后第一个 tick 恢复正常。解析不完整的条目带一条警告被丢弃，避免笔误让看板死锁——hold 失败开放，代价是那条警告。hold 是显式的，从来不瞎编：调度器没看到的 provider 错误不会产生 cooldown。
-
-**`hermes kanban doctor`** — 每个看板一个只读命令。合同：每个看板一段简短的人类摘要，`--json` 给脚本和 Mission Control，干净时退出 `0`、有命名发现时退出 `1`，并且**不写**任何东西——不 unblock、不 reaping、不重 spawn。检查项：核心模块的导入/编译；每 profile 容量与运行中的卡片；每仓库的活写者；过期 claim 与陈旧 heartbeat；没有 `block_kind` 的阻塞；没有 `ro_action` 的 `needs_input`/`capability` 阻塞；`ready` 中受让人未知；超过 50 % 没有检查点的运行；reviewer 等于实施者的审查。
-
-**状态：live。** `hermes kanban doctor` 是一个子命令（`hermes_cli/kanban.py` 中的 `_cmd_doctor`），它运行 `kanban_diagnostics.run_board_doctor`——对整个看板进行一次只读检查，每次检查都是一次 `SELECT` 或仅解析的 `compile()`，不写入任何内容。它打印人类报告（使用 `--json` 获取脚本和 Mission Control 数据），并在看板干净时退出 `0`，否则退出 `1` 并列出命名发现。`hermes kanban diagnostics`（别名 `diag`）背后的逐卡规则引擎提供相同的检查；`doctor` 是看板级表面，`diagnostics` 是逐卡列表。
-
-**当前快照状态（2026-12-14）。** 上述合同已按模块实现、在调度器中布线并由测试固定，在真实 tick 中可以观察到相应事件：
-
-| 合同 | 实现 | 状态 |
-|---|---|---|
-| `writer_busy` / 单写者 | `hermes_cli/kanban_db_dispatch.py` + `tests/hermes_cli/test_kanban_shared_writer_lock.py` | live — 调度器会延迟同一仓库的第二张代码卡 |
-| `runtime_not_importable` | `hermes_cli/kanban_card_runtime.py`，在调度器认领前调用 | live |
-| `checkpoint_due` / `checkpoint_seen` / `checkpoint_overdue` / `checkpoint_timeout_blocked` | `hermes_cli/kanban_checkpoint.py`，tick + 超时路径 | live |
-| `block_kind` | `kanban_db.block_task`、parser `--kind`、工具校验 | live |
-| `ro_action` | 调用点 `kanban_checkpoint.block_after_timeout_with_checkpoint`，助手 `kanban_db.ro_action_payload` | live |
-| 审查路由 | `hermes_cli/kanban_review_routing.py`，从 `request_review` 调用 | live |
-| provider hold | `hermes_cli/kanban_profile_availability.py`，调度器每 tick 读取 | live |
-| 卡片合同预检、工作树隔离、审查证明 | `kanban_card_preflight.py`、`kanban_card_isolation.py`、`kanban_review_proof.py` | live |
-| `hermes kanban doctor` | `kanban_diagnostics.run_board_doctor`，CLI `kanban.py::_cmd_doctor` | live — 只读看板级健康检查 |
-
 ## CLI 命令参考
 
 这是**你**（或脚本、cron、仪表盘）用来驱动看板的界面。在调度器内部运行的 Worker 使用 `kanban_*` [工具界面](#how-workers-interact-with-the-board)进行相同的操作 —— 这里的 CLI 和那里的工具都通过 `kanban_db` 路由，因此两个界面在构造上是一致的。
@@ -626,7 +552,7 @@ hermes kanban create "<title>" [--body ...] [--assignee <profile>]
                                 [--skill <name>]...
                                 [--json]
 hermes kanban list [--mine] [--assignee P] [--status S] [--tenant T] [--archived] [--json]
-hermes kanban show <id> [--compact] [--json]
+hermes kanban show <id> [--json]
 hermes kanban assign <id> <profile>                    # 或 'none' 取消分配
 hermes kanban link <parent_id> <child_id>
 hermes kanban unlink <parent_id> <child_id>
@@ -927,17 +853,8 @@ hermes kanban runs t_abcd
 | `stale` | `{elapsed_seconds, last_heartbeat_at, heartbeat_age_seconds, timeout_seconds, pid, terminated}` | 任务运行时间超过 `kanban.dispatch_stale_timeout_seconds`（默认 4 小时）**且**最近一小时内没有 `kanban_heartbeat`。调度器向本地 worker（如有）发送 SIGTERM，将任务重置为 `ready` 重新调度。**不**增加失败计数器（stale 是调度器端的缺席检测，不是 worker 故障）。运行长时间操作的 Worker 应至少每小时调用一次 `kanban_heartbeat` 以避免此情况。 |
 | `respawn_guarded` | `{reason}` | 调度器拒绝在本 tick 重新启动此就绪或待审查任务。原因：`infrastructure_cooldown`（主机拒绝了上次启动 —— 没有可安全重启的 systemd scope —— 且冷却期未过；从不计入卡片失败）、`rate_limit_cooldown`（上次运行遇到配额墙；同一冷却期，从不计入）、`blocker_auth`（最近一次已结束的运行（若没有，则为卡片的上次失败）记录了配额/认证/429 错误，且尚未被清除；崩溃和速率限制重新排队不计入。该状态不会自动过期：当更新的运行结束且未记录此类错误（错误为 NULL 的启动失败、超时或放弃运行仍会回退到上次失败），或该标记被完成、对已阻塞或已排期卡片执行 `unblock`、手动 reclaim 或改派给其他智能体清除时才会解除）、`recent_success`（仅就绪队列：最近一小时内有完成的运行 —— 在重新运行前等待审查）、`active_pr`（仅就绪队列：最近的评论中出现 GitHub PR URL —— 先前的 worker 已经打开了 PR）。任务保持在原队列；下一个 tick 有另一次启动机会。被拦截的 tick 不算失败：`consecutive_failures` 和 `gave_up` 熔断器只在真实的启动或运行失败时推进。 |
 | `spawn_failed` | `{error, failures}` | 一次启动尝试失败（PATH 缺失、工作区无法挂载等）。计数器递增；任务返回 `ready` 重试。 |
-| `writer_busy`† | `{repo_root, blocking_task_id, blocking_run_id}` | 调度器将同一仓库根下另一张代码卡延迟到一个活写者之后。卡片保留队列（`ready`/`todo`），没有 worker、没有失败计数、也没花掉重试预算；同一写者持有仓库时每张卡一行，阻塞运行结束且仍有其他写者时才重复。 |
-| `runtime_not_importable`† | `{file, error}` | 导入冒烟拒绝了 claim：卡片的 Python（声明的作用域，没有声明时用核心模块）无法编译。没有 claim、没有 worker、不消耗重试；卡片保持 `ready`。`error` 是第一个编译错误，格式为 `name:line: message`。 |
-| `checkpoint_due`† | `{elapsed_seconds, limit_seconds, progress_percent, threshold_percent: 50, run_id}` | 本 run 没有写检查点，已达到运行上限的 50 %；按运行去重。 |
-| `checkpoint_overdue`† | `{elapsed_seconds, limit_seconds, progress_percent, threshold_percent: 80, run_id}` | 本 run 没有写检查点，已达到运行上限的 80 %；按运行去重。 |
-| `checkpoint_seen`† | `{checkpoint_id, elapsed_seconds, limit_seconds, progress_percent, diff_state, blockers, next_step}` | 解析到了当前 run 的结构化 `## Checkpoint` 评论；每个检查点 id 一条。 |
-| `checkpoint_timeout_blocked`† | `{run_id, elapsed_seconds, limit_seconds, checkpoint_id, checkpoint_from_current_run, diff_state, changed_files, checks_run, blockers, next_step, block_kind, ro_action?}` | 留下结构化检查点的超时 run 被按类型保持阻塞，而不是盲目重排：检查点列出 blockers 时是 `needs_input`，否则是 `transient`，并携带 `next_step`/`diff_state`，按合同对动作类还带 `ro_action`。 |
-| `profile_unavailable`† | `{profile, unavailable_until, reason?, context_cap?}` | 处于显式可用性 hold 的 profile 本 tick 未被 spawn；其卡片保留队列，什么都不算失败。tick 报告的桶是 `availability_deferred`。 |
 | `protocol_violation` | `{pid, claimer, exit_code}` | Worker 在任务仍处于 `running` 状态时成功退出，通常是因为它回答了问题而没有调用 `kanban_complete` 或 `kanban_block`。调度器还会立即发出 `gave_up` 并自动阻塞，而不是重试。 |
 | `gave_up` | `{failures, effective_limit, limit_source, error}` | N 次连续不成功尝试后熔断器触发。任务以最后一个错误自动阻塞。有效限制解析为任务 `max_retries`，然后是调度器 `failure_limit` / `kanban.failure_limit`，然后是内置默认值。 |
-
-† 当前快照仅为合同：实现模块存在并由测试固定，但调度器尚未发出该事件——见上方[运行时合同与当前状态](#运行时合同与当前状态)的状态表。
 
 `hermes kanban tail <id>` 显示单个任务的这些事件。`hermes kanban watch` 在整个看板范围内流式传输它们。
 

@@ -97,8 +97,10 @@ import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
 import { VoiceDesktopRows } from './voice-desktop-rows'
+import { useVoiceKindsCopy } from './voice-kinds-copy'
 
-// One display name per engine, on every surface and in every locale (brand names stay as-is).
+// One display name per engine, on every surface and in every locale (brand names stay as-is);
+// Auto and Voice Chat are words, so the picker swaps in their translated labels.
 const VOICE_MODE_LABELS = {
   auto: 'Auto',
   chained: 'Chained',
@@ -462,6 +464,7 @@ function ConfigSettingsInner({
   const redesign = usePortalShell()
   const compactAgent = redesign && agentLayout
   const agentCopy = useAgentSettingsEditorCopy()
+  const voiceKinds = useVoiceKindsCopy()
   const agentRows = useAgentSettingsLayoutCopy().rows
   const requestScope = useSettingsRequestScope(scopeProfile)
   const editsActiveAgent = useSettingsEditsActiveAgent(scopeProfile)
@@ -933,7 +936,7 @@ function ConfigSettingsInner({
             key === 'tts.elevenlabs.voice_id'
               ? elevenLabsVoiceLabels
               : key === 'voice.voice_chat_mode'
-                ? VOICE_MODE_LABELS
+                ? { ...VOICE_MODE_LABELS, auto: voiceKinds.autoOption, chained: voiceKinds.chatOption }
                 : undefined
           }
           profile={hostScope()}

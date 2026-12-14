@@ -692,3 +692,30 @@ describe('ModelPickerDialog search ranking', () => {
     })
   })
 })
+
+describe('Enter with no query', () => {
+  // The provider order changed (Nous first, then alphabetical); Enter must still keep the
+  // current model instead of committing whichever row the new order put on top.
+  it.each([
+    ['without Nous', []],
+    ['with Nous connected', [{ slug: 'nous', name: 'Nous Portal', models: ['hermes-test'], authenticated: true }]]
+  ])('keeps the current model %s', async (_label, extra) => {
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      model: 'gemini-test',
+      provider: 'google',
+      providers: [
+        { slug: 'google', name: 'Google', models: ['gemini-test'], is_current: true, authenticated: true },
+        { slug: 'anthropic', name: 'Anthropic', models: ['claude-test'], authenticated: true },
+        ...extra
+      ]
+    })
+    const onSelect = vi.fn()
+    renderPicker({ currentModel: 'gemini-test', currentProvider: 'google', onSelect })
+
+    await screen.findByText('claude-test')
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+
+    await waitFor(() => expect(onSelect).toHaveBeenCalled())
+    expect(onSelect.mock.calls[0][0]).toMatchObject({ model: 'gemini-test', provider: 'google' })
+  })
+})

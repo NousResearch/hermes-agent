@@ -439,6 +439,27 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         from hermes_cli.plugins_injection import inject_plugin_message
         return inject_plugin_message(self, content, role, session_key=session_key, origin=origin)
 
+    def list_running_sessions(self) -> list[dict]:
+        """Sessions of THIS plugin's profile with a turn running right now, each as
+        ``{"session_key": str, "session_id": str | None, "model": str | None}`` — enough to pick
+        which turns a plugin can act on without touching any runner internals. Sessions of other
+        profiles never appear, and a turn still adopting its agent is not listed yet. ``[]`` when
+        no live gateway can answer (classic CLI / TUI-only process). Contract:
+        plugins_session_control.py, plugin docs."""
+        from hermes_cli.plugins_session_control import list_running_sessions
+        return list_running_sessions(self)
+
+    def interrupt_session(self, session_key: str) -> bool:
+        """Hard-interrupt the running turn of ``session_key`` (this plugin's own profile only,
+        gated by ``plugins.entries.<id>.allow_gateway_session_control: true``). The same Stop a
+        user sends: the turn is PAUSED, not lost — its context is kept, and the next message in
+        that chat resumes it. ``True`` means the live gateway accepted the request; ``False``
+        (logged) when no gateway is live, the plugin has not opted in, the key names no running
+        turn, or the session belongs to another profile. Contract: plugins_session_control.py,
+        plugin docs."""
+        from hermes_cli.plugins_session_control import interrupt_session
+        return interrupt_session(self, session_key)
+
     def session_cwd(self) -> str:
         """The calling session's recorded cwd, never the gateway's own (``plugin_session``)."""
         from hermes_cli.plugin_session import context_cwd
@@ -524,6 +545,18 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         except Exception:
             return False
         return (_facade()._plugin_settings_entry(cfg, self.plugin_id) or {}).get("allow_gateway_injection") is True
+
+    def _gateway_session_control_allowed(self) -> bool:
+        """Return whether this plugin may pause gateway session turns — a control operation, so it
+        carries its own opt-in rather than riding on ``allow_gateway_injection`` (read from the
+        plugin's own profile config, never the calling thread's ambient home)."""
+        try:
+            with _facade()._plugin_home_scope(self._manager.owner_home):
+                cfg = _facade().load_config_readonly() or {}
+        except Exception:
+            return False
+        return (_facade()._plugin_settings_entry(cfg, self.plugin_id) or {}).get(
+            "allow_gateway_session_control") is True
 
     @_serialized_replacement
     def register_cli_command(

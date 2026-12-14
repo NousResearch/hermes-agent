@@ -1745,6 +1745,7 @@ class GatewayStartupMixin:
         self.delivery_router.adapters = self.adapters
         self._running = True
         self._install_plugin_message_injector()
+        self._install_plugin_session_control()
         # A boot that could not start every configured platform is not a normal run: stamp ``degraded``
         # so ``gateway status`` / /api/status / the health snapshot surface it, instead of only a log
         # line next to "Gateway running with N platform(s)".

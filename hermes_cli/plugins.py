@@ -306,6 +306,11 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # Ink TUI / desktop. Must not alias ``_gateway_message_injector``: a live
         # messaging gateway and a TUI in one process would otherwise clobber each other.
         self._tui_message_injector: tuple[object, Callable] | None = None
+        # Live gateway session-control host (PluginContext.list_running_sessions /
+        # interrupt_session): same (owner, control) shape as the injector slots, a different
+        # operation surface — a runner that publishes message injection does not necessarily
+        # publish session control, and the two are stamped and cleared independently.
+        self._gateway_session_control: tuple[object, Callable] | None = None
         self._context_engine = None  # Set by a plugin via register_context_engine()
         # Manager-local registries keyed by name (see the matching ``PluginContext.register_*``):
         # plugins, hooks, middleware, CLI + slash commands, prompt sections, skills (qualified name ->
@@ -466,6 +471,25 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         """Submit a plugin-triggered turn to the live TUI/desktop host."""
         registered = self._tui_message_injector
         return registered is not None and bool(registered[1](**kwargs))
+
+    @property
+    def has_gateway_session_control(self) -> bool:
+        """Return whether a live gateway can enumerate or pause this profile's session turns."""
+        return self._gateway_session_control is not None
+
+    def set_gateway_session_control(self, owner: object, control: Callable[..., Any]) -> None:
+        """Publish a live gateway session-control host and its lifecycle owner."""
+        self._gateway_session_control = (owner, control)
+
+    def clear_gateway_session_control(self, owner: object) -> None:
+        """Clear the session-control host only when it still belongs to ``owner``."""
+        if self._gateway_session_control is not None and self._gateway_session_control[0] is owner:
+            self._gateway_session_control = None
+
+    def gateway_session_control(self, **kwargs: Any) -> Any:
+        """Run a plugin session-control operation on the live gateway (``False`` when none is live)."""
+        registered = self._gateway_session_control
+        return registered is not None and registered[1](**kwargs)
 
     def tree_changed(self) -> bool:
         """Whether the plugin tree differs from the one the last sweep ran against. Read under this
@@ -831,6 +855,10 @@ _plugin_managers_lock = threading.RLock()
 # Process-wide messaging-gateway host. A multiplexed gateway owns one scheduler while plugins are
 # isolated in per-profile managers, so every manager in this process must see the same live host.
 _published_gateway_message_injector: tuple[object, Callable] | None = None
+# Process-wide gateway session-control host (PluginContext.list_running_sessions /
+# interrupt_session). Same lifecycle and owner as the message injector above, stamped onto every
+# manager under the same lock; a runner may publish one without the other.
+_published_gateway_session_control: tuple[object, Callable] | None = None
 _published_gateway_host_lock = threading.Lock()
 
 # Process-wide Ink TUI / desktop host. Not the messaging-gateway slot. Stamped onto
@@ -897,12 +925,39 @@ def clear_published_gateway_message_host(owner: object) -> None:
             manager.clear_gateway_message_injector(owner)
 
 
+def publish_gateway_session_control_host(owner: object, control: Callable[..., Any]) -> None:
+    """Remember the process gateway session-control host and stamp managers that already exist.
+
+    Same atomicity contract as ``publish_gateway_message_host``: one lock for both gateway hosts,
+    so a concurrent manager registration cannot observe a half-published pair."""
+    global _published_gateway_session_control
+    with _published_gateway_host_lock:
+        _published_gateway_session_control = (owner, control)
+        for manager in _known_plugin_managers():
+            manager.set_gateway_session_control(owner, control)
+
+
+def clear_published_gateway_session_control_host(owner: object) -> None:
+    """Forget this owner's process session-control host without clobbering a newer runner."""
+    global _published_gateway_session_control
+    with _published_gateway_host_lock:
+        if (_published_gateway_session_control is not None
+                and _published_gateway_session_control[0] is owner):
+            _published_gateway_session_control = None
+        for manager in _known_plugin_managers():
+            manager.clear_gateway_session_control(owner)
+
+
 def _attach_published_gateway_host(manager: PluginManager) -> None:
-    """Give a newly resolved profile manager the live process gateway host, if any."""
+    """Give a newly resolved profile manager the live process gateway host(s), if any."""
     with _published_gateway_host_lock:
         host = _published_gateway_message_injector
         if host is not None and manager._gateway_message_injector is None:
             manager.set_gateway_message_injector(*host)
+        control = _published_gateway_session_control
+        # getattr: test doubles may predate the session-control slot.
+        if control is not None and getattr(manager, "_gateway_session_control", None) is None:
+            manager.set_gateway_session_control(*control)
 
 
 def publish_tui_message_host(owner: object, injector: Callable[..., bool]) -> None:

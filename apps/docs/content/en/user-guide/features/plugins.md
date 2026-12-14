@@ -1257,6 +1257,35 @@ Only grant gateway injection to plugins you trust. Hermes checks this host API p
 This plugin API does not expose a public HTTP endpoint or CLI command for external processes. The plugin must already know the target gateway `session_key`, for example from its own trusted configuration or previously retained session state.
 :::
 
+## Pausing and observing running session turns
+
+`inject_message` queues input *behind* a running turn; it can neither observe nor stop a turn that is already running. Two companion calls cover that case on the live gateway's sessions:
+
+```python
+running = ctx.list_running_sessions()
+# [{"session_key": "agent:main:telegram:dm:42", "session_id": "…", "model": "llama3-70b"}, …]
+
+stopped = ctx.interrupt_session("agent:main:telegram:dm:42")
+```
+
+- `list_running_sessions()` returns every session of the plugin's own agent with a turn running right now — enough to decide which turns a plugin can act on (for example, every session whose `model` is a local model) without touching runner internals. Sessions of another agent never appear. A turn still starting up is not listed yet. `[]` when no live gateway can answer (a classic CLI or TUI-only process).
+- `interrupt_session(session_key)` hard-interrupts that session's running turn — the same Stop a user sends from the desktop or a messaging platform. The turn is **paused, not lost**: its context is kept, and the next message in that chat resumes it. `True` means the gateway accepted the request; the interrupt itself runs asynchronously and is checked against the turn's generation, so a turn that settled in the meantime is left alone and a newer turn is never touched. `False` (with the reason in the gateway log) when the key names no running turn, the session belongs to another agent, or no live gateway is available.
+
+Both calls are scoped to the plugin's own agent's sessions, exactly like keyed injection.
+
+Pausing turns is a control operation, so it carries its own opt-in, separate from injection:
+
+```yaml
+plugins:
+  entries:
+    my-plugin:
+      allow_gateway_session_control: true
+```
+
+:::warning
+Only grant session control to plugins you trust: a plugin with this permission can pause any running turn of its own agent's sessions (for example, to free a local model from VRAM while the user plays a game). It cannot see or stop sessions of other agents, and it cannot read a turn's conversation — only that a turn is running, in which session, and with which model.
+:::
+
 ## Plugin code inside the gateway
 
 Hooks, tools and injected turns of every chat and every local session (CLI, TUI, Desktop) run in the one gateway process, not in the client you launched. Some process-level habits from the classic CLI do not carry over:

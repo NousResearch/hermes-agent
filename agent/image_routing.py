@@ -118,10 +118,13 @@ def _runtime_main(key: str) -> Any:
         return ""
 
 
-def _model_supports_vision_override(models_cfg: Any, model: str) -> Optional[bool]:
-    """Per-model ``supports_vision`` (or ``vision`` alias) from a ``models`` mapping."""
+_VISION_KEYS = ("supports_vision", "vision")
+
+
+def _model_supports_vision_override(models_cfg: Any, model: str, keys: tuple[str, str] = _VISION_KEYS) -> Optional[bool]:
+    """Per-model ``supports_vision`` (or ``vision`` alias; *keys* names another capability) from a ``models`` mapping."""
     per_model = _dict_or_empty(_dict_or_empty(models_cfg).get(model))
-    return _coerce_capability_bool(per_model.get("supports_vision", per_model.get("vision")))
+    return _coerce_capability_bool(per_model.get(keys[0], per_model.get(keys[1])))
 
 
 def _custom_provider_entries(cfg: dict[str, Any], names: Iterable[str]) -> Iterable[dict[str, Any]]:
@@ -144,8 +147,9 @@ def _supports_vision_override(
     model: str,
     *,
     requested_provider: str = "",
+    keys: tuple[str, str] = _VISION_KEYS,
 ) -> Optional[bool]:
-    """Resolve user-declared vision capability from config.yaml; None when unset.
+    """Resolve user-declared vision capability (or the one *keys* names) from config.yaml; None when unset.
 
     First hit wins: ``model.supports_vision`` → ``providers.<p>.models.<model>``
     → legacy ``custom_providers[].models.<model>``. Named custom providers are
@@ -156,7 +160,7 @@ def _supports_vision_override(
     if not isinstance(cfg, dict):
         return None
     model_cfg = _dict_or_empty(cfg.get("model"))
-    top = _coerce_capability_bool(model_cfg.get("supports_vision"))
+    top = _coerce_capability_bool(model_cfg.get(keys[0]))
     if top is not None:
         return top
 
@@ -170,7 +174,7 @@ def _supports_vision_override(
     providers_cfg = _dict_or_empty(cfg.get("providers"))
     model_maps = [_dict_or_empty(providers_cfg.get(p)).get("models") for p in candidates]
     model_maps += [entry.get("models") for entry in _custom_provider_entries(cfg, candidates)]
-    return next((v for v in (_model_supports_vision_override(m, model) for m in model_maps) if v is not None), None)
+    return next((v for v in (_model_supports_vision_override(m, model, keys) for m in model_maps) if v is not None), None)
 
 
 def _resolve_inference_value(
@@ -643,10 +647,11 @@ def build_native_content_parts(
 # the CLI's ``_preprocess_images_with_vision``, the TUI sidecar's ``_build_image_ref_message``): it opens with
 # ``[The user sent|attached an image`` and its last line names the image as ``image_url: <path>]``.
 _IMAGE_NOTE_RE = re.compile(r"\[The user (?:sent|attached) an image[\s\S]*?image_url: ([^\n]+?)(?: ~)?\](?:\n\n|$)")
-# ``build_native_content_parts``'s trailing hints, one line per image, after the caption.
-_NATIVE_HINTS_RE = re.compile(r"\n\n((?:\[Image attached(?: at)?: [^\n]+\]\n?)+)$")
+# ``build_native_content_parts``'s trailing hints, one line per image, after the caption; audio and video
+# clips (``agent.media_input``) add ``[Audio|Video attached at: <path> | <details>]`` lines to the same block.
+_NATIVE_HINTS_RE = re.compile(r"\n\n((?:\[(?:Image|Audio|Video) attached(?: at)?: [^\n]+\]\n?)+)$")
 _NATIVE_HINT_RE = re.compile(r"\[Image attached(?: at)?: ([^\n]+)\]")
-_DEFAULT_IMAGE_CAPTION = "What do you see in this image?"
+_DEFAULT_CAPTIONS = ("What do you see in this image?", "What's in this attachment?")
 
 
 def split_image_notes(text: str) -> tuple[str, list[str]]:
@@ -661,8 +666,9 @@ def split_image_notes(text: str) -> tuple[str, list[str]]:
     if not paths and (hints := _NATIVE_HINTS_RE.search(rest)):
         paths = [m[1].strip() for m in _NATIVE_HINT_RE.finditer(hints[1])]
         rest = rest[:hints.start()]
-        if rest.strip() == _DEFAULT_IMAGE_CAPTION:
+        if rest.strip() in _DEFAULT_CAPTIONS:
             rest = ""
+        return rest, paths
     return (rest, paths) if paths else (text, [])
 
 

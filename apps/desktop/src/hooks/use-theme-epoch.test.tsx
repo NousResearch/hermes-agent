@@ -1,3 +1,7 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { act, cleanup, render } from '@testing-library/react'
 import { useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -6,8 +10,9 @@ import { $accentOverride } from '@/themes/accent-override'
 import { __resetBackendSkinSync, ingestBackendSkin } from '@/themes/backend-sync'
 import { $chatFontFamily } from '@/themes/chat-font'
 import { ThemeProvider, useTheme } from '@/themes/context'
+import { BUILTIN_THEME_LIST } from '@/themes/presets'
 
-import { onThemeRepaint, useThemeEpoch } from './use-theme-epoch'
+import { GEOMETRY_VARS, onThemeRepaint, useThemeEpoch } from './use-theme-epoch'
 
 const root = window.document.documentElement
 const originalStyle = root.style.cssText
@@ -18,6 +23,35 @@ const flush = async () => {
   await act(async () => {
     await Promise.resolve()
   })
+}
+
+/** Every stylesheet token whose value reads chrome geometry, however many aliases deep. */
+function geometryAliases(): string[] {
+  const src = join(dirname(fileURLToPath(import.meta.url)), '..')
+
+  const css = (readdirSync(src, { recursive: true }) as string[])
+    .filter(file => file.endsWith('.css'))
+    .map(file => readFileSync(join(src, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''))
+    .join('\n')
+
+  const declarations = [...css.matchAll(/(--[\w-]+)\s*:\s*([^;{}]+)/g)].map(([, name, value]) => ({
+    name,
+    reads: [...value.matchAll(/var\(\s*(--[\w-]+)/g)].map(read => read[1])
+  }))
+
+  const geometry = new Set(GEOMETRY_VARS)
+
+  for (let size = 0; size !== geometry.size;) {
+    size = geometry.size
+
+    for (const { name, reads } of declarations) {
+      if (reads.some(read => geometry.has(read))) {
+        geometry.add(name)
+      }
+    }
+  }
+
+  return [...geometry].filter(name => !GEOMETRY_VARS.has(name)).sort()
 }
 
 afterEach(async () => {
@@ -88,6 +122,37 @@ describe('theme repaint subscriptions', () => {
     expect(second).toHaveBeenCalledTimes(2)
   })
 
+  it('publishes no repaint for chrome geometry written per drag/viewport frame', async () => {
+    const repaint = vi.fn()
+    disposers.push(onThemeRepaint(repaint))
+
+    const geometry = [
+      '--portal-rail-width',
+      '--portal-sidebar-width',
+      '--portal-band-start',
+      '--portal-page-scrollbar-gutter',
+      '--developer-tool-panel-width',
+      '--titlebar-band-height',
+      '--window-native-start',
+      '--window-native-top',
+      '--window-controls-right',
+      '--browser-viewport-height',
+      '--browser-viewport-top'
+    ]
+
+    for (const name of geometry) {
+      for (const value of ['240px', '241px']) {
+        root.style.setProperty(name, value)
+        await flush()
+      }
+
+      root.style.removeProperty(name)
+      await flush()
+    }
+
+    expect(repaint).toHaveBeenCalledTimes(0)
+  })
+
   it('preserves arbitrary inline styles, removals, priority changes, and root theme attributes', async () => {
     const repaint = vi.fn()
     disposers.push(onThemeRepaint(repaint))
@@ -150,6 +215,51 @@ describe('theme repaint subscriptions', () => {
     root.style.setProperty('--theme-primary', '#102030')
     await flush()
     expect(repaint).toHaveBeenCalledOnce()
+  })
+
+  it('repaints a skin that reads geometry through any built-in stylesheet alias', async () => {
+    const aliases = geometryAliases()
+    expect(aliases).toEqual(expect.arrayContaining(['--portal-rail-reserve', '--portal-panel-width']))
+
+    const style = window.document.createElement('style')
+    style.id = 'hermes-desktop-custom-css'
+    window.document.head.append(style)
+    const repaint = vi.fn()
+    disposers.push(onThemeRepaint(repaint))
+    const missed: string[] = []
+
+    for (const [i, alias] of aliases.entries()) {
+      repaint.mockClear()
+      style.textContent = `body { --dt-primary: rgb(calc(var(${alias}) / 1px) 0 0); }`
+      root.style.setProperty('--portal-rail-width', `${80 + i}px`)
+      await flush()
+
+      if (repaint.mock.calls.length !== 1) {
+        missed.push(alias)
+      }
+    }
+
+    expect(missed).toEqual([])
+  })
+
+  it('publishes no geometry repaint under any built-in skin, whose CSS reads no geometry', async () => {
+    const skins = BUILTIN_THEME_LIST.filter(theme => theme.customCSS)
+    expect(skins.map(theme => theme.name)).toContain('portal')
+
+    const style = window.document.createElement('style')
+    style.id = 'hermes-desktop-custom-css'
+    window.document.head.append(style)
+    const repaint = vi.fn()
+    disposers.push(onThemeRepaint(repaint))
+
+    for (const [i, skin] of skins.entries()) {
+      style.textContent = skin.customCSS!
+      root.style.setProperty('--portal-rail-width', `${80 + i}px`)
+      root.style.setProperty('--portal-sidebar-width', `${240 + i}px`)
+      await flush()
+    }
+
+    expect(repaint).toHaveBeenCalledTimes(0)
   })
 
   it('reads the provider paint after mount, skin/mode/font/accent changes, and same-palette customCSS edits', async () => {

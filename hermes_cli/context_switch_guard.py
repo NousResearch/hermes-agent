@@ -168,6 +168,13 @@ def enrich_model_switch_warnings_for_gateway(
             if entry and entry[0] is not None:
                 agent = entry[0]
     if agent is None:
+        # A pick queued mid-reply already evicted the cached agent; the one still running holds the
+        # session's latest measurement until its turn ends.
+        peek = getattr(runner, "_peek_session_state", None)
+        state = peek(session_key) if callable(peek) else None
+        running = getattr(getattr(state, "turn", None), "agent", None)
+        agent = running if getattr(running, "context_compressor", None) is not None else None
+    if agent is None:
         return
 
     configured: dict = dict.fromkeys(

@@ -189,7 +189,10 @@ def send_batch(leg, rec) -> None:
         .find(b => b.innerText.trim() === 'Send comments to Hermes').click()""")
     leg.wait_for("""[...document.querySelectorAll('[data-role="user"]')].some(e => e.innerText.includes('review comments'))""",
                  30, "batch in the chat")
-    leg.wait_for(f"document.querySelectorAll('[data-role=\"assistant\"]').length > {before}", 60, "model reply")
+    # The pending row ("Waiting for …") counts as an assistant row; wait for the answer itself.
+    leg.wait_for(f"""(() => {{ const rows = document.querySelectorAll('[data-role="assistant"]');
+        const text = rows[rows.length - 1]?.innerText.trim() ?? '';
+        return rows.length > {before} && !!text && !text.startsWith('Waiting for') }})()""", 90, "model reply")
     rec.hold(2.0)
     sent = leg.eval("""[...document.querySelectorAll('[data-role="user"]')].map(e => e.innerText)
         .filter(t => t.includes('review comments')).pop() ?? ''""")

@@ -638,11 +638,14 @@ export function useComposerVoice({
   )
 
   // The bindable `composer.dictate` action shares the mic button's callback,
-  // including its recording/transcribing state machine. Ignore disabled
-  // composers so an unavailable draft cannot acquire the microphone.
+  // including its recording/transcribing state machine. A disconnected
+  // composer can release the microphone, but must not acquire it.
   useEffect(
-    () => onComposerDictationRequest(requested => requested === target && !disabled && dictate()),
-    [dictate, disabled, target]
+    () =>
+      onComposerDictationRequest(
+        requested => requested === target && (!disabled || voiceStatus === 'recording') && dictate()
+      ),
+    [dictate, disabled, target, voiceStatus]
   )
 
   useEffect(() => {

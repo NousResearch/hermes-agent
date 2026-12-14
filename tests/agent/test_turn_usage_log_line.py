@@ -268,13 +268,20 @@ def test_a_refusal_only_chat_completions_call_still_times_its_first_output(fake_
     assert len(lines) == 1 and " http_send=" in lines[0] and " first_output=refusal" in lines[0], lines
 
 
+class _Agent:
+    """A stand-in hashed by identity and weakly referenceable, like AIAgent (ownership uses weak keys)."""
+
+    def __init__(self, **attrs):
+        self.__dict__.update(attrs)
+
+
 def test_a_stale_attempts_late_output_never_stamps_the_retry(caplog):
     """A worker left reading after its attempt was retired (stale kill, then retry) can still finish
     with a refusal or text: it must not stamp the retry's clock or log the turn line."""
     import threading
     from agent.stream_diag import (TURN_TRACE, TurnTrace, api_timed_open, api_timing_start, bind_turn_trace,
                                    note_first_output, note_refusal)
-    agent = SimpleNamespace(session_id="s")
+    agent = _Agent(session_id="s")
     token = TURN_TRACE.set(TurnTrace(session_id="s"))
     try:
         agent._api_turn_trace = bind_turn_trace(agent)
@@ -298,3 +305,12 @@ def test_a_stale_attempts_late_output_never_stamps_the_retry(caplog):
         assert not [r for r in caplog.records if r.getMessage().startswith("Turn timing:")]
     finally:
         TURN_TRACE.reset(token)
+
+
+def test_a_finished_agent_leaves_no_attempt_clock_on_its_worker_thread():
+    """Pool workers outlive the agents they stream for: an agent's attempt ownership goes with it."""
+    import gc
+    from agent import stream_diag
+    stream_diag.api_timed_open(_Agent(session_id="gone"), lambda: None)
+    gc.collect()
+    assert len(stream_diag._attempt_owner.by_agent) == 0

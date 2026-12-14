@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import logging
+import threading
 import time
 import weakref
 from collections import OrderedDict
@@ -91,10 +92,28 @@ def api_timing_start(agent: Any) -> dict:
     return timing
 
 
+# The attempt clock each thread opened, per agent: a worker keeps reading after its attempt was retired
+# (stale kill, then a retry opens a new clock), and its late output must not stamp the retry.
+_attempt_owner = threading.local()
+
+
+def _current_timing(agent: Any) -> Optional[dict]:
+    """The agent's current attempt clock, or None when the calling thread opened an attempt for this
+    agent that has since been replaced (a retired worker). Threads that opened none use the current."""
+    timing = getattr(agent, "_api_timing", None)
+    owned = getattr(_attempt_owner, "by_agent", {}).get(id(agent))
+    if owned is not None and owned is not timing:
+        return None
+    return timing if isinstance(timing, dict) else {}
+
+
 def api_timed_open(agent: Any, open_fn: Any, *args: Any, **kwargs: Any) -> Any:
-    """Send through ``open_fn`` on a fresh attempt clock. The SDK openers return once the response
-    headers arrived, so ``headers`` is stamped on THIS attempt's dict, whatever attempt is current."""
+    """Send through ``open_fn`` on a fresh attempt clock owned by the calling thread. The SDK openers
+    return once the headers arrived, so ``headers`` is stamped on THIS attempt's dict."""
     timing = api_timing_start(agent)
+    if isinstance(timing, dict):
+        by_agent = _attempt_owner.__dict__.setdefault("by_agent", {})
+        by_agent[id(agent)] = timing
     opened = open_fn(*args, **kwargs)
     api_timing_mark(timing, "headers")
     return opened
@@ -104,7 +123,7 @@ def api_timed_open(agent: Any, open_fn: Any, *args: Any, **kwargs: Any) -> Any:
 def api_timing_mark(owner: Any, hop: str) -> None:
     """Stamp ``headers`` / ``first_chunk`` once per attempt (first stamp wins). ``owner`` is the
     attempt's own dict, or the agent (its current attempt)."""
-    timing = owner if isinstance(owner, dict) else getattr(owner, "_api_timing", None)
+    timing = owner if isinstance(owner, dict) else _current_timing(owner)
     if isinstance(timing, dict) and hop not in timing:
         timing[hop] = time.monotonic()
 
@@ -251,15 +270,17 @@ def note_first_output(agent: Any, kind: str) -> None:
     it, ``reasoning`` on a surface showing it, a ``tool`` call starting, Codex ``commentary``. Called
     from the agent's shared delivery seams (every wire), not the spinner callback: stamp the API clock
     and, once per turn, log the hop trace with this attempt's send/headers/first-chunk folded in.
-    A wire with no API clock still gets its ``first_delta`` stamped on the trace."""
-    timing = getattr(agent, "_api_timing", None)
-    if isinstance(timing, dict) and "first_delta" not in timing:
+    A wire with no API clock still gets its ``first_delta`` stamped on the trace. A retired attempt's
+    late output (its worker still reading after a retry opened a new clock) stamps nothing."""
+    timing = _current_timing(agent)
+    if timing is None:
+        return
+    if timing and "first_delta" not in timing:
         timing["first_delta"], timing["first_kind"] = time.monotonic(), kind
     trace = getattr(agent, "_api_turn_trace", None)
     if trace is None or trace.logged:
         return
     trace.logged = True
-    timing = timing if isinstance(timing, dict) else {}
     for hop, key in (("http_send", "send"), ("headers", "headers"), ("first_chunk", "first_chunk"),
                      ("first_delta", "first_delta")):
         if key in timing:

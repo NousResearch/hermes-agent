@@ -333,7 +333,7 @@ export function ConnectionSheet({
             connected={connected}
             menu={menu}
             onClose={onClose}
-            signedInOnly={hostedConnected && toolsUnconfirmed(accounts, tools)}
+            signedInOnly={toolsUnconfirmed(hostedConnected, accounts, tools)}
           />
 
           <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6" data-sheet-scroll="">
@@ -356,7 +356,7 @@ export function ConnectionSheet({
                 hostedConnected={hostedConnected}
                 onDraft={draft => {
                   onClose()
-                  startDraftChat(
+                  void startDraftChat(
                     profile,
                     copy.access.check.draftPrompt(card.name, draft.account, draft.field, draft.value)
                   )
@@ -365,7 +365,7 @@ export function ConnectionSheet({
                 profile={profile}
                 slug={card.slug}
                 tools={tools}
-                writeTools={writeToolCount(tools.tools, hostedWay?.disabledTools)}
+                writeTools={writeToolCount(tools.tools, card.ways.hosted)}
               />
 
               <AccountSection

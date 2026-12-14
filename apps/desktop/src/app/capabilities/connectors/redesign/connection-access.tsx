@@ -42,12 +42,15 @@ export function toolsAccess(view: ListingView): ToolsAccess {
 
 /** A signed-in hosted app whose tools are not confirmed: its header says "Signed in", not "Connected".
  *  Only an active account counts as signed in; a pending, failed or expired one never does. */
-export const toolsUnconfirmed = (accounts: readonly AccountRow[], view: ListingView) =>
-  checkAccounts(accounts).length > 0 && toolsAccess(view) !== 'found'
+export const toolsUnconfirmed = (hostedConnected: boolean, accounts: readonly AccountRow[], view: ListingView) =>
+  hostedConnected && checkAccounts(accounts).length > 0 && toolsAccess(view) !== 'found'
 
 /** Write tools of the app this agent may still use: none means a reply can only be drafted. */
-export const writeToolCount = (listing: readonly ToolInput[], disabled: readonly string[] = []) =>
-  listing.filter(tool => !tool.deprecated && tool.facet === 'write' && !disabled.includes(tool.slug)).length
+export function writeToolCount(listing: readonly ToolInput[], hosted: null | { disabledTools?: readonly string[] }) {
+  const disabled = new Set(hosted?.disabledTools ?? [])
+
+  return listing.filter(tool => !tool.deprecated && tool.facet === 'write' && !disabled.has(tool.slug)).length
+}
 
 interface AccessCardProps {
   accounts: readonly AccountRow[]

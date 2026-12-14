@@ -132,9 +132,9 @@ def _(rid, request):
     from tools.connectors.access_check import read_tool_slugs
     from tui_gateway.contracts.connectors import ConnectorChecksResult
 
-    result = ConnectorChecksResult(read_tools=sorted(read_tool_slugs(request.slug)),
+    checks = ConnectorChecksResult(read_tools=sorted(read_tool_slugs(request.slug)),
                                    records=list(_check_records(request.slug).values()))
-    return _ok(rid, result.model_dump(mode="json"))
+    return _ok(rid, checks.model_dump(mode="json"))  # ty: ignore[unresolved-reference] -- bind_module injects _ok
 
 
 @method("connectors.check")
@@ -152,9 +152,9 @@ def _(rid, request):
 
     outcome = run_check(request.slug, request.tool, account=request.account, arguments=request.arguments)
     record = _check_records(request.slug)[request.account or ""]
-    result = ConnectorCheckResult(status=outcome.status.value, message=outcome.message,
-                                  answered_by=outcome.answered_by, record=record)
-    return _ok(rid, result.model_dump(mode="json"))
+    check = ConnectorCheckResult(status=outcome.status.value, message=outcome.message,
+                                 answered_by=outcome.answered_by, record=record)
+    return _ok(rid, check.model_dump(mode="json"))  # ty: ignore[unresolved-reference] -- bind_module injects _ok
 
 
 def _account_row(account):

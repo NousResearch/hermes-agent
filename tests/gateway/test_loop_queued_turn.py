@@ -217,6 +217,32 @@ def test_a_slash_command_ticks_turn_never_completes_a_later_ticks_claim(home):
     assert LoopManager("sid-sh").owns_tick(token)
 
 
+def test_a_queued_tick_reaching_its_turn_while_paused_is_dropped_and_stays_due(home):
+    """A tick queued behind a reply, then ``hermes pause``: its internal turn skips the inbound estop gate,
+    so the claim guard holds it back and releases the claim without spending a run."""
+    from agent.estop import disengage, engage
+    from gateway.run_loop_acceptance import loop_tick_is_current
+    from hermes_cli.loops import LoopManager
+
+    runner = _runner()
+    _token, identity = _queued_tick(runner, "sid-p")
+    event = SimpleNamespace(message_id=identity, metadata={"gateway_session_id": "sid-p"})
+    engage("test")
+    try:
+        assert not asyncio.run(loop_tick_is_current(runner, event, "sid-p"))
+    finally:
+        disengage()
+    state = LoopManager("sid-p").state
+    assert state.status == "active" and not state.awaiting_response and state.ticks_fired == 0
+    assert LoopManager("sid-p").is_due()  # fires as soon as the pause lifts, not one interval later
+    # A human turn is not this guard's to hold: the inbound estop gate already answered it.
+    engage("test")
+    try:
+        assert asyncio.run(loop_tick_is_current(runner, SimpleNamespace(message_id="human-1", metadata={}), "sid-p"))
+    finally:
+        disengage()
+
+
 def test_worker_compression_keeps_the_tick_claim(home):
     """P1-c: the compression migration's codec round-trips the claim (and the heartbeat form's quiet flag)."""
     from hermes_cli.loops import LoopManager, dispatch_loop_command

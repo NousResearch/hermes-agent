@@ -534,13 +534,17 @@ class LoopManager:
         template = WAKEUP_PROMPT_WITH_UNTIL_TEMPLATE if s.until else WAKEUP_PROMPT_TEMPLATE
         return template.format(tick=s.ticks_fired, cadence=cadence, prompt=s.prompt, until=s.until)
 
-    def abandon_tick(self) -> None:
-        """Roll back a fired tick whose injection failed (nothing ran); a loop changed since is left alone."""
+    def abandon_tick(self, *, keep_due: bool = False) -> None:
+        """Roll back a fired tick whose injection failed (nothing ran); a loop changed since is left alone.
+        ``keep_due``: the tick never started (held back by ``hermes pause``), so it stays due instead of
+        waiting out the interval ``fire_tick`` scheduled provisionally."""
         s = self._state
         if s is None or not s.awaiting_response:
             return
         s.awaiting_response, s.queued_turn = False, ""
         s.ticks_fired = max(0, s.ticks_fired - 1)
+        if keep_due:
+            s.next_due_at = s.last_fired_at
         self._save_claimed()
 
     def _stop(self, status: str, reason: str, message: str) -> dict[str, Any]:

@@ -1303,6 +1303,24 @@
       }
     },
     {
+      "name": "groups.list_all",
+      "summary": "List rooms across this backend's profiles, each tagged with the profile that stores it.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsListAllResult"
+        }
+      }
+    },
+    {
       "name": "groups.log",
       "summary": "A monotonic room-log delta after since_seq, bounded by count and page bytes.",
       "params": [

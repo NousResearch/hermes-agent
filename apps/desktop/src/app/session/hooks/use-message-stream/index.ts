@@ -14,6 +14,7 @@ import {
   type GatewayEventPayload,
   hasUnresolvedToolCall,
   isRedeliveredToolEvent,
+  isTurnPrompt,
   mergeFinalAssistantText,
   normalizeWs,
   partsText,
@@ -63,7 +64,7 @@ import {
 import { terminalCompletionState } from './completion-terminal-state'
 import { useGatewayEventHandler } from './gateway-event'
 import { handleServerRequest as dispatchServerRequest } from './gateway-event/server-requests'
-import { bindReceiptUserRows, isTurnPrompt } from './receipt-user-rows'
+import { bindReceiptUserRows } from './receipt-user-rows'
 import { currentResponseParts, mergeCurrentResponseText } from './response-parts'
 import { admitSegmentDelta, admitSegmentSeal, type SegmentCursor, type SegmentStamp } from './segment-identity'
 import { completionErrorText, delegateTaskPayloads, streamFlushFloor } from './utils'

@@ -553,6 +553,9 @@ export function toolEventOwnerMessageId(
     : toolCallOwnerMessageId(messages, payload, phase, turnAnchorId)
 }
 
+// Background cards render as system messages but start a turn just like a user prompt.
+export const isTurnPrompt = (message: ChatMessage) => message.role === 'user' || Boolean(message.asyncResultKind)
+
 const isQueuedPromptRow = (message: ChatMessage) => message.role === 'user' && message.id.startsWith('user-queued-')
 
 /**
@@ -628,7 +631,7 @@ export function isRedeliveredToolEvent(
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
     const message = messages[messageIndex]
 
-    if (message.id === ownerId || (message.role === 'user' && !(queuedIsNextTurn && isQueuedPromptRow(message)))) {
+    if (message.id === ownerId || (isTurnPrompt(message) && !(queuedIsNextTurn && isQueuedPromptRow(message)))) {
       return false
     }
 

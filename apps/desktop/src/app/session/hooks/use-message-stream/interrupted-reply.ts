@@ -5,12 +5,13 @@ import {
   assistantTextPart,
   type ChatMessage,
   chatMessageText,
+  isTurnPrompt,
   mergeFinalAssistantText,
   renderMediaTags
 } from '@/lib/chat-messages'
 import { generatedImageEchoSources, stripGeneratedImageEchoes } from '@/lib/generated-images'
 
-import { bindReceiptUserRows, isRowId, isTurnPrompt } from './receipt-user-rows'
+import { bindReceiptUserRows, isRowId } from './receipt-user-rows'
 
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
 

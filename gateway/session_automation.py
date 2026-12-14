@@ -14,7 +14,7 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
-from persistence.authority.admissions import GateRefusal
+from persistence.authority.admissions import AdmissionRecord, GateRefusal
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import automation_descriptor as _descriptor
 
@@ -321,26 +321,29 @@ def _queued_tick(row, process, route):
                for identity in _identities([row.request_id]))
 
 
-async def withdraw_consumed_completion(authority, row):
-    """The foreground turn can consume a process after the watcher queued its exit. A folded
-    admission is indivisible: run it if even one result is unread or no longer verifiable."""
-    descriptor = row.payload['local_automation_v1']
-    if descriptor.get('display_kind') != 'process_complete':
-        return False
+def _all_consumed(descriptor):
+    """A folded batch must run if even one result is unread or no longer verifiable."""
     from terminal_backends.process_registry import process_registry
-    raw = set(descriptor.get('identities') or ()) | {row.request_id}
+    raw = descriptor.get('identities') or [descriptor['identity']]
     identities = _identities(raw)
-    if len(identities) != len(raw):
+    for item in identities:
+        if (len(item) != 3 or item[0] != 'completion' or not isinstance(item[1], str)
+                or not process_registry.is_completion_consumed(item[1])):
+            return False
+        process = process_registry.get(item[1])
+        if (not process or not process.exited or process.session_key != descriptor['route']
+                or [process.id, process.started_at] != item[1:]):
+            return False
+    return len(identities) == len(raw)
+
+
+async def withdraw_consumed_completion(authority, row):
+    # The foreground turn can read a result after the watcher queued its exit.
+    import asyncio
+    notice = row['payload']['local_automation_v1']
+    if notice.get('display_kind') != 'process_complete' or not await asyncio.to_thread(_all_consumed, notice):
         return False
-    with process_registry._lock:
-        for identity in identities:
-            if len(identity) != 3 or identity[0] != 'completion' or not isinstance(identity[1], str):
-                return False
-            process = process_registry._finished.get(identity[1])
-            if (process is None or process.started_at != identity[2] or process.session_key != descriptor['route']
-                    or not process_registry.is_completion_consumed(process.id)):
-                return False
-    return await withdraw_queued(authority, row)
+    return await withdraw_queued(authority, AdmissionRecord(**row))
 
 
 async def withdraw_queued(authority, row):

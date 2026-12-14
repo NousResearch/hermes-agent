@@ -292,17 +292,7 @@ function parseDisplayMetadata(metadata: SessionMessage['display_metadata']): nul
 
 // A micro-compaction merge (`display_metadata.model_only`) is the model's copy of prompts whose originals
 // the history shows: the owner's resume snapshot keeps it as an undo target, and it is never painted.
-function isPainted(message: SessionMessage, previous?: SessionMessage): boolean {
-  // An empty machinery reply stores a placeholder to keep model turns alternating.
-  if (
-    (previous?.display_kind === 'process_complete' || previous?.display_kind === 'async_delegation_complete') &&
-    message.role === 'assistant' &&
-    message.content === '[SILENT]' &&
-    !(Array.isArray(message.tool_calls) && message.tool_calls.length)
-  ) {
-    return false
-  }
-
+function isPainted(message: SessionMessage): boolean {
   return parseDisplayMetadata(message.display_metadata)?.model_only !== true
 }
 
@@ -772,9 +762,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   }
 
   // Keep the original index for tool parts and legacy rows with no durable identity.
-  const painted = messages.flatMap((message, index) =>
-    isPainted(message, messages[index - 1]) ? [{ index, message }] : []
-  )
+  const painted = messages.flatMap((message, index) => (isPainted(message) ? [{ index, message }] : []))
 
   painted.forEach(({ message, index }) => {
     if (message.role === 'assistant') {

@@ -1476,11 +1476,10 @@ class SessionAuthority:
             store = authority_persistence(self)
             # Read in a worker (once per turn, on every drain): the claim below only takes the head this
             # read validated (``head=``), so input or a cancel committed meanwhile is re-read, not lost.
-            pending = await store.aio.admissions.list(session_id=ref.session_id)
-            if any(row.status == 'unknown' for row in pending):
+            pending = [admission_row(row) for row in await store.aio.admissions.list(session_id=ref.session_id)]
+            if any(row['status'] == 'unknown' for row in pending):
                 raise AuthorityRefusal('unknown_execution')
-            head_record = next((row for row in pending if row.status == 'queued'), None)
-            first = admission_row(head_record)
+            first = next((row for row in pending if row['status'] == 'queued'), None)
             from gateway.session_queue_hold import holds_head
             if holds_head(live, pending, first):
                 return 'held', first
@@ -1512,7 +1511,7 @@ class SessionAuthority:
                 if 'local_automation_v1' in first['payload']:
                     from gateway.session_automation import check_local_automation, withdraw_consumed_completion
                     check_local_automation(self, ref, first)
-                    if await withdraw_consumed_completion(self, head_record):
+                    if await withdraw_consumed_completion(self, first):
                         return False, first
                 else:
                     from gateway.session_operator import check_local_input

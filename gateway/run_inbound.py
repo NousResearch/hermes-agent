@@ -24,7 +24,6 @@ from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
-from gateway.run_busy import approval_input_words
 from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
@@ -520,23 +519,6 @@ class GatewayInboundMixin(
                 pending.clarify_id, session_key)
         return released
 
-    # Reply → choice for a pending slash-confirm prompt; the command spelling wins over the
-    # bang/slash-stripped free-text spelling.
-    _SLASH_CONFIRM_CMD_CHOICES = {
-        "approve": "once", "yes": "once", "ok": "once", "confirm": "once",
-        "always": "always", "remember": "always",
-        "cancel": "cancel", "no": "cancel", "deny": "cancel", "nevermind": "cancel",
-    }
-    # Free-text spellings: ``approval.inputs.confirm_*`` comma-lists (English ∪ active language).
-    _SLASH_CONFIRM_TEXT_INPUT_KEYS = (("confirm_once", "once"), ("confirm_always", "always"), ("confirm_cancel", "cancel"))
-
-    def _slash_confirm_text_choices(self) -> dict[str, str]:
-        choices: dict[str, str] = {}
-        for input_key, choice in self._SLASH_CONFIRM_TEXT_INPUT_KEYS:
-            for word in approval_input_words(input_key):
-                choices.setdefault(word, choice)
-        return choices
-
     async def _hm_slash_confirm_reply(self, event: MessageEvent, _quick_key: str) -> Optional[str]:
         """Resolve a reply (/approve, /always, /cancel + aliases) to a pending slash-confirm prompt;
         None when it falls through — a stale pending confirm does NOT block other commands. A pending
@@ -553,10 +535,9 @@ class GatewayInboundMixin(
         # prefix (typed `/` is blocked in Slack threads) and adapters only rewrite
         # `!<known-command>` — confirm keywords aren't commands, so the `!` survives to here.
         _norm_reply = (event.text or "").strip().lstrip("!/").lower()
-        _confirm_choice = (
-            self._SLASH_CONFIRM_CMD_CHOICES.get(event.get_command())
-            or self._slash_confirm_text_choices().get(_norm_reply)
-        )
+        # The command spelling (``/approve``) wins over the bang/slash-stripped free-text spelling.
+        _confirm_choice = (_slash_confirm_mod.typed_choice(event.get_command())
+                           or _slash_confirm_mod.typed_choice(_norm_reply))
         if _confirm_choice is not None:
             if _refusal := self._refused_slash_confirm(event, _quick_key, _pending_confirm.get("confirm_id") or ""):
                 return _refusal  # left pending for its requester

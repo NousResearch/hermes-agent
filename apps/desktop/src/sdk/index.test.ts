@@ -184,6 +184,26 @@ describe('host.state turn flags', () => {
     expect(host.state.awaitingResponse.get()).toBe(false)
   })
 
+  it('notifies busyBySession subscribers only when a busy flag flips, not per streamed delta', () => {
+    const state = { ...createClientSessionState('stored-stream'), busy: true }
+    publishSessionState('rt-stream', state)
+
+    const seen: Array<Record<string, boolean>> = []
+    const stop = host.state.busyBySession.listen(map => void seen.push(map))
+
+    // A streaming turn republishes the session state per message delta.
+    for (let i = 0; i < 25; i += 1) {
+      publishSessionState('rt-stream', { ...state, awaitingResponse: i % 2 === 0 })
+    }
+
+    expect(seen).toHaveLength(0)
+
+    publishSessionState('rt-stream', { ...state, busy: false })
+    stop()
+
+    expect(seen).toEqual([{ 'rt-stream': false }])
+  })
+
   it('does not pick up a background session', () => {
     setActiveSessionId('rt-focus')
     publishSessionState('rt-focus', createClientSessionState('stored-focus'))

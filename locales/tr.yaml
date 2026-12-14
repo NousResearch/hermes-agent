@@ -312,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp iptal edildi. MCP araçları değiştirilmedi."
     always_followup: "ℹ️ Bundan sonraki `/reload mcp` çağrıları onaysız çalışacak. `config.yaml` içinde `approvals.mcp_reload_confirm: true` ile yeniden etkinleştirebilirsiniz."
+    always_save_failed: "⚠️ Bu tercih kaydedilemedi, bu yüzden `/reload mcp` bir dahaki sefere yine soracak. Kalıcı olarak kapatmak için config.yaml içinde `approvals.mcp_reload_confirm: false` ayarlayın."
     confirm_prompt: "⚠️ **/reload mcp Onayı**\n\nMCP sunucularını yeniden yüklemek bu oturumdaki araç kümesini yeniden oluşturur ve **sağlayıcı prompt önbelleğini geçersiz kılar** — bir sonraki mesaj tüm giriş token'larını yeniden gönderir. Uzun bağlam veya yüksek akıl yürütmeli modellerde bu maliyetli olabilir.\n\nSeçim yapın:\n• **Bir Kez Onayla** — şimdi yeniden yükle\n• **Her Zaman Onayla** — şimdi yeniden yükle ve bu onayı kalıcı olarak sustur\n• **İptal** — MCP araçlarını değiştirme\n\n_Metin alternatifi: `/approve`, `/always` veya `/cancel` ile yanıtlayın._"
     header: "🔄 **MCP Sunucuları Yeniden Yüklendi**\n"
     reconnected: "♻️ Yeniden bağlanan: {names}"
@@ -320,6 +321,7 @@ gateway:
     none_connected: "Bağlı MCP sunucusu yok."
     tools_available: "\n🔧 {servers} sunucudan {tools} araç kullanılabilir"
     failed: "❌ MCP yeniden yükleme başarısız: {error}"
+    not_connected: "⚠️ Bağlanamadı: {names}"
   reload_skills:
     header: "🔄 **Beceriler Yeniden Yüklendi**\n"
     no_new: "Yeni beceri tespit edilmedi."

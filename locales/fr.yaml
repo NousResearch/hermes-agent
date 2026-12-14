@@ -348,6 +348,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp annulé. Outils MCP inchangés."
     always_followup: "ℹ️ Les prochains appels `/reload mcp` s'exécuteront sans confirmation. Réactivez via `approvals.mcp_reload_confirm: true` dans `config.yaml`."
+    always_save_failed: "⚠️ Impossible d’enregistrer cette préférence : `/reload mcp` redemandera la prochaine fois. Pour le désactiver définitivement, définissez `approvals.mcp_reload_confirm: false` dans config.yaml."
     confirm_prompt: "⚠️ **Confirmer /reload mcp**\n\nRecharger les serveurs MCP reconstruit l'ensemble d'outils de cette session et **invalide le cache de prompt du fournisseur** — le prochain message renverra l'intégralité des jetons d'entrée. Sur les modèles à long contexte ou à raisonnement élevé, cela peut être coûteux.\n\nChoisissez :\n• **Approuver une fois** — recharger maintenant\n• **Toujours approuver** — recharger maintenant et masquer cette confirmation définitivement\n• **Annuler** — laisser les outils MCP inchangés\n\n_Alternative texte : répondez `/approve`, `/always` ou `/cancel`._"
     header: "🔄 **Serveurs MCP rechargés**\n"
     reconnected: "♻️ Reconnectés : {names}"
@@ -356,6 +357,7 @@ gateway:
     none_connected: "Aucun serveur MCP connecté."
     tools_available: "\n🔧 {tools} outil(s) disponible(s) sur {servers} serveur(s)"
     failed: "❌ Échec du rechargement MCP : {error}"
+    not_connected: "⚠️ Non connectés : {names}"
   reload_skills:
     header: "🔄 **Skills rechargées**\n"
     no_new: "Aucune nouvelle skill détectée."

@@ -62,7 +62,113 @@ afterEach(() => {
   globalThis.document.body.innerHTML = ''
 })
 
+function mockCanvas() {
+  const draw = vi.fn()
+  const ctx = { clearRect: vi.fn(), scale: vi.fn(), fillText: draw }
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D)
+  Range.prototype.getBoundingClientRect = function () {
+    return rect(100 + this.startOffset * 8, 100, 8 * (this.endOffset - this.startOffset), 16)
+  }
+  return draw
+}
+
 describe('playTextEffect', () => {
+  it('cancels only the interrupted pane, including when the entire message is replaced', () => {
+    mockCanvas()
+    const a = mount('<div class="aui-md">abc</div>')
+    const b = mount('<div class="aui-md">xyz</div>')
+    const options = { mode: 'scatter', x: 115, y: 108 } as const
+    const early = playTextEffect(a, options, 320)
+    playTextEffect(b, options, 320)
+    early()
+    const stop = playTextEffect(a, options, 320)
+    vi.advanceTimersByTime(400)
+    expect(painted()).toEqual(['a', 'b', 'c', 'x', 'y', 'z'])
+    a.querySelector('.aui-md')!.remove()
+    vi.advanceTimersByTime(32)
+    expect(a.querySelector('canvas')).toBeNull()
+    stop()
+    expect(painted()).toEqual(['x', 'y', 'z'])
+    b.dispatchEvent(new Event('scroll'))
+    expect(registry.size).toBe(0)
+    expect(b.querySelector('canvas')).toBeNull()
+  })
+
+  it('bounds scatter and skips text clipped behind a pinned prompt', () => {
+    mockCanvas()
+    const surface = mount(
+      `<div class="aui-md"><div data-sticky-prompt-clip style="--sticky-prompt-clip: 120">z</div>${'abc '.repeat(150)}</div>`
+    )
+    Range.prototype.getBoundingClientRect = () => rect(100, 100, 10, 16)
+    playTextEffect(surface, { mode: 'scatter', x: 115, y: 108, durationMs: 60_000 }, 320)
+    vi.advanceTimersByTime(400)
+    expect(painted()).not.toContain('z')
+    expect(painted()).toHaveLength(360)
+    vi.advanceTimersByTime(5600)
+    expect(registry.size).toBe(0)
+    expect(surface.querySelector('canvas')).toBeNull()
+  })
+
+  it('seeks past offscreen lines of unbroken prose before probing scatter glyphs', () => {
+    mockCanvas()
+    const prefix = '風'.repeat(5400)
+    const surface = mount(`<div class="aui-md">${prefix}か\u3099月${'水'.repeat(3500)}</div>`)
+    const measure = vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(function (this: Range) {
+      // The first in-band UTF-16 offset falls on the combining mark.
+      const row = (offset: number) => Math.floor((offset - prefix.length - 1) / 24) * 20
+      const top = row(this.startOffset) + 100
+      const bottom = row(this.endOffset - 1) + 116
+      return rect(100, top, 16, bottom - top)
+    })
+    const cancel = playTextEffect(surface, { mode: 'scatter', x: 108, y: 108, radius: 10 }, 320)
+    vi.advanceTimersByTime(400)
+    expect(painted()).toEqual(expect.arrayContaining(['月', 'か\u3099']))
+    expect(measure.mock.calls.length).toBeLessThan(1100)
+    cancel()
+  })
+
+  it('scatters whole graphemes above the composer without rewriting prose, then restores them', () => {
+    const text = 'Ae\u0301👩‍🚀'
+    const surface = mount(
+      `<div class="aui-md">${text}<code>code</code><a>link</a><span contenteditable>draft</span></div>`
+    )
+    const node = surface.querySelector('.aui-md')!.firstChild
+    const draw = mockCanvas()
+    const before = surface.innerHTML
+    const cancel = playTextEffect(surface, { mode: 'scatter', x: 115, y: 108, durationMs: 1000 }, 300)
+    vi.advanceTimersByTime(400)
+    expect(painted()).toEqual(['A', 'e\u0301', '👩‍🚀'])
+    expect(
+      draw.mock.calls
+        .slice(-3)
+        .map(([letter]) => letter)
+        .sort()
+    ).toEqual(painted())
+    for (const [, , y] of draw.mock.calls.slice(-3)) {
+      expect(y).toBeGreaterThan(240)
+      expect(y).toBeLessThan(300)
+    }
+    expect(surface.querySelector('canvas')?.getAttribute('aria-hidden')).toBe('true')
+    vi.advanceTimersByTime(545)
+    expect(painted().length).toBeLessThan(3)
+    expect(painted().length).toBeGreaterThan(0)
+    vi.advanceTimersByTime(55)
+    expect(registry.size).toBe(0)
+    expect(surface.innerHTML).toBe(before)
+    expect(surface.querySelector('.aui-md')!.firstChild).toBe(node)
+    cancel()
+  })
+
+  it('keeps reduced motion static even when scatter is requested', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    const surface = mount(PROSE)
+    playTextEffect(surface, { mode: 'scatter', x: 115, y: 108 }, 300)
+    expect(painted()).toEqual(['near1'])
+    expect(surface.querySelector('canvas')).toBeNull()
+    vi.advanceTimersByTime(500)
+    expect(registry.size).toBe(0)
+  })
+
   it('never accents another pane, even at identical screen coordinates', () => {
     const surface = mount(PROSE)
     mount('<div class="aui-md">nearOther</div>')

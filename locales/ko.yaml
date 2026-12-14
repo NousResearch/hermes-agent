@@ -312,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp가 취소되었습니다. MCP 도구는 변경되지 않았습니다."
     always_followup: "ℹ️ 이후 `/reload mcp` 호출은 확인 없이 실행됩니다. config.yaml의 `approvals.mcp_reload_confirm: true`로 다시 활성화할 수 있습니다."
+    always_save_failed: "⚠️ 이 설정을 저장할 수 없습니다. 다음에도 `/reload mcp`가 다시 확인을 요청합니다. 영구적으로 끄려면 config.yaml에서 `approvals.mcp_reload_confirm: false`로 설정하세요."
     confirm_prompt: "⚠️ **/reload mcp 확인**\n\nMCP 서버를 재로드하면 이 세션의 도구 세트가 재구성되며 **제공자 프롬프트 캐시가 무효화됩니다** — 다음 메시지에서 전체 입력 토큰이 다시 전송됩니다. 긴 컨텍스트 또는 고도 추론 모델에서는 비용이 클 수 있습니다.\n\n선택하세요:\n• **한 번 승인** — 지금 재로드\n• **항상 승인** — 지금 재로드하고 이 프롬프트를 영구 비활성화\n• **취소** — MCP 도구를 변경하지 않음\n\n_텍스트 대체: `/approve`, `/always`, `/cancel`로 응답하세요._"
     header: "🔄 **MCP 서버가 재로드되었습니다**\n"
     reconnected: "♻️ 재연결됨: {names}"
@@ -320,6 +321,7 @@ gateway:
     none_connected: "연결된 MCP 서버가 없습니다."
     tools_available: "\n🔧 {servers}개 서버에서 {tools}개 도구 사용 가능"
     failed: "❌ MCP 재로드 실패: {error}"
+    not_connected: "⚠️ 연결되지 않음: {names}"
   reload_skills:
     header: "🔄 **스킬이 재로드되었습니다**\n"
     no_new: "새로운 스킬이 감지되지 않았습니다."

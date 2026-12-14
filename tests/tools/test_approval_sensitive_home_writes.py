@@ -108,6 +108,9 @@ class TestCreateAndLinkIntoSensitivePaths:
         "ln -sf /tmp/evil ~/.bashrc # install startup",
         "ln -sf /tmp/evil ~/.bashrc\t# install startup",
         "ln -sf /tmp/evil ~/.bashrc 2>/dev/null # quiet",
+        "ln -s /tmp/a \"$HOME/.bashrc\" # note",
+        "ln -s /tmp/a \"$HOME/.bashrc\" 2>/dev/null # note",
+        "ln -s /tmp/a \"$HOME/.ssh/authorized keys\" # note",
     ])
     def test_flagged(self, command):
         assert detect_dangerous_command(command)[0] is True, command
@@ -119,6 +122,9 @@ class TestCreateAndLinkIntoSensitivePaths:
         "ln -s ~/.bashrc /tmp/bashrc.link",
         "ln -s ~/.bashrc /tmp/bashrc.link # backup",
         "ln -sf /tmp/a ~/.bashrc#x",
+        # Inside quotes the space and `#` are part of one filename, a sibling of the rc file.
+        "ln -s /tmp/a \"$HOME/.bashrc #backup\"",
+        "ln -s /tmp/a '~/.bashrc #backup'",
         "ls -ln ~/.ssh",
         "mkdir -p ~/.sshx && echo ok",
         "mkdir -p ~/.ssh.bak && echo ok",

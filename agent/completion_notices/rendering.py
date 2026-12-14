@@ -9,7 +9,7 @@ from contextlib import suppress
 
 from agent.subagents import config as delegate_tool_config
 
-_DONE = ("completed", "success")
+_DONE = ("completed", "success", "silent_skip")
 _REASON_STATUS = {"lost": "marked lost because the process backend disappeared"}
 
 
@@ -288,6 +288,9 @@ def _recovery_lines(evt: dict) -> list[str]:
 def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> str:
     """Consolidated block for a delegate_task fan-out that finished as one unit."""
     results, goals = evt.get("results") or [], evt.get("goals") or []
+    # All-silent batch (every subagent returned NO_REPLY): settle quietly without waking the parent (#168367).
+    if results and not evt.get("error") and all(r.get("status") == "silent_skip" for r in results):
+        return ""
     # ``goals`` is the whole delegate_task call (task_index indexes it); ``results`` is this unit's subset.
     n, n_unit = len(goals) or len(results), len(results) or len(goals)
     group = evt.get("group")
@@ -321,7 +324,9 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
                   + (f", {r['duration_seconds']}s" if r.get("duration_seconds") is not None else "")
                   + (", TRUNCATED: hit max_iterations — work may be incomplete" if r_truncated else ""))
         lines += ["", header + ") ---"]
-        if r_status in _DONE and r_summary:
+        if r_status == "silent_skip":
+            lines.append("(silent skip — nothing to announce)")
+        elif r_status in _DONE and r_summary:
             if r_truncated:
                 lines.append(_TRUNCATED_SUMMARY_NOTE)
             lines.append(r_summary)

@@ -735,14 +735,20 @@ def _build_result_entry(
         # provider rejection as "max_iterations" — that is only truthful for real budget exhaustion.
         status, exit_reason = "failed", "error"
     else:
-        # exit_reason ("completed" vs "max_iterations") tells the parent HOW the task ended; completed=False with no
-        # failure = budget exhaustion. A declared schema still violated after the bounded retry does NOT fail the
-        # run: the child's raw final text is the deliverable (audits of up to 68 min were written off as "failed"
-        # over a stray code fence or one missing field); ``schema_valid: false`` + ``schema_errors`` carry the
-        # contract verdict, and the summary is prefixed with a notice so a status-only reader cannot mistake it
-        # for validated output.
-        exit_reason = "completed" if result.get("completed", False) else "max_iterations"
-        status = "completed" if usable_summary else "failed"
+        from gateway.response_filters import is_intentional_silence_response
+        if is_intentional_silence_response(summary):
+            # Intentional silence token (e.g. NO_REPLY): classify as silent_skip and clear
+            # the raw control marker so parent notices do not echo it or wake unnecessarily (#168367).
+            status, exit_reason, summary = "silent_skip", "silent_skip", ""
+        else:
+            # exit_reason ("completed" vs "max_iterations") tells the parent HOW the task ended; completed=False with no
+            # failure = budget exhaustion. A declared schema still violated after the bounded retry does NOT fail the
+            # run: the child's raw final text is the deliverable (audits of up to 68 min were written off as "failed"
+            # over a stray code fence or one missing field); ``schema_valid: false`` + ``schema_errors`` carry the
+            # contract verdict, and the summary is prefixed with a notice so a status-only reader cannot mistake it
+            # for validated output.
+            exit_reason = "completed" if result.get("completed", False) else "max_iterations"
+            status = "completed" if usable_summary else "failed"
 
     _cost = getattr(child, "session_estimated_cost_usd", 0.0)
     _cost_status = getattr(child, "session_cost_status", None)

@@ -491,9 +491,8 @@ def _start_gateway_start_cron_and_housekeeping(runner):
     # The event loop is passed so cron delivery can use live adapters (E2EE support).
     from cron.scheduler_provider import disarm_external_schedules, effective_cron_scheduler, resolve_cron_scheduler
     cron_stop = threading.Event()
-    # An unclaimed warm-pool slot's ticker has its own stop: the claim swaps the scheduler under housekeeping.
-    from hermes_cli.pool_claim import is_pool_unclaimed
-    runner._cron_ticker_stop = ticker_stop = threading.Event() if is_pool_unclaimed() else cron_stop
+    # Both a warm claim and a profile rescan can retire the scheduler without stopping housekeeping.
+    runner._cron_ticker_stop = ticker_stop = threading.Event()
     # ONE gateway process per host multiplexes every profile, so its cron ticker owns EVERY
     # profile's store — `gateway.multiplex_profiles` gates adapters, not cron. Gating the tick set
     # on that flag left every non-launch profile's jobs in a store no ticker visited: they
@@ -592,7 +591,11 @@ async def fall_back_to_builtin_cron(runner) -> None:
         return  # still one profile, or another rescan swapped it while this one listed profiles
     if not runner._running or getattr(runner, "_draining", False):
         return  # never start a ticker under shutdown
-    ticker = _start_cron_ticker(runner, provider, runner._cron_ticker_stop, homes)
+    ticker_stop = threading.Event()
+    ticker = _start_cron_ticker(runner, provider, ticker_stop, homes)
+    # Chronos may already be polling locally after an identity rejection.
+    runner._cron_ticker_stop.set()
+    runner._cron_ticker_stop = ticker_stop
     # Published together once the ticker runs: a failed start keeps the external provider, so the
     # next rescan retries instead of seeing a built-in provider with no ticker behind it.
     runner._cron_provider, runner._cron_thread = provider, ticker

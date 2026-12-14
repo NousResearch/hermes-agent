@@ -31,7 +31,7 @@ class _DesktopDevice:
     def __init__(self, loop, *, deny=False, scope="once", env=None):
         self.loop = loop
         self.env = env  # the environment the "app" runs commands with (None: this process's)
-        self.output_cap = None  # chars of output kept (the app keeps the last ~1 MiB)
+        self.output_cap: int | None = None  # chars of output kept (the app keeps the last ~1 MiB)
         self.forget_on = None  # an exec whose command contains this finds its grant forgotten (an app restart), once
         self.hold_card = None  # an Event: a card asked after the grant was forgotten waits for it (a slow person)
         self.late_answered = threading.Event()  # set once such a held card's answer was delivered
@@ -99,8 +99,10 @@ class _DesktopDevice:
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             out, _ = proc.communicate()
-        cut = self.output_cap is not None and len(out) > self.output_cap
-        out = out[-self.output_cap:] if cut else out  # like the app: the tail is kept past its cap
+        cap = self.output_cap
+        cut = cap is not None and len(out) > cap
+        if cap is not None:
+            out = out[-cap:]  # like the app: the tail is kept past its cap
         return {"result": {"output": out, "exit_code": proc.returncode, "truncated": cut}}
 
     def _cancel(self, params):
@@ -296,6 +298,34 @@ async def test_device_file_paths_use_the_users_home_not_this_hosts(device_chat, 
 
 
 @pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_device_patch_preserves_bytes_beyond_exec_cap(device_chat):
+    from gateway import user_device_bridge
+
+    client = _DesktopDevice(asyncio.get_running_loop())
+    chat = await device_chat(client)
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        target = chat.work / "large.txt"
+        body = b"start\n" + b"abcdefghij\n" * 80000 + b"before\nend\n"
+        target.write_bytes(body)
+        args = {"device": "user", "path": str(target), "old_string": "before", "new_string": "after"}
+        # If even a chunk loses its opening fence, no part of the edit may land.
+        client.output_cap = 256 * 1024
+        refused = await asyncio.to_thread(_call, chat, "patch", args.copy())
+        assert refused.get("error"), refused
+        assert target.read_bytes() == body
+
+        client.output_cap = 1024 * 1024
+        result = await asyncio.to_thread(_call, chat, "patch", args)
+        assert not result.get("error"), result
+        assert target.read_bytes() == body.replace(b"before", b"after")
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 async def test_the_consent_card_gets_a_large_write_in_full(device_chat, tmp_path):
     """The card shows what will be written: a 200k write reaches device.authorize's detail unclipped."""

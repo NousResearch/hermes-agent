@@ -100,7 +100,7 @@ export function useHistorySuggestion({
       loadPromptHistory(gw, owner, p)
     }
 
-    return [...deriveUserHistory(scope.$messages.get(), chatMessageText), ...promptHistoryEntries(owner, p)]
+    return [...deriveUserHistory(scope.$messages.get(), chatMessageText), ...promptHistoryEntries(owner, p, gw)]
   }, [scope])
 
   const remember = useCallback((text: string) => {

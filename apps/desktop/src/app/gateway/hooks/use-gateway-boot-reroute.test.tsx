@@ -1,21 +1,32 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { requestCompletion } from '@/app/chat/composer/hooks/completion-route'
+import {
+  loadPromptHistory,
+  promptHistoryEntries,
+  rememberPrompt,
+  suggestFromHistory
+} from '@/app/chat/composer/prompt-history'
 import { $desktopBoot } from '@/store/boot'
 import { $connectionsRegistry, _resetConnectionsForTests } from '@/store/connections'
 import {
   activeGateway,
   closeSecondaryGateways,
+  ensureActiveGatewayOpen,
+  ensureGatewayForAgent,
   gatewayRouteState,
   isActivePrimary,
+  reconnectSecondaryGateways,
   redialProfileGateway,
   requestGatewayForAgent,
   requestGatewayForProfile,
+  retainGatewayForAgent,
   setPrimaryGateway,
   setPrimaryGatewayConnectionId
 } from '@/store/gateway'
+import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $gatewaySwitching, beginGatewaySwitch, endGatewaySwitch } from '@/store/gateway-switch'
 import { clearNotifications } from '@/store/notifications'
 import { $activeGatewayProfile, $profiles, ensureGatewayAgent, ensureGatewayProfile } from '@/store/profile'
@@ -33,6 +44,7 @@ import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { useGatewayBoot } from './use-gateway-boot'
+import { useGatewayRequest } from './use-gateway-request'
 
 vi.mock(import('@/store/notifications'), async importOriginal => ({
   ...(await importOriginal()),
@@ -199,6 +211,93 @@ async function flushAsync() {
     await vi.advanceTimersByTimeAsync(0)
   })
 }
+
+it.each(['primary', 'request', 'secondary', 'leased', 'wake', 'active'])(
+  'isolates ambient and routed history after a material edit (%s)',
+  async mode => {
+    const primary = mode === 'primary' || mode === 'request'
+    const pinned = mode === 'wake' || mode === 'active'
+    const connectionId = primary ? primaryConn.connectionId : 'second'
+    const owner = { connectionId, profile: 'default' }
+    let target = { ...primaryConn, connectionId, mode: 'remote', registryScoped: true }
+    let changed!: (event: { connectionId: string; reason: 'updated' }) => void
+    const desktop = {
+      ...fakeDesktop(),
+      connections: {
+        onChanged(cb: typeof changed) {
+          changed = cb
+
+          return () => undefined
+        }
+      },
+      getConnectionFor: async () => target,
+      getGatewayWsUrlFor: async () => target.wsUrl
+    }
+
+    if (primary) {
+      desktop.getConnection.mockResolvedValue(target)
+    }
+
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+    vi.useRealTimers()
+
+    if (!primary) {
+      await ensureGatewayForAgent(connectionId, 'default')
+    }
+
+    const gateway = activeGateway()!
+    const request = vi.spyOn(gateway, 'request').mockResolvedValueOnce({ entries: ['private on A'] })
+
+    loadPromptHistory(gateway, undefined, 'default')
+    await vi.waitFor(() => expect(promptHistoryEntries(undefined, 'default', gateway)).toEqual(['private on A']))
+    request.mockRestore()
+    rememberPrompt(null, owner, 'default', 'private on A')
+    expect(promptHistoryEntries(owner, 'default', gateway)).toEqual(['private on A'])
+
+    const release = mode === 'leased' || pinned ? await retainGatewayForAgent(connectionId, 'default') : null
+
+    target = { ...target, baseUrl: 'https://new.example.com', wsUrl: 'wss://new.example.com/api/ws?token=t' }
+    act(() => changed({ connectionId, reason: 'updated' }))
+
+    if (!pinned) {
+      release?.()
+    }
+
+    if (mode === 'primary') {
+      await act(async () => {
+        await reconnectGateway()
+      })
+    } else if (mode === 'request') {
+      const { result } = renderHook(() => useGatewayRequest())
+      gateway.close()
+      await result.current.requestGateway('ping')
+    } else if (pinned) {
+      gateway.close()
+      if (mode === 'wake') {
+        reconnectSecondaryGateways({ forceOpenSockets: true })
+      } else {
+        await ensureActiveGatewayOpen({ explicit: true })
+      }
+    }
+
+    await vi.waitFor(() => expect(FakeWebSocket.instances.at(-1)?.url).toBe(target.wsUrl))
+    await vi.waitFor(() => expect($gatewayState.get()).toBe('open'))
+    expect($connection.get()?.baseUrl).toBe(target.baseUrl)
+    const current = activeGateway()!
+    expect(current === gateway).toBe(primary || pinned)
+
+    for (const route of [undefined, owner]) {
+      loadPromptHistory(current, route, 'default')
+      expect.soft(suggestFromHistory('priv', promptHistoryEntries(route, 'default', current))).toBeNull()
+    }
+
+    if (pinned) {
+      release?.()
+    }
+  }
+)
 
 describe('a plugin re-routes one profile', () => {
   it('a pooled profile re-routed by a plugin re-dials only its own socket and never leaves it', async () => {
@@ -590,6 +689,14 @@ describe('a plugin re-routes one profile', () => {
     const offProfile = $activeGatewayProfile.listen(value => void profiles.push(value))
     refreshSessions.mockClear()
 
+    const gateway = activeGateway()!
+    const request = vi.spyOn(gateway, 'request').mockResolvedValueOnce({ entries: ['private on A'] })
+
+    loadPromptHistory(gateway, undefined, 'default')
+    await flushAsync()
+    request.mockRestore()
+    expect(promptHistoryEntries(undefined, 'default', gateway)).toEqual(['private on A'])
+
     // Main switched `default` (the primary) to the sandbox launcher: its route
     // and the WebSocket URL main mints for it both name the launcher now.
     const routeOf = (profile?: null | string) =>
@@ -622,6 +729,10 @@ describe('a plugin re-routes one profile', () => {
     expect(oldPrimary?.readyState).toBe(FakeWebSocket.CLOSED)
     expect($gatewayState.get()).toBe('open')
     expect($connection.get()?.baseUrl).toBe(launcherConn.baseUrl)
+    expect(activeGateway()).toBe(gateway)
+    loadPromptHistory(gateway, undefined, 'default')
+    expect(suggestFromHistory('priv', promptHistoryEntries(undefined, 'default', gateway))).toBeNull()
+
     // No connection-wide switch: no fresh draft, no session-list skeleton, the
     // window never showed another profile; the list is refreshed in place.
     expect(beforeConnectionSwitch).not.toHaveBeenCalled()

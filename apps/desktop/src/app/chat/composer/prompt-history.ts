@@ -1,4 +1,5 @@
 import type { HermesGateway } from '@/hermes'
+import { gatewayRouteState } from '@/store/gateway'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 
 import { completionOwnerKey, requestCompletion } from './hooks/completion-route'
@@ -25,7 +26,31 @@ interface CacheEntry {
   sentDuringRead: string[]
 }
 
-const cache = new Map<string, CacheEntry>()
+let socketCaches = new WeakMap<object, Map<string, CacheEntry>>()
+
+// A tile's owner can ride a different socket from the foreground composer.
+// Never fall back to ambient history while a known owner is disconnected.
+function cacheFor(gateway: HermesGateway | null | undefined, owner: SessionOwnerScope) {
+  const client = owner
+    ? typeof owner === 'string'
+      ? gatewayRouteState(null, owner).gateway
+      : gatewayRouteState(owner.connectionId, owner.profile).gateway
+    : gateway
+  const socket = client?.socketIdentity
+
+  if (!socket) {
+    return undefined
+  }
+
+  let cache = socketCaches.get(socket)
+
+  if (!cache) {
+    cache = new Map()
+    socketCaches.set(socket, cache)
+  }
+
+  return cache
+}
 
 function cacheKey(owner: SessionOwnerScope, profile: null | string | undefined) {
   return `${completionOwnerKey(owner)}|${profile ?? ''}`
@@ -41,6 +66,12 @@ export function loadPromptHistory(
   profile: null | string | undefined
 ): void {
   const key = cacheKey(owner, profile)
+  const cache = cacheFor(gateway, owner)
+
+  if (!cache) {
+    return
+  }
+
   const hit = cache.get(key)
 
   if (hit && (hit.pending || Date.now() - hit.loadedAt < REFRESH_MS)) {
@@ -52,6 +83,10 @@ export function loadPromptHistory(
   entry.sentDuringRead = []
   entry.pending = requestCompletion<{ entries?: unknown }>(gateway, owner, 'prompt.history.list', params(profile))
     .then(result => {
+      if (cacheFor(gateway, owner) !== cache) {
+        return
+      }
+
       const fetched = Array.isArray(result?.entries) ? result.entries.filter(e => typeof e === 'string') : []
       entry.entries = dedupe([...entry.sentDuringRead, ...fetched])
     })
@@ -63,8 +98,12 @@ export function loadPromptHistory(
   cache.set(key, entry)
 }
 
-export function promptHistoryEntries(owner: SessionOwnerScope, profile: null | string | undefined): readonly string[] {
-  return cache.get(cacheKey(owner, profile))?.entries ?? []
+export function promptHistoryEntries(
+  owner: SessionOwnerScope,
+  profile: null | string | undefined,
+  gateway: HermesGateway | null | undefined
+): readonly string[] {
+  return cacheFor(gateway, owner)?.get(cacheKey(owner, profile))?.entries ?? []
 }
 
 /** Record a sent prompt locally (so it completes at once) and in the shared file. */
@@ -80,8 +119,9 @@ export function rememberPrompt(
     return
   }
 
+  const cache = cacheFor(gateway, owner)
   const key = cacheKey(owner, profile)
-  const entry = cache.get(key) ?? emptyEntry()
+  const entry = cache?.get(key) ?? emptyEntry()
 
   entry.entries = dedupe([trimmed, ...entry.entries])
 
@@ -89,7 +129,7 @@ export function rememberPrompt(
     entry.sentDuringRead.unshift(trimmed)
   }
 
-  cache.set(key, entry)
+  cache?.set(key, entry)
 
   if (gateway) {
     void requestCompletion(gateway, owner, 'prompt.history.add', { ...params(profile), text: trimmed }).catch(
@@ -134,5 +174,5 @@ export function suggestFromHistory(draft: string, entries: readonly string[]): n
 }
 
 export function resetPromptHistoryCache() {
-  cache.clear()
+  socketCaches = new WeakMap()
 }

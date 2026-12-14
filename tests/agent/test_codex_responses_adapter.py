@@ -1,9 +1,11 @@
+import json
 from types import SimpleNamespace
 
 import pytest
 
 from agent.message_sanitization import coerce_tool_name
 from agent.codex_responses_adapter import (
+    CitationStreamScrubber,
     _chat_content_to_responses_parts,
     _chat_messages_to_responses_input,
     _classify_responses_issuer,
@@ -11,6 +13,7 @@ from agent.codex_responses_adapter import (
     _neutralize_harmony_tokens,
     _preflight_codex_api_kwargs,
     _preflight_codex_input_items,
+    strip_citation_markers,
 )
 
 
@@ -1120,3 +1123,41 @@ def test_preflight_accepts_developer_role_and_omitted_instructions():
             "input": [{"role": "system", "content": "bad"}],
             "store": False,
         })
+
+
+_CITE = "\ue200cite\ue202turn0search1\ue201"
+_CITED = f"Price is 89 EUR {_CITE} today.\nSee the table{_CITE}.\n    {_CITE}indented\nglyph \ue0a0 kept"
+_CITE_CLEAN = "Price is 89 EUR today.\nSee the table.\n    indented\nglyph \ue0a0 kept"
+
+
+def test_chatgpt_citation_tokens_never_reach_content_stored_items_or_replay():
+    """#168151: the tokens are dropped from the answer and its replay items, and history stored
+    before the fix replays clean (the model otherwise copies its own markers into later answers)."""
+    part = SimpleNamespace(type="output_text", text=_CITED, annotations=[])
+    item = SimpleNamespace(type="message", role="assistant", status="completed", phase="final_answer", id="msg_1", content=[part])
+    msg, _ = _normalize_codex_response(
+        SimpleNamespace(status="completed", output=[item], output_text=_CITED, incomplete_details=None, error=None),
+        issuer_kind="codex_backend",
+    )
+    assert msg.content == _CITE_CLEAN
+    assert msg.codex_message_items[0]["content"][0]["text"] == _CITE_CLEAN
+    stored = {"type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": _CITED}]}
+    history = [
+        {"role": "user", "content": "q"}, {"role": "assistant", "content": _CITED, "codex_message_items": [stored]},
+        {"role": "assistant", "content": _CITED}, {"role": "user", "content": "q2"},
+    ]
+    wire = json.dumps(_chat_messages_to_responses_input(history, current_issuer_kind="codex_backend"), ensure_ascii=False)
+    assert "\ue200" not in wire and "\ue201" not in wire and "\ue0a0" in wire
+
+
+def test_citation_stream_scrubber_matches_whole_text_strip_for_any_split():
+    import random
+
+    rng = random.Random(0)
+    for text in (_CITED, f"two {_CITE} {_CITE} done", "lone \ue200 opener\nmore", f"tail {_CITE}", "plain  text \t"):
+        for _ in range(200):
+            cuts = sorted(rng.sample(range(1, len(text)), rng.randint(1, 6)))
+            chunks = [text[i:j] for i, j in zip([0, *cuts], [*cuts, len(text)])]
+            scrubber = CitationStreamScrubber()
+            streamed = "".join(scrubber.feed(chunk) for chunk in chunks) + scrubber.flush()
+            assert streamed == strip_citation_markers(text), chunks

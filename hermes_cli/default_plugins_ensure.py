@@ -27,6 +27,7 @@ DEFAULT_ENSURE_TIMEOUT = 300.0
 PROFILE_CREATE_ENSURE_TIMEOUT = 120.0
 _CHILD_LOCK_WAIT = 900.0  # an ensure child waits out another installer instead of exiting with nothing done
 _RESULT_MAX_AGE = 3600.0  # prune orphaned per-run result files older than 1 hour
+_DEPENDENCY_BACKOFF = "desktop-plugin-dependencies"
 
 
 def _launch_ensure_child(run_id: str, home: Optional[Path]) -> subprocess.Popen:
@@ -139,6 +140,47 @@ def _install_subset_and_record(
     return outcome
 
 
+def _desktop_dependencies_pending(root: Path, policies: dict[Path, str]) -> bool:
+    """A restored home can have every plugin on disk but only the new app's core venv."""
+    from hermes_cli.steward import is_bundled_payload
+    from pm import paths
+    from pm.environments import named_install_state_dir
+
+    # The environment is shared. Never admit a denied or unreadable profile through a sibling.
+    if not policies or any(policy != "allowed" for policy in policies.values()):
+        return False
+    if not is_bundled_payload(paths.repo_root()) or named_install_state_dir() is not None:
+        return False
+    from hermes_cli.memory_provider_migration import _failed_recently
+    from pm.install import enabled_extras, venv_is_current
+    from pm.plugin_inputs import Members
+    from pm.workspace import build_member_dirs
+
+    if _failed_recently(root, _DEPENDENCY_BACKOFF):
+        return False
+    try:
+        members = build_member_dirs(enabled_extras())
+        return bool(members) and not venv_is_current(plugins=Members(members))
+    except (OSError, ValueError, RuntimeError):
+        # An unreadable selection must neither replace the environment nor prevent default installs.
+        logger.exception("Could not check Desktop plugin dependencies")
+        return False
+
+
+def _sync_desktop_dependencies(root: Path, say: Callable[[str], None]) -> None:
+    from hermes_cli.memory_provider_migration import _note_failure, _note_success
+    from pm.client import sync_venv
+
+    # Re-discover under PM's lock. Repair would only replay the old dependency graph.
+    say("Preparing Python dependencies for enabled plugins")
+    try:
+        sync_venv()
+    except (OSError, ValueError, RuntimeError):
+        _note_failure(root, _DEPENDENCY_BACKOFF)
+        raise
+    _note_success(root, _DEPENDENCY_BACKOFF)
+
+
 def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str], None]) -> int:
     """The ensure child's pass (every home, or *home* only), its outcome written under *run_id* whatever
     happens short of the process dying (that leaves no result: the waiting ensure reports it owed).
@@ -158,6 +200,8 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
     try:
         target_homes = list(dependency_homes()) if home is None else [Path(home)]
         policies = {h: _dp.fetch_policy(h) for h in target_homes}
+        if home is None and _desktop_dependencies_pending(root, policies):
+            _sync_desktop_dependencies(root, say)
         allowed_homes = [h for h, policy in policies.items() if policy == "allowed"]
         unreadable_homes = [str(h) for h, policy in policies.items() if policy == "unreadable"]
         entries = _dp.default_entries() if allowed_homes else []
@@ -406,6 +450,10 @@ def ensure_defaults(
     unreadable_homes = [home for home, policy in policies.items() if policy == "unreadable"]
     root = Path(dependency_home_root())
 
+    # A catalog hit alone cannot settle a dependency change. Keep the build in the bounded child.
+    if homes is None and _desktop_dependencies_pending(root, policies):
+        return _run_installer(root, None, None, emit, t0, budget)
+
     # Zero-parse fast path: install identity, fresh live catalog cache, and recorded defaults unchanged.
     if homes is None and not unreadable_homes and _dp._fast_settled_hit(root, allowed_homes):
         return ENSURE_EXIT_OK, _ensure_payload("nothing-pending", [], [], [], t0)
@@ -442,13 +490,21 @@ def ensure_defaults(
                 return detail
             pending_before = detail
 
+    subset_home = target_homes[0] if homes is not None and len(target_homes) == 1 else None
+    return _run_installer(root, subset_home, pending_before, emit, t0, budget)
+
+
+def _run_installer(root: Path, subset_home: Optional[Path], pending_before: Optional[list[str]],
+                   emit: Callable[[str], None], t0: float, budget: float) -> tuple[int, dict]:
+    from hermes_cli import default_plugins as _dp
+
+    deadline = t0 + budget
     if time.monotonic() >= deadline:
         owed = list(pending_before) if pending_before else ["live catalog"]
         return ENSURE_EXIT_TIMEOUT, _ensure_payload("timeout", list(pending_before or ()), [], owed, t0)
 
     run_id = uuid.uuid4().hex
     log_tail = _LogTail(root / "logs" / "default-plugins.log")
-    subset_home = target_homes[0] if homes is not None and len(target_homes) == 1 else None
     try:
         child = _dp._launch_ensure_child(run_id, subset_home)
     except OSError as exc:

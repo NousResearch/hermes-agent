@@ -346,6 +346,7 @@ def test_the_retry_worker_binds_the_launch_profile(portal, monkeypatch):
     previous = is_multiplex_active()
     set_multiplex_active(True)
     try:
+        guest_handoff.stop_worker()  # start_worker() would hand back a worker an earlier test left running
         guest_handoff.start_worker()
         assert ticked.wait(5)
     finally:

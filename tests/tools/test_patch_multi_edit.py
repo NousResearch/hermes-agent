@@ -5,11 +5,12 @@ from unittest.mock import Mock
 
 import pytest
 
-import tools.file_tools as ft
+import tools.builtin.files.tool as ft
 from acp_adapter.edit_approval import build_edit_proposal
+from terminal_backends.local import LocalEnvironment
+from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.code_execution_tool import generate_hermes_tools_module
-from tools.environments.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
 from tools.registry import registry
 
 
@@ -111,7 +112,7 @@ def test_full_read_baseline_carries_through_multi_edit(target):
 
 @pytest.mark.parametrize("provider,model,required", [
     ("anthropic", "claude-sonnet-4", ["path"]),
-    ("openai", "gpt-5.2", ["mode"]),
+    ("openai", "gpt-5.2", None),
 ])
 def test_served_schemas_include_edits_without_unions(monkeypatch, provider, model, required):
     monkeypatch.setattr("agent.auxiliary_client._read_main_provider", lambda: provider)
@@ -119,7 +120,8 @@ def test_served_schemas_include_edits_without_unions(monkeypatch, provider, mode
     monkeypatch.setattr("tools.registry._memo_check", lambda *args: True)
     schema = registry.get_definitions({"patch"})[0]["function"]
     assert "edits" in schema["parameters"]["properties"]
-    assert schema["parameters"]["required"] == required
+    assert schema["parameters"].get("required") == required
+    assert "mode" not in schema["parameters"]["properties"]
     assert "anyOf" not in json.dumps(schema) and "oneOf" not in json.dumps(schema)
 
 
@@ -160,12 +162,28 @@ def test_execute_code_stub_forwards_edits(target, transport):
     assert path.read_bytes() == b"omega\nbravo\n"
 
 
-def test_unknown_mode_still_fails(target):
+def test_edits_patch_shape_conflicts_and_unknown_tiebreak_fail(target):
     path, _ = target
-    result = call_patch(path, mode="multi_edit", edits=EDITS)
-    assert "Unknown mode: multi_edit" in result["error"]
-    assert build_edit_proposal("patch", {"path": str(path), "mode": "multi_edit", "edits": EDITS}) is None
+    v4a = f"*** Begin Patch\n*** Update File: {path}\n@@\n-alpha\n+omega\n*** End Patch"
+    assert patch_shape({"edits": EDITS}) is PatchShape.REPLACE
+    assert patch_shape({"patch": v4a, "path": "", "edits": []}) is PatchShape.V4A
+    assert patch_shape({"edits": EDITS, "patch": v4a}) is None
+    assert patch_shape({"path": str(path), "edits": EDITS, "patch": v4a, "mode": "multi_edit"}) is None
+
+    result = call_patch(path, mode="multi_edit", edits=EDITS, patch=v4a)
+    assert result["error"] == PATCH_SHAPE_ERROR
+    with pytest.raises(ValueError, match="Begin Patch"):
+        build_edit_proposal("patch", {"path": str(path), "mode": "multi_edit", "edits": EDITS, "patch": v4a})
     assert path.read_bytes() == b"alpha\nbravo\n"
+
+
+def test_acp_non_local_multi_edit_does_not_read_host_file(target, monkeypatch):
+    path, _ = target
+    monkeypatch.setattr("agent.display.edit_runs_on_local_backend", lambda _args, _tid: False)
+    proposal = build_edit_proposal("patch", {"path": str(path), "edits": EDITS}, task_id="remote-task")
+    assert proposal is not None
+    assert "bravo" not in (proposal.old_text or "")
+    assert "alpha" in (proposal.old_text or "") and "omega" in proposal.new_text
 
 
 def test_resent_batch_fails_without_writing(target, monkeypatch):

@@ -63,7 +63,7 @@ export const zhErrorCodes: Partial<ThreadCopy['errorCodes']> = {
   },
   free_tier_rate_limited: {
     title: '免费额度已用完',
-    body: '额度很快就会刷新。使用 Nous 账户登录可获得更多额度，完全免费。'
+    body: '登录或注册 Nous Portal 以继续，或连接其他服务商。'
   },
   free_tier_at_capacity: {
     title: '免费服务繁忙',
@@ -100,5 +100,16 @@ export const zhErrorCodes: Partial<ThreadCopy['errorCodes']> = {
   launch_credentials_unavailable: {
     title: '此聊天的 API 密钥已更改',
     body: '此聊天开始时使用的 API 密钥后来已被更改或删除，因此你的消息未发送。打开的聊天不会自行切换到其他密钥。请使用“开始新会话”以使用当前密钥。'
+  },
+  local_runtime_unavailable: {
+    title: '无法连接本地模型服务器',
+    body: '本地模型服务器尚未运行：它可能仍在启动。请稍后重试，或切换到其他模型。',
+    bodyNoRetry:
+      '本地模型服务器已关闭。请在 Hermes 桌面应用或终端中的 `hermes model` 启动它，或切换到其他模型。'
+  },
+  data_policy_denied: {
+    title: '此聊天需要不使用你的数据训练的模型',
+    body: (provider, model) =>
+      `此聊天包含来自已连接应用的结果。${provider} 上的 ${model || '此模型'} 可能会用你的数据进行训练，因此 Hermes 没有发送。请选择不训练的模型，或新建聊天。`
   }
 }

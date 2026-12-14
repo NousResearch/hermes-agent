@@ -1908,8 +1908,8 @@ def switch_model(
     compressor). Mirrors ``_try_activate_fallback()`` but also updates ``_primary_runtime`` so
     the change persists across turns. A failed swap/rebuild rolls back to the pre-switch
     snapshot and re-raises (callers catch)."""
-    old_model = agent.model
-    old_provider = agent.provider
+    old_model, old_provider = agent.model, agent.provider
+    was_guest = anon_auth.is_anonymous_agent(agent)
     # Only reload the credential pool on a provider change or a missing pool (#52727).
     old_norm = (old_provider or "").strip().lower()
     new_norm = (new_provider or "").strip().lower()
@@ -1945,10 +1945,8 @@ def switch_model(
         )
     except Exception as _reasoning_err:
         logger.debug("switch_model: could not re-resolve reasoning_config: %s", _reasoning_err)
-    # Invalidate the cached system prompt so it rebuilds next turn.
     agent._cached_system_prompt = None
-    # Publish the destination capability map only after every runtime setup above has succeeded.
-    # Failed switches must leave the old map intact.
+    # Publish only after setup succeeds so failed switches retain the old capability map.
     agent.runtime_capabilities = destination_capabilities
     # Reset the cross-turn stale-call circuit breaker; otherwise the latched streak keeps
     # short-circuiting the freshly selected healthy provider.
@@ -1956,9 +1954,7 @@ def switch_model(
     _reset_stale_streak(agent)
     agent._primary_runtime = _build_primary_runtime_snapshot(agent, api_mode)
     _finish_switch(agent, new_provider, old_norm, new_norm)
-    if anon_auth.is_anonymous_request(old_provider, snapshot["api_key"]) and (
-        old_model != agent.model or not anon_auth.is_anonymous_agent(agent)
-    ):
+    if was_guest and (old_model != agent.model or not anon_auth.is_anonymous_agent(agent)):
         anon_auth.clear_welcome_route()
     agent._reconcile_credits_after_switch()  # Nous credits lines leave with the Nous route
     logger.info("Model switched in-place: %s (%s) -> %s (%s)", old_model, old_provider, new_model, new_provider)

@@ -2316,8 +2316,7 @@ def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
             (nous or {}).get("inference_base_url") or _scoped_key_env("NOUS_INFERENCE_BASE_URL") or _NOUS_DEFAULT_BASE_URL
         ).rstrip("/")
     anonymous = is_anonymous_request("nous", api_key)
-    # Vision discovery and probes can skip this candidate. A selected guest route stops at
-    # dispatch, without marking signed-in Nous accounts unhealthy or falling back to another key.
+    # Discovery skips capped guests; selected text routes stop at dispatch, before any retry.
     if not anonymous or vision or _aux_probe_active():
         remaining = nous_rate_limit_remaining(anonymous=anonymous)
         if remaining is not None and remaining > 0:

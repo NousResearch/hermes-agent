@@ -421,6 +421,72 @@ def _import_pillow_for_resize():
     return Image
 
 
+def _scale_vision_dims(width: int, height: int, num: int, den: int) -> tuple[int, int]:
+    """Scale ``(width, height)`` by ``num / den`` with the 64px aspect-preserving floor."""
+    new_w, new_h = max((width * num) // den, 64), max((height * num) // den, 64)
+    if new_w == 64 and width > 0:
+        new_h = max(int(height * (64 / width)), 64)
+    elif new_h == 64 and height > 0:
+        new_w = max(int(width * (64 / height)), 64)
+    return new_w, new_h
+
+
+def _dims_shrank(prev: tuple[int, int], nxt: tuple[int, int]) -> bool:
+    return nxt != prev and nxt[0] <= prev[0] and nxt[1] <= prev[1]
+
+
+def _vision_resize_steps(
+    orig_dims: tuple[int, int],
+    max_dimension: Optional[int],
+) -> tuple[list[tuple[int, int]], Optional[tuple[int, int]]]:
+    """Return candidate dimensions to try and the optional cap-fit step.
+
+    When an image exceeds ``max_dimension``, try an exact proportional fit to the
+    cap first, then resume the source-halving ladder once it enters the cap (up
+    to four under-cap halvings) so byte-bound images never land below the plain
+    halving ladder.
+    """
+    if max_dimension is None or max(orig_dims) <= max_dimension:
+        steps = [orig_dims]
+        rung = orig_dims
+        for _ in range(4):
+            nxt = _scale_vision_dims(*rung, 1, 2)
+            if not _dims_shrank(rung, nxt):
+                break
+            rung = nxt
+            steps.append(rung)
+        return steps, None
+
+    steps: list[tuple[int, int]] = []
+    fit_dims: Optional[tuple[int, int]] = None
+    cand_fit = _scale_vision_dims(*orig_dims, max_dimension, max(orig_dims))
+    if _dims_shrank(orig_dims, cand_fit) and max(cand_fit) <= max_dimension:
+        fit_dims = cand_fit
+        steps.append(fit_dims)
+
+    rung = orig_dims
+    while max(rung) > max_dimension:
+        nxt = _scale_vision_dims(*rung, 1, 2)
+        if not _dims_shrank(rung, nxt):
+            break
+        rung = nxt
+
+    if max(rung) <= max_dimension:
+        under_cap = 0
+        while under_cap < 4:
+            if rung not in steps:
+                steps.append(rung)
+                under_cap += 1
+            nxt = _scale_vision_dims(*rung, 1, 2)
+            if not _dims_shrank(rung, nxt):
+                break
+            rung = nxt
+
+    if not steps:
+        steps.append(rung)
+    return steps, fit_dims
+
+
 def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
                               max_base64_bytes: int = _RESIZE_TARGET_BYTES,
                               max_dimension: Optional[int] = None,
@@ -428,8 +494,9 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
                               force_jpeg: bool = False) -> str:
     """Base64 data URL, progressively downscaled with Pillow while over budget.
 
-    Fits the dimension cap first, then halves (aspect-preserving, 64px floor)
-    up to four times; JPEG also walks a
+    Fits the dimension cap first when oversized, then falls back to halving from
+    the original dimensions (aspect-preserving, 64px floor) up to four under-cap
+    steps; JPEG also walks a
     quality ladder (85/70/50) per step. Without Pillow, or if it still doesn't fit, returns
     the best attempt (or raw bytes) and lets the caller apply the size check.
     ``max_dimension``: force a downscale above this long edge even when bytes fit
@@ -474,47 +541,43 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
     if not is_png and img.mode not in {"RGB", "L"}:
         img = img.convert("RGB")
     quality_steps = (None,) if is_png else (85, 70, 50)
-    orig_dims = prev_dims = (img.width, img.height)
+    orig_dims = last_dims = (img.width, img.height)
     candidate = None
 
     def _record_scale(w: int, h: int) -> None:
         if scale_out is not None and (w, h) != orig_dims:
             scale_out.update(orig_width=orig_dims[0], orig_height=orig_dims[1], new_width=w, new_height=h)
-    # A dimension fit must not consume one of the four byte-budget halvings.
-    attempts = 6 if max_dimension and max(img.size) > max_dimension else 5
-    for attempt in range(attempts):
-        if attempt > 0:
-            # Preserve pixels when dimensions alone exceed the cap. A 1600px
-            # screenshot can fit at 1568px instead of losing half its resolution.
-            scale = 0.5
-            if attempt == 1 and max_dimension and max(img.size) > max_dimension:
-                scale = max_dimension / max(img.size)
-            # Re-derive from whichever axis hit the floor so both shrink equally.
-            new_w, new_h = max(int(img.width * scale), 64), max(int(img.height * scale), 64)
-            if new_w == 64 and img.width > 0:
-                new_h = max(int(img.height * (64 / img.width)), 64)
-            elif new_h == 64 and img.height > 0:
-                new_w = max(int(img.width * (64 / img.height)), 64)
-            if (new_w, new_h) == prev_dims:
-                break
-            img = img.resize((new_w, new_h), Image.LANCZOS)
-            prev_dims = (new_w, new_h)
-            logger.info("Resized to %dx%d (attempt %d)", new_w, new_h, attempt)
-        dims_ok = max_dimension is None or max(img.width, img.height) <= max_dimension
+
+    dim_steps, fit_dims = _vision_resize_steps(orig_dims, max_dimension)
+    work_img = None
+    for attempt, dims in enumerate(dim_steps):
+        if dims == orig_dims:
+            target = img
+        elif dims == fit_dims:
+            target = img.resize(dims, Image.LANCZOS)
+            logger.info("Resized to %dx%d (attempt %d)", dims[0], dims[1], attempt + 1)
+        else:
+            # Anchor the first byte-budget fallback rung on the original image, then halve down.
+            src = img if work_img is None else work_img
+            work_img = src.resize(dims, Image.LANCZOS)
+            target = work_img
+            logger.info("Resized to %dx%d (attempt %d)", dims[0], dims[1], attempt + 1)
+        last_dims = (target.width, target.height)
+        dims_ok = max_dimension is None or max(last_dims) <= max_dimension
         for q in quality_steps:
             buf = BytesIO()
-            img.save(buf, format=pil_format, **({} if q is None else {"quality": q}))
+            target.save(buf, format=pil_format, **({} if q is None else {"quality": q}))
             candidate = f"data:{out_mime};base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
             if len(candidate) <= max_base64_bytes and dims_ok:
                 logger.info("Auto-resized image fits: %.1f MB (quality=%s, %dx%d)",
-                            len(candidate) / (1024 * 1024), q, img.width, img.height)
-                _record_scale(img.width, img.height)
+                            len(candidate) / (1024 * 1024), q, target.width, target.height)
+                _record_scale(target.width, target.height)
                 return candidate
     if candidate is None:
         return _raw()
     logger.warning("Auto-resize could not fit image under %.1f MB (best: %.1f MB)",
                    max_base64_bytes / (1024 * 1024), len(candidate) / (1024 * 1024))
-    _record_scale(img.width, img.height)
+    _record_scale(last_dims[0], last_dims[1])
     return candidate
 
 

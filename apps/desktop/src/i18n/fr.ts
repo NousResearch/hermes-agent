@@ -2908,7 +2908,7 @@ export const frOverrides = {
     agentsCount: count => `${count} ${count === 1 ? 'agent' : 'agents'}`,
     activeCount: count => `${count} actifs`,
     failedCount: count => `${count} échoués`,
-    toolsCount: count => `${count} outils`,
+    toolsCount: count => `${count} outil${count === 1 ? '' : 's'}`,
     filesCount: count => `${count} fichiers`,
     updatedAgo: age => `mis à jour il y a ${age}`,
     ageNow: 'maintenant',

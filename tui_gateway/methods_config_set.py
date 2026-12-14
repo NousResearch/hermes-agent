@@ -27,13 +27,10 @@ class ManagedKeyError(ConfigWriteError):
 def _refuse_managed_keys(*key_paths: str) -> None:
     """Refuse the whole write when the managed scope pins any of these exact dotted leaves, with
     the refusal ``hermes config set`` prints for the same key."""
-    from hermes_cli import managed_scope
-    from hermes_cli.config import _managed_source
+    from hermes_cli.config_store import managed_key_refusal
     for key_path in key_paths:
-        if managed_scope.is_key_managed(key_path):
-            raise ManagedKeyError(
-                f"Cannot set '{key_path}': it is managed by your administrator ({_managed_source('config.yaml')}) "
-                "and cannot be changed. Contact your administrator to modify it.", code="config_key_managed")
+        if msg := managed_key_refusal(key_path, "set"):
+            raise ManagedKeyError(msg, code="config_key_managed")
 
 
 def _refuse_managed_model_pick(reasoning_effort: str = "", result=None) -> None:
@@ -56,27 +53,13 @@ def _refuse_managed_model_pick(reasoning_effort: str = "", result=None) -> None:
 
 
 def _write_display_sections(*, sections=None, drop_sections=(), **display_fields) -> None:
-    """Persist ``display.<field>`` + ``display.sections`` edits via the raw (uncached) write-back.
-    Without a config file (remote backend) they are explicit keyed edits, refused as a whole when
-    any key is locked (never the bulk save's silent omission of the locked part)."""
-    from hermes_cli.config_backend import supports_file_tooling
+    """Persist ``display.<field>`` + ``display.sections`` edits as ONE atomic keyed patch, refused
+    as a whole when any key is managed or locked."""
     _refuse_managed_keys(*(f"display.{field}" for field in display_fields),
                          *(f"display.sections.{name}" for name in (*(sections or {}), *drop_sections)))
-    if not supports_file_tooling():
-        sets = {f"display.{field}": v for field, v in display_fields.items()}
-        sets.update({f"display.sections.{name}": v for name, v in (sections or {}).items()})
-        _write_config_changes(sets, tuple(f"display.sections.{name}" for name in drop_sections))
-        return
-    cfg = _load_cfg_raw()
-    display = cfg.get("display") if isinstance(cfg.get("display"), dict) else {}
-    cur = display.get("sections") if isinstance(display.get("sections"), dict) else {}
-    display.update(display_fields)
-    cur.update(sections or {})
-    for name in drop_sections:
-        cur.pop(name, None)
-    display["sections"] = cur
-    cfg["display"] = display
-    _save_cfg(cfg)
+    sets = {f"display.{field}": v for field, v in display_fields.items()}
+    sets.update({f"display.sections.{name}": v for name, v in (sections or {}).items()})
+    _write_config_changes(sets, tuple(f"display.sections.{name}" for name in drop_sections))
 
 
 def _emit_session_info(sid: str, session: dict) -> None:
@@ -517,17 +500,8 @@ def _set_cwd(rid, params, key, value, session):
 
 @_cfgset_guarded
 def _set_prompt(rid, params, key, value, session):
-    from hermes_cli.config_backend import supports_file_tooling
     _refuse_managed_keys("custom_prompt")
-    if not supports_file_tooling():  # one explicit key: refused when locked, never silently dropped
-        _write_config_changes({}, ("custom_prompt",)) if value == "clear" else _write_config_changes({"custom_prompt": value})
-        return _kv(rid, key, "" if value == "clear" else value)
-    cfg = _load_cfg_raw()  # write-back round-trip
-    if value == "clear":
-        cfg.pop("custom_prompt", None)
-    else:
-        cfg["custom_prompt"] = value
-    _save_cfg(cfg)
+    _write_config_changes({}, ("custom_prompt",)) if value == "clear" else _write_config_changes({"custom_prompt": value})
     return _kv(rid, key, "" if value == "clear" else value)
 
 

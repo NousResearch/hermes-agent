@@ -1346,10 +1346,17 @@ def _prune_scratch_dir_once(scratch: Path) -> None:
 
 
 def scratch_dir_usage_bytes(scratch: Path | None = None) -> int:
-    """Total bytes under the scratch dir (for ``hermes doctor``); 0 when unreadable."""
+    """Total file bytes for ``hermes doctor``, excluding junction targets."""
+    from pm.filesystem import is_junction
+
     root = scratch if scratch is not None else get_scratch_dir(prune=False)
+    if is_junction(root):
+        return 0
     total = 0
-    for dirpath, _dirnames, filenames in os.walk(root, onerror=lambda _e: None):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=lambda _e: None):
+        # os.walk follows NTFS junctions such as pnpm's links back to installed projects.
+        if os.name == "nt":
+            dirnames[:] = [name for name in dirnames if not is_junction(Path(dirpath, name))]
         for name in filenames:
             with contextlib.suppress(OSError):
                 total += os.lstat(os.path.join(dirpath, name)).st_size

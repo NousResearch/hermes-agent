@@ -243,16 +243,9 @@ export interface VoiceLiveHandlers {
   onUserSpeaking?: (speaking: boolean) => void
   /** Auto moved this call off the subscription (plan refused or allowance spent) onto the API key. */
   onAuthFallback?: (fallback: LiveAuthFallback) => void
-  /** A call on Nous credits hung up, but the gateway never confirmed it ended (every release attempt
-   *  failed): it may be billed until the gateway settles it. Called once. */
-  onReleaseUnconfirmed?: () => void
 }
 
 const CLOSE_TIMEOUT_MS = 15_000
-/** Release requests per Nous-credits call (each one is itself retried by the backend), and the
- *  pauses between them. */
-const RELEASE_ATTEMPTS = 3
-const RELEASE_BACKOFF_MS = [2_000, 5_000]
 // Host candidates gather in a few ms (no STUN/TURN servers are configured) and the vendor
 // answers with what it got, so never hold the call for a full gather.
 export const ICE_GATHER_TIMEOUT_MS = 400
@@ -577,8 +570,6 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   /** Where the session was created (connection + profile, resolved once), so the release reaches
    *  that backend profile even if the app switched gateways or profiles before the call tore down. */
   private releaseOwner: null | ResolvedOwner = null
-  /** The one release of this call (in flight or settled): never two at once, never repeated. */
-  private releasing: null | Promise<void> = null
   /** The delegation currently being answered by Hermes; late results for an
    *  older id are dropped by the conversation hook. */
   activeDelegationId: null | string = null
@@ -740,7 +731,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     this.releaseOwner = requestOwner
 
     if (this.finalized) {
-      void this.release()
+      this.release()
 
       return
     }
@@ -1026,9 +1017,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     })
   }
 
-  /** Hang up: the user's media stops now (mic, both captures, the talk-over detector, the voice);
-   *  then ask for `session.closed` and tear the call down after it (or a timeout). On Nous credits
-   *  the gateway close goes first, so it reads the exact usage. */
+  /** Hang up: the user's media stops now (mic, both captures, the talk-over detector, the voice),
+   *  `session.close` goes out on the data channel at once, and the call tears down on
+   *  `session.closed` (or a timeout). On Nous credits the gateway close runs beside it, never
+   *  gating it. */
   close(): void {
     if (this.finalized || this.hangingUp) {
       return
@@ -1038,14 +1030,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     // Nothing is handed to Hermes from a call that is hanging up (a recovery due inside the close).
     this.utterances.dispose()
     this.stopMedia()
-
-    if (this.releaseId) {
-      this.closeTimer = window.setTimeout(() => this.finish('close_requested', null), CLOSE_TIMEOUT_MS)
-      void this.release().then(() => this.closeOverDataChannel())
-
-      return
-    }
-
+    this.release()
     this.closeOverDataChannel()
   }
 
@@ -1078,45 +1063,26 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       return
     }
 
-    this.closeTimer ??= window.setTimeout(() => this.finish('close_requested', null), CLOSE_TIMEOUT_MS)
+    this.closeTimer = window.setTimeout(() => this.finish('close_requested', null), CLOSE_TIMEOUT_MS)
   }
 
-  /** End a Nous-credits session on the gateway through the backend (which holds the Nous token).
-   *  One release per call, kept until the gateway confirms: a release the backend could not confirm
-   *  (`retry`) or could not reach is tried again, `RELEASE_ATTEMPTS` times in all; if none is
-   *  confirmed, `onReleaseUnconfirmed` warns the user. Nothing about the user's media waits on it. */
-  private release(): Promise<void> {
-    if (!this.releaseId) {
-      return Promise.resolve()
+  /** End a Nous-credits session on the gateway through the backend (which holds the credential
+   *  that opened it): once, best effort. A missed close is billed at most until the gateway's
+   *  5-minute sweep, so nothing retries it or waits on it. */
+  private release(): void {
+    const releaseId = this.releaseId
+
+    if (!releaseId) {
+      return
     }
 
-    this.releasing ??= this.releaseUntilConfirmed(this.releaseId)
-
-    return this.releasing
-  }
-
-  private async releaseUntilConfirmed(releaseId: string): Promise<void> {
-    for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt++) {
-      if (attempt) {
-        await new Promise(resolve => window.setTimeout(resolve, RELEASE_BACKOFF_MS[attempt - 1]))
-      }
-
-      const answer = await hermesApiAs<{ released?: boolean; retry?: boolean }>(this.releaseOwner ?? resolveOwnerNow(), {
-        body: { engine: 'gpt-live', release_id: releaseId },
-        method: 'POST',
-        path: '/api/audio/voice-live/release',
-        timeoutMs: 25_000
-      }).catch(() => null)
-
-      // Confirmed, or nothing left to release (the gateway no longer knows the session).
-      if (answer && answer.retry !== true) {
-        this.releaseId = null
-
-        return
-      }
-    }
-
-    this.handlers.onReleaseUnconfirmed?.()
+    this.releaseId = null
+    void hermesApiAs(this.releaseOwner ?? resolveOwnerNow(), {
+      body: { engine: 'gpt-live', release_id: releaseId },
+      method: 'POST',
+      path: '/api/audio/voice-live/release',
+      timeoutMs: 25_000
+    }).catch(() => undefined)
   }
 
   private finish(reason: string, usageSeconds: null | number): void {
@@ -1138,8 +1104,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     this.events?.close()
     this.peer?.close()
     this.audio.srcObject = null
-    // A call that dropped (or timed out closing) on Nous credits is still released.
-    void this.release()
+    // A call that dropped on Nous credits is still released.
+    this.release()
     this.handlers.onClosed(reason, usageSeconds)
   }
 }

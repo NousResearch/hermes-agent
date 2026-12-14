@@ -476,7 +476,6 @@ export const en: Translations = {
       authFallbackQuota: (engine, account, vendor) => `Your ${account} voice allowance is used up, so this ${engine} call runs on your ${vendor} API key (billed per minute).`,
       authFallbackRefused: (engine, account, vendor) => `Your ${account} plan refused ${engine}, so this call runs on your ${vendor} API key (billed per minute).`,
       authFallbackFromNous: (engine, account, vendor, onKey) => (onKey ? `Nous couldn't take this ${engine} call (out of credits, no paid access, or too many live calls), so it runs on your ${vendor} API key (billed per minute).` : `Nous couldn't take this ${engine} call (out of credits, no paid access, or too many live calls), so it runs on your ${account} plan.`),
-      releaseUnconfirmed: engine => `${engine} could not confirm with Nous that the call ended. It may be billed until Nous settles it, within a few minutes.`,
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Switch ${engine} to your ${vendor} API key to keep talking.` : `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Add an ${vendor} API key to keep talking.`,
       useApiKey: vendor => `Use ${vendor} API key`,
       microphoneAccessDenied: 'Microphone access denied.',

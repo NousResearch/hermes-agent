@@ -13,6 +13,15 @@ const RELEASE = '/api/audio/voice-live/release'
 
 function install(answer: Record<string, unknown>) {
   const channel: Record<string, (event?: unknown) => void> = {}
+  // What the call sent on the data channel (`open()` it first; it starts connecting).
+  const sent: Array<{ type: string }> = []
+
+  const dataChannel = {
+    addEventListener: (name: string, listener: (event?: unknown) => void) => (channel[name] = listener),
+    close: () => undefined,
+    readyState: 'connecting',
+    send: (raw: string) => sent.push(JSON.parse(raw) as { type: string })
+  }
   const track = { enabled: true, stop: vi.fn() }
   const stream = { getAudioTracks: () => [track], getTracks: () => [track] }
 
@@ -21,11 +30,7 @@ function install(answer: Record<string, unknown>) {
     addTrack = () => undefined
     close = () => undefined
     connectionState = 'new'
-    createDataChannel = () => ({
-      addEventListener: (name: string, listener: (event?: unknown) => void) => (channel[name] = listener),
-      close: () => undefined,
-      readyState: 'connecting'
-    })
+    createDataChannel = () => dataChannel
     createOffer = async () => ({})
     iceGatheringState = 'complete'
     localDescription = { sdp: 'v=0\r\n' }
@@ -65,7 +70,12 @@ function install(answer: Record<string, unknown>) {
   const releases = () =>
     api.mock.calls.map(([request]) => request as { body?: unknown; path: string }).filter(r => r.path === RELEASE)
 
-  return { channel, gate, releases, track }
+  const open = () => {
+    dataChannel.readyState = 'open'
+    channel.open?.()
+  }
+
+  return { channel, gate, open, releases, sent, track }
 }
 
 afterEach(() => {
@@ -107,72 +117,37 @@ describe('GPT-Live release on Nous credits', () => {
     expect(rig.releases()).toHaveLength(1)
   })
 
-  it('keeps asking until the gateway confirms the close, then stops, with no warning', async () => {
+  it('sends session.close on the data channel at once, whatever the gateway release is doing', async () => {
     const rig = install({ release_id: 'olg_5', session: { id: 'olg_5' } })
-    rig.gate.answers.push({ ok: true, released: false, retry: true }, 'network')
-    const onReleaseUnconfirmed = vi.fn()
-    const session = new VoiceLiveSession({
-      onClosed: vi.fn(),
-      onDelegation: () => undefined,
-      onError: () => undefined,
-      onReleaseUnconfirmed
-    })
+    rig.gate.release = new Promise(() => undefined)
+    const session = new VoiceLiveSession({ onClosed: vi.fn(), onDelegation: () => undefined, onError: () => undefined })
     await session.start([])
-    vi.useFakeTimers()
+    rig.open()
 
-    try {
-      session.close()
-      await vi.advanceTimersByTimeAsync(60_000)
-    } finally {
-      vi.useRealTimers()
-    }
+    session.close()
 
-    expect(rig.releases()).toHaveLength(3)
-    expect(onReleaseUnconfirmed).not.toHaveBeenCalled()
+    expect(rig.sent.map(event => event.type)).toContain('session.close')
+    expect(rig.releases()).toHaveLength(1)
   })
 
-  it('warns once, and stops retrying, when the close could never be confirmed', async () => {
+  it('asks for the release once, best effort: a failed release is never retried', async () => {
     const rig = install({ release_id: 'olg_6', session: { id: 'olg_6' } })
-    rig.gate.answers.push(...Array.from({ length: 10 }, () => ({ ok: true, released: false, retry: true })))
-    const onReleaseUnconfirmed = vi.fn()
+    rig.gate.answers.push('network', 'network', 'network')
     const onClosed = vi.fn()
-    const session = new VoiceLiveSession({
-      onClosed,
-      onDelegation: () => undefined,
-      onError: () => undefined,
-      onReleaseUnconfirmed
-    })
+    const session = new VoiceLiveSession({ onClosed, onDelegation: () => undefined, onError: () => undefined })
     await session.start([])
     vi.useFakeTimers()
 
     try {
       session.close()
-      // The user's media is gone at once; nothing waits on the gateway for that.
-      expect(rig.track.stop).toHaveBeenCalled()
+      rig.channel.close?.()
       await vi.advanceTimersByTimeAsync(120_000)
     } finally {
       vi.useRealTimers()
     }
 
-    expect(rig.releases()).toHaveLength(3)
-    expect(onReleaseUnconfirmed).toHaveBeenCalledTimes(1)
-    expect(onClosed).toHaveBeenCalledTimes(1)
-  })
-
-  it('never has two releases of the same call in flight', async () => {
-    const rig = install({ release_id: 'olg_7', session: { id: 'olg_7' } })
-    let answer: () => void = () => undefined
-    rig.gate.release = new Promise<void>(resolve => (answer = () => resolve()))
-    const session = new VoiceLiveSession({ onClosed: vi.fn(), onDelegation: () => undefined, onError: () => undefined })
-    await session.start([])
-
-    session.close()
-    rig.channel.close?.()
-    answer()
-    await vi.waitFor(() => expect(rig.releases()).toHaveLength(1))
-    await new Promise(resolve => setTimeout(resolve, 0))
-
     expect(rig.releases()).toHaveLength(1)
+    expect(onClosed).toHaveBeenCalledTimes(1)
   })
 
   it('releases on the profile the call was created on, even after a profile switch', async () => {

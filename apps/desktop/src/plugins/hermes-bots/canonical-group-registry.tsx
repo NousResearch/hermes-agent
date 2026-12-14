@@ -17,6 +17,10 @@ const $canonicalGroupListRevision = atom(0)
 // disband (or a failed re-read keeping the last good list) never lists them again.
 export const $disbandedGatewayRooms = atom<ReadonlySet<string>>(new Set())
 
+// Connections whose last good room read was `groups.list_all`: every profile's rooms, so a room
+// of another profile it no longer lists is gone, not merely unread (an older gateway lists one).
+export const $hostWideGatewayRoomConnections = atom<ReadonlySet<string>>(new Set())
+
 export function refreshGatewayGroupRooms(): void {
   $canonicalGroupListRevision.set($canonicalGroupListRevision.get() + 1)
 }
@@ -241,6 +245,15 @@ async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<Gatewa
   const kept = [...hidden].filter(key => !key.startsWith(prefix) || keys.has(key))
 
   if (kept.length !== hidden.size) {$disbandedGatewayRooms.set(new Set(kept))}
+
+  const hostWide = new Set($hostWideGatewayRoomConnections.get())
+  const wasHostWide = hostWide.has(route.connectionId)
+  const isHostWide = prefix !== canonicalGroupKey(route, '')
+
+  if (wasHostWide !== isHostWide) {
+    if (isHostWide) {hostWide.add(route.connectionId)} else {hostWide.delete(route.connectionId)}
+    $hostWideGatewayRoomConnections.set(hostWide)
+  }
 
   return listed
 }

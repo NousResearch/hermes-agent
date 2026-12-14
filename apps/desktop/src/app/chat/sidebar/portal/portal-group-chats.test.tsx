@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { MessageSquarePlus, MoreHorizontal, Plus } from '@/lib/icons'
 import type * as GroupRegistry from '@/plugins/hermes-bots/canonical-group-registry'
-import { useGatewayGroupRooms } from '@/plugins/hermes-bots/canonical-group-registry'
+import { $hostWideGatewayRoomConnections, useGatewayGroupRooms } from '@/plugins/hermes-bots/canonical-group-registry'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { $groupChats } from '@/plugins/hermes-bots/group-chat'
 import { openGroupChat } from '@/plugins/hermes-bots/group-chat-view'
@@ -164,6 +164,18 @@ describe('rooms seen under an agent that was active earlier', () => {
   afterEach(() => {
     $activeGatewayProfile.set('default')
     $connection.set(null)
+    $hostWideGatewayRoomConnections.set(new Set())
+  })
+
+  it("drop another agent's room once a host-wide read stops listing it (HADESK-777)", () => {
+    $connection.set({ connectionId: 'local' } as never)
+    act(() => $hostWideGatewayRoomConnections.set(new Set(['local'])))
+    const view = show('default', [roomOf('writer', 'r9', 'Desk notes'), roomOf('default', 'r1', 'Launch crew')])
+    expect(listed()).toBe('Launch crew@default, Desk notes@writer')
+
+    // Disbanded from another window: the next host-wide read leaves it out.
+    show('default', [roomOf('default', 'r1', 'Launch crew')], view)
+    expect(listed()).toBe('Launch crew@default')
   })
 
   it('stay listed when another agent becomes the active one', () => {

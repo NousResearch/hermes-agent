@@ -898,6 +898,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             scope.setMessages(current => current.filter(m => m.id !== optimisticId))
           }
 
+          // The draft's Enter clock, unless a later turn has set its own since.
+          setTurnStartedAt(current => (current === enteredAt ? null : current))
+
           return
         }
 

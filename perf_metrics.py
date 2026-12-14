@@ -11,7 +11,8 @@ accounting (the ADR's named cost baseline; escalate above it, never silently re-
 The two artefacts stay two products ON PURPOSE: the raw log carries ``conn`` (per-caller
 attribution); the metrics deliberately have NO conn/session label. Cardinality is the
 contract — labels are exactly ``proto``/``surface``/``op``/``status_class``/``proc``,
-buckets are fixed at 1 ms..30 s (never deployment-configurable), and above ``_OP_CAP``
+buckets are fixed at 1 ms..300 s (never deployment-configurable; ceiling raised from
+30 s by the 2026-12-13 ADR-293 amendment), and above ``_OP_CAP``
 distinct ops the tail folds into ``op="unmatched"`` (top ops kept by count) with ONE
 WARN. Sustained "unmatched" traffic means op normalization failed — fix normalization,
 never the cap. ``proc`` has 2 values and doubles the worst-case series count (see
@@ -63,8 +64,10 @@ except ImportError:  # pragma: no cover - non-POSIX
 
 logger = logging.getLogger("perf_metrics")
 
-# Fixed buckets 1 ms..30 s (ADR-293 Decision 7 verbatim). NOT deployment-configurable.
-BUCKETS_S = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
+# Fixed buckets 1 ms..300 s (ADR-293 Decision 7, ceiling 30 s -> 300 s by the
+# 2026-12-13 amendment, card t_dae96861). NOT deployment-configurable.
+BUCKETS_S = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30,
+             60, 120, 300)
 # Frames are a COUNT, so the seconds ladder would be nonsense; same geometric shape,
 # counted. ``_sum`` of this family is the total frames delivered — the batch-size signal.
 BUCKETS_FRAMES = (1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000)

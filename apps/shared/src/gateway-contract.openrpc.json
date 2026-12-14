@@ -48490,6 +48490,17 @@
             ],
             "default": null,
             "title": "Tool Preview"
+          },
+          "stop_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubagentStopReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -48798,6 +48809,18 @@
             "default": null,
             "title": "Accepting Steer"
           },
+          "stop_requested_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stop Requested At"
+          },
           "child_session_id": {
             "anyOf": [
               {
@@ -48889,6 +48912,31 @@
           "text"
         ],
         "title": "SubagentSteerResult",
+        "type": "object"
+      },
+      "SubagentStopReceipt": {
+        "additionalProperties": false,
+        "description": "``agent/subagents/child_run.py::_stop_receipt``: a stopped child's tool calls by recorded outcome.",
+        "properties": {
+          "finished": {
+            "title": "Finished",
+            "type": "integer"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "unknown": {
+            "title": "Unknown",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "finished",
+          "skipped",
+          "unknown"
+        ],
+        "title": "SubagentStopReceipt",
         "type": "object"
       },
       "SubagentTailResult": {

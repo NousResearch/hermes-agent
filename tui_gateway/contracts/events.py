@@ -688,6 +688,14 @@ class SubagentOutputTailEntry(Payload):
     is_error: bool
 
 
+class SubagentStopReceipt(Payload):
+    """``agent/subagents/child_run.py::_stop_receipt``: a stopped child's tool calls by recorded outcome."""
+
+    finished: int
+    skipped: int
+    unknown: int
+
+
 class SubagentEventPayload(Payload):
     """``tool_progress._progress_subagent`` — every ``subagent.*`` frame; identity fields are optional
     because older emitters omit them and the TUI spawn tree falls back to flat rendering."""
@@ -716,6 +724,8 @@ class SubagentEventPayload(Payload):
     summary: str | None = None
     duration_seconds: float | None = None
     tool_preview: str | None = None
+    #: ``subagent.complete`` of a stopped child only: nothing it did was undone.
+    stop_receipt: SubagentStopReceipt | None = None
 
 
 for _name, _doc in (

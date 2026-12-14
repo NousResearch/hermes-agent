@@ -712,6 +712,9 @@ class SubagentSnapshot(Result):
     tool_count: int | None = None
     last_tool: str | None = None
     accepting_steer: bool | None = None
+    #: Epoch seconds of the first accepted stop. Set means the stop was accepted but the child's worker has not
+    #: exited yet (a tool ignoring cancellation); the row disappears once that worker's cleanup finishes.
+    stop_requested_at: float | None = None
     #: The child's own stored session (``session.transcript`` reads it by ``subagent_id``); None until it has one.
     child_session_id: str | None = None
 

@@ -703,6 +703,19 @@ def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:
                 tool_trace[-1].update(result_meta)  # no tool_call_id: pair with the latest call
     return tool_trace
 
+def _stop_receipt(messages: list[dict[str, Any]]) -> dict[str, int]:
+    """What a stopped child's tool calls did, from the outcome each result row already records (never a rerun):
+    ``finished`` ran to an answer, ``skipped`` never started (``effect_disposition: none``), ``unknown`` was cut
+    mid-run (``unknown``) or has no result row at all, so nothing says whether it ran. Stopping undoes nothing."""
+    calls = [c.get("id") for m in messages if m.get("role") == "assistant" for c in (m.get("tool_calls") or [])
+             if isinstance(c, dict)]
+    outcomes = {m.get("tool_call_id"): m.get("effect_disposition") for m in messages if m.get("role") == "tool"}
+    receipt = {"finished": 0, "skipped": 0, "unknown": 0}
+    for call_id in calls:
+        disposition = outcomes[call_id] if call_id in outcomes else "unknown"
+        receipt[{None: "finished", "none": "skipped"}.get(disposition, "unknown")] += 1
+    return receipt
+
 def _build_result_entry(
     child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
 ) -> dict[str, Any]:
@@ -790,6 +803,8 @@ def _build_result_entry(
             entry["usage_limit"] = result["usage_limit"]
     elif interrupt_note:
         entry["error"] = interrupt_note
+    if result.get("interrupted", False):
+        entry["stop_receipt"] = _stop_receipt(result.get("messages") or [])
 
     # Schema-validation outcome — emitted ONLY when a schema was requested, so
     # legacy (schema-less) payloads keep their exact shape.
@@ -1263,6 +1278,8 @@ class _ChildRun:
             "files_written": sorted({p for tid, paths in _files_written_map.items() if tid == self.child_task_id for p in paths})[:40],
             "output_tail": _extract_output_tail(result, max_entries=8, max_chars=600),
         }
+        if entry.get("stop_receipt"):
+            complete_kwargs["stop_receipt"] = entry["stop_receipt"]
         if entry.get("failure_reason"):
             # Classified verdict rides the event so every surface glosses the failure the same way.
             complete_kwargs["failure_reason"] = entry["failure_reason"]

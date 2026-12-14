@@ -2662,6 +2662,7 @@ export interface SubagentSnapshot {
   tool_count?: number | null
   last_tool?: string | null
   accepting_steer?: boolean | null
+  stop_requested_at?: number | null
   child_session_id?: string | null
 }
 /** Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` / ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal. */
@@ -6735,12 +6736,19 @@ export interface SubagentEventPayload {
   summary?: string | null
   duration_seconds?: number | null
   tool_preview?: string | null
+  stop_receipt?: SubagentStopReceipt | null
 }
 /** ``agent/subagents/results.py::_extract_output_tail`` row. */
 export interface SubagentOutputTailEntry {
   tool: string
   preview: string
   is_error: boolean
+}
+/** ``agent/subagents/child_run.py::_stop_receipt``: a stopped child's tool calls by recorded outcome. */
+export interface SubagentStopReceipt {
+  finished: number
+  skipped: number
+  unknown: number
 }
 /** ``tool_progress._progress_moa_reference``. */
 export interface MoaReferencePayload {

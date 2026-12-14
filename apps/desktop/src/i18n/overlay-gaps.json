@@ -834,7 +834,6 @@
   "notifications.errors.storageFailure": ["ar","ja","zh","zh-hant"],
   "notifications.installMethodUnsupportedTitle": ["ar"],
   "notifications.native.creditsTitle": ["ar"],
-  "notifications.sharedProfileWarning": ["de","es","fr"],
   "notifications.updateReadyMessageAppInstaller": ["ar","de","es","fr","ja","zh-hant"],
   "onboarding.apiKeyOptions.fireworks.description": ["ar"],
   "onboarding.apiKeyOptions.fireworks.short": ["ar"],

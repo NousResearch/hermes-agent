@@ -1,12 +1,15 @@
 import { capabilityScoped, type OwnerScope, ownerScoped, type ProfileScope, profileScoped } from '@/api/client'
 import { hermesApi } from '@/hermes'
+import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
+import { decodeServerEvent, encodeClientEvent, type LiveWireProtocol, parseWireProtocol } from '@/lib/voice-live-wire'
+import { openTalkOverTap, TalkOverHold, type TalkOverTap } from '@/lib/voice-talk-over'
 
 /**
  * GPT-Live voice chat: the full-duplex voice frontend that DELEGATES to Hermes.
  *
  * `voice.voice_chat_mode: gpt-live` swaps the chained mic → STT → turn → TTS
- * loop for one OpenAI voice model (`gpt-live-1`) that listens and speaks at
+ * loop for one OpenAI voice model (`gpt-live-1.1`) that listens and speaks at
  * the same time over WebRTC and has no tools of its own. Whenever the user
  * asks for real work it emits `session.delegation.created`; the desktop turns
  * that into an ordinary Hermes turn on the open session and streams the reply
@@ -178,6 +181,8 @@ export interface VoiceLiveTransport {
   instruct(content: string): void
   setMuted(muted: boolean): void
   close(): void
+  /** The request was replaced: drop whatever of its reply is still waiting to be said. */
+  dropQueuedSpeech?(): void
   /** The recent transcript window, newest last (re-read after a bare stop phrase settles). */
   contextWindow(): LiveTranscriptFragment[]
   /** Every word the user said is already in `contextWindow()` when a delegation arrives: the
@@ -197,6 +202,11 @@ export interface VoiceLiveHandlers {
   onClosed: (reason: string, usageSeconds: null | number) => void
   /** Transcript deltas, for captions / live UI. */
   onTranscript?: (fragment: LiveTranscriptFragment) => void
+  /** The vendor's cumulative live hypothesis of the user's words before their transcript (Grok's
+   *  `input_audio_transcription.updated`); display only, the next user `onTranscript` replaces it. */
+  onUserHearing?: (text: string) => void
+  /** The call's (echo-cancelled) microphone capture is open: the live UI's level meter reads it. */
+  onMicStream?: (stream: MediaStream) => void
   /** The user cut the voice off: of item `item`'s words only `heard` were played (its transcript
    *  ran ahead of the audio). */
   onTranscriptCut?: (item: string, heard: string) => void
@@ -479,12 +489,24 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private started = false
   /** `voice.greeting` from the session response; said once on the first `session.started`. */
   private greeting = ''
+  /** The call's data-channel dialect, named by the backend when it opened the call. */
+  private wireProtocol: LiveWireProtocol = 'live'
   private eventCounter = 0
   private transcript: LiveTranscriptFragment[] = []
   private speakingProbe: null | number = null
   private analyser: null | AnalyserNode = null
   private audioContext: null | AudioContext = null
   private lastSpeaking = false
+  private micMuted = false
+  /** Reads the user talking over the voice off an uncancelled twin of the mic (voice-talk-over). */
+  private talkOverTap: null | TalkOverTap = null
+  /** The voice muted in place (locally: GPT-Live's own cut still truncates its reply) the moment
+   *  the user talks over it. Their words transcribed confirm it; it lifts once the remote track
+   *  goes quiet, after TALK_OVER_CONFIRM_MS with no words (a cough), or at the latest 3 s after
+   *  words GPT-Live kept talking through (a backchannel). */
+  private readonly talkOver = new TalkOverHold(silenced => {
+    this.audio.muted = silenced
+  })
   /** The newest task note, held until the user next speaks (see `think`). */
   private heldNote: null | { delegationId: null | string; text: string } = null
   /** Utterance tracking and the delegation hold (`voice-live-utterance-hold.ts`). */
@@ -492,6 +514,17 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   /** What the voice says now is text it was handed to read (`speak`): from that hand-off until the
    *  user next speaks or the voice is asked for words of its own (`progress`). */
   private relaying = false
+  /** Where on the call's clock the latest hand-off was made: user words that started before it
+   *  were said before the voice began reading (their transcript lands late), so they end nothing. */
+  private relayFromMs = 0
+  /** How far the call's clock runs behind wall time, from the least-delayed event seen so far. */
+  private clockLagMs: null | number = null
+  /** Results wait here while the voice is still voicing the previous one (voice-live-commentary.ts). */
+  private readonly commentary = new LiveCommentaryQueue((delegationId, content) => {
+    this.relaying = true
+    this.relayFromMs = this.callClockNow()
+    this.appendCommentary(delegationId, content)
+  })
   sessionId: null | string = null
   /** The delegation currently being answered by Hermes; late results for an
    *  older id are dropped by the conversation hook. */
@@ -503,6 +536,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     this.utterances = new LiveUtteranceHold({
       activeDelegationId: () => this.activeDelegationId,
       contextWindow: () => this.contextWindow(),
+      delegationRecovered: id => this.delegationOpened(id),
       finalized: () => this.finalized,
       onDelegation: (id, context, options) => handlers.onDelegation(id, context, options)
     })
@@ -525,7 +559,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       return false
     }
 
-    this.events.send(JSON.stringify(event))
+    for (const frame of encodeClientEvent(this.wireProtocol, event)) {
+      this.events.send(JSON.stringify(frame))
+    }
 
     return true
   }
@@ -574,6 +610,21 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
 
     this.microphone = microphone
+    this.handlers.onMicStream?.(microphone)
+    const tapIO = {
+      muted: () => this.micMuted,
+      onTalkOver: () => this.talkOver.heard(),
+      // The probe's speaking read (sound within the last ~0.4 s): one 10 ms analyser window every
+      // 100 ms misses quiet syllables, and talk-over needs the voice audible on consecutive frames.
+      voiceAudible: () => this.lastSpeaking && !this.talkOver.silenced
+    }
+    void openTalkOverTap(microphone, tapIO).then(tap => {
+      if (this.finalized) {
+        tap?.close()
+      } else {
+        this.talkOverTap = tap
+      }
+    })
 
     for (const track of this.microphone.getAudioTracks()) {
       connection.addTrack(track, this.microphone)
@@ -607,6 +658,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       auth_fallback?: unknown
       greeting?: string
       ok: boolean
+      protocol?: string
       session?: { id: string }
       transport?: { sdp: string; type: string }
     }>({
@@ -626,6 +678,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
 
     this.sessionId = response.session?.id ?? null
+    this.wireProtocol = parseWireProtocol(response.protocol)
     this.greeting = response.greeting?.trim() ?? ''
     const fallback = parseAuthFallback(response.auth_fallback)
 
@@ -667,11 +720,20 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
         const loud = peak > 6
         quietFrames = loud ? 0 : quietFrames + 1
+
+        if (loud) {
+          this.commentary.voiceHeard()
+        }
         const speaking = loud || quietFrames < 4
 
         if (speaking !== this.lastSpeaking) {
           this.lastSpeaking = speaking
           this.handlers.onSpeakingChange?.(speaking)
+        }
+
+        // The reply the user talked over was cut (or ended): what comes next is heard.
+        if (!speaking) {
+          this.talkOver.release()
         }
       }, 100)
     } catch {
@@ -683,7 +745,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     let event: LiveServerEvent
 
     try {
-      event = JSON.parse(raw) as LiveServerEvent
+      event = decodeServerEvent(JSON.parse(raw) as Record<string, unknown>) as unknown as LiveServerEvent
     } catch {
       return
     }
@@ -695,34 +757,16 @@ export class VoiceLiveSession implements VoiceLiveTransport {
         return
 
       case 'session.input_transcript.delta':
-      case 'session.output_transcript.delta': {
-        const fragment = this.transcriptFragment(event)
-
-        this.transcript.push(fragment)
-
-        if (this.transcript.length > 2_000) {
-          this.transcript.splice(0, this.transcript.length - 1_500)
-        }
-
-        if (fragment.speaker === 'user' && fragment.text.trim()) {
-          this.relaying = false
-        }
-
-        this.handlers.onTranscript?.(fragment)
-
-        if (fragment.speaker === 'user') {
-          this.deliverHeldNote()
-          this.utterances.heardUser(fragment.text)
-        }
+      case 'session.output_transcript.delta':
+        this.handleTranscript(event)
 
         return
-      }
 
       case 'session.delegation.created': {
         const id = event.delegation?.id
 
-        if (id) {
-          this.activeDelegationId = id
+        if (id && !this.utterances.joinsRecovery(id)) {
+          this.delegationOpened(id)
           this.utterances.delegationCreated(id)
         }
 
@@ -749,6 +793,49 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
       default:
         return
+    }
+  }
+
+  private delegationOpened(id: string): void {
+    this.activeDelegationId = id
+    this.commentary.keepOnly(id)
+  }
+
+  private handleTranscript(event: LiveServerEvent): void {
+    const fragment = this.transcriptFragment(event)
+
+    // The user's transcript trails their audio; the voice's can run ahead of its playback.
+    if (fragment.speaker === 'user') {
+      this.noteCallClock(event.end_ms)
+    }
+
+    this.transcript.push(fragment)
+
+    if (this.transcript.length > 2_000) {
+      this.transcript.splice(0, this.transcript.length - 1_500)
+    }
+
+    const said = fragment.text.trim() !== ''
+
+    if (fragment.speaker === 'user' && said && fragment.startMs >= this.relayFromMs) {
+      this.relaying = false
+    }
+
+    if (fragment.speaker === 'user' && said) {
+      this.talkOver.confirm()
+    }
+
+    if (fragment.speaker === 'assistant' && said) {
+      this.commentary.voiceHeard()
+    }
+
+    this.handlers.onTranscript?.(fragment)
+
+    if (fragment.speaker === 'user') {
+      this.deliverHeldNote()
+      this.utterances.heardUser(fragment.text)
+    } else if (said && !fragment.relayed) {
+      this.utterances.heardVoice(fragment.text)
     }
   }
 
@@ -789,7 +876,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private appendThinking(delegationId: null | string, text: string): void {
     this.send({
       content: text,
-      delegation_id: delegationId,
+      delegation_id: this.utterances.wireId(delegationId),
       event_id: this.nextEventId('think'),
       type: 'session.thinking.append'
     })
@@ -798,15 +885,30 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   /** A result the voice should say aloud (GPT-Live is trained to paraphrase it; the persona's
    *  result policy asks for it as given): what it says next is that result. */
   speak(delegationId: null | string, content: string): void {
-    this.relaying = true
-    this.appendCommentary(delegationId, content)
+    this.commentary.say(delegationId, content)
+  }
+
+  dropQueuedSpeech(): void {
+    this.commentary.clear()
+  }
+
+  private noteCallClock(endMs: number | undefined): void {
+    if (endMs) {
+      const lag = Date.now() - endMs
+      this.clockLagMs = this.clockLagMs === null ? lag : Math.min(this.clockLagMs, lag)
+    }
+  }
+
+  /** Now on the call's clock (0 before any timed event: every user word then counts as new). */
+  private callClockNow(): number {
+    return this.clockLagMs === null ? 0 : Date.now() - this.clockLagMs
   }
 
   private appendCommentary(delegationId: null | string, content: string): void {
     for (const chunk of chunkForCommentary(content)) {
       this.send({
         content: chunk,
-        delegation_id: delegationId,
+        delegation_id: this.utterances.wireId(delegationId),
         event_id: this.nextEventId('say'),
         type: 'session.commentary.append'
       })
@@ -840,6 +942,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   }
 
   setMuted(muted: boolean): void {
+    this.micMuted = muted
+
     for (const track of this.microphone?.getAudioTracks() ?? []) {
       track.enabled = !muted
     }
@@ -855,6 +959,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     if (this.finalized) {
       return
     }
+
+    this.commentary.dispose()
+    // Nothing is handed to Hermes from a call that is hanging up (a recovery due inside the close).
+    this.utterances.dispose()
 
     if (!this.send({ type: 'session.close' })) {
       this.finish('close_requested', null)
@@ -878,6 +986,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
 
     this.utterances.dispose()
+    this.commentary.dispose()
+    this.talkOverTap?.close()
+    this.talkOverTap = null
+    this.talkOver.release()
 
     if (this.speakingProbe) {
       window.clearInterval(this.speakingProbe)

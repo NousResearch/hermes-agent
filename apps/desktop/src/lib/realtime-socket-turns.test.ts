@@ -32,6 +32,36 @@ describe('ResponseTurns', () => {
     expect(io.create).toHaveBeenCalledTimes(1)
   })
 
+  it('sentences of a replaced request still waiting for the slot are never said', () => {
+    const io = { create: vi.fn(), say: vi.fn() }
+    const turns = new ResponseTurns(io)
+
+    turns.requestResponse()
+    turns.responseCreated('steer-ack')
+    turns.speak('Lisbon will be warmest, Paris is at 8 degrees.', true)
+    turns.dropRelayed()
+    turns.responseDone('steer-ack')
+    vi.advanceTimersByTime(5_000)
+    expect(io.say).not.toHaveBeenCalled()
+
+    turns.speak('Lisbon will be warmest, Rome is at 16 degrees.', true)
+    expect(io.say).toHaveBeenCalledWith('Lisbon will be warmest, Rome is at 16 degrees.')
+  })
+
+  it("a replaced long answer's close waiting for the slot never asks the voice to sum it up", () => {
+    const io = { create: vi.fn(), say: vi.fn() }
+    const turns = new ResponseTurns(io)
+
+    turns.speak('First of three Paris picks.', true)
+    turns.responseCreated('say1')
+    turns.requestResponse('close')
+    turns.dropRelayed()
+    turns.responseDone('say1')
+    vi.advanceTimersByTime(5_000)
+
+    expect(io.create).not.toHaveBeenCalled()
+  })
+
   it("a long answer's close waiting behind the answer's last sentence still runs", () => {
     const io = { create: vi.fn(), say: vi.fn() }
     const turns = new ResponseTurns(io)

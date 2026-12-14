@@ -588,6 +588,11 @@ class ProjectPathHit:
 _PATH_SPLIT_RE = re.compile(r"[\\/]+")
 
 
+def _path_label(project: Project) -> str:
+    """The name a path query qualifies ``project`` by: its name, or its slug when the name holds a separator."""
+    return project.slug if _PATH_SPLIT_RE.search(project.name) else project.name
+
+
 def _within(root: str, real: str) -> bool:
     return real == root or real.startswith(root.rstrip(os.sep) + os.sep)
 
@@ -615,7 +620,7 @@ def _folder_hits(project: Project, folder: str, dirs: list[str], last: str, refu
     root = os.path.realpath(folder)
     if not os.path.isdir(root) or refused(Path(folder), root):
         return []
-    current, shown = root, [project.name]
+    current, shown = root, [_path_label(project)]
     for segment in dirs:
         match = next((real for entry, real in _visible_entries(current, root, segment, refused)
                       if entry.name.casefold() == segment.casefold() and os.path.isdir(real)), None)
@@ -646,13 +651,13 @@ def find_project_paths(projects: Iterable[Project], query: str, *, limit: int = 
     if not sep:
         needle = head.casefold()
         named = [p for p in live if needle and (needle in p.name.casefold() or needle in p.slug)]
-        return [ProjectPathHit("project", p.id, p.name, p.name) for p in sorted(named, key=lambda p: p.name.casefold())][:limit]
+        return [ProjectPathHit("project", p.id, p.name, _path_label(p)) for p in sorted(named, key=lambda p: p.name.casefold())][:limit]
     segments = _PATH_SPLIT_RE.split(rest)
     dirs, last = [s for s in segments[:-1] if s], segments[-1]
     if any(s in (".", "..") for s in [*dirs, last]):
         return []
     qualifier = head.strip().casefold()
-    hits = [hit for p in live if qualifier in (p.name.casefold(), p.slug)
+    hits = [hit for p in live if qualifier in (_path_label(p).casefold(), p.slug)
             for folder in p.folders for hit in _folder_hits(p, folder.path, dirs, last, refused)]
     hits.sort(key=lambda h: (h.kind != "directory", h.display.casefold()))
     return hits[:limit]

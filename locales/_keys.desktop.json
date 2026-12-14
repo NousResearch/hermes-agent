@@ -4031,6 +4031,8 @@
     "redesign.portalProjects.newChat",
     "redesign.portalProjects.newChatIn",
     "redesign.portalProjects.optionalLabel",
+    "redesign.portalProjects.pathOpenFailed",
+    "redesign.portalProjects.pathResults",
     "redesign.portalProjects.projectActions",
     "redesign.portalProjects.removeFolder",
     "redesign.portalProjects.renameLabel",

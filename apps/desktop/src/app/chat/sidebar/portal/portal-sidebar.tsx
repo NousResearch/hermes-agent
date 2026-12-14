@@ -87,6 +87,7 @@ import {
   PortalNewGroupChatAction,
   useGroupChatMatches
 } from './portal-group-chats'
+import { PortalPathResults } from './portal-path-results'
 import { PortalPinnedEmpty } from './portal-pinned-empty'
 import { PortalSectionHeader } from './portal-section-header'
 import { filterPortalSessions, sortPortalSessions } from './portal-session-filter'
@@ -94,6 +95,7 @@ import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } f
 import { PortalSidebarLiveRegion } from './portal-sidebar-live-region'
 import { PortalSubagentPopoverHost } from './portal-subagent-popover'
 import { UsageStatsCard } from './usage-stats-card'
+import { useProjectPathSearch } from './use-project-path-search'
 import { useSyncPortalBackendProjects } from './use-sync-portal-backend-projects'
 
 /** The owner pair an agent card filters its machine's sessions by: connection and served profile. */
@@ -506,6 +508,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   useSidebarMessagingViewMetric()
 
   const searchBox = usePortalSidebarSearch(setQuery)
+  const pathHits = useProjectPathSearch(query.trim())
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
   const chatOrder = useStore($portalAgentChatOrder)
@@ -706,6 +709,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       searching &&
       settled &&
       pinned.length === 0 &&
+      pathHits.length === 0 &&
       !agents.agents.some(agent => agent.label.toLowerCase().includes(needle)) &&
       !(groups && groups.rooms.length + groups.names.length > 0)
 
@@ -756,6 +760,13 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />
           )}
           {groups && <PortalGroupChats matches={groups} />}
+          <PortalPathResults
+            hits={pathHits}
+            onQuery={next => {
+              setQuery(next)
+              searchBox.inputRef.current?.focus({ preventScroll: true })
+            }}
+          />
           <SimplifiedAgentList
             agents={agents}
             allSessions={all}

@@ -259,3 +259,30 @@ def test_gateway_warning_estimates_from_the_stored_transcript(tmp_path, monkeypa
 
     assert "preflight compression" in (result.warning_message or "")
     assert "auto-compress at ~" in result.warning_message
+
+
+def test_switch_names_the_prefix_it_rereads_priced_only_when_known(monkeypatch):
+    """RUN-052: the next reply's uncached re-read is the last measured prompt, priced at the target's
+    cache-write rate; an unpriced route shows tokens only, and a compaction clears the estimate."""
+    from decimal import Decimal
+
+    from agent.usage_pricing import PricingEntry
+
+    monkeypatch.setattr("hermes_cli.context_switch_guard.resolve_display_context_length", lambda *a, **k: None)
+    priced = PricingEntry(input_cost_per_million=Decimal(3), cache_write_cost_per_million=Decimal("3.75"),
+                          source="official_docs_snapshot")
+    cc = _compressor(monkeypatch)
+    cc.update_from_response({"prompt_tokens": 40_000, "completion_tokens": 10})
+    agent = SimpleNamespace(context_compressor=cc, compression_enabled=True, model="big-model",
+                            provider="openrouter", base_url="https://example.com/v1", api_key="k")
+
+    def line(pricing):
+        monkeypatch.setattr("hermes_cli.context_switch_guard.get_pricing_entry", lambda *a, **k: pricing)
+        result = _result()
+        merge_preflight_compression_warning(result, agent=agent)
+        return result.warning_message
+
+    assert line(priced) == "Prompt cache: the next reply re-reads ~40,000 tokens of context uncached on small-model (~$0.15)."
+    assert line(None) == "Prompt cache: the next reply re-reads ~40,000 tokens of context uncached on small-model."
+    cc.last_prompt_tokens = -1  # what a committed compaction leaves until the next real usage
+    assert not line(priced)

@@ -422,7 +422,7 @@ class GatewayModelCommandsMixin:
         one_turn = False if picker else ctx.one_turn
         from gateway.session_setting_commands import defer_local_model_pick, local_authority_live
         authority, live = local_authority_live(self, source)
-        level = ""
+        level, queued = "", False
         if live is not None:
             # A local session runs its frozen policy: the owner's canonical model mutation is the
             # only commit, landing at the next turn boundary (this command is the running turn).
@@ -441,7 +441,10 @@ class GatewayModelCommandsMixin:
                     logger.warning("Failed to persist model switch", exc_info=True)
                     global_error = t("gateway.model.err_config_not_updated", error=str(e) or type(e).__name__)
         else:
-            error = self._switch_cached_agent_model(result, ctx, picker)
+            # A reply in flight keeps its route: the override and the eviction below are what the
+            # next turn builds from (picker / cost-confirm callbacks land here mid-run too).
+            queued = self._is_session_running(ctx.session_key)
+            error = None if queued else self._switch_cached_agent_model(result, ctx, picker)
             if error is not None:
                 return error
             self._record_switch_metrics(result, ctx, source)
@@ -463,7 +466,7 @@ class GatewayModelCommandsMixin:
             reply += "\n" + self._apply_reasoning_selection(
                 ctx.session_key, _platform_config_key(source.platform), ctx.reasoning_effort,
                 persist_global=ctx.persist_global and global_error is None)
-        return reply + ("\n" + t("gateway.model.local_next_turn") if live is not None else "")
+        return reply + ("\n" + t("gateway.model.local_next_turn") if live is not None or queued else "")
 
     async def _send_model_picker(self, event: MessageEvent, source, adapter, session_key: str, listing_kwargs: dict, on_model_selected) -> bool:
         """Send the interactive /model picker; False when nothing was sent (text fallback). *source*

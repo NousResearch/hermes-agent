@@ -170,7 +170,12 @@ def warm_roots(cwds: Iterable[str]) -> None:
     """Pre-resolve many cwds' roots in parallel (bounded) so a cold first paint
     doesn't serialize one git spawn per session cwd; results land in the cache.
     Already-settled cwds are dropped first, so a warm sidebar refresh submits no work."""
-    pending = _cache.unsettled(sorted({(cwd or "").strip() for cwd in cwds} - {""}))
+    paths = sorted({(cwd or "").strip() for cwd in cwds} - {""})
+    pending = _cache.unsettled(paths)
+    if not pending and len(paths) > 1:
+        # A cached batch no longer waits on probe workers. Give the gateway loop
+        # a chance to acquire the GIL between CPU-bound phases of the tree build.
+        time.sleep(0)
     if len(pending) == 1:
         resolve(pending[0])
     elif pending:

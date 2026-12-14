@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -445,12 +446,12 @@ class TestPayloadBuilder:
         assert type(p["duration"]) is type(expected)
 
     def test_every_family_declares_both_endpoints(self):
-        """Catalog invariant: since Gemini Omni Flash 1.1 every family is
-        dual-modality — both endpoints must be non-empty strings."""
+        """Catalog invariant: every family is dual-modality except the image-only
+        H3 Max camera-controls endpoint — both endpoints must be non-empty strings."""
         from plugins.video_gen.fal import FAL_FAMILIES
 
         for fid, meta in FAL_FAMILIES.items():
-            assert meta.get("text_endpoint"), fid
+            assert meta.get("text_endpoint") or fid == "minimax-h3-max-camera", fid
             assert meta.get("image_endpoint"), fid
 
     def test_ltx_omits_duration_aspect_resolution(self):
@@ -672,3 +673,203 @@ class TestUpscalePass:
 
         assert fal_plugin._upscale_video("https://fake/native.mp4") is None
         submit.assert_not_called()
+
+
+
+# ─── Managed-gateway inputs: end frames, camera moves, the audio field, local-file uploads ──────────────────────────────
+
+_KW = dict(prompt="x", duration=5, aspect_ratio="16:9", resolution="720p", negative_prompt=None, audio=None, seed=None)
+
+
+def test_end_frame_rides_image_to_video_only_on_families_that_take_it():
+    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload
+
+    takers = [fid for fid, meta in FAL_FAMILIES.items() if meta["end_image"]]
+    assert {"kling-v3", "wan-3.0", "ltx-2.5", "seedance-2.0", "minimax-h3-max"} <= set(takers)
+    for fid in takers:
+        meta = FAL_FAMILIES[fid]
+        i2v = _build_payload(meta, image_url="https://s.png", end_image_url="https://e.png", **_KW)
+        assert i2v["end_image_url"] == "https://e.png", fid
+        if meta["text_endpoint"]:
+            assert "end_image_url" not in _build_payload(meta, image_url=None, end_image_url="https://e.png", **_KW), fid
+
+
+@pytest.mark.parametrize("family_id", ["pixverse-v6", "veo3.1", "flux-3", "happy-horse", "grok-imagine-1.5"])
+def test_end_frame_on_a_family_without_one_is_refused_before_submitting(monkeypatch, family_id):
+    from plugins.video_gen import fal as fal_plugin
+
+    _stub_route(monkeypatch, managed=False, submit=lambda *a, **k: pytest.fail("submitted a job that ignores the end frame"))
+    result = fal_plugin.FALVideoGenProvider().generate("go", model=family_id, image_url="https://s.png", end_image_url="https://e.png")
+    assert result["success"] is False and result["error_type"] == "end_image_unsupported"
+    assert "kling-v3" in result["error"]  # names families that do take one
+
+
+def test_end_frame_without_a_start_frame_is_refused(monkeypatch):
+    from plugins.video_gen import fal as fal_plugin
+
+    _stub_route(monkeypatch, managed=False, submit=lambda *a, **k: pytest.fail("submitted"))
+    result = fal_plugin.FALVideoGenProvider().generate("go", model="kling-v3", end_image_url="https://e.png")
+    assert result["success"] is False and result["error_type"] == "end_image_without_start"
+
+
+def test_camera_moves_use_each_endpoints_own_field_and_enum():
+    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload
+
+    ltx = _build_payload(FAL_FAMILIES["ltx-2.5"], image_url=None, camera_motion="dolly_in", **_KW)
+    assert ltx["camera_motion"] == "dolly_in" and "free_camera_preset" not in ltx
+    cam = _build_payload(FAL_FAMILIES["minimax-h3-max-camera"], image_url="https://s.png", camera_motion="s_curve_forward", **_KW)
+    assert cam["free_camera_preset"] == "s_curve_forward" and "camera_motion" not in cam
+    assert FAL_FAMILIES["minimax-h3-max-camera"]["image_endpoint"] == "minimax/h3-max/camera-controls"
+    assert "focus_shift" in FAL_FAMILIES["ltx-2.5"]["camera_motions"]
+    assert len(FAL_FAMILIES["minimax-h3-max-camera"]["camera_motions"]) == 13
+
+
+@pytest.mark.parametrize(("family_id", "motion", "error_type"), [
+    ("ltx-2.5", "orbit_left", "invalid_camera_motion"),
+    ("ltx-2.5", "s_curve_forward", "invalid_camera_motion"),  # the H3 preset is not an LTX move
+    ("minimax-h3-max-camera", "jib_up", "invalid_camera_motion"),
+    ("veo3.1", "dolly_in", "camera_motion_unsupported"),
+])
+def test_camera_move_outside_the_endpoints_enum_is_refused(monkeypatch, family_id, motion, error_type):
+    from plugins.video_gen import fal as fal_plugin
+
+    _stub_route(monkeypatch, managed=False, submit=lambda *a, **k: pytest.fail("submitted"))
+    result = fal_plugin.FALVideoGenProvider().generate("go", model=family_id, image_url="https://s.png", camera_motion=motion)
+    assert result["success"] is False and result["error_type"] == error_type
+
+
+@pytest.mark.parametrize("family_id", ["wan-3.0", "wan-3.0-prime"])
+def test_wan_audio_toggle_is_generate_audio_on_managed_and_audio_on_direct(family_id):
+    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload
+
+    kw = {**_KW, "audio": False}
+    managed = _build_payload(FAL_FAMILIES[family_id], image_url=None, managed=True, **kw)
+    direct = _build_payload(FAL_FAMILIES[family_id], image_url=None, managed=False, **kw)
+    assert managed["generate_audio"] is False and "audio" not in managed
+    assert direct["audio"] is False and "generate_audio" not in direct
+
+
+def test_camera_controls_leaves_the_gateway_filled_field_to_the_gateway():
+    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload
+
+    meta = FAL_FAMILIES["minimax-h3-max-camera"]
+    assert "prompt_expansion_mode" not in _build_payload(meta, image_url="https://s.png", managed=True, **_KW)
+    assert _build_payload(meta, image_url="https://s.png", managed=False, **_KW)["prompt_expansion_mode"] == "balanced"
+
+
+def test_capabilities_report_end_frame_and_camera_per_model(monkeypatch):
+    from plugins.video_gen import fal as fal_plugin
+
+    provider = fal_plugin.FALVideoGenProvider()
+    rows = {row["id"]: row for row in provider.list_models()}
+    assert rows["kling-v3"]["supports_end_image"] is True and "camera_motions" not in rows["kling-v3"]
+    assert rows["pixverse-v6"]["supports_end_image"] is False
+    assert rows["ltx-2.5"]["camera_motions"][0] == "dolly_in"
+    monkeypatch.setattr(fal_plugin, "_resolve_family", lambda explicit: ("ltx-2.5", fal_plugin.FAL_FAMILIES["ltx-2.5"]))
+    caps = provider.capabilities()
+    assert caps["supports_end_image"] is True and "jib_up" in caps["camera_motions"]
+    assert caps["accepts_local_image_paths"] is True
+
+
+def _stub_route(monkeypatch, *, managed, submit):
+    from plugins.video_gen import fal as fal_plugin
+    from tools.managed_tool_gateway import ManagedToolGatewayConfig
+
+    gateway = ManagedToolGatewayConfig(vendor="fal-queue", gateway_origin="https://fal-queue-gateway.example", nous_user_token="nous-token",
+                                       managed_mode=True) if managed else None
+    monkeypatch.setattr(fal_plugin, "_fal_video_available", lambda: True)
+    monkeypatch.setattr(fal_plugin, "_load_fal_client", lambda: object())
+    monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: gateway)
+    monkeypatch.setattr(fal_plugin, "_submit_fal_video_request", submit)
+    monkeypatch.setattr("tools.fal_common.wait_fal_queue_result", lambda handle: {"video": {"url": "https://fake/out.mp4"}})
+
+
+def test_managed_job_uploads_local_start_and_end_frames_and_sends_their_file_urls(monkeypatch, tmp_path):
+    """The media studio hands generate() local file paths. On the managed route each is uploaded through the gateway's
+    fal CDN route and only the returned file_url reaches the job; the path itself never leaves the machine."""
+    import httpx
+    from PIL import Image
+    from plugins.video_gen import fal as fal_plugin
+
+    start, end = tmp_path / "start.png", tmp_path / "end.png"
+    Image.new("RGB", (8, 8), "red").save(start)
+    Image.new("RGB", (8, 8), "blue").save(end)
+    for var in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy", "TOOL_GATEWAY_URL", "TOOL_GATEWAY_DOMAIN"):
+        monkeypatch.delenv(var, raising=False)
+    sent: list = []
+
+    def fake_net(_transport, request):
+        request.read()
+        sent.append(request)
+        if request.method == "POST":
+            name = json.loads(request.content)["file_name"]
+            return httpx.Response(200, json={"upload_url": f"https://v3b.fal.media/up/{name}?sig=1",
+                                             "file_url": f"https://v3b.fal.media/files/{name}", "expires_at": "x"})
+        return httpx.Response(200)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", fake_net)
+    jobs = []
+    _stub_route(monkeypatch, managed=True, submit=lambda endpoint, arguments: jobs.append((endpoint, arguments)) or object())
+
+    result = fal_plugin.FALVideoGenProvider().generate("go", model="wan-3.0", image_url=str(start), end_image_url=str(end), audio=True)
+
+    assert result["success"] is True, result
+    (endpoint, payload), = jobs
+    assert endpoint == "alibaba/wan-3.0/image-to-video"
+    assert payload["start_image_url"] == "https://v3b.fal.media/files/start.png"
+    assert payload["end_image_url"] == "https://v3b.fal.media/files/end.png"
+    assert payload["generate_audio"] is True and "audio" not in payload
+    assert str(tmp_path) not in json.dumps(payload)
+    routes = [r for r in sent if r.method == "POST"]
+    assert [str(r.url) for r in routes] == ["https://tool-gateway.nousresearch.com/api/uploads/fal"] * 2
+    assert {r.headers["authorization"] for r in routes} == {"Bearer nous-token"}
+
+
+def test_managed_upload_refusal_fails_the_job_with_the_gateways_reason(monkeypatch, tmp_path):
+    import httpx
+    from PIL import Image
+    from plugins.video_gen import fal as fal_plugin
+
+    start = tmp_path / "start.png"
+    Image.new("RGB", (8, 8), "red").save(start)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda _t, request: httpx.Response(
+        403, json={"error": {"code": "FREE_CREDITS_TOOL_NOT_COVERED", "message": "Media uploads require a paid plan."}}))
+    _stub_route(monkeypatch, managed=True, submit=lambda *a, **k: pytest.fail("submitted without its start frame"))
+
+    result = fal_plugin.FALVideoGenProvider().generate("go", model="kling-v3", image_url=str(start))
+
+    assert result["success"] is False and result["error_type"] == "invalid_input_image"
+    assert "require a paid plan" in result["error"] and "FREE_CREDITS_TOOL_NOT_COVERED" in result["error"]
+
+
+def test_managed_upload_timeout_returns_an_error_response_instead_of_raising(monkeypatch, tmp_path):
+    import httpx
+    from PIL import Image
+    from plugins.video_gen import fal as fal_plugin
+
+    start = tmp_path / "start.png"
+    Image.new("RGB", (8, 8), "red").save(start)
+
+    def timeout(_transport, request):
+        raise httpx.ConnectTimeout("timed out", request=request)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", timeout)
+    _stub_route(monkeypatch, managed=True, submit=lambda *a, **k: pytest.fail("submitted without its start frame"))
+
+    result = fal_plugin.FALVideoGenProvider().generate("go", model="kling-v3", image_url=str(start))
+
+    assert result["success"] is False and result["error_type"] == "invalid_input_image"
+    assert "ConnectTimeout" in result["error"]
+
+
+def test_direct_job_inlines_a_local_start_frame(monkeypatch, tmp_path):
+    from PIL import Image
+    from plugins.video_gen import fal as fal_plugin
+
+    start = tmp_path / "start.png"
+    Image.new("RGB", (8, 8), "red").save(start)
+    jobs = []
+    _stub_route(monkeypatch, managed=False, submit=lambda endpoint, arguments: jobs.append(arguments) or object())
+
+    result = fal_plugin.FALVideoGenProvider().generate("go", model="pixverse-v6", image_url=str(start))
+
+    assert result["success"] is True
+    assert jobs[0]["image_url"].startswith("data:image/png;base64,")

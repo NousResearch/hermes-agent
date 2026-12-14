@@ -134,3 +134,17 @@ class TestUnifiedDispatch:
         assert self._run({"prompt": "a dog", "image_url": big}, configured="fake")["success"] is True
         sent = provider.last_kwargs["image_url"]
         assert (sent == big) if budget is None else (sent.startswith("data:image/") and len(sent) <= budget)
+
+
+    def test_provider_that_takes_local_paths_gets_the_path_not_a_data_url(self, tmp_path):
+        """A provider declaring ``accepts_local_image_paths`` (FAL uploads them on the managed route) must
+        receive the file path itself, not a data: URL already downscaled to an inline body budget."""
+        from PIL import Image
+        src = tmp_path / "still.png"
+        Image.new("RGB", (8, 8), "red").save(src)
+        provider = _RecordingProvider()
+        provider.capabilities = lambda: {"modalities": ["text", "image"], "accepts_local_image_paths": True,
+                                         "max_inline_image_chars": 10}
+        video_gen_registry.register_provider(provider)
+        assert self._run({"prompt": "a dog", "image_url": str(src)}, configured="fake")["success"] is True
+        assert provider.last_kwargs["image_url"] == str(src)

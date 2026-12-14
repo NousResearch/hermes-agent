@@ -21,6 +21,10 @@ export const imageAttachments = (value: string, tokens: ComposerToken[]): ImageA
   tokens.flatMap(token => token.kind === 'image' && token.mime && value.includes(token.label)
     ? [{ path: token.path, mime: token.mime }] : [])
 
+/** The chip for an audio file or video the gateway queued: `[[ Audio: beeps.wav ]]`. */
+export const mediaToken = (media: 'audio' | 'video', name: string) =>
+  t(media === 'audio' ? 'libText.attachments.audioToken' : 'libText.attachments.videoToken', name)
+
 /** Highest image token index handed out so far, so a new one never collides. */
 export const nextImageIndex = (tokens: ComposerToken[]) =>
   tokens.reduce((max, t) => (t.kind === 'image' ? Math.max(max, t.index) : max), 0) + 1

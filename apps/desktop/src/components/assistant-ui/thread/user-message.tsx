@@ -352,12 +352,13 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
     >
       {!touch && <MessageHoverTime className={cn(!showCopy && !showStop && !showRestore && !onReply && 'pr-0.5')} />}
       {showCopy && (
+        // `inline`, not `icon`: the redesign restyles every Button, and these neighbours are plain buttons.
         <CopyButton
-          appearance="icon"
-          buttonSize="icon-xs"
-          className="pointer-events-auto"
+          appearance="inline"
+          className={cn('pointer-events-auto size-6 p-0', USER_ACTION_ICON_BUTTON_CLASS)}
           label={copy.copy}
           preventDefault
+          showLabel={false}
           stopPropagation
           text={fullText}
         />
